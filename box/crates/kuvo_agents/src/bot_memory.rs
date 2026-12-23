@@ -482,6 +482,7 @@ pub fn bring_over(
     {
         return Ok(false);
     }
+    let _moving = kuvo_store::moving::Moving::begins(&home.join("run"));
     let words = Words::read(home).ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "Kuvo Code's words for bots are missing.")
     })?;

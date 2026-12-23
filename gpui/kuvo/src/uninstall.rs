@@ -225,7 +225,7 @@ fn quietly(all: bool, this: Result<ThisPc, String>) -> i32 {
         }
         if choice.id == "all" && !plan.uncommitted.is_empty() {
             let lines: Vec<&str> = plan.uncommitted.iter().map(|tree| tree.line.as_str()).collect();
-            return Err(format!("Some worktrees have changes that aren’t committed, which All Data would delete: {}. Commit them, or uninstall Kuvo from Installed apps, where you can choose to delete them.", lines.join("; ")));
+            return Err(format!("Some worktrees have changes that aren’t committed, which deleting it too would delete: {}. Commit them, or uninstall Kuvo from Installed apps, where you can choose to delete them.", lines.join("; ")));
         }
         let started = this.remove(&choice.id, None)?;
         if started.state != "removed" {

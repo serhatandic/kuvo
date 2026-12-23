@@ -1,7 +1,7 @@
 //! READ_RULE: a conversation's turns that hold nothing for you are read for you as they end, so no
 //! client marks them new. This covers a bot's own conversation (its wake-ups, its letters, its
-//! work coming back). The session list handles delegated work as it is published, so a late
-//! automatic read cannot clear a reply the user follows. News for you, as its notification is,
+//! work coming back). Work another agent started is quiet as the session list publishes it, so
+//! it needs no reading here. News for you, as its notification is,
 //! leaves it unread: a turn that answers you (NOTIFY_RULE), a turn that failed, what its agent sent
 //! you with notify_user since, and what it still asks you.
 

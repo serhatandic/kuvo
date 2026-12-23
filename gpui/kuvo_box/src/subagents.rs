@@ -9,9 +9,22 @@ use crate::section_lines::{self, SectionLine};
 use crate::error::Result;
 use crate::follow::{Followed, follow_lines};
 use crate::paths;
+use crate::background::{Before, before};
 use crate::{BoxClient, Follow};
 
 pub const SUBAGENTS: &str = "work.subagents";
+
+/// How many subagents done a box lists at once; one without [`crate::background::PAGES`] says of no
+/// others.
+pub const DONE_FIRST: usize = 100;
+
+/// More of a conversation's subagents that are done, the latest first.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DonePage {
+    pub done: Vec<Done>,
+    /// There are others after these.
+    pub more: bool,
+}
 
 /// A subagent at work.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -89,6 +102,11 @@ impl Subagents {
         })
     }
 
+    /// How many are done, those `done` leaves out too.
+    pub fn all_done(&self) -> usize {
+        self.line().count.saturating_sub(self.active.len()).max(self.done.len())
+    }
+
     /// The words of the heading over them: its box's, as sent.
     pub fn heading(&self) -> Vec<CountPiece> {
         // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
@@ -131,6 +149,11 @@ impl BoxClient {
     /// `session`'s subagents now.
     pub fn subagents(&self, session: &str) -> Result<Subagents> {
         self.get(&route(session))
+    }
+
+    /// The next of `session`'s subagents done, after `last` ([`crate::background::PAGES`]).
+    pub fn subagents_done(&self, session: &str, last: Option<&Before>) -> Result<DonePage> {
+        self.get(&format!("{}/done?{}", route(session), before(last)))
     }
 
     /// `session`'s subagents, now and as they change.

@@ -35,6 +35,7 @@ pub use metadata::can_move_project;
 mod pictures;
 mod projection;
 mod repair;
+mod replied;
 mod rewrites;
 mod snapshot_notes;
 pub(crate) mod titles;
@@ -71,14 +72,6 @@ pub struct SessionHeader {
 }
 
 impl SessionHeader {
-    // Only an individual open or the person's own message starts following delegated
-    // work. The viewed timestamp also advances on automatic and bulk reads.
-    fn needs_follow(&self) -> bool {
-        self.fields.get("userFollows") != Some(&Value::Bool(true))
-            && self.fields.get("metadata").and_then(|metadata| metadata["kuvo"]["startedBy"].as_str())
-                .is_some_and(|id| !id.is_empty())
-    }
-
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -150,6 +143,9 @@ pub struct SessionStore {
     /// waits on it however many conversations are being deleted.
     deleting: std::sync::Arc<tokio::sync::Semaphore>,
 }
+
+/// What the box marks on a row by its steps' calls, kept as the agent rewrites the row.
+const STEP_MARKS: [&str; 5] = ["startedSessions", "answeredSessions", "sendResults", "toolResults", "answeredAsks"];
 
 impl SessionStore {
     pub fn new(root: PathBuf) -> Self {
@@ -403,7 +399,7 @@ impl SessionStore {
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
             read_header(&folder, &id)
-                .map(|header| header.map(|header| activity::fill(&folder, header)))
+                .map(|header| header.map(|header| activity::fill(&folder, header).0))
         })
         .await?
     }
@@ -420,7 +416,21 @@ impl SessionStore {
         self.listed_headers(false).await
     }
 
+    /// The headers, all of them: an error where one can't be read, which the others leave out. For
+    /// whoever would take one that's missing for deleted.
+    pub async fn every_header(&self) -> io::Result<Vec<SessionHeader>> {
+        let headers = self.with_ids(|store, ids| store.listed.all(&store.root, ids)).await?;
+        Ok(std::sync::Arc::unwrap_or_clone(headers))
+    }
+
     async fn listed_headers(&self, whole: bool) -> io::Result<std::sync::Arc<Vec<SessionHeader>>> {
+        self.with_ids(move |store, ids| store.listed.headers(&store.root, ids, whole)).await
+    }
+
+    async fn with_ids(
+        &self,
+        read: impl FnOnce(&Self, &dyn Fn() -> io::Result<Vec<String>>) -> io::Result<std::sync::Arc<Vec<SessionHeader>>> + Send + 'static,
+    ) -> io::Result<std::sync::Arc<Vec<SessionHeader>>> {
         self.listed.follow(&self.root).await;
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -441,7 +451,7 @@ impl SessionStore {
                 }
                 Ok(ids)
             };
-            store.listed.headers(&store.root, ids, whole)
+            read(&store, &ids)
         })
         .await?
     }
@@ -951,16 +961,6 @@ impl SessionStore {
         let attachments = self.attachments();
         let session = id.to_owned();
         let written = self.mutate_existing_with_access(id, false, move |folder, header| {
-            if header.needs_follow() && rows.iter().any(|row| {
-                row["type"] == "user" && snapshot_notes::written_by_you(
-                    &snapshot_notes::Marks::of(row.pointer("/metadata/kuvo")),
-                    row["text"].as_str().unwrap_or_default(),
-                )
-            }) {
-                let mut fields = header.into_fields();
-                fields.insert("userFollows".into(), true.into());
-                files::write_atomic(&folder.join("session.json"), &serde_json::to_vec(&FORMAT.encode(fields))?)?;
-            }
             if let Some(attachments) = &attachments {
                 for row in &mut rows {
                     pictures::retain(attachments, &session, row);
@@ -979,13 +979,15 @@ impl SessionStore {
                     files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 }
             }
+            let ends = rows.iter().filter(|row| row["type"] == "idle").cloned().collect::<Vec<_>>();
             write_messages_waiting(
                 folder,
                 rows,
                 attachments.as_deref().map(|path| (path, session.as_str())),
                 progress.as_ref(),
                 busy,
-            )
+            )?;
+            replied::note(folder, header, &ends)
         })
         .await?;
         let written = written.is_some();
@@ -2111,7 +2113,7 @@ fn write_messages_waiting(
                     .optional().map_err(io::Error::other)?.flatten();
                 if let Some(prior) = prior {
                     let mut metadata: Map<String, Value> = serde_json::from_str(&prior)?;
-                    for key in ["startedSessions", "answeredSessions", "sendResults", "toolResults"] {
+                    for key in STEP_MARKS {
                         let Some(Value::Object(mut marks)) = metadata.remove(key) else { continue; };
                         if !body["metadata"].is_object() { body["metadata"] = serde_json::json!({}); }
                         if !body["metadata"]["kuvo"].is_object() { body["metadata"]["kuvo"] = serde_json::json!({}); }

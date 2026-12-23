@@ -382,6 +382,18 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
+    // Asked by an agent on this computer about what's on it. A backup can hold one that was answered
+    // since, so a restored one is kept for review, never put back as a card that waits.
+    DataDeclaration {
+        kind: "waitingProposals",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Storage(&[Location::bytes("home/run/proposals/prp_*.json")]),
+        restore: Restore::NeedsFreshApproval,
+        families: &["Proposals waiting on the person"],
+        shared: None,
+        external: None,
+    },
     DataDeclaration {
         kind: "sessionSchedules",
         owner: Authority::Fixed(Owner::SessionComputer),

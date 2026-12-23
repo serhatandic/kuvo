@@ -6,7 +6,7 @@ use std::{collections::HashMap, collections::HashSet, rc::Rc};
 use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window, div};
 use kuvo_box::asks::{ProposalRecord, Proposed, ProposedStyle};
 use kuvo_ui::{
-    ActiveTheme as _, Button, ButtonSize, IconName, ProposalCard, Tone,
+    ActiveTheme as _, AskFrame, Button, ButtonSize, IconName, Tone,
     output::{DiffView, FOLDED, parse_patch},
     theme::space,
 };
@@ -18,6 +18,13 @@ pub(crate) fn icon(kind: &str) -> IconName {
     match kind {
         "setting" => IconName::Settings,
         "bot" => IconName::Bot,
+        "skill" => IconName::Library,
+        "delete" => IconName::Trash,
+        "project" => IconName::Folder,
+        "reset" => IconName::Refresh,
+        "vault" => IconName::Lock,
+        "question" => IconName::Question,
+        "split" => IconName::Bots,
         _ => IconName::Pencil,
     }
 }
@@ -32,7 +39,7 @@ pub(crate) struct Lines {
 }
 
 /// `card` with what `change` sets, to read.
-pub(crate) fn part(card: ProposalCard, change: &Proposed, lines: Lines, cx: &App) -> ProposalCard {
+pub(crate) fn part(card: AskFrame, change: &Proposed, lines: Lines, cx: &App) -> AskFrame {
     if let Some(patch) = change.patch.as_ref().filter(|_| change.style == ProposedStyle::Diff) {
         let toggle = lines.toggle;
         let mut diff = DiffView::new(lines.id, Rc::new(parse_patch(patch))).flush().prose().whole(lines.whole).on_toggle(move |window, cx| toggle(window, cx));
@@ -49,17 +56,23 @@ pub(crate) fn part(card: ProposalCard, change: &Proposed, lines: Lines, cx: &App
             let was = change.was.clone().map(|was| div().text_color(c.text_muted).child(format!("{was} →")));
             card.labelled(change.title.clone(), div().flex().flex_wrap().gap(space::S1).children(was).child(div().min_w_0().child(now)))
         }
-        ProposedStyle::Markdown => card.text(folded(now, lines)),
-        _ => card.labelled(change.title.clone(), folded(now, lines)),
+        ProposedStyle::Markdown => {
+            let id = SharedString::from(format!("{}-text", lines.id));
+            card.text(folded(now, FIRST, lines, move |text| kuvo_ui::markdown::Markdown::new(id, &text).into_any_element()))
+        }
+        _ => card.labelled(change.title.clone(), folded(now, FOLDED, lines, |text| div().child(text).into_any_element())),
     }
 }
 
-/// `text`, its first lines where it's long, with a button for the rest.
-fn folded(text: String, lines: Lines) -> AnyElement {
+/// How many lines of a text that's drawn with its headings and lists show first.
+const FIRST: usize = 6;
+
+/// `text`, its `first` lines where it's long, with a button for the rest.
+fn folded(text: String, first: usize, lines: Lines, draw: impl FnOnce(String) -> AnyElement) -> AnyElement {
     let count = text.lines().count();
     // (A line or two more is no reason to fold.)
-    let folds = count > FOLDED + 4;
-    let shown = if folds && !lines.whole { text.lines().take(FOLDED).collect::<Vec<_>>().join("\n") } else { text };
+    let folds = count > first + 4;
+    let shown = if folds && !lines.whole { text.lines().take(first).collect::<Vec<_>>().join("\n") } else { text };
     let button = folds.then(|| {
         let toggle = lines.toggle;
         let label = if lines.whole { "Show Less".to_owned() } else { format!("Show All {count} Lines") };
@@ -67,7 +80,7 @@ fn folded(text: String, lines: Lines) -> AnyElement {
         let selector = id.to_string();
         div().pt(space::S1).flex().debug_selector(move || selector).child(Button::new(id, label).ghost().size(ButtonSize::Small).hanging().on_click(move |_, window, cx| toggle(window, cx)))
     });
-    div().child(shown).children(button).into_any_element()
+    div().child(draw(shown)).children(button).into_any_element()
 }
 
 /// What a conversation knows of its records.
@@ -82,17 +95,34 @@ pub struct Records {
     pub again: Rc<dyn Fn(&str, &mut App)>,
     /// Opens what one made ("skill:release-checklist").
     pub show: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// Asks again what you answered in a message, to answer it differently.
+    pub change: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// Shows a message.
+    pub reveal: Rc<dyn Fn(&str, &mut App)>,
 }
 
-/// Whether this app can open what a record names.
-pub fn opens(what: &str) -> Option<&str> {
-    what.strip_prefix("skill:").filter(|name| !name.is_empty())
+/// What a record's Open opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opens {
+    Skill(String),
+    /// A project, by its folder on the conversation's computer.
+    Project(String),
+}
+
+/// What a record names, where this app can open it.
+pub fn opens(what: &str) -> Option<Opens> {
+    let (kind, which) = what.split_once(':').filter(|(_, which)| !which.is_empty())?;
+    match kind {
+        "skill" => Some(Opens::Skill(which.to_owned())),
+        "project" => Some(Opens::Project(which.to_owned())),
+        _ => None,
+    }
 }
 
 /// A proposal as it was answered: turned down, one line; else the card, with what came of it.
 pub(crate) fn record(record: &ProposalRecord, records: Option<&Records>, whole: bool, toggle: Press, cx: &App) -> AnyElement {
     let id = SharedString::from(format!("proposed-{}", record.id));
-    let card = ProposalCard::new(id.clone(), icon(&record.kind), record.title.clone());
+    let card = AskFrame::new(id.clone(), icon(&record.kind), record.title.clone());
     let placed = |part: &str, button: Button| {
         let selector = format!("{id}-{part}");
         div().debug_selector(move || selector).child(button)
@@ -110,6 +140,10 @@ pub(crate) fn record(record: &ProposalRecord, records: Option<&Records>, whole: 
             }
         }
         return card.into_any_element();
+    }
+    // Nothing to read or open: what came of it is all there is.
+    if record.changes.is_empty() && record.open.is_none() && record.line.is_none() {
+        return card.line(Some(record.words.clone())).into_any_element();
     }
     let mut card = card.line(record.line.clone());
     let bands = record.changes.iter().filter(|change| change.style == ProposedStyle::Diff).count();

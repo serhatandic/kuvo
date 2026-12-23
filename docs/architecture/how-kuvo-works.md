@@ -52,6 +52,11 @@ not as the authority for the library.
   and box drawing declarations, and the pinned website guide. Every native Kuvo MCP server
   offers `kuvo_help`; it searches these offline and returns allowlisted local setup facts.
   It doesn't open a view or make changes. See [the help corpus](../../box/help/README.md).
+- **Settings for agents:** `settings_read` and `settings_change` go through the same page and the
+  same change as a click (`box/crates/kuvo_services/src/settings/by_agents.rs`). Each row and
+  action is marked beside its page (`MARKS`): an agent does it, it asks the person on a card, or
+  it's never an agent's. One without a mark asks. The box judges the mark in every permission mode,
+  and no setting changes one. A new row that an agent may change by itself is the user's to decide.
 - **Side panel:** files, terminals, Changes and the browser. Each is a box route that the app draws (`box/crates/kuvo_services`; `gpui/kuvo`).
 
 ## Where new code goes

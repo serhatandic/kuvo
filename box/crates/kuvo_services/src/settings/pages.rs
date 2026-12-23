@@ -249,20 +249,14 @@ pub async fn act(
     if section == Section::Archived {
         return archived::act(ctx, row, action).await;
     }
-    if section == Section::Worktrees {
-        return worktrees::act(ctx, row, action).await;
-    }
     if section == Section::Computer {
         return computer::act(ctx, row, action).await;
     }
     if section == Section::Storage {
-        return storage::act(ctx, row, action).await;
+        return storage::act(ctx, row, action, _values).await;
     }
     if section == Section::Skills {
         return skills::act(ctx, row, action, _values).await;
-    }
-    if section == Section::Advanced {
-        return advanced::act(ctx, row, action).await;
     }
     if section == Section::Browser {
         // A site said Never to, offered again (that one alone: one said Never to meanwhile stays).
@@ -297,6 +291,36 @@ pub async fn check(
         return skills::check(ctx, row, action, values).await;
     }
     json!({"fields":[],"ready":true})
+}
+
+/// What an agent may do on the Conversations page by itself (`marks`).
+const CONVERSATION_MARKS: &[Marked] = &[does("compaction-bots", None), does("compaction-sessions", None)];
+
+/// Each page's marks: what an agent may do with its rows and actions.
+pub(super) fn marks(section: Section) -> &'static [Marked] {
+    use kuvo_protocol::settings_pages as page;
+    match section {
+        Section::Clock => page::clock::MARKS,
+        Section::Instructions => page::instructions::MARKS,
+        Section::Activity => page::activity::MARKS,
+        Section::Conversations => CONVERSATION_MARKS,
+        Section::Permissions => permissions::MARKS,
+        Section::Browser => page::browser::MARKS,
+        Section::Computer => page::computer::MARKS,
+        Section::Git => page::git::MARKS,
+        Section::Worktrees => page::worktrees::MARKS,
+        Section::Storage => page::storage::MARKS,
+        Section::Archived => page::archived::MARKS,
+        Section::NewSessions => page::new_sessions::MARKS,
+        Section::Agents => page::agents::MARKS,
+        Section::Vault => vault::MARKS,
+        Section::Mcp => mcp::MARKS,
+        Section::Skills => skills::MARKS,
+        Section::Advanced => page::advanced::MARKS,
+        Section::Accounts => page::accounts::MARKS,
+        Section::Models => model_settings::MODEL_MARKS,
+        Section::Usage => model_settings::USAGE_MARKS,
+    }
 }
 
 #[cfg(test)]

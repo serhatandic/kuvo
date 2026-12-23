@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import path from "node:path";
+import zlib from "node:zlib";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -298,10 +299,42 @@ async function watchParts(pair, inspect) {
   return relay.intercept(from, to, ({ payload }) => {
     const frame = wire.readFrame(payload);
     if (frame?.kind !== wire.Frame.mail) return false;
-    const follow = JSON.parse(wire.openOneWay(frame.body, secret, key).payload).sessionFollow;
-    return follow?.part ? inspect(follow.part, payload.length) : false;
+    const mail = JSON.parse(wire.openOneWay(frame.body, secret, key).payload);
+    const taken = mail.sessionFollow?.part ? inspect(mail.sessionFollow.part, payload.length) : false;
+    if (taken !== "changed") return taken;
+    // (Its part as `inspect` left it, sealed as the other computer seals it.)
+    const { message } = wire.sealOneWay(Buffer.from(JSON.stringify(mail)), Buffer.from(source.key, "base64url"), wire.publicOf(secret));
+    relay.replay({ from, to, payload: wire.frame(wire.Frame.mail, frame.session, message) });
+    return true;
   });
 }
+
+test("a conversation page that comes together wrong is asked for whole and answered right", {
+  timeout: 120000, skip: !hasWire() && "Provide the stored release wire fixture",
+}, async t => {
+  const pair = await conversationPair(t);
+  const right = (await livePage(pair.read)).json;
+  assert.equal(right.data.length, 2);
+  const bodies = [];
+  const unwatch = await watchParts(pair, part => {
+    if (!part.body) return false;
+    const body = Buffer.from(part.body, "base64");
+    const page = JSON.parse(part.rawBytes ? zlib.inflateSync(body) : body);
+    bodies.push(page.data);
+    if (!page.since) return false;
+    // Rows it has, but not the ones that are there.
+    part.body = Buffer.from(JSON.stringify({ ...page, data: [[1, 1], [0, 0]] })).toString("base64");
+    delete part.rawBytes;
+    return "changed";
+  });
+  try {
+    const read = await pair.read("messages?limit=10");
+    assert.equal(read.status, 200, read.text);
+    assert.deepEqual(read.json, right);
+    assert.deepEqual(bodies, [[[0, 1]], right.data], "what changed, then the page whole, once");
+  } finally { unwatch(); }
+  assert.deepEqual((await pair.read("messages?limit=10")).json, right);
+});
 
 test("a multi-megabyte conversation page arrives whole with the same output as its local read", { timeout: 120000, skip: !hasWire() && "Provide the stored release wire fixture" }, async t => {
   const output = "A long command output: ü字\n".repeat(130000);
@@ -450,7 +483,9 @@ test("a missing conversation chunk fails the reply and keeps the previous comple
     return false;
   });
   try {
-    await assert.rejects(read("messages?limit=10"), /aborted|reset|socket hang up/i);
+    const cut = await read("messages?limit=10");
+    assert.equal(cut.status, 503, cut.text);
+    assert.deepEqual(cut.json, { message: "The conversation’s computer isn’t answering." });
     assert.ok(dropped, "the relay must have dropped a body part after the first");
     assert.deepEqual(fs.readFileSync(cached), before);
   } finally { unwatch(); }
@@ -463,9 +498,14 @@ test("an owner whose conversation event source breaks reports failure, not end",
   const pair = await conversationPair(t);
   await livePage(pair.read);
   let headed = false, body = false, terminal;
+  const flowed = [];
   const unwatch = await watchParts(pair, part => {
     headed ||= part.status === 200;
-    body ||= Boolean(part.body) && Buffer.from(part.body, "base64").toString().includes("First event");
+    // (Its events come on one zlib stream, or each as it is from an earlier release.)
+    if (part.flowing) flowed.push(Buffer.from(part.body, "base64"));
+    body ||= Boolean(part.body) && (part.flowing
+      ? zlib.inflateSync(Buffer.concat(flowed), { finishFlush: zlib.constants.Z_SYNC_FLUSH })
+      : Buffer.from(part.body, "base64")).toString().includes("First event");
     if (part.end || part.failed) terminal = part;
     return false;
   });

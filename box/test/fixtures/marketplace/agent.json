@@ -5,7 +5,7 @@
   "summary": "Keep a record of the garden.",
   "version": "1.0.0",
   "instructions": "Record the garden's progress when asked.",
-  "skills": ["review-changes"],
+  "skills": ["bugfix"],
   "apps": [],
   "suggestedModel": { "providerID": "codex-cli", "id": "gpt-6.2-sol" },
   "routines": [

@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 
 use kuvo_protocol::approval::{ACTIONS as WHEN, EFFECTS, engine_default};
 use kuvo_protocol::settings_pages::clock::{self, OWN_CLOCK};
-use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer, Devices};
+use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer};
 use kuvo_protocol::settings_pages::{advanced, browser, instructions, new_sessions, sections};
 use serde_json::{Value, json};
 
@@ -44,7 +44,8 @@ impl Settings {
         let has_all = |text: &str| !words.is_empty() && words.iter().all(|word| text.to_lowercase().contains(word.as_str()));
         let said = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         let row_found = |row: &Value, around: &str| {
-            let own = format!("{} {}", said(&row["title"]), said(&row["line"])).to_lowercase();
+            let keywords = row["keywords"].as_array().into_iter().flatten().map(said).collect::<Vec<_>>().join(" ");
+            let own = format!("{} {} {keywords}", said(&row["title"]), said(&row["line"])).to_lowercase();
             !own.trim().is_empty() && words.iter().any(|word| own.contains(word.as_str())) && has_all(&format!("{own} {around}"))
         };
         let mut found = Vec::new();
@@ -129,8 +130,9 @@ impl Settings {
                 if !offered.into_iter().any(|each| each["id"] == json!(action) && each.get("form").is_some()) {
                     return Some(refused(404, "That isn’t offered now."));
                 }
-                // Fixed empty-form response: section validation is tested on the service.
-                (200, json!({"ready": false, "fields": []}))
+                // Fixed empty-form response: section validation is tested on the service. (Storage's
+                // only form is a question, with nothing to fill in.)
+                (200, json!({"ready": *section == "storage", "fields": []}))
             }
             ("POST", [section, id, action]) => {
                 let Some(page) = self.page(section, name, here) else { return Some(refused(404, "This computer has no settings by that name.")) };
@@ -195,24 +197,27 @@ impl Settings {
         let at = &self.computer;
         let update = if at.updating { json!({ "version": at.version, "updating": "installing" }) } else { json!({ "version": at.version, "setUp": true }) };
         // (A Mac's box keeps its Mac awake while agents work; a machine's says nothing of it.)
-        let work = if here { json!({ "keepsAwake": at.keeps_awake, "awakeNow": at.working && at.keeps_awake, "awakeOnBattery": at.awake_on_battery }) } else { json!({}) };
+        let mut work = if here { json!({ "keepsAwake": at.keeps_awake, "awakeNow": false }) } else { json!({}) };
+        if here && at.battery {
+            work["awakeOnBattery"] = json!(at.awake_on_battery);
+        }
         let permissions = at.permissions.said();
         stamped(computer::page(&Computer {
             title: if here { "This Mac" } else { name },
             name,
-            mac: here,
             here,
-            running: Some(true),
-            working: Some(at.working),
             update: &update,
             main: true,
-            devices: if here { Devices::Mac(Some(at.devices)) } else { Devices::Added },
             agents_update: at.agents_update,
+            disk: at.disk,
+            done_with: at.done_with,
+            others: (!at.alone).then_some(Ok(self.approval.other_computers)),
             work: Some(&work),
             permissions: Some(&permissions),
             // (Asked from elsewhere, that Mac opens a pane on its own screen.)
             screen: (!here).then_some(if at.nobody_at_screen { AtScreen::Nobody } else { AtScreen::You }),
             opened: &at.opened_panes,
+            idle: at.idle,
         }))
     }
 
@@ -221,8 +226,8 @@ impl Settings {
             "clock" => Some(self.clock(name)),
             "instructions" => Some(self.instructions_page()),
             "new-sessions" => Some(self.new_sessions_page()),
-            "advanced" => Some(Self::advanced_page(name, here, self.rented)),
-            "permissions" => Some(self.permissions(name)),
+            "advanced" => Some(Self::advanced_page()),
+            "permissions" => Some(self.permissions()),
             "browser" => Some(self.browser_page()),
             "computer" => Some(self.computer_page(name, here)),
             "activity" => Some(json!({ "id": "activity", "title": "Activity Card", "groups": [self.activity_card()] })),
@@ -244,16 +249,9 @@ impl Settings {
         stamped(instructions::page(&self.instructions, true))
     }
 
-    /// As a box describes it (`kuvo_protocol::settings_pages::advanced`): logs,
-    /// diagnostics, reset, and how Kuvo leaves it.
-    fn advanced_page(name: &str, here: bool, rented: bool) -> Value {
-        stamped(advanced::page(&advanced::Advanced {
-            title: if here { "This Mac" } else { name },
-            name,
-            diagnostics: DIAGNOSTICS,
-            logs_denied: None,
-            rented,
-        }))
+    /// As a box describes it (`kuvo_protocol::settings_pages::advanced`): logs and diagnostics.
+    fn advanced_page() -> Value {
+        stamped(advanced::page(&advanced::Advanced { diagnostics: DIAGNOSTICS, logs_denied: None }))
     }
 
     /// As a box describes it (`kuvo_protocol::settings_pages::new_sessions`), for the coding agents
@@ -276,13 +274,12 @@ impl Settings {
         stamped(clock::page(&clock::Clock { name, zone: self.zone.as_deref().unwrap_or(OWN_ZONE), set: self.zone.is_some(), offset: None, carried: false, missing_rules: false }))
     }
 
-    fn permissions(&self, name: &str) -> Value {
+    fn permissions(&self) -> Value {
         let approval = &self.approval;
         // The mode new sessions start in, picked here or in a conversation's mode menu (Full
         // Access offered once it's confirmed in one).
         let rows = vec![
             row(kuvo_protocol::approval::default_mode_row(approval.full_access, Some(&approval.default))),
-            row(json!({ "id": "other-computers", "title": "Let your other computers start work here", "line": format!("Their bots and agents can start sessions on {name}."), "kind": "switch", "value": approval.other_computers, "can": true })),
         ];
         let when: Vec<Value> = WHEN
             .iter()
@@ -343,7 +340,7 @@ impl Settings {
                 Some(_) => return Some(refused(400, "They're too long: keep them under 20,000 characters.")),
                 None => return Some(refused(400, "Give them as text.")),
             },
-            ("permissions", "other-computers") => match value.as_bool() {
+            ("computer", "other-computers") => match value.as_bool() {
                 Some(allowed) => self.approval.other_computers = allowed,
                 None => return Some(refused(400, "A switch is on or off.")),
             },
@@ -363,12 +360,18 @@ impl Settings {
                 }
                 self.browser["searchEngine"] = value.clone();
             }
-            ("computer", "keep-awake" | "awake-on-battery" | "agents-update") => match value.as_bool() {
-                Some(on) => *match id {
-                    "keep-awake" => &mut self.computer.keeps_awake,
-                    "awake-on-battery" => &mut self.computer.awake_on_battery,
-                    _ => &mut self.computer.agents_update,
-                } = on,
+            ("computer", "keep-awake") => match (value.as_bool(), computer::AWAKE.iter().find(|(id, ..)| value == id)) {
+                (Some(on), _) => self.computer.keeps_awake = on,
+                (None, Some((_, _, on, battery))) => {
+                    self.computer.keeps_awake = *on;
+                    if *on {
+                        self.computer.awake_on_battery = *battery;
+                    }
+                }
+                (None, None) => return Some(refused(400, "Pick one of its choices.")),
+            },
+            ("computer", "agents-update") => match value.as_bool() {
+                Some(on) => self.computer.agents_update = on,
                 None => return Some(refused(400, "Say true or false.")),
             },
             ("activity" | "conversations", card) if card.starts_with("activity-") => match value.as_bool() {
@@ -417,10 +420,8 @@ impl Settings {
         {
             self.computer.opened_panes.push(opened.into());
         }
-        match (id, action) {
-            ("state", "restart") => self.computer.restarted += 1,
-            ("version", "update") => self.computer.asked_to_update += 1,
-            _ => {}
+        if (id, action) == ("version", "update") {
+            self.computer.asked_to_update += 1;
         }
     }
 }

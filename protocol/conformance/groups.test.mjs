@@ -563,6 +563,50 @@ for(const remote of [false,true]){
   });
 }
 
+// A report from a bot it takes no work from only informs: in that same turn the bot still writes
+// back with a request in its own words, and starts a session of its own.
+for(const remote of [false,true]){
+  test(`a bot told something by ${remote?"another computer's":"another"} bot can ask it for more and start a session in that turn`,{timeout:150000},async t=>{
+    const {bench}=await import("./bench.mjs");
+    let here,there,hostRecord,remoteRecord,log;
+    if(remote){
+      ({here,there,hostRecord,remoteRecord,log}=await twoComputers(t,
+        host=>seedBot(host,"bot_ada","Ada"),owner=>seedBot(owner,"bot_ben","Ben")));
+    }else{
+      const {computer}=await bench(t,{agents:true});
+      here=there=await computer("Home");
+      await seedBot(here,"bot_ada","Ada");
+      await seedBot(here,"bot_ben","Ben");
+      const run=here.start();
+      hostRecord=remoteRecord=await run.ready();
+      log=()=>run.log();
+    }
+    const report="Weekly report: the CPU was busy.",request="Add a memory chart and a disk chart to it.",task="Find what keeps the CPU busy";
+    there.agents.script(report,[
+      {mcp:{name:"send_message",arguments:{to:"ses_ada",text:request}}},
+      {mcp:{name:"start_session",arguments:{chat:true,task,wake:"none"}}},
+      ...says("Asked."),
+    ]);
+    here.agents.script(request,says("Will do."));
+    there.agents.script(task,says("Looking."));
+    const args={to:"ses_ben",text:report};
+    await here.agents.holdTurn("ses_ada",{name:"send_message",args});
+    const sent=await here.connect(hostRecord)("POST","kuvo/agent-tools",{session:"ses_ada",name:"send_message",arguments:args});
+    assert.equal(sent.json?.isError,false,sent.text);
+    await here.agents.finishTurn("ses_ada");
+    const letters=async(agents,record,session,from)=>(await agents.rows(record,session))
+      .filter(row=>row.type==="user"&&row.metadata?.kuvo?.parts?.mail?.session===from)
+      .map(row=>[row.metadata.kuvo.parts.words,row.metadata.kuvo.informationOnly]);
+    const calls=()=>there.agents.heard().flatMap(line=>line.mcp??[]);
+    await until(()=>calls().length>=2,()=>`Ben never made both calls: ${JSON.stringify(calls())} ${log()}`,30000,200);
+    assert.deepEqual(calls().map(call=>[call.name,call.isError]),[["send_message",false],["start_session",false]],JSON.stringify(calls()));
+    assert.deepEqual(await letters(there.agents,remoteRecord,"ses_ben","ses_ada"),[[report,true]]);
+    await until(async()=>(await letters(here.agents,hostRecord,"ses_ada","ses_ben")).length,()=>"Ada never got the request. "+log(),30000,200);
+    assert.deepEqual(await letters(here.agents,hostRecord,"ses_ada","ses_ben"),[[request,true]]);
+    await until(()=>there.agents.prompts().some(prompt=>prompt.includes(task)),()=>"The session never got its task. "+log(),30000,200);
+  });
+}
+
 // Only the lead's structured call can hand out work. A plan is kept as proposed, with dependencies,
 // and a tool-only turn can finish without ordinary words or a second prompt.
 test("the lead can hand out a plan without speaking and a member cannot start work for it",{timeout:90000},async t=>{
@@ -597,6 +641,12 @@ test("the lead can hand out a plan without speaking and a member cannot start wo
     {bot:"bot_ada",task:"Write the notes",state:"proposed",after:undefined},
     {bot:"bot_ben",task:"Review the notes",state:"proposed",after:["bot_ada"]},
   ]);
+  // What waits for the yes is an ask of the chat's own, as every ask is.
+  const [split,...more]=first.asks;
+  assert.deepEqual(more,[]);
+  assert.equal(split.id,"split:"+first.messages[1].id);
+  assert.deepEqual([split.shown.title,split.shown.waits,split.proposal.accept],["Start with this split?",true,"Start"]);
+  assert.deepEqual(split.proposal.changes.map(({bot,now,small})=>[bot,now,small]),[["bot_ada","Write the notes",undefined],["bot_ben","Review the notes","After Ada"]]);
   const calls=here.agents.heard().flatMap(line=>line.mcp??[]);
   for(const name of ["send_message","start_session"]){
     assert.deepEqual(calls.filter(call=>call.name===name).map(call=>call.isError),[true]);

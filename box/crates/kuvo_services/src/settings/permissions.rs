@@ -21,22 +21,15 @@ pub(super) fn choice<'a>(rules: &'a Value, action: &str) -> Option<&'a str> {
 }
 
 pub async fn read(ctx: &Context) -> Value {
-    let (info, approval, config) = tokio::join!(
-        ctx.ask(Method::GET, "kuvo/info", None),
+    let (approval, config) = tokio::join!(
         ctx.ask(Method::GET,"kuvo/approval",None),
         ctx.ask(Method::GET,"kuvo/config",None)
     );
-    let info = info.unwrap_or_default();
-    let name = info["name"].as_str().unwrap_or("this computer");
     let mut groups = Vec::new();
     let mut notes = Vec::new();
     match approval {
         Ok(approval) => {
-            let mut rows = vec![mode_row(&approval)];
-            if let Some(value) = approval["otherComputers"].as_bool() {
-                rows.push(json!({"id":"other-computers","title":"Let your other computers start work here","line":format!("Their bots and agents can start sessions on {name}."),"kind":"switch","value":value,"can":true}));
-            }
-            let mut card = group("approval",rows); card["title"] = json!("Approval"); groups.push(card);
+            let mut card = group("approval",vec![mode_row(&approval)]); card["title"] = json!("Approval"); groups.push(card);
         }
         Err(e) => {
             let words=format!("Approval couldn't be read: {}",said(e,"it didn't answer.").await);
@@ -90,14 +83,6 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
             kuvo_store::new_sessions::keep_approvals(&ctx.settings.home, serde_json::Map::from_iter([("last".to_owned(), json!(picked))]))
                 .map_err(|error| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("It couldn't be saved: {error}")))?;
         }
-        "other-computers" => {
-            ctx.ask(
-                Method::PATCH,
-                "kuvo/approval",
-                Some(json!({"otherComputers":value})),
-            )
-            .await?;
-        }
         id if id.starts_with("when-") => {
             let action = &id[5..];
             let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
@@ -126,3 +111,9 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
     }
     Ok(())
 }
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub(super) const MARKS: &[Marked] = &[
+    asks("default-mode", None),
+    asks("when-*", None),
+];

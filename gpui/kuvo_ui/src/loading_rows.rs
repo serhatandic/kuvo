@@ -146,6 +146,36 @@ impl RenderOnce for LoadingRows {
     }
 }
 
+/// A few words still being worked out (a size being measured), as their still shape: the words take
+/// its place and what's beside them stays.
+#[derive(IntoElement)]
+pub struct LoadingWords {
+    id: SharedString,
+    words: SharedString,
+}
+
+impl LoadingWords {
+    /// `words` are for a screen reader ("Measuring").
+    pub fn new(id: impl Into<SharedString>, words: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), words: words.into() }
+    }
+}
+
+impl RenderOnce for LoadingWords {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let selector = self.id.to_string();
+        div()
+            .id(gpui::ElementId::from(self.id))
+            .debug_selector(move || selector)
+            .aria_label(self.words)
+            .flex_none()
+            .w(px(52.))
+            .h(px(12.))
+            .rounded(radius::SMALL)
+            .bg(cx.theme().colors.selected)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{Context, Render, TestAppContext, VisualTestContext, size};

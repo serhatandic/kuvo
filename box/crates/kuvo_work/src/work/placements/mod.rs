@@ -2943,7 +2943,7 @@ mod tests {
             "fatal: could not read Username for 'https://github.com': terminal prompts disabled"] {
             assert!(refused_entry(said), "{said}");
         }
-        for said in ["fatal: unable to access: Could not resolve host: github.com", "git took too long"] {
+        for said in ["fatal: unable to access: Could not resolve host: github.com", "git took too long", projects::KEYS_LATE] {
             assert!(!refused_entry(said), "{said}");
         }
     }

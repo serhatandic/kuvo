@@ -127,11 +127,7 @@
     },
     "GET kuvo/artifacts/storage": {
       "area": "artifacts",
-      "description": "What the copies of versions take on disk, the budget for older ones, and whether free space is low."
-    },
-    "POST kuvo/artifacts/storage": {
-      "area": "artifacts",
-      "description": "Sets the budget for older versions' copies (`{budget}`); older ones past it go at once."
+      "description": "What the copies of versions take on disk, how much older ones may, and whether free space is low."
     },
     "POST kuvo/artifacts/storage/clear": {
       "area": "artifacts",
@@ -192,7 +188,7 @@
     },
     "PATCH kuvo/bots/:id": {
       "area": "bots",
-      "description": "Changes a bot. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409."
+      "description": "Changes a bot, for the person’s app or a paired device; an agent uses bot_change, which keeps an Undo. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409."
     },
     "DELETE kuvo/bots/:id": {
       "area": "bots",
@@ -400,7 +396,7 @@
     },
     "GET kuvo/file/info": {
       "area": "box",
-      "description": "A file's name, size and kind (picture, PDF, text, other), or that it isn't there. A known byte count (size) has sizeWords; no words for a missing file."
+      "description": "A file's name, size and kind (picture, PDF, text, other), or that it isn't there. A known byte count (size) has sizeWords; no words for a missing file. A file of a worktree that's put away is read from what was kept; `open=1` brings the worktree back first, for a program that needs the file itself."
     },
     "GET kuvo/file/text": {
       "area": "box",
@@ -1357,7 +1353,7 @@
     },
     "DELETE kuvo/sessions/:id": {
       "area": "sessions",
-      "description": "Delete a session where it runs, with its wake-ups and watches; one already gone counts as done. With `was` (`updated`, `archived` and its menu's `confirm`), one changed since is left (409). With the `was` Delete All's question gave (`running` and `sides` too: its side chats, each with when it was last changed), it goes only with exactly those side chats, and stays (409) if one of them changed, is at work or has a message waiting."
+      "description": "Delete a session where it runs, with its wake-ups and watches; one already gone counts as done. With `was` (`updated`, `archived` and its menu's `confirm`), one changed since is left (409). With the `was` Delete All's question gave (`running` and `sides` too: its side chats, each with when it was last changed), it goes only with exactly those side chats, and stays (409) if one of them changed, is at work or has a message waiting. `named` (its menu's `confirm.named`, or in `was`) says exactly what of its worktree the question named: only that, unchanged, goes for good; without it, or once anything there changed, the worktree is put away and kept for a week."
     },
     "POST kuvo/sessions": {
       "area": "sessions",
@@ -1408,7 +1404,7 @@
     },
     "GET kuvo/sessions/:session/open": {
       "area": "sessions",
-      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs and in which turn (`turn`, what Stop names), its newest page (`limit`, newest first), and the parts of your messages on it (`parts`, by message id and text). If the lists have no location yet, optional `computer` names the setup member to ask by key. Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. `activity` is what the turn is doing now, for the line under it (PROTOCOL.md, “What a turn is doing”); none from an older box. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
+      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs and in which turn (`turn`, what Stop names), its newest page (`limit`, newest first; with `since`, only what changed since the `page` an answer named: PROTOCOL.md, “Reading its page again”), and the parts of your messages on it (`parts`, by message id and text). If the lists have no location yet, optional `computer` names the setup member to ask by key. Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. `activity` is what the turn is doing now, for the line under it (PROTOCOL.md, “What a turn is doing”); none from an older box. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
     },
     "GET kuvo/peer-session/:computer/:session/location": {
       "area": "sessions",
@@ -1551,14 +1547,14 @@
     },
     "GET kuvo/sessions/:id/asks": {
       "area": "sessions",
-      "description": "The cards over a conversation’s composer, oldest first. A question with `posted` true leaves the agent free to work. The answer goes to it as a message. Each card says the answers Return and Escape give (`keys`) and where it is among the asks (`of`; a question's questions too); none from a box before #5617. An `other` card with `proposal` is something an agent proposes (a skill, a setting) for the person to approve: what changes, as things are now."
+      "description": "The cards over a conversation’s composer, oldest first. A question with `posted` true leaves the agent free to work. The answer goes to it as a message. Each card says the answers Return and Escape give (`keys`) and where it is among the asks (`of`; a question's questions too); none from a box before #5617. An `other` card with `proposal` is something an agent proposes (a skill, a setting, a bot) for the person to approve: what changes, as things are now."
     },
     "GET kuvo/sessions/:id/asks/events": {
       "area": "sessions"
     },
     "POST kuvo/sessions/:id/asks/:ask": {
       "area": "sessions",
-      "description": "Answer one ask live where the session runs. For an integration, send `answer` (accept, decline or cancel) and, when accepting a form, typed `answers` by field key. For a proposal, send `answer` (once or reject) with the `version` its card said, and texts the person changed as `edited` by key; `field` on a refusal is the text it's about. `answer: again` opens one that was turned down."
+      "description": "Answer one ask live where the session runs. For an integration, send `answer` (accept, decline or cancel) and, when accepting a form, typed `answers` by field key. For a proposal, send `answer` (once or reject) with the `version` its card said, and texts the person changed as `edited` by key; `field` on a refusal is the text it's about. `answer: again` opens one that was turned down; `answer: undo` takes back what an agent did at once, by the ID its step carries (`changed`)."
     },
     "GET kuvo/sessions/:id/mentions": {
       "area": "sessions",
@@ -1954,10 +1950,14 @@
     },
     "GET kuvo/work/background/:session": {
       "area": "work",
-      "description": "Activity's one feed for a conversation: each command it left running, each session at work under it (a bot's too), its bot's ended sessions (`finished`, as `kuvo/work?bot=` lists them), and `atWork`: anything at work for it besides its own turn (a command listed here, or a subagent the Subagents tab lists at work that isn't waiting on you). Subagent and Activity rows carry optional provider, the resolved mark key. `activity.words` is the heading over its sessions (not its subagents), in pieces drawn one right after the other: each its `text`, `short` where there's little room, and `attention` where it waits on you (never cut); empty with none at work, absent from an older box."
+      "description": "Activity's one feed for a conversation: each command it left running, each session at work under it (a bot's too), its bot's ended sessions (`finished`, as `kuvo/work?bot=` lists them: the latest 60, `activity.line.count` counting all), and `atWork`: anything at work for it besides its own turn (a command listed here, or a subagent the Subagents tab lists at work that isn't waiting on you). Subagent and Activity rows carry optional provider, the resolved mark key. `activity.words` is the heading over its sessions (not its subagents), in pieces drawn one right after the other: each its `text`, `short` where there's little room, and `attention` where it waits on you (never cut); empty with none at work, absent from an older box."
     },
     "GET kuvo/work/background/:session/events": {
       "area": "work"
+    },
+    "GET kuvo/work/background/:session/finished": {
+      "area": "work",
+      "description": "The next 60 of a bot's ended sessions, after the last one a client has (`before=<started ms>.<session>`), as `finished` lists them; `find`: only those with these words in their titles. `more`: there are others after these."
     },
     "GET kuvo/work/background/:session/commands/:id/output": {
       "area": "work",
@@ -1969,10 +1969,14 @@
     },
     "GET kuvo/work/subagents/:session": {
       "area": "work",
-      "description": "A conversation's subagents: those at work, and those done (three deep, the latest 100). Each optionally carries provider, its resolved mark key. Active since and done started/ended (ms) have corresponding Words and Short fields. `words` is the heading over them and `rowWords` the one row that stands for them all, in pieces as Activity's `words`; absent from an older box."
+      "description": "A conversation's subagents: those at work, and those done (three deep, the latest 100; `line.count` counts all). Each optionally carries provider, its resolved mark key. Active since and done started/ended (ms) have corresponding Words and Short fields. `words` is the heading over them and `rowWords` the one row that stands for them all, in pieces as Activity's `words`; absent from an older box."
     },
     "GET kuvo/work/subagents/:session/events": {
       "area": "work"
+    },
+    "GET kuvo/work/subagents/:session/done": {
+      "area": "work",
+      "description": "The next 100 of a conversation's subagents that are done, after the last one a client has (`before=<ended ms>.<session>`). `more`: there are others after these."
     },
     "POST kuvo/bots/:id/stop-all": {
       "area": "work",
@@ -2023,13 +2027,9 @@
       "area": "worktrees",
       "description": "A new one, for a session to run in: as the box keeps it."
     },
-    "POST kuvo/worktrees/remove": {
-      "area": "worktrees",
-      "description": "Remove a worktree as Remove… does: its folder, and with `discard` what wasn't committed."
-    },
     "POST kuvo/worktrees/restore": {
       "area": "worktrees",
-      "description": "A removed one back where it was, for its sessions: as the box keeps it again."
+      "description": "One that was put away back where it was, for its sessions: as the box keeps it again."
     },
     "POST kuvo/worktrees/record": {
       "area": "worktrees",

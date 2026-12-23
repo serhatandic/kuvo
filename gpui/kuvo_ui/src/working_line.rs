@@ -16,8 +16,9 @@ use gpui::{
 use crate::{
     Disclosure,
     bot::{Mark, MarkKind, Shape},
+    button::line_focus,
     icon::{provider_mark, provider_mark_color},
-    theme::{ActiveTheme, StyledType, TypeSize, scaled, space},
+    theme::{ActiveTheme, StyledType, TypeSize, radius, scaled, space},
 };
 
 /// Whose work it is: what the line's mark is drawn as.
@@ -186,7 +187,7 @@ fn again(line: &Entity<Living>, wait: f32, window: &mut Window, cx: &mut App) {
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// How many steps a turn took ("8 steps ›"), which opens them. None where it isn't known how many:
+/// How many steps a turn took ("8 steps ›"), which opens them right above it. None where it isn't known how many:
 /// it says only "Steps".
 #[derive(IntoElement)]
 pub struct StepCount {
@@ -226,6 +227,7 @@ impl RenderOnce for StepCount {
         let c = &cx.theme().colors;
         let selector = self.id.to_string();
         let words = self.words;
+        let (accent, wash) = (c.accent, c.hover);
         div()
             .id(self.id)
             .debug_selector(move || selector)
@@ -240,8 +242,20 @@ impl RenderOnce for StepCount {
             .text_ui(TypeSize::Small)
             .text_color(c.text_faint)
             .child(words)
-            .child(Disclosure::new(self.open))
-            .when_some(self.on_click, |d, click| d.cursor_pointer().hover(|s| s.opacity(0.8)).on_click(move |event, window, cx| click(event, window, cx)))
+            .child(Disclosure::new(self.open).above())
+            .when_some(self.on_click, |d, click| {
+                d.cursor_pointer()
+                    // (Room for the keyboard's edge around the words, which stay in line.)
+                    .mx(-space::S1)
+                    .px(space::S1)
+                    .rounded(radius::SMALL)
+                    .tab_index(0)
+                    .hover(|s| s.opacity(0.8))
+                    .focus_visible(move |s| line_focus(s, accent, wash))
+                    // (A press leaves the keyboard where it was, as `Button::keeps_focus`.)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |event, window, cx| click(event, window, cx))
+            })
     }
 }
 

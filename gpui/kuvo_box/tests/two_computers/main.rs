@@ -196,6 +196,135 @@ fn a_conversation_on_b_streams_its_reply_into_the_app_on_a_as_its_written() {
     });
 }
 
+// MARK: What following a busy conversation on B costs the relay
+
+/// A long conversation on B at work, followed in the app on A: through A's box, as the app opens
+/// it, and straight from B's. Each of its commands shows on A as it runs and once it's done, and
+/// B sends about what's new, not the page again each time. (On the Mini that was 11 MB a minute.)
+#[test]
+fn following_a_busy_conversation_on_b_costs_about_what_is_new_in_it() {
+    const COMMANDS: usize = 30;
+    // Words that pack as real ones do, no two alike.
+    let prose = |seed: usize, words: usize| {
+        let mut at = seed as u64 * 7919 + 17;
+        (0..words).map(|_| {
+            at = at.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            format!("{:x} ", at >> 44)
+        }).collect::<String>()
+    };
+    let two = TwoComputers::start();
+    let app = two.app();
+    let b = two.b_from_a();
+    let on_b = two.on_b();
+    let mut costs = Vec::new();
+    for (way, client, session) in [("through A's box", &app, "ses_busyThroughA"), ("straight from B's", &b, "ses_busyFromB")] {
+        let mut history = Vec::new();
+        for n in 0..45 {
+            history.push(json!({"type": "user", "text": format!("Do part {n}.")}));
+            history.push(json!({"type": "assistant", "content": [
+                {"type": "text", "text": prose(n, 40)},
+                {"type": "tool", "id": format!("old_{n}"), "name": "bash", "state": {"status": "completed",
+                    "input": {"command": format!("part {n}")}, "content": [{"type": "text", "text": prose(1000 + n, 600)}]}},
+            ]}));
+        }
+        two.agents("B", "agents.seed", json!([session, { "directory": two.b.home, "messages": history }]));
+        let asked = format!("keep busy {session}");
+        let (mut steps, mut new) = (Vec::new(), 0);
+        for n in 0..COMMANDS {
+            let (said, printed) = (prose(5000 + n, 24), prose(9000 + n, 120));
+            new += said.len() + printed.len();
+            for piece in said.split_inclusive(' ').collect::<Vec<_>>().chunks(3) {
+                steps.push(words(&piece.concat()));
+                steps.push(json!({"wait": 15}));
+            }
+            let call = format!("call_{n}");
+            steps.push(json!({"update": {"sessionUpdate": "tool_call", "toolCallId": call, "kind": "execute", "title": format!("run {n}"), "status": "in_progress", "rawInput": {"command": format!("run {n}")}}}));
+            steps.push(json!({"until": format!("{session}-{n}")}));
+            steps.push(json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": printed}}]}}));
+        }
+        two.agents("B", "agents.script", json!([asked, steps]));
+        until("the conversation on B to be listed", Duration::from_secs(30), || client.where_is(session).ok());
+        let follow = client.follow_conversation(session, FollowTiming::default());
+        let mut shown: Option<Conversation> = None;
+        let take = |shown: &mut Option<Conversation>| {
+            while let Ok(update) = follow.updates().try_recv() {
+                match update {
+                    ConversationUpdate::Conversation(conversation) => *shown = Some(conversation),
+                    ConversationUpdate::Gone(refusal) => panic!("the conversation on B is gone from A: {refusal:?}"),
+                    ConversationUpdate::Failed(_) | ConversationUpdate::EarlierFailed(_) => {}
+                }
+            }
+        };
+        until("its messages from before, on A", Duration::from_secs(30), || {
+            take(&mut shown);
+            shown.as_ref().filter(|shown| shown.messages.len() >= 90 && !shown.cached).map(|_| ())
+        });
+        let before = two.carried("B");
+        on_b.send_draft(session, &Draft::new(BoxClient::new_id(), asked), None).expect("sent on B");
+        // How each of its commands stands, as A shows it.
+        let commands = |shown: &Option<Conversation>| -> Vec<String> {
+            shown.iter().flat_map(|shown| &shown.messages).filter_map(|message| match message {
+                Message::Assistant(step) => Some(&step.content),
+                _ => None,
+            }).flatten().filter_map(|content| match content {
+                Content::Tool { id, state, .. } if !id.starts_with("old_") => state["status"].as_str().map(str::to_owned),
+                _ => None,
+            }).collect()
+        };
+        for n in 0..COMMANDS {
+            until("the command to show running on A", Duration::from_secs(30), || {
+                take(&mut shown);
+                commands(&shown).get(n).filter(|status| *status == "running").map(|_| ())
+            });
+            two.agents("B", "agents.go", json!([format!("{session}-{n}")]));
+            until("the command to show done on A", Duration::from_secs(30), || {
+                take(&mut shown);
+                commands(&shown).get(n).filter(|status| *status == "completed").map(|_| ())
+            });
+        }
+        // The turn over, A shows exactly what B has.
+        until("the turn to be over on both", Duration::from_secs(30), || {
+            take(&mut shown);
+            on_b.open_conversation(session, 100).ok().filter(|opened| opened.running() == Some(false))?;
+            shown.as_ref().filter(|shown| !shown.running).map(|_| ())
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            take(&mut shown);
+            let mut theirs = on_b.open_conversation(session, 100).expect("the conversation, on B").page.data;
+            theirs.reverse();
+            // (Your messages' parts are read apart from the page, and kept with what's shown.)
+            let mut ours = shown.as_ref().map(|shown| shown.messages.clone()).unwrap_or_default();
+            for message in &mut ours {
+                if let Message::User(user) = message {
+                    assert!(user.read_parts.is_some() || !user.text.starts_with("Do part"), "{:?} lost its parts", user.text);
+                    user.read_parts = None;
+                }
+            }
+            if ours.ends_with(&theirs) {
+                break;
+            }
+            let from = ours.len().saturating_sub(theirs.len());
+            let differs = ours[from..].iter().zip(&theirs).find(|(ours, theirs)| ours != theirs);
+            assert!(std::time::Instant::now() < deadline, "A shows {} messages and B has {}; the first apart: {differs:#?}", ours.len(), theirs.len());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(follow);
+        let sent = two.carried("B") - before;
+        eprintln!("{way}: {sent} bytes for {new} new ({:.1} times)", sent as f64 / new as f64);
+        costs.push((way, sent, new as u64));
+    }
+    // (With one of the two on an earlier release, only that it looks the same.)
+    if std::env::var_os("KUVO_TEST_BOX_A").is_none() && std::env::var_os("KUVO_TEST_BOX_B").is_none() {
+        for (way, sent, new) in costs {
+            // (Said three words at a time, most of it is each message's own wrapping: 12 to 16 times
+            // the new text, by how fast the computer is. It was 235 at least when every step sent
+            // the page again.)
+            assert!(sent < new * 50, "{way}, B sent {sent} bytes for {new} new");
+        }
+    }
+}
+
 // MARK: Opening a conversation on B in one answer (#5300)
 
 /// A conversation on B, opened in the app on A, comes in one answer from A's box: where it is (B),
@@ -1970,7 +2099,7 @@ fn a_new_conversation_on_b_opens_before_a_lists_it() {
         _ => None,
     }).collect();
     assert_eq!(sent, ["Hello"]);
-    b.delete_session(&session).unwrap();
+    b.delete_session(&session, None).unwrap();
     until("A to hear the deletion", Duration::from_secs(30), || app.where_is(&session).err().filter(|e| e.status() == Some(404)));
     let deleted = open();
     until("the deletion on reopen", Duration::from_secs(30), || {
@@ -2092,7 +2221,7 @@ fn a_new_side_chat_on_b_opens_before_a_lists_it() {
     assert_eq!(asked(&side), ["Why?"], "once, in the side chat");
     assert!(asked(&main).is_empty(), "never in the conversation it's beside");
 
-    b.delete_session(&side).unwrap();
+    b.delete_session(&side, None).unwrap();
     until("A to hear the deletion", Duration::from_secs(30), || app.where_is(&side).err().filter(|error| error.status() == Some(404)));
     let deleted = open();
     until("the deletion on reopen", Duration::from_secs(30), || {

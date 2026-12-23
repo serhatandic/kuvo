@@ -317,6 +317,8 @@ impl ProposalKind for SkillProposals {
                 let content = proposed(&payload, None, &BTreeMap::new()).map_err(message)?;
                 return Ok(View {
                     line: Some("New skill".into()),
+                    notice: Some(format!("Add the skill {}?", plain(&content.name))),
+                    note: Some("Every agent on your computers can use it.".into()),
                     verb: Some("Add Skill".into()),
                     changes: fields(&content, None, &payload),
                     ..View::default()
@@ -325,6 +327,7 @@ impl ProposalKind for SkillProposals {
             let Some(current) = self.0.skill_now(skill).map_err(message)? else {
                 return Ok(View {
                     line: Some("What changes".into()),
+                    notice: Some(format!("Change the skill {}?", plain(skill))),
                     stale: Some("This skill has been removed since, so there's nothing to change.".into()),
                     base: "gone".into(),
                     ..View::default()
@@ -336,6 +339,7 @@ impl ProposalKind for SkillProposals {
             let done = !by_hand && same(&content, &current.content);
             Ok(View {
                 line: Some(if by_hand { "Your skill" } else { "What changes" }.into()),
+                notice: Some(format!("Change the skill {}?", plain(skill))),
                 verb: (!done).then(|| "Save".to_owned()),
                 by_hand,
                 only_changes: !by_hand,

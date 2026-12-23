@@ -28,7 +28,7 @@ impl SessionStore {
         tokio::task::spawn_blocking(move || {
             let answers = answers(&folder, &session)?;
             for row in &mut page.messages {
-                show(row, &answers);
+                show(row, &session, &answers);
             }
             Ok(Some(page))
         })
@@ -36,8 +36,39 @@ impl SessionStore {
     }
 }
 
+/// What an answer of the person's can be changed to: its question, what's picked now, and the
+/// choices it had.
+pub(crate) struct Changeable {
+    pub question: String,
+    pub answer: String,
+    pub choice: Value,
+}
+
+impl SessionStore {
+    /// The person's answer at `message`, where it can still be changed: to a question with one
+    /// choice, and the last one they gave.
+    pub(crate) async fn changeable(&self, session: &str, message: &str) -> io::Result<Changeable> {
+        let folder = self.folder(session).ok_or(io::ErrorKind::NotFound)?;
+        let (session, message) = (session.to_owned(), message.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let answer = answers(&folder, &session)?
+                .into_iter()
+                .find(|answer| answer.message == message)
+                .ok_or(io::ErrorKind::NotFound)?;
+            if answer.changed {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "You changed that answer already."));
+            }
+            let yours = answer.yours.ok_or(io::ErrorKind::NotFound)?;
+            let choice = yours.choice.ok_or(io::ErrorKind::NotFound)?;
+            let (question, answer) = yours.said.into_iter().next().ok_or(io::ErrorKind::NotFound)?;
+            Ok(Changeable { question, answer, choice })
+        })
+        .await?
+    }
+}
+
 fn candidate(row: &Value) -> bool {
-    row["metadata"]["kuvo"]["note"] == "askAnswer"
+    matches!(row["metadata"]["kuvo"]["note"].as_str(), Some("askAnswer" | "askDismissed"))
         || row["content"].as_array().is_some_and(|parts| {
             parts.iter().any(|part| {
                 part["questionID"].is_string()
@@ -69,6 +100,56 @@ struct Answer {
     call: Option<String>,
     cards: Vec<Value>,
     legacy: bool,
+    /// What the person said, where it's theirs.
+    yours: Option<Yours>,
+    /// The answer this one changes, and whether a later one changed it.
+    changes: Option<String>,
+    changed: bool,
+    /// Put away unanswered.
+    skipped: bool,
+}
+
+struct Yours {
+    /// Each question with its answer.
+    said: Vec<(String, String)>,
+    /// A question with one choice: what it offered, and what's picked.
+    choice: Option<Value>,
+}
+
+impl Answer {
+    /// What was asked, in a line where it was asked.
+    fn asked(&self) -> Option<String> {
+        let first = self.cards.first()?["title"].as_str()?;
+        Some(match self.cards.len() {
+            1 => format!("Asked: {first}"),
+            many => format!("Asked: {first} and {} more", many - 1),
+        })
+    }
+}
+
+/// The person's answer as their message: what they were asked, what they said, and the question as
+/// a card again where they can still change it.
+fn as_said(session: &str, answer: &Answer, yours: &Yours) -> Value {
+    let (title, words) = match yours.said.as_slice() {
+        [(question, said)] => (question.clone(), said.clone()),
+        several => ("Your answers".to_owned(), several.iter().map(|(question, said)| format!("{question}\n{said}")).collect::<Vec<_>>().join("\n\n")),
+    };
+    let mut shown = json!({
+        "title": if answer.changes.is_some() { format!("Changed: {title}") } else { title.clone() },
+        "words": words,
+    });
+    if let (Some(choice), false) = (&yours.choice, answer.changed) {
+        let mut asked = choice.clone();
+        asked["title"] = Value::Null;
+        asked["question"] = json!(title);
+        asked["multiple"] = false.into();
+        asked["required"] = true.into();
+        shown["change"] = json!({
+            "id": answer.message, "session": session, "title": title, "posted": true, "questions": [asked],
+            "shown": {"title": title, "line": format!("You answered: {words}"), "about": "question", "waits": false, "no": "Cancel", "yes": "Change"},
+        });
+    }
+    shown
 }
 
 fn card(question: &str, reply: Option<(&str, &str)>) -> Value {
@@ -98,13 +179,14 @@ fn answers(folder: &Path, session: &str) -> io::Result<Vec<Answer>> {
     for row in rows {
         let row: Value = serde_json::from_str(&row.map_err(io::Error::other)?)?;
         let kuvo = &row["metadata"]["kuvo"];
-        if row["type"] != "user" || kuvo["note"] != "askAnswer" || kuvo["steerPending"] == true {
+        let skipped = kuvo["note"] == "askDismissed" && kuvo["questionSkipped"].is_object();
+        if row["type"] != "user" || (kuvo["note"] != "askAnswer" && !skipped) || kuvo["steerPending"] == true {
             continue;
         }
         let Some(message) = row["id"].as_str() else {
             continue;
         };
-        if let Some(details) = kuvo.get("questionAnswer") {
+        if let Some(details) = kuvo.get(if skipped { "questionSkipped" } else { "questionAnswer" }) {
             let by = match &details["by"] {
                 Value::Null if details.get("by").is_some() => Some("You"),
                 name => name.as_str().filter(|name| !name.is_empty()),
@@ -121,6 +203,12 @@ fn answers(folder: &Path, session: &str) -> io::Result<Vec<Answer>> {
                 })
                 .collect();
             let owned = |key: &str| details[key].as_str().map(str::to_owned);
+            let yours = (by == Some("You") && !skipped).then(|| Yours {
+                said: details["fields"].as_array().into_iter().flatten().filter_map(|field| {
+                    Some((field["question"].as_str()?.to_owned(), field["answer"].as_str()?.to_owned()))
+                }).collect(),
+                choice: details.get("choice").filter(|choice| choice.is_object()).cloned(),
+            }).filter(|yours| !yours.said.is_empty());
             found.push(Answer {
                 message: message.into(),
                 turn: owned("turn"),
@@ -128,6 +216,10 @@ fn answers(folder: &Path, session: &str) -> io::Result<Vec<Answer>> {
                 call: owned("call"),
                 cards,
                 legacy: false,
+                yours,
+                changes: owned("changes"),
+                changed: false,
+                skipped,
             });
         } else {
             if audit.is_none() {
@@ -162,6 +254,10 @@ fn answers(folder: &Path, session: &str) -> io::Result<Vec<Answer>> {
             }
         }
     }
+    let changed: std::collections::HashSet<_> = found.iter().filter_map(|answer| answer.changes.clone()).collect();
+    for answer in &mut found {
+        answer.changed = changed.contains(&answer.message);
+    }
     Ok(found)
 }
 
@@ -188,6 +284,10 @@ fn legacy(session: &str, message: &str, text: &Value, audit: &Value) -> Option<A
         call: None,
         cards: vec![],
         legacy: true,
+        yours: None,
+        changes: None,
+        changed: false,
+        skipped: false,
     };
     for entry in audit
         .as_array()
@@ -244,10 +344,25 @@ fn legacy(session: &str, message: &str, text: &Value, audit: &Value) -> Option<A
     Some(result)
 }
 
-fn show(row: &mut Value, answers: &[Answer]) {
+fn show(row: &mut Value, session: &str, answers: &[Answer]) {
     if row["type"] == "user" {
         if let Some(answer) = answers.iter().find(|answer| row["id"] == answer.message) {
-            row["metadata"]["kuvo"]["news"] = json!(answer.cards);
+            let kuvo = &mut row["metadata"]["kuvo"];
+            if answer.skipped {
+                // (A record of a card, as every other one turned down leaves.)
+                kuvo["proposal"] = json!({"id": answer.message, "kind": "question",
+                    "title": match answer.cards.as_slice() {
+                        [only] => only["title"].clone(),
+                        many => json!(format!("{} questions", many.len())),
+                    },
+                    "changes": [], "words": "Skipped"});
+                return;
+            }
+            // (For apps that don't draw it as the person's own words yet.)
+            kuvo["news"] = json!(answer.cards);
+            if let Some(yours) = &answer.yours {
+                kuvo["yourAnswer"] = as_said(session, answer, yours);
+            }
         }
         return;
     }
@@ -265,12 +380,21 @@ fn show(row: &mut Value, answers: &[Answer]) {
     let Some(parts) = row["content"].as_array_mut() else {
         return;
     };
+    let mut asked = Vec::new();
+    let mut lands = |answer: &Answer| {
+        if let Some(line) = answer.asked()
+            && !asked.iter().any(|each: &Value| each["answer"] == answer.message)
+        {
+            asked.push(json!({"line": line, "answer": answer.message}));
+        }
+    };
     parts.retain_mut(|part| {
         for answer in answers {
             if answer.turn.as_ref() != Some(&turn) {
                 continue;
             }
             if question_tool(part) && answer.call.as_ref().is_some_and(|call| part["id"] == *call) {
+                lands(answer);
                 return false;
             }
             if part["type"] != "text" {
@@ -282,6 +406,7 @@ fn show(row: &mut Value, answers: &[Answer]) {
                     && let Some(prefix) =
                         part["text"].as_str().and_then(|s| s.get(..start as usize))
                 {
+                    lands(answer);
                     if prefix.trim().is_empty() {
                         return false;
                     }
@@ -292,11 +417,16 @@ fn show(row: &mut Value, answers: &[Answer]) {
                 && let Some(text) = part["text"].as_str()
                 && legacy_copy(text, &answer.cards)
             {
+                lands(answer);
                 return false;
             }
         }
         true
     });
+    // (Where it was asked keeps one line, which shows the answer.)
+    if !asked.is_empty() {
+        row["metadata"]["kuvo"]["asked"] = json!(asked);
+    }
 }
 
 // The old adapter appended an exact second copy, including all the options.

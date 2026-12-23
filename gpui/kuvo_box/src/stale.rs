@@ -58,6 +58,26 @@ pub struct Line {
     pub title: Option<String>,
     #[serde(default)]
     pub detail: Option<String>,
+    /// How the computer's own page says it, where the box knows it's away.
+    #[serde(default)]
+    pub away: Option<Away>,
+}
+
+/// A computer that isn't answering, on its own page: under its name, and what to check.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Away {
+    pub line: String,
+    /// None: nothing is wrong (it's asleep).
+    #[serde(default)]
+    pub check: Option<Check>,
+}
+
+/// What to check of a computer that isn't answering, and the button that tries it now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Check {
+    pub title: String,
+    pub words: String,
+    pub retry: String,
 }
 
 fn yes() -> bool {

@@ -1,7 +1,7 @@
 //! MCP server settings, using the existing config, catalog and program routes.
 use super::pages::{computer_title, said};
 use super::*;
-use kuvo_agents::tool_relay::sign_ins;
+use kuvo_agents::{redact_credentials, tool_relay::{refers, sign_ins}};
 use crate::integrations::{
     mcp_setup::{command_line, command_words, server_setups, web_address},
     upgrade::{integration_catalog, integrations_file_for},
@@ -170,6 +170,19 @@ pub async fn read(ctx: &Context) -> Value {
     ));
     page("mcp", "MCP Servers", vec![card])
 }
+/// Where a server is: what's run and in which folder, or its address.
+fn destination(entry: &Value) -> [&Value; 4] {
+    ["type", "command", "cwd", "url"].map(|key| &entry[key])
+}
+/// Whether an entry has what can be a key: values only the person's own form shows, or a part of its
+/// command or address that's never said to an agent or is filled in as it starts.
+fn keeps_hidden(entry: &Value) -> bool {
+    let key = |text: &str| redact_credentials(text) != text;
+    ["headers", "environment", "oauth"].iter().any(|key| entry[key].as_object().is_some_and(|values| !values.is_empty()))
+        || refers(&entry["command"]) || refers(&entry["url"])
+        || key(str_of(&entry["url"])) || key(&command(entry))
+        || entry["command"].as_array().into_iter().flatten().any(|word| key(str_of(word)))
+}
 struct Checked {
     answer: Value,
     entry: Value,
@@ -192,6 +205,12 @@ async fn checked(
         vec!["command"]
     } {
         let setups = server_setups(str_of(&values[at]));
+        // (It would fill in the other fields, so what's saved isn't what an agent's card shows.)
+        if ctx.for_agent && !setups.is_empty() {
+            fields.push(json!({"id":at,"words":"Only the person can paste a server's setup text. Give its name, runs, and command or url each in its own field.","tone":"warning"}));
+            ready = false;
+            continue;
+        }
         if setups.len() > 1 {
             fields.push(json!({"id":at,"words":format!("This sets up {} servers ({}). Paste one server’s part at a time.",setups.len(),setups.iter().map(|s|s.name.as_deref().unwrap_or("unnamed")).collect::<Vec<_>>().join(", ")),"tone":"warning"}));
             ready = false;
@@ -363,13 +382,36 @@ async fn checked(
         entry.insert(field.into(), json!(kept));
     }
     entry.insert("codemode".into(), json!(values["codemode"] == true));
+    let entry = Value::Object(entry);
+    // A reference is filled in with a variable or a file of this computer as the server starts, so an
+    // agent gives none: neither as it wrote it nor as it would be saved. One that's there stays.
+    if ctx.for_agent {
+        for id in ["name", "command", "cwd", "url"] {
+            let had = if id == "command" { command(before) } else { str_of(&before[id]).to_owned() };
+            if (refers(&values[id]) && str_of(&values[id]) != had) || (refers(&entry[id]) && entry[id] != before[id]) {
+                ready = false;
+                fields.push(json!({"id":id,"words":"{env:…} and {file:…} fill in a variable or a file of this computer, which can be a key. Only the person adds those, in the app: Marketplace › MCP Servers. Leave them out.","tone":"warning"}));
+            }
+        }
+    }
+    // What's hidden from an agent stays where the person put it: it never goes to an address or a
+    // program the agent chose.
+    if ctx.for_agent && ready && keeps_hidden(before) && destination(&entry) != destination(before) {
+        ready = false;
+        fields.push(json!({"id":if remote {"url"} else {"command"},"words":format!(
+            "{} has something that can be a key: in its command or address, its headers, its environment variables or a sign-in of its own. It would go along to the new place, so only the person changes where it runs, and enters them again there: Marketplace › MCP Servers.",
+            name.unwrap_or("It")),"tone":"warning"}));
+    }
     let mut answer = json!({"ready":ready,"fields":fields});
+    if ctx.for_agent {
+        answer["saves"] = json!({"name":id,"url":entry["url"]});
+    }
     if let Some(fill) = fill {
         answer["values"] = fill;
     }
     Checked {
         answer,
-        entry: Value::Object(entry),
+        entry,
         id,
     }
 }
@@ -532,3 +574,17 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     }
     Err(no_action())
 }
+
+const SIGNS_IN: &str = "Only the person signs in to a server: Marketplace › MCP Servers.";
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub(super) const MARKS: &[Marked] = &[
+    asks("server-*", None),
+    asks("servers", Some("add")),
+    asks("server-*", Some("edit")),
+    asks("server-*", Some("remove")),
+    asks("server-*", Some("try-again")),
+    never("server-*", Some("sign-in"), SIGNS_IN),
+    never("server-*", Some("finish"), SIGNS_IN),
+    never("server-*", Some("open-sign-in"), SIGNS_IN),
+];

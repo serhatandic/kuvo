@@ -34,8 +34,8 @@ Open **Computers** and click **Add a Computer…** to add a Mac or Linux server 
 
 ## Uninstall
 
-Open **Settings**, pick the computer, then **Advanced**. Click **Remove Kuvo…**. On Windows you can also uninstall Kuvo from **Installed apps**. On Linux you can run `sh install.sh --uninstall` from the folder where you saved the installer.
+Open **Settings** and pick the computer. Choose **Remove…** from the **…** menu beside its name. On Windows you can also uninstall Kuvo from **Installed apps**. On Linux you can run `sh install.sh --uninstall` from the folder where you saved the installer.
 
-Choose **Remove Kuvo, Keep Data** to keep Kuvo's folder for a reinstall, or **Remove Kuvo & All Data** to erase it, including sessions, bots, the Vault and worktrees Kuvo made. Check the choice before you confirm. Your own project folders, coding agents and their sign-ins stay. On a Mac, quit Kuvo and move it from Applications to the Trash.
+Choose **Keep what Kuvo has there** to keep Kuvo's folder for a reinstall, or **Delete it too** to erase it, including sessions, bots, the Vault and worktrees Kuvo made. Check the choice before you confirm. Your own project folders, coding agents and their sign-ins stay. On a Mac, quit Kuvo and move it from Applications to the Trash.
 
 To remove another computer, see [Computers](/docs/computers/). For a rented sandbox, use **Cancel Sandbox…** on its page.

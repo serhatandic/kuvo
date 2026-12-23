@@ -50,3 +50,8 @@ pub fn page(clock: &Clock) -> Value {
     }
     made("clock", "Clock", vec![titled("clock", "Clock", vec![row])])
 }
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::does("time-zone", None),
+];

@@ -6,3 +6,4 @@ pub mod json;
 pub mod keys;
 pub mod mail;
 pub mod noise;
+pub mod page;

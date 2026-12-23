@@ -20,6 +20,11 @@ use std::error::Error;
 /// Try Again's words, its words while it's under way, and the words after it failed again.
 /// `short`, where given, is the line for a row that already names the computer and changes
 /// nothing ("Offline · data from 09:53").
+///
+/// `away`, for one this box knows is away, is how the computer's own page says it: `line` under its
+/// name ("Not answering since 14:05. This is how it was then."), and `check`, what to look at there
+/// with its button's words (`retry`); without `check` nothing is wrong with it. An older box says
+/// neither.
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     answers.routes.push(serde_json::from_value::<Route>(serde_json::json!({
         "route": "GET kuvo/computers/stale",
@@ -37,7 +42,11 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                     "retrying?": "string",
                     "tried?": "string",
                     "title?": "string",
-                    "detail?": "string"
+                    "detail?": "string",
+                    "away?": {"object": {
+                        "line": "string",
+                        "check?": {"object": {"title": "string", "words": "string", "retry": "string"}}
+                    }}
                 }}}
             }},
             "400": {"object": {"message": "string"}},

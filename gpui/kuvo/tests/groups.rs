@@ -103,6 +103,31 @@ fn a_chat_shows_who_wrote_each_message_and_whos_talking_now(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_bots_steps_open_and_close_with_their_count_kept_under_the_pointer(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    let chat = chat(&workspace, cx, "grp_launch");
+    cx.simulate_resize(size(px(1080.), px(520.)));
+    cx.run_until_parked();
+    chat.update(cx, |chat, cx| {
+        chat.list().scroll_by(px(-60.));
+        // (Clear of the composer.)
+        chat.list().scroll_by(px(90.));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(!chat.read_with(cx, |chat, _| chat.list().is_following()));
+    let before = bounds(cx, "steps-gm_l5").expect("Mira's count");
+    let height = |cx: &mut VisualTestContext| bounds(cx, "entry-gm_l5").expect("its message").size.height;
+    let closed = height(cx);
+    for opened in [true, false] {
+        cx.simulate_click(before.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(height(cx) > closed, opened);
+        assert_eq!(bounds(cx, "steps-gm_l5").map(|count| count.origin), Some(before.origin));
+    }
+}
+
+#[gpui::test]
 fn a_bot_that_left_the_chat_is_still_named_and_its_wrap_up_shows_the_parts(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     let chat = chat(&workspace, cx, "grp_design");
@@ -274,6 +299,21 @@ fn a_reply_that_comes_in_shows_under_its_bots_name(cx: &mut TestAppContext) {
     let last = chat.read_with(cx, |chat, _| chat.rows().last().map(|row| row.key().to_owned())).unwrap();
     assert!(shown(cx, &format!("author-{last}-Docs Keeper")));
     assert!(!shown(cx, "talking"), "its turn ended");
+}
+
+/// A group chat's reply reads as written round the items it names, as a conversation's does.
+#[gpui::test]
+fn an_item_named_in_bold_in_a_chat_leaves_it_bold(cx: &mut TestAppContext) {
+    const SAID: &str = "**Bot page (#234)** is next.";
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.work_item_fixture("wqi_234", json!({ "owner": "grp_launch", "title": "Dark mode", "status": "todo" }), None);
+    stand_in.work_queue_mention_fixture(SAID, json!([{ "start": 12, "end": 16, "number": 234 }]));
+    stand_in.group_says("grp_launch", "bot_docs", SAID);
+    let (workspace, cx) = open(cx, stand_in);
+    let chat = chat(&workspace, cx, "grp_launch");
+    assert!(shown(cx, "item-chip-234"), "the item's chip");
+    chat.update_in(cx, |chat, window, cx| assert!(chat.select_text("Bot page", "next.", window, cx)));
+    assert_eq!(chat.read_with(cx, |chat, _| chat.selected_text()), "Bot page #234 Dark mode is next.");
 }
 
 #[gpui::test]

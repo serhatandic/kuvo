@@ -15,7 +15,6 @@ use kuvo_box::BoxClient;
 use kuvo_ui::{Appearance, Theme};
 
 const NOW: f64 = 1_794_650_000_000.0;
-const ACCESSIBILITY: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 const SECOND: Duration = Duration::from_secs(1);
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -99,7 +98,7 @@ fn nothing_is_brought_up_over_the_main_window(cx: &mut TestAppContext) {
 }
 
 /// Settings › This Mac is where a permission is looked up and allowed after setting up: its row
-/// opens System Settings with the tile to drag beside it. One tile serves them all: put away once
+/// has its Kuvo open System Settings, with the tile to drag beside it. One tile serves them all: put away once
 /// the box says one's allowed, the same window shown again (where it was) for the next, and gone
 /// once none is left to add.
 #[gpui::test]
@@ -108,8 +107,8 @@ fn settings_this_mac_opens_the_permission_with_the_tile(cx: &mut TestAppContext)
     let (workspace, cx) = open(cx, stand_in.clone());
     this_mac(cx);
     assert!(shown(cx, "row-allows-screenRecording") && shown(cx, "row-allows-accessibility"));
-    click(cx, "row-allows-accessibility-open-system-settings");
-    assert_eq!(cx.opened_url().as_deref(), Some(ACCESSIBILITY));
+    click(cx, "row-allows-accessibility-allow");
+    assert_eq!(stand_in.computer().opened_panes, ["accessibility"]);
     let tile = heads_up(&workspace, cx).read_with(cx, |heads_up, _| heads_up.tile()).expect("the tile");
     assert_eq!(tile.read_with(cx, |tile, _| tile.bundle().clone()).unwrap().to_str(), Some(helper().as_str()));
     assert_eq!(heads_up(&workspace, cx).read_with(cx, |heads_up, _| heads_up.asking().map(str::to_owned)).as_deref(), Some("accessibility"));
@@ -125,15 +124,15 @@ fn settings_this_mac_opens_the_permission_with_the_tile(cx: &mut TestAppContext)
     wait(cx, 3 * SECOND);
     assert_eq!(cx.windows().len(), 2);
     // Screen Recording next: the same window, not a new one in a new place.
-    click(cx, "row-allows-screenRecording-open-system-settings");
+    click(cx, "row-allows-screenRecording-allow");
     assert_eq!(heads_up(&workspace, cx).read_with(cx, |heads_up, _| heads_up.tile()), Some(tile));
     assert_eq!(cx.windows().len(), 2);
     // The Files row can use the same tile to grant Full Disk Access.
     stand_in.set_permissions(|permissions| permissions.screen_recording = true);
     wait(cx, SECOND);
     assert!(!tile_open(&workspace, cx));
-    click(cx, "row-allows-fullDiskAccess-open-system-settings");
-    assert_eq!(cx.opened_url().as_deref(), Some("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"));
+    click(cx, "row-allows-fullDiskAccess-allow");
+    assert_eq!(stand_in.computer().opened_panes.last().map(String::as_str), Some("fullDiskAccess"));
     assert_eq!(heads_up(&workspace, cx).read_with(cx, |heads_up, _| heads_up.tile()), Some(tile));
     stand_in.set_permissions(|permissions| permissions.full_disk_access = true);
     wait(cx, SECOND);
@@ -173,7 +172,7 @@ fn the_helper_bundle_can_be_dragged_again_after_screen_recording_restarts_the_he
     let list = cx.add_window(|_, _| PermissionList::default());
     let mut list_cx = VisualTestContext::from_window(list.into(), cx);
     this_mac(cx);
-    click(cx, "row-allows-screenRecording-open-system-settings");
+    click(cx, "row-allows-screenRecording-allow");
     let tile = heads_up(&workspace, cx).read_with(cx, |heads_up, _| heads_up.tile()).expect("the tile");
     let mut tile_cx = VisualTestContext::from_window(tile.into(), cx);
     tile_cx.run_until_parked();
@@ -189,7 +188,7 @@ fn the_helper_bundle_can_be_dragged_again_after_screen_recording_restarts_the_he
     });
     wait(cx, SECOND);
     assert!(!tile_open(&workspace, cx));
-    click(cx, "row-allows-accessibility-open-system-settings");
+    click(cx, "row-allows-accessibility-allow");
     assert_eq!(heads_up(&workspace, cx).read_with(cx, |heads_up, _| heads_up.tile()), Some(tile));
     drag_icon(&mut tile_cx, &mut list_cx);
     let expected = ExternalDragPayload::Files(gpui::FileDragPaths::new([(helper().into(), true)]));

@@ -246,7 +246,7 @@ test("Cursor uses only native models for its custom roles and updates them on th
  try{
   cursor.seed(id,{model:"composer-2"});settings(cursor.home,"cursor/composer-2",{reviewer:definition("Review it.","Review."),research:definition("Research it.","Research.",{model:"anthropic/claude-haiku-4-5"}),fixer:definition("Fix it.","Fix.",{model:"cursor/composer-1"})});
   cursor.script("Check roles",{steps:[{type:"text-delta",text:"Checked."}]});await cursor.start();await cursor.prompt(id,"Check roles");await cursor.idles(id);
-  const made=()=>cursor.heard().filter(row=>row.op==="create"||row.op==="resume");const first=made().at(-1);assert.deepEqual(first.agents.reviewer.model,{id:"composer-2"});assert.equal(first.agents.research.model,"inherit");assert.deepEqual(first.agents.fixer.model,{id:"composer-1"});
+  const made=()=>cursor.heard().filter(row=>row.op==="create"||row.op==="resume");const first=made().at(-1);assert.deepEqual(first.agents.reviewer.model,{id:"composer-2",params:[{id:"reasoning_effort",value:"high"}]});assert.equal(first.agents.research.model,"inherit");assert.deepEqual(first.agents.fixer.model,{id:"composer-1"});
   await changeSettings(cursor,undefined,{});cursor.script("Check again",{steps:[{type:"text-delta",text:"Checked again."}]});await cursor.prompt(id,"Check again");await cursor.idles(id,2);
   assert.equal(made().length,2,JSON.stringify(made()));assert.ok(!made().at(-1).agents||Object.keys(made().at(-1).agents).length===0,JSON.stringify(made()));
  }finally{await cursor.close();}

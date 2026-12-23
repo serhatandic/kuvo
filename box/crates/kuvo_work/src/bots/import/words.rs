@@ -191,7 +191,7 @@ pub(super) fn nothing_new(plans: &[Plan], has_problems: bool, computer: &str) ->
 }
 
 /// A repeat as a person reads it: "Every day at 09:00", "Weekdays at 08:30", "Every 2 hours".
-pub(super) fn schedule(every: &str) -> String {
+pub(in crate::bots) fn schedule(every: &str) -> String {
     let (repeat, at) = every.split_once('@').unwrap_or((every, ""));
     let (day, time) = if at.len() > 4 {
         at.split_at(at.len() - 4)

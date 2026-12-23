@@ -4,6 +4,7 @@
 use std::{path::Path, sync::LazyLock};
 
 use kuvo_engine::BotEngine;
+use kuvo_store::message_origin::persons_word;
 use kuvo_services::{
     git::ProjectNames,
     vault::{VaultNeed, VaultWaiting},
@@ -16,8 +17,10 @@ use super::{
     mask::{masked, shows_all},
     words::{SENTENCE_LONGEST, one_sentence, permission_line, reason_words, short_words},
 };
-use crate::work::watch::turns::{summary_row_at_end, turn_in, written_by_you};
-
+use crate::work::watch::{
+    started_by,
+    turns::{summary_row_at_end, turn_in},
+};
 
 /// The events that can be news.
 pub const NEWS: &[&str] = &[
@@ -243,6 +246,9 @@ fn began_with(message: &Value) -> Began {
     if message["type"] != "user" {
         return Began::Follow;
     }
+    if persons_word(message) {
+        return Began::You;
+    }
     let text = message["text"].as_str().unwrap_or_default();
     let kuvo = &message["metadata"]["kuvo"];
     let wake = kuvo["wake"]["summary"]
@@ -251,27 +257,22 @@ fn began_with(message: &Value) -> Began {
     if wake || text.starts_with("[Wake-up]") {
         return Began::Own;
     }
-    if text.starts_with("[Message from ") || text.starts_with("[Work from ") {
+    if kuvo["questionAnswer"]["by"].is_string()
+        || text.starts_with("[Message from ")
+        || text.starts_with("[Work from ")
+    {
         return Began::Agent;
-    }
-    if text.starts_with("[The user ") || text.starts_with("[Decision changed]") {
-        return Began::You;
     }
     // A note the box wrote: who it's from.
     let note = &kuvo["note"];
     let from = match (note["from"].as_str(), note["line"].is_string()) {
         (Some(from), true) => Some(from),
-        _ if text.starts_with("[The user answered] ") => Some("Your answer"),
         _ if SESSION_NEWS.is_match(text) => Some("Its sessions"),
-        _ if note.is_object() => Some("Kuvo Code"),
         _ => None,
     };
     match from {
-        Some("Your answer") => Began::You,
         Some("Its sessions") => Began::Follow,
-        Some(_) => Began::Own,
-        None if written_by_you(message) => Began::You,
-        None => Began::Own,
+        _ => Began::Own,
     }
 }
 
@@ -299,19 +300,25 @@ pub fn turn_for(messages: &[Value], whole: bool) -> Began {
     kinds.last().copied().unwrap_or(Began::You)
 }
 
-/// NOTIFY_RULE: whether a reply is news for you. A reply to you is; one to another agent, or of
-/// the session's own accord, isn't. What it left running or started coming back is, in a
-/// conversation of yours (not a bot's, nor one an agent started), and so is a turn whose start is
-/// out of reach there.
+/// Whether the turn that just ended (`rows`, newest first) answered you, in a conversation
+/// another agent started: as the box noted when it ended (`time.replied`, your dot's too), which
+/// is all you're told of it but what it asks you. None for any other conversation.
+fn another_agents_reply(session: &Value, rows: &[Value]) -> Option<bool> {
+    if is_bot(session) || started_by(session).is_none() {
+        return None;
+    }
+    let ended = rows.iter().find(|row| row["type"] == "idle").and_then(|row| row["time"]["created"].as_u64());
+    Some(ended.is_some() && session["time"]["replied"].as_u64() == ended)
+}
+
+/// NOTIFY_RULE: whether a reply is news for you, in a conversation of yours or a bot's own
+/// (`another_agents_reply` for one an agent started). A reply to you is; one to another agent,
+/// or of the session's own accord, isn't. What it left running or started coming back is, in a
+/// conversation of yours, and so is a turn whose start is out of reach there.
 pub fn answers_you(began: Began, session: &Value) -> bool {
     match began {
         Began::You => true,
-        Began::Follow | Began::Unknown => {
-            !is_bot(session)
-                && session["metadata"]["kuvo"]["startedBy"]
-                    .as_str()
-                    .is_none_or(str::is_empty)
-        }
+        Began::Follow | Began::Unknown => !is_bot(session),
         Began::Agent | Began::Own => false,
     }
 }
@@ -529,7 +536,8 @@ impl News<'_> {
         }
         extra.insert("request".to_owned(), ask["id"].clone());
         extra.insert("always".to_owned(), json!("0"));
-        let body = format!("{}.", masked(title));
+        let title = masked(title);
+        let body = if title.ends_with('?') { title } else { format!("{title}.") };
         let notice = self.about(&shown, "permission", body, extra, false, "Kuvo Code");
         Some(asked_in(notice, ask["group"].as_str(), ask["groupName"].as_str()))
     }
@@ -615,6 +623,10 @@ impl News<'_> {
                     return None;
                 }
                 let (rows, whole) = self.latest_turn(id).await;
+                let answered = another_agents_reply(&ended, &rows);
+                if answered == Some(false) {
+                    return None;
+                }
                 let plain = |body: &str| {
                     self.about(
                         &ended,
@@ -644,7 +656,9 @@ impl News<'_> {
                         format!("Stopped with an error: {reason}")
                     }));
                 }
-                if summary == Some("completed") || !answers_you(turn_for(&rows, whole), &ended) {
+                if summary == Some("completed")
+                    || !answered.unwrap_or_else(|| answers_you(turn_for(&rows, whole), &ended))
+                {
                     return None;
                 }
                 // What it said first, in a sentence.
@@ -704,9 +718,7 @@ mod tests {
             Began::Unknown
         );
         let mine = json!({ "metadata": {} });
-        let started = json!({ "metadata": { "kuvo": { "startedBy": "ses_a" } } });
         assert!(answers_you(Began::Unknown, &mine));
-        assert!(!answers_you(Began::Follow, &started));
         assert!(!answers_you(Began::Own, &mine));
     }
 

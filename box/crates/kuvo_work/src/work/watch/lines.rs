@@ -108,7 +108,10 @@ impl Work {
         let reply = reply.unwrap_or_else(|| "(It ended without a reply.)".into());
         let left = match running {
             [] => String::new(),
-            running => format!("\n(Still running: {}. See Activity to stop it.)", running.join(", ")),
+            running => format!(
+                "\n(Still running: {}. You'll get its final report once that ends. See Activity to stop it.)",
+                running.join(", ")
+            ),
         };
         format!("[Session finished] {named}{}:\n{reply}{left}", self.since_line(session))
     }
@@ -125,7 +128,7 @@ impl Work {
         let named = self.named_of(session);
         let when = match resume {
             kuvo_engine::LimitResume::Reset(at) => kuvo_engine::reset_time(&self.home, *at),
-            kuvo_engine::LimitResume::Check => None,
+            kuvo_engine::LimitResume::Check | kuvo_engine::LimitResume::WentOn => None,
         };
         let when = when.map(|time| format!(" at {time}")).unwrap_or_default();
         format!("[Session paused] {named} reached its usage limit. It will continue automatically when the limit resets{when}. You'll get its report when it finishes.")

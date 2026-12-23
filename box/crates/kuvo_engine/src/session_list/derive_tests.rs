@@ -536,7 +536,7 @@ async fn a_bots_own_conversation_and_its_delegated_work_are_distinct() {
         "metadata":{"kuvo":{"bot":"bot_lead"}}
     })));
     stand.write(header("ses_work", "Work", "/work/app", json!({
-        "metadata":{"kuvo":{"by":{"bot":"bot_lead"},"startedBy":"ses_lead"}}, "userFollows":true
+        "metadata":{"kuvo":{"by":{"bot":"bot_lead"},"startedBy":"ses_lead"}}
     })));
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand);
     let list = LocalSessions::start(engine);

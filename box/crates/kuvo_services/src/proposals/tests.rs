@@ -6,6 +6,8 @@ use kuvo_server::Caller;
 struct Shelf {
     note: Mutex<String>,
     refuses: Mutex<Option<&'static str>>,
+    /// What the shelf is called now, where that has changed.
+    called: Mutex<Option<&'static str>>,
 }
 
 impl ProposalKind for Shelf {
@@ -13,6 +15,9 @@ impl ProposalKind for Shelf {
         Box::pin(async move {
             let was = self.note.lock().unwrap().clone();
             Ok(View {
+                named: self.called.lock().unwrap().map(|name| Named {
+                    title: format!("Save on {name}?"), declined: format!("Not saved on {name}."), declined_words: "Not saved".into(),
+                }),
                 line: Some("A note".into()),
                 verb: Some("Save".into()),
                 changes: vec![Change {
@@ -31,12 +36,23 @@ impl ProposalKind for Shelf {
 
     fn apply<'a>(&'a self, payload: &'a Value, answer: Answer) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async move {
+            let text = answer.edited.get("note").map_or_else(|| payload["note"].as_str().unwrap(), String::as_str);
+            answer.keep.payload(json!({ "note": text }))?;
             if let Some(why) = *self.refuses.lock().unwrap() {
                 return Err(Refusal::new(StatusCode::CONFLICT, why));
             }
-            let text = answer.edited.get("note").map_or_else(|| payload["note"].as_str().unwrap(), String::as_str);
             *self.note.lock().unwrap() = text.to_owned();
             Ok(Done { line: "You saved the note.".into(), words: "Saved.".into(), title: None, open: None, told: "Saved.".into() })
+        })
+    }
+
+    fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
+        Box::pin(async move {
+            if let Some(why) = *self.refuses.lock().unwrap() {
+                return Err(Refusal::new(StatusCode::CONFLICT, why));
+            }
+            *self.note.lock().unwrap() = payload["was"].as_str().unwrap().to_owned();
+            Ok(Done { line: "You undid the note.".into(), words: "Undone.".into(), title: None, open: None, told: "Undone.".into() })
         })
     }
 }
@@ -152,6 +168,50 @@ async fn an_answer_to_older_values_is_not_taken() {
 }
 
 /// A card stays when it can't be saved, and across a restart; turned down, nothing is saved.
+/// #6621: a proposal never outlives who made it.
+#[tokio::test]
+async fn gone_with_its_conversation_or_bot() {
+    let desk = Desk::new();
+    desk.propose("Milk").await;
+    let bots = Asker { session: "ses_a".into(), bot: Some("bot_a".into()), ..Asker::default() };
+    let draft = Draft {
+        kind: "note", key: "note:bot".into(), title: "Save the bot's note?".into(), declined: "Not saved.".into(),
+        declined_words: "Not saved".into(), quiet: false, reason: None, payload: json!({ "note": "Bread" }),
+    };
+    desk.proposals.propose(bots, draft).await.unwrap();
+    desk.proposals.forget_session("ses_b");
+    assert_eq!(desk.cards().await.len(), 2);
+    desk.proposals.forget_session("ses_a");
+    assert_eq!(desk.cards().await.iter().map(|card| &card["title"]).collect::<Vec<_>>(), ["Save the bot's note?"], "a bot's conversation may be moving");
+    desk.proposals.forget_bot("bot_a");
+    assert!(desk.cards().await.is_empty() && desk.proposals.waiting().borrow().is_empty());
+    assert!(Proposals::new(desk._home.path()).waiting().borrow().is_empty());
+}
+
+/// Nobody's work depends on one, so it ends by itself, and Show Again starts its time over.
+#[tokio::test]
+async fn left_for_three_days_it_ends_and_can_be_shown_again() {
+    let desk = Desk::new();
+    let id = desk.propose("Milk").await.id;
+    assert_eq!(desk.proposals.offers()[0]["id"], id.as_str());
+    assert_eq!(desk.proposals.asks(&id).await.as_deref(), Some("Save the note?"));
+    let left = now_ms() + LIFE;
+    desk.proposals.end_left(left - 60_000).await;
+    assert_eq!(desk.cards().await.len(), 1);
+    desk.proposals.end_left(left).await;
+    assert!(desk.cards().await.is_empty() && desk.proposals.offers().is_empty() && desk.proposals.next_end().is_none());
+    let kept = desk.proposals.kept().remove(0).answered.unwrap();
+    assert!(kept.left && !kept.accepted);
+    assert_eq!(kept.line, "Save the note?: not saved, no answer in 3 days.");
+    assert_eq!((&kept.card["words"], &kept.card["again"]), (&json!("Not saved: no answer in 3 days"), &json!("Show Again")));
+
+    desk.proposals.reopen("ses_a", &id).unwrap_or_else(|_| panic!("it opens again"));
+    desk.proposals.end_left(left - 60_000).await;
+    let card = desk.cards().await.remove(0);
+    desk.answer(&card, ExternalDecision::Once, saw(&card)).await.unwrap();
+    assert_eq!(desk.note(), "Milk");
+}
+
 #[tokio::test]
 async fn kept_until_answered() {
     let desk = Desk::new();
@@ -181,4 +241,71 @@ async fn kept_until_answered() {
     desk.answer(&card, ExternalDecision::Once, saw(&card)).await.unwrap();
     assert_eq!(desk.note(), "Milk");
     assert_eq!(desk.proposals.reopen("ses_a", id).unwrap_err().status(), StatusCode::NOT_FOUND);
+}
+
+/// Cut short, what the person said yes to is what the card is from then on, also after a restart.
+#[tokio::test]
+async fn cut_short_it_stays_what_was_said_yes_to() {
+    let desk = Desk::new();
+    desk.propose("Milk").await;
+    let card = desk.cards().await.remove(0);
+    *desk.shelf.refuses.lock().unwrap() = Some("Cut short.");
+    let mut given = saw(&card);
+    given["edited"] = json!({ "note": "Oats" });
+    assert_eq!(desk.answer(&card, ExternalDecision::Once, given).await, Err(StatusCode::CONFLICT));
+    let desk = Desk { proposals: Proposals::new(desk._home.path()), ..desk };
+    desk.proposals.register("note", desk.shelf.clone());
+    let card = desk.cards().await.remove(0);
+    assert_eq!(card["proposal"]["changes"][0]["now"], "Oats");
+    *desk.shelf.refuses.lock().unwrap() = None;
+    desk.answer(&card, ExternalDecision::Once, saw(&card)).await.unwrap();
+    assert_eq!(desk.note(), "Oats");
+}
+
+/// The card, its notice and what's said once it's turned down all use the name it has now.
+#[tokio::test]
+async fn named_as_it_is_now() {
+    let desk = Desk::new();
+    let id = desk.propose("Milk").await.id;
+    *desk.shelf.called.lock().unwrap() = Some("the door");
+    let card = desk.cards().await.remove(0);
+    assert_eq!((&card["title"], &card["shown"]["title"]), (&json!("Save on the door?"), &json!("Save on the door?")));
+    assert_eq!(desk.proposals.asks(&id).await.as_deref(), Some("Save on the door?"));
+    desk.answer(&card, ExternalDecision::Reject, saw(&card)).await.unwrap();
+    let kept = desk.proposals.kept().remove(0).answered.unwrap();
+    assert_eq!((kept.line.as_str(), &kept.card["title"]), ("Not saved on the door.", &json!("Save on the door?")));
+}
+
+#[tokio::test]
+async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
+    let desk = Desk::new();
+    *desk.shelf.note.lock().unwrap() = "new".into();
+    let changed = desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
+        kind: "note",
+        title: "The note".into(),
+        words: "Changed.".into(),
+        changes: Vec::new(),
+        open: None,
+        payload: json!({ "was": "old" }),
+    }).unwrap();
+    let id = changed["id"].as_str().unwrap();
+    assert_eq!(changed["undo"], "Undo");
+    assert!(desk.cards().await.is_empty(), "nothing waits for an answer");
+    let undo = async |session: &str| desk.proposals.undo(session, id).await.map_err(|refusal| refusal.status());
+
+    assert_eq!(undo("ses_b").await, Err(StatusCode::NOT_FOUND));
+    *desk.shelf.refuses.lock().unwrap() = Some("Changed since.");
+    assert_eq!(undo("ses_a").await, Err(StatusCode::CONFLICT));
+    *desk.shelf.refuses.lock().unwrap() = None;
+    assert_eq!(undo("ses_a").await, Ok(()), "a refusal leaves it to try again");
+    assert_eq!(*desk.shelf.note.lock().unwrap(), "old");
+    assert_eq!(undo("ses_a").await, Err(StatusCode::NOT_FOUND));
+
+    // It goes with its conversation.
+    desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
+        kind: "note", title: "The note".into(), words: "Changed.".into(), changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
+    }).unwrap();
+    assert_eq!(desk.proposals.undos().len(), 1);
+    desk.proposals.forget_session("ses_a");
+    assert!(desk.proposals.undos().is_empty());
 }

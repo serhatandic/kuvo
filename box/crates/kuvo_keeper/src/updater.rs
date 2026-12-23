@@ -994,7 +994,10 @@ impl Updater {
             &home.run().join("keeper-updater-owner"),
             &serde_json::to_vec(&owner)?,
         )?;
-        updater.run(lock, env.clone()).await;
+        tokio::select! {
+            () = updater.run(lock, env.clone()) => {},
+            () = crate::silence::watch_shell_kept(home) => {},
+        }
         release_ownership(home)
     }
 

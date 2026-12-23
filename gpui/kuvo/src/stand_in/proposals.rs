@@ -21,6 +21,10 @@ pub enum Proposal {
     ByHand,
     /// Something that isn't a skill: a setting.
     Setting,
+    /// One that deletes, with nothing to set.
+    SettingDelete,
+    /// One that can't be done any more.
+    SettingGone,
 }
 
 fn field(key: &str, title: &str, style: &str, now: &str) -> Value {
@@ -48,7 +52,12 @@ pub fn ask(which: Proposal, session: &str) -> Value {
     let patch = "@@ -12,3 +12,4 @@\n 1. Open the preview and sign up with a new email.\n-2. Compare the bundle's size with the last release. Say so if it grew by more than 5%.\n+2. Compare the bundle's size with the last release. Say so if it grew by more than 2%.\n 3. Write the release notes in three lines, in plain words.\n+4. Ask before you tag. Never push a tag yourself.\n";
     let texts = || vec![field("name", "Name", "title", "Release checklist"), field("description", "Used when", "text", USED), field("instructions", "Instructions", "markdown", RELEASE)];
     match which {
-        Proposal::New => base("Release checklist", "New skill", "Add Skill", texts()),
+        Proposal::New => {
+            let mut card = base("Release checklist", "New skill", "Add Skill", texts());
+            card["proposal"]["edit"] = json!("Edit Text");
+            card["shown"] = json!({ "note": "Every agent on your computers can use it." });
+            card
+        }
         Proposal::Change | Proposal::Since => {
             let mut card = base("Release checklist", "What changes", "Save", vec![
                 same(field("name", "Name", "title", "Release checklist")), same(field("description", "Used when", "text", USED)),
@@ -79,11 +88,26 @@ pub fn ask(which: Proposal, session: &str) -> Value {
             card
         }
         Proposal::Setting => {
-            let mut card = base("Approvals", "Change a setting", "Change", vec![
-                json!({ "key": "approval", "title": "New sessions", "style": "line", "was": "Ask first", "now": "Full access", "editable": false }),
+            let mut card = base("Permissions", "Setting on Studio", "Change", vec![
+                json!({ "key": "value", "title": "New sessions start in", "style": "line", "was": "Ask First", "now": "Accept Edits", "editable": false }),
             ]);
             card["proposal"]["kind"] = json!("setting");
-            card["proposal"]["warning"] = json!("Agents in new sessions will run commands without asking you.");
+            card["proposal"]["reason"] = json!("You asked to stop being asked about every edit.");
+            card
+        }
+        Proposal::SettingDelete | Proposal::SettingGone => {
+            let mut card = base("Storage › 14 archived sessions › Delete", "Delete 14 archived sessions? · Studio", "Delete Sessions", vec![]);
+            card["proposal"]["kind"] = json!("setting");
+            if matches!(which, Proposal::SettingGone) {
+                card["proposal"].as_object_mut().expect("a proposal").remove("accept");
+                card["proposal"]["line"] = json!("Setting on Studio");
+                card["proposal"]["note"] = json!("There are no archived sessions left to delete.");
+                card["shown"] = json!({ "title": "Delete 14 archived sessions?", "line": "On Studio" });
+            } else {
+                card["proposal"]["destructive"] = json!(true);
+                card["shown"] = json!({ "title": "Delete 14 archived sessions?", "line": "On Studio" });
+                card["proposal"]["warning"] = json!("Their conversations are deleted from Studio. This can’t be undone.");
+            }
             card
         }
     }
@@ -142,6 +166,19 @@ impl State {
 }
 
 impl StandIn {
+    /// The open proposal of `session` ends by itself, as its box ends one left for three days, and the
+    /// chat goes on.
+    pub fn offer_left(&self, session: &str, now: f64) {
+        let mut state = self.state();
+        let card = state.asks.get_mut(session).expect("its asks").remove(0);
+        let mut kept = record(&card, false, &Value::Null);
+        kept["words"] = json!("Not added: no answer in 3 days");
+        state.proposals_kept.insert(card["id"].as_str().expect("its id").to_owned(), card);
+        state.messages.entry(session.to_owned()).or_default().push(json!({ "type": "synthetic", "id": "msg_skill_left", "time": { "created": now - 20_000. },
+            "text": "Release checklist: not added, no answer in 3 days.", "metadata": { "kuvo": { "notice": true, "proposal": kept } } }));
+        state.told(session, Followed::Asks);
+    }
+
     /// `session` as a chat in which its agent proposed `which`, and it waits.
     pub fn proposing(&self, session: &str, which: Proposal, now: f64) {
         let (asked, said) = match which {
@@ -149,7 +186,8 @@ impl StandIn {
             Proposal::Change | Proposal::Since => ("Last time you pushed the tag yourself. And 5% is too much, make it 2.", "Both are in the skill now, once you save it."),
             Proposal::Theirs => ("The design skill keeps inventing colors. Ours are in theme.css.", "It tells agents to pick an accent color. I'd have it use yours instead."),
             Proposal::ByHand => ("I want to fix a line in the release skill myself.", "Here it is."),
-            Proposal::Setting => ("Stop asking me about every command in new sessions.", "That's one setting."),
+            Proposal::Setting => ("Stop asking me about every edit in new sessions.", "That's one setting."),
+            Proposal::SettingDelete | Proposal::SettingGone => ("The disk is almost full. What can go?", "Your archived sessions take 4.2 GB."),
         };
         let mut state = self.state();
         state.messages.insert(session.to_owned(), vec![
@@ -157,7 +195,7 @@ impl StandIn {
             json!({ "type": "assistant", "id": "msg_skill_a", "time": { "created": now - 88_000., "completed": now - 30_000. }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": said }] }),
             json!({ "type": "idle", "id": "msg_skill_i", "time": { "created": now - 30_000. }, "outcome": "succeeded" }),
         ]);
-        state.asks.insert(session.to_owned(), vec![ask(which, session)]);
+        state.asks.insert(session.to_owned(), vec![super::shown::complete(session, 0, ask(which, session))]);
         state.told(session, Followed::Asks);
     }
 

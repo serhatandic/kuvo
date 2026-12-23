@@ -691,3 +691,22 @@ fn a_provider_being_read_again_keeps_its_confirmed_row() {
         assert_eq!(again["busy"], "Checking…");
     }
 }
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::does("*", Some("checkUpdates")),
+    super::marks::does("*", Some("rename")),
+    super::marks::asks("*", Some("startAgents")),
+    super::marks::asks("*", Some("install")),
+    super::marks::asks("*", Some("update")),
+    super::marks::asks("*", Some("updateAll")),
+    super::marks::asks("*", Some("earlyOn")),
+    super::marks::asks("*", Some("earlyOff")),
+    super::marks::asks("*", Some("goBack")),
+    super::marks::asks("*", Some("disconnect")),
+    super::marks::asks("*", Some("signOut")),
+    super::marks::asks("*", Some("remove")),
+    super::marks::never("*", Some("signIn"), "Only the person signs in: Settings › Accounts."),
+    super::marks::never("*", Some("signInAgain"), "Only the person signs in: Settings › Accounts."),
+    super::marks::never("*", Some("addAnother"), "Only the person signs in: Settings › Accounts."),
+];

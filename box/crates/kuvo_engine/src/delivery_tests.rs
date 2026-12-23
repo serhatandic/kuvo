@@ -1390,3 +1390,25 @@ async fn a_message_sent_while_the_agents_are_briefly_unreachable_goes_once_they_
     assert_eq!(agents.took.load(Ordering::SeqCst), 1);
     assert_eq!(agents.line.lock().unwrap().len(), 1, "{:?}", agents.line.lock().unwrap());
 }
+
+/// What a computer's page says waits for it: only what's still here, and only for that computer.
+#[tokio::test]
+async fn messages_kept_for_a_computer_are_counted_until_they_are_with_it() {
+    let other = Answering::new(&[Answers::NotNow]);
+    let (home, dispatcher) = held_for(other.clone());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    assert!(engine.waiting_messages().await.is_empty());
+    for (count, id) in ["msg_one", "msg_two"].into_iter().enumerate() {
+        hold(&dispatcher, id, "Later").await;
+        assert_eq!(engine.waiting_messages().await, std::collections::HashMap::from([(other_key(), count + 1)]));
+    }
+    other.answer(Answers::Takes);
+    other.computers_changed();
+    for _ in 0..400 {
+        if engine.waiting_messages().await.is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("they went, and are still counted: {:?}", engine.waiting_messages().await);
+}

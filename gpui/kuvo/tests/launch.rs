@@ -14,7 +14,7 @@ use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
 use kuvo::launch::{Attached, Launch, Opens, Said, Stage};
 use kuvo::stand_in::first_run::Scenario;
 use kuvo::stand_in::{Replies, StandIn};
-use kuvo::this_kuvo::{STOPPED_AFTER, Stands};
+use kuvo::this_kuvo::{ASKS_EVERY, SILENT_AFTER, STOPPED_AFTER, Stands};
 use kuvo_box::install::stand_in::Bundle;
 use kuvo_box::install::{Installer, OnlyAttaches, Progress, Step, Verb};
 use kuvo_ui::{Appearance, Theme};
@@ -858,8 +858,7 @@ fn settings_shows_nothing_old_while_this_mac_s_kuvo_is_stopped(cx: &mut TestAppC
         assert!(!shown(cx, &format!("settings-computer-{key}-standing")), "{key}: nothing of how it stood");
     }
     let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Settings).unwrap().read(cx).computers_page().unwrap().clone());
-    let old = |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.said("setup-update").is_some());
-    assert!(!old(cx), "the update it last spoke of isn't drawn");
+    assert!(page.read_with(cx, |page, _| page.said("notice-update").is_none()), "the update it last spoke of isn't drawn");
 
     // Started from the page, everything's read again.
     bundle.says("new", None, 0, &[r#"{"result":"nothing","verdict":"ours","started":true,"status":{}}"#]);
@@ -870,4 +869,93 @@ fn settings_shows_nothing_old_while_this_mac_s_kuvo_is_stopped(cx: &mut TestAppC
     wait(cx, Duration::from_secs(1));
     assert!(opened(&launch, cx));
     assert!(!shown(cx, "kuvo-stopped") && !shown(cx, "settings-computers-unchecked"));
+}
+
+/// Kuvo here runs and gives no answer: what keeps it starts it again by itself, so it's said only
+/// once that didn't help. Restart Kuvo ends that one, and is back once the next one answers.
+#[gpui::test]
+fn a_kuvo_that_hangs_is_said_once_it_stays_so_and_restarted_from_the_card(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, here, box_here, launch, cx) = running(cx, made.path());
+    // Two minutes of silence, and an answer: started again by itself, and nothing was said.
+    box_here.set_hung(true);
+    wait(cx, SILENT_AFTER - 2 * ASKS_EVERY);
+    assert_eq!(stands(&launch, cx), Stands::Running);
+    box_here.set_hung(false);
+    wait(cx, ASKS_EVERY);
+    box_here.set_hung(true);
+    wait(cx, SILENT_AFTER - 2 * ASKS_EVERY);
+    assert!(stands(&launch, cx) == Stands::Running && !shown(cx, "fleet-card"));
+    wait(cx, 3 * ASKS_EVERY);
+    assert_eq!(stands(&launch, cx), Stands::Silent);
+    assert!(shown(cx, "fleet-card") && shown(cx, "fleet-chip-warning") && shown(cx, "fleet-here-start"));
+
+    // It can't be ended: why, and the same again. (That its process runs doesn't take that away.)
+    let before = verbs(&bundle).len();
+    bundle.says("restart", None, 1, &[r#"{"result":"failed","message":"It can’t be stopped."}"#]);
+    click(cx, "fleet-here-start");
+    wait(cx, Duration::from_secs(20));
+    assert_eq!(stands(&launch, cx), Stands::Failed { why: "It can’t be stopped.".into(), download: None });
+    assert_eq!(verbs(&bundle)[before..], ["restart"]);
+
+    // Ended, the next one is waited for as a start is.
+    here.stops();
+    bundle.says("restart", None, 0, &[r#"{"result":"done"}"#]);
+    let before = verbs(&bundle).len();
+    click(cx, "fleet-here-start");
+    assert_eq!(stands(&launch, cx), Stands::Starting);
+    assert_eq!(verbs(&bundle)[before..], ["restart", "status", "new"]);
+    assert!(shown(cx, "fleet-chip-spinner") && !shown(cx, "fleet-here-start"));
+    box_here.set_hung(false);
+    here.answers(&box_here);
+    wait(cx, Duration::from_secs(1));
+    assert_eq!(stands(&launch, cx), Stands::Running);
+    assert!(!shown(cx, "fleet-chip-warning") && !shown(cx, "fleet-here-ways"));
+}
+
+/// One that brings its data over says so, and is never offered a restart in the middle of it.
+#[gpui::test]
+fn a_kuvo_that_brings_data_over_says_so_and_isnt_restarted(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, _here, box_here, launch, cx) = running(cx, made.path());
+    let moving = OURS.replacen('{', r#"{"moving":true,"#, 1);
+    bundle.says("status", None, 0, &[&moving]);
+    box_here.set_hung(true);
+    wait(cx, SILENT_AFTER + ASKS_EVERY);
+    assert_eq!(stands(&launch, cx), Stands::Moving);
+    assert!(shown(cx, "fleet-chip-spinner") && !shown(cx, "fleet-here-start"));
+    // It hangs after all; and between that and the press it began again.
+    bundle.says("status", None, 0, &[OURS]);
+    wait(cx, SILENT_AFTER + ASKS_EVERY);
+    assert_eq!(stands(&launch, cx), Stands::Silent);
+    bundle.says("restart", None, 0, &[r#"{"result":"nothing","moving":true}"#]);
+    let before = verbs(&bundle).len();
+    click(cx, "fleet-here-start");
+    assert_eq!(stands(&launch, cx), Stands::Moving);
+    assert_eq!(verbs(&bundle)[before..], ["restart"]);
+    box_here.set_hung(false);
+    wait(cx, ASKS_EVERY);
+    assert_eq!(stands(&launch, cx), Stands::Running);
+}
+
+/// While a new release is put in place, its silence isn't said; one whose process goes is back as
+/// any restart is.
+#[gpui::test]
+fn a_kuvo_silent_for_an_update_or_ended_meanwhile_isnt_said_to_hang(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, here, box_here, launch, cx) = running(cx, made.path());
+    bundle.says("status", None, 0, &[OURS_SWITCHING]);
+    box_here.set_hung(true);
+    wait(cx, SILENT_AFTER * 2);
+    assert!(stands(&launch, cx) == Stands::Running && !shown(cx, "fleet-card"));
+    bundle.says("status", None, 0, &[OURS]);
+    wait(cx, SILENT_AFTER + ASKS_EVERY);
+    assert_eq!(stands(&launch, cx), Stands::Silent);
+    stops(&here, &box_here);
+    wait(cx, Duration::from_secs(2));
+    assert_eq!(stands(&launch, cx), Stands::Away);
+    box_here.set_hung(false);
+    runs(&here, &box_here);
+    wait(cx, Duration::from_secs(4));
+    assert_eq!(stands(&launch, cx), Stands::Running);
 }

@@ -104,7 +104,8 @@ pub enum Tone {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Action {
     /// `update`: each of `providers`' programs; `updateAll`: every program with a newer version;
-    /// `getEarly`: each of `providers`' programs to its newest early version, this once.
+    /// `getEarly`: each of `providers`' programs to its newest early version, this once; `look`:
+    /// asks again.
     pub id: &'static str,
     pub label: &'static str,
     pub providers: Vec<String>,
@@ -115,6 +116,10 @@ pub struct Action {
 pub struct Line {
     pub tone: Tone,
     pub title: String,
+    /// The same in two or three words, where there's nothing to act on: for beside a refresh
+    /// button.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub short: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -125,7 +130,12 @@ pub struct Line {
 
 impl Line {
     fn new(tone: Tone, title: impl Into<String>) -> Self {
-        Self { tone, title: title.into(), detail: None, since: None, action: None }
+        Self { tone, title: title.into(), short: None, detail: None, since: None, action: None }
+    }
+
+    /// A look that brought nothing: `short` and when that was.
+    fn nothing(short: &'static str, at: u64) -> Self {
+        Self { short: Some(short), ..Self::new(Tone::Quiet, format!("{short}. Checked {{ago}}.")).since(at) }
     }
 
     fn detail(mut self, detail: impl Into<String>) -> Self {
@@ -246,6 +256,10 @@ impl Facts {
         Action { id: "update", label, providers: vec![self.provider.clone()] }
     }
 
+    fn look_action(&self) -> Action {
+        look_again(vec![self.provider.clone()])
+    }
+
     fn rest(&self) -> Line {
         match self.listed_at {
             Some(at) => Line::new(Tone::Quiet, "Checked {ago}").since(at),
@@ -297,6 +311,7 @@ impl Facts {
                 None => format!("Couldn’t ask {name}"),
             };
             let mut line = Line::new(Tone::Warning, title);
+            line.action = Some(self.look_action());
             if looked.updated_to.is_some() {
                 return line.detail("It didn’t list its models");
             }
@@ -339,9 +354,13 @@ impl Facts {
             return line;
         }
         match self.version() {
-            Version::Newest | Version::None => Line::new(Tone::Quiet, "Nothing new. Checked {ago}.").since(at),
-            Version::Unknown => Line::new(Tone::Quiet, "No new models. Checked {ago}.").since(at),
-            Version::Unasked => Line::new(Tone::Plain, "No new models").detail(format!("Couldn’t check for a newer {name}")),
+            Version::Newest | Version::None => Line::nothing(NOTHING_NEW, at),
+            Version::Unknown => Line::nothing(NO_NEW_MODELS, at),
+            Version::Unasked => {
+                let mut line = Line::new(Tone::Plain, NO_NEW_MODELS).detail(format!("Couldn’t check for a newer {name}"));
+                line.action = Some(self.look_action());
+                line
+            }
         }
     }
 
@@ -364,6 +383,13 @@ enum Version {
     /// Asked, and its installer doesn't say which is newest.
     Unknown,
     Unasked,
+}
+
+const NOTHING_NEW: &str = "Nothing new";
+const NO_NEW_MODELS: &str = "No new models";
+
+fn look_again(providers: Vec<String>) -> Action {
+    Action { id: "look", label: "Try Again", providers }
 }
 
 fn new_words(names: &[&str]) -> String {
@@ -469,17 +495,20 @@ pub(crate) fn together(facts: &[Facts]) -> Option<Lines> {
         } else {
             (silent.len() < looked.len()).then(|| "No new models from the others".into())
         };
+        line.action = Some(look_again(silent.iter().map(|one| one.provider.clone()).collect()));
         line
     } else {
         let unasked: Vec<_> = looked.iter().copied().filter(|one| matches!(one.version(), Version::Unasked)).collect();
         if unasked.is_empty() {
             let known = looked.iter().all(|one| !matches!(one.version(), Version::Unknown));
-            Line::new(Tone::Quiet, if known { "Nothing new. Checked {ago}." } else { "No new models. Checked {ago}." }).since(at)
+            Line::nothing(if known { NOTHING_NEW } else { NO_NEW_MODELS }, at)
         } else {
-            Line::new(Tone::Plain, "No new models").detail(several(&unasked, |one| format!("Couldn’t check for a newer {one}"), |count| format!("Couldn’t check {count} agents for updates")))
+            let mut line = Line::new(Tone::Plain, NO_NEW_MODELS).detail(several(&unasked, |one| format!("Couldn’t check for a newer {one}"), |count| format!("Couldn’t check {count} agents for updates")));
+            line.action = Some(look_again(unasked.iter().map(|one| one.provider.clone()).collect()));
+            line
         }
     };
-    line.action = update;
+    line.action = update.or(line.action);
     said(line, Some(at))
 }
 

@@ -9,6 +9,7 @@ use std::sync::mpsc::Sender;
 
 use serde_json::{Value, json};
 
+use kuvo_box::background::FINISHED_FIRST;
 use kuvo_protocol::approval;
 
 /// This computer's modes, as its box keeps them (`kuvo/approval`); what they're called and which
@@ -55,6 +56,22 @@ pub struct WorkBars {
     pub work_followers: HashMap<u64, Sender<String>>,
     /// When each bot's work last changed.
     pub work_changed: BTreeMap<String, f64>,
+    /// It's from before older rows could be read: it counts only those it lists.
+    pub counts_listed: bool,
+    /// Older rows can't be read now.
+    pub pages_fail: bool,
+}
+
+/// `rows` after the last a client has (`before=<ms>.<session>`), `time` being each one's place, the
+/// latest first: a page of `most`, and whether there are more.
+pub fn page(rows: &[Value], time: &str, before: Option<&str>, most: usize) -> (Vec<Value>, bool) {
+    let place = |row: &Value| (row[time].as_f64().unwrap_or_default() as u64, row["session"].as_str().unwrap_or_default().to_owned());
+    let before = before.and_then(|said| said.split_once('.')).map(|(at, session)| (at.parse().unwrap_or(0), session.to_owned()));
+    let mut left: Vec<Value> = rows.iter().filter(|row| before.as_ref().is_none_or(|before| place(row) < *before)).cloned().collect();
+    left.sort_by_key(|row| std::cmp::Reverse(place(row)));
+    let more = left.len() > most;
+    left.truncate(most);
+    (left, more)
 }
 
 /// What a bot's own conversation's feed carries of its work: its sessions at work, and those that
@@ -103,7 +120,27 @@ impl WorkBars {
         if work.get("finished").is_none() {
             work["finished"] = json!(finished);
         }
-        self.with_subagent_rows(work, bot_rows)
+        let mut work = self.with_subagent_rows(work, bot_rows);
+        let all = work["finished"].as_array().cloned().unwrap_or_default();
+        let (listed, more) = page(&all, "started", None, FINISHED_FIRST);
+        if more {
+            // (Its line counts them all; an older box's only those it lists, as the app does.)
+            if !self.counts_listed && work["activity"]["line"].is_null() {
+                let count = |state: &str| work["activity"]["sessions"].as_array().into_iter().flatten().filter(|row| row["subagent"] != true && row["state"] == state).count();
+                let of = kuvo_protocol::section_lines::Sessions { working: count("working"), asking: count("asking"), ended: all.len(),
+                    away: work["activity"]["lastSeenSessions"].as_array().map_or(0, Vec::len),
+                    failed: all.iter().filter(|row| row["state"] == "failed" && row["acknowledged"] != true).count(),
+                    ..Default::default()
+                };
+                let line = kuvo_protocol::section_lines::sessions(of, 0.).0;
+                if !work["activity"].is_object() {
+                    work["activity"] = json!({ "working": 0, "asking": 0, "sessions": [] });
+                }
+                work["activity"]["line"] = json!(line);
+            }
+            work["finished"] = json!(listed);
+        }
+        work
     }
 
     /// `work` with its activity: the bot's sessions at work (`bot_rows`), those it was given, then its
