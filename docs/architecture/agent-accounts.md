@@ -100,7 +100,8 @@ maker's installer. Antigravity is Google's `agy` CLI, run as `agy acp --gemini-d
 - **By itself:** agents update themselves as they run; afterwards the box says "Codex updated to 0.x".
   OpenCode is updated by the box.
 - **By itself, early versions too:** the agents that have early versions (Claude Code, Codex, Grok) get
-  those as well, which the box downloads into its own store (`program_updates::Early`).
+  those as well, which the box downloads into its own store (`program_updates::Early`). One taken
+  back to its normal version is `except`: it stays there until an early one is asked for again.
 - One notice per version, kept until updated or dismissed. The box checks each installed agent's
   newest version as accounts are read and daily, words the notices and keeps them in
   `<agents home>/update-notices.json` (PROTOCOL.md "Notifications"). The bell follows

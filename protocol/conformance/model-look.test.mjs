@@ -432,7 +432,7 @@ for (const kind of early) {
       };
 
       const row = await now("1.0.0");
-      await shown((chip, offers) => !chip && offers.includes("earlyOn") && !offers.includes("goBack"));
+      await shown((chip, offers) => !chip && !offers.includes("goBack"));
       assert.deepEqual([row.earlyVersions, row.early, row.goBack], [false, undefined, undefined]);
       const offered = await box.press(kind.provider);
       assert.deepEqual([offered.action?.id, offered.action?.providers], ["getEarly", [kind.provider]], JSON.stringify(offered));
@@ -473,7 +473,8 @@ for (const kind of early) {
       await choose("back");
       const normal = await now("1.0.0");
       assert.deepEqual([normal.earlyVersions, normal.early, normal.goBack], [false, undefined, undefined]);
-      await shown((chip, offers) => !chip && offers.includes("earlyOn") && !offers.includes("goBack"));
+      await shown((chip, offers) => !chip && !offers.includes("goBack"));
+      assert.equal((await page("GET")).value, "early", "The others still get theirs.");
       assert.ok(!npm.asked.some(url => url.endsWith(".tgz")), JSON.stringify(npm.asked));
       runs();
       await turn("ses_normal");
@@ -486,11 +487,11 @@ for (const kind of early) {
   });
 }
 
-test("an agent with no early versions has none to turn on", { timeout }, async () => {
+test("an agent with no early versions has none to take", { timeout }, async () => {
   const agent = await scriptedAcp({ names: ["agy"], grok: false });
   agent.env.KUVO_TEST_NPM_REGISTRY = offline;
   try {
-    const answer = await request(await agent.start(), "POST", "kuvo/agents/early-versions", { provider: acpProviders.agy, do: "on" }, headers);
+    const answer = await request(await agent.start(), "POST", "kuvo/agents/early-versions", { provider: acpProviders.agy, do: "get" }, headers);
     assert.equal(answer.status, 404, answer.text);
   } finally {
     await agent.close();

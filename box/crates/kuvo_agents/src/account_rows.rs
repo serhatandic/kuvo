@@ -30,7 +30,7 @@ use crate::{
         notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves, THEMSELVES},
         store,
     },
-    removed::{AgentList, EARLY},
+    removed::{EarlyVersions, EARLY},
     resident::ResidentAgents,
     roster::Entry,
 };
@@ -863,16 +863,6 @@ impl AccountRows {
         self.0.updates.update_all(|program| self.pressed(program)).await
     }
 
-    /// `provider`'s early versions turned on or off here. On, its newest one is asked for: it's
-    /// offered as any newer version is. Off, the one in use stays until the normal one reaches it.
-    pub fn set_early_versions(&self, provider: &Provider, on: bool) -> Result<(), Refused> {
-        let entry = self.with_early_versions(provider)?;
-        AgentList::early_versions(&self.0.home.join("agents")).set(entry.account.kind, on)
-            .map_err(|error| Refused { status: 500, message: format!("Kuvo couldn’t save that: {error}") })?;
-        self.check_again(Some(&provider.to_string()));
-        Ok(())
-    }
-
     /// The early version `provider`'s agent is on, and the normal one to go back to, as last read.
     pub fn early_version(&self, provider: &str) -> Option<(String, Option<String>)> {
         let program = Provider::parse(provider)?.kind.name();
@@ -881,8 +871,8 @@ impl AccountRows {
         Some((value.installed.clone()?, value.normal.clone()))
     }
 
-    /// That account's agent taken to its newest early version, this once, or back to the computer's
-    /// own program, which also turns early versions off. Answered as it starts.
+    /// That account's agent taken to its newest early version, or back to the computer's own
+    /// program, where it stays also while the agents get early versions. Answered as it starts.
     pub fn move_to(&self, provider: &Provider, target: Target) -> Result<Vec<String>, Refused> {
         let entry = self.with_early_versions(provider)?;
         let program = entry.account.kind.name();
@@ -890,10 +880,8 @@ impl AccountRows {
         if self.0.updates.is_updating(program) {
             return Err(Refused { status: 409, message: format!("{} is updating. Try again when it’s done.", entry.account.kind.display_name()) });
         }
-        if target == Target::Normal {
-            AgentList::early_versions(&self.0.home.join("agents")).set(entry.account.kind, false)
-                .map_err(|error| Refused { status: 500, message: format!("Kuvo couldn’t save that: {error}") })?;
-        }
+        EarlyVersions::at(&self.0.home.join("agents")).keep_from(entry.account.kind, target == Target::Normal)
+            .map_err(|error| Refused { status: 500, message: format!("Kuvo couldn’t save that: {error}") })?;
         self.pressed(program);
         drop(self.0.updates.update_to(Arc::new(entry), target));
         Ok(vec![program.into()])

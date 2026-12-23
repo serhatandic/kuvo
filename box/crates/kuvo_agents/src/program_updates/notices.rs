@@ -17,7 +17,7 @@ use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::removed::AgentList;
+use crate::removed::EarlyVersions;
 use super::{Maintenance, UpdateResult, compare_versions, lock, now_ms};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,7 +189,7 @@ pub fn agents_update_themselves(home: &Path) -> bool {
 
 /// How the coding agents get new versions here, as Settings › Updates says it.
 pub fn agent_updates(home: &Path) -> AgentUpdates {
-    match (agents_update_themselves(home), AgentList::early_versions(&home.join("agents")).has_all()) {
+    match (agents_update_themselves(home), EarlyVersions::at(&home.join("agents")).chosen()) {
         (false, _) => AgentUpdates::Asks,
         (true, false) => AgentUpdates::Itself,
         (true, true) => AgentUpdates::Early,
@@ -197,7 +197,7 @@ pub fn agent_updates(home: &Path) -> AgentUpdates {
 }
 
 pub fn choose_agent_updates(home: &Path, chosen: AgentUpdates) -> std::io::Result<()> {
-    let early = || AgentList::early_versions(&home.join("agents")).set_all(chosen == AgentUpdates::Early);
+    let early = || EarlyVersions::at(&home.join("agents")).choose(chosen == AgentUpdates::Early);
     let themselves = chosen != AgentUpdates::Asks;
     // (Whoever reads between the two finds the one before or the one chosen, never a third.)
     if themselves {
@@ -610,7 +610,7 @@ mod tests {
             choose_agent_updates(home.path(), chosen).unwrap();
             assert_eq!(agent_updates(home.path()), chosen);
             assert_eq!(agents_update_themselves(home.path()), chosen != AgentUpdates::Asks);
-            assert_eq!(AgentList::early_versions(&home.path().join("agents")).has(crate::accounts::AgentKind::Grok), chosen == AgentUpdates::Early);
+            assert_eq!(EarlyVersions::at(&home.path().join("agents")).has(crate::accounts::AgentKind::Grok), chosen == AgentUpdates::Early);
         }
     }
 

@@ -225,8 +225,6 @@ pub(crate) fn register(
         async move {
             let provider = provider(Some(&call.body.provider))?;
             match call.body.field_do.as_str() {
-                "on" => rows.set_early_versions(&provider, true),
-                "off" => rows.set_early_versions(&provider, false),
                 "get" => rows.move_to(&provider, Target::Early).map(drop),
                 "back" => rows.move_to(&provider, Target::Normal).map(drop),
                 _ => return Err(Refusal::new(http::StatusCode::BAD_REQUEST, "This version of Kuvo can’t do that.")),

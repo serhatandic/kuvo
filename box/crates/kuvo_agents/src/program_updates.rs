@@ -36,7 +36,7 @@ use kuvo_os::{
 };
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
-use crate::{accounts::AgentKind, removed::AgentList};
+use crate::{accounts::AgentKind, removed::{EarlyVersions, Removed}};
 pub use releases::Build;
 pub(crate) use releases::node_platform;
 pub use versions::compare_versions;
@@ -87,7 +87,7 @@ impl Early {
             kind,
             tags,
             build: build?,
-            on: AgentList::early_versions(&home.join("agents")).has(kind),
+            on: EarlyVersions::at(&home.join("agents")).has(kind),
         })
     }
 }
@@ -946,7 +946,7 @@ async fn take_early(definition: &Definition, before: Maintenance, temporary: &Pa
         let (early, version) = (early.clone(), version.clone());
         tokio::task::spawn_blocking(move || {
             // (Taken out of Kuvo while it was downloaded.)
-            if AgentList::at(&early.home.join("agents")).has(early.kind) {
+            if Removed::at(&early.home.join("agents")).has(early.kind) {
                 return Err(io::Error::other("The agent was removed."));
             }
             store::take_early(&early.home, early.kind.name(), &version, &early.build.entry, |folder| {
