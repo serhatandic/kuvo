@@ -978,6 +978,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             "oauth" if self.source.ends_with("/account_rows.rs") => (1, "button"),
             "key" if self.source.ends_with("/account_rows.rs") => (0, "button"),
             "with_button" if self.source.starts_with(PAGES) => (2, "button"),
+            "titled" if self.source.starts_with(PAGES) => (1, "heading"),
             "Some"
                 if self.source.ends_with("/app_menu.rs") && self.function == "title_bar_items" =>
             {

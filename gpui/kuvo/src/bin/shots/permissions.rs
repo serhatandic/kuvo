@@ -35,6 +35,13 @@ const SHOTS: &[Shot] = &[
     shot("unread"),
     shot("reading"),
     shot("cant-be-read"),
+    ("full-access", SIZE, &[(530., 330.)]),
+    ("on-studio-mini", SIZE, &[(1058., 395.)]),
+    ("different", SIZE, &[(585., 450.)]),
+    ("its-menu", SIZE, &[(1058., 570.)]),
+    ("add", SIZE, &[(600., 702.)]),
+    ("add-kinds", SIZE, &[(600., 702.), (760., 330.)]),
+    ("not-saved", SIZE, &[(530., 265.)]),
 ];
 
 /// The page as `state` has it; `start`: the mode sessions start in.
@@ -71,6 +78,7 @@ fn stands(state: &str) -> (Permissions, &'static str) {
                 rule("shell", "git status *", "allow"),
             ]);
         }
+        "not-saved" => page.unsaved = Some("The disk is full on this Mac.".into()),
         "by-hand" => page.rules = json!({ "shell": "ask" }),
         "unread" => page.unread = Some("The disk is full on this Mac.".into()),
         _ => {}

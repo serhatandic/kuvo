@@ -367,6 +367,9 @@ impl Settings {
                 if !fits_choice() {
                     return Some(refused(400, "Pick one of its choices."));
                 }
+                if let Some(why) = &self.permissions.unsaved {
+                    return Some(refused(400, why));
+                }
                 self.permissions.change(&mut self.approval, id, value.as_str().unwrap_or_default());
             }
             ("instructions", "instructions") => match value.as_str() {

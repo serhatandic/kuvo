@@ -36,6 +36,8 @@ pub struct Permissions {
     pub agents: Vec<Agent<'static>>,
     /// Why nothing could be read.
     pub unread: Option<String>,
+    /// Why nothing chosen can be saved.
+    pub unsaved: Option<String>,
 }
 
 pub const CLAUDE: Agent = Agent { name: "Claude Code", asks: Asks::EVERYTHING };
@@ -50,7 +52,7 @@ pub fn rule(action: &str, resource: &str, effect: &str) -> Value {
 
 impl Default for Permissions {
     fn default() -> Self {
-        Permissions { computers: Vec::new(), rules: json!([rule("shell", "git push *", "ask"), rule("shell", "npm test *", "allow")]), agents: vec![CLAUDE, CODEX], unread: None }
+        Permissions { computers: Vec::new(), rules: json!([rule("shell", "git push *", "ask"), rule("shell", "npm test *", "allow")]), agents: vec![CLAUDE, CODEX], unread: None, unsaved: None }
     }
 }
 

@@ -1613,12 +1613,12 @@ impl SettingsView {
                                 // box's) belongs under the heading before it, in that group's card;
                                 // first on its page, under the page's name.
                                 let own_heading = rows.first().is_some_and(|row| row.layout == rows::Layout::Heading);
-                                let in_card = rows.iter().any(|row| row.layout == rows::Layout::Beside);
+                                let in_card = rows.iter().any(|row| matches!(row.layout, rows::Layout::Beside | rows::Layout::Add));
                                 let separate_card = rows.first().is_some_and(|row| row.apart || matches!(row.account_layout, Some(rows::AccountLayout::Banner)));
                                 let (label, joins) = match label {
                                     label if !label.is_empty() || !words.is_empty() || own_heading || separate_card || !in_card => (label, false),
                                     _ => match items.last_mut() {
-                                        Some(Item::Row { row, last, .. }) if *last && row.layout == rows::Layout::Beside => {
+                                        Some(Item::Row { row, last, .. }) if *last && matches!(row.layout, rows::Layout::Beside | rows::Layout::Add) => {
                                             *last = false;
                                             (String::new(), true)
                                         }
@@ -1645,7 +1645,7 @@ impl SettingsView {
                                 }).collect() };
                                 // (A card's edges are its card rows': a heading, what's over the card
                                 // and a card of its own aren't in it.)
-                                let carded = |row: &Row| matches!(row.layout, rows::Layout::Beside | rows::Layout::Bare);
+                                let carded = |row: &Row| matches!(row.layout, rows::Layout::Beside | rows::Layout::Bare | rows::Layout::Add);
                                 let first = rows.iter().position(carded).filter(|_| !joins);
                                 let last = rows.iter().rposition(carded);
                                 items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: Some(ix) == first, last: Some(ix) == last }));
