@@ -191,17 +191,17 @@ impl MovesView {
 
     pub(crate) fn settings_picker(
         view: &Entity<Self>,
-        key: &str,
+        popover: gpui::SharedString,
+        trigger: impl IntoElement,
         computer: String,
         target: Target,
         source: Option<RemoteSource>,
         cx: &App,
-    ) -> AnyElement {
-        let trigger = crate::model_picker::setting_trigger(key, computer.clone());
+    ) -> PopoverMenu {
         let handle = view.read(cx).settings_menu.clone();
         let view = view.clone();
         PopoverMenu::new(
-            gpui::SharedString::from(format!("{key}-popover")),
+            popover,
             trigger,
             move |window, cx| {
                 Self::destination_menu(
@@ -215,8 +215,6 @@ impl MovesView {
             },
         )
         .with_handle(handle)
-        .align_right()
-        .into_any_element()
     }
 
     #[cfg(feature = "shots")]

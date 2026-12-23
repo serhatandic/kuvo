@@ -8,7 +8,7 @@
       "groupChats":[{
         "groupChat":{"host":"keyA","id":"group_chat_wait"},"hostName":"Studio","leader":"bot_ivy",
         "name":"New Group Chat","revision":1,"state":"awaitingPurpose","activityAt":1800000000000,
-        "activity":"Waiting for your first message","timeWords":"Now","unread":false,"freshness":"fresh"
+        "activity":"Waiting for your first message","timeWords":"Now","unread":false,"status":"Waiting for your first message","freshness":"fresh"
       }]
     },
     "candidates":{

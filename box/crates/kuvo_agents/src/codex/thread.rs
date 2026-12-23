@@ -124,6 +124,7 @@ enum Command {
 
 #[derive(Clone)]
 pub(super) struct Conversation {
+    pub(super) holder: Holder,
     commands: mpsc::Sender<Command>,
     /// The thread and the turn under way, for a steered message's receipt before it's sent.
     current: Arc<Plain<Option<(String, String, String)>>>,
@@ -132,7 +133,16 @@ pub(super) struct Conversation {
 }
 
 impl Conversation {
-    pub fn spawn(shared: Arc<Shared>, relay: Option<ToolRelay>, context: SessionContext) -> Self {
+    pub fn is_closed(&self) -> bool {
+        self.commands.is_closed()
+    }
+
+    pub fn spawn(
+        shared: Arc<Shared>,
+        relay: Option<ToolRelay>,
+        holder: Holder,
+        context: SessionContext,
+    ) -> Self {
         let (commands, receiver) = mpsc::channel(16);
         let (events_in, events) = mpsc::unbounded_channel();
         let busy = Arc::new(AtomicBool::new(false));
@@ -158,6 +168,7 @@ impl Conversation {
             context.background.clone(),
         );
         let conversation = Self {
+            holder,
             commands,
             current: current.clone(),
             _handed: handed.clone(),
@@ -165,7 +176,7 @@ impl Conversation {
         tokio::spawn(
             Actor {
                 shared,
-                holder: relay.as_ref().map_or(0, ToolRelay::allocate_holder),
+                holder,
                 relay,
                 own_turns: context.own_turns,
                 session: context.session_id,
@@ -612,6 +623,20 @@ fn lost_connection() -> TurnError {
     }
 }
 
+impl Drop for Actor {
+    fn drop(&mut self) {
+        // Also on unwind, without unregistering a reader that already took our place.
+        let mut routes = self.shared.routes();
+        if routes
+            .get(&self.session)
+            .is_some_and(|route| Arc::ptr_eq(&route.busy, &self.busy))
+        {
+            routes.remove(&self.session);
+            self.shared.note_activity();
+        }
+    }
+}
+
 impl Actor {
     async fn run(
         mut self,
@@ -659,8 +684,6 @@ impl Actor {
                 eprintln!("Codex conversation {}: {error}", self.session);
             }
         }
-        self.shared.routes().remove(&self.session);
-        self.shared.note_activity();
     }
 
     fn route(&self) {
@@ -1195,7 +1218,7 @@ impl Actor {
         let continuation = message
             .as_ref()
             .and_then(|(_, _, id)| id.as_ref())
-            .filter(|id| routine || id.starts_with("msg_ask_"))
+            .filter(|_| !reads.is_empty())
             .cloned();
         let request = match message {
             None => ("thread/compact/start", json!({ "threadId": native })),
@@ -1288,6 +1311,9 @@ impl Actor {
                             Some((native.clone(), turn.clone(), server.answer_source()));
                         if let Some(mut note) = turn_note.take() {
                             note["state"]["codexTurn"] = json!(turn);
+                            if !reads.is_empty() {
+                                note["state"]["startsWith"] = json!(reads);
+                            }
                             server.note_turn(&native, Some(note)).await;
                         }
                         if !reads.is_empty() {
@@ -1423,6 +1449,7 @@ impl Actor {
             if let Some(turn) = answer_turn(&history["thread"], &message) {
                 if let Some(state) = note.state.as_mut().and_then(Value::as_object_mut) {
                     state.insert("codexTurn".into(), json!(turn));
+                    state.insert("startsWith".into(), json!([message]));
                     let pending = state.remove("pendingAnswer").unwrap_or_default();
                     if let Some(cards) = pending.get("openCards") {
                         state.insert("openCards".into(), cards.clone());
@@ -1447,6 +1474,19 @@ impl Actor {
             *lock(&self.current) = Some((native.clone(), turn.clone(), server.answer_source()));
         }
         let mut lane = Lane::new(&id, &start.model, false);
+        // turn/start proves these messages were read even when Codex never echoes them.
+        // Replay that boundary before opening the continuation's first step.
+        if let Some(messages) = note.state.as_ref().and_then(|s| s["startsWith"].as_array()) {
+            for (i, message) in messages.iter().filter_map(Value::as_str).enumerate() {
+                lane.starts_with(message);
+                let read = if i == 0 { MessageRead::ReplayStart } else { MessageRead::Now };
+                sink.event(EventEnvelope {
+                    position: None,
+                    delivery: Delivery::Replay,
+                    event: TurnEvent::Message { id: message.into(), read },
+                }).await?;
+            }
+        }
         lane.start_step();
         let events = lane.take();
         self.active = Some(Active {
@@ -3179,15 +3219,15 @@ impl Actor {
         if thread["id"].as_str() != Some(&receipt.thread) {
             return Ok(None);
         }
+        // A typed reply can also start a new native turn. Check its client ID
+        // across the thread before treating the previous turn's end as refusal.
+        if answer_turn(thread, &receipt.message).is_some() {
+            return Ok(Some(true));
+        }
         if receipt.turn.is_empty() {
-            // A continuation starts a different native turn. Only its own
-            // client ID proves acceptance, never the previous turn's end.
-            return Ok(answer_turn(thread, &receipt.message).map(|_| true));
+            return Ok(None);
         }
         if receipt.message.starts_with("msg_ask_") {
-            if answer_turn(thread, &receipt.message).is_some() {
-                return Ok(Some(true));
-            }
             // thread/read crossed the holder's input fence: anything the
             // preceding controller could still write was handed off before
             // this request, or discarded with its fenced connection. The
@@ -3240,12 +3280,6 @@ impl Actor {
             .iter()
             .filter(|item| item["type"] == "userMessage")
             .collect();
-        if messages
-            .iter()
-            .any(|item| item["clientId"].as_str() == Some(&receipt.message))
-        {
-            return Ok(Some(true));
-        }
         // The tagged opener says this history keeps client IDs: an older Codex may take the ID and
         // ignore it, so its absence there proves nothing.
         let full = turn["itemsView"].is_null() || turn["itemsView"] == "full";

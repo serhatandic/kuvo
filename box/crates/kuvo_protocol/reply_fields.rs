@@ -414,7 +414,7 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
 /// `other`), whether something stands still for it (`waits`), since when (`at`), a `note` on what
 /// an answer does, when it ends by itself (`until`), and its buttons' words where it has no choices.
 /// `in` is the session that asks, where it shows in the conversation that started that one.
-const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","why?":"string","about":"string","waits":"bool","at?":"number",
+pub(super) const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","why?":"string","about":"string","waits":"bool","at?":"number",
     "from?":{"object":{"name":"string","provider?":"string","bot?":"string"}},"in?":{"object":{"session":"string","title":"string"}},"note?":"string","until?":"number","yes?":"string","no?":"string"}}"#;
 
 /// A proposal's card: what changes, as things are now, and the answers it takes. `accept` is
@@ -431,7 +431,7 @@ const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","why?":"stri
 /// read, for a client from before them): `picked` where the person can leave one out, and then the
 /// words of the yes for one of them, for two and so on are `accepts`. A row `made` says where it
 /// `open`s, one that `failed` why; its own `changes` are all it sets.
-const PROPOSAL: &str = r#"{"object":{"kind":"string","version":"string","line?":"string","reason?":"string",
+pub(super) const PROPOSAL: &str = r#"{"object":{"kind":"string","version":"string","line?":"string","reason?":"string",
     "look?":{"object":{"color":"string","shape":"string","face":"string"}},
     "accept?":"string","reject?":"string","edit?":"string","byHand?":"string","destructive":"bool","warning?":"string","note?":"string","holds?":"string",
     "changes":{"list":{"object":{"key":"string","title":"string","style":"string","was?":"string","now?":"string",

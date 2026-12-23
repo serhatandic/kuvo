@@ -286,6 +286,71 @@ impl Vault {
         }
     }
 
+    /// Synthetic states of the shared topic, using the same forms as the regular fixture.
+    pub fn topic(&mut self, state: &str) {
+        self.drawn(match state {
+            "many" => "many",
+            "empty" => "empty",
+            _ => "three",
+        });
+        match state {
+            "locked" => self.locked = true,
+            "detail" => self.access_list(2, false),
+            "away" => {
+                rows_mut(&mut self.page, &mut |row| {
+                    if row["title"] == "GitHub" {
+                        for action in row.get_mut("actions").and_then(Value::as_array_mut).into_iter().flatten() {
+                            action["can"] = json!({"why":"studio-mini holds this and is away. It can be changed once it’s back."});
+                        }
+                    }
+                });
+            }
+            _ => {}
+        }
+        self.page["notes"] = json!([]);
+        rows_mut(&mut self.page, &mut |row| {
+            if state == "waiting-bots" && row["id"] == "items" {
+                for action in row["add"]["menu"].as_array_mut().unwrap() {
+                    for field in action.get_mut("form").and_then(|f| f["fields"].as_array_mut()).into_iter().flatten() {
+                        if field["id"] == "who" {
+                            field.as_object_mut().unwrap().remove("many");
+                            field["choices"].as_array_mut().unwrap().retain(|choice| choice["id"] != "some");
+                        }
+                    }
+                }
+            }
+            if row["id"] == "pause" {
+                row["value"] = json!(state == "paused");
+            }
+            if row["id"] == "activity" {
+                row["folded"] = json!(true);
+                row["line"] = json!("Mira used GitHub yesterday at 18:42.");
+            }
+            if row["id"].as_str().is_some_and(|id| id.starts_with("item-")) {
+                row["aside"] = json!(match row["title"].as_str() {
+                    Some("GitHub") => "Mira, Scout",
+                    Some("GitHub Deploy Key") => "Everyone",
+                    _ => "My bots",
+                });
+            }
+        });
+        let mut status = match state {
+            "slow" => json!({"id":"activity-studio","kind":"status","title":"Activity on studio-mini","busy":"Reading…"}),
+            "failed" => {
+                json!({"id":"activity-studio","kind":"status","title":"Activity on studio-mini","tone":"warning","line":"The activity file couldn’t be opened."})
+            }
+            "asleep" => {
+                json!({"id":"activity-studio","kind":"status","title":"Activity on studio-mini","line":"This computer isn’t answering. Its activity isn’t listed."})
+            }
+            "refused" => {
+                json!({"id":"integration-notion-studio","kind":"open","integration":"notion","integrationComputer":"studio","title":"Notion refused Kuvo’s sign-in","line":"Agents can’t use it until you sign in again."})
+            }
+            _ => return,
+        };
+        status["revision"] = json!("sample");
+        self.page["groups"].as_array_mut().unwrap().push(json!({"id":"details","rows":[status]}));
+    }
+
     pub fn page(&self) -> Value {
         if self.locked { fixture()["locked"].clone() } else { self.page.clone() }
     }

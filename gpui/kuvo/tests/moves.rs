@@ -244,8 +244,8 @@ fn bot_move_from_other_computers_uses_the_bots_source(cx: &mut TestAppContext) {
     click(cx, "elsewhere-bot_mira");
     click(cx, "bot-chat-settings");
     click(cx, "bot-tab-settings");
-    assert!(cx.debug_bounds("bot-computer").is_some());
-    click(cx, "bot-computer-menu");
+    assert!(cx.debug_bounds("bot-lives-menu").is_some());
+    click(cx, "bot-lives-menu");
     assert!(cx.debug_bounds("menu-item-devbox").is_some());
     click(cx, "menu-item-Studio");
     click(cx, "move-go");
@@ -267,20 +267,19 @@ fn bot_move_settings_row_is_below_the_header(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1280.), px(1180.)));
     cx.run_until_parked();
     click(cx, "bot-bot_mira");
-    assert!(cx.debug_bounds("bot-computer-menu").is_none());
+    assert!(cx.debug_bounds("bot-lives-menu").is_none());
     click(cx, "bot-chat-settings");
-    assert!(cx.debug_bounds("bot-computer").is_none());
     click(cx, "bot-tab-settings");
     let chat = cx.debug_bounds("bot-chat").expect("Chat button");
     let row = cx
-        .debug_bounds("bot-computer")
+        .debug_bounds("bot-lives-menu")
         .expect("Computer settings row");
     assert!(row.center().y > chat.center().y);
-    click(cx, "bot-computer-menu");
+    click(cx, "bot-lives-menu");
     assert!(cx.debug_bounds("menu-item-This Mac").is_some());
     click(cx, "menu-item-This Mac");
     assert!(cx.debug_bounds("move-confirm").is_none());
-    click(cx, "bot-computer-menu");
+    click(cx, "bot-lives-menu");
     click(cx, "menu-item-MacBook Air");
     assert!(cx.debug_bounds("move-confirm").is_none());
     click(cx, "menu-item-Studio");

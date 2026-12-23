@@ -192,6 +192,12 @@ pub(crate) enum DraftRequest {
     Durable,
 }
 
+/// Whether `caller` is one of the person's own apps, on any of their computers and phones. An agent
+/// that calls a route itself is none.
+pub fn from_persons_app(caller: &Caller) -> bool {
+    author(caller).is_ok()
+}
+
 pub(crate) fn author(caller: &Caller) -> Result<String, Refusal> {
     match caller {
         Caller::Paired { pairing, .. } => {

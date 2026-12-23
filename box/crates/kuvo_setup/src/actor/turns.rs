@@ -145,6 +145,7 @@ impl Owner {
         let event = self.network.as_mut().map(|relay| &mut relay.events);
         let adding = !self.forwarding.jobs.is_empty();
         tokio::select! {
+            () = std::future::ready(()), if self.primary_bot_dirty => self.primary_bot_tick().await,
             command = self.rx.recv() => {
                 let Some(request) = command else { return false; };
                 self.request(request).await;

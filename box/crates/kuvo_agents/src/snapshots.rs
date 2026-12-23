@@ -196,6 +196,11 @@ impl Snapshots {
         }))
     }
 
+    /// Where the paths of `directory`'s trees start.
+    pub(crate) async fn top(&self, directory: &Path) -> io::Result<Option<PathBuf>> {
+        Ok(self.repository(directory).await?.map(|repo| repo.top))
+    }
+
     async fn lock(&self, store: &Path) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut stores = self.stores.lock().unwrap_or_else(|e| e.into_inner());
@@ -1021,14 +1026,33 @@ impl Snapshots {
     }
 
     /// Ensure the rollback tree really contains every affected file that is
-    /// here now. A file/directory transition is safe only if all the files
-    /// underneath the replaced path are also included in the edit.
+    /// here now.
     pub(crate) async fn check_edit_paths(
         &self,
         directory: &Path,
         tree: &str,
         paths: &[String],
     ) -> io::Result<()> {
+        if self.not_kept(directory, tree, paths, true).await?.is_empty() {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "A file to restore has changed in a way that isn't kept.",
+        ))
+    }
+
+    /// Those of `paths` that can't be put back from `tree`, the files as they are now, once
+    /// they're overwritten: ignored since, say, or another repository in their place.
+    pub(crate) async fn unkept(&self, directory: &Path, tree: &str, paths: &[String]) -> io::Result<Vec<String>> {
+        self.not_kept(directory, tree, paths, false).await
+    }
+
+    /// (`any`: the first is enough.)
+    async fn not_kept(&self, directory: &Path, tree: &str, paths: &[String], any: bool) -> io::Result<Vec<String>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
         let repo = self
             .repository(directory)
             .await?
@@ -1045,82 +1069,21 @@ impl Snapshots {
                 text.split_once('\t').map(|(_, path)| PathBuf::from(path))
             })
             .collect();
-        let selected: BTreeSet<PathBuf> = paths.iter().map(PathBuf::from).collect();
-        let conflict = || {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "A file to restore has changed in a way that isn't kept.",
-            )
-        };
-        let covered = |path: &Path| -> bool {
-            path.strip_prefix(&repo.top)
-                .ok()
-                .is_some_and(|relative| selected.contains(relative) && captured.contains(relative))
-        };
-        for name in paths {
-            let target = repo.scoped_path(name).ok_or_else(conflict)?;
-            // Walk root-first. Do not even inspect children through a replaced
-            // parent link, or into a nested repository.
-            let parents: Vec<_> = target
-                .ancestors()
-                .skip(1)
-                .take_while(|parent| *parent != repo.top)
-                .collect();
-            let mut replaced_parent = false;
-            for parent in parents.into_iter().rev() {
-                match parent.symlink_metadata() {
-                    Ok(meta) if !meta.is_dir() => {
-                        if !covered(parent) {
-                            return Err(conflict());
-                        }
-                        replaced_parent = true;
-                        break;
-                    }
-                    Ok(_) if parent.join(".git").symlink_metadata().is_ok() => {
-                        return Err(conflict());
-                    }
-                    Ok(_) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => break,
-                    Err(error) => return Err(error),
+        let mut selected: BTreeSet<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let mut unkept = Vec::new();
+        // (One that stays can be in the way of others.)
+        loop {
+            let mut found = Vec::new();
+            for name in paths.iter().filter(|name| selected.contains(Path::new(name.as_str()))) {
+                if !repo.keeps(name, &selected, &captured)? {
+                    found.push(name.clone());
+                    if any { return Ok(found) }
                 }
             }
-            if replaced_parent {
-                continue;
-            }
-            match target.symlink_metadata() {
-                Ok(meta) if meta.is_dir() => {
-                    let mut dirs = vec![target];
-                    while let Some(dir) = dirs.pop() {
-                        if dir.join(".git").symlink_metadata().is_ok() {
-                            return Err(conflict());
-                        }
-                        let mut any = false;
-                        for entry in fs::read_dir(dir)? {
-                            let entry = entry?;
-                            any = true;
-                            if entry.file_type()?.is_dir() {
-                                dirs.push(entry.path());
-                            } else if !covered(&entry.path()) {
-                                return Err(conflict());
-                            }
-                        }
-                        // Empty directories aren't captured by Git.
-                        if !any {
-                            return Err(conflict());
-                        }
-                    }
-                }
-                Ok(meta)
-                    if (!meta.is_file() && !meta.file_type().is_symlink()) || !covered(&target) =>
-                {
-                    return Err(conflict());
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+            if found.is_empty() { return Ok(unkept) }
+            for name in &found { selected.remove(Path::new(name)); }
+            unkept.extend(found);
         }
-        Ok(())
     }
 
     pub async fn restore(
@@ -1294,6 +1257,79 @@ impl Snapshots {
 }
 
 impl Repository {
+    /// Whether what's at `name` now, to be overwritten with the rest of `selected`, is all
+    /// `captured`. A file/directory transition is safe only if all the files underneath the
+    /// replaced path are also included.
+    fn keeps(&self, name: &str, selected: &BTreeSet<PathBuf>, captured: &BTreeSet<PathBuf>) -> io::Result<bool> {
+        let covered = |path: &Path| -> bool {
+            path.strip_prefix(&self.top)
+                .ok()
+                .is_some_and(|relative| selected.contains(relative) && captured.contains(relative))
+        };
+        let Some(target) = self.scoped_path(name) else { return Ok(false) };
+        // Walk root-first. Do not even inspect children through a replaced
+        // parent link, or into a nested repository.
+        let parents: Vec<_> = target
+            .ancestors()
+            .skip(1)
+            .take_while(|parent| *parent != self.top)
+            .collect();
+        let mut replaced_parent = false;
+        for parent in parents.into_iter().rev() {
+            match parent.symlink_metadata() {
+                Ok(meta) if !meta.is_dir() => {
+                    if !covered(parent) {
+                        return Ok(false);
+                    }
+                    replaced_parent = true;
+                    break;
+                }
+                Ok(_) if parent.join(".git").symlink_metadata().is_ok() => {
+                    return Ok(false);
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Err(error) => return Err(error),
+            }
+        }
+        if replaced_parent {
+            return Ok(true);
+        }
+        match target.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {
+                let mut dirs = vec![target];
+                while let Some(dir) = dirs.pop() {
+                    if dir.join(".git").symlink_metadata().is_ok() {
+                        return Ok(false);
+                    }
+                    let mut any = false;
+                    for entry in fs::read_dir(dir)? {
+                        let entry = entry?;
+                        any = true;
+                        if entry.file_type()?.is_dir() {
+                            dirs.push(entry.path());
+                        } else if !covered(&entry.path()) {
+                            return Ok(false);
+                        }
+                    }
+                    // Empty directories aren't captured by Git.
+                    if !any {
+                        return Ok(false);
+                    }
+                }
+            }
+            Ok(meta)
+                if (!meta.is_file() && !meta.file_type().is_symlink()) || !covered(&target) =>
+            {
+                return Ok(false);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(true)
+    }
+
     async fn seed_index(&self, roots: &Roots) -> io::Result<()> {
         let key = self.index.file_name().expect("index key").to_string_lossy();
         if !self.index.is_file()
@@ -1892,7 +1928,7 @@ fn nul<T: AsRef<str>>(paths: &[T]) -> Vec<u8> {
     bytes
 }
 
-fn canonical(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
     let path = std::fs::canonicalize(path)?;
     Ok(kuvo_os::platform::windows_conventional_path(&path).unwrap_or(path))
 }

@@ -11,9 +11,9 @@ pub const BOT: (&str, &str) = ("bot_mira", "ses_mira");
 pub const SESSION: &str = "ses_signup";
 
 /// Every case, by name.
-pub const CASES: [&str; 16] = [
+pub const CASES: [&str; 17] = [
     "busy", "one-command", "new", "at-rest", "waiting", "failed", "three", "forty", "long-titles", "two-pictures", "thirty-pictures", "away",
-    "near-limit", "wakes-late", "narrow", "thousands",
+    "near-limit", "wakes-late", "narrow", "thousands", "when-back",
 ];
 
 /// Whether `case` is a bot's conversation.
@@ -170,13 +170,22 @@ pub fn set(stand_in: &StandIn, case: &str, now: f64) {
         "session": format!("ses_case_subdone{ix}"), "title": "Read the shop's tests", "started": now - (ix as f64 + 3.) * HOUR, "ended": now - (ix as f64 + 2.) * HOUR,
         "state": "finished", "provider": if ix % 2 == 0 { "claude-code" } else { "codex-cli" },
     })).collect());
-    stand_in.set_bot_wakes(bot,
-        WAKES.iter().enumerate().map(|(ix, (summary, every, minutes))| {
-            let mut wake = json!({ "id": format!("case{ix}"), "due": (now + minutes * MINUTE) / 1000., "summary": summary, "cancelKey": format!("case{ix}") });
-            if let Some(every) = every { wake["every"] = json!(every); }
-            wake
-        }).collect(),
-        CHECKS.iter().enumerate().map(|(ix, (summary, every, minutes))| json!({ "letters": format!("c{ix}"), "next": (now + minutes * MINUTE) / 1000., "every": every, "summary": summary })).collect());
+    if case == "when-back" {
+        // One at a time of day, one that waits until you're back at a computer, and no checks.
+        let wake = |id: &str, due: f64, every: Option<&str>, summary: &str| json!({ "id": id, "due": due, "every": every, "summary": summary, "cancelKey": id });
+        stand_in.set_bot_wakes(bot, vec![
+            wake("daily", (now + 45. * MINUTE) / 1000., Some("1d"), "Check the staging error rate"),
+            wake("back", kuvo_protocol::display_words::WHEN_BACK as f64, None, "Ask which sign-up page to keep"),
+        ], Vec::new());
+    } else {
+        stand_in.set_bot_wakes(bot,
+            WAKES.iter().enumerate().map(|(ix, (summary, every, minutes))| {
+                let mut wake = json!({ "id": format!("case{ix}"), "due": (now + minutes * MINUTE) / 1000., "summary": summary, "cancelKey": format!("case{ix}") });
+                if let Some(every) = every { wake["every"] = json!(every); }
+                wake
+            }).collect(),
+            CHECKS.iter().enumerate().map(|(ix, (summary, every, minutes))| json!({ "letters": format!("c{ix}"), "next": (now + minutes * MINUTE) / 1000., "every": every, "summary": summary })).collect());
+    }
     outputs(stand_in, session_id, 41, if matches!(case, "busy" | "at-rest" | "narrow") { 14 } else { 0 }, 5., now);
     if let Some(title) = side {
         stand_in.add_side_chat(session_id, "ses_case_side", title, false, Vec::new(), now - 3. * HOUR);

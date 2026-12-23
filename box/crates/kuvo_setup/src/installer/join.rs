@@ -932,6 +932,13 @@ fn renew_standalone(
         // A released computer may have made new additions while alone. Its
         // candidate setup must retain these even if enrollment is interrupted.
         for (kind, entry) in previous_shared.known {
+            // Local settings are reported again under the new key. Copying their
+            // old address would make the next check see another computer's work.
+            if kind == SharedKind::SetupChoices && entry.value.as_object().is_some_and(|fields| {
+                crate::choices::only_own(fields, &standalone.position.primary)
+            }) {
+                continue;
+            }
             if matches!(
                 kind,
                 SharedKind::QueueLabels

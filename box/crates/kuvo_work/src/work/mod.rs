@@ -54,6 +54,7 @@ enum OpenAsk {
     Work(Value),
     /// What an agent proposes: no work depends on it, so its notice makes no sound.
     Offer(Value),
+    GroupChat(crate::group_chats::OpenAsk),
 }
 
 impl OpenAsk {
@@ -66,6 +67,7 @@ impl OpenAsk {
                 ask["session"].as_str().unwrap_or_default(),
                 ask["at"].as_i64().unwrap_or_default(),
             ),
+            Self::GroupChat(ask) => (&ask.id, ask.group_chat.id.as_str(), ask.at.min(i64::MAX as u64) as i64),
         }
     }
 }
@@ -112,6 +114,7 @@ pub struct Work {
     limits: Option<kuvo_services::usage::limits::Service>,
     resets: Option<kuvo_services::usage::resets::Resets>,
     work_asks: session_asks::WorkAsks,
+    group_chat_asks: crate::group_chats::OpenAsks,
     /// What agents propose for you to approve, and the skills they read and propose.
     proposing: Option<(kuvo_services::proposals::Proposals, std::sync::Arc<kuvo_services::marketplace::routes::MarketplaceService>)>,
     /// Whether its agents may suggest a bot.
@@ -149,6 +152,7 @@ impl Work {
             limits: None,
             resets: None,
             work_asks: session_asks::WorkAsks::new(home, settings.clone()),
+            group_chat_asks: Default::default(),
             proposing: None,
             suggestions: None,
             names: kuvo_services::git::ProjectNames::default(),
@@ -228,6 +232,15 @@ impl Work {
     pub fn with_work_asks(mut self, asks: session_asks::WorkAsks) -> Self {
         self.work_asks = asks;
         self
+    }
+
+    pub fn with_group_chat_asks(mut self, asks: crate::group_chats::OpenAsks) -> Self {
+        self.group_chat_asks = asks;
+        self
+    }
+
+    pub(crate) fn group_chat_asks(&self) -> &crate::group_chats::OpenAsks {
+        &self.group_chat_asks
     }
 
     /// Answers what its tools ask on the conversations' cards, for as long as what it gives is
@@ -333,6 +346,13 @@ impl Work {
         })))
     }
 
+    /// What the group chats kept here ask you, told the same way.
+    pub fn follow_group_chat_asks(&self) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(self.clone().tell_open_asks(self.group_chat_asks.waiting(), |open| {
+            open.values().flatten().cloned().map(OpenAsk::GroupChat).collect()
+        }))
+    }
+
     async fn tell_open_asks<T: Send + Sync>(
         self,
         mut waiting: tokio::sync::watch::Receiver<T>,
@@ -372,6 +392,7 @@ impl Work {
                         },
                         None => None,
                     },
+                    OpenAsk::GroupChat(ask) => Some(crate::notices::news::group_chat_notice(ask)),
                 };
                 if let Some(notice) = notice
                     && matches!(work.notices.keep_at(notice, false, at, |_| None), Some(Ok(_)))

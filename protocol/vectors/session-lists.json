@@ -463,11 +463,10 @@
       "updated": 2000
      },
      "ses_botmark": {
-      "kind": "project",
+      "kind": "bot",
       "directory": "/home/me/api",
       "created": 1991,
-      "updated": 2001,
-      "project": "/home/me/api"
+      "updated": 2001
      },
      "ses_botfolder": {
       "kind": "bot",
@@ -536,13 +535,10 @@
       "total": 0
      },
      "/home/me/api": {
-      "updated": 2001,
       "asking": 0,
       "working": 0,
-      "shown": [
-       "ses_botmark"
-      ],
-      "total": 1
+      "shown": [],
+      "total": 0
      },
      "/home/me/.kuvo-code/chats": {
       "asking": 0,
@@ -626,12 +622,6 @@
      ],
      "projects": [
       {
-       "directory": "/home/me/api",
-       "sessions": [
-        "ses_botmark"
-       ]
-      },
-      {
        "directory": "/home/me/notes",
        "sessions": [
         "ses_notchat"
@@ -672,6 +662,10 @@
       },
       {
        "directory": "/home/me/alpha",
+       "sessions": []
+      },
+      {
+       "directory": "/home/me/api",
        "sessions": []
       },
       {

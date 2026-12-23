@@ -50,6 +50,7 @@ pub fn value_words(row: &Value, value: &Value) -> Option<String> {
 }
 
 /// A computer as the page names it, and the models it offers (`offered` of `kuvo/setup/runs-on`).
+#[derive(Clone, Copy)]
 pub struct Offers<'a> {
     pub name: &'a str,
     pub here: bool,
@@ -128,6 +129,7 @@ pub enum Instead {
     PicksAgent,
     SubagentsUseTheirs,
     TitlesUseTheirs,
+    NothingSuggested,
 }
 
 impl Instead {
@@ -137,6 +139,7 @@ impl Instead {
             Self::PicksAgent => format!("Kuvo picks the agent{at}"),
             Self::SubagentsUseTheirs => format!("subagents{at} use the conversation’s model"),
             Self::TitlesUseTheirs => format!("titles{at} use the session’s model"),
+            Self::NothingSuggested => format!("nothing is suggested{at}"),
         }
     }
 }
@@ -268,6 +271,7 @@ mod tests {
         assert_eq!(cant_use_agent("codex-cli", &[at("mini", false), at("devbox", false)]).unwrap(), "mini and devbox can’t use it, so Kuvo picks the agent there.");
         assert_eq!(cant_use_agent("opencode", &[at("This Mac", true)]).unwrap(), "This Mac can’t use OpenCode, so Kuvo picks the agent here.");
         assert_eq!(cant_use_model("mistral/large", &[at("This Mac", true)], Instead::SubagentsUseTheirs).unwrap(), "This Mac can’t use it, so subagents here use the conversation’s model.");
+        assert_eq!(cant_use_model("mistral/large", &[at("This Mac", true)], Instead::NothingSuggested).unwrap(), "This Mac can’t use it, so nothing is suggested here.");
     }
 
     #[test]

@@ -896,6 +896,7 @@ case "$command" in
       [ ! -e "$bot/inbox/cancel/$l" ] || continue
       found=1
       every=${id#*-}; case "$every" in *-*) every=${every#*-}; every=" (every ${every%@*})";; *) every=;; esac
+      case "$id" in 9999999999-*-back) echo "$id  once the user is back  $(head -n 1 "$wake")"; continue ;; esac
       echo "$id  $(readable "${id%%-*}")$every  $(head -n 1 "$wake")"
     done
     for w in "$bot"/watches/*/ "$bot"/inbox/watches/*/; do

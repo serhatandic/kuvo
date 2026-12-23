@@ -19,6 +19,7 @@ fn choice_of(section: Section, row: &str, own: &str) -> Option<String> {
     let key = match (section, row) {
         (Section::Models, "new-model") => choices::MODEL,
         (Section::Models, "subagent-model") => choices::SUBAGENT_MODEL,
+        (Section::Models, "suggestion-model") => choices::SUGGESTION_MODEL,
         (Section::NewSessions, "agent") => choices::AGENT,
         (Section::NewSessions, "thinking") => choices::THINKING,
         (Section::Git, "branch-prefix") => choices::BRANCH_PREFIX,
@@ -142,6 +143,7 @@ fn named(key: &str) -> Option<&'static str> {
     Some(match key {
         choices::MODEL => "default model",
         choices::SUBAGENT_MODEL => "model for subagents",
+        choices::SUGGESTION_MODEL => "model for suggestions",
         choices::AGENT => "agent for new sessions",
         choices::THINKING => "thinking level",
         choices::PERMISSIONS => "permissions",
@@ -155,8 +157,20 @@ fn named(key: &str) -> Option<&'static str> {
     })
 }
 
+// The settings files can already reflect a local edit while the setup worker
+// still describes the previous value. Verify the value before naming its author.
+fn describes(section: Section, row: &Value, kept: &Value) -> bool {
+    let id = row["id"].as_str().unwrap_or_default();
+    if section == Section::Browser && id == "never" {
+        let Some(items) = row["items"].as_array() else { return false };
+        return items.iter().map(|item| &item["title"]).eq(kept.as_array().into_iter().flatten());
+    }
+    shown(section, id, kept).as_ref() == Some(&row["value"])
+}
+
 fn say(row: &mut Value, section: Section, key: &str, said: &Said, others: &Others, now: i64) {
     if let Some(waiting) = said.waiting.get(key) {
+        if !describes(section, row, &waiting.value) { return; }
         // (Its own counts here at once, and nowhere else.)
         // (A main computer that doesn't know of the choices leaves a change unanswered.)
         let updates = waiting.updates || others.main_is_older();
@@ -167,6 +181,9 @@ fn say(row: &mut Value, section: Section, key: &str, said: &Said, others: &Other
         return;
     }
     let Some(changed) = said.changed.get(key) else { return };
+    if !said.agreed.get(key).is_some_and(|value| describes(section, row, value)) {
+        return;
+    }
     let was = shown(section, row["id"].as_str().unwrap_or_default(), &changed.was);
     // (One rule changed: the others are as they were.)
     if was.is_some() && was.as_ref() == Some(&row["value"]) {
@@ -203,6 +220,12 @@ async fn name_and_check(ctx: &Context, section: Section, page: &mut Value, model
         let cant = match row["id"].as_str() {
             Some("new-model") => words::cant_use_model(&value, &computers, Instead::PicksModel),
             Some("subagent-model") => words::cant_use_model(&value, &computers, Instead::SubagentsUseTheirs),
+            // (Why not here is the row's own notice, with the way out.)
+            Some("suggestion-model") => {
+                let told = !row["notice"].is_null();
+                let computers: Vec<_> = computers.iter().filter(|each| !(told && each.here)).copied().collect();
+                words::cant_use_model(&value, &computers, Instead::NothingSuggested)
+            }
             Some("title-model") => words::cant_use_model(&value, &computers, Instead::TitlesUseTheirs),
             // (Where a model is chosen, sessions start on that one's agent.)
             Some("agent") if model.is_null() => words::cant_use_agent(&value, &computers),
@@ -303,6 +326,16 @@ mod tests {
         assert_eq!(when(noon - 60_000, noon, &zone), ("just now".into(), noon - 60_000 + hour));
         assert_eq!(when(noon - 2 * hour, noon, &zone), ("at 10:00".into(), noon + 12 * hour));
         assert_eq!(when(noon - 14 * hour, noon, &zone), ("yesterday at 22:00".into(), noon + 10 * hour));
+    }
+
+    #[test]
+    fn only_the_current_choice_can_describe_a_row() {
+        let row = json!({"id":"never", "items":[{"title":"example.org"}]});
+        assert!(describes(Section::Browser, &row, &json!(["example.org"])));
+        assert!(!describes(Section::Browser, &row, &json!(["example.org", "example.com"])));
+        let engine = json!({"id":"search-engine", "value":"duckDuckGo"});
+        assert!(!describes(Section::Browser, &engine, &Value::Null));
+        assert!(describes(Section::Browser, &engine, &json!("duckDuckGo")));
     }
 
     #[test]

@@ -39,6 +39,7 @@ pub const YOURS: &[Listed] = &[
     listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install sparkle"),
     listed("agents", "Agents", IconName::Bot, "", "instructions every session use the work queue items status archive inactive merged pull request default model thinking subagents titles branch commit"),
+    listed("vault", "Vault", IconName::Hand, "", "sign-ins keys passwords secrets activity"),
     listed("permissions", "Permissions", IconName::Shield, "", "allow ask don't allow rules commands files what agents may do"),
 ];
 
@@ -109,6 +110,7 @@ impl<T> From<T> for Shared<T> {
 /// What a change asks of the box (or, for the theme, of this window).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
+    VaultAccess(Box<Act>, String, String),
     PlanNotice(super::plan_notices::Edit),
     /// Anonymous usage on or off, for all your computers.
     Analytics(bool),
@@ -192,6 +194,7 @@ impl Act {
                 | Act::Picks(_)
                 | Act::Save { .. }
                 | Act::Folder { .. }
+                | Act::VaultAccess(..)
                 | Act::Form { .. }
                 | Act::Code { .. }
                 | Act::OldSignIns(_)
@@ -490,6 +493,8 @@ pub struct Row {
     pub badge: Option<(String, BadgeTone)>,
     /// One more line under it, set apart.
     pub notice: Option<(String, Tone)>,
+    /// What to do about it, in the notice (a choice whose account is signed out).
+    pub notice_act: Option<Push>,
     pub flow: Option<FlowDrawn>,
     pub layout: Layout,
     /// Words before its control (an `actions` row's size), quieter.
@@ -508,7 +513,7 @@ pub struct Row {
 
 impl Row {
     pub fn new(key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, control: Control) -> Row {
-        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), said: None, tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false }
+        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), said: None, tone: Tone::Quiet, why: None, control, badge: None, notice: None, notice_act: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false }
     }
 
     pub(super) fn leading(mut self, leading: Leading) -> Row {
@@ -552,6 +557,9 @@ impl Row {
         }
         fn pushes(pushes: &mut [Push]) {
             pushes.iter_mut().for_each(|push| off(&mut push.act));
+        }
+        if let Some(push) = &mut self.notice_act {
+            off(&mut push.act);
         }
         self.control = match self.control {
             Control::Switch { on, mut act } => {

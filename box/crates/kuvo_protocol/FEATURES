@@ -44,9 +44,12 @@ bots.held
 bots.import
 bots.import.reminders
 bots.job
+bots.job-base
 bots.job-fields
 bots.make
 bots.make.job
+bots.memory
+bots.memory.remove
 bots.now
 bots.page
 bots.peer-activity
@@ -216,6 +219,7 @@ notices
 notices.retained
 outputs.kind
 outputs.pages
+person.at-computer
 personalities
 personalities.events
 phones
@@ -280,6 +284,7 @@ sessions.side
 sessions.start
 sessions.start.empty
 sessions.sub-sessions
+sessions.suggestion
 sessions.summary-limits
 sessions.unread
 settings

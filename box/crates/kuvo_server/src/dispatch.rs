@@ -448,6 +448,7 @@ pub struct Registry {
     named_sockets: Vec<(&'static str, SocketHandler)>,
     activity: Option<Activity>,
     client_activity: Option<tokio::sync::watch::Sender<usize>>,
+    app_lines: Option<tokio::sync::watch::Sender<usize>>,
     retired: Vec<Retired>,
 }
 
@@ -476,6 +477,14 @@ impl Registry {
     /// until disconnected. Internal box/agent calls do not keep periodic work alive.
     pub fn client_activity(&mut self) -> tokio::sync::watch::Receiver<usize> {
         self.client_activity
+            .get_or_insert_with(|| tokio::sync::watch::channel(0).0)
+            .subscribe()
+    }
+
+    /// How many lines this computer's own app holds open here now: whether it's open at all,
+    /// whatever version it is.
+    pub fn app_lines(&mut self) -> tokio::sync::watch::Receiver<usize> {
+        self.app_lines
             .get_or_insert_with(|| tokio::sync::watch::channel(0).0)
             .subscribe()
     }
@@ -834,11 +843,21 @@ impl Dispatcher {
                     }
             })
             .map(ClientLease::new);
+        let app_line = self
+            .0
+            .app_lines
+            .as_ref()
+            .filter(|_| {
+                request.method == Method::GET
+                    && Access::LocalApp.admits(&request.caller)
+                    && request.path.split('?').next() == Some("kuvo/line")
+            })
+            .map(ClientLease::new);
         let mut reply = self.route(request, cancel, extensions).await;
         if let Some(permit) = rental {
             reply.body = RentalBody { body: reply.body, _permit: permit }.boxed_unsync();
         }
-        if let Some(lease) = client {
+        for lease in [client, app_line].into_iter().flatten() {
             reply.body = ClientBody {
                 body: reply.body,
                 _lease: lease,

@@ -114,12 +114,15 @@ pub struct Picked;
 /// Somewhere the window is to go, asked from an area's page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Go {
-    AddBotItem(String),
+    /// The Work Queue, with only what a bot (its id and name) is to do.
+    BotItems { bot: String, name: String },
     BotItem(String),
     PairAgain,
     SearchBotsAndSessions,
     /// A bot's own conversation, with `draft` in its composer where the box gave one.
     BotChat { bot: String, session: String, draft: Option<String> },
+    /// A file on a bot's computer, in the side panel of its own conversation.
+    BotFile { bot: String, session: String, path: String },
     /// A bot's own conversation, with this sent in it.
     AskBot { bot: String, session: String, text: String },
     /// A session just started, with this to send as its first message.
@@ -264,9 +267,9 @@ impl AreaView {
             .map(|page| {
                 vec![
                     cx.subscribe(page, |this: &mut AreaView, _, event: &BotsEvent, cx| match event {
-                        BotsEvent::AddItem(id) => cx.emit(Go::AddBotItem(id.clone())),
-                        BotsEvent::Item(id) => cx.emit(Go::BotItem(id.clone())),
+                        BotsEvent::Items { bot, name } => cx.emit(Go::BotItems { bot: bot.clone(), name: name.clone() }),
                         BotsEvent::Chat { bot, session, draft } => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: draft.clone() }),
+                        BotsEvent::File { bot, session, path } => cx.emit(Go::BotFile { bot: bot.clone(), session: session.clone(), path: path.clone() }),
                         BotsEvent::AskChief { bot, session, text } => cx.emit(Go::AskBot { bot: bot.clone(), session: session.clone(), text: text.clone() }),
                         BotsEvent::Started { started, text } => cx.emit(Go::Started { started: started.clone(), text: text.clone() }),
                         BotsEvent::Accounts => cx.emit(Go::Setting(crate::settings::box_key("", "accounts"))),
@@ -391,7 +394,6 @@ impl AreaView {
             groups_subscriptions.push(cx.subscribe(view, |this: &mut Self, _, event: &group_chats::Event, cx| match event {
                 group_chats::Event::Pick(key) => this.pick(key.clone(), cx),
                 group_chats::Event::Back => cx.emit(Go::Back),
-                group_chats::Event::Answer(bot, session) => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: None }),
                 group_chats::Event::Item(id) => cx.emit(Go::BotItem(id.clone())),
             }));
         }

@@ -33,6 +33,7 @@ use tokio::{
 };
 
 mod line;
+mod person;
 mod routine;
 mod update;
 
@@ -446,6 +447,7 @@ pub struct SessionRuns {
     turn_ends: crate::sequence::NotedEnds,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
     folders: Arc<std::sync::OnceLock<kuvo_store::folders::Folders>>,
+    person: Arc<std::sync::OnceLock<person::Person>>,
 }
 
 impl SessionRuns {
@@ -582,11 +584,13 @@ impl SessionRuns {
         let restoring = Arc::new(watch::channel(update::expected_asks(&update, &store)).0);
         let line_gate = Arc::new(std::sync::OnceLock::new());
         let folders = Arc::new(std::sync::OnceLock::new());
+        let person = Arc::new(std::sync::OnceLock::new());
         let service = Service {
             computer,
             limits,
             line_gate: line_gate.clone(),
             folders: folders.clone(),
+            person: person.clone(),
             idle_close: idle_close(),
             restoring: restoring.clone(),
             agents: agents.clone(),
@@ -619,6 +623,7 @@ impl SessionRuns {
             turn_ends,
             line_gate,
             folders,
+            person,
         }
     }
 
@@ -631,6 +636,12 @@ impl SessionRuns {
     /// worktree that was put away, and keeps it until it ends.
     pub fn use_folders(&self, folders: kuvo_store::folders::Folders) {
         let _ = self.folders.set(folders);
+    }
+
+    /// Whether the person is at one of their computers: said to an agent as a message comes to it
+    /// without them.
+    pub fn use_person(&self, person: tokio::sync::watch::Receiver<kuvo_store::at_computer::Presence>) {
+        let _ = self.person.set(person);
     }
 
     /// The box's answer to a line that asked: its next message goes (`goes`), or waits. False if
@@ -913,7 +924,9 @@ impl SessionRuns {
         let Some((message, text)) = words else {
             return self.asks.reply(key, AskReply::Question(answer)).await;
         };
-        let mut metadata = serde_json::json!({"kuvo":{"note":"askAnswer"}});
+        // (Neither a lead's answer nor one put away with a reason is the person's.)
+        let person = lead.is_none() && !matches!(answer, Answer::Dismissed { reason: Some(_) });
+        let mut metadata = serde_json::json!({"kuvo":{"note":"askAnswer", "person": person}});
         // Private/native forms take the direct reply path above. Keep the posted answer
         // with its original question and author, even after the lead's audit list rolls over.
         if matches!(answer, Answer::Dismissed { .. }) {
@@ -1035,7 +1048,7 @@ impl SessionRuns {
             was.question, was.answer,
         );
         let mut input = Input::new(id, text, vec![], Delivery::Steer);
-        input.metadata = serde_json::json!({"kuvo": {"note": "askAnswer", "questionAnswer": {
+        input.metadata = serde_json::json!({"kuvo": {"note": "askAnswer", "person": true, "questionAnswer": {
             "changes": message, "by": null, "choice": choice,
             "fields": [{"question": was.question, "answer": answer}],
         }}}).as_object().cloned();
@@ -1471,14 +1484,14 @@ impl SessionRuns {
         .await
     }
 
-    pub async fn clear_revert(&self, session: String) -> io::Result<()> {
+    /// The answer names the files that stay as they are, as Undo's does.
+    pub async fn clear_revert(&self, session: String) -> io::Result<Value> {
         self.call(|reply| Command::Revert {
             session,
             message: None,
             reply,
         })
         .await
-        .map(|_| ())
     }
 
     /// Delete a conversation as the bridge does: no turn starts meanwhile, the
@@ -1627,6 +1640,7 @@ struct Service {
     limits: Arc<dyn crate::PlanLimits>,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
     folders: Arc<std::sync::OnceLock<kuvo_store::folders::Folders>>,
+    person: Arc<std::sync::OnceLock<person::Person>>,
     agents: ResidentAgents,
     store: SessionStore,
     asks: LiveAsks,
@@ -2369,7 +2383,7 @@ impl Service {
                             if let Some(message) = message {
                                 service.store.stage_revert(&session, &message).await
                             } else {
-                                service.store.clear_revert(&session).await.map(|_| serde_json::json!({}))
+                                service.store.clear_revert(&session).await
                             }
                         }
                         .await;
@@ -2449,7 +2463,7 @@ impl Service {
                 let directory = match preflight {
                     Ok(Some(directory)) => directory,
                     Ok(None) => {
-                        let _ = reply.send(Ok(serde_json::json!({"id":input.id})));
+                        let _ = reply.send(self.store.edit_answer(&session, &input.id).await);
                         return;
                     }
                     Err(error) => {
@@ -2537,7 +2551,9 @@ impl Service {
                     // (What it keeps of the message it replaces goes with it.)
                     let (input, result) = match result {
                         Ok(accepted) => {
-                            let answer = serde_json::json!({"id":accepted.id});
+                            // (It's done, whatever its answer can say of it.)
+                            let answer = service.store.edit_answer(&session, &accepted.id).await
+                                .unwrap_or_else(|_| serde_json::json!({"id":accepted.id}));
                             (Box::new(accepted), Ok(answer))
                         }
                         Err(error) => (input, Err(error)),

@@ -17,6 +17,7 @@ fn obligation(need: Need, member: Option<MemberId>) -> Obligation {
         member,
         grant: None,
         settled: None,
+        missed: vec![],
     }
 }
 
@@ -29,20 +30,17 @@ fn rank(stage: Stage) -> u8 {
     }
 }
 
-pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan) -> Reply<Vec<Point>> {
-    let scope = group_chat
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m.kind == MessageKind::User)
-        .map(|m| m.sequence);
+/// `fresh` is a plan the leader makes in a turn of its own, outside the group chat.
+pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan, fresh: bool) -> Reply<Vec<Point>> {
+    let scope = plan.scope_message;
     if !group_chat.agenda.is_empty() {
         require(
-            scope.is_some()
-                && scope == plan.scope_message
-                && !group_chat.agenda.iter().any(|p| p.scope_message == scope),
-            "Only a new message from you can change the agenda.",
+            fresh || scope.is_some_and(|scope| group_chat.scopes.contains(&scope)),
+            "Only a new message can change what is discussed. Give its sequence as scopeMessage.",
         )?;
+    }
+    if let Some(scope) = scope {
+        group_chat.scopes.retain(|s| *s > scope);
     }
     if plan.points.is_empty() {
         require(group_chat.agenda.is_empty(), "Name the points that changed.")?;
@@ -109,10 +107,12 @@ pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan) -> Reply<Vec<Poin
             findings: vec![],
             objections: vec![],
             decision: None,
+            recorded: None,
         };
         if let Some(previous) = group_chat.agenda.iter_mut().find(|p| p.plan.id == point.id) {
             *previous = entry;
             group_chat.requests.retain(|r| r.point != point.id);
+            group_chat.reserved.retain(|r| r.needs.iter().all(|n| n.point != point.id));
         } else {
             group_chat.agenda.push(entry);
         }
@@ -120,7 +120,6 @@ pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan) -> Reply<Vec<Poin
     if let Some(name) = plan.name.filter(|n| !n.trim().is_empty()) {
         group_chat.name = name
     }
-    group_chat.state = GroupChatState::Discussing;
     Ok(plan.points)
 }
 
@@ -128,6 +127,15 @@ impl AgendaPoint {
     fn available(&self, o: &Obligation) -> bool {
         o.grant.is_none()
             && o.settled.is_none()
+            && !(o.need.rebuttal && !o.missed.is_empty())
+            // One question at a time for each source.
+            && !(o.need.objection.is_none()
+                && self.needs.iter().any(|other| {
+                    other.need.source == o.need.source
+                        && other.need.objection.is_none()
+                        && other.grant.is_some()
+                        && other.settled.is_none()
+                }))
             && rank(o.need.stage) >= rank(self.stage)
             && (!o.need.rebuttal
                 || self
@@ -139,7 +147,7 @@ impl AgendaPoint {
     pub(super) fn advance(&mut self, to: Stage) -> Reply<bool> {
         require(
             rank(to) >= rank(self.stage) && self.stage != Stage::Record,
-            "This point has moved on.",
+            "This point has moved on. Choose one of the eligible questions.",
         )?;
         let changed = to != self.stage;
         self.stage = to;
@@ -148,12 +156,6 @@ impl AgendaPoint {
 }
 
 pub fn eligible(group_chat: &GroupChat) -> Vec<Need> {
-    if matches!(
-        group_chat.state,
-        GroupChatState::Closed | GroupChatState::Recording | GroupChatState::WaitingForEvidence
-    ) {
-        return vec![];
-    }
     group_chat.agenda
         .iter()
         .flat_map(|p| {
@@ -171,7 +173,57 @@ pub(super) fn available(group_chat: &GroupChat, need: &Need) -> Reply<Option<Mem
         .find(|p| p.plan.id == need.point)
         .and_then(|p| p.needs.iter().find(|o| o.need == *need && p.available(o)))
         .map(|o| o.member.clone())
-        .ok_or_else(|| GroupChatError::Refused("That question is no longer available.".into()))
+        .ok_or_else(|| GroupChatError::Refused("That question is no longer available. Choose one of the eligible ones.".into()))
+}
+
+/// What a point still needs before it moves on, is decided or goes in a result.
+/// The same list serves all three. `asking` is what this very choice asks.
+/// An answer, a pass, evidence or someone who didn't answer all settle it: the
+/// gap is recorded, and one contribution is never asked for twice.
+pub(super) fn outstanding(group_chat: &GroupChat, point: &str, asking: &[Need]) -> Vec<String> {
+    let Some(p) = group_chat.agenda.iter().find(|p| p.plan.id == point) else {
+        return vec![];
+    };
+    if p.recorded.is_some() {
+        return vec![];
+    }
+    let mut left = vec![];
+    for source in p.plan.sources.iter().filter(|s| s.essential) {
+        let needs = || {
+            p.needs
+                .iter()
+                .filter(|o| o.need.source == source.id && o.need.objection.is_none())
+        };
+        if needs().any(|o| {
+            o.settled.is_some() || !o.missed.is_empty() || asking.contains(&o.need)
+        }) {
+            continue;
+        }
+        let asked = needs().any(|o| o.grant.is_some());
+        let what = if asked { "hasn’t answered yet" } else { "hasn’t been asked yet" };
+        left.push(format!("{} {what}.", source.role));
+    }
+    for o in p.needs.iter().filter(|o| o.need.rebuttal) {
+        let answered = p
+            .objections
+            .iter()
+            .any(|b| Some(&b.id) == o.need.objection.as_ref() && b.answer.is_some());
+        if answered && o.settled.is_none() && o.missed.is_empty() && !asking.contains(&o.need) {
+            let name = o.member.as_ref().and_then(|m| group_chat.member(m)).map_or("Whoever objected", |m| &m.name);
+            left.push(format!("{name} can still reply to the answer to its objection."));
+        }
+    }
+    for c in &group_chat.checks {
+        if c.outcome.is_none() && c.wait.need.point == point {
+            left.push(format!("The check {} is still running.", c.wait.operation.event));
+        }
+    }
+    left
+}
+
+pub(super) fn settled(group_chat: &GroupChat, point: &str, asking: &[Need]) -> Reply<()> {
+    let left = outstanding(group_chat, point, asking);
+    require(left.is_empty(), &format!("Not yet. {}", left.join(" ")))
 }
 
 pub(super) fn bind(group_chat: &mut GroupChat, need: &Need, member: &MemberId) -> Reply<()> {
@@ -197,8 +249,22 @@ pub(super) fn bind(group_chat: &mut GroupChat, need: &Need, member: &MemberId) -
 }
 
 pub(super) fn reserve(group_chat: &mut GroupChat, floor: &Floor, member: &MemberId, id: &str) -> Reply<()> {
+    let said = group_chat
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.kind == MessageKind::User)
+        .map_or(0, |m| m.sequence);
     for need in &floor.needs {
         let binding = available(group_chat, need)?;
+        require(
+            !group_chat
+                .obligation_mut(need)?
+                .missed
+                .iter()
+                .any(|m| m.member.as_ref() == Some(member) && m.message >= said),
+            "That member didn’t answer this. Ask someone else, or record the question as open.",
+        )?;
         require(
             need.point == floor.point
                 && need.stage == group_chat.point_mut(&floor.point)?.stage
@@ -211,6 +277,31 @@ pub(super) fn reserve(group_chat: &mut GroupChat, floor: &Floor, member: &Member
     }
     group_chat.requests.retain(|r| !floor.needs.contains(&r.need));
     Ok(())
+}
+
+/// They didn't answer. The question stays open for someone else.
+pub(super) fn miss(group_chat: &mut GroupChat, needs: &[Need], member: &MemberId, how: Settlement) {
+    let message = group_chat.messages.last().map_or(0, |m| m.sequence);
+    for need in needs {
+        if let Ok(o) = group_chat.obligation_mut(need) {
+            o.grant = None;
+            o.missed.push(Miss { member: Some(member.clone()), how, message });
+        }
+        let Ok(point) = group_chat.point_mut(&need.point) else {
+            continue;
+        };
+        if need.rebuttal {
+            continue;
+        }
+        if let Some(source) = point.plan.sources.iter_mut().find(|s| s.id == need.source) {
+            source.member = None;
+        }
+        for o in &mut point.needs {
+            if o.need.source == need.source && o.settled.is_none() && !o.need.rebuttal {
+                o.member = None;
+            }
+        }
+    }
 }
 
 pub(super) fn settle(

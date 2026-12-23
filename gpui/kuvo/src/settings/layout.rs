@@ -28,7 +28,6 @@ pub(crate) const TABS: &[Tab] = &[
     tab("agents", "Agents", IconName::Bot, &["conversations"], "summarize"),
     tab("permissions", "Permissions", IconName::Shield, &["permissions"], "mode new sessions full access ask"),
     tab("projects", "Projects", IconName::Folder, &["worktrees"], "new projects folder"),
-    tab("vault", "Vault", IconName::Hand, &["vault"], "keys passwords secrets"),
     tab("storage", "Storage", IconName::Drive, &["storage"], "disk full free space make room clean up worktrees put away worktree folder older versions downloads"),
     tab("advanced", "Advanced", IconName::Sliders, &[], ""),
 ];
@@ -48,6 +47,7 @@ pub const SHARED: &[(&str, &str)] = &[
     ("agents", "git"),
     ("agents", "agents"),
     ("permissions", "rules"),
+    ("vault", "vault"),
 ];
 
 /// A computer's box sections drawn elsewhere in the app, not in Settings: archived sessions are

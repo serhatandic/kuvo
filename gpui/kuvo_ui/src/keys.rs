@@ -7,6 +7,9 @@
 //! - a key ([`KeyCap::key`]): drawn as the keyboard's own key, filled, a firmer edge at its foot,
 //!   where the keys are the point (the shortcuts list).
 //!
+//! [`KeyButton`] is a hint you can press, for a key that does something here and now (Tab, taking
+//! what's suggested in the message box).
+//!
 //! [`Keystrokes`] lays out a whole shortcut as keys: a cap for each held key, then one for the
 //! key, in a cluster for each keystroke of a chord. Off a Mac, keys are said as Windows and Linux
 //! keyboards name them ([`crate::button::keys_said`]).
@@ -14,7 +17,9 @@
 //! (The usual key binding piece, a key per cap with the platform's own glyphs, kept to the two
 //! looks Kuvo uses: a hint inside a control, and a key on a page.)
 
-use gpui::{App, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
+use std::rc::Rc;
+
+use gpui::{App, ClickEvent, Hsla, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px};
 
 use crate::theme::{ActiveTheme, StyledType, TypeSize, radius, scaled, space};
 
@@ -110,6 +115,55 @@ impl RenderOnce for KeyCap {
                     .child(key)
             }
         }
+    }
+}
+
+/// A key's cap that can be pressed too, doing what the key does: as tall as the button it's beside,
+/// its cap a hint's.
+#[derive(IntoElement)]
+pub struct KeyButton {
+    id: SharedString,
+    keys: SharedString,
+    name: SharedString,
+    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+}
+
+impl KeyButton {
+    /// `name` says what it does, on hover and to a screen reader.
+    pub fn new(id: impl Into<SharedString>, keys: impl Into<SharedString>, name: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), keys: keys.into(), name: name.into(), on_click: None }
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for KeyButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = &cx.theme().colors;
+        let (hover, pressed) = (c.hover, c.pressed);
+        let (id, name) = (self.id.clone(), self.name.clone());
+        div()
+            .id(self.id)
+            .debug_selector(move || id.to_string())
+            .role(gpui::Role::Button)
+            .aria_label(self.name)
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(scaled(px(32.)))
+            .px(space::S1_5)
+            .rounded(radius::NAV)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(pressed))
+            // (Pressed, the keyboard stays where it is: in the field it writes in.)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+            .when_some(self.on_click, |d, on_click| d.on_click(move |event, window, cx| on_click(event, window, cx)))
+            .tooltip(move |_, cx| crate::menu::Tooltip::new(name.clone()).build(cx))
+            .child(KeyCap::new(self.keys))
     }
 }
 

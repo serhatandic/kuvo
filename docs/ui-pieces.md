@@ -22,7 +22,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `OptionCard`, `option_list`, `radio`: choices on cards or in rows, one picked.
 - `Dropdown`: a field that opens a list to pick one value.
 - `TextInput` puts a frame around a `TextField`; `.line(AnswerLine)` keeps a line under it for its hint, its wait and what went wrong. `TextField::grouped(4)` holds a code in capitals and groups (XXXX-XXXX-XXXX) as it's typed or pasted.
-- Use `TextField::multi_line(min, max).markdown()` for Markdown prose. Preview and Write keep the same draft, selection and undo history. Set `submits_on_enter(false)` where Return adds a line. Keep commands, secrets and other literal values plain.
+- Use `TextField::multi_line(min, max).markdown()` for Markdown prose. Preview and Write keep the same draft, selection and undo history. Use `.markdown_source()` where the words are read in the same place before and after (a bot's notes), so it needs no Preview. Set `submits_on_enter(false)` where Return adds a line. Keep commands, secrets and other literal values plain.
 - `TextField::inline()`: a text that's changed where it's read, with no frame: it washes under the pointer and the keyboard. Its owner says what's wrong with it in words beside it.
 - `SearchField`: a field that searches, with its glass and clear button. `.page()` is a page's one field that also takes a pasted link: taller, `.mark()` says what the words turned out to be, and a long link shows both its ends.
 - `UnderlineTabs`, `Tab`: a page's tabs on a rule.
@@ -32,7 +32,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 - `NavRow`: a sidebar row (an icon or mark, a label, an end), selected, under the keyboard, with a second line (`detail`) where a search or "Needs you" says more. `fold` puts the arrow that folds what's under it in its mark's place (a session's sub-sessions), with a small button's press area; give it while the pointer or the keyboard is on the row, and where no mark rests on an open or unfolded one.
 - `SectionHeader`: a sidebar section's header, its actions under the pointer.
-- `ListRow`: a row of a page or a card (its start, title, description, end, toggle, opens). Use `status_mark` to align icons, dots and spinners. Use `wrap_title` when a warning or instruction needs to stay readable beside a button, and `leads` for something tall under it (a sign-in's form), so its icon and buttons stay beside its title.
+- `ListRow`: a row of a page or a card (its start, title, description, end, toggle, opens). Use `status_mark` to align icons, dots and spinners. Use `wrap_title` when a warning or instruction needs to stay readable beside a button, and `leads` for something tall under it (a sign-in's form), so its icon and buttons stay beside its title. `.ruled(line)` is a row to read on the page itself, with a hairline and no card (a bot's notes); `.ruled(false)` while what it opened is under it. `.description_found(words, range)` makes what was looked for stand out in its description. `.description_lines(2)` cuts a long description. `.value(element)` makes it a setting on the page: its title a quiet label, its value beside it (a bot’s Settings).
 - `column_row`, `pressable_column_row`, `column`: a table's row, its first cell taking the room left and fixed-width columns lining up row to row (an account's limits, the Work Queue); `column_row_of`/`pressable_column_row_of` with `ColumnRowHeight::Tall` for a row that leads a group with a mark or a meter (Insights, the Work Queue), `Dense` for a tight line in a tree (the Files tree), and `Large` for a row with a thumbnail (the Library's list). `selectable_column_row` / `selectable_column_row_of` for a list where one row is picked to show more of it (an agent's plans in its usage card, a file in the tree): the selected one keeps its fill. Shown on the gallery's Tables page.
 - `summary`: a card that sums up what's behind it (a conversation's Activity). `SummaryLine` is a section on one line: its name, words that already say what's going on, and how many it opens; under the pointer the number gives its place to a chevron or to an action on all of them. `SummaryEntry` is one of what it holds, one line under its section or `.listed()` over two; its action takes its value's place. `SummaryQuestion` asks in an entry's place. `SummaryHeader` leads a list opened in the card's place, with its way back. None changes height under the pointer. `Voice` says which words wait on the person or failed. Shown on the gallery's Rows page.
 - `TextRow`: words in a row that never spill out of it (truncated or wrapped).
@@ -40,8 +40,8 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `PickerItem`, `PickerList`: choices in a popover, searched and walked by the keyboard (and a mention list). A picker with columns uses `picker_header` for each title, its search with `SearchField::header`, so their lines are one.
 - `PickerRefresh`: reads a picker's list again, at the end of its search (`SearchField::trailing`). When it was last checked is in its tooltip; it turns and says "Checking…" beside it while it's under way, then "Nothing new" for a moment.
 - `PickerLine`: the line at a picker's foot, only for something the person can act on (a new version, a failure), with at most one thing to do. One height in every state, taken from the list, so the picker doesn't move.
-- `ListHeader`: a group's heading over its card or rows.
-- `Empty`: what's there when there's nothing, or it can't be done here. Use `Empty::reason` under an unavailable control, with the info icon in a list row.
+- `ListHeader`: a group's heading over its card or rows. `.ruled(first)` over ruled rows, which keep their own room.
+- `Empty`: what's there when there's nothing, or it can't be done here. `.page()` for a whole page or tab that has nothing yet. Use `Empty::reason` under an unavailable control, with the info icon in a list row.
 - `Card`: a card of parts under its header. `.featured` for the one to look at first among cards side by side; `.raised` for a plain card lifted on the lighter surface with no border or glow beside a plain card; `.fills` so cards side by side end on one line; `.band(…)` for a slim tinted band across the top saying what holds for that card alone (a plan's launch price, "Recommended" at its end), solid on a featured card.
 - `AskFrame`: the one card for everything that asks the person something, whatever kind it is. Its head has who asks (`AskLead`: an icon, a bot's face, or a coding agent's mark with `AskLead::agent`), the ask, a line, `waits` ("Waits for you", only while something stands still for it) and the fold; then what it's about (`part`, `labelled`, `text`, `band` for lines that differ, `AskFact`, `AskRow` for several things at once, `changed` for what's new since it was shown); what the person gives (`AskOption` rows, a field); and the foot: `aside` for something else, `said` or `working` in words, `failed` for what went wrong (plain words with the warning mark, on a line of their own beside an `aside`; the technical text only on hover), then no, what else there is, and yes (`action`). Answered, the same card without `lifted` is its record. `AskFold` is its one line on the message box, for all that wait (`detail`: a command). The lock is only for what Kuvo asks for the Vault. Shown on the gallery's Rows page.
 - `Divider` draws a 1 px line. Use `Divider::popover()` between padded popover rows, `Divider::horizontal()` when the parent already supplies the padding, and `Divider::row_edge(side)` at the top or bottom of a fixed row. A `Card` aligns its own dividers. Use `.flush_with_inset(side)` when its parts supply their own nonstandard padding.
@@ -54,6 +54,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `HoverCard`, `HoverPopover`: richer than a tooltip, after the pointer rests.
 - `Tooltip`: a short label after the pointer rests.
 - `Modal`: a dialog's frame (title, body that scrolls, buttons). It takes its title as it's made, so a dialog is named while it's still reading and when it couldn't be read. Give it what it will hold and `.unread(LoadingLabel or CouldntLoad)` meanwhile: it has its height from the start. With buttons, its Cancel (Close, Done) is the one way to close it; only a dialog without any has an ×. Escape and a click outside are the asker's.
+- `Toast`: what was just done, over the foot of its view, with Undo. For what needs no asking first because it can be taken back; take it away after `TOAST_STAYS`. What went wrong is a `Notice` where it happened, never a toast.
 - `ConfirmDialog`: a question before something goes ahead; `InlineConfirm` asks it in place in a narrow panel.
 
 ## Marks and small pieces
@@ -70,6 +71,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - Use `limits::provider_stack` for the overlapping provider marks on a group of subagents.
 - `ring`: a share as a ring.
 - `WorkingLine`: the one line under a conversation while its agent works, in every kind of chat: the bot's face or the `Worker`'s provider logo, what its last step does or did (`LineWords`), how long once that's worth saying, and in a session its steps (`StepCount`). Where several may speak, `named` puts whose line it is before the words. It stays one row of one height. The face or logo nods once when a step finishes (`nods`), and nothing in it loops: at rest it asks for no frame. Words and pace are the box's (`activity.line`). A finished turn leaves only its `StepCount`. Pressed, the steps open right above the line, which stays where it is (`ChatListState::hold`); the reply over them isn't rearranged.
+- `MessageFace`, `MessageActions` and `bot_message_inset`: a message in a bot's own chat. Its face, still, where the message starts (`large()` over its name in an empty chat), its words set in beside it in line with the `WorkingLine`'s, and under them its time, Copy, Quote and Steps (`StepCount::small`), which show while it's pointed at, while its steps are open and while the keyboard is in them.
 - `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a line that opens a list above itself (`StepCount`), as `above()` (› folded, ⌃ open); a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects and sessions, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
 - `bot_row`: a bot or a group chat in the sidebar, a 40 px face (or two of its members') and its two lines. `bot_lines` lays those out: the name with a computer or a time beside it, and under them the subtitle with the status mark at its end.
@@ -79,7 +81,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `count_badge`: a count in a pill.
 - `status_words`: a status line where only what waits on you is coloured.
 - `words_action`: one thing to do at the end of a line of words, as words of that line (who changed a setting and what it was, then Undo).
-- `KeyCap`, `Keystrokes`: keys and shortcuts as caps.
+- `KeyCap`, `Keystrokes`: keys and shortcuts as caps. `KeyButton`: a key's cap that can be pressed too, for what the key does right here (Tab in the message box).
 - `PathLine`, `middle_cut`: a path on one line, cut in its middle; `middle_cut_to_fit` cuts a name once to the width it has (a tile's caption).
 - `EndKept`: a name said "plan · login" on one line, its first part cut before the rest (an account beside its agent's mark); `PickerItem::end_kept` for a picker's.
 - `picture`: a picture people bring (pasted, sent, an agent's, the Library's, a file's preview), never GPUI's `img`: it gives its memory back once off screen and over the budget, and shows a quiet tile while it's decoded again. `img` is only for the app's own marks and icons.
@@ -93,6 +95,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 ## States
 
 - `LoadingRows`: a list being read, as its rows' still shapes. Give it the list's `RowShape` (tile, lines, spacing, the control at the end) and as many as it had last time; the real rows take their places and nothing moves.
+- `LoadingText`: a text being read, as its lines' still shapes, where it will be.
 - `LoadingWords`: a few words in a row that are still being worked out (a size being measured), as their still shape.
 - `long_list::LongList`: rows in something that scrolls, of any height and in the thousands, drawing only those near what shows. `is_near_end` says when to read on.
 - `LoadingLabel`: quiet progress for anything else being read.
@@ -103,7 +106,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Content
 
-- `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. Your own message sits on `colors.bubble`.
+- `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. `.quiet()` draws it small and muted, for what says more about the words above it. Your own message sits on `colors.bubble`. For links of the app's own (from one note to another), parse with `parse_with` and give `.on_link`.
 - `CodeBlock`: code, highlighted, numbered where asked, scrolling sideways.
 - `OutputWell`: a command's output in a sunken well.
 - `DiffView`: a file's changes. `.prose()` for words rather than code: lines wrap, with no line numbers.

@@ -412,10 +412,16 @@ test("Delete with an earlier revision refuses a session changed since", { timeou
   assert.equal((await request(record, "GET", "kuvo/agents/api/session/" + session, undefined, desktop)).status, 404);
 });
 
+// The agent acknowledges an interjection by beginning the next step.
+const readSteer = [
+  said("Working"), { until: "take-steer" },
+  { update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Considering the new message." } } },
+];
+
 test("a busy conversation can steer, edit and remove messages in its queue", { timeout: 45000 }, async t => {
   const session = "ses_queue";
   const { here, record: resident } = await onAgents(t, "engine-queue", [[session, { title: "Busy" }]]);
-  here.agents.script("Keep busy", [said("Working"), "hang"]);
+  here.agents.script("Keep busy", [...readSteer, "hang"]);
   const at = "kuvo/sessions/" + session;
   const send = (id, words, delivery = "queue") => request(resident, "POST", at + "/send", { id, words, delivery }, desktop);
   assert.equal((await send("msg_busy", "Keep busy", "steer")).status, 200);
@@ -428,10 +434,11 @@ test("a busy conversation can steer, edit and remove messages in its queue", { t
   const steer = await request(resident, "POST", at + "/queue/msg_first/steer", undefined, desktop);
   assert.equal(steer.status, 200, steer.text);
   assert.deepEqual(here.agents.sent("session/cancel"), []);
-  // The running agent takes a message to steer into its turn, so it leaves the queue at once.
+  // The message leaves the queue when the agent reads it.
   await until(() => here.agents.sent("_x.ai/interject").some(message =>
     message.params.interjectionId === "msg_first" && message.params.text.includes("first")),
     () => "The steered message never reached the running turn: " + JSON.stringify(here.agents.heard().slice(-8)), 20000);
+  here.agents.go("take-steer");
   await until(async () => {
     const rows = await line();
     return rows?.every(row => row.id !== "msg_first") && rows;
@@ -452,11 +459,11 @@ test("a busy conversation can steer, edit and remove messages in its queue", { t
 });
 
 /** A conversation on its Grok, at work on a turn that doesn't end by itself. */
-async function busyOnAgents(t, name, id, options) {
+async function busyOnAgents(t, name, id, options, steps = [said("Working")]) {
   const { here } = await onAgents(t, name, [[id, options ?? {}]], { start: false });
   const box = here.start();
   const record = await box.ready();
-  here.agents.script("Keep busy", [said("Working"), "hang"]);
+  here.agents.script("Keep busy", [...steps, "hang"]);
   const sent = await request(record, "POST", `kuvo/sessions/${id}/send`, { id: "msg_keepBusy", words: "Keep busy", delivery: "steer" }, desktop);
   assert.equal(sent.status, 200, sent.text);
   await until(() => here.agents.prompts().length === 1, "Its turn never started.", 20000);
@@ -744,7 +751,7 @@ test("after a failure only your own message to steer opens the queue again", { t
 
 test("Stop pauses a queued message ahead of Resume while a steer reaches its running turn", { timeout: 45000 }, async t => {
   const session = "ses_stopOrder";
-  const { here, record } = await busyOnAgents(t, "stop-inbox-order", session);
+  const { here, record } = await busyOnAgents(t, "stop-inbox-order", session, undefined, readSteer);
   const base = `kuvo/sessions/${session}`;
   const send = (id, words, delivery) => request(record, "POST", base + "/send", { id, words, delivery }, desktop);
   assert.equal((await send("msg_later", "Later.", "queue")).status, 200);
@@ -752,6 +759,9 @@ test("Stop pauses a queued message ahead of Resume while a steer reaches its run
   await until(() => here.agents.sent("_x.ai/interject").some(message =>
     message.params.interjectionId === "msg_next" && message.params.text.includes("Next.")),
     () => "The steer never reached the running turn: " + JSON.stringify(here.agents.heard().slice(-8)), 20000);
+  here.agents.go("take-steer");
+  await until(async () => (await queueItems(record, session))?.every(row => row.id !== "msg_next"),
+    "The running turn never took the steer.");
   const stopped = await request(record, "POST", base + "/stop", undefined, desktop);
   assert.equal(stopped.status, 200, stopped.text);
   assert.deepEqual(stopped.json, { paused: true, held: [] });
@@ -1052,7 +1062,7 @@ test("Stop on an empty queue keeps two later messages waiting and releases them 
 test("Steer on a held queue sends only that message into the running turn and starts a saved draft when selected", { timeout: 45000 }, async t => {
   const session = "ses_steerHeld";
   const { here } = await onAgents(t, "steer-held-queue", [session], { start: false });
-  here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }]);
+  here.agents.script("Keep busy", [...readSteer, { until: "busy-done" }]);
   const record = await here.start().ready();
   const base = `kuvo/sessions/${session}`;
   const queue = base + "/queue";
@@ -1070,6 +1080,7 @@ test("Steer on a held queue sends only that message into the running turn and st
   await until(() => here.agents.sent("_x.ai/interject").some(message =>
     message.params.interjectionId === "msg_two" && message.params.text.includes("msg_two")),
     () => "The steered message didn't reach the running turn: " + JSON.stringify(here.agents.heard().slice(-8)), 20000);
+  here.agents.go("take-steer");
   assert.equal(steered.json.paused, true, steered.text);
   await until(async () => (await queueItems(record, session))?.map(row => row.id).join() === "msg_one",
     "Only the steered message should leave the held queue.");
@@ -1939,7 +1950,7 @@ test("a send keeps what the user wrote and the parts that went with it", { timeo
 
 test("the line shows a reordered queue and its selected message goes first without cutting off work", { timeout: 60000 }, async t => {
   const id = "ses_reorder";
-  // The resident waits for this prompt to end naturally before passing the selected message to Grok.
+  // Send Now can join the running turn without stopping it.
   const { here } = await onAgents(t, "engine-reorder", [[id, { title: "Reorder" }]], { start: false });
   here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }, said("Finished naturally")]);
   const record = await here.start().ready();
@@ -1973,10 +1984,15 @@ test("the line shows a reordered queue and its selected message goes first witho
     assert.deepEqual(now.json.waiting.map(row => [row.id, row.from, row.text]), [[letter.id, "Ada", letter.words]]);
     assertPrompts(here.agents.prompts(), ["Keep busy"]);
     assert.equal(here.agents.sent("session/cancel").length, 0);
+    await until(() => here.agents.heard().some(row => row.interjected?.interjectionId === "msg_C"),
+      "Send Now never reached the running agent.", 20000);
     here.agents.go("busy-done");
-    await until(() => here.agents.prompts().includes("msg_C"), "Send Now never reached the agent.", 20000);
+    await until(() => here.agents.heard().some(row => row.steeredInto?.interjectionId === "msg_C"),
+      "The agent never used the selected message.", 20000);
     assert.equal(here.agents.sent("session/cancel").length, 0);
-    assert.equal(here.agents.prompts()[1], "msg_C");
+    const inputs = here.agents.inputs();
+    assert.equal(inputs[1], "msg_C");
+    assert.equal(inputs.filter(text => text.includes("msg_C")).length, 1);
     assert.equal((await call("POST", at + "/queue/msg_missing/now")).status, 404);
   } finally {
     line.close();

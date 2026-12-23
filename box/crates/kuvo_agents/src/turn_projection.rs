@@ -1380,6 +1380,23 @@ impl Projection {
             return Ok(());
         }
         match read {
+            MessageRead::ReplayStart => {
+                // The new native turn can already have saved output of its own. Reuse those
+                // step IDs, keeping everything before the message (or all rows if still queued).
+                if !self.prior.is_empty() {
+                    let open = self.store.open_turn_for(&self.session, &self.turn).await?
+                        .ok_or_else(|| io::Error::other("The turn to resume has ended."))?;
+                    for row in open.rows.iter().take_while(|row| row["id"] != id) {
+                        if let Some(step) = row["id"].as_str()
+                            && let Some(index) = self.index(step)
+                        {
+                            self.next = self.next.max(index);
+                            self.prior.remove(step);
+                        }
+                    }
+                }
+                self.record_read(vec![id.to_owned()]).await
+            }
             MessageRead::Now => self.record_read(vec![id.to_owned()]).await,
             MessageRead::AfterStep => {
                 if !self.unread.iter().any(|unread| unread.id == id) {
@@ -1470,7 +1487,13 @@ impl Projection {
 
     /// The step before is over, and what was read stands after it. One no longer in the line is
     /// in the conversation already (said twice, or a replay).
-    async fn record_read(&mut self, ids: Vec<String>) -> io::Result<()> {
+    async fn record_read(&mut self, mut ids: Vec<String>) -> io::Result<()> {
+        // (One sent before it that gives no sign of its own was read before it.)
+        let line = self.handed_over(|_| true).await?;
+        let last = line.iter().rposition(|input| ids.contains(&input.id)).unwrap_or(0);
+        ids.extend(line[..last.min(line.len())].iter()
+            .filter(|input| !ids.contains(&input.id) && self.unread.iter().any(|unread| unread.id == input.id))
+            .map(|input| input.id.clone()).collect::<Vec<_>>());
         self.unread.retain(|unread| !ids.contains(&unread.id));
         self.read.extend(ids.iter().cloned());
         let read = self.handed_over(|input| ids.contains(&input.id)).await?;
@@ -1527,10 +1550,11 @@ impl Projection {
     /// the part of the last step, and how far into it. Its answer can only come after what it was
     /// saying as it took it, in the same block of words or one below. So the message goes above the
     /// sentence it was in, whole, and above all it said since. None where it said nothing since:
-    /// then it answered nothing.
+    /// then it answered nothing. One taken between two steps goes above all of the next.
     fn before_an_answer(&self, unread: &Unread) -> Option<(usize, usize)> {
         let (step, part, length) = unread.at;
-        let parts = &self.steps.last().filter(|_| step + 1 == self.steps.len())?.parts;
+        let parts = &self.steps.last()?.parts;
+        let (part, length) = if step + 1 == self.steps.len() { (part, length) } else { (0, 0) };
         let says = |part: &Part, from: usize| matches!(part, Part::Text { kind: TextKind::Text, text, .. } if !text[from..].trim().is_empty());
         let below = parts.iter().skip(part + 1).any(|part| says(part, 0));
         match parts.get(part)? {
@@ -1568,33 +1592,31 @@ impl Projection {
         row
     }
 
-    /// The messages it may have answered (`before_an_answer`) stand above that. `result` has them
-    /// as missed: the next turn is told them all the same.
-    async fn stand_before_answers(&mut self, unread: &[Unread], result: &mut TurnResult) -> io::Result<()> {
-        let mut places: BTreeMap<(usize, usize), Vec<&str>> = BTreeMap::new();
-        for unread in unread.iter().filter(|unread| !result.missed.contains(&unread.id)) {
-            if let Some(at) = self.before_an_answer(unread) {
-                places.entry(at).or_default().push(&unread.id);
+    /// The messages it may have answered (`before_an_answer`) stand above that, and so do those
+    /// sent before them: messages keep the order they were sent in. `left` are all that are left,
+    /// in that order. The rest of them.
+    async fn stand_before_answers(&mut self, left: Vec<crate::inbox::Input>, unread: &[Unread], result: &mut TurnResult) -> io::Result<Vec<crate::inbox::Input>> {
+        let mut places: BTreeMap<(usize, usize), Vec<crate::inbox::Input>> = BTreeMap::new();
+        let mut rest = Vec::new();
+        let mut next: Option<(usize, usize)> = None;
+        for input in left.into_iter().rev() {
+            let own = unread.iter().find(|unread| unread.id == input.id && !result.missed.contains(&unread.id))
+                .and_then(|unread| self.before_an_answer(unread));
+            next = own.into_iter().chain(next).min();
+            match next {
+                Some(at) => places.entry(at).or_default().insert(0, input),
+                None => rest.insert(0, input),
             }
         }
         let mut last = (0, 0);
         for (at, messages) in places {
-            let messages = self.handed_over(|input| messages.contains(&input.id.as_str())).await?;
-            if messages.is_empty() {
-                continue;
-            }
             let part = at.0 - last.0;
             let from = if part == 0 { at.1 - last.1 } else { at.1 };
             last = at;
             let changed_since = self.steps.last().is_some_and(|step| step.parts.iter().skip(part).any(|part| matches!(part, Part::Tool { .. })));
             self.keep_files(&messages, self.live && !changed_since).await;
             let mut rows = vec![self.split_step(part, from)];
-            for input in messages {
-                let row = input.row();
-                result.missed.push(input.id.clone());
-                self.recorded.push((input.id, row.clone(), crate::inbox::Left::Unread));
-                rows.push(row);
-            }
+            rows.extend(messages.into_iter().map(|input| self.left_unread(input, result)));
             let rest = self.steps.last().expect("just split");
             let (row, ended) = (rest.render(&self.agent), rest.completed.is_some());
             let mut told = vec![Told::StepStarted {
@@ -1609,7 +1631,21 @@ impl Projection {
             // (Told after the messages it stands below.)
             self.told.extend(told);
         }
-        Ok(())
+        Ok(rest)
+    }
+
+    /// The row of one its agent never said it read, to be told to the next turn: `result` has it as
+    /// missed, unless its agent keeps it for that turn itself.
+    fn left_unread(&mut self, input: crate::inbox::Input, result: &mut TurnResult) -> Value {
+        let row = input.row();
+        let missed = result.missed.contains(&input.id);
+        let kept = !missed && self.kept.contains(&input.id);
+        if !kept && !missed {
+            result.missed.push(input.id.clone());
+        }
+        let how = if kept { crate::inbox::Left::Read(self.model.provider.clone()) } else { crate::inbox::Left::Unread };
+        self.recorded.push((input.id, row.clone(), how));
+        row
     }
 
     /// Its agent is done, or gone, with messages it never said it read. One it may have answered
@@ -1619,26 +1655,14 @@ impl Projection {
     async fn record_unread(&mut self, result: &TurnResult) -> io::Result<TurnResult> {
         let mut result = result.clone();
         let unread = std::mem::take(&mut self.unread);
-        self.stand_before_answers(&unread, &mut result).await?;
-        let unread: Vec<_> = unread.into_iter().map(|unread| unread.id).collect();
         let left = self.handed_over(|input| {
             input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken)
-                || unread.contains(&input.id) || self.kept.contains(&input.id) || result.missed.contains(&input.id)
+                || unread.iter().any(|unread| unread.id == input.id) || self.kept.contains(&input.id) || result.missed.contains(&input.id)
         }).await?;
+        let left = self.stand_before_answers(left, &unread, &mut result).await?;
         if !left.is_empty() {
             self.keep_files(&left, self.live).await;
-            let mut rows = Vec::new();
-            for input in left {
-                let row = input.row();
-                let missed = result.missed.contains(&input.id);
-                let kept = !missed && self.kept.contains(&input.id);
-                if !kept && !missed {
-                    result.missed.push(input.id.clone());
-                }
-                let how = if kept { crate::inbox::Left::Read(self.model.provider.clone()) } else { crate::inbox::Left::Unread };
-                self.recorded.push((input.id, row.clone(), how));
-                rows.push(row);
-            }
+            let rows = left.into_iter().map(|input| self.left_unread(input, &mut result)).collect();
             // (On disk before the cursor of what the agent saw looks for them.)
             self.write_saved(rows).await?;
             self.leave_recorded().await;
@@ -2864,6 +2888,45 @@ mod tests {
             }
             let header = Value::Object(store.read(session).await.unwrap().unwrap().into_fields());
             assert_eq!(header["time"]["replied"].as_u64(), noted, "after {id}");
+        }
+    }
+
+    /// A turn a group chat gave is the group's: it leaves your dot where your own turns put it.
+    #[tokio::test]
+    async fn a_group_chats_turn_is_no_news_of_the_conversation_itself() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let session = "ses_bot";
+        store.create(json!({
+            "id": session, "location": {"directory": home.path()}, "time": {"created": 1, "updated": 1}, "metadata": {}
+        }).as_object().unwrap().clone()).await.unwrap();
+        let grant = json!({"kuvo":{"groupChatGrant":{"grant":"g"},"informationOnly":true}});
+        let result = json!({"kuvo":{"groupResult":{"result":"r"},"note":{"from":"Group Chat","line":"Launch"}}});
+        let failed = || Outcome::Failed(TurnError { kind: "limit".into(), message: "Usage limit reached".into(), status: None, limit: None });
+        let (mut news, mut last) = (None, 0);
+        for (id, marks, outcome, is_news) in [
+            ("msg_you", json!({}), Outcome::Succeeded, false),
+            ("msg_group", grant.clone(), Outcome::Succeeded, false),
+            ("msg_limited", grant, failed(), true),
+            ("msg_on", json!({"kuvo":{"goesOn":true,"note":{"from":"Kuvo","line":""}}}), Outcome::Succeeded, false),
+            ("msg_result", result, Outcome::Succeeded, true),
+        ] {
+            store.write_messages(session, vec![json!({"type":"user","id":id,"text":"Go","metadata":marks,"time":{"created":last + 1}})]).await.unwrap();
+            let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &input(id), None, None).await.unwrap();
+            projection.apply(&EventEnvelope {
+                position: None, delivery: crate::session::Delivery::Live,
+                event: TurnEvent::Finished(TurnResult { outcome, took_prompt: true, missed: vec![] }),
+            }).await.unwrap();
+            let rows = store.message_page(session, None, 1, crate::session_store::MessageOrder::NewestFirst).await.unwrap().unwrap().messages;
+            let ended = rows[0]["time"]["created"].as_u64().unwrap();
+            if id == "msg_group" {
+                news = Some(last);
+            } else if is_news {
+                news = Some(ended);
+            }
+            last = ended;
+            let header = Value::Object(store.read(session).await.unwrap().unwrap().into_fields());
+            assert_eq!(header["time"]["news"].as_u64(), news, "after {id}");
         }
     }
 

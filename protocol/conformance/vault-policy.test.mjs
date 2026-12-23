@@ -15,7 +15,7 @@ async function added(ask, name, password, onlyHere = false) {
   const result = await ask("POST", VAULT + "/items", {
     kind: "login", name, sites: ["example.test"], values: { password }, onlyHere,
   }, header);
-  assert.equal(result.status, 200, result.text);
+  assert.equal(result.status, 200);
   return result.json.item;
 }
 async function state(ask) {
@@ -224,4 +224,121 @@ test("a conversation read from the engine uses the vault only by a call of Kuvo'
     assert.equal(filled.status, 403, `${server}browser_sign_in stood for Kuvo's`);
     assert.match(filled.json.message, notCalling);
   }
+});
+
+// Hold only replies from the other resident. The test clock controls delivery, never
+// the local resident or its writes. No Vault reply is included in a failure message.
+for (const lag of [2100, 30000, Infinity, "disconnect", "replacement"]) {
+  const reconnect = typeof lag === "string";
+  const name = reconnect ? `Vault reads activity again after a relay ${lag} loses the reply`
+    : `Vault opens and saves while activity waits ${lag} ms for a peer`;
+  test(name, { timeout: 120000 }, async t => {
+    const { relayAddress, readJSON, openLine } = await import("./adapter.mjs");
+    const fixture = await bench(t, { presenceEvents: reconnect });
+    const main = await fixture.computer("Near");
+    const other = await fixture.computer("Studio");
+    const record = await main.start().ready();
+    const near = main.connect(record);
+    await added(near, "Local", secret);
+    const invite = await near("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+    const setup = (await near("GET", "kuvo/setup")).json;
+    await until(() => fixture.leases.leaseFor(setup.setup), "lease");
+    assert.equal((await other.join(invite.json.code)).code, 0);
+    const far = other.connect(await other.start().ready());
+    await until(async () => (await near("GET", "kuvo/computers")).json.computers.some(c =>
+      !c.here && c.reach === "connected" && c.features?.includes("vault.activity-merged")), "joined", 30000);
+    await until(async () => (await far("GET", VAULT, undefined, header)).json?.items?.length === 1, "first sync", 30000);
+    await added(far, "Remote", privateSecret, true);
+    if (reconnect) {
+      // Make the separate Marketplace read ask Studio too. No credentials needed.
+      const app = await near("POST", "kuvo/marketplace/apps/custom", {
+        title: "Docs", url: "https://docs.example.test/mcp", auth: "token",
+      }, header);
+      assert.equal(app.status, 200);
+      await until(async () => (await near("GET", "kuvo/marketplace/apps/docs/connections", undefined, header))
+        .json?.computers?.some(c => c.name === "Studio" && c.state === "not-signed-in"), "integration not shared", 30000);
+    }
+    const identity = box => Buffer.from(readJSON(box.home + "/run/link.json").secret, "base64url");
+    const address = box => relayAddress(identity(box));
+    const packets = [];
+    const release = fixture.relay.intercept(address(other), address(main), packet => { packets.push(packet); return true; });
+    t.after(release);
+    const route = "kuvo/settings/tabs/vault";
+    const stream = await openLine(record, "", route + "/events", header, 85000);
+    t.after(() => stream.close());
+    const frames = stream.frames();
+    const rows = tab => tab.sections[0].groups.flatMap(g => g.rows);
+    const items = tab => rows(tab).find(r => r.id === "items");
+    const hasRemote = tab => rows(tab).some(r => r.id === "activity" && r.items?.some(i => i.line?.includes("Studio")));
+    const first = (await frames.next()).value;
+    if (reconnect) assert.ok(rows(first).some(r => r.id === "tokens" && r.busy));
+    assert.ok(items(first)?.items.some(i => i.title === "Local"), "first event has the local items");
+    const add = items(first).add.menu.find(a => a.id === "add-key");
+    assert.ok(add?.was, "Add is ready");
+    const body = {was:add.was, values:{name:"New",value:privateSecret,who:"nobody",onlyHere:true}};
+    const action = "kuvo/settings/vault/items/add-key";
+    assert.equal((await near("POST", action + "/check", body, header)).json?.ready, true);
+    assert.equal((await near("POST", action, body, header)).status, 200);
+    const get = async () => (await near("GET", route, undefined, header)).json;
+    const during = await get();
+    assert.ok(items(during)?.items.some(i => i.title === "New"));
+    assert.ok(!hasRemote(during));
+    if (lag === Infinity) return;
+    if (reconnect) {
+      assert.ok(rows(during).some(r => r.title === "Activity on Studio" && r.busy));
+      await until(() => packets.length > 0, "no response from Studio");
+      // A new connection can take the same address before the old socket
+      // closes. The relay reports a replacement without marking Studio away.
+      if (lag === "replacement") fixture.relay.device(identity(other));
+      const back = fixture.relay.disconnect(address(other));
+      try {
+        if (lag === "disconnect") {
+          await until(async () => rows(await get()).some(r =>
+            r.title === "Activity on Studio" && r.line?.includes("isn’t answering")), "Studio never went away", 30000);
+        }
+      } finally {
+        release(); // Discard all old replies. Only a fresh query can succeed.
+        back();
+      }
+    } else {
+      await new Promise(done => setTimeout(done, lag));
+      release();
+      for (const packet of packets) fixture.relay.replay(packet);
+    }
+    for await (const frame of frames) {
+      assert.ok(items(frame), "other parts stay usable");
+      if (reconnect && rows(frame).some(r => r.id === "tokens")) continue;
+      if (hasRemote(frame)) {
+        assert.ok(hasRemote(await get()), "plain GET sees the completed read");
+        return;
+      }
+    }
+    assert.fail("no late activity");
+  });
+}
+
+test("Vault opens and saves its place when just local activity fails", { timeout: 30000 }, async t => {
+  const { appendFileSync, truncateSync, statSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { computer } = await bench(t);
+  const scratch = await computer("Local");
+  const ask = scratch.connect(await scratch.start().ready());
+  await added(ask, "Test", secret);
+  const journal = join(scratch.home,"box","vault","activity.jsonl");
+  const before = statSync(journal).size;
+  appendFileSync(journal,"invalid fixture record\n");
+  const read = async () => {
+    const response = await ask("GET","kuvo/settings/tabs/vault",undefined,header);
+    assert.equal(response.status,200);
+    const rows = response.json.sections[0].groups.flatMap(group=>group.rows);
+    const items=rows.find(row=>row.id==="items");
+    assert.ok(items?.items.length && items.add?.menu?.length);
+    return rows;
+  };
+  try {
+    await until(async () => (await read()).some(row=>row.id.startsWith("activity-") && row.tone==="warning" && row.line?.includes("activity")), "activity reports its own failure");
+  } finally {
+    truncateSync(journal,before);
+  }
+  await until(async () => (await read()).some(row=>row.id==="activity" && row.items?.length), "plain GET receives the recovered detail");
 });

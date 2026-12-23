@@ -129,6 +129,9 @@ impl TestRelay {
     /// has read it before the next clock step. Preserve any intervening mail.
     pub(crate) async fn advance_alive(&mut self, mut elapsed: Duration) {
         while !elapsed.is_zero() {
+            // A real socket can leave the runtime idle. A paused clock would jump to
+            // the next timer while waiting for the pong, adding time to every step.
+            tokio::time::resume();
             self.send(vec![0]).await;
             let marker = b"fixture-heartbeat".to_vec();
             self.0.send(Ws::Ping(marker.clone().into())).await.unwrap();
@@ -139,6 +142,7 @@ impl TestRelay {
                     other => panic!("unexpected relay heartbeat response: {other:?}"),
                 }
             }
+            tokio::time::pause();
             let step = elapsed.min(Duration::from_secs(45));
             tokio::time::advance(step).await;
             elapsed -= step;

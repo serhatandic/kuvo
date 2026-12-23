@@ -3349,23 +3349,22 @@ fn rows_stay_still_on_a_pick_and_answers_stay_when_folded(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn a_bots_question_does_not_label_its_running_command_as_waiting(cx: &mut TestAppContext) {
+fn a_posted_question_does_not_label_its_running_command_as_waiting(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_running("ses_mira", true);
-    stand_in.add_message("ses_mira", json!({
+    stand_in.set_running("ses_signup", true);
+    stand_in.add_message("ses_signup", json!({
         "type": "assistant", "id": "msg_build", "time": { "created": NOW }, "agent": "build",
         "content": [{ "type": "tool", "id": "prt_build", "name": "bash",
             "state": { "status": "running", "input": { "command": "make" } } }]
     }));
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
-    click(cx, "bot-bot_mira");
-    let view = workspace.read_with(cx, |workspace, _| workspace.bot_chat().unwrap().1.clone());
+    open_session(&workspace, "ses_signup", cx);
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
     let show = |cx: &mut VisualTestContext, mut ask: serde_json::Value| {
-        ask["session"] = json!("ses_mira");
+        ask["session"] = json!("ses_signup");
         if ask["kind"] == "question" { ask["posted"] = json!(true); }
-        stand_in.set_asks("ses_mira", vec![ask]);
-        let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_mira").unwrap());
+        stand_in.set_asks("ses_signup", vec![ask]);
+        let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_signup").unwrap());
         view.update(cx, |view, cx| view.take_asks(asks, cx));
         cx.run_until_parked();
     };

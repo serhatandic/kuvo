@@ -1121,10 +1121,12 @@ test("sandbox OpenCode Update All replaces the user copy even when the image ret
 }, async t => {
   const box = await scriptedCodex();
   t.after(() => box.close());
+  const { runOpenCode } = await import("./stand-ins/opencode-sign-ins.mjs");
   const good = version => `#!/bin/sh
 case "$*" in
   --version) echo ${version};;
   "serve --help") echo "--hostname --port";;
+  "serve "*) ${runOpenCode};;
   "api --help") echo GET;;
   *) exit 2;;
 esac
@@ -1293,6 +1295,21 @@ test("sandbox sign-ins offer a device code when Codex refuses browser login", {
   assert.deepEqual(box.sent("account/login/start").map(call => call.params.type), ["chatgpt", "chatgptDeviceCode"]);
 });
 
+// Compatibility includes a live HTTP probe, which can finish before the next Accounts read.
+async function terminalOpenCode(folder) {
+  const { runOpenCode } = await import("./stand-ins/opencode-sign-ins.mjs");
+  return version => `#!/bin/sh
+case "$*" in
+  --version) echo 'opencode v${version}';;
+  'serve --help') echo '--hostname --port';;
+  'serve '*) ${runOpenCode};;
+  'api --help') echo 'GET POST';;
+  'upgrade') cp "$HOME/opencode-next" "$HOME/${folder}/bin/opencode";;
+  *) exit 2;;
+esac
+`;
+}
+
 // The maker's shell installer, the terminal's executable and npm are stand-ins. The
 // resident must discover the new login PATH, not its private conversation executable.
 for (const alreadyPrivate of [true,false]) test(alreadyPrivate
@@ -1307,15 +1324,7 @@ for (const alreadyPrivate of [true,false]) test(alreadyPrivate
   const fixture = path.join(box.root, ".local", "bin");
   const login = path.join(box.root, "login-shell");
   const versionFile = path.join(box.root, "opencode-version");
-  const good = (version) => `#!/bin/sh
-case "$*" in
-  --version) printf '%s\\n' 'opencode v${version}';;
-  'serve --help') echo '--hostname --port';;
-  'api --help') echo 'GET POST';;
-  'upgrade') cp "$HOME/opencode-next" "$HOME/.opencode/bin/opencode";;
-  *) exit 2;;
-esac
-`;
+  const good = await terminalOpenCode(".opencode");
   const install = (version) => write(program, good(version), { mode: 0o700 });
   const privateProgram = path.join(box.home, "engine", "2.2.6", "opencode");
   const npm = await opencodeRegistry(box, good, "2.4.4");
@@ -1422,15 +1431,7 @@ test("a PATH-only OpenCode gets leases and background notices without a private 
   const bin = path.join(box.root, ".local", "bin");
   const program = path.join(bin, "opencode");
   const privateProgram = path.join(box.home,"engine","2.2.6","opencode");
-  const good = version => `#!/bin/sh
-case "$*" in
-  --version) echo ${version};;
-  'serve --help') echo '--hostname --port';;
-  'api --help') echo 'GET POST';;
-  'upgrade') cp "$HOME/opencode-next" "$HOME/.local/bin/opencode";;
-  *) exit 2;;
-esac
-`;
+  const good = await terminalOpenCode(".local");
   const npm = await opencodeRegistry(box,good,"2.4.4");
   try {
     box.env.KUVO_TEST_NPM_REGISTRY = npm.url;

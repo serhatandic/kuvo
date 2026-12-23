@@ -56,12 +56,18 @@ pub trait Voice: Send + Sync {
     ) -> Pending<'_, AdmissionReceipt>;
     fn prompt(&self, grant: Grant, page: ReadPage) -> Pending<'_, ()>;
     fn follow(&self, key: GrantKey) -> Pending<'_, Settlement>;
+    /// Ends once its conversation's usage limit isn't as it was.
+    fn limited(&self, _key: GrantKey, _was: Option<Limit>) -> Pending<'_, Option<Limit>> {
+        Box::pin(std::future::pending())
+    }
     fn cancel(&self, key: GrantKey) -> Pending<'_, ()>;
+    /// Lets a member know the chat it can read and write to. `tell`: the chat's name and its
+    /// first result, for the person who asked that bot for it.
     fn inform(
         &self,
         group_chat: GroupChatRef,
         member: MemberId,
-        result: Option<GroupChatResult>,
+        tell: Option<(String, GroupChatResult)>,
     ) -> Pending<'_, ()>;
 }
 
@@ -83,6 +89,11 @@ pub enum Command {
     Settled {
         key: GrantKey,
         outcome: Settlement,
+    },
+    Limited {
+        key: GrantKey,
+        n: u64,
+        limit: Option<Limit>,
     },
     Evidence {
         operation: Evidence,
@@ -125,6 +136,9 @@ pub trait GroupChatService: Send + Sync {
 }
 
 pub mod discussion;
+mod asks;
+pub use asks::{OpenAsk, OpenAsks};
+mod earlier;
 pub mod result;
 pub mod rules;
 pub mod runner;

@@ -13,9 +13,21 @@ const headers = { "x-kuvo-from": "app" };
 const notSent = "Not sent yet · waiting to reach Owner";
 const saysNotSent = text => text === notSent;
 const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
-/** How many of the agent's prompts had `text`. */
-const heard = (agents, text) => agents.prompts().filter(prompt => prompt.includes(text)).length;
-const reached = (agents, text, why) => until(() => heard(agents, text) > 0, why, 20000);
+/** A busy agent can take the message in its running turn, without a new prompt. */
+const heard = (agents, text) => agents.inputs().filter(input => input.includes(text)).length;
+async function reached(agents, text, why) {
+  await until(() => heard(agents, text) > 0, why, 20000);
+  assert.equal(heard(agents, text), 1, text);
+}
+
+// Acceptance can precede the read that places the row. Check the unsorted transcript once it arrives.
+async function inOrder(two, session, ids) {
+  const users = await until(async () => {
+    const rows = await two.owner.agents.users(two.ownerRecord, session);
+    return rows.length >= ids.length && rows;
+  }, "The delivered messages did not appear in " + session, 20000);
+  assert.deepEqual(users, ids);
+}
 /** Sends a draft from the listing computer to `session` on its owner: its receipt's operation. */
 const sender = (two, session) => async (id, text) => {
   const saved = await two.primary("POST", `kuvo/sessions/${session}/delivery?computer=${two.key}`, { id, text, message: {} }, headers);
@@ -140,7 +152,7 @@ test("two computers deliver addressed drafts and recover the original scoped rec
   // (A receipt settles once its conversation's line has it; its agent takes it in its turn.)
   for (const said of [scoped.text, text.words, draft.text]) await reached(owner.agents, said, `"${said}" never reached the agent.`);
   for (const said of [scoped.text, text.words, draft.text]) assert.equal(heard(owner.agents, said), 1, said);
-  assert.deepEqual(await owner.agents.users(two.ownerRecord, session), [scopedId, text.id, draft.id]);
+  await inOrder(two, session, [scopedId, text.id, draft.id]);
   assert.deepEqual(listing.agents.prompts(), []);
 });
 
@@ -381,7 +393,7 @@ test("four messages to an awake computer are taken there within seconds", { time
     await reached(two.owner.agents, "Awake burst " + n, "A message accepted there never reached the agent.");
     assert.equal(heard(two.owner.agents, "Awake burst " + n), 1);
   }
-  assert.deepEqual(await two.owner.agents.users(two.ownerRecord, session),
+  await inOrder(two, session,
     ["msg_working", "msg_burst1", "msg_burst2", "msg_burst3", "msg_burst4"]);
 });
 
@@ -505,7 +517,7 @@ test("all waiting messages in every conversation go when their sending computer 
       await reached(two.owner.agents, text, "A message accepted after resume never reached the agent.");
       assert.equal(heard(two.owner.agents, text), 1);
     }
-    assert.deepEqual(await two.owner.agents.users(two.ownerRecord, lane.session),
+    await inOrder(two, lane.session,
       ["msg_working" + lane.name, "msg_resume" + lane.name + "1", "msg_resume" + lane.name + "2"]);
   }
 });
@@ -548,7 +560,7 @@ test("resuming interrupts a stale in-flight handoff and sends its whole queue", 
     await reached(two.owner.agents, "In-flight burst " + n, "A message accepted after resume never reached the agent.");
     assert.equal(heard(two.owner.agents, "In-flight burst " + n), 1);
   }
-  assert.deepEqual(await two.owner.agents.users(two.ownerRecord, session),
+  await inOrder(two, session,
     ["msg_working", "msg_inFlight1", "msg_inFlight2", "msg_inFlight3", "msg_inFlight4"]);
 });
 
@@ -602,6 +614,11 @@ test("a message queued for a conversation on another computer stays in the queue
     await reached(two.owner.agents, queued.text, "The queued message never reached the agent after the run.");
     await nextFrame(frames, frame => Array.isArray(frame.items) && !frame.items.some(item => item.id === queued.id),
       "The queue still listed the message the agent had.");
+    // Written on another of the person's computers, it's theirs all the same.
+    const owner = two.owner.connect(two.ownerRecord);
+    const row = await until(async () => (await owner("GET", `kuvo/agents/api/session/${session}/message?limit=20&order=desc`, undefined, headers))
+      .json?.data?.find(row => row.id === queued.id), "The message isn't in its conversation.");
+    assert.equal(row.metadata.kuvo.person, true);
   } finally {
     line.close();
   }

@@ -115,6 +115,7 @@ pub struct Open {
 pub(crate) enum Destination<'a> {
     Session(&'a str),
     Group(&'a str),
+    GroupChat(kuvo_box::group_chats::Reference),
     Item(&'a str),
     Usage { row: &'a str, computer: &'a str, account: &'a str },
     Import,
@@ -133,6 +134,9 @@ impl Open {
         }
         if target == "marketplace-skills" {
             return Some(MarketplaceSkills);
+        }
+        if let Some(group_chat) = crate::group_chats::reference(target) {
+            return Some(GroupChat(group_chat));
         }
         match target.split_once(':') {
             Some(("group", id)) if !id.is_empty() => Some(Group(id)),
@@ -852,7 +856,7 @@ pub mod opened {
 
 #[cfg(test)]
 mod tests {
-    use super::{Delivery, Open, Permission, sent_properties};
+    use super::{Delivery, Destination, Open, Permission, sent_properties};
     use serde_json::json;
 
     #[test]
@@ -876,6 +880,15 @@ mod tests {
     }
 
     const KEY: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
+
+    #[test]
+    fn what_a_group_chat_asks_opens_the_chat_also_from_a_tag() {
+        let open = Open { computer: KEY.into(), session: None, item: None, open: Some(format!("group_chat:group_chat_search:{KEY}")) };
+        for open in [Open::of_tag(&open.tag("ntc_1")).unwrap(), open] {
+            let Some(Destination::GroupChat(chat)) = open.destination() else { panic!("opens nothing") };
+            assert_eq!((chat.id.as_str(), chat.host.as_str()), ("group_chat_search", KEY));
+        }
+    }
 
     #[test]
     fn a_link_opens_its_computer_and_session() {

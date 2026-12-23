@@ -18,6 +18,7 @@ pub(in crate::ssh) struct Reservation<'a> {
     job: &'a Job,
     token: String,
     settled: bool,
+    pub(super) installed: Option<kuvo_keeper::Release>,
 }
 
 impl Destination {
@@ -35,6 +36,7 @@ impl Destination {
             job,
             token,
             settled: true,
+            installed: None,
         };
         reservation.acquire().await?;
         Ok(Some(reservation))

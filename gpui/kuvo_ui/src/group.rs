@@ -11,6 +11,8 @@
 //!   ([`Empty::whole`]); filling its room quietly, smaller ([`Empty::quiet`]: a side panel, a new
 //!   conversation).
 //!   In a dense list (the sidebar, a menu) it's one quiet line at the rows' size ([`Empty::dense`]).
+//!   One of a page's views with nothing in it yet says so where its rows would start
+//!   ([`Empty::page`]).
 //!   On a page, under what it's about, it's a quiet line ([`Empty::line`]); in a picture's or a
 //!   file's place, a sunken tile ([`Empty::tile`]); over a picture in the viewer, whose chrome is
 //!   dark in every theme, a dark box ([`Empty::viewer`]); in a list whose rows are all one height
@@ -35,16 +37,25 @@ pub struct ListHeader {
     count: Option<SharedString>,
     meta: Option<SharedString>,
     end_slot: Vec<AnyElement>,
+    /// Over ruled rows; whether it's the page's first.
+    ruled: Option<bool>,
 }
 
 impl ListHeader {
     /// A header always has its title: a group's rows are drawn under one.
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, title: title.into(), count: None, meta: None, end_slot: Vec::new() }
+        Self { id: id.into(), selector: None, title: title.into(), count: None, meta: None, end_slot: Vec::new(), ruled: None }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
         self.selector = Some(selector.into());
+        self
+    }
+
+    /// Over rows on the page itself ([`crate::ListRow::ruled`]), which keep their own room above
+    /// them. `first`: nothing of the page's is over it.
+    pub fn ruled(mut self, first: bool) -> Self {
+        self.ruled = Some(first);
         self
     }
 
@@ -79,8 +90,8 @@ impl RenderOnce for ListHeader {
         div()
             .id(self.id)
             .debug_selector(move || selector)
-            .pt(space::S6)
-            .pb(space::S2)
+            .pt(if self.ruled == Some(true) { space::S4 } else { space::S6 })
+            .when(self.ruled.is_none(), |d| d.pb(space::S2))
             .flex()
             .flex_col()
             .child(
@@ -115,6 +126,8 @@ enum Form {
     Dense,
     /// A line of words on a page, under what it's about.
     Line,
+    /// In a page's place, from the left, what can be done under the words.
+    Page,
     Reason,
     /// In a picture's or a file's place, filling the room kept for it.
     Tile,
@@ -135,6 +148,7 @@ pub struct Empty {
     id: ElementId,
     selector: Option<String>,
     icon: Option<IconName>,
+    face: Option<AnyElement>,
     words: SharedString,
     then: Option<SharedString>,
     then_selector: Option<String>,
@@ -148,7 +162,7 @@ pub struct Empty {
 impl Empty {
     /// What's so ("No sessions older than 90 days.").
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, then_selector: None, actions: Vec::new(), notes: Vec::new(), busy: false, warning: false, form: Form::Row }
+        Self { id: id.into(), selector: None, icon: None, face: None, words: words.into(), then: None, then_selector: None, actions: Vec::new(), notes: Vec::new(), busy: false, warning: false, form: Form::Row }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
@@ -158,6 +172,12 @@ impl Empty {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Filling its room quietly: whose room it is, over its words.
+    pub fn face(mut self, face: impl IntoElement) -> Self {
+        self.face = Some(face.into_any_element());
         self
     }
 
@@ -246,6 +266,13 @@ impl Empty {
     /// it): small and quiet, no surface, set off from what's over it.
     pub fn line(mut self) -> Self {
         self.form = Form::Line;
+        self
+    }
+
+    /// One of a page's views with nothing in it yet: what's so, what will be there, and what can be
+    /// done, one under the other from the left, where its rows would start.
+    pub fn page(mut self) -> Self {
+        self.form = Form::Page;
         self
     }
 
@@ -356,6 +383,20 @@ impl RenderOnce for Empty {
                 )
                 .when(!actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(actions)))
                 .into_any_element(),
+            Form::Page => div()
+                .id(self.id)
+                .debug_selector(move || selector)
+                .w_full()
+                .max_w(px(520.))
+                .pt(space::S8)
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(space::S1)
+                .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Body).medium().text_color(c.text).child(self.words))
+                .children(self.then.map(|then| div().debug_selector(move || then_selector).text_ui(TypeSize::Body).text_color(c.text_muted).child(then)))
+                .when(!actions.is_empty(), |d| d.child(div().pt(space::S2).flex().flex_wrap().gap(space::S2).children(actions)))
+                .into_any_element(),
             Form::Quiet => div()
                 .id(self.id)
                 .debug_selector(move || selector)
@@ -370,8 +411,9 @@ impl RenderOnce for Empty {
                 .gap(space::S1)
                 .px(space::S5)
                 .text_center()
-                .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(self.words))
-                .children(self.then.map(|then| div().debug_selector(move || then_selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(then)))
+                .child(div().debug_selector(move || words_selector).flex().flex_col().items_center().gap(space::S3).text_ui(TypeSize::Small).medium()
+                    .text_color(if self.face.is_some() { c.text } else { c.text_muted }).children(self.face).child(self.words))
+                .children(self.then.map(|then| div().debug_selector(move || then_selector).max_w(px(420.)).text_ui(TypeSize::Caption).text_color(c.text_faint).child(then)))
                 .when(!actions.is_empty(), |d| d.child(div().pt(space::S2).flex().flex_wrap().justify_center().gap(space::S2).children(actions)))
                 .into_any_element(),
             Form::Whole { fill } => div()

@@ -274,6 +274,7 @@ impl PreparedSetup {
             inventories: HashMap::new(),
             activity: activity.clone(),
             primary_report_base: None,
+            primary_bot_dirty: false,
         };
         actor.write_card()?;
         Ok((actor, activity_task))

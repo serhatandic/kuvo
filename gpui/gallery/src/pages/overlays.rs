@@ -4,7 +4,7 @@
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, ConfirmDialog, Dropdown, Icon, IconName, IconSize, InlineConfirm, Modal, ModalWidth, PopoverCard, Raised as _,
-    StyledType, TypeSize,
+    StyledType, Toast, TypeSize,
     menu::{Swatch, swatch_drawn},
     small::{Avatar, Checkbox},
     theme::space,
@@ -24,6 +24,7 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
             section("Dialog: a mark and × by its title, and its head (a tile, its name and what it is), plain and with bars", heads(cx), cx),
             section("Confirm: destructive, calm, and with a choice of its own", confirms(cx), cx),
             section("Confirm in place: a panel’s foot, destructive and calm", inline_confirms(cx), cx),
+            section("Toast: what was just done, and the way back", toast(cx), cx),
         ],
         cx,
     )
@@ -350,4 +351,8 @@ fn inline_confirms(cx: &App) -> impl IntoElement {
             panel(InlineConfirm::new("ov-inline-calm", "Move notes.md to the Trash?", "Move to Trash").message("It’s a new file, so git keeps nothing of it.").calm(true).button_ids("ov-ic2", "ov-ig2")),
             cx,
         ))
+}
+
+fn toast(cx: &App) -> impl IntoElement {
+    div().relative().h(px(96.)).rounded(kuvo_ui::theme::radius::CARD).bg(cx.theme().colors.surface).child(Toast::new("g-toast", "Removed “How the blog moves”").action(Button::new("g-toast-undo", "Undo")))
 }

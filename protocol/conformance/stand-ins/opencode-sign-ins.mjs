@@ -9,10 +9,12 @@ import { isolatedEnv, write } from "../adapter.mjs";
 const program = fileURLToPath(new URL("./opencode-sign-ins-stand-in.mjs", import.meta.url));
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
+export const runOpenCode = `exec ${quote(process.execPath)} ${quote(program)} "$@"`;
+
 /** OpenCode installed in an OS account (its `.opencode/bin`): that folder, for a PATH. */
 export function installOpenCode(account) {
   const bin = path.join(account, ".opencode", "bin");
-  write(path.join(bin, "opencode"), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(program)} "$@"\n`, { mode: 0o755 });
+  write(path.join(bin, "opencode"), `#!/bin/sh\n${runOpenCode}\n`, { mode: 0o755 });
   return bin;
 }
 
