@@ -196,6 +196,24 @@ async fn a_group_chats_turn_is_the_groups() {
     assert_eq!(chat(true, vec![grant(), said(), ended("failed")]).last().await.0, Says::Message);
 }
 
+/// A page that starts in the middle of a group chat's turn says whose it is, as the message that
+/// began it would; what it does once you wrote there is yours.
+#[tokio::test]
+async fn a_page_cut_in_a_group_chats_turn_names_it() {
+    let turn = json!({ "groupChat": { "host": "k", "id": "group_chat_1" }, "name": "Launch", "kind": "speak" });
+    let grant = json!({ "type": "user", "text": "[Group Chat] Answer", "metadata": { "kuvo": { "groupChatGrant": { "prompt": "p" }, "groupTurn": turn, "person": false } } });
+    let mut rows = vec![ended("succeeded"), grant];
+    rows.extend((0..30).map(|_| wrote(&[shell()])));
+    rows.extend([you("What's this?"), wrote(&[shell()]), wrote(&[text("The launch.")]), ended("succeeded")]);
+    let all = rows.len();
+    let chat = chat(true, rows);
+    let named = |row: &Value| row["metadata"]["kuvo"]["groupTurn"].clone();
+    assert_eq!(named(&chat.page(20, all).await[0]), turn);
+    assert_eq!(named(&chat.page(20, 24).await[0]), turn, "while it runs");
+    assert_eq!(named(&chat.page(all - 3, all).await[0]), Value::Null);
+    assert_eq!(named(&chat.page(1, all).await[1]), Value::Null, "what began it is there");
+}
+
 /// What it says along the way goes with its steps, unless it's long or built of more than a
 /// sentence or two; its last message always stays, whatever it does after it.
 #[tokio::test]

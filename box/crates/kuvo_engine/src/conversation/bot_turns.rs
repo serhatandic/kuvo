@@ -3,7 +3,8 @@
 //! its last message with `[note]` (`kuvo_store::bot_note`). A bot that forgets the mark wrote a
 //! message, and a note that holds more than a note is one too. On its page: which of its words
 //! along the way go with its steps (`metadata.kuvo.folded`), and the line a quiet turn is
-//! (`metadata.kuvo.quiet` on its end).
+//! (`metadata.kuvo.quiet` on its end). A group chat's turn is the group's: a page that starts in
+//! the middle of one names it (`metadata.kuvo.groupTurn`), as the message that began it does.
 
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -122,6 +123,14 @@ fn said(turn: &[&Value], begun: bool) -> Says {
         return Says::Message;
     }
     if begun { Says::Quiet } else { Says::Message }
+}
+
+/// The group chat whose turn row `at` of a turn's `rows` is in, as the message that began it names
+/// it: until the person writes something of their own.
+fn group_at(rows: &[&Value], at: usize) -> Option<Value> {
+    let mut asked = rows[..=at].iter().filter(|row| row["type"] == "user" && !waits(row));
+    let group = &asked.next().filter(|row| groups_word(row))?["metadata"]["kuvo"]["groupTurn"];
+    (group.is_object() && !asked.any(|row| persons_word(row) && !groups_answer(row))).then(|| group.clone())
 }
 
 fn groups_turn(row: &Value) -> bool {
@@ -272,6 +281,14 @@ fn mark(rows: &mut [Value], before: &[Value], after: &[Value], whole: bool) {
     let all: Vec<&Value> = before.iter().chain(order.iter().map(|at| &rows[*at])).chain(after).collect();
     let on_page = |at: usize| at.checked_sub(before.len()).and_then(|at| order.get(at)).copied();
     let mut marks: Vec<(usize, &str, Value)> = Vec::new();
+    // (Its first row says whose turn it's in the middle of.)
+    if let Some(first) = order.first() {
+        let at = before.len();
+        let (start, _) = start_of(&all, at);
+        if start < at && all[at]["type"] != "user" && let Some(group) = group_at(&all[start..=at], at - start) {
+            marks.push((*first, "groupTurn", group));
+        }
+    }
     for (from, end) in turns(&all) {
         for (at, parts) in folded(&all[from..=end]) {
             marks.extend(on_page(from + at).map(|row| (row, "folded", json!(parts))));
@@ -362,8 +379,11 @@ async fn before(source: &dyn AgentSessionSource, session: &str, rows: &[Value]) 
             !begun && said(&all[from..=*end], true) == Says::Quiet
         }).is_some()
     };
+    // (Its first row may be in a group chat's turn, which only what began it says.)
+    let inside = page[0]["type"] == "assistant";
+    let unbegun = |found: &[Value]| inside && !found.iter().any(|row| row["type"] == "idle" || row["type"] == "user" && !waits(row) && !goes_on(row));
     loop {
-        if !(quiet(&found) || asked && found.is_empty()) || found.len() >= MOST {
+        if !(quiet(&found) || unbegun(&found) || asked && found.is_empty()) || found.len() >= MOST {
             let whole = !quiet(&found);
             return (found, whole);
         }

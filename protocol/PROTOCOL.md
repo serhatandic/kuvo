@@ -609,7 +609,10 @@ sent to the box that lists `to`.
   `POST kuvo/group_chats/:id/answer` answers one, from any computer. A question’s answer is also a
   message of the person, with the question as `answers`. The host tells each once as a notice
   (`question` or `permission`, `data.requestSession` the chat’s ID, no `session`), which leaves
-  every bell with the ask. `waiting` says who the chat waits for
+  every bell with the ask. In a member’s own conversation, the message that gives it a turn there
+  carries `metadata.kuvo.groupTurn` (`groupChat`, `name`, `kind`), also said on the first row of a
+  bot’s page that starts within that turn.
+  `waiting` says who the chat waits for
   before anything goes on, since when and why (`sending`, `offline`, `queued`, `noReply`, or
   `limit` with `until`).
 - **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
