@@ -5,6 +5,7 @@ use std::{net::{IpAddr, Ipv4Addr, SocketAddr}, sync::LazyLock, time::Duration};
 
 use regex::Regex;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use serde_json::Value;
 use url::{Host, Url};
 
 use super::{library::limited_bytes, store::SkillFailure};
@@ -114,6 +115,7 @@ impl Web {
 pub(super) struct Page { pub text: String, pub links: Vec<String> }
 
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)<!--.*?-->|<(script|style|svg|noscript|template)\b.*?</(?:script|style|svg|noscript|template)\s*>|<(/?)([a-z][a-z0-9-]*)((?:[^<>"']|"[^"]*"|'[^']*')*)>"#).unwrap());
+static SITE_DATA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)<script\b[^>]*\bapplication/ld\+json\b[^>]*>(.*?)</script\s*>"#).unwrap());
 static HREF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#).unwrap());
 static BARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https?://[^\s<>"'`)\]]+"#).unwrap());
 
@@ -148,6 +150,10 @@ impl Page {
             }
         }
         text.push_str(&html[from..]);
+        // Where the site says it's also at, for search engines: some name their GitHub only there.
+        for data in SITE_DATA.captures_iter(html) {
+            if let Ok(data) = serde_json::from_str(&data[1]) { also_at(&data, false, &mut links); }
+        }
         Self { text: entities(&text), links }
     }
 
@@ -155,6 +161,16 @@ impl Page {
     pub fn plain(text: &str) -> Self {
         let links = BARE.find_iter(text).map(|m| m.as_str().trim_end_matches(['.', ',', ';', ':', '!']).to_owned()).collect();
         Self { text: text.to_owned(), links }
+    }
+}
+
+/// The addresses a page's own data gives for the site or its maker, and for its code.
+fn also_at(data: &Value, named: bool, links: &mut Vec<String>) {
+    match data {
+        Value::String(link) if named => links.push(link.trim().to_owned()),
+        Value::Array(all) => all.iter().for_each(|one| also_at(one, named, links)),
+        Value::Object(all) => all.iter().for_each(|(key, one)| also_at(one, matches!(key.as_str(), "sameAs" | "codeRepository"), links)),
+        _ => {}
     }
 }
 
@@ -190,6 +206,8 @@ mod tests {
         assert!(page.text.lines().any(|l| l.trim() == r#"npx skills add acme/notes --skill "notes""#), "{}", page.text);
         assert!(!page.text.contains("nope"));
         assert_eq!(page.links, ["https://github.com/acme/notes?a=1&b=2"]);
+        let page = Page::html(r#"<script type="application/ld+json">{"@graph":[{"url":"https://github.com/no/no","sameAs":["https://github.com/acme","https://social.example/acme"]}]}</script><a href="https://github.com/acme/notes">Notes</a>"#);
+        assert_eq!(page.links, ["https://github.com/acme/notes", "https://github.com/acme", "https://social.example/acme"]);
         assert_eq!(Page::plain("See [it](https://github.com/acme/notes).").links, ["https://github.com/acme/notes"]);
     }
 }

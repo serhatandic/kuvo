@@ -76,6 +76,7 @@ async fn a_repository_without_one_is_followed_to_where_its_readme_says() {
 async fn a_website_that_links_only_to_its_makers_page_leads_to_their_skills() {
     let bench = bench(Sites::default()
         .page("slopless.example/", r#"<html><body><h1>Slopless</h1><a href="https://github.com/slopless">GitHub</a></body></html>"#)
+        .page("slopless.example/quiet", r#"<html><head><script type="application/ld+json">{"@type":"Organization","sameAs":["https://social.example/slopless","https://github.com/slopless"]}</script></head><body><h1>Slopless</h1></body></html>"#)
         .person("slopless", json!([{ "name": "website", "description": null, "topics": [] }, { "name": "slopless", "description": "Skills against slop", "topics": ["agent-skills"] }]))
         .repository("slopless/slopless", &[
             ("skills/anti-slop/SKILL.md", skill("anti-slop", "No slop.")), ("skills/ui-radar/SKILL.md", skill("ui-radar", "Finds it.")),
@@ -87,6 +88,9 @@ async fn a_website_that_links_only_to_its_makers_page_leads_to_their_skills() {
     assert_eq!(offers[0].add["path"], "skills/anti-slop");
     assert_eq!(trail(&steps), [("slopless.example links to", "github.com/slopless/slopless")]);
     for offer in &offers { assert_eq!(bench.added(offer).await, ["SKILL.md"]); }
+    // Said only in what the page tells search engines.
+    let (offers, steps, _) = bench.skills("slopless.example/quiet").await;
+    assert_eq!((offers.len(), trail(&steps)), (2, vec![("slopless.example links to", "github.com/slopless/slopless")]));
 }
 
 #[tokio::test]
