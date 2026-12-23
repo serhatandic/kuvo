@@ -174,6 +174,10 @@
       "area": "bots",
       "description": "Makes a bot here, as New Bot does; the same `request` id gets the same answer for an hour. With `bots.make.job`: `job: {line?: string, details?: string}` (or a string) overrides the template's job, is kept on the bot and fills firstMessage. With `startJob: true`, a nonempty explicit job starts the first turn once. firstMessage is null on delivery and holds the unsent draft otherwise. An empty entered job clears it. A named `personality` overrides the template's, null means default tone, omitted inherits. A `model.variant` is the effort it's made at, and its first turn runs at: one of that model's own efforts, as PATCH's `effort` (else 400); none or \"\" is the model's own. A non-null `template` is a Marketplace bot id and uses the same installation path and access as Add Bot; a bot from the catalog starts in its own folder."
     },
+    "GET kuvo/bots/describe": {
+      "area": "bots",
+      "description": "Who the one sentence in New Bot goes to now: Chief (to: chief, with its bot and session), a new session here (to: session, on model where that isn’t this computer’s own choice) while Chief’s computer is offline, updating or older, its account is used up, or there’s no Chief, or accounts before a coding agent is signed in. words is the line under the field, button its button and asks what the sentence starts with where it’s sent. While looking it isn’t known yet, and there’s nothing to press."
+    },
     "GET kuvo/bots/templates": {
       "area": "bots",
       "description": "What New Bot offers here: the same ready-made bots as Marketplace (id, name, job, instructions, and look, personality and wantsProject only when the catalog supplies them), plus personalities, looks, the starting model and projects. The templates list may be empty."

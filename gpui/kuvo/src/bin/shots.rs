@@ -1137,6 +1137,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
     Screen { slug: "bot-new-suggestion", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
     Screen { slug: "bot-new-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
+    Screen { slug: "bot-describe-chief", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-looking", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-offline", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-used", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-none", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-older", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
     Screen { slug: "bot-new-refused", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_refused) },
     Screen { slug: "bot-rename", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_rename) },
     Screen { slug: "bot-job", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
@@ -2619,6 +2626,11 @@ fn import_bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
 
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "new", window, cx);
+}
+/// New Bot's sentence, written, for whoever takes it.
+fn bot_describe(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "new", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| page.describe_field().clone().update(cx, |field, cx| field.set_text("Every Monday, tell me what changed in our repositories", cx)));
 }
 /// New Bot, filled in by hand: a name, a job, its face and a personality.
 fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -6494,6 +6506,18 @@ fn main() -> anyhow::Result<()> {
                 ]),
                 _ => {}
             },
+            _ if screen.slug.starts_with("bot-describe-") => {
+                stand_in.with_chief(true);
+                let session = |words: &str| serde_json::json!({ "to": "session", "words": words, "button": "Start a Session", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" });
+                stand_in.describe_bots(match screen.slug.trim_start_matches("bot-describe-") {
+                    "looking" => Some(serde_json::json!({ "looking": true, "words": "Looking for Chief" })),
+                    "offline" | "narrow" => Some(session("Chief is on studio-mini, offline since 12:03. A session on this Mac can do it now.")),
+                    "used" => Some(session("Chief’s Claude account is at its usage limit until 17:40. A session with Codex can do it now.")),
+                    "older" => Some(session("Chief can do this once studio-mini has updated. A session on this Mac can do it now.")),
+                    "none" => { let mut said = session("Describe it in a session. You see the bot before it’s made."); let fields = said.as_object_mut().unwrap(); fields.remove("bot"); fields.remove("session"); Some(said) }
+                    _ => Some(serde_json::json!({ "to": "chief", "words": "Describe it to Chief. You see the bot before it’s made.", "button": "Ask Chief", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" })),
+                });
+            }
             "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker" => stand_in.catalog_bots(vec![StandIn::catalog_bot()]),
             _ if screen.slug.starts_with("settings-agents") => stand_in.show_agents(),
             _ if screen.slug.starts_with("settings-vault") => {

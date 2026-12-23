@@ -1594,6 +1594,12 @@ What a client must know that the routes don't say.
 - **Bots on another computer** (`bots.held`). Any box takes a change to a bot that lives elsewhere
   (`202 {held}`), and delivers it by id, once. Each field carries its age, so no box reads another's
   clock, and a field changed there since is never overwritten by an older one.
+- **A bot described in a sentence** (`bots.describe`). `GET kuvo/bots/describe` says who New Bot's one
+  sentence goes `to` now, with the line under the field (`words`) and its `button`. `chief`: send it in
+  Chief's `session`, `asks` in front of it. `session`: start one on this computer (on `model`, where one
+  is named) and send it there the same way. `accounts`: open Accounts. The bot then comes as a proposal
+  card in that conversation. While `looking` it isn't known: nothing can be pressed, and it's asked again.
+  `bot` is Chief, for its face, also where a session takes over. Ask again as bots or computers change.
 - **Chief** (`bots.primary`). `GET kuvo/bots` and its events can name `primaryBot`
   (a bot ID from `bots` or `elsewhere`). Follow its ordinary conversation; no separate greeting
   call. Absence is not a request to create one, including on a joined computer.

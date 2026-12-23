@@ -366,6 +366,39 @@ pub struct BotProject {
     pub name: String,
 }
 
+/// Who a bot described in New Bot goes to now (`kuvo/bots/describe`), with the line under the field
+/// and its button.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Describe {
+    /// The box doesn't know yet: nothing to press.
+    pub looking: bool,
+    pub to: DescribeTo,
+    pub words: String,
+    pub button: Option<String>,
+    /// What the sentence starts with where it's sent.
+    pub asks: String,
+    /// The model its session starts on, where that isn't this computer's own choice.
+    #[serde(deserialize_with = "lenient")]
+    pub model: Option<ModelRef>,
+    /// Chief, among the bots, and its conversation.
+    pub bot: Option<String>,
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DescribeTo {
+    Chief,
+    Session,
+    /// Settings › Accounts: no agent is signed in that could.
+    Accounts,
+    /// One a newer box names: nothing this app can do.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
 /// What New Bot offers on a box (`kuvo/bots/templates`).
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 pub struct Templates {
@@ -689,6 +722,15 @@ impl BoxClient {
             return Err(Error::BadAnswer("The box didn’t list its bots.".into()));
         }
         Ok(said(&answer))
+    }
+
+    /// Who a bot described in New Bot goes to; none from a box from before.
+    pub fn bot_describe(&self) -> Result<Option<Describe>> {
+        match self.get("kuvo/bots/describe") {
+            Ok(said) => Ok(Some(said)),
+            Err(Error::Refused(refusal)) if refusal.status == 404 => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// What New Bot offers on this box.

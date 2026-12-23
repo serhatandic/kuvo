@@ -48,6 +48,9 @@ pub enum Shown {
     New,
 }
 
+/// How soon who takes New Bot's sentence is asked again while it isn't known.
+const DESCRIBE_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// What the view asks of the window around it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BotsEvent {
@@ -55,6 +58,12 @@ pub enum BotsEvent {
     Item(String),
     /// Open a bot's own conversation, with `draft` in its composer where the box gave one.
     Chat { bot: String, session: String, draft: Option<String> },
+    /// Open Chief's conversation and send it this.
+    AskChief { bot: String, session: String, text: String },
+    /// A session was started for this first message.
+    Started { started: Box<kuvo_box::models::Started>, text: String },
+    /// Settings › Accounts.
+    Accounts,
     /// Open one of its sessions.
     Session(String),
     /// Pick this row in the sidebar (none: nothing).
@@ -105,6 +114,8 @@ pub enum Act {
     /// Runs on: another computer by its key (none: this one).
     FormRunsOn(Option<String>),
     Create,
+    /// New Bot's sentence, to whoever takes it now.
+    Describe,
     CancelNew,
     /// New Bot's "Switching from another bot app? Import".
     ImportBots,
@@ -386,6 +397,13 @@ pub struct BotsView {
     personality_description: Entity<TextField>,
     new_name: Entity<TextField>,
     new_job: Entity<TextField>,
+    /// New Bot's one sentence, and who takes it (`Ready(None)`: a box from before, so no field).
+    new_describe: Entity<TextField>,
+    describe: Reading<Option<kuvo_box::bots::Describe>>,
+    describe_again: Option<Task<()>>,
+    /// Its session is being started; and why the last one wasn't.
+    describing: bool,
+    describe_error: Option<String>,
     /// How wide New Bot's suggestions are, as last drawn (how many go in a row).
     suggestions_width: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     new_scroll: gpui::ScrollHandle,
@@ -449,7 +467,16 @@ impl BotsView {
                 .submits_on_enter(false)
                 .placeholder("Watch a repo, send a morning brief, or help with everyday work.")
         });
+        let new_describe = cx.new(|cx| {
+            TextField::new(cx).within("New Bot").in_frame().tab_stop().multi_line(1, 4)
+                .placeholder("Every Monday at 9, tell me what our competitors shipped")
+        });
         let subscriptions = vec![
+            cx.subscribe(&new_describe, |this: &mut BotsView, _, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Submit(_) => this.act(Act::Describe, cx),
+                TextFieldEvent::Cancel => this.act(Act::CancelNew, cx),
+                TextFieldEvent::Changed => this.describe_error = None,
+            }),
             cx.subscribe(&name, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.profile_key(ProfileField::Name, event, cx)),
             cx.subscribe(&line, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.profile_key(ProfileField::Job, event, cx)),
             cx.subscribe(&details, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.profile_key(ProfileField::Instructions, event, cx)),
@@ -496,6 +523,11 @@ impl BotsView {
             personality_description,
             new_name,
             new_job,
+            new_describe,
+            describe: Reading::NotYet,
+            describe_again: None,
+            describing: false,
+            describe_error: None,
             suggestions_width: std::rc::Rc::new(std::cell::Cell::new(px(820.))),
             new_scroll: gpui::ScrollHandle::new(),
             form: Form::default(),
@@ -537,6 +569,11 @@ impl BotsView {
         (&self.new_name, &self.new_job)
     }
 
+    /// New Bot's one sentence, for whoever makes the bot from it.
+    pub fn describe_field(&self) -> &Entity<TextField> {
+        &self.new_describe
+    }
+
     pub fn job_fields(&self) -> (&Entity<TextField>, &Entity<TextField>) {
         (&self.line, &self.details)
     }
@@ -568,6 +605,7 @@ impl BotsView {
         if returned {
             self.read_overview(cx);
         }
+        self.reread_describe(cx);
         self.rebuild(cx);
     }
 
@@ -649,6 +687,7 @@ impl BotsView {
                 self.edit_error = None;
                 self.wants_focus = Some(self.focus.clone());
             }
+            self.reread_describe(cx);
             self.rebuild(cx);
         }
     }
@@ -707,10 +746,78 @@ impl BotsView {
             }
             Shown::New => {
                 self.starting = Reading::NotYet;
+                self.read_describe(cx);
                 self.read_offers(cx);
                 cx.notify();
             }
             Shown::Nothing => {}
+        }
+    }
+
+    /// Who takes New Bot's sentence, as the window's box says it now. Asked again while that isn't
+    /// known: what it said before a read that failed is no longer sure either.
+    pub(super) fn read_describe(&mut self, cx: &mut Context<Self>) {
+        self.run("read-describe", |client| client.bot_describe(), |this, read, cx| {
+            this.describe = read.map_or(Reading::NotYet, Reading::Ready);
+            if !matches!(&this.describe, Reading::Ready(said) if said.as_ref().is_none_or(|said| !said.looking)) {
+                this.describe_again = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DESCRIBE_AGAIN).await;
+                    let _ = this.update(cx, |this, cx| this.reread_describe(cx));
+                }));
+            }
+        }, cx);
+    }
+
+    /// The same as its bots or computers change while New Bot is open.
+    fn reread_describe(&mut self, cx: &mut Context<Self>) {
+        if self.shown == Shown::New {
+            self.read_describe(cx);
+        }
+    }
+
+    /// A bot's face, here or on another computer, as the list has it.
+    pub(super) fn look_of(&self, id: &str) -> Option<Look> {
+        let Reading::Ready(said) = &self.said else { return None };
+        said.bots.iter().find(|bot| bot.id == id).map(|bot| bot.look.clone())
+            .or_else(|| said.elsewhere.iter().find(|bot| bot.id == id)?.look.clone())
+    }
+
+    /// New Bot's sentence, sent to who takes it. What's typed stays until it's on its way.
+    fn send_described(&mut self, cx: &mut Context<Self>) {
+        use kuvo_box::bots::DescribeTo;
+        let Reading::Ready(Some(said)) = &self.describe else { return };
+        if said.looking || self.describing { return }
+        let typed = self.new_describe.read(cx).text().trim().to_owned();
+        if said.to == DescribeTo::Accounts {
+            return cx.emit(BotsEvent::Accounts);
+        }
+        if typed.is_empty() {
+            self.wants_focus = Some(self.new_describe.focus_handle(cx));
+            return;
+        }
+        let text = format!("{}{typed}", said.asks);
+        match (said.to, said.bot.clone(), said.session.clone()) {
+            (DescribeTo::Chief, Some(bot), Some(session)) => {
+                self.new_describe.update(cx, |field, cx| field.set_text("", cx));
+                cx.emit(BotsEvent::AskChief { bot, session, text });
+            }
+            (DescribeTo::Session, ..) => {
+                self.describing = true;
+                self.describe_error = None;
+                let model = said.model.clone();
+                let start = move |client: &BoxClient| client.start_session(&kuvo_box::models::StartIn::Chat, model.as_ref(), &Default::default());
+                self.run("describe", start, move |this, started, cx| {
+                    this.describing = false;
+                    match started {
+                        Ok(started) => {
+                            this.new_describe.update(cx, |field, cx| field.set_text("", cx));
+                            cx.emit(BotsEvent::Started { started: Box::new(started), text });
+                        }
+                        Err(error) => this.describe_error = Some(error.to_string()),
+                    }
+                }, cx);
+            }
+            _ => {}
         }
     }
 
@@ -1193,6 +1300,8 @@ impl BotsView {
         self.offered = Reading::NotYet;
         self.new_name.update(cx, |field, cx| field.set_text("", cx));
         self.new_job.update(cx, |field, cx| field.set_text("", cx));
+        self.new_describe.update(cx, |field, cx| field.set_text("", cx));
+        self.describe_error = None;
         self.new_scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.wants_focus = Some(self.new_name.focus_handle(cx));
     }
@@ -1447,6 +1556,7 @@ impl BotsView {
             }
             Act::FormRunsOn(on) => self.pick_runs_on(on, cx),
             Act::Create => self.create(cx),
+            Act::Describe => self.send_described(cx),
             // (As Back: to where New Bot was opened from, never an empty page.)
             Act::CancelNew => {
                 self.form.error = None;

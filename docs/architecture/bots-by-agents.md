@@ -38,6 +38,12 @@ and the message says so. Its line under Bots is the start of the real job, not t
 says how that goes (`first`, `bots::first_work`), on the person's other computers too, and the start of
 its first answer is kept in `firstWork.result`, so the card doesn't change with what it says later.
 
+**New Bot takes a sentence too.** It's sent to Chief as a message of the person's own ("Make a bot: …"),
+and Chief's agent proposes the bot on a card, as anywhere else. The box says who takes it and why
+(`GET kuvo/bots/describe`, `bots::describe`): a session on the computer in use while Chief's computer is
+offline, updating or older, while nobody is signed in there, or while its account is used up and
+another account has room. With no Chief it's a session too. What isn't known yet is `looking`, never a guess.
+
 **Changes happen at once, with Undo.** What it was is kept in `run/proposals/und_*.json`, and the
 agent's step offers Undo. What it was, the change, and what it is now are read and written in the bot's
 one turn (`one_at_a_time`), and only the fields the agent named are kept, so nobody else's edit is

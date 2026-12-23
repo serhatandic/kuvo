@@ -59,6 +59,21 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens a bot's conversation and sends it `text`, as typed there: one that can't go says so there.
+    pub(super) fn ask_bot(&mut self, bot: &str, session: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_bot_chat(bot, session, None, window, cx);
+        let Some(composer) = self.bot_chat.as_ref().map(|chat| chat.view.read(cx).composer().clone()) else { return };
+        composer.update(cx, |composer, cx| composer.queue_first(session, kuvo_box::client::Draft::new(BoxClient::new_id(), text), Vec::new(), cx));
+    }
+
+    /// Opens a session just started on this computer and sends its first message.
+    pub(super) fn open_started(&mut self, started: &kuvo_box::models::Started, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.started.insert(started.session.clone(), started.project.clone());
+        let composer = self.composer_on(&started.session, self.client.clone(), None, window, cx);
+        composer.update(cx, |composer, cx| composer.queue_first(&started.session, kuvo_box::client::Draft::new(BoxClient::new_id(), text), Vec::new(), cx));
+        self.open_session_now(&started.session, window, cx);
+    }
+
     /// Reads the open bot chat's import reminder from its owning computer and attaches the quiet
     /// 1-line bar above the composer if any Vault API key is still missing (draft 07).
     pub fn refresh_bot_chat_reminder(&mut self, cx: &mut Context<Self>) {

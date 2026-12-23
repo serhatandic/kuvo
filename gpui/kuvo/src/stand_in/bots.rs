@@ -59,6 +59,8 @@ pub struct Bots {
     pub started_job: Option<(String, String)>,
     /// Chief, the setup's main bot, where it names one (`bots.primary`).
     pub primary: Option<Primary>,
+    /// Who New Bot's sentence goes to (`kuvo/bots/describe`); none, a box from before.
+    pub describe: Option<Value>,
 }
 
 /// Chief, as a box keeps it: its id, and how far the setup has got with what it shows around.
@@ -193,6 +195,7 @@ impl Bots {
             keeps_job: true,
             started_job: None,
             primary: None,
+            describe: None,
         }
     }
 
@@ -385,6 +388,11 @@ impl Bots {
                 answer["sections"].as_array_mut().unwrap().extend([sources, picker, memory]);
                 (200,answer)
             }
+            // (None: a box from before.)
+            ("GET", ["kuvo", "bots", "describe"]) => match &self.describe {
+                Some(said) => (200, said.clone()),
+                None => (404, json!({ "message": "No such route." })),
+            },
             ("GET", ["kuvo", "bots", "templates"]) => {
                 let mut offered = templates(projects, market);
                 if let Some(edited) = &self.edited_personality

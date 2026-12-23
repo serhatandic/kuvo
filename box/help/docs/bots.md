@@ -8,7 +8,9 @@ A bot is an agent with a name, a look and one job, like keeping a build green or
 
 ## Make a bot
 
-Click **+** beside **Bots** in the sidebar to open **New Bot**. Enter a **Name** and describe the job under **What should it help with?** Include when to work and what to report.
+Click **+** beside **Bots** in the sidebar to open **New Bot**. In the field at the top, say what the bot should do, when to work and what to report, then click **Ask Chief**. Chief puts the bot on a card in its chat: read it, change what you like and click **Create**. It starts on its job right away. When Chief can't, the line under the field says why, and a session does it instead. You can also ask Chief, or any other agent, in a chat.
+
+To fill it in yourself, enter a **Name** and describe the job under **What should it help with?**
 
 For a ready-made bot, pick a suggestion or click **Browse Marketplace** beside **Suggestions** when available.
 

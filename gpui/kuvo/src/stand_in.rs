@@ -1802,6 +1802,11 @@ impl StandIn {
         self.state().bots.unsealed = !sayable;
     }
 
+    /// Who New Bot's sentence goes to, as its box says it (none: a box from before).
+    pub fn describe_bots(&self, said: Option<Value>) {
+        self.state().bots.describe = said;
+    }
+
     /// Chief, made as a fresh setup makes it, first among its bots: its greeting there, with
     /// (`signed_in`) or without a coding agent signed in.
     pub fn with_chief(&self, signed_in: bool) {
