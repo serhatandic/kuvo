@@ -651,14 +651,31 @@ fn a_bots_session_on_b_failing_at_its_limit_again_never_makes_the_bot_done_on_a_
 #[test]
 fn a_bot_on_b_with_only_a_command_left_running_is_not_at_work_on_a_and_is_again_when_the_command_wakes_it() {
     use kuvo_box::areas::BotState as State;
-    let two = TwoComputers::start();
+    let two = TwoComputers::with_claude_on_b();
     let (id, session) = ("bot_sampler1", "ses_botsampler1");
     a_bot_on_b(&two, id, session);
-    let tasks = |running: bool| json!({ "ext": ["_x.ai/session/update", { "update": { "sessionUpdate": "background_tasks",
-        "tasks": if running { json!([{ "task_id": "bg1", "status": "running", "command": "sleep 600" }]) } else { json!([]) } } }] });
-    two.agents("B", "agents.script", json!(["start the sampler", [words("Started the sampler."), tasks(true),
-        { "own": { "until": "b-sampled", "steps": [tasks(false), words("The sampler finished; reading it."), { "until": "b-read" }, words("Read it."),
-            { "ext": ["_x.ai/session/prompt_complete", { "promptId": "task-completed-1", "stopReason": "end_turn" }] }] } }]]));
+    let said = |id: &str, part: serde_json::Value| json!({ "type": "assistant", "parent_tool_use_id": null, "session_id": "$SESSION",
+        "message": { "id": id, "role": "assistant", "model": "opus", "content": [part] } });
+    let system = |subtype: &str, more: serde_json::Value| {
+        let mut line = json!({ "type": "system", "subtype": subtype, "session_id": "$SESSION" });
+        line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        line
+    };
+    let ended = json!({ "type": "result", "subtype": "success", "is_error": false, "result": "", "session_id": "$SESSION", "user_message_uuids": ["$UUID"] });
+    two.agents("B", "agents.script", json!(["start the sampler", [
+        said("m_sampler", json!({ "type": "tool_use", "id": "tool_sampler", "name": "Bash", "input": { "command": "sleep 600", "run_in_background": true } })),
+        system("task_started", json!({ "task_id": "bg1", "task_type": "local_bash", "description": "Samples", "tool_use_id": "tool_sampler", "is_backgrounded": true })),
+        system("background_tasks_changed", json!({ "tasks": [{ "task_id": "bg1", "task_type": "local_bash", "description": "Samples" }] })),
+        said("m_started", json!({ "type": "text", "text": "Started the sampler." })), ended,
+        { "background": [
+            system("task_notification", json!({ "task_id": "bg1", "status": "completed", "tool_use_id": "tool_sampler", "summary": "exit code 0" })),
+            system("background_tasks_changed", json!({ "tasks": [] })),
+        ], "afterFile": "b-sampled" },
+    ]]));
+    two.agents("B", "agents.script", json!(["Claude Code reported these background task notifications:", [
+        said("m_ended", json!({ "type": "text", "text": "The sampler finished; reading it." })), { "until": "b-read" },
+        said("m_read", json!({ "type": "text", "text": "Read it." })), ended,
+    ]]));
     let mut watched = watched_on_a(&two, id, session);
     let on_b = two.on_b();
     let at_work_on_a = |watched: &mut Watched| {

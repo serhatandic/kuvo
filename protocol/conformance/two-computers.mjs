@@ -23,6 +23,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { boxBinary, relayAddress, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { claudeEnvironment, seedSession } from "./claude.mjs";
 import { standInCodex } from "./codex.mjs";
 
 const cleanups = [];
@@ -64,6 +65,15 @@ try {
     agents.browserSignIn = () => {
       standInCodex(agents.root, { signedIn: null });
       fs.writeFileSync(path.join(agents.root, "browser-sign-in"), "yes");
+    };
+  }
+  if (process.env.KUVO_TEST_CLAUDE_ON_B === "1") {
+    b.env.PATH = claudeEnvironment(boxB ?? boxBinary(), b.home, b.env, { turns: true }).PATH;
+    b.agents.seed = (id, options) => seedSession(b.home, id, options);
+    const scripts = {};
+    b.agents.script = (text, steps) => {
+      scripts[text] = steps;
+      fs.writeFileSync(path.join(b.env.HOME, "claude-script.json"), JSON.stringify(scripts));
     };
   }
   if (process.env.KUVO_TEST_AGENT_UPDATE === "1") {
