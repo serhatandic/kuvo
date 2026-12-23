@@ -263,6 +263,27 @@ test("a bot can withdraw its own open Vault request", { timeout: 60000 }, async 
   await box.agents.finishTurn(session.id);
 });
 
+test("the step that used a Vault item says what the person allowed", { timeout: 60000, skip: process.platform === "win32" }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Studio");
+  const session = scout(box);
+  const ask = box.connect(await box.start().ready());
+  const added = await ask("POST", VAULT + "/items", { kind: "key", name: "STEP_KEY", values: { value: "fixture-step-" + randomBytes(12).toString("base64url") }, who: [] }, header);
+  assert.equal(added.status, 200, added.text);
+  const args = { command: "true", variables: { KEY: "STEP_KEY" }, why: "Check the key." };
+  await box.agents.holdTurn(session.id, { name: "vault_run", args, callId: "call_step" });
+  const pending = ask("POST", VAULT + "/tools", { session: session.id, name: "vault_run", arguments: args });
+  const card = await until(async () => (await ask("GET", `kuvo/sessions/${session.id}/asks`, undefined, header)).json?.asks?.[0], "The command permission didn't arrive.");
+  assert.equal((await ask("POST", `kuvo/sessions/${session.id}/asks/${card.id}`, { answer: "once" }, header)).status, 200);
+  assert.equal((await pending).json.isError, false);
+  await box.agents.finishTurn(session.id);
+  const step = await until(async () => {
+    const page = (await ask("GET", `kuvo/agents/api/session/${session.id}/message?limit=50`, undefined, header)).json?.data ?? [];
+    return page.flatMap(row => row.content ?? []).find(part => part.type === "tool" && part.youAnswered);
+  }, "The step doesn't say what was allowed.", 15000);
+  assert.equal(step.youAnswered, "You allowed it once");
+});
+
 test("a late Vault command permission lets the bot repeat just that invocation once", { timeout: 120000, skip: process.platform === "win32" }, async t => {
   const { computer } = await bench(t, { agents: true });
   const box = await computer("Studio");

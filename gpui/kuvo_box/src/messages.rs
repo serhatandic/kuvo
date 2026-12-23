@@ -211,11 +211,38 @@ impl UserMessage {
         serde_json::from_value(kept).ok()
     }
 
+    /// Your answer to a question (`kuvo.yourAnswer`): drawn as a message of yours.
+    pub fn your_answer(&self) -> Option<YourAnswer> {
+        let kept = self.metadata.as_ref()?.get("kuvo")?.get("yourAnswer")?.clone();
+        serde_json::from_value(kept).ok()
+    }
+
     /// Whether it's drawn as a card rather than as your words: another agent wrote it, it's the
     /// box's note of a lead's sessions' news, or it's a wake-up.
     pub fn is_letter(&self) -> bool {
+        // (Its news is for apps that don't draw your answers as yours.)
+        if self.your_answer().is_some() { return false; }
         !self.news().is_empty() || self.unread_news().is_some() || self.parts().mail.is_some() || self.wake().is_some()
     }
+}
+
+/// What you answered a question, as its box words it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct YourAnswer {
+    /// What was asked.
+    pub title: String,
+    /// What you said.
+    pub words: String,
+    /// The question again, to answer differently: none where it can't be changed (any more).
+    #[serde(default)]
+    pub change: Option<Box<crate::asks::Question>>,
+}
+
+/// A line where an agent asked something you've answered since: `answer` is that message.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AskedHere {
+    pub line: String,
+    pub answer: String,
 }
 
 /// A wake-up's message, as its box marks it: what its card shows, and the whole note.
@@ -322,6 +349,12 @@ pub struct Step {
 }
 
 impl Step {
+    /// What it asked that's answered further down (`kuvo.asked`).
+    pub fn asked(&self) -> Vec<AskedHere> {
+        let asked = self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")?.get("asked")).cloned();
+        asked.and_then(|asked| serde_json::from_value(asked).ok()).unwrap_or_default()
+    }
+
     /// The group chat its words were posted to, as its box marked them (`kuvo.posted`): a bot's
     /// answer to one of its groups. None for any other step, and from a box that marks none.
     pub fn posted(&self) -> Option<Posted> {

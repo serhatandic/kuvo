@@ -5532,6 +5532,10 @@ impl StandIn {
                 if let Some((status, said)) = state.proposal_answered(session, ask, &body) {
                     return answer(status, said);
                 }
+                // (An answer given already, by its message: another choice.)
+                if ask.starts_with("msg_ask_") {
+                    return answer(200, json!({}));
+                }
                 let Some(asks) = state.asks.get_mut(*session) else { return answer(404, json!({ "message": "There's no such conversation here." })) };
                 let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({ "message": "It isn't waiting any more." })) };
                 asks.remove(at);

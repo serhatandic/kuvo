@@ -529,13 +529,21 @@ fn printed(state: &Value) -> String {
         .join("\n")
 }
 
-/// What a step says of the permission the person answered for it.
+/// What a step says of what the person answered for it.
 fn you_answered(answer: &str) -> Option<&'static str> {
     Some(match answer {
         "once" => "You allowed it once",
         "always" => "You allowed it from now on",
         "reject" => "You didn’t allow it",
         "instead" => "You told it what to do instead",
+        "item" => "You picked one from your Vault",
+        "typed" => "You typed it in",
+        "code" => "You entered the code",
+        "page" => "You did it on the page",
+        "cannot" => "You couldn’t do it then",
+        "form" => "You filled in its form",
+        "link" => "You opened its page",
+        "declined" => "You turned it down",
         _ => return None,
     })
 }

@@ -88,6 +88,9 @@ pub struct Shown {
     pub at: Option<f64>,
     #[serde(default)]
     pub from: Option<From>,
+    /// The session it's asked in, where that isn't the conversation it shows in.
+    #[serde(default, rename = "in")]
+    pub place: Option<Place>,
     /// What an answer does, or where it goes.
     #[serde(default)]
     pub note: Option<String>,
@@ -99,6 +102,13 @@ pub struct Shown {
     pub yes: Option<String>,
     #[serde(default)]
     pub no: Option<String>,
+}
+
+/// A session, by its id and its title.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Place {
+    pub session: String,
+    pub title: String,
 }
 
 /// Who asks: a bot, or the coding agent `provider` is.
@@ -562,6 +572,9 @@ pub struct Asked {
     pub multiple: bool,
     pub custom: bool,
     pub required: bool,
+    /// The answer you gave, where it's shown again to change.
+    #[serde(default)]
+    pub picked: Option<String>,
     /// Where it is among its ask's questions, in its box's words ("Question 2 of 3", #5617): none
     /// where it's alone.
     #[serde(default)]

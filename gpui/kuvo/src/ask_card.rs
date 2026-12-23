@@ -37,6 +37,9 @@ use sha2::{Digest as _, Sha256};
 /// How long the card shown stays still before its keys answer.
 pub const QUIET: std::time::Duration = std::time::Duration::from_millis(600);
 
+/// How long the card that comes after one that was answered takes no press.
+pub const SETTLES: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// Which ask shows, one at a time, and where it is among them: it stays while it waits, whatever
 /// comes meanwhile; once it's answered, the next after it shows (or, after the last, the one
 /// before). As KuvoClient's `AskPlace`.
@@ -161,6 +164,8 @@ struct Held {
 
 /// Keep the prompt and options out of the file. A replacement can reuse the same ID
 /// and field keys. Position labels, on the other hand, can change while typing.
+type Opens = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
 fn question_prefix(scope: &str, question: &Question) -> String {
     let fields: Vec<_> = question.questions.iter().map(|asked| {
         let options: Vec<_> = asked.options.iter().map(|o| (&o.value, &o.label, &o.description)).collect();
@@ -189,6 +194,11 @@ pub struct AskCard {
     drafts: HashMap<String, QuestionDraft>,
     lines: HashMap<usize, Line>,
     held: Vec<(Ask, Held)>,
+    /// A question you answered, asked again from the chat to change that. Only this app shows it.
+    changing: Option<Question>,
+    /// When the ask before the one shown was answered: a press meant for that one is never this
+    /// one's ([`SETTLES`]).
+    moved_on: Option<std::time::Instant>,
     /// Local draft keys for this computer and conversation, then each pending question.
     scope: Option<String>,
     prefixes: HashMap<String, String>,
@@ -231,6 +241,8 @@ pub struct AskCard {
     /// One of several cards (a group chat's): its parts are named under this.
     beside: Option<String>,
     asker: Option<Asker>,
+    /// Opens a session one of these is asked in, where that isn't this conversation.
+    opens: Option<Opens>,
     /// The computer that asks, by its name.
     computer: Option<String>,
     /// Why nothing can be answered now, while that computer is away.
@@ -279,6 +291,8 @@ impl AskCard {
             drafts: HashMap::new(),
             lines: HashMap::new(),
             held: Vec::new(),
+            changing: None,
+            moved_on: None,
             words,
             key: None,
             folder: None,
@@ -306,6 +320,7 @@ impl AskCard {
             scroll: gpui::ScrollHandle::new(),
             beside: None,
             asker: None,
+            opens: None,
             tasks: Vec::new(),
             _words: subscription,
         }
@@ -315,6 +330,11 @@ impl AskCard {
     pub fn beside(mut self, name: impl Into<String>) -> Self {
         self.beside = Some(name.into());
         self
+    }
+
+    /// How to open the session an ask came from.
+    pub fn opens(&mut self, open: impl Fn(&str, &mut Window, &mut App) + 'static) {
+        self.opens = Some(Rc::new(open));
     }
 
     /// Whose asks these are, as they look now.
@@ -364,9 +384,10 @@ impl AskCard {
         }
         let told = asks.asks.len();
         let whole = asks.unreadable.is_none();
-        let now: Vec<Ask> = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
+        let mut now: Vec<Ask> = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
+        now.splice(0..0, self.changing.clone().map(Ask::Question));
         let was = std::mem::replace(&mut self.asks, now);
-        self.as_told = self.asks.len() == told;
+        self.as_told = self.asks.len() == told && self.changing.is_none();
         self.keep_taken_back(was, whole);
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
         self.arrived(&known, cx);
@@ -475,8 +496,12 @@ impl AskCard {
         for (at, asked) in question.questions.iter().enumerate() {
             let kept = |part: &str, cx: &App| crate::unsent::words(&format!("{}{at}{part}", prefix.as_ref()?), cx);
             let draft = QuestionDraft {
-                written: kept("", cx).filter(|_| asked.custom).unwrap_or_default(),
-                picked: kept(":picked", cx).unwrap_or_default().split(',').filter_map(|n| Some(asked.options.get(n.parse::<usize>().ok()?)?.value.clone())).collect(),
+                written: kept("", cx).or_else(|| asked.picked.clone().filter(|picked| asked.options.iter().all(|option| option.value != *picked))).filter(|_| asked.custom).unwrap_or_default(),
+                picked: kept(":picked", cx).or_else(|| {
+                    // (By its place, as a draft keeps it.)
+                    let picked = asked.picked.as_ref()?;
+                    asked.options.iter().position(|option| option.value == *picked).map(|n| n.to_string())
+                }).unwrap_or_default().split(',').filter_map(|n| Some(asked.options.get(n.parse::<usize>().ok()?)?.value.clone())).collect(),
             };
             if asked.custom {
                 self.lines.insert(at, self.line(at, asked, draft.written.clone(), cx));
@@ -588,7 +613,8 @@ impl AskCard {
         match result {
             // (Answered meanwhile elsewhere: gone all the same.)
             Ok(()) => self.drop_ask(ask, cx),
-            Err(kuvo_box::Error::Refused(refusal)) if refusal.status == 404 => self.drop_ask(ask, cx),
+            // (One given already can't have gone: why it can't be changed is said.)
+            Err(kuvo_box::Error::Refused(refusal)) if refusal.status == 404 && !self.is_changing(ask) => self.drop_ask(ask, cx),
             Err(error) => {
                 self.failed = Some(self.unanswered_for(&error));
                 self.failed_for = Some(ask.to_owned());
@@ -606,6 +632,7 @@ impl AskCard {
             crate::unsent::forget_words(&prefix, |_| false, cx);
         }
         let before = self.asks.len();
+        if self.is_changing(ask) { self.changing = None; }
         self.asks.retain(|each| each.id() != ask);
         if self.taken_back.as_deref() == Some(ask) { self.taken_back = None; }
         self.as_told &= self.asks.len() == before;
@@ -613,7 +640,35 @@ impl AskCard {
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
         if self.place.shown() != before.as_deref() {
             self.reset(cx);
+            self.moved_on = Some(cx.background_executor().now());
         }
+    }
+
+    /// Asks `question` again, which the person answered, with that answer picked.
+    pub fn change(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
+        if self.answering.is_some() {
+            return;
+        }
+        if let Some(before) = self.changing.take() {
+            self.drop_ask(&before.id, cx);
+        }
+        let id = question.id.clone();
+        self.asks.insert(0, Ask::Question(question.clone()));
+        self.changing = Some(question);
+        self.as_told = false;
+        self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
+        if self.place.shown() == Some(id.as_str()) { self.reset(cx); } else { self.show(0, cx); }
+        self.moved_on = None;
+        self.open(window, cx);
+    }
+
+    fn is_changing(&self, ask: &str) -> bool {
+        self.changing.as_ref().is_some_and(|question| question.id == ask)
+    }
+
+    /// Whether the card just moved on from one that was answered.
+    fn settles(&self, cx: &App) -> bool {
+        self.moved_on.is_some_and(|since| cx.background_executor().now().saturating_duration_since(since) < SETTLES)
     }
 
     /// The numbered answers of the ask shown, as this app offers them: a permission's, or those of
@@ -775,6 +830,14 @@ impl AskCard {
 
     /// Puts the ask away unanswered.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        // (The answer it was asked again for stays as it is.)
+        if let Some(changing) = self.changing.clone().filter(|question| self.place.shown() == Some(question.id.as_str())) {
+            if self.answering.is_none() {
+                self.drop_ask(&changing.id, cx);
+                cx.notify();
+            }
+            return;
+        }
         self.pressed = Some("ask-dismiss".into());
         self.answer(Answer::dismiss(), cx);
     }
@@ -912,6 +975,7 @@ impl Render for AskCard {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.key_down(event, window, cx)))
             .on_hover(cx.listener(|this, on: &bool, _, _| this.pointed = *on))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| if this.settles(cx) { cx.stop_propagation(); }))
             .min_h_0()
             .flex()
             .flex_col()

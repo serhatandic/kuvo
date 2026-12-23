@@ -302,3 +302,34 @@ for (const posted of [false, true]) {
     assert.equal((await request(record, "GET", "kuvo/waiting", undefined, headers)).json.sessions, 0);
   });
 }
+
+test("what a session it started asks shows in the chat too, once the starter had its time, and is answered from there", { timeout: 60000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const here = await computer("engine-started-asks");
+  const [chat, work, other] = ["ses_chat", "ses_fix", "ses_other"];
+  for (const id of [chat, other]) here.agents.seed(id, { directory: here.home });
+  here.agents.seed(work, { directory: here.home, title: "Fix the upload tests", metadata: { kuvo: { startedBy: chat } } });
+  here.agents.script("Ask about it", [question("q1", { id: "step", question: "Choose next step", options: [{ label: "Ship" }, { label: "Wait" }] }), words("Shipping.")]);
+  const record = await here.start(undefined, { KUVO_TEST_STARTER_FIRST_MS: "2500" }).ready();
+  const asks = async id => (await request(record, "GET", `kuvo/sessions/${id}/asks`, undefined, headers)).json.asks;
+  const line = await openLine(record, "", `kuvo/sessions/${chat}/asks/events`, headers, 20000);
+  t.after(() => line.close());
+  const frames = line.frames();
+  assert.deepEqual((await frames.next()).value.asks, []);
+  assert.equal((await request(record, "POST", `kuvo/sessions/${work}/send`, { id: "msg_askAbout", words: "Ask about it", delivery: "steer" }, headers)).status, 200);
+  const own = await until(async () => (await asks(work))[0], "The session never asked.", 20000, 50);
+  assert.equal(own.shown.in, undefined);
+  assert.deepEqual(await asks(chat), [], "its starter answers first");
+
+  // It comes by itself, with where it's asked.
+  const shown = (await frames.next()).value.asks[0];
+  assert.equal(shown.id, own.id);
+  assert.deepEqual(shown.shown.in, { session: work, title: "Fix the upload tests" });
+  assert.match(shown.shown.line, /^In Fix the upload tests: /);
+  assert.deepEqual(await asks(other), []);
+
+  const { key, options: [ship] } = shown.questions[0];
+  const answered = await request(record, "POST", `kuvo/sessions/${chat}/asks/${encodeURIComponent(shown.id)}`, { answers: { [key]: ship.value } }, headers);
+  assert.equal(answered.status, 200, answered.text);
+  await until(async () => (await asks(work)).length === 0 && (await asks(chat)).length === 0, "The answered ask stayed.", 20000, 50);
+});

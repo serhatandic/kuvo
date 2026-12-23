@@ -23,6 +23,7 @@ pub(crate) fn icon(kind: &str) -> IconName {
         "project" => IconName::Folder,
         "reset" => IconName::Refresh,
         "vault" => IconName::Lock,
+        "question" => IconName::Question,
         _ => IconName::Pencil,
     }
 }
@@ -93,6 +94,10 @@ pub struct Records {
     pub again: Rc<dyn Fn(&str, &mut App)>,
     /// Opens what one made ("skill:release-checklist").
     pub show: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// Asks again what you answered in a message, to answer it differently.
+    pub change: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// Shows a message.
+    pub reveal: Rc<dyn Fn(&str, &mut App)>,
 }
 
 /// Whether this app can open what a record names.

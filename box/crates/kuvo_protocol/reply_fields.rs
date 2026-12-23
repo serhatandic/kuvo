@@ -380,8 +380,9 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
 /// `folder`, `page`, `question`, `vault`, `integration`, `reset`, `delete`, a proposal's kind or
 /// `other`), whether something stands still for it (`waits`), since when (`at`), a `note` on what
 /// an answer does, when it ends by itself (`until`), and its buttons' words where it has no choices.
+/// `in` is the session that asks, where it shows in the conversation that started that one.
 const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","why?":"string","about":"string","waits":"bool","at?":"number",
-    "from?":{"object":{"name":"string","provider?":"string","bot?":"string"}},"note?":"string","until?":"number","yes?":"string","no?":"string"}}"#;
+    "from?":{"object":{"name":"string","provider?":"string","bot?":"string"}},"in?":{"object":{"session":"string","title":"string"}},"note?":"string","until?":"number","yes?":"string","no?":"string"}}"#;
 
 /// A proposal's card: what changes, as things are now, and the answers it takes. `accept` is
 /// absent where it can't be carried out now (`note` says why). `edit` opens the whole text of a

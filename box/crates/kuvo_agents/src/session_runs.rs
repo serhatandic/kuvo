@@ -905,15 +905,27 @@ impl SessionRuns {
         // with its original question and author, even after the lead's audit list rolls over.
         if matches!(answer, Answer::Dismissed { .. }) {
             metadata["kuvo"]["note"] = "askDismissed".into();
+            // (One with a reason was put away by its agent or a lead, not skipped by the person.)
+            if lead.is_none() && matches!(answer, Answer::Dismissed { reason: None }) {
+                let fields: Vec<_> = ask.fields.iter().map(|field| serde_json::json!({"question": field.asks(&ask.title)})).collect();
+                metadata["kuvo"]["questionSkipped"] = serde_json::json!({
+                    "turn": key.turn, "id": key.id, "call": ask.tool_call_id, "fields": fields,
+                });
+            }
         } else if let Answer::Submitted(values) = &answer {
             let fields: Vec<_> = ask.fields.iter().filter_map(|field| {
                 let value = values.get(&field.key)?;
-                let title = field.description.as_deref().or(field.title.as_deref()).unwrap_or(&ask.title);
-                Some(serde_json::json!({"question": title, "answer": field.answer_text(Some(value))}))
+                Some(serde_json::json!({"question": field.asks(&ask.title), "answer": field.answer_text(Some(value))}))
             }).collect();
             metadata["kuvo"]["questionAnswer"] = serde_json::json!({
                 "turn": key.turn, "id": key.id, "call": ask.tool_call_id, "by": lead, "fields": fields,
             });
+            // A question with one choice can be changed from the chat, so its choices stay with it.
+            if let ([field], None) = (ask.fields.as_slice(), lead)
+                && let Some(choice) = field.one_choice(values.get(&field.key))
+            {
+                metadata["kuvo"]["questionAnswer"]["choice"] = choice;
+            }
         }
         if self
             .asks
@@ -975,6 +987,49 @@ impl SessionRuns {
             eprintln!("Kuvo could not mark a queued answer: {error}");
         }
         sent
+    }
+
+    /// The person picks another choice for a question they answered: a new message, which wakes the
+    /// agent as the first answer did. The old one stays.
+    pub async fn change_answer(&self, session: &str, message: &str, values: &serde_json::Map<String, Value>) -> io::Result<()> {
+        let was = self.store.changeable(session, message).await?;
+        let refused = |words: &str| io::Error::new(ErrorKind::InvalidInput, words);
+        let value = was.choice["key"].as_str()
+            .and_then(|key| values.get(key)?.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| refused("Pick one of the choices."))?;
+        if was.choice["picked"] == value {
+            return Ok(());
+        }
+        let label = was.choice["options"].as_array().into_iter().flatten()
+            .find(|option| option["value"] == value)
+            .and_then(|option| option["label"].as_str());
+        let answer = match label {
+            Some(label) => label,
+            None if was.choice["custom"] == true => value,
+            None => return Err(refused("Pick one of the choices.")),
+        };
+        // (The same change sent twice is the same message.)
+        let id = {
+            use sha2::Digest;
+            format!("msg_ask_{}", hex::encode(sha2::Sha256::digest(format!("{message}\n{value}"))))
+        };
+        let mut choice = was.choice.clone();
+        choice["picked"] = value.into();
+        let text = format!(
+            "[Decision changed] The user changed their answer to a question of yours.\n\n{}\n{answer}\n\nTheir answer before: {}",
+            was.question, was.answer,
+        );
+        let mut input = Input::new(id, text, vec![], Delivery::Steer);
+        input.metadata = serde_json::json!({"kuvo": {"note": "askAnswer", "questionAnswer": {
+            "changes": message, "by": null, "choice": choice,
+            "fields": [{"question": was.question, "answer": answer}],
+        }}}).as_object().cloned();
+        // (It goes the way the first answer went, into the turn under way or as a new one.)
+        input.card_answer = Some(crate::session::CardAnswer::Submitted);
+        input.send_now = true;
+        self.prompt(session.to_owned(), input, None).await.map(|_| ())
     }
 
     pub async fn reply_permission(

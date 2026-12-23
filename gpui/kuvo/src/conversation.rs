@@ -1640,7 +1640,9 @@ impl ConversationView {
         });
         let name = self.away.as_ref().map(|away| away.computer.name.clone()).or_else(|| self.computer_name.clone());
         let (id, look) = (self.session.clone(), self.bot.clone());
+        let bars = self.bars.clone();
         self.asks.update(cx, |card, cx| {
+            card.opens(move |session, window, cx| bars.update(cx, |bars, cx| bars.open(session, None, window, cx)));
             card.on_computer(name, away, cx);
             card.set_asker(look.map(|look| crate::ask_card::Asker { name: None, face: Rc::new(move |size| crate::areas::bot_face(&id, &look, size)) }));
         });
@@ -1686,6 +1688,20 @@ impl ConversationView {
                 cx.notify();
             }).ok();
         }));
+        cx.notify();
+    }
+
+    /// Your answer in message `id`, asked again over the message box with what you picked.
+    fn change_answer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let question = self.entries.iter().find_map(|entry| match entry {
+            Entry::Message(message) if message.id() == id => match &**message {
+                Message::User(user) => user.your_answer()?.change,
+                _ => None,
+            },
+            _ => None,
+        });
+        let Some(question) = question else { return };
+        self.asks.update(cx, |card, cx| card.change(*question, window, cx));
         cx.notify();
     }
 
@@ -3032,6 +3048,14 @@ impl Render for ConversationView {
                                 let Some(name) = crate::proposal::opens(what).map(str::to_owned) else { return };
                                 view.update(cx, |_, cx| cx.emit(OpenSkill(name))).ok();
                             }
+                        }),
+                        change: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, window: &mut Window, cx: &mut App| { view.update(cx, |this, cx| this.change_answer(id, window, cx)).ok(); }
+                        }),
+                        reveal: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.reveal_message(id, cx)).ok(); }
                         }),
                     }),
                     start: match (&this.away, &this.earlier_failed) {
