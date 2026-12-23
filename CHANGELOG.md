@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Vault has its own page in Settings. You can add an item while activity from another computer is still loading. Settings keeps what’s ready on screen and fills in the rest as it arrives.
+
 - If Kuvo can’t read a saved conversation, opening it no longer says it’s gone. Other conversations can still be found or confirmed missing.
 - A group chat now waits for a bot or session to start answering. It could close or skip a member while their turn was still starting.
 - Storage lists your worktrees while Kuvo checks which ones can be put away. If it can’t check their sessions, every worktree stays in place.

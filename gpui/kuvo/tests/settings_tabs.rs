@@ -1,9 +1,4 @@
-//! A computer's Settings tabs read whole (`settings.tabs`, #5807), against the stand-in box
-//! answering as the real one does: a tab is drawn only once all of it has come, never part by
-//! part. Nothing shows for a moment, then one quiet "Reading…"; no answer for a while, Try Again;
-//! a tab read before stays as it was while its computer is away, its changes off. Accounts,
-//! Models and Usage are drawn from the pages the box describes, in its words.
-
+//! Settings tab snapshots, late sections and older computers, through the stand-in transport.
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::settings::{SettingsView, UNANSWERED};
@@ -61,9 +56,8 @@ fn this_computer(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> E
     view
 }
 
-/// The user's (12-09): "most setting views load sections in parallel which causes gradual layout
-/// shift". A tab is drawn whole or not at all: one quiet "Reading…" (kuvo_ui's, which shows
-/// nothing its first moment), then all of its sections at once, from one answer.
+/// While the first snapshot is in transit, show one quiet line. A computer
+/// with everything ready can still send the whole page in its first reply.
 #[gpui::test]
 fn a_tab_shows_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -95,8 +89,7 @@ fn a_tab_shows_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) 
     }
 }
 
-/// No answer for a while: what didn't come and Try Again, in place of the tab; Try Again asks
-/// for it whole again, and it's drawn once it comes.
+/// A computer that hasn't answered keeps the original request even on Try Again.
 #[gpui::test]
 fn a_tab_with_no_answer_offers_try_again(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
@@ -112,8 +105,8 @@ fn a_tab_with_no_answer_offers_try_again(cx: &mut TestAppContext) {
     assert!(bounds(cx, "settings-tab-unanswered").is_some() && bounds(cx, "settings-tab-unanswered-retry").is_some(), "Try Again");
     assert!(rows(&view, cx).is_empty());
     click(cx, "settings-tab-unanswered-retry");
-    assert_eq!(stand_in.settings_tabs_held(), ["kuvo/settings/tabs/projects"; 2], "asked again");
-    assert!(bounds(cx, "settings-tab-unanswered").is_none(), "waiting again");
+    assert_eq!(stand_in.settings_tabs_held(), ["kuvo/settings/tabs/projects"], "joined the outstanding read");
+    assert!(bounds(cx, "settings-tab-unanswered").is_none(), "waiting for the same answer");
     stand_in.hold_settings_tabs(false);
     cx.run_until_parked();
     assert!(rows(&view, cx).iter().any(|row| row == "row-starts-from"), "the tab");
@@ -147,4 +140,97 @@ fn an_away_computers_tab_stays_whole_with_its_line_and_its_changes_off(cx: &mut 
     assert!(kept.iter().any(|row| row == "row-fetches") && kept.iter().any(|row| row == "row-starts-from"), "the tab as it was: {kept:?}");
     assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-fetches")), Some(false), "its changes off");
     assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Reading…"));
+}
+
+#[gpui::test]
+fn vault_paints_items_and_add_with_a_peer_still_pending(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|v| v.topic("slow"));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    let view = settings(&workspace, cx);
+    let start = std::time::Instant::now();
+    click(cx, "setting-vault");
+    let add = bounds(cx, "row-items-heading-add").expect("Add is drawn");
+    let item = bounds(cx, "row-item-v_github0001").expect("Items are drawn");
+    eprintln!("GPUI test window, click to Items and Add: {:?}", start.elapsed());
+    cx.executor().advance_clock(std::time::Duration::from_secs(60));
+    cx.run_until_parked();
+    stand_in.with_vault(|v| v.topic("failed"));
+    view.update(cx, |view, cx| view.try_again_tab(cx));
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "row-items-heading-add"), Some(add));
+    assert_eq!(bounds(cx, "row-item-v_github0001"), Some(item));
+    stand_in.with_vault(|v| v.topic("reopened"));
+    click(cx, "row-activity-studio-needs-you-action");
+    assert!(!rows(&view, cx).iter().any(|row| row == "row-activity-studio"));
+    assert_eq!(bounds(cx, "row-items-heading-add"), Some(add));
+    assert_eq!(bounds(cx, "row-item-v_github0001"), Some(item));
+}
+
+#[gpui::test]
+fn older_deadline_is_pending_and_the_client_reasks(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|v| v.topic("slow"));
+    stand_in.old_timeout_once("vault");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-vault");
+    let view = settings(&workspace, cx);
+    let words = view.read_with(cx, |v, _| v.page_words());
+    assert!(!words.contains("Legacy deadline"));
+    assert!(words.contains("Reading"));
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(rows(&view, cx).iter().any(|id| id == "row-items-heading"));
+    assert_eq!(stand_in.seen_at("GET", "kuvo/settings/tabs/vault").len(), 2);
+    // On return, the last good page stays in place while a fresh read is pending.
+    click(cx, "setting-general");
+    stand_in.hold_settings_tabs(true);
+    click(cx, "setting-vault");
+    assert!(rows(&view, cx).iter().any(|id| id == "row-items-heading"));
+    stand_in.with_vault(|v| v.topic("failed"));
+    stand_in.hold_settings_tabs(false);
+    cx.run_until_parked();
+    assert!(rows(&view, cx).iter().any(|id| id == "row-activity-studio"));
+    assert!(bounds(cx, "row-items-heading-add").is_some());
+}
+
+#[gpui::test]
+fn a_slow_refresh_keeps_every_open_page_and_joins_the_read(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
+    for (id, tab) in [("conversations", "agents"), ("storage", "storage")] {
+        stand_in.add_settings_section(
+            serde_json::json!({"id":id,"title":id,"icon":"settings","group":"","line":"","keywords":[],"tab":tab}),
+            serde_json::json!({"id":id,"title":id,"groups":[{"id":"one","rows":[
+                {"id":"example","title":"Example","kind":"status","revision":"1","value":"Ready"}
+            ]}]}),
+        );
+    }
+    stand_in.show_vault();
+    stand_in.with_vault(|v| v.topic("slow"));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = this_computer(&workspace, cx);
+    for tab in ["overview", "accounts", "agents", "permissions", "projects", "storage", "advanced", "vault"] {
+        view.update(cx, |view, cx| view.set_place(&format!("box//{tab}"), cx));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.section() == tab), "selected {tab}");
+        let before = rows(&view, cx);
+        assert!(!before.is_empty(), "{tab} has content");
+        stand_in.hold_settings_tabs(true);
+        let asked = stand_in.settings_tabs_held().len();
+        view.update(cx, |view, cx| {
+            view.try_again_tab(cx);
+            view.try_again_tab(cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(30));
+        cx.run_until_parked();
+        assert_eq!(stand_in.settings_tabs_held().len(), asked + 1, "{tab}");
+        assert!(before == rows(&view, cx), "{tab} stayed in place");
+        stand_in.hold_settings_tabs(false);
+        cx.run_until_parked();
+    }
 }
