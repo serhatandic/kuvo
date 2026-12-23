@@ -7,7 +7,6 @@ use super::{
     Owner, Tree, read,
     room::{self, Rule, left_empty, unused_sessions},
 };
-use kuvo_engine::WorktreeConversation;
 use kuvo_os::{files::DiskSpace, timer_fires};
 use kuvo_store::folders::real;
 use std::{
@@ -103,7 +102,7 @@ impl Owner {
         let mut due: Vec<(SystemTime, Tree, bool)> = trees
             .into_iter()
             .filter_map(|tree| {
-                let here: Vec<_> = rows.iter().filter(|row| tree.contains(row)).collect();
+                let here = tree.among(&rows);
                 let used = room::last_used(&here)?;
                 let full = filling(&tree, 1);
                 let unused = if full { AT_LEAST } else { UNUSED };
@@ -241,7 +240,7 @@ impl Owner {
         let mut seen = Vec::with_capacity(trees.len());
         let mut look = Vec::new();
         for tree in trees {
-            let here: Vec<&WorktreeConversation> = rows.iter().filter(|row| tree.contains(row)).collect();
+            let here = tree.among(&rows);
             let last = here.iter().filter(|row| row.independent).max_by_key(|row| row.used);
             let why = self.stays_because(&tree.root);
             let mut unused = Some(AT_LEAST);

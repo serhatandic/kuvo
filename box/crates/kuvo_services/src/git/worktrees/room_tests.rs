@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     os::unix::fs::{PermissionsExt, symlink},
     process::Command,
-    sync::Mutex,
+    sync::{Mutex, atomic::{AtomicBool, Ordering}},
     time::SystemTime,
 };
 use tokio::sync::watch;
@@ -20,6 +20,8 @@ pub(super) struct Agents {
     pub(super) waiting: watch::Sender<Arc<Vec<AgentWaiting>>>,
     pub(super) left_running: Mutex<BTreeSet<String>>,
     pub(super) told: Mutex<BTreeMap<(String, String), Option<String>>>,
+    /// One of their sessions can't be read.
+    pub(super) unreadable: AtomicBool,
 }
 
 impl AgentSessionSource for Agents {
@@ -37,6 +39,12 @@ impl AgentSessionSource for Agents {
                 })
                 .collect())
         })
+    }
+    fn worktree_inventory(&self) -> AgentSessionRead<'_> {
+        if self.unreadable.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(std::io::Error::other("ses_one can't be read")) });
+        }
+        self.inventory()
     }
     fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
         Box::pin(async move { Ok(self.rows.lock().unwrap().iter().find(|row| row["id"] == id).and_then(|row| row.as_object().cloned())) })
@@ -117,6 +125,7 @@ impl Here {
             waiting: watch::channel(Arc::default()).0,
             left_running: Mutex::default(),
             told: Mutex::default(),
+            unreadable: AtomicBool::default(),
         });
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
         let here = Self { owner: on(engine, home.path()), home, _base: base, project, root, agents };
@@ -125,8 +134,13 @@ impl Here {
         here
     }
 
+    /// The worktree at `root`, recorded and marked as Kuvo does when it makes one.
     pub(super) async fn record(&self, root: &Path, branch: &str) {
-        let tree: Tree = serde_json::from_value(json!({"project":self.project,"root":root,"branch":branch,"base":"main"})).unwrap();
+        let mark = kuvo_engine::new_mark().unwrap();
+        if root != self.project && root.exists() {
+            kuvo_engine::set_mark(Path::new(git_in(root, &["rev-parse", "--absolute-git-dir"]).trim()), &mark).unwrap();
+        }
+        let tree: Tree = serde_json::from_value(json!({"project":self.project,"root":root,"branch":branch,"base":"main","mark":mark})).unwrap();
         assert!(change(self.home.path(), |records| records.worktrees.push(tree)).await.is_ok());
     }
 
@@ -138,6 +152,24 @@ impl Here {
     /// A session last used at `used`, in milliseconds.
     pub(super) fn session_used(&self, id: &str, folder: &Path, used: u64) {
         self.agents.rows.lock().unwrap().push(json!({"id":id,"title":"One","location":{"directory":folder},"time":{"created":1,"updated":used,"activity":used}}));
+    }
+
+    /// The person deletes its last session now, as the engine notes it.
+    async fn lets_go(&self) {
+        // (A sweep saw it in use before: from then on it goes with its last session.)
+        self.sweep().await;
+        self.agents.rows.lock().unwrap().clear();
+        let now = Some(kuvo_store::now_ms_u64());
+        let noted = change(self.home.path(), |records| {
+            records.worktrees.iter_mut().for_each(|tree| tree.let_go = now);
+            records.restorable.iter_mut().for_each(|saved| saved.tree.let_go = now);
+        });
+        assert!(noted.await.is_ok());
+    }
+
+    async fn sweep(&self) {
+        let (_due, mut sweeps) = watch::channel(());
+        assert!(self.owner.sweep(&mut sweeps).await.is_ok());
     }
 
     pub(super) async fn away(&self) -> Result<u64, String> {
@@ -172,10 +204,11 @@ impl Here {
         git_in(&self.project, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/kuvo", "refs/heads"])
     }
 
-    /// Nothing of a worktree that's here is still kept, nor half done.
+    /// Nothing of a worktree that's here is still kept but for its week after coming back, nor half done.
     pub(super) fn assert_settled(&self) {
-        assert!(!self.refs().contains("refs/kuvo"), "{}", self.refs());
-        assert_eq!(kuvo_store::files::list_of(&self.home.path().join("box/put-away")).len(), 0);
+        let returned = self.records().returned.len();
+        assert_eq!(self.refs().matches("refs/kuvo").count(), returned, "{}", self.refs());
+        assert_eq!(kuvo_store::files::list_of(&self.home.path().join("box/put-away")).len(), returned);
         assert!(self.records().moving.is_empty() && self.records().restorable.is_empty());
         let beside: Vec<_> = kuvo_store::files::list_of(self.root.parent().unwrap());
         assert!(beside.iter().all(|name| !name.to_string_lossy().starts_with('.')), "{beside:?}");
@@ -251,6 +284,7 @@ pub(super) fn work(root: &Path) {
     std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o555)).unwrap();
     write(&root.join("node_modules/left/index.js"), "installed\n");
     write(&root.join("target/app"), "built\n");
+    write(&root.join("target/.rustc_info.json"), "{}\n");
 }
 
 #[tokio::test]
@@ -345,15 +379,12 @@ async fn what_cant_be_kept_stays_with_the_reason() {
     git_in(&here.root, &["submodule", "--quiet", "add", other.to_str().unwrap(), "lib"]);
     stays(&here, "submodule").await;
 
-    // A repository of its own, also in a folder with a build's name.
+    // A repository of its own.
     let here = Here::new().await;
-    for place in ["inner", "dist"] {
-        write(&here.root.join(place).join("file.txt"), "x\n");
-        git_in(&here.root.join(place), &["init", "-q"]);
-        write(&here.project.join(".git/info/exclude"), "dist\n");
-        stays(&here, &format!("another Git repository in it, at “{place}”")).await;
-        std::fs::remove_dir_all(here.root.join(place)).unwrap();
-    }
+    write(&here.root.join("inner/file.txt"), "x\n");
+    git_in(&here.root.join("inner"), &["init", "-q"]);
+    stays(&here, "another Git repository in it, at “inner”").await;
+    std::fs::remove_dir_all(here.root.join("inner")).unwrap();
 
     // More than Kuvo keeps that Git ignores.
     let data = here.root.join("data/big");
@@ -730,11 +761,14 @@ async fn an_empty_leftover_goes_and_with_a_session_comes_back_as_its_last_commit
 async fn deleting_the_last_session_takes_what_was_kept_but_never_a_branch() {
     let here = Here::new().await;
     work(&here.root);
-    let (_due, mut sweeps) = watch::channel(());
     here.away().await.unwrap();
     assert!(here.refs().contains("refs/kuvo/worktrees/one-"));
     here.agents.rows.lock().unwrap().clear();
-    assert!(here.owner.sweep(&mut sweeps).await.is_ok());
+    // A session gone without the person deleting it lets go of nothing.
+    here.sweep().await;
+    assert_eq!(here.records().restorable.len(), 1);
+    here.lets_go().await;
+    here.sweep().await;
     here.assert_settled();
     assert!(here.refs().contains("refs/heads/kuvo/one"));
 }
@@ -845,4 +879,309 @@ async fn an_empty_folder_nothing_can_come_back_to_stays_for_its_session() {
     here.go_on(&here.root).await.unwrap();
     assert!(here.root.is_dir());
     assert_eq!(here.records().worktrees.len(), 1);
+}
+
+/// While one session can't be read, any worktree may be its: nothing goes, here or kept.
+#[tokio::test]
+async fn nothing_goes_while_a_session_cant_be_read() {
+    let here = Here::new().await;
+    work(&here.root);
+    here.lets_go().await;
+    here.agents.unreadable.store(true, Ordering::SeqCst);
+    here.sweep().await;
+    assert!(here.root.join(".env").exists());
+    here.agents.unreadable.store(false, Ordering::SeqCst);
+    here.session("ses_one", &here.root, 0);
+    here.away().await.unwrap();
+    here.lets_go().await;
+    here.agents.unreadable.store(true, Ordering::SeqCst);
+    here.sweep().await;
+    assert_eq!(here.records().restorable.len(), 1);
+}
+
+/// A session that knows the folder by a link to it, or in other capitals, is still in it.
+#[tokio::test]
+async fn a_session_is_found_by_any_name_of_its_folder() {
+    let link = tempfile::tempdir().unwrap();
+    let here = Here::new().await;
+    let through = link.path().join("trees");
+    symlink(here.root.parent().unwrap(), &through).unwrap();
+    let mut names = vec![through.join("one"), through.join("one/web")];
+    let capitals = here.root.with_file_name("ONE");
+    if capitals.exists() {
+        names.push(capitals);
+    }
+    for name in names {
+        here.lets_go().await;
+        here.session("ses_one", &name, 0);
+        here.sweep().await;
+        assert!(here.root.exists(), "{}", name.display());
+        assert_eq!(here.owner.list(false, false).await.ok().unwrap()["worktrees"][0]["sessions"], 1);
+        // Put away, it's what that session has back.
+        here.away().await.unwrap();
+        here.sweep().await;
+        assert_eq!(here.records().restorable.len(), 1, "{}", name.display());
+        here.go_on(&name).await.unwrap();
+        assert!(here.root.join("code.txt").exists());
+        here.assert_settled();
+    }
+}
+
+/// Records that can't be read are never taken for none, nor written over; a row that can't is kept.
+#[tokio::test]
+async fn records_that_cant_be_read_stay_as_they_are() {
+    let here = Here::new().await;
+    let file = here.home.path().join("box/worktrees.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    kept["worktrees"].as_array_mut().unwrap().push(json!({"root":7}));
+    kept["later"] = json!({"a":1});
+    std::fs::write(&file, kept.to_string()).unwrap();
+    here.away().await.unwrap();
+    let after: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!((&after["worktrees"], &after["later"]), (&json!([{"root":7}]), &json!({"a":1})));
+    std::fs::write(&file, "{\"worktrees\": [").unwrap();
+    assert!(change(here.home.path(), |records| records.worktrees.clear()).await.is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"worktrees\": [");
+    assert!(here.go_on(&here.root).await.unwrap_err().contains("can’t read where its worktrees are"));
+}
+
+/// Someone deleted Kuvo's and made their own of the same project at the same place.
+#[tokio::test]
+async fn a_checkout_someone_else_made_at_its_place_is_never_touched() {
+    let here = Here::new().await;
+    git_in(&here.project, &["worktree", "remove", here.root.to_str().unwrap()]);
+    git_in(&here.project, &["worktree", "add", "-q", "-b", "theirs", here.root.to_str().unwrap()]);
+    write(&here.root.join("theirs.txt"), "theirs\n");
+    assert_eq!(here.away().await.unwrap_err(), "Kuvo didn’t make what’s in its folder now.");
+    here.lets_go().await;
+    here.sweep().await;
+    assert_eq!(std::fs::read_to_string(here.root.join("theirs.txt")).unwrap(), "theirs\n");
+
+    // Its folder gone (a disk that's away, say): what Git still knows of it is theirs too.
+    here.session("ses_one", &here.root, 0);
+    std::fs::rename(&here.root, here.root.with_file_name("elsewhere")).unwrap();
+    here.away().await.unwrap();
+    assert!(git_in(&here.project, &["worktree", "list", "--porcelain"]).contains("branch refs/heads/theirs"));
+    assert_eq!(here.records().restorable[0].tree.branch, "kuvo/one");
+}
+
+/// The same, while one that comes back was stopped halfway: theirs isn't taken for it.
+#[tokio::test]
+async fn a_restore_taken_up_again_leaves_someone_elses_checkout_alone() {
+    for step in [Step::MadeAside, Step::Moved] {
+        let mut here = Here::new().await;
+        work(&here.root);
+        let before = whole(&here.root);
+        here.away().await.unwrap();
+        let (reached, mut told) = tokio::sync::mpsc::unbounded_channel();
+        *here.owner.steps.0.lock().unwrap() = Some(Box::new(move |now| now == step && reached.send(()).is_ok()));
+        tokio::select! {
+            _ = here.owner.come_back(&here.root) => panic!("it didn't come to {step:?}"),
+            _ = told.recv() => {}
+        }
+        for entry in std::fs::read_dir(here.root.parent().unwrap()).unwrap() {
+            let _ = std::fs::set_permissions(entry.as_ref().unwrap().path().join("locked"), std::fs::Permissions::from_mode(0o755));
+            std::fs::remove_dir_all(entry.unwrap().path()).unwrap();
+        }
+        git_in(&here.project, &["worktree", "prune"]);
+        git_in(&here.project, &["worktree", "add", "-q", "-b", "theirs", here.root.to_str().unwrap()]);
+        write(&here.root.join("theirs.txt"), "theirs\n");
+        here.restarted();
+        assert!(here.go_on(&here.root).await.unwrap_err().contains("Something else is in its folder now"), "{step:?}");
+        assert!(here.records().worktrees.is_empty() && here.records().restorable.len() == 1, "{step:?}");
+        assert_eq!(std::fs::read_to_string(here.root.join("theirs.txt")).unwrap(), "theirs\n");
+        git_in(&here.project, &["worktree", "remove", "--force", here.root.to_str().unwrap()]);
+        here.go_on(&here.root).await.unwrap();
+        assert_eq!(whole(&here.root), before, "{step:?}");
+    }
+}
+
+/// One from before Kuvo marked its worktrees is its own only in the folder Kuvo makes them in, and
+/// with a session in it.
+#[tokio::test]
+async fn one_from_before_there_were_marks_goes_only_where_its_known_to_be_kuvos() {
+    let here = Here::new().await;
+    let unmark = |root: &Path| {
+        std::fs::remove_file(Path::new(git_in(root, &["rev-parse", "--absolute-git-dir"]).trim()).join("kuvo-worktree")).unwrap();
+        let root = root.to_owned();
+        change(here.home.path(), move |records| records.worktrees.iter_mut().filter(|tree| tree.root == root).for_each(|tree| tree.mark = None))
+    };
+    // Anywhere else it could be anyone's.
+    assert!(unmark(&here.root).await.is_ok());
+    assert_eq!(here.away().await.unwrap_err(), "Kuvo can’t tell whether it made it.");
+    here.sweep().await;
+    assert!(here.root.exists() && here.records().worktrees[0].mark.is_none());
+
+    let own = here.owner.engine.worktrees_home().join("abc123");
+    let rule = |keep| Rule { keep, unused: None, or_merged: false, now: SystemTime::now(), low: false };
+    for (name, session) in [("known", true), ("not", false)] {
+        let root = own.join(name);
+        git_in(&here.project, &["worktree", "add", "-q", "-b", name, root.to_str().unwrap()]);
+        here.record(&root, name).await;
+        assert!(unmark(&root).await.is_ok());
+        if session {
+            here.session("ses_known", &root, 0);
+        }
+    }
+    let rows = here.owner.engine.worktree_sessions().await.unwrap();
+    let said = here.owner.put_away(&own.join("not"), &rows, rule(false)).await.unwrap_err();
+    assert_eq!(said.why, "Kuvo can’t tell whether it made it.");
+    // A sweep marks the one that's known: it's Kuvo's from then on, also once its session is gone.
+    here.sweep().await;
+    let mark = |name: &str| here.records().worktrees.iter().find(|tree| tree.root.ends_with(name)).unwrap().mark.clone();
+    assert!(mark("known").is_some() && mark("not").is_none());
+    here.agents.rows.lock().unwrap().clear();
+    here.owner.put_away(&own.join("known"), &[], rule(false)).await.unwrap();
+    assert!(!own.join("known").exists() && own.join("not").exists());
+}
+
+/// Back at its place, it can still be lost to a power cut: what was kept stays a week longer.
+#[tokio::test]
+async fn whats_kept_stays_a_week_after_it_came_back() {
+    let here = Here::new().await;
+    work(&here.root);
+    let before = whole(&here.root);
+    here.away().await.unwrap();
+    here.go_on(&here.root).await.unwrap();
+    let days_later = async |days: u64| {
+        let aged = change(here.home.path(), |records| records.returned.iter_mut().for_each(|each| each.back -= days * 86_400_000));
+        assert!(aged.await.is_ok());
+        here.sweep().await;
+        here.records().returned.len()
+    };
+    assert_eq!(days_later(6).await, 1);
+    let kept = here.records().returned[0].saved.clone();
+    let files = here.home.path().join("box/put-away").join(kept.id.unwrap()).join("files");
+    assert_eq!(std::fs::read_to_string(files.join(".env")).unwrap(), "KEY=1\n");
+    assert_eq!(git_in(&here.project, &["show", &format!("{}:code.txt", kept.snapshot.unwrap())]), "one\nstaged\nand not\n");
+    here.assert_settled();
+    assert_eq!(days_later(1).await, 0);
+    here.assert_settled();
+    assert_eq!(whole(&here.root), before);
+}
+
+/// Its last session is deleted while a program has it open, and someone goes on in it: what they
+/// let go of was what they saw then.
+#[tokio::test]
+async fn what_changed_after_its_last_session_was_deleted_is_kept() {
+    // Nothing changed since: it goes as the person was told.
+    let here = Here::new().await;
+    work(&here.root);
+    here.lets_go().await;
+    here.sweep().await;
+    assert!(!here.root.exists() && here.records().restorable.is_empty());
+    here.assert_settled();
+
+    type Change = fn(&Path);
+    let changes: [(&str, Change); 3] = [
+        ("a file", |root| write(&root.join("notes/today.txt"), "mine\nand more\n")),
+        ("its permissions", |root| std::fs::set_permissions(root.join("run.sh"), std::fs::Permissions::from_mode(0o700)).unwrap()),
+        ("a commit", |root| drop(git_in(root, &["commit", "-q", "--allow-empty", "-m", "more"]))),
+    ];
+    for (what, change_it) in changes {
+        let here = Here::new().await;
+        work(&here.root);
+        let mut sleep = Command::new("/bin/sleep").arg("60").current_dir(here.root.join("web")).spawn().unwrap();
+        here.lets_go().await;
+        here.sweep().await;
+        assert!(here.root.exists(), "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+        change_it(&here.root);
+        let before = whole(&here.root);
+        sleep.kill().unwrap();
+        sleep.wait().unwrap();
+        here.sweep().await;
+        assert!(!here.root.exists(), "{what}");
+        assert_eq!(here.records().restorable[0].alone, Some(true), "{what}");
+        // No later sweep takes it either, and it can come back.
+        here.sweep().await;
+        here.go_on(&here.root).await.unwrap();
+        assert_eq!(whole(&here.root), before, "{what}");
+        here.sweep().await;
+        assert!(here.root.exists(), "{what}: not at once again");
+    }
+}
+
+/// `out` can be anyone's: it's left out only where a tool's own file in it says what it is.
+#[tokio::test]
+async fn a_builds_name_alone_leaves_nothing_out() {
+    let here = Here::new().await;
+    write(&here.project.join(".git/info/exclude"), "out\ndist\nbuild\ncoverage\nPods\n");
+    let mine = ["out/drawing.txt", "dist/letter.txt", "build/plan.txt", "coverage/insurance.txt", "target/goals.txt", "Pods/whales.txt"];
+    for place in mine {
+        write(&here.root.join(place), "mine\n");
+    }
+    write(&here.root.join("web/build/CMakeCache.txt"), "made\n");
+    write(&here.root.join("web/out/_next/app.js"), "made\n");
+    here.away().await.unwrap();
+    here.go_on(&here.root).await.unwrap();
+    for place in mine {
+        assert_eq!(std::fs::read_to_string(here.root.join(place)).unwrap(), "mine\n", "{place}");
+    }
+    assert!(!here.root.join("web/build").exists() && !here.root.join("web/out").exists());
+    let told = here.told("ses_one").unwrap();
+    assert!(told.contains("(`web/build`, `web/out`)"), "{told}");
+}
+
+/// A repository in what Git ignores, also in what's left out: with work of its own the worktree
+/// stays. A plain clone is no reason to.
+#[tokio::test]
+async fn work_in_another_repository_that_git_ignores_keeps_it_here() {
+    let here = Here::new().await;
+    for place in ["notes/tool", "node_modules/tool"] {
+        let inner = here.root.join(place);
+        std::fs::create_dir_all(inner.parent().unwrap()).unwrap();
+        git_in(&here.root, &["clone", "-q", here.project.to_str().unwrap(), inner.to_str().unwrap()]);
+        let own = &format!("The Git repository in it at “{place}” has work of its own.");
+        write(&inner.join("mine.txt"), "mine\n");
+        stays(&here, own).await;
+        git_in(&inner, &["add", "."]);
+        git_in(&inner, &["stash", "-q"]);
+        stays(&here, own).await;
+        git_in(&inner, &["stash", "drop", "-q"]);
+        git_in(&inner, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+        stays(&here, own).await;
+        git_in(&inner, &["reset", "-q", "--hard", "origin/HEAD"]);
+    }
+    here.away().await.unwrap();
+    here.go_on(&here.root).await.unwrap();
+    git_in(&here.root.join("notes/tool"), &["status"]);
+    assert!(!here.root.join("node_modules").exists());
+}
+
+/// What the delete dialog names: what someone wrote that Git ignores, here and kept.
+#[tokio::test]
+async fn what_someone_wrote_that_git_ignores_is_named() {
+    let here = Here::new().await;
+    write(&here.root.join("node_modules/left/index.js"), "installed\n");
+    write(&here.root.join("build.log"), "made\n");
+    write(&here.root.join("data/.DS_Store"), "made\n");
+    let git = super::Git;
+    use kuvo_engine::WorktreeGit;
+    assert_eq!(git.beside(&here.root).await, [""; 0]);
+    write(&here.root.join(".env"), "KEY=1\n");
+    write(&here.root.join("web/.env"), "KEY=1\n");
+    write(&here.root.join("notes/deep/today.txt"), "mine\n");
+    // (Not what Git doesn't ignore: that's a change nobody committed.)
+    write(&here.root.join("draft.txt"), "mine\n");
+    assert_eq!(git.beside(&here.root).await, [".env", "notes", "web/.env"]);
+    here.away().await.unwrap();
+    let saved = here.records().restorable.remove(0);
+    let (id, snapshot) = (saved.id.unwrap(), saved.snapshot.unwrap());
+    assert_eq!(git.kept_beside(here.home.path(), &here.project, &id, &snapshot).await, [".env", "notes", "web/.env"]);
+}
+
+/// From a backup, which holds the records and not what Git ignored: it comes back without that, and
+/// its session is told.
+#[tokio::test]
+async fn one_restored_from_a_backup_says_what_isnt_there() {
+    let here = Here::new().await;
+    work(&here.root);
+    here.away().await.unwrap();
+    std::fs::remove_dir_all(here.home.path().join("box/put-away")).unwrap();
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(std::fs::read_to_string(here.root.join("code.txt")).unwrap(), "one\nstaged\nand not\n");
+    assert!(!here.root.join(".env").exists());
+    let told = here.told("ses_one").unwrap();
+    assert!(told.contains("restored from a backup") && told.contains("Tell the user"), "{told}");
 }

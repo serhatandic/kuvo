@@ -24,15 +24,22 @@ pub(crate) struct Back<'a> {
     pub(crate) commit: Option<&'a str>,
     /// Kuvo's folder and its name there; none for one put away by an older Kuvo.
     pub(crate) kept: Option<(&'a Path, &'a str)>,
+    /// What marks it as Kuvo's from now on.
+    pub(crate) mark: &'a str,
+    /// What marked it before.
+    pub(crate) marked: Option<&'a str>,
 }
 
 /// How it came back.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Came {
     /// Why it isn't on its branch, where it was on one.
     pub(crate) off_branch: Option<String>,
     /// What isn't there: installed packages and build output.
     pub(crate) left_out: Vec<String>,
+    /// What Git ignored in it was kept in Kuvo's folder and isn't there any more: a backup doesn't
+    /// hold it.
+    pub(crate) without_ignored: bool,
 }
 
 /// Makes it again beside its place, whole. On a refusal nothing of that is left, and what was kept
@@ -60,13 +67,26 @@ pub(crate) async fn place(git: Git, back: &Back<'_>) -> Result<(), String> {
         free(back)?;
         let _ = fs::remove_dir(back.root);
         let (from, to) = (back.aside.to_string_lossy(), back.root.to_string_lossy());
-        git.write(back.project, &["worktree", "move", &from, &to], &[]).await.map(drop).map_err(failed)
+        git.write(back.project, &["worktree", "move", &from, &to], &[]).await.map(drop).map_err(failed)?;
+        // (Where the disk is slow to say so, what was kept is still there for a week.)
+        if let Some(gitdir) = super::gitdir_of(git, back.project, back.root).await {
+            let root = back.root.to_owned();
+            let _ = on_own_thread(git.low, move || flush_move(&root, &gitdir)).await;
+        }
+        Ok(())
     }
     .await;
     if moved.is_err() {
         drop_aside(git, back.project, back.aside).await;
     }
     moved
+}
+
+/// The new name of a worktree that was moved, on the disk with what Git wrote about it.
+fn flush_move(root: &Path, gitdir: &Path) -> io::Result<()> {
+    let flush = kuvo_store::files::sync_file_through;
+    flush(&root.join(".git"), kuvo_os::files::parent(root)?)?;
+    flush(&gitdir.join("gitdir"), kuvo_os::files::parent(gitdir)?)
 }
 
 /// Nothing else is where it goes.
@@ -85,9 +105,15 @@ fn failed(error: String) -> String {
     }
 }
 
-/// What wasn't kept of the worktree put away as `id`.
-pub(crate) fn left_out(home: &Path, id: &str) -> Vec<String> {
-    Note::read(&folder(home, id)).map(|note| note.left_out).unwrap_or_default()
+/// What isn't in the worktree put away as `id` when it comes back.
+pub(crate) fn lacks(home: &Path, id: &str) -> Came {
+    let from = folder(home, id);
+    let left_out = Note::read(&from).map(|note| note.left_out).unwrap_or_default();
+    Came { off_branch: None, left_out, without_ignored: gone(&from) }
+}
+
+fn gone(folder: &Path) -> bool {
+    fs::symlink_metadata(folder).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
 fn holds_something(root: &Path) -> bool {
@@ -101,11 +127,21 @@ fn holds_something(root: &Path) -> bool {
 pub(crate) async fn drop_aside(git: Git, project: &Path, aside: &Path) {
     let path = aside.to_owned();
     let _ = on_own_thread(git.low, move || remove(&path)).await;
-    unregister(git, project, aside).await;
+    forget_at(git, project, aside).await;
 }
 
-/// Has Git forget the worktree at `root`, whose folder is gone. Only that one.
-pub(crate) async fn unregister(git: Git, project: &Path, root: &Path) {
+/// Has Git forget the worktree at `root` that Kuvo marked with `mark`, whose folder is gone. Never
+/// one someone else made there.
+pub(crate) async fn unregister(git: Git, project: &Path, root: &Path, mark: Option<&str>) {
+    if let Some(mark) = mark
+        && let Some(gitdir) = super::registered(git, project, root).await
+        && kuvo_engine::mark(&gitdir).is_ok_and(|found| found.as_deref() == Some(mark))
+    {
+        forget_at(git, project, root).await;
+    }
+}
+
+async fn forget_at(git: Git, project: &Path, root: &Path) {
     if fs::symlink_metadata(root).is_err() {
         let _ = git.own(project, &["worktree", "remove", "--force", &root.to_string_lossy()]).await;
     }
@@ -159,7 +195,7 @@ async fn branch(git: Git, back: &Back<'_>) -> Result<Option<(String, bool)>, Str
 
 async fn fill(git: Git, back: &Back<'_>) -> Result<Came, String> {
     let mut came = Came::default();
-    unregister(git, back.project, back.root).await;
+    unregister(git, back.project, back.root, back.marked).await;
     let aside = back.aside.to_string_lossy();
     let on = branch(git, back).await.unwrap_or_else(|why| {
         came.off_branch = Some(why);
@@ -188,6 +224,8 @@ async fn fill(git: Git, back: &Back<'_>) -> Result<Came, String> {
         made = git.files(back.project, &["worktree", "add", "--detach", &aside, back.head], &[]).await;
     }
     made.map_err(failed)?;
+    let gitdir = git.text(back.aside, &["rev-parse", "--absolute-git-dir"]).await.map(PathBuf::from).map_err(failed)?;
+    kuvo_engine::set_mark(&gitdir, back.mark).map_err(|error| failed(error.to_string()))?;
     if let Some(commit) = back.commit {
         git.files(back.aside, &["read-tree", "-m", "-u", "HEAD", commit], &[]).await.map_err(failed)?;
         // (An older Kuvo kept only one parent: what was staged isn't known apart.)
@@ -197,11 +235,11 @@ async fn fill(git: Git, back: &Back<'_>) -> Result<Came, String> {
         };
         git.files(back.aside, &["read-tree", "-m", &staged], &[]).await.map_err(failed)?;
     }
-    if let Some((home, id)) = back.kept {
-        let from = folder(home, id);
-        let gitdir = git.text(back.aside, &["rev-parse", "--absolute-git-dir"]).await.map_err(failed)?;
+    let from = back.kept.map(|(home, id)| folder(home, id));
+    came.without_ignored = from.as_deref().is_some_and(gone);
+    if let Some(from) = from.filter(|_| !came.without_ignored) {
         let aside = back.aside.to_owned();
-        came.left_out = on_own_thread(git.low, move || put_back(&from, &aside, Path::new(&gitdir)))
+        came.left_out = on_own_thread(git.low, move || put_back(&from, &aside, &gitdir))
             .await
             .and_then(|done| done)
             .map_err(|error| {

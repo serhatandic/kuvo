@@ -1,6 +1,7 @@
 //! What's in a worktree, and whether it can be put away as it is.
 
 use super::{Git, Stays};
+use kuvo_store::folders::Place;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
@@ -39,6 +40,8 @@ pub(crate) struct Survey {
     pub(crate) newest: SystemTime,
     /// What it takes on the disk.
     pub(crate) bytes: u64,
+    /// The repositories in it, by place: in what Git ignores, also in what's left out.
+    repositories: Vec<PathBuf>,
 }
 
 /// What Git ignores in a worktree: files, and folders it ignores whole.
@@ -82,17 +85,16 @@ pub(super) fn from_git(bytes: &[u8]) -> PathBuf {
 enum LeftOut {
     /// Fetched or made by a tool, never a person's own work.
     Packages,
-    /// A build's output, by the name most projects give it, where Git ignores that folder itself.
+    /// A build's output, where its folder shows that it's one and Git ignores that folder itself.
     Output,
 }
 
 fn left_out(folder: &Path) -> Option<LeftOut> {
-    const PACKAGES: [&str; 20] = [
-        "node_modules", "bower_components", "Pods", "DerivedData", "__pycache__", ".build", ".dart_tool", ".gradle",
+    const PACKAGES: [&str; 18] = [
+        "node_modules", "bower_components", "DerivedData", "__pycache__", ".dart_tool", ".gradle",
         ".mypy_cache", ".next", ".nox", ".nuxt", ".parcel-cache", ".pytest_cache", ".ruff_cache", ".svelte-kit", ".tox",
         ".turbo", ".vite", ".yarn-cache",
     ];
-    const OUTPUT: [&str; 5] = ["target", "dist", "build", "out", "coverage"];
     let name = folder.file_name()?.to_str()?;
     if PACKAGES.contains(&name) || is_cache(folder) {
         return Some(LeftOut::Packages);
@@ -100,7 +102,24 @@ fn left_out(folder: &Path) -> Option<LeftOut> {
     if matches!(name, "venv" | ".venv" | "env" | ".env") && folder.join("pyvenv.cfg").is_file() {
         return Some(LeftOut::Packages);
     }
-    OUTPUT.contains(&name).then_some(LeftOut::Output)
+    let has = |names: &[&str]| names.iter().any(|name| fs::symlink_metadata(folder.join(name)).is_ok());
+    let beside = |names: &[&str]| names.iter().any(|name| fs::symlink_metadata(folder.with_file_name(name)).is_ok());
+    // (These names are anyone's: only what the tool itself writes there tells. Without it they're
+    // kept, as everything else Git ignores.)
+    let made = match name {
+        "Pods" => has(&["Manifest.lock"]),
+        ".build" => has(&["workspace-state.json"]),
+        "target" => has(&[".rustc_info.json", "maven-status", "maven-archiver"]),
+        "build" => {
+            has(&["CMakeCache.txt", ".ninja_log"])
+                || beside(&["build.gradle", "build.gradle.kts"]) && has(&["tmp", "intermediates"]) && has(&["classes", "libs", "outputs", "intermediates"])
+        }
+        "dist" => has(&[".vite"]),
+        "out" => has(&["_next"]),
+        "coverage" => has(&["lcov.info", "lcov-report", "coverage-final.json"]),
+        _ => false,
+    };
+    made.then_some(LeftOut::Output)
 }
 
 /// A folder its tool marked as a cache (cachedir.org), as Cargo marks `target`.
@@ -124,6 +143,7 @@ pub(super) fn walk(root: &Path, names: &Ignored, now: SystemTime) -> Result<Surv
         left_out: Vec::new(),
         newest: top.modified().unwrap_or(SystemTime::UNIX_EPOCH),
         bytes: 0,
+        repositories: Vec::new(),
     };
     // (A time that's still to come says nothing.)
     let latest = now + Duration::from_secs(86_400);
@@ -148,6 +168,9 @@ pub(super) fn walk(root: &Path, names: &Ignored, now: SystemTime) -> Result<Surv
             if is_git && !own && !whole && skipped != Some(LeftOut::Packages) {
                 let inside = place.parent().unwrap_or(&place).display();
                 return Err(Stays::until_changed(format!("There’s another Git repository in it, at “{inside}”.")));
+            }
+            if is_git && !own {
+                found.repositories.push(place.parent().unwrap_or(&place).to_owned());
             }
             if single(&info) || linked.insert(inode(&info)) {
                 found.bytes += on_disk(&info);
@@ -226,7 +249,7 @@ mod system {
         i128::from(info.ctime()) * 1_000_000_000 + i128::from(info.ctime_nsec())
     }
     pub(super) fn changed_at(info: &Metadata) -> Option<SystemTime> {
-        SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(u64::try_from(info.ctime()).ok()?))
+        SystemTime::UNIX_EPOCH.checked_add(Duration::new(u64::try_from(info.ctime()).ok()?, u32::try_from(info.ctime_nsec()).ok()?))
     }
 }
 #[cfg(not(unix))]
@@ -261,7 +284,7 @@ use system::{changed_at, changed_ns, device, inode, on_disk, single};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct State {
     /// Its own folder in the repository (`<common>/worktrees/<name>`).
-    pub(super) gitdir: PathBuf,
+    pub(in crate::git) gitdir: PathBuf,
     pub(in crate::git) head: String,
     /// The branch it's on; none where it's on a commit by itself.
     pub(in crate::git) on: Option<String>,
@@ -291,23 +314,116 @@ pub(crate) async fn unchanged(git: Git, aside: &Path, state: &State, before: &Su
     Ok(())
 }
 
-/// Whether the folder at `root` is a worktree of `project`, as Git has it.
-pub(crate) async fn linked_to(git: Git, project: &Path, root: &Path) -> bool {
-    match git.text(project, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await {
-        Ok(common) => linked(root, Path::new(&common)).is_some(),
-        Err(_) => false,
+async fn common(git: Git, project: &Path) -> Option<PathBuf> {
+    git.text(project, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await.ok().map(PathBuf::from)
+}
+
+/// The own Git folder of the worktree of `project` at `root`; none where the folder isn't one.
+pub(crate) async fn gitdir_of(git: Git, project: &Path, root: &Path) -> Option<PathBuf> {
+    linked(root, &common(git, project).await?)
+}
+
+/// The own Git folder of the worktree that `project` has registered at `root`, whose folder can be
+/// gone.
+pub(crate) async fn registered(git: Git, project: &Path, root: &Path) -> Option<PathBuf> {
+    let file = Place::of(&root.join(".git"));
+    fs::read_dir(common(git, project).await?.join("worktrees")).ok()?.flatten().map(|entry| entry.path()).find(|gitdir| {
+        fs::read_to_string(gitdir.join("gitdir")).is_ok_and(|at| Place::of(&gitdir.join(at.trim_end_matches(['\r', '\n']))) == file)
+    })
+}
+
+/// The most repositories in one worktree that are looked through.
+const MOST_REPOSITORIES: usize = 100;
+
+/// Refused where a repository in the worktree at `root` has work that's nowhere else.
+pub(crate) async fn others_work(git: Git, root: &Path, survey: &Survey) -> Result<(), Stays> {
+    let stays = |place: &Path, what: &str| Stays::until_changed(format!("The Git repository in it at “{}” {what}.", place.display()));
+    for (looked, place) in survey.repositories.iter().enumerate() {
+        if looked == MOST_REPOSITORIES {
+            return Err(Stays::until_changed("There are more Git repositories in it than Kuvo looks through."));
+        }
+        let at = root.join(place);
+        // (Changes, commits it pushed nowhere, and what was stashed.)
+        for args in [
+            &["status", "--porcelain", "--untracked-files=normal"][..],
+            &["rev-list", "--max-count=1", "HEAD", "--branches", "--not", "--remotes", "--tags"],
+            &["for-each-ref", "--count=1", "refs/stash"],
+        ] {
+            match git.own(&at, args).await {
+                Ok(found) if found.is_empty() => {}
+                Ok(_) => return Err(stays(place, "has work of its own")),
+                Err(_) => return Err(stays(place, "can’t be read")),
+            }
+        }
     }
+    Ok(())
+}
+
+/// The last change to where the worktree's own history stands.
+pub(crate) fn last_moved(state: &State) -> Option<SystemTime> {
+    let at = |name: &str| fs::metadata(state.gitdir.join(name)).and_then(|info| info.modified()).ok();
+    at("HEAD").max(at("logs/HEAD"))
+}
+
+/// What tools write beside a person's own files: never named as theirs.
+fn by_a_tool(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    matches!(&*name, ".DS_Store" | "Thumbs.db" | "desktop.ini" | ".eslintcache" | ".git")
+        || [".log", ".pyc", ".tsbuildinfo", ".swp"].iter().any(|ending| name.ends_with(ending))
+}
+
+/// Whether a file someone can have written is at `path` or in it.
+fn someones(path: &Path) -> bool {
+    let Ok(info) = fs::symlink_metadata(path) else { return false };
+    if path.file_name().is_none_or(by_a_tool) {
+        return false;
+    }
+    if !info.is_dir() {
+        return true;
+    }
+    // (One that can't be listed is named too: nobody knows what's in it.)
+    left_out(path).is_none() && fs::read_dir(path).map_or(true, |mut entries| entries.any(|entry| entry.map_or(true, |entry| someones(&entry.path()))))
+}
+
+/// What someone can have written in the worktree at `root` that Git ignores (`.env`, notes).
+pub(crate) async fn beside(root: &Path) -> Vec<String> {
+    let git = Git { low: false };
+    let Ok(ignored) = Ignored::read(git, root).await else { return Vec::new() };
+    let root = root.to_owned();
+    let found = move || ignored.0.iter().filter(|place| someones(&root.join(place))).map(|place| place.display().to_string()).collect();
+    super::on_own_thread(false, found).await.unwrap_or_default()
+}
+
+/// The same, of what was kept as `id` of a worktree that was put away: what `snapshot` doesn't have.
+pub(crate) async fn kept_beside(home: &Path, project: &Path, id: &str, snapshot: &str) -> Vec<String> {
+    let files = super::folder(home, id).join(super::FILES);
+    let git = Git { low: false };
+    let tree = git.own(project, &["ls-tree", "-r", "-t", "--name-only", "-z", snapshot]).await.unwrap_or_default();
+    let tree: BTreeSet<_> = tree.split(|byte| *byte == 0).filter(|name| !name.is_empty()).map(from_git).collect();
+    let found = move || {
+        let (mut found, mut folders) = (Vec::new(), vec![PathBuf::new()]);
+        while let Some(at) = folders.pop() {
+            for entry in fs::read_dir(files.join(&at)).into_iter().flatten().flatten() {
+                let place = at.join(entry.file_name());
+                if !tree.contains(&place) {
+                    found.extend(someones(&entry.path()).then(|| place.display().to_string()));
+                } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    folders.push(place);
+                }
+            }
+        }
+        found.sort();
+        found
+    };
+    super::on_own_thread(false, found).await.unwrap_or_default()
 }
 
 /// Where the worktree of `project` at `root` stands. Refused where it isn't one Git made for that
 /// project, or something is underway in it that wouldn't come back as it was.
 pub(crate) async fn state(git: Git, project: &Path, root: &Path) -> Result<State, Stays> {
-    let common = git
-        .text(project, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .await
-        .map_err(|_| Stays::until_changed("Its project can’t be read."))?;
+    let common = common(git, project).await.ok_or_else(|| Stays::until_changed("Its project can’t be read."))?;
     let at = root.to_owned();
-    let gitdir = tokio::task::spawn_blocking(move || linked(&at, Path::new(&common)))
+    let gitdir = tokio::task::spawn_blocking(move || linked(&at, &common))
         .await
         .map_err(|_| unread())?
         .ok_or_else(|| Stays::until_changed("It isn’t a worktree of its project any more."))?;

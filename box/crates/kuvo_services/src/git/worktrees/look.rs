@@ -18,10 +18,15 @@ impl Owner {
     /// At most `most` bytes: a larger one is an error.
     pub(crate) async fn kept_file(&self, file: &Path, most: u64) -> io::Result<Option<Kept>> {
         let Ok(records) = read(&self.home) else { return Ok(None) };
-        let whole = real(file);
+        let (whole, place) = (real(file), Place::of(file));
         let inside = |saved: &Saved| {
             let root = &saved.tree.root;
-            file.strip_prefix(root).or_else(|_| whole.strip_prefix(real(root))).ok().map(Path::to_owned)
+            if let Ok(inside) = file.strip_prefix(root).or_else(|_| whole.strip_prefix(real(root))) {
+                return Some(inside.to_owned());
+            }
+            // (Written in other capitals: the same number of names, from the end.)
+            let names = real(root).components().count();
+            Place::of(root).holds(&place).then(|| whole.components().skip(names).collect())
         };
         let Some((saved, place)) = records.restorable.iter().find_map(|saved| Some((saved, inside(saved)?))) else {
             return Ok(None);

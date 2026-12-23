@@ -3,17 +3,18 @@
 //! What Git can hold (committed, staged or not, untracked) is kept as a commit under
 //! `refs/kuvo/worktrees/` in its own repository. What Git doesn't hold as it was (what it ignores,
 //! empty folders, a file it stores otherwise than it's written) goes to `box/put-away/<id>` in
-//! Kuvo's own folder. Only installed packages and build output that Git ignores are left out.
+//! Kuvo's own folder. Only installed packages and what shows itself to be a build's output are left out, where Git
+//! ignores them.
 //! What was kept is checked out once and compared with the worktree before anything goes.
 
 mod back;
 mod keep;
 mod survey;
 
-pub(super) use back::{Back, Came, drop_aside, left_out, make, place, remove, unregister};
+pub(super) use back::{Back, Came, drop_aside, lacks, make, place, remove, unregister};
 pub(super) use keep::{FILES, folder, forget, keep};
 pub(crate) use survey::{State, Survey};
-pub(super) use survey::{linked_to, state, survey, unchanged};
+pub(super) use survey::{beside, gitdir_of, kept_beside, last_moved, others_work, registered, state, survey, unchanged};
 
 use super::safe::{self, Intent};
 use std::{path::Path, time::Duration};

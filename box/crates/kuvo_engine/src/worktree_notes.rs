@@ -9,6 +9,8 @@ use std::{
 use serde::Deserialize;
 use serde_json::Value;
 
+use kuvo_store::folders::Place;
+
 use crate::{Engine, disk, sessions};
 
 /// Git operations the session starter shares with the worktree routes.
@@ -23,6 +25,41 @@ pub trait WorktreeGit: Send + Sync {
         &'a self,
         project: &'a Path,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>;
+    /// What a person can have written in the worktree at `root` that Git ignores (`.env`, notes),
+    /// by its first name there.
+    fn beside<'a>(&'a self, root: &'a Path) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>>;
+    /// The same, of what was kept as `id` of a worktree of `project` that was put away.
+    fn kept_beside<'a>(
+        &'a self,
+        home: &'a Path,
+        project: &'a Path,
+        id: &'a str,
+        snapshot: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>>;
+}
+
+/// The file in a worktree's own Git folder that says Kuvo made it: its text is also in Kuvo's record.
+const MARK: &str = "kuvo-worktree";
+
+/// Marks the worktree whose own Git folder is `gitdir` as the one Kuvo recorded with `mark`.
+pub fn set_mark(gitdir: &Path, mark: &str) -> io::Result<()> {
+    kuvo_store::files::write_atomic(&gitdir.join(MARK), mark.as_bytes())
+}
+
+/// The mark in a worktree's own Git folder; none where Kuvo didn't make it, or did so before it
+/// marked them.
+pub fn mark(gitdir: &Path) -> io::Result<Option<String>> {
+    match std::fs::read_to_string(gitdir.join(MARK)) {
+        Ok(mark) => Ok(Some(mark)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn new_mark() -> io::Result<String> {
+    let mut bytes = [0; 12];
+    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+    Ok(hex::encode(bytes))
 }
 
 impl Engine {
@@ -52,6 +89,8 @@ pub struct WorktreeConversation {
     pub title: String,
     pub independent: bool,
     pub folder: PathBuf,
+    /// `folder` as it's compared with a worktree's.
+    pub place: Place,
     pub archived: bool,
     pub running: bool,
     /// When it was last used; none where that isn't known.
@@ -83,11 +122,18 @@ pub(crate) struct Worktree {
     /// an older Kuvo put away, which kept something only where there were changes).
     pub(crate) head: Option<String>,
     pub(crate) id: Option<String>,
+    #[serde(skip)]
+    place: std::sync::OnceLock<Place>,
 }
 
 impl Worktree {
     fn folder(&self) -> &str {
         self.folder.as_deref().unwrap_or(&self.root)
+    }
+
+    /// Its folder as sessions' are compared with it.
+    pub(crate) fn place(&self) -> &Place {
+        self.place.get_or_init(|| Place::of(Path::new(&self.root)))
     }
 }
 
@@ -116,7 +162,9 @@ impl Records {
         if folder.is_empty() {
             return None;
         }
-        let inside = |tree: &&Worktree| Path::new(folder).starts_with(&tree.root);
+        let named = |tree: &&Worktree| Path::new(folder).starts_with(&tree.root);
+        let place = Place::of(Path::new(folder));
+        let inside = |tree: &&Worktree| named(tree) || tree.place().holds(&place);
         self.active
             .iter()
             .find(inside)
@@ -131,11 +179,7 @@ impl Records {
 }
 
 pub(crate) async fn read(home: &Path) -> io::Result<Records> {
-    let value = disk::read::<Value>(&home.join("box").join(FILE))
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let value = disk::read::<Value>(&home.join("box").join(FILE)).await?.unwrap_or_default();
     kuvo_store::format::check_version("Worktree records", value.get("formatVersion"), 0, 1)
         .map_err(io::Error::other)?;
     let rows = |kind: &str| {
@@ -170,6 +214,44 @@ pub(crate) async fn read(home: &Path) -> io::Result<Records> {
     })
 }
 
+fn conversations(inventory: Vec<crate::AgentSessionRow>) -> io::Result<Vec<WorktreeConversation>> {
+    let mut by_place = BTreeMap::<(String, PathBuf), WorktreeConversation>::new();
+    let mut places = BTreeMap::<PathBuf, Place>::new();
+    for row in inventory {
+        let session: sessions::Session = serde_json::from_value(Value::Object(row.header)).map_err(io::Error::other)?;
+        let independent = session.check_independent().is_ok();
+        let folder = PathBuf::from(session.directory());
+        if folder.as_os_str().is_empty() {
+            continue;
+        }
+        let place = places.entry(folder.clone()).or_insert_with(|| Place::of(&folder)).clone();
+        let archived = session.archived();
+        let row_used = session.used();
+        let key = (session.id.clone(), folder.clone());
+        by_place
+            .entry(key)
+            .and_modify(|old| {
+                old.used = old.used.zip(row_used).map(|(one, other)| one.max(other));
+                // (One conversation listed twice: never let an idle or archived row hide a
+                // live one.)
+                old.running |= row.running;
+                old.archived &= archived;
+                old.independent |= independent;
+            })
+            .or_insert(WorktreeConversation {
+                session: session.id,
+                title: session.title,
+                independent,
+                folder,
+                place,
+                archived,
+                running: row.running,
+                used: row_used,
+            });
+    }
+    Ok(by_place.into_values().collect())
+}
+
 impl Engine {
     /// Read every local OpenCode conversation and its current run state.
     /// The worktree owner combines this with the coding-agent inventory before removing files.
@@ -182,6 +264,18 @@ impl Engine {
             .collect())
     }
 
+    /// The conversations that can be read, for what's only told or named: never to say that a
+    /// worktree has none.
+    pub async fn sessions_read(&self) -> io::Result<Vec<WorktreeConversation>> {
+        match self.agent_sessions.get() {
+            Some(source) => {
+                let read = |row: &crate::AgentSessionRow| serde_json::from_value::<sessions::Session>(Value::Object(row.header.clone())).is_ok();
+                conversations(source.inventory().await?.into_iter().filter(read).collect())
+            }
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// The folder conversation `session` works in, as its record says. `None` once it's gone, or
     /// when its record can't be read.
     pub async fn conversation_folder(&self, session: &str) -> Option<PathBuf> {
@@ -190,18 +284,12 @@ impl Engine {
         Some(PathBuf::from(found.directory())).filter(|folder| !folder.as_os_str().is_empty())
     }
 
-    /// All conversations, including dependent runs; a running child also keeps a checkout busy.
+    /// All conversations, including dependent runs; a running child also keeps a checkout busy. An
+    /// error where one can't be read: any worktree may be its.
     pub async fn worktree_sessions(&self) -> io::Result<Vec<WorktreeConversation>> {
         let mut inventory = Vec::new();
         if let Some(source) = self.agent_sessions.get() {
-            for row in source.worktree_inventory().await? {
-                let session =
-                    serde_json::from_value(Value::Object(row.header)).map_err(io::Error::other)?;
-                inventory.push(crate::session_list::Observed {
-                    session,
-                    running: row.running,
-                });
-            }
+            inventory = source.worktree_inventory().await?;
         } else {
             // A native runtime that failed to start cannot tell which retained conversations
             // still use their checkouts. An absent runtime with no native records is known empty.
@@ -220,38 +308,39 @@ impl Engine {
                 Err(error) => return Err(error),
             }
         }
-        let mut by_place = BTreeMap::<(String, PathBuf), WorktreeConversation>::new();
-        for row in inventory {
-            let session = row.session;
-            let independent = session.check_independent().is_ok();
-            let folder = PathBuf::from(session.directory());
-            if folder.as_os_str().is_empty() {
-                continue;
-            }
-            let archived = session.archived();
-            let row_used = session.used();
-            let key = (session.id.clone(), folder.clone());
-            by_place
-                .entry(key)
-                .and_modify(|old| {
-                    old.used = old.used.zip(row_used).map(|(one, other)| one.max(other));
-                    // (One conversation listed twice: never let an idle or archived row hide a
-                    // live one.)
-                    old.running |= row.running;
-                    old.archived &= archived;
-                    old.independent |= independent;
-                })
-                .or_insert(WorktreeConversation {
-                    session: session.id,
-                    title: session.title,
-                    independent,
-                    folder,
-                    archived,
-                    running: row.running,
-                    used: row_used,
-                });
+        conversations(inventory)
+    }
+
+    /// The person deletes the sessions `going`, which work in `folder`. Where they're the last ones
+    /// there, its worktree is told when: what's in it goes too, but not what changed after that.
+    pub(crate) async fn lets_go(&self, going: &[&str], folder: &str) {
+        let Ok(records) = read(&self.home).await else { return };
+        let Some((tree, _)) = records.at(folder) else { return };
+        let Ok(rows) = self.worktree_sessions().await else { return };
+        if rows.iter().any(|row| row.independent && !going.contains(&row.session.as_str()) && tree.place().holds(&row.place)) {
+            return;
         }
-        Ok(by_place.into_values().collect())
+        let root = tree.root.clone();
+        let now = kuvo_store::now_ms_u64();
+        let noted = crate::start_session::change_records(self, move |record| {
+            for kind in ["worktrees", "restorable"] {
+                for row in record[kind].as_array_mut().into_iter().flatten().filter(|row| row["root"] == root.as_str()) {
+                    row["letGo"] = now.into();
+                }
+            }
+            Ok(())
+        });
+        if let Err(error) = noted.await {
+            eprintln!("A worktree wasn't told that its session is deleted, so it's kept: {error}");
+        }
+    }
+
+    /// Kuvo's own folder for the worktrees it makes, where no other is chosen.
+    pub fn worktrees_home(&self) -> PathBuf {
+        std::env::var_os("KUVO_ENGINE_DATA")
+            .filter(|data| !data.is_empty())
+            .map_or_else(|| self.home.join("data/opencode"), PathBuf::from)
+            .join("worktree")
     }
 
     /// Who works in which folder on this computer.
@@ -309,8 +398,10 @@ impl Engine {
         };
         let found: sessions::Session =
             serde_json::from_value(Value::Object(native)).map_err(io::Error::other)?;
+        let works = Place::of(Path::new(found.directory()));
         let Some((tree, branch)) = saved.active.iter().find_map(|tree| {
-            (tree.folder() == found.directory()).then_some((tree, tree.branch.as_deref()?))
+            let same = tree.folder() == found.directory() || tree.place().holds(&works) && Place::of(Path::new(tree.folder())) == works;
+            same.then_some((tree, tree.branch.as_deref()?))
         }) else {
             return Ok(false);
         };

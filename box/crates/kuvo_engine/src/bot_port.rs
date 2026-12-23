@@ -494,7 +494,8 @@ impl BotEngine {
         // (Side chats beside it go with it, as with any conversation deleted.)
         crate::sessions::delete_sides(&self.engine, None, session).await;
         match source.session(session).await {
-            Ok(Some(_)) => {
+            Ok(Some(header)) => {
+                self.engine.lets_go(&[session], header["location"]["directory"].as_str().unwrap_or_default()).await;
                 if source.delete(session).await.is_err() {
                     return false;
                 }

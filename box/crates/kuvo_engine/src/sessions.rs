@@ -340,7 +340,13 @@ async fn delete_held(
         // (Its side chats first: stopped partway, it's still there to delete again, and
         // none is left without it.)
         delete_sides(&engine, Some(&list), &id).await;
+        engine.lets_go(&[&session.id], session.directory()).await;
+        let working = source.running_changes().is_some_and(|running| running.borrow().contains(&id));
         let deleted = source.delete(&id).await.map_err(|error| undeleted(&error))?;
+        if working {
+            // (Its agent could write until it was stopped.)
+            engine.lets_go(&[&session.id], session.directory()).await;
+        }
         if !deleted && given.contains_key("was") {
             return Err(stale());
         }
@@ -381,6 +387,8 @@ async fn delete_as_read(
     let Some((_leaving, decided)) = engine.queues.leave(all).await.map_err(|error| undeleted(&error))? else {
         return Err(stale());
     };
+    let going: Vec<&str> = sides.keys().map(String::as_str).chain([session.id.as_str()]).collect();
+    engine.lets_go(&going, session.directory()).await;
     let gone = source
         .delete_idle(&session.id, session.time.updated, sides, decided)
         .await

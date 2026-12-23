@@ -8,6 +8,7 @@ use std::{
 use http::StatusCode;
 use kuvo_protocol::routes::post_kuvo_sessions as start;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
+use kuvo_store::folders::Place;
 use kuvo_store::skills::{CLAUDE_SKILL_PLUGIN, strip_claude_skill_plugin};
 use kuvo_wire::keys;
 use serde::{Deserialize, Serialize};
@@ -1885,7 +1886,18 @@ async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<
             )
         }));
     };
-    tree.record = json!({ "project": project, "root": tree.root, "folder": tree.folder,
+    // (Kuvo puts away or deletes only what it finds its own mark in.)
+    let mark = async {
+        let gitdir = engine.worktree_git(&tree.root, &["rev-parse", "--absolute-git-dir"], false).await?;
+        let mark = crate::worktree_notes::new_mark().ok()?;
+        crate::worktree_notes::set_mark(Path::new(&gitdir), &mark).ok().map(|()| mark)
+    }
+    .await;
+    let Some(mark) = mark else {
+        undo_tree(engine, &tree).await;
+        return Err(failed("Kuvo couldn't mark it as its own.".into()));
+    };
+    tree.record = json!({ "project": project, "mark": mark, "root": tree.root, "folder": tree.folder,
         "branch": branch, "made": branch, "prefix": prefix });
     if let Some(base) = base {
         tree.record["base"] = json!(base);
@@ -1919,6 +1931,26 @@ fn clean_branch_prefix(given: &str) -> String {
 }
 
 async fn store_tree(engine: &Engine, tree: &Tree, keep: bool) -> std::io::Result<()> {
+    let (root, new) = (tree.root.clone(), keep.then(|| tree.record.clone()));
+    change_records(engine, move |record| {
+        if record.is_object() && record.get("worktrees").is_none() {
+            record["worktrees"] = json!([]);
+        }
+        let roots = record["worktrees"]
+            .as_array_mut()
+            .ok_or_else(|| std::io::Error::other("The worktree records couldn't be read."))?;
+        roots.retain(|row| row["root"].as_str().is_none_or(|kept| Path::new(kept) != root));
+        roots.extend(new);
+        Ok(())
+    })
+    .await
+}
+
+/// Changes the worktree records, read again under their lock.
+pub(crate) async fn change_records(
+    engine: &Engine,
+    change: impl FnOnce(&mut Value) -> std::io::Result<()> + Send,
+) -> std::io::Result<()> {
     let _guard = engine.turn("worktree-records").await;
     let path = engine.home.join("box/worktrees.json");
     let lock = path.with_extension("json.lock");
@@ -1938,20 +1970,7 @@ async fn store_tree(engine: &Engine, tree: &Tree, keep: bool) -> std::io::Result
         .unwrap_or_else(|| json!({ "worktrees": [], "removed": {}, "restorable": [] }));
     kuvo_store::format::check_version("Worktree records", record.get("formatVersion"), 0, 1)
         .map_err(std::io::Error::other)?;
-    if record.is_object() && record.get("worktrees").is_none() {
-        record["worktrees"] = json!([]);
-    }
-    let roots = record["worktrees"]
-        .as_array_mut()
-        .ok_or_else(|| std::io::Error::other("The worktree records couldn't be read."))?;
-    roots.retain(|row| {
-        row["root"]
-            .as_str()
-            .is_none_or(|root| Path::new(root) != tree.root)
-    });
-    if keep {
-        roots.push(tree.record.clone());
-    }
+    change(&mut record)?;
     record["formatVersion"] = json!(1);
     disk::durable(path, record).await
 }
@@ -1964,9 +1983,11 @@ async fn tree_unused(engine: &Engine, tree: &Tree) -> bool {
     let Ok(rows) = source.worktree_inventory().await else {
         return false;
     };
+    let place = Place::of(&tree.root);
     !rows.into_iter().any(|row| {
         serde_json::from_value::<Session>(Value::Object(row.header)).map_or(true, |session| {
-            Path::new(session.directory()).starts_with(&tree.root)
+            let folder = Path::new(session.directory());
+            folder.starts_with(&tree.root) || place.holds(&Place::of(folder))
         })
     })
 }
@@ -2049,12 +2070,8 @@ async fn worktree_parent(
             .and_then(|roots| roots.lines().min().map(str::to_owned))
             .ok_or_else(|| "That repository has no commits.".to_owned())?,
     };
-    let data = std::env::var_os("KUVO_ENGINE_DATA")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| engine.home.join("data/opencode"));
-    Ok(data
-        .join("worktree")
+    Ok(engine
+        .worktrees_home()
         .join(id.chars().take(6).collect::<String>()))
 }
 
