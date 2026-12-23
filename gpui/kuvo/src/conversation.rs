@@ -261,8 +261,9 @@ pub struct ConversationView {
     /// The bot whose conversation it is, by its look (none: a session's, drawn as its model's
     /// provider), and its computer's name: what its working line is drawn as and names.
     bot: Option<Whose>,
-    /// The rows drawn last that lead a bot's message, by key: they stand closer to what follows.
-    leads: HashSet<String>,
+    /// The rows drawn last that lead a bot's message (they stand closer to what follows), and those
+    /// folded away in its quiet work, by key.
+    spaced: HashMap<String, (bool, bool)>,
     computer_name: Option<String>,
     /// While its computer can't be heard as a turn runs: the wait before its line says so, then
     /// that it does.
@@ -456,7 +457,7 @@ impl ConversationView {
             now: None,
             edit_computer: computer.map(str::to_owned),
             bot: None,
-            leads: HashSet::new(),
+            spaced: HashMap::new(),
             computer_name: None,
             unheard: None,
             checking: false,
@@ -2034,6 +2035,11 @@ impl ConversationView {
             }
             return;
         };
+        // (In quiet work that's closed: opened for a message asked for, else its line.)
+        let around = entries::quiet_around(&self.entries, ix);
+        let away = entries::folded_away(&self.entries, &self.open);
+        if self.reveal_reads_back { self.open.extend(around); }
+        let ix = if self.reveal_reads_back { ix } else { (0..=ix).rev().find(|&ix| !away[ix]).unwrap_or(ix) };
         self.list.reveal_at(ix);
     }
 
@@ -2578,6 +2584,25 @@ impl ConversationView {
         // What was pressed stays where it is: a turn's steps open above its line, anything else
         // under itself (and goes up just as far as that needs to show).
         let line = self.entries.iter().position(|entry| entry.line().is_some() && entry.holds(&fold));
+        // (Quiet work opens to its rows, right under its line.)
+        if let Fold::Quiet(_) | Fold::Updates(_) = &fold {
+            let Some(ix) = self.entries.iter().position(|entry| match (entry, &fold) {
+                (Entry::Quiet { turn, .. }, Fold::Quiet(opened)) => turn == opened,
+                (Entry::Updates { turns, .. }, Fold::Updates(opened)) => turns.contains(opened),
+                _ => false,
+            }) else { return };
+            let (Entry::Quiet { rows, .. } | Entry::Updates { rows, .. }) = &self.entries[ix] else { return };
+            self.list.open_messages(ix, rows + 1);
+            if self.entries[ix].quiet_open(&self.open) {
+                let entry = &self.entries[ix];
+                self.open.retain(|fold| !matches!(fold, Fold::Quiet(_) | Fold::Updates(_)) || !entry.holds(fold));
+            } else {
+                self.open.insert(fold);
+            }
+            self.list.changed(ix);
+            cx.notify();
+            return;
+        }
         match (&fold, line) {
             (Fold::Turn(_) | Fold::Earlier(_), Some(line)) => self.list.hold(line),
             (Fold::Step(step, n) | Fold::Thinking(step, n) | Fold::Whole(step, n, _), _) if !self.open.contains(&fold) => self.list.open_under(format!("{step}:{n}")),
@@ -3011,21 +3036,23 @@ impl ConversationView {
         }, |id| self.queued().iter().any(|item| item.id == id && item.shown_in.as_deref() == Some("conversation"))))
     }
 
-    /// The selectable text of `entry`, as it's drawn. (A bot's line while it works opens nothing.)
+    /// The selectable text of `entry`, as it's drawn. (A bot's line while it works opens nothing,
+    /// and what's folded away isn't.)
     fn units_of(&self, entry: &Entry, open: &HashSet<Fold>, items: Option<&crate::queue::chat_references::Items>) -> Vec<selection::Unit> {
-        if self.bot.is_some() && matches!(entry, Entry::Working(_)) { return Vec::new(); }
+        if self.bot.is_some() && matches!(entry, Entry::Working(_)) || self.spaced.get(entry.key()).is_some_and(|(_, away)| *away) { return Vec::new(); }
         entries::units(entry, open, items)
     }
 
-    /// The rows that came to lead a bot's message, or no longer do, measured again.
-    fn space_leads(&mut self, rows: Option<&Vec<BotRow>>) {
-        let now = || rows.into_iter().flatten().zip(&self.entries).filter(|(row, _)| row.leads).map(|(_, entry)| entry.key());
-        if now().count() == self.leads.len() && now().all(|key| self.leads.contains(key)) { return; }
-        let leads: HashSet<String> = rows.into_iter().flatten().zip(&self.entries).filter(|(row, _)| row.leads).map(|(_, entry)| entry.key().to_owned()).collect();
-        for (ix, _) in self.entries.iter().enumerate().filter(|(_, entry)| leads.contains(entry.key()) != self.leads.contains(entry.key())) {
+    /// The rows that came to lead a bot's message or are folded away, or no longer, measured again.
+    fn space_rows(&mut self, rows: Option<&Vec<BotRow>>, away: &[bool]) {
+        let stands = |ix: usize| (rows.is_some_and(|rows| rows[ix].leads), away[ix]);
+        let now = || self.entries.iter().enumerate().map(|(ix, entry)| (entry.key(), stands(ix))).filter(|(_, stands)| *stands != (false, false));
+        if now().count() == self.spaced.len() && now().all(|(key, stands)| self.spaced.get(key) == Some(&stands)) { return; }
+        let spaced: HashMap<String, (bool, bool)> = now().map(|(key, stands)| (key.to_owned(), stands)).collect();
+        for (ix, _) in self.entries.iter().enumerate().filter(|(_, entry)| spaced.get(entry.key()) != self.spaced.get(entry.key())) {
             self.list.list_state().remeasure_items(ix..ix + 1);
         }
-        self.leads = leads;
+        self.spaced = spaced;
     }
 
     /// How much of the room its working line left is still open.
@@ -3093,7 +3120,8 @@ impl Render for ConversationView {
             let ends = Rc::new(entries::reply_ends(&self.entries));
             let sign_ins = self.sign_ins(window, cx);
             let bot_rows = self.bot_rows(sign_ins.as_ref(), cx).map(Rc::new);
-            self.space_leads(bot_rows.as_deref());
+            let away = entries::folded_away(&self.entries, &self.open);
+            self.space_rows(bot_rows.as_deref(), &away);
             let end_of = {
                 let bot_rows = bot_rows.clone();
                 move |ix: usize| match &bot_rows {
@@ -3106,7 +3134,7 @@ impl Render for ConversationView {
             let list = chat_list(&self.list, move |ix, _window, cx| {
                 let cx: &App = cx;
                 let this = list_view.read(cx);
-                let Some(entry) = this.entries.get(ix) else { return div().into_any_element() };
+                let Some(entry) = this.entries.get(ix).filter(|_| !away.get(ix).is_some_and(|away| *away)) else { return div().into_any_element() };
                 let own = match entry {
                     Entry::TurnEnd { id, line, detail, actions, .. } if !actions.is_empty() => {
                         let went_back = this.went_back.as_ref().filter(|(end, _)| end == id).map(|(_, went)| went);

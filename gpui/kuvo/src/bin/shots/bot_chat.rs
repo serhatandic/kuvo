@@ -19,9 +19,10 @@ const LONG: &str = "Yes, and there are two ways to do it. I'd take the first.\n\
 const CODE: &str = "The page is refused because `lastReply` isn't in its list of allowed fields. This is the whole fix:\n\n```rust\nconst PAGE_FIELDS: &[&str] = &[\n    \"id\", \"name\", \"sessions\", \"commands\", \"queue\",\n    \"lastReply\", // beta.102 and newer send it with every bot page they answer\n];\n```\n\n| Computer | Version | Page loads | After the fix |\n| --- | --- | --- | --- |\n| Studio | beta.102 | No | Yes |\n| devbox | beta.102 | No | Yes |\n| Office PC | beta.101 | Yes | Yes |";
 
 /// Each state, and how wide its window is.
-const STATES: [(&str, f32); 23] = [
+const STATES: [(&str, f32); 29] = [
     ("empty", 1080.), ("working", 1080.), ("working-said", 1080.), ("short", 1080.), ("pointed", 1080.), ("keyboard", 1080.), ("steps", 1080.), ("changed", 1080.), ("long", 1080.),
     ("code", 1080.), ("started", 1080.), ("started-opened", 1080.), ("turns", 1080.), ("error", 1080.), ("failed-step", 1080.), ("stopped", 1080.), ("silent", 1080.), ("stopped-early", 1080.), ("card", 1080.), ("answered", 1080.), 
+    ("quiet", 1080.), ("quiet-opened", 1080.), ("quiet-several", 1080.), ("quiet-several-opened", 1080.), ("quiet-one-of-several", 1080.), ("quiet-narrow", 440.),
     ("narrow", 440.), ("code-narrow", 440.), ("session", 1080.),
 ];
 
@@ -60,6 +61,48 @@ fn over(id: &str, minutes: f64) -> Value {
     json!({ "type": "idle", "id": id, "time": { "created": at(minutes) }, "outcome": "succeeded" })
 }
 
+/// The end of a turn that needs nobody, as its box says it.
+fn quiet(id: &str, minutes: f64, line: &str) -> Value {
+    json!({ "type": "idle", "id": id, "time": { "created": at(minutes) }, "outcome": "succeeded", "line": null, "metadata": { "kuvo": { "quiet": { "line": line } } } })
+}
+
+/// What a step said goes in with the steps, as its box says.
+fn in_steps(mut step: Value) -> Value {
+    step["metadata"] = json!({ "kuvo": { "folded": [0] } });
+    step
+}
+
+/// You ask for the night's work, and it does some of it by itself.
+fn by_itself(several: bool) -> Vec<Value> {
+    let mut all = vec![
+        you("bc_u", 64., "get tonight's fixes in and prepare the next beta. I'm off, back late"),
+        bot("bc_a", 63., vec![ran("t0", "git log"), words("Three fixes go in: your recording, the picker's refresh and the Activity counts. I test each one, merge it, then prepare the beta.\n\nYou'll hear from me when it's ready for you to sign, or if something stands in the way.")]),
+        over("bc_i", 62.),
+        told("bc_n", 40., "The picker's refresh", "The picker refreshes when you open it. Its test fails on main and passes with the fix."),
+        bot("bc_b", 39., vec![ran("t5", "git merge picker"), ran("t6", "npm test -- picker"), words("The picker's fix is on main and builds cleanly. The full tests run on it now.")]),
+        quiet("bc_j", 38., "The picker's fix is on main and builds cleanly. The full tests run on it now."),
+    ];
+    if several {
+        all.extend([
+            woke("bc_w", 31., "Background command ended", "Background command ended.\nNote: the full tests"),
+            bot("bc_c", 30., vec![ran("t7", "tail -40 tests.log"), words("The full tests pass.")]),
+            quiet("bc_k", 30., "The full tests pass."),
+            mail("bc_m", 26., "VPS Manager", "The server has room for the beta: 212 GB free."),
+            bot("bc_d", 25., vec![words("Thanked VPS Manager. Nothing has to go first.")]),
+            quiet("bc_l", 25., "Thanked VPS Manager. Nothing has to go first."),
+            woke("bc_v", 14., "Hourly check", "Check the key's balance."),
+            bot("bc_e", 13., vec![ran("t8", "kuvo limits"), words("$41 of the key's $100 is spent. All sessions go on.")]),
+            quiet("bc_o", 13., "$41 of the key's $100 is spent. All sessions go on."),
+        ]);
+    }
+    all.extend([
+        woke("bc_x", 6., "The beta is built", "The beta is built."),
+        bot("bc_f", 5., vec![ran("t9", "ls dist"), words("**The beta is ready for you to sign.** All three fixes are in, and its tests pass on both computers.")]),
+        over("bc_p", 4.),
+    ]);
+    all
+}
+
 fn woke(id: &str, minutes: f64, summary: &str, note: &str) -> Value {
     json!({ "type": "user", "id": id, "time": { "created": at(minutes) }, "text": format!("[Wake-up] {note}"), "metadata": { "kuvo": { "person": false, "wake": { "summary": summary, "note": note } } } })
 }
@@ -77,8 +120,8 @@ fn mail(id: &str, minutes: f64, from: &str, said: &str) -> Value {
 fn short() -> Vec<Value> {
     vec![
         you("bc_u", 12., "is the marketplace rework done?"),
-        goes_on("bc_a", 11.6, vec![words("I'm reading the session's last report."), read("t1", "notes/marketplace.md"), ran("t2", "git log --oneline -5")]),
-        goes_on("bc_b", 11.4, vec![words("It says the page compiles. I'm checking its tests."), ran("t3", "npm test -- marketplace"), read("t4", "src/marketplace/Page.tsx")]),
+        in_steps(goes_on("bc_a", 11.6, vec![words("I'm reading the session's last report."), read("t1", "notes/marketplace.md"), ran("t2", "git log --oneline -5")])),
+        in_steps(goes_on("bc_b", 11.4, vec![words("It says the page compiles. I'm checking its tests."), ran("t3", "npm test -- marketplace"), read("t4", "src/marketplace/Page.tsx")])),
         bot("bc_c", 11., vec![words("Not yet. The app side of the new page compiles, and its tests run tonight, behind two other jobs. I'll look at the pictures before I merge it, so expect it tomorrow morning.")]),
         over("bc_i", 10.),
     ]
@@ -88,6 +131,8 @@ fn finished(state: &str) -> Vec<Value> {
     let ask = |text: &str, reply: &str| vec![you("bc_u", 12., text), bot("bc_a", 11., vec![read("t1", "src/skills/list.rs"), ran("t2", "git log --oneline -5"), words(reply)]), over("bc_i", 10.)];
     match state {
         "empty" => Vec::new(),
+        "quiet" | "quiet-opened" => by_itself(false),
+        "quiet-several" | "quiet-several-opened" | "quiet-one-of-several" | "quiet-narrow" => by_itself(true),
         "long" => ask("can we stop hitting that GitHub limit?", LONG),
         "code" | "code-narrow" => ask("why don't the bot pages load?", CODE),
         "changed" => {
@@ -237,6 +282,12 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 match (state, turn) {
                     ("pointed" | "changed" | "code", Some((key, _))) => view.hover_row(&key, cx),
                     ("steps", Some((_, turn))) => view.toggle(Fold::Turn(turn), cx),
+                    ("quiet-opened", _) => view.toggle(Fold::Quiet("bc_j".into()), cx),
+                    ("quiet-several-opened", _) => view.toggle(Fold::Updates("bc_j".into()), cx),
+                    ("quiet-one-of-several", _) => {
+                        view.toggle(Fold::Updates("bc_j".into()), cx);
+                        view.toggle(Fold::Quiet("bc_k".into()), cx);
+                    }
                     ("started-opened", _) => view.toggle(Fold::Card("bc_w".into(), 0), cx),
                     _ => {}
                 }

@@ -293,6 +293,8 @@ pub struct TurnEnd {
     pub tone: Option<String>,
     /// Ended at its agent's usage limit, as its box marks it (`kuvo.limit`, #5631); none otherwise.
     pub limit: Option<LimitEnd>,
+    /// Quiet work of a bot's, as its box decided it (`kuvo.quiet`): the one line it is in its chat.
+    pub quiet: Option<String>,
 }
 
 /// A turn that ended at its agent's usage limit: whose limit (`plan`, or one `model`'s), its reset
@@ -373,7 +375,17 @@ impl Step {
     /// Its parts whose words only say its agent reached its usage limit (`kuvo.limitWords`, #5631):
     /// the limit's state says them instead.
     pub fn limit_words(&self) -> Vec<usize> {
-        self.metadata.as_ref().and_then(|metadata| metadata.pointer("/kuvo/limitWords")).and_then(|parts| serde_json::from_value(parts.clone()).ok()).unwrap_or_default()
+        self.parts_marked("limitWords")
+    }
+
+    /// Its parts whose words go with the steps around them, as its box says of a bot's own chat
+    /// (`kuvo.folded`).
+    pub fn folded(&self) -> Vec<usize> {
+        self.parts_marked("folded")
+    }
+
+    fn parts_marked(&self, mark: &str) -> Vec<usize> {
+        self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")?.get(mark)).and_then(|parts| serde_json::from_value(parts.clone()).ok()).unwrap_or_default()
     }
 }
 
@@ -585,6 +597,7 @@ impl<'de> Deserialize<'de> for Message {
                         line: line.as_str().filter(|line| !line.trim().is_empty()).map(str::to_owned),
                         tone: raw.get("tone").and_then(Value::as_str).map(str::to_owned),
                         limit: raw.pointer("/metadata/kuvo/limit").and_then(|limit| serde_json::from_value(limit.clone()).ok()),
+                        quiet: raw.pointer("/metadata/kuvo/quiet/line").and_then(Value::as_str).map(str::to_owned),
                     }),
                 },
                 _ => Message::Other {
@@ -1032,6 +1045,15 @@ impl Conversation {
             }
             "session.text.started" | "session.reasoning.started" => {
                 let text = kind == "session.text.started";
+                // (What a bot said before its next message goes in with its steps as that starts.)
+                for (row, parts) in data.get("folded").and_then(Value::as_object).into_iter().flatten() {
+                    let Some(said) = self.step(row) else { continue };
+                    let metadata = said.metadata.get_or_insert_with(|| serde_json::json!({}));
+                    if metadata.pointer("/kuvo/folded") != Some(parts) {
+                        metadata["kuvo"]["folded"] = parts.clone();
+                        self.changed(row);
+                    }
+                }
                 match self.step(&step) {
                     Some(found) => {
                         let count = found.content.iter().filter(|c| if text { c.is_text() } else { c.is_reasoning() }).count();
