@@ -3,7 +3,7 @@
 
 use std::{path::Path, sync::LazyLock};
 
-use kuvo_engine::BotEngine;
+use kuvo_engine::{BotEngine, bot_turns::{self, Says}};
 use kuvo_store::message_origin::persons_word;
 use kuvo_services::{
     git::ProjectNames,
@@ -204,17 +204,7 @@ pub fn describe_form(form: &Value) -> String {
     }
 }
 
-/// Whether a session is a bot's own conversation.
-pub fn is_bot(session: &Value) -> bool {
-    let directory = session["location"]["directory"]
-        .as_str()
-        .unwrap_or_default();
-    super::super::work::watch::truthy(&session["metadata"]["kuvo"]["bot"])
-        || format!("{directory}/")
-            .split("/bots/bot_")
-            .nth(1)
-            .is_some_and(|rest| rest.contains('/'))
-}
+pub use kuvo_store::bot_note::is_bot;
 
 pub(crate) fn hidden_run(session: &Value) -> bool {
     let kuvo = &session["metadata"]["kuvo"];
@@ -311,15 +301,24 @@ fn another_agents_reply(session: &Value, rows: &[Value]) -> Option<bool> {
     Some(ended.is_some() && session["time"]["replied"].as_u64() == ended)
 }
 
-/// NOTIFY_RULE: whether a reply is news for you, in a conversation of yours or a bot's own
-/// (`another_agents_reply` for one an agent started). A reply to you is; one to another agent,
-/// or of the session's own accord, isn't. What it left running or started coming back is, in a
-/// conversation of yours, and so is a turn whose start is out of reach there.
-pub fn answers_you(began: Began, session: &Value) -> bool {
-    match began {
-        Began::You => true,
-        Began::Follow | Began::Unknown => !is_bot(session),
-        Began::Agent | Began::Own => false,
+/// NOTIFY_RULE: whether a reply is news for you, in a conversation of yours (`another_agents_reply`
+/// for one an agent started, `kuvo_engine::bot_turns` for a bot's). A reply to you is; one to
+/// another agent, or of the session's own accord, isn't. What it left running or started coming
+/// back is, and so is a turn whose start is out of reach.
+fn answers_you(began: Began) -> bool {
+    matches!(began, Began::You | Began::Follow | Began::Unknown)
+}
+
+/// News of an event: its notice, and whether nobody asked for it (what a bot says or fails at of
+/// its own accord), which its limits hold (`notify::past_limit`).
+pub struct Heard {
+    pub notice: Notice,
+    pub unasked: bool,
+}
+
+impl From<Notice> for Heard {
+    fn from(notice: Notice) -> Self {
+        Self { notice, unasked: false }
     }
 }
 
@@ -562,7 +561,7 @@ impl News<'_> {
     }
 
     /// The notice for an event, or none for one that isn't news.
-    pub async fn notice_for(&self, kind: &str, data: &Value, location: &Value) -> Option<Notice> {
+    pub async fn notice_for(&self, kind: &str, data: &Value, location: &Value) -> Option<Heard> {
         let request_session = |shown: &Value, asker: &str| {
             let mut extra = Map::new();
             if shown["id"] != asker {
@@ -590,7 +589,7 @@ impl News<'_> {
                     always_title(action, &data["resources"], &data["save"], home.as_deref());
                 extra.insert("alwaysTitle".to_owned(), json!(masked(&title)));
                 let answerable = whole && shows_all(&body);
-                Some(self.in_group(self.about(&shown, "permission", body, extra, answerable, "Kuvo Code"), data).await)
+                Some(self.in_group(self.about(&shown, "permission", body, extra, answerable, "Kuvo Code"), data).await.into())
             }
             "form.created" => {
                 let form = if data["form"].is_object() {
@@ -628,7 +627,7 @@ impl News<'_> {
                     request_session(&shown, form["sessionID"].as_str().unwrap_or_default());
                 extra.insert("request".to_owned(), form["id"].clone());
                 let answerable = !body.ends_with('…') && shows_all(&body) && choices_shown;
-                Some(self.in_group(self.about(&shown, "question", body, extra, answerable, "Kuvo Code"), form).await)
+                Some(self.in_group(self.about(&shown, "question", body, extra, answerable, "Kuvo Code"), form).await.into())
             }
             "session.execution.succeeded" | "session.execution.failed" => {
                 let id = data["sessionID"].as_str()?;
@@ -646,20 +645,16 @@ impl News<'_> {
                 if answered == Some(false) {
                     return None;
                 }
-                let plain = |body: &str| {
-                    self.about(
-                        &ended,
-                        "failed",
-                        body.to_owned(),
-                        Map::new(),
-                        true,
-                        "New Session",
-                    )
+                // (A bot's turn that ended is one of its page's: the same decision says both.)
+                let end = rows.iter().position(|row| row["type"] == "idle").filter(|_| is_bot(&ended));
+                let unasked = end.is_some_and(|end| !bot_turns::asked_for(&rows, end));
+                let heard = |category: &str, body: String| {
+                    Some(Heard { notice: self.about(&ended, category, body, Map::new(), true, "New Session"), unasked })
                 };
                 // Only a summary it was asked for: that it failed, whichever way its run ended.
                 let summary = summary_row_at_end(&rows).and_then(|row| row["status"].as_str());
                 if summary == Some("failed") {
-                    return Some(plain("Couldn't summarize the conversation."));
+                    return Some(Heard { unasked: false, ..heard("failed", "Couldn't summarize the conversation.".to_owned())? });
                 }
                 if kind == "session.execution.failed" {
                     let error = &data["error"];
@@ -669,15 +664,23 @@ impl News<'_> {
                             .or(error.as_str())
                             .unwrap_or_default(),
                     );
-                    return Some(plain(&if reason.is_empty() {
+                    return heard("failed", if reason.is_empty() {
                         "Stopped with an error.".to_owned()
                     } else {
                         format!("Stopped with an error: {reason}")
-                    }));
+                    });
                 }
-                if summary == Some("completed")
-                    || !answered.unwrap_or_else(|| answers_you(turn_for(&rows, whole), &ended))
-                {
+                if summary == Some("completed") {
+                    return None;
+                }
+                if let Some(end) = end {
+                    if bot_turns::says(&rows, end, whole) != Says::Message {
+                        return None;
+                    }
+                    let said = one_sentence(&bot_turns::last_words(&rows, end), SENTENCE_LONGEST);
+                    return heard("report", if said.is_empty() { "Finished.".to_owned() } else { said });
+                }
+                if !answered.unwrap_or_else(|| answers_you(turn_for(&rows, whole))) {
                     return None;
                 }
                 // What it said first, in a sentence.
@@ -692,8 +695,7 @@ impl News<'_> {
                     })
                     .find(|reply| !reply.is_empty());
                 let category = if is_bot(&ended) { "report" } else { "finished" };
-                let body = reply.unwrap_or_else(|| "Finished.".to_owned());
-                Some(self.about(&ended, category, body, Map::new(), true, "New Session"))
+                heard(category, reply.unwrap_or_else(|| "Finished.".to_owned()))
             }
             _ => None,
         }
@@ -736,9 +738,8 @@ mod tests {
             turn_for(&[reply.clone(), json!({ "type": "synthetic" })], false),
             Began::Unknown
         );
-        let mine = json!({ "metadata": {} });
-        assert!(answers_you(Began::Unknown, &mine));
-        assert!(!answers_you(Began::Own, &mine));
+        assert!(answers_you(Began::Unknown));
+        assert!(!answers_you(Began::Own));
     }
 
     #[test]

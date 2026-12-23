@@ -628,6 +628,28 @@ impl Machine {
         assert!(saved.grant.is_none());
         result
     }
+    /// What `session` did for what it posted to the chat, as its computer answers that: each tool
+    /// it ran, newest first.
+    async fn steps(&self, session: &str, r: &GroupChatRef, post: &str) -> (u16, Vec<String>) {
+        let mut routes = Registry::new();
+        routes::register_resident(&mut routes, Ok(self.group_chats.clone()), self.here(), Some(Arc::new(self.engine.clone())));
+        let request = DispatchRequest {
+            path: format!("kuvo/sessions/{session}/group-steps?groupChat={}&{post}", r.id),
+            method: "GET".parse().unwrap(),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::Direct, internal: false }),
+        };
+        let reply = routes.build(Default::default()).dispatch(request, Default::default()).await;
+        let status = reply.status.as_u16();
+        let bytes = reply.body.collect().await.unwrap().to_bytes();
+        if status == 200 {
+            kuvo_protocol::check_answer("GET", "kuvo/sessions/ses/group-steps", status, "application/json", &bytes).unwrap();
+        }
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        let ran = answer["data"].as_array().into_iter().flatten().flat_map(|row| row["content"].as_array().unwrap());
+        (status, ran.map(|part| part["name"].as_str().unwrap().rsplit("group_chat_").next().unwrap().to_owned()).collect())
+    }
     /// Everyone was told the result, and nothing of it is still on its way.
     async fn delivered(&self, r: &GroupChatRef) -> GroupChat {
         self.wait_saved(r, |chat| chat.outbox.iter().all(|d| d.status != DeliveryStatus::Pending)).await
@@ -709,7 +731,15 @@ async fn brainstorm_across_models_leaves_nothing_but_its_turns_in_each_conversat
         }
         assert_eq!(result.summary,"Index titles and tags.");
         assert!(a.agent.recent(UNUSED,10).await.unwrap().iter().all(|m|m["type"]!="user"));
-        assert_eq!(b.group_chats.detail(r,0).await.unwrap().borrow().summary.state,GroupChatState::Resting);
+        assert_eq!(b.group_chats.detail(r.clone(),0).await.unwrap().borrow().summary.state,GroupChatState::Resting);
+        // Each message leads to what its member did for it, on that member's own computer.
+        let saved=a.saved(&r);
+        let said=|text:&str|format!("sequence={}",saved.messages.iter().find(|m|m.text==text).unwrap().sequence);
+        assert_eq!(a.steps(BUILD,&r,&said("Index titles.")).await,(200,vec!["say".into()]));
+        assert_eq!(b.steps(NEON,&r,&said("Include tags for the train study.")).await,(200,vec!["say".into()]));
+        assert_eq!(a.steps(LEAD,&r,&format!("result={}",result.id)).await,(200,vec!["finish".into()]));
+        assert_eq!(a.steps(BUILD,&r,"sequence=999").await.0,404);
+        assert_eq!(a.steps(BUILD,&r,"").await.0,400);
         relay.abort()
     }).await.unwrap()
 }

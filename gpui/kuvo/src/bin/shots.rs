@@ -1332,6 +1332,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "group-chat-offline", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-limit", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-working-pointed", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-steps-pointed", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-steps", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-leaders", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-stale", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-leaders-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
@@ -2398,6 +2400,9 @@ fn bots_page(workspace: &Workspace, cx: &gpui::App) -> gpui::Entity<BotsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).page().cloned()).expect("Bots")
 }
 /// The group chats' view.
+/// Where the way to what a member did is, under its last message.
+const STEPS_AT: gpui::Point<gpui::Pixels> = gpui::point(px(437.), px(748.));
+
 fn groups_view(workspace: &Workspace, cx: &Context<Workspace>) -> gpui::Entity<GroupsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).groups().cloned()).expect("Bots")
 }
@@ -6776,6 +6781,13 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             "group-chat-live" => stand_in.live_group_chat(),
+            "group-chat-steps" | "group-chat-steps-pointed" => {
+                stand_in.live_group_chat();
+                let ran = |id: &str, name: &str, input: serde_json::Value| serde_json::json!({ "type": "tool", "id": id, "name": name, "state": { "status": "completed", "input": input, "content": [{ "type": "text", "text": "ok" }] } });
+                stand_in.set_group_steps(Some(vec![serde_json::json!({ "type": "assistant", "id": "msg_did", "time": { "created": NOW - 60_000., "completed": NOW - 50_000. }, "agent": "build", "finish": "stop", "content": [
+                    ran("t1", "read", serde_json::json!({ "filePath": "/Users/sam/Projects/website/src/search.rs" })), ran("t2", "read", serde_json::json!({ "filePath": "/Users/sam/Projects/website/notes/offline.md" })), ran("t3", "shell", serde_json::json!({ "command": "rg save_tags src" })),
+                ] })]));
+            },
             "group-chat-waits" | "group-chat-waits-narrow" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Task),
             "group-chat-offline" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Computer),
             "group-chat-limit" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Limit),
@@ -9242,12 +9254,12 @@ fn main() -> anyhow::Result<()> {
                 cx.advance_clock(std::time::Duration::from_millis(350));
             }
             // Pointed at, what a turn does also shows the way on without it; pressed, who could lead.
-            if matches!(screen.slug, "group-chat-working-pointed" | "group-chat-leaders") {
+            if matches!(screen.slug, "group-chat-working-pointed" | "group-chat-leaders" | "group-chat-steps" | "group-chat-steps-pointed") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
-                let position = gpui::point(px(1050.), px(770.));
+                let position = if screen.slug.starts_with("group-chat-steps") { STEPS_AT } else { gpui::point(px(1050.), px(770.)) };
                 cx.update_window(any, |_, window, cx| {
                     mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
-                    if screen.slug == "group-chat-leaders" {
+                    if matches!(screen.slug, "group-chat-leaders" | "group-chat-steps") {
                         mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                         mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
                     }

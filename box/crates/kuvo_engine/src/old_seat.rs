@@ -44,7 +44,7 @@ pub fn refusal(tool: &str) -> Option<&'static str> {
         "schedule_wake_up" | "watch_for_change" | "list_wake_ups" | "cancel_wake_up" => {
             "Wake-ups and watches aren’t available from a group chat."
         }
-        "notify_user" | "user_at_computer" => "In a group chat, say it in the chat: the user reads it there.",
+        "user_at_computer" => "In a group chat, say it in the chat: the user reads it there.",
         _ => return None,
     })
 }
@@ -70,7 +70,7 @@ mod tests {
         }
 
         for tool in ["send_message", "start_session", "schedule_wake_up", "watch_for_change",
-            "list_wake_ups", "cancel_wake_up", "notify_user", "user_at_computer"]
+            "list_wake_ups", "cancel_wake_up", "user_at_computer"]
         {
             assert!(refusal(tool).is_some(), "{tool}");
         }

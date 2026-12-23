@@ -164,6 +164,21 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         }))?);
     }
 
+    // On the computer of a member's conversation: what that did in the turn that posted one of the
+    // chat's messages (`?groupChat=<id>&sequence=<n>`), or a result of it (`result=<id>`), its steps as a page of messages has them.
+    // Another computer's are read through `kuvo/peer-session`.
+    let words = json!({"object":{"message":"string"}});
+    for (route, refused) in [
+        ("GET kuvo/sessions/:id/group-steps", &["400", "404", "503"][..]),
+        ("GET kuvo/peer-session/:computer/:session/group-steps", &["400", "403", "404", "405", "409", "503"][..]),
+    ] {
+        let mut answers_of = serde_json::Map::from_iter([("200".to_owned(), json!({"object":{"data":{"list":"any"}}}))]);
+        answers_of.extend(refused.iter().map(|status| ((*status).to_owned(), words.clone())));
+        answers.routes.push(serde_json::from_value::<Route>(json!({
+            "route":route,"feature":"group_chats","answers":answers_of
+        }))?);
+    }
+
     // Clients mint operation IDs once, echo references, cursor and an ask's ID
     // from confirmed views and supply only picks and public text. An answer with
     // `yes: false` skips the question, or leaves the work as proposed.
