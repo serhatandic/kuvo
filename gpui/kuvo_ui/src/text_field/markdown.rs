@@ -5,18 +5,33 @@ use gpui::{FontStyle, Hsla, ScrollHandle, TextRun};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::*;
-use crate::{Button, ButtonSize, markdown::Markdown, theme::{Colors, MEDIUM, MONO_FONT, TypeSize}};
+use crate::{Button, ButtonSize, markdown::Markdown, theme::{Colors, MEDIUM, MONO_FONT, TextRole, TypeSize}};
 
 #[derive(Default)]
 pub(super) struct Editor {
     preview: bool,
+    /// Its words are read somewhere else, so it has no Preview of its own.
+    source_only: bool,
     scroll: ScrollHandle,
+}
+
+impl Editor {
+    /// Ready to write again, in the same form.
+    pub(super) fn emptied(&self) -> Self {
+        Self { source_only: self.source_only, ..Self::default() }
+    }
 }
 
 impl TextField {
     /// Show Markdown source and a Preview toggle on a multi-line field.
     pub fn markdown(mut self) -> Self {
         self.markdown = Some(Editor::default());
+        self
+    }
+
+    /// The same without the toggle: for words that are read where they're edited, before and after.
+    pub fn markdown_source(mut self) -> Self {
+        self.markdown = Some(Editor { source_only: true, ..Editor::default() });
         self
     }
 
@@ -50,13 +65,13 @@ impl TextField {
 
     pub(super) fn height_limit(&self) -> Option<(Pixels, bool)> {
         self.editor_height.map(|(height, fill)| {
-            let bar = if self.markdown.is_some() { ButtonSize::Small.height() + space::S1 } else { px(0.) };
+            let bar = if self.markdown.as_ref().is_some_and(|editor| !editor.source_only) { ButtonSize::Small.height() + space::S1 } else { px(0.) };
             (height - bar, fill)
         })
     }
 
     pub(super) fn markdown_field(&self, source: gpui::Div, editor: &Editor, cx: &Context<Self>) -> gpui::Div {
-        use gpui::StatefulInteractiveElement as _;
+        use gpui::{StatefulInteractiveElement as _, prelude::FluentBuilder as _};
         let preview = editor.preview;
         let button = Button::new(if preview { "markdown-write" } else { "markdown-preview" }, if preview { "Write" } else { "Preview" })
             .ghost().size(ButtonSize::Small).keeps_focus().disabled(self.disabled)
@@ -103,13 +118,12 @@ impl TextField {
             }))
         };
         field.child(content)
-            .child(div().flex().justify_end().child(button))
+            .when(!editor.source_only, |d| d.child(div().flex().justify_end().child(button)))
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Ink {
-    heading: Hsla,
     emphasis: Hsla,
     marker: Hsla,
     link: Hsla,
@@ -118,13 +132,14 @@ pub(super) struct Ink {
 
 impl Ink {
     fn new(c: &Colors) -> Self {
-        Self { heading: c.syntax.function, emphasis: c.syntax.type_name, marker: c.syntax.keyword, link: c.accent_text, code: c.syntax.string }
+        Self { emphasis: c.syntax.type_name, marker: c.syntax.keyword, link: c.accent_text, code: c.syntax.string }
     }
 }
 
 #[derive(Clone, Copy, Default)]
 struct Face {
-    heading: bool,
+    /// Its level, from 1.
+    heading: Option<u8>,
     strong: bool,
     emphasis: bool,
     code: bool,
@@ -144,7 +159,7 @@ fn changes(text: &str) -> Vec<(usize, Face)> {
             Event::Start(tag) => {
                 let mut next = face;
                 match tag {
-                    Tag::Heading { .. } => next.heading = true,
+                    Tag::Heading { level, .. } => next.heading = Some(level as u8),
                     Tag::Strong => next.strong = true,
                     Tag::Emphasis => next.emphasis = true,
                     Tag::Link { .. } | Tag::Image { .. } => next.link = true,
@@ -177,8 +192,8 @@ fn changes(text: &str) -> Vec<(usize, Face)> {
 }
 
 /// Split the field's existing runs at style changes and newlines. GPUI takes one type size
-/// per paragraph. A run's underline (IME or a linked queue reference) survives the split.
-pub(super) fn paragraphs(text: &str, runs: Vec<TextRun>, ink: Ink, body: TypeSize, mut draw: impl FnMut(&str, TypeSize, &[TextRun])) {
+/// per paragraph, and a heading has the size and the colour it has when read. A run's underline (IME or a linked queue reference) survives the split.
+pub(super) fn paragraphs(text: &str, runs: Vec<TextRun>, ink: Ink, body: TypeSize, mut draw: impl FnMut(&str, Pixels, &[TextRun])) {
     let changes = changes(text);
     let mut styles = changes.into_iter().peekable();
     let mut base = runs.into_iter();
@@ -188,7 +203,7 @@ pub(super) fn paragraphs(text: &str, runs: Vec<TextRun>, ink: Ink, body: TypeSiz
     let mut at = 0;
     let mut styled = Vec::new();
     for line in text.split('\n') {
-        let mut size = body;
+        let mut size = body.size();
         let stop = at + line.len();
         styled.clear();
         while at < stop {
@@ -202,11 +217,12 @@ pub(super) fn paragraphs(text: &str, runs: Vec<TextRun>, ink: Ink, body: TypeSiz
             }
             let until = end.min(stop).min(styles.peek().map_or(stop, |(pos, _)| *pos));
             let mut part = TextRun { len: until - at, ..run.clone() };
-            if face.heading {
-                size = TypeSize::Title;
-                part.color = ink.heading;
+            match face.heading {
+                Some(1) => size = TextRole::ReadingTitle.size(),
+                Some(2) => size = TextRole::ReadingHeading.size(),
+                _ => {}
             }
-            if face.strong || face.heading || face.marker {
+            if face.strong || face.heading.is_some() || face.marker {
                 part.font.weight = MEDIUM;
             }
             if face.emphasis {
@@ -237,7 +253,7 @@ mod tests {
 
     #[test]
     fn source_runs_keep_the_markup_and_style_nested_words_in_both_themes() {
-        let text = "# Déploy\n- **bold** *italics* [*docs*](url) `code`\n\n1. check\n\n```rs\n**literal**\n```\nplain";
+        let text = "# Déploy\n## Steps\n### Later\n- **bold** *italics* [*docs*](url) `code`\n\n1. check\n\n```rs\n**literal**\n```\nplain";
         for look in [crate::Appearance::Light, crate::Appearance::Dark] {
             let colors = crate::Theme::new(look).colors;
             let runs = crate::markdown::plain_runs(text, colors.text);
@@ -251,8 +267,11 @@ mod tests {
                 assert_eq!(at, line.len());
             });
             let span = |words: &str| spans.iter().find(|(s, _, _)| s == words).unwrap_or_else(|| panic!("missing {words} in {spans:?}"));
-            assert_eq!(span("# Déploy").1, TypeSize::Title);
-            assert_eq!(span("# Déploy").2.font.weight, MEDIUM);
+            for (heading, size) in [("# Déploy", 17.), ("## Steps", 15.), ("### Later", 14.)] {
+                assert_eq!(span(heading).1, px(size), "as it's read");
+                assert_eq!(span(heading).2.font.weight, MEDIUM);
+                assert_eq!(span(heading).2.color, colors.text, "a heading isn't code");
+            }
             assert_eq!(span("**bold**").2.font.weight, MEDIUM);
             assert_eq!(span("*italics*").2.font.style, FontStyle::Italic);
             for marker in ["-", "1."] {
@@ -348,7 +367,7 @@ mod tests {
         field.read_with(cx, |field, _| {
             assert_eq!(field.text(), text);
             assert_eq!(field.scroll, px(45.));
-            assert_eq!(field.layout.as_ref().unwrap().tops[1], TypeSize::Title.line_height());
+            assert_eq!(field.layout.as_ref().unwrap().tops[1], TextRole::ReadingTitle.line_height());
         });
         click(cx, "markdown-preview");
         assert_eq!(field.read_with(cx, |field, _| field.markdown.as_ref().unwrap().scroll.offset().y), px(-35.));

@@ -620,8 +620,8 @@ fn a_sleeping_sandbox_says_so_on_its_bots_row_face_and_page(cx: &mut TestAppCont
     cx.run_until_parked();
     assert!(bounds(cx, "tooltip-Release Captain · Asleep on Sandbox").is_some());
     click(cx, "elsewhere-bot_release");
-    assert!(bounds(cx, "bot-line-Asleep on Sandbox").is_some());
-    assert!(bounds(cx, "bot-offline-line").is_none());
+    // Nothing of its page was ever read here, so its computer is woken for it.
+    assert!(bounds(cx, "bot-lives-Sandbox, waking up").is_some());
     assert_eq!(drawn(cx, "bot_release"), Some(State::Asleep));
 
     click(cx, "group-grp_planning");
@@ -671,7 +671,7 @@ fn a_cached_bot_page_follows_a_late_sandbox_read(cx: &mut TestAppContext) {
     let area = workspace.read_with(cx, |workspace, _| workspace.area_view(Area::Bots).unwrap().clone());
     area.update(cx, |area, cx| area.shown(cx));
     cx.run_until_parked();
-    assert!(bounds(cx, "bot-offline-line").is_some());
+    assert!(bounds(cx, "bot-standing-Read only until devbox is back").is_some());
 
     let mut sandbox = Sandbox::new("devbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z");
     sandbox.key = Some("key_devbox".into());
@@ -682,14 +682,13 @@ fn a_cached_bot_page_follows_a_late_sandbox_read(cx: &mut TestAppContext) {
     workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     assert_eq!(drawn(cx, "bot_docs"), Some(State::Asleep));
-    assert!(bounds(cx, "bot-line-Asleep on devbox").is_some());
-    assert!(bounds(cx, "bot-header-last-seen").is_none());
-    assert!(bounds(cx, "bot-offline-line").is_none());
+    assert!(bounds(cx, "bot-lives-devbox, asleep").is_some());
+    assert!(bounds(cx, "bot-standing-Read only until devbox is back").is_none());
     assert!(bounds(cx, "bot-avatar-edit").is_none());
 
     local.computers_readable(false);
     workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     assert_eq!(drawn(cx, "bot_docs"), Some(State::Offline));
-    assert!(bounds(cx, "bot-offline-line").is_some());
+    assert!(bounds(cx, "bot-standing-Read only until devbox is back").is_some());
 }

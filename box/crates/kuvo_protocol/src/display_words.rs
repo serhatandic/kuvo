@@ -15,6 +15,19 @@ pub fn session_title(title: Option<&str>) -> &str {
     title.filter(|title| !title.trim().is_empty()).unwrap_or(UNTITLED_SESSION)
 }
 
+/// 2314 as "2,314".
+pub fn counted(count: usize) -> String {
+    let digits = count.to_string();
+    let mut words = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            words.push(',');
+        }
+        words.push(digit);
+    }
+    words
+}
+
 /// Names in a sentence: "lab", "lab and studio-mini", "lab, ci and studio-mini".
 pub fn listed(names: &[&str]) -> String {
     match names {

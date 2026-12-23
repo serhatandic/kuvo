@@ -1155,6 +1155,7 @@ async fn update(
                 existing,
                 job,
                 None,
+                None,
             )
             .await
             .is_ok()
@@ -1168,6 +1169,7 @@ async fn update(
         .change_locked(
             existing,
             json!({"job":{"line":before_job.line,"details":before_job.details}}),
+            None,
             None,
         )
         .await;

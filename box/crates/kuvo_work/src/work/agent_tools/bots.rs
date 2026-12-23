@@ -666,6 +666,11 @@ impl Work {
         let mut given = args.clone();
         given.remove("session");
         given.insert("bot".into(), json!(found.id));
+        // (Who changed it, for a person who's editing the same. An older computer ignores it.)
+        given.remove("by");
+        if caller.bot.is_some() {
+            given.insert("by".into(), json!(caller.name));
+        }
         let done = match self.bots_do(found.there.as_ref(), Some(caller), "change", given).await {
             Ok(done) => done,
             Err(Failed { why, .. }) => return refused(match &found.there {

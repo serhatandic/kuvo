@@ -21,6 +21,7 @@ pub mod suggestion;
 pub mod artifacts;
 pub mod background;
 pub mod bot_import;
+pub mod bot_memory;
 pub mod bots;
 pub mod browser_view;
 pub mod boxes;

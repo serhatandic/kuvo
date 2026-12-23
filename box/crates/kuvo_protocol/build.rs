@@ -12,6 +12,7 @@ mod bell_notices;
 mod reply_fields;
 mod worded_facts;
 mod bot_import;
+mod bot_memory;
 mod file_previews;
 mod message_files;
 mod bot_describe;
@@ -337,6 +338,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     session_prs::extend(&mut answers)?;
     bell_notices::extend(&mut answers)?;
     bot_import::extend(&mut answers)?;
+    bot_memory::extend(&mut answers)?;
     file_previews::extend(&mut answers)?;
     message_files::extend(&mut answers)?;
     extend_edit_resend(&mut answers)?;

@@ -77,6 +77,12 @@ fn lit(expr: &Expr) -> Option<String> {
     }
 }
 
+/// What `format!` puts together, as it's written (`Delete {bot}…`), where it names its values.
+fn formatted(expr: &Expr) -> Option<String> {
+    let Expr::Macro(m) = expr else { return None };
+    m.mac.path.is_ident("format").then(|| m.mac.parse_body::<syn::LitStr>().ok())?.map(|s| s.value())
+}
+
 fn array(expr: &Expr) -> Vec<&Expr> {
     match expr {
         Expr::Reference(r) => array(&r.expr),
@@ -1155,7 +1161,8 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                     || self.source == ACCOUNT_FACTS
                         && node.path.is_ident("Words")
                         && matches!(name.to_string().as_str(), "first" | "again" | "another"))
-                && let Some(label) = lit(&field.expr)
+                // (A bot's Delete row says its name.)
+                && let Some(label) = lit(&field.expr).or_else(|| formatted(&field.expr).filter(|_| self.function == "delete_row"))
             {
                 self.emit(label, "control", field.expr.span());
             }
