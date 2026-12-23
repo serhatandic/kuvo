@@ -43,6 +43,13 @@ pub fn whose(choice: &str) -> Option<&str> {
     ([KEEP_AWAKE, OTHER_COMPUTERS].contains(&name) && kuvo_wire::keys::decode_exact::<32>(key).is_some()).then_some(key)
 }
 
+/// A standalone computer reports these from its own files each time it joins.
+pub(crate) fn only_own(fields: &Map<String, Value>, own: &str) -> bool {
+    !fields.is_empty() && fields.iter().all(|(key, value)| {
+        whose(key) == Some(own) && value["by"] == own && accepted(key, value).as_ref() == Some(value)
+    })
+}
+
 /// Who made a choice (a computer, by its key), and when (Unix ms, by its clock).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Made {
@@ -147,6 +154,25 @@ mod tests {
     use super::*;
 
     const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    #[test]
+    fn only_local_settings_reported_by_their_owner_are_bootstrap_data() {
+        let other = kuvo_wire::keys::encode(&[1; 32]);
+        let setting = of_computer(OTHER_COMPUTERS, KEY);
+        let mut fields = Map::from_iter([
+            (setting.clone(), made(json!(true), KEY, 1)),
+            (of_computer(KEEP_AWAKE, KEY), made(json!({"keepsAwake": false}), KEY, 1)),
+        ]);
+        assert!(only_own(&fields, KEY));
+        assert!(!only_own(&fields, &other));
+        fields.insert(setting.clone(), made(json!(true), &other, 2));
+        assert!(!only_own(&fields, KEY));
+        fields.insert(setting.clone(), made(Value::Null, KEY, 3));
+        assert!(!only_own(&fields, KEY));
+        fields.insert(setting, made(json!(false), KEY, 4));
+        fields.insert(BRANCH_PREFIX.into(), made(json!("dev/"), KEY, 5));
+        assert!(!only_own(&fields, KEY));
+    }
 
     #[test]
     fn a_choice_is_only_what_its_page_can_offer() {

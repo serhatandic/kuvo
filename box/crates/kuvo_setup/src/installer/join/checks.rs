@@ -238,7 +238,7 @@ pub(super) fn has_work(files: &Files, link: &Link, staged: bool) -> Result<bool,
         if files.names(directory)?.iter().any(|name| {
             name != ".DS_Store"
                 && !(directory == "run/owned-data/edit-outbox"
-                    && crate::edits::traceless_report(files, name))
+                    && crate::edits::bootstrap_edit(files, name))
         }) {
             return Ok(true);
         }
@@ -335,11 +335,19 @@ pub(super) fn bootstrap_only(link: &Link) -> bool {
         .shared
         .get(&reports)
         .is_some_and(|entry| crate::actor::primary_bot::traceless(&entry.value));
+    // Every computer also reports its own settings at startup. They live in its
+    // local files and are reported again after joining. A setup-wide choice is work.
+    let choices = SharedKind::SetupChoices;
+    let own_choices = link.shared.get(&choices)
+        .and_then(|entry| entry.value.as_object())
+        .is_some_and(|fields| crate::choices::only_own(fields, &setup.position.primary));
     setup.role == Role::Primary
         && link.shared_outcomes.values().all(|outcome| {
-            own_reports && outcome.known().is_some_and(|o| o.kind == reports)
+            outcome.known().is_some_and(|o| {
+                own_reports && o.kind == reports || own_choices && o.kind == choices
+            })
         })
-        && link.shared.len() == 1 + usize::from(own_reports)
+        && link.shared.len() == 1 + usize::from(own_reports) + usize::from(own_choices)
         && link
             .shared
             .get(&SharedKind::MembershipAndAccess)

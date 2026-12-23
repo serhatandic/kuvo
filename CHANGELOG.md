@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If adding a computer stops and you start work there, retrying now keeps that work in its own setup.
 - A dash, accented letter or emoji near a colon no longer stops a Codex reply. If Kuvo stops reading a reply, your next message can continue the same conversation.
 - If Kuvo restarts as Codex accepts an answer, the question and your answer stay together in the conversation.
 - If adding a Linux computer stops during sign-in, Kuvo can clean up the keys it copied there.
