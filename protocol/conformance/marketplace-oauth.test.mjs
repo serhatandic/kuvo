@@ -272,8 +272,8 @@ test("a provider without dynamic registration asks for a key; the header then wo
   const call = box.connect(await box.start().ready());
   const body = {input:new URL("/github-mcp/",provider.url).href, title:"GitHub fixture", check:false, codemode:true};
   const needs = await call("POST",base+"/custom",body,header);
-  assert.equal(needs.status,400,needs.text);
-  assert.match(needs.json.message,/GitHub fixture needs a key instead of a sign-in.*Authorization header under Advanced/);
+  assert.equal(needs.status,409,needs.text);
+  assert.deepEqual(needs.json,{message:"This service needs a key.",needsKey:true,host:"localhost"});
   assert.equal((await call("GET",base+"/github-fixture",undefined,header)).status,404);
   const added = await call("POST",base+"/custom",{
     ...body,headers:{Authorization:"Bearer {env:KUVO_TEST_MCP_TOKEN}"},
