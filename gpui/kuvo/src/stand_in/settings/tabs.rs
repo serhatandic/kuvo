@@ -19,6 +19,7 @@ pub struct Gate(Mutex<Held>);
 #[derive(Default)]
 struct Held {
     held: bool,
+    legacy: Option<String>,
     waiting: Vec<(Request, async_channel::Sender<Result<Response>>)>,
 }
 
@@ -45,6 +46,10 @@ const DESCRIBED: &[(&str, &str, &str, Option<&str>, &str)] = &[
 ];
 
 impl StandIn {
+    pub fn old_timeout_once(&self, tab:&str) {
+        self.inner.gate.0.lock().unwrap().legacy=Some(tab.to_owned());
+    }
+
     /// Its tabs' answers are held back (a computer slow to answer), or let go.
     pub fn hold_settings_tabs(&self, held: bool) {
         let waiting = {
@@ -150,7 +155,14 @@ impl StandIn {
                 let mut ids: Vec<&str> = TABS.iter().flat_map(|(_, all)| all.iter().copied()).filter(|id| known(id) && placed(id) == tab).collect();
                 // (A test's own sections, after the box's.)
                 ids.extend(listed.iter().filter_map(|section| section["id"].as_str()).filter(|id| !TABS.iter().any(|(_, all)| all.contains(id)) && !OFF_TABS.contains(id) && placed(id) == tab));
-                let pages: Vec<Value> = ids.into_iter().map(|id| self.page(id)).collect();
+                let mut pages: Vec<Value> = ids.into_iter().map(|id| self.page(id)).collect();
+                let mut gate = self.inner.gate.0.lock().unwrap();
+                if gate.legacy.as_deref() == Some(tab) && let Some(page)=pages.first_mut() {
+                    gate.legacy=None;
+                    page["timedOut"]=json!(true);
+                    page["groups"]=json!([]);
+                    page["notes"]=json!([{"words":"Legacy deadline","tone":"warning"}]);
+                }
                 Some(answer(200, json!({ "id": tab, "sections": pages, "retryAfter": if tab == "accounts" { 2000 } else { 10000 } })))
             }
             ("GET", ["kuvo", "settings", id @ ("accounts" | "models" | "usage")]) => {

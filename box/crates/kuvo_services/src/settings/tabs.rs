@@ -1,87 +1,207 @@
-//! A tab is an ordered collection of independently read Settings sections.
+//! The box owns an ordered tab. A slow read keeps its place and completes into
+//! the same snapshot for subscribers and for the next non-streaming request.
 use super::*;
-use futures_util::future::join_all;
+use std::{
+    collections::HashMap,
+    sync::{Mutex as Lock, Weak},
+};
+use tokio::sync::OnceCell;
 
-const WAIT: Duration = Duration::from_millis(1500);
+#[derive(PartialEq, Eq)]
+struct Owner {
+    tab: &'static str,
+    transport: kuvo_server::Transport,
+    pairing: Option<([u8; 32], String, bool)>,
+    setup: Option<(String, u64)>,
+    confirms: bool,
+    verified: Option<crate::vault::VerifiedVaultClient>,
+}
 
-async fn parts<'a>(
-    reads: impl IntoIterator<Item = (Section, impl Future<Output = Value> + 'a)>,
-) -> Vec<Value> {
-    join_all(reads.into_iter().map(|(section, read)| async move {
-        match tokio::time::timeout(WAIT, read).await {
-            Ok(page) => page,
-            Err(_) => {
-                let title = kuvo_protocol::settings_pages::sections::described(section.id())
-                    .map_or(section.id(), |described| described.title);
-                let mut card = group(
-                    "timed-out",
-                    vec![json!({
-                        "id":"timed-out","title":"Couldn't read in time","kind":"status",
-                        "line":"This part took too long to answer. Try again.","tone":"warning"
-                    })],
-                );
-                card["title"] = json!(title);
-                let mut result = page(section.id(), title, vec![card]);
-                result["timedOut"] = json!(true);
-                result
-            }
+#[derive(Default)]
+pub(super) struct Reads(Lock<Vec<(Owner, Arc<Parts>)>>);
+
+type Answer = Result<Value, String>;
+
+#[derive(Default)]
+struct Slot {
+    value: Option<Answer>,
+    job: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.abort();
         }
-    }))
-    .await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn a_tab_reads_independent_sections_side_by_side() {
-        let started = tokio::time::Instant::now();
-        let read = |name, ms| async move {
-            tokio::time::sleep(Duration::from_millis(ms)).await;
-            page(name, name, vec![])
-        };
-        let answer = parts([
-            (Section::Git, read("git", 1000)),
-            (Section::Worktrees, read("worktrees", 1200)),
-        ])
-        .await;
-        assert_eq!(started.elapsed(), Duration::from_millis(1200));
-        assert_eq!(
-            answer
-                .iter()
-                .map(|section| section["id"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["git", "worktrees"]
-        );
-        assert!(
-            answer
-                .iter()
-                .all(|section| section.get("timedOut").is_none())
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_tab_waits_for_whole_answer_but_not_for_a_timed_out_part() {
-        let start = tokio::time::Instant::now();
-        let read = |section, delay| async move {
-            tokio::time::sleep(Duration::from_millis(delay)).await;
-            page(section, section, vec![])
-        };
-        let answer = parts([
-            (Section::Git, read("git", 900)),
-            (Section::Worktrees, read("worktrees", 5000)),
-        ])
-        .await;
-        assert_eq!(start.elapsed(), WAIT);
-        assert_eq!(answer[0]["id"], "git");
-        assert_eq!(answer[1]["id"], "worktrees");
-        assert_eq!(answer[1]["timedOut"], true);
-        assert_eq!(answer[1]["groups"][0]["title"], "New Projects");
     }
 }
 
-use std::future::Future;
+#[derive(Default)]
+pub(super) struct Parts {
+    slots: Lock<HashMap<String, Slot>>,
+    changed: watch::Sender<()>,
+    // Metadata only. A detail finishing should never put the stream back
+    // behind another Vault read on the resident's serialized worker.
+    primary: Lock<Option<Value>>,
+    current: Lock<Weak<OnceCell<Value>>>,
+}
+
+impl Parts {
+    pub(super) fn primary_matches(&self, test: impl FnOnce(&Value) -> bool) -> bool {
+        self.primary.lock().unwrap().as_ref().is_some_and(test)
+    }
+
+    /// Only one worker owns a slot. A follow event triggered by its completion
+    /// projects the results already there, without starting another cycle.
+    pub(super) fn part(
+        self: &Arc<Self>,
+        id: &str,
+        refresh: bool,
+        read: impl Future<Output = Answer> + Send + 'static,
+    ) -> Option<Answer> {
+        let mut slots = self.slots.lock().unwrap();
+        let slot = slots.entry(id.to_owned()).or_default();
+        if slot.job.is_none() && (refresh || slot.value.is_none()) {
+            let weak = Arc::downgrade(self);
+            let key = id.to_owned();
+            slot.job = Some(
+                tokio::spawn(async move {
+                    let result = read.await;
+                    let Some(parts) = weak.upgrade() else { return };
+                    let mut slots = parts.slots.lock().unwrap();
+                    let Some(slot) = slots.get_mut(&key) else {
+                        return;
+                    };
+                    slot.job = None;
+                    if slot.value.as_ref() != Some(&result) {
+                        slot.value = Some(result);
+                        parts.changed.send_replace(());
+                    }
+                })
+                .abort_handle(),
+            );
+        }
+        slot.value.clone()
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.slots
+            .lock()
+            .unwrap()
+            .values()
+            .any(|s| s.job.is_some() && s.value.is_none())
+    }
+
+    fn current(&self) -> Arc<OnceCell<Value>> {
+        let mut current = self.current.lock().unwrap();
+        if let Some(read) = current.upgrade() {
+            return read;
+        }
+        let read = Arc::new(OnceCell::new());
+        *current = Arc::downgrade(&read);
+        read
+    }
+}
+
+impl Context {
+    async fn for_tab(mut self, tab: &'static str) -> Self {
+        self.whole_tab = true;
+        self.parts = None;
+        self.vault_client = Default::default();
+        let caller = &self.request.caller;
+        let verified = if tab == "vault" {
+            let proved = self
+                .settings
+                .vault
+                .settings_client(&self.request)
+                .await
+                .ok();
+            let _ = self.vault_client.set(proved.clone());
+            if proved.is_none() {
+                return self;
+            }
+            proved
+        } else {
+            None
+        };
+        let owner = Owner {
+            tab,
+            transport: caller.transport(),
+            pairing: caller.pairing().map(|p| (p.key, p.id.clone(), p.desktop)),
+            setup: self.settings.setup.vault_setup().map(|s| (s.id, s.epoch)),
+            confirms: self
+                .request
+                .headers
+                .get("x-kuvo-confirms-you")
+                .is_some_and(|v| v == "1"),
+            verified,
+        };
+        {
+            let mut reads = self.settings.tabs.0.lock().unwrap();
+            let parts = reads
+                .iter()
+                .position(|(key, _)| *key == owner)
+                .map(|i| reads.remove(i).1)
+                .unwrap_or_default();
+            // Keep idle GET readers bounded. Active streams retain their own handle.
+            if reads.len() >= 32 {
+                reads.remove(0);
+            }
+            self.parts = Some(parts.clone());
+            reads.push((owner, parts));
+        }
+        self
+    }
+
+    pub(super) async fn primary(&self, path: &'static str) -> Result<Value, Refusal> {
+        if !self.refresh
+            && let Some(parts) = &self.parts
+            && let Some(known) = parts.primary.lock().unwrap().clone()
+        {
+            return Ok(known);
+        }
+        let answer = self.ask(Method::GET, path, None).await;
+        if let Some(parts) = &self.parts {
+            *parts.primary.lock().unwrap() = answer.as_ref().ok().cloned();
+        }
+        answer
+    }
+
+    pub(super) async fn detail(&self, path: &'static str) -> Option<Answer> {
+        self.deferred(path, move |ctx| async move {
+            ctx.ask(Method::GET, path, None).await
+        })
+        .await
+    }
+
+    pub(super) async fn deferred<F>(
+        &self,
+        path: &'static str,
+        job: impl FnOnce(Context) -> F + Send + 'static,
+    ) -> Option<Answer>
+    where
+        F: Future<Output = Result<Value, Refusal>> + Send + 'static,
+    {
+        let mut ctx = self.clone();
+        ctx.parts = None;
+        ctx.cancel = if self.parts.is_some() {
+            CancellationToken::new()
+        } else {
+            self.cancel.child_token()
+        };
+        let read = async move {
+            let _cancel = ctx.cancel.clone().drop_guard();
+            match job(ctx).await {
+                Ok(value) => Ok(value),
+                Err(error) => Err(pages::said(error, "This computer couldn’t read it.").await),
+            }
+        };
+        match &self.parts {
+            Some(parts) => parts.part(path, self.refresh, read),
+            None => Some(read.await),
+        }
+    }
+}
 
 const TABS: &[(&str, &[Section])] = &[
     ("overview", &[Section::Computer]),
@@ -101,29 +221,52 @@ fn tab(id: &str) -> Result<&'static (&'static str, &'static [Section]), Refusal>
 }
 
 async fn read(ctx: &Context, (id, sections): &(&str, &[Section])) -> Value {
-    let sections = parts(sections.iter().copied().map(|section| {
-        let mut scoped = ctx.clone();
-        // Only these projections have an explicit slot for independent route refusals.
-        // Others time out as a whole rather than interpreting a refused read as empty data.
-        scoped.tab_read = matches!(
-            section,
-            Section::Computer
-                | Section::Accounts
-                | Section::Usage
-                | Section::Permissions
-                | Section::Storage
-        );
-        scoped.whole_tab = true;
-        scoped.cancel = ctx.cancel.child_token();
-        (section, async move {
-            let _cancel = scoped.cancel.clone().drop_guard();
-            let mut page = scoped.read(section).await;
-            action_revisions(&mut page);
-            page
+    let current = ctx.parts.as_ref().map(|parts| parts.current()).unwrap_or_default();
+    current
+        .get_or_init(|| async {
+            // Start independent details before reading the primary section. Reuse
+            // completions that landed while the primary facts were being read.
+            let mut details = ctx.clone();
+            let mut secondary = Vec::new();
+            for &section in &sections[1..] {
+                secondary.push(details.read(section).await);
+            }
+            let mut pages = vec![ctx.read(sections[0]).await];
+            details.refresh = false;
+            for (&section, first) in sections[1..].iter().zip(secondary) {
+                let ready = if ctx.parts.is_some() { details.read(section).await } else { first };
+                pages.push(ready);
+            }
+            for answer in &mut pages {
+                action_revisions(answer);
+            }
+            let pending = ctx.parts.as_ref().is_some_and(|p| p.pending());
+            json!({"id":id,"sections":pages,"retryAfter":if *id == "accounts" {2000} else if pending {1000} else {10000}})
         })
-    }))
-    .await;
-    json!({"id":id,"sections":sections,"retryAfter":if *id == "accounts" {2000} else {10000}})
+        .await
+        .clone()
+}
+
+pub(super) fn status(id: &str, title: &str, problem: Option<&str>) -> Value {
+    match problem {
+        Some(why) => json!({"id":id,"title":title,"kind":"status","tone":"warning","line":why}),
+        None => json!({"id":id,"title":title,"kind":"status","busy":"Reading…"}),
+    }
+}
+
+pub(super) fn waiting(section: Section) -> Value {
+    let title = kuvo_protocol::settings_pages::sections::described(section.id())
+        .map_or(section.id(), |d| d.title);
+    page(
+        section.id(),
+        title,
+        vec![group(
+            "reading",
+            vec![
+                json!({"id":format!("reading-{}",section.id()),"title":title,"kind":"status","busy":"Reading…"}),
+            ],
+        )],
+    )
 }
 
 pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
@@ -132,13 +275,30 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
         let ctx = Context::new(state.clone(), &call);
         async move {
             let tab = tab(&decoded(call.param("tab")))?;
-            Ok(typed(read(&ctx, tab).await))
+            let ctx = ctx.for_tab(tab.0).await;
+            let setup = ctx.settings.setup.vault_setup().map(|s| (s.id, s.epoch));
+            let answer = read(&ctx, tab).await;
+            if ctx
+                .request
+                .caller
+                .pairing()
+                .is_some_and(|pair| !pair.is_current())
+                || setup != ctx.settings.setup.vault_setup().map(|s| (s.id, s.epoch))
+            {
+                return Err(refused(
+                    StatusCode::CONFLICT,
+                    "Your setup changed. Open Settings again.",
+                ));
+            }
+            Ok(typed(answer))
         }
     });
     routes.register::<get_kuvo_settings_tabs_tab_events::Spec, _, _>(Access::Any, move |call| {
         let ctx = Context::new(settings.clone(), &call);
         async move {
             let tab = tab(&decoded(call.param("tab")))?;
+            let mut ctx = ctx.for_tab(tab.0).await;
+            let mut completed = ctx.parts.as_ref().map(|p| p.changed.subscribe());
             let mut changed = ctx.settings.changed.subscribe();
             let mut agent = matches!(tab.0, "accounts" | "agents").then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut merges = matches!(tab.0, "storage" | "overview").then(|| ctx.settings.worktrees.merges.changed.subscribe());
@@ -162,17 +322,27 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
                     for (files, section) in files.iter_mut().zip(tab.1) {
                         ctx.settings.watch_files(*section, files);
                     }
+                    if ctx.request.caller.pairing().is_some_and(|pair| !pair.is_current()) { break; }
+                    let setup_before = ctx.settings.setup.vault_setup().map(|s| (s.id,s.epoch));
                     let answer = read(&ctx, tab).await;
+                    if setup_before != ctx.settings.setup.vault_setup().map(|s| (s.id,s.epoch)) {
+                        ctx = ctx.for_tab(tab.0).await;
+                        completed = ctx.parts.as_ref().map(|p| p.changed.subscribe());
+                        continue;
+                    }
+                    if ctx.request.caller.pairing().is_some_and(|pair| !pair.is_current()) { break; }
                     let words = words_change_in(&answer, kuvo_store::now_ms());
                     if previous.as_ref() != Some(&answer) {
                         let line = serde_json::from_value(answer.clone()).map_err(io::Error::other).and_then(JsonLine::new);
                         previous = Some(answer);
                         yield line;
                     }
-                    // Recover missed external events and parts which timed out; only while followed.
+                    // Recover missed external events only while followed.
                     let interval = Duration::from_secs(if tab.0 == "accounts" { 2 } else { 10 });
                     let interval = words.map_or(interval, |words| interval.min(words));
+                    ctx.refresh = true;
                     tokio::select! {
+                        _ = watched(&mut completed) => ctx.refresh = false,
                         _ = ctx.cancel.cancelled() => break,
                         result = changed.changed() => if result.is_err() { break; },
                         _ = agent_events(&mut agent) => {},
@@ -180,7 +350,11 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
                         _ = watched(&mut old) => {},
                         _ = watched(&mut room) => {},
                         _ = watched(&mut sizes) => {},
-                        result = async { match &mut setup { Some(s) => s.changed().await, None => std::future::pending().await } } => if !result { setup = None; },
+                        result = async { match &mut setup { Some(s) => s.changed().await, None => std::future::pending().await } } => {
+                            if !result { setup = None; }
+                            ctx = ctx.for_tab(tab.0).await;
+                            completed = ctx.parts.as_ref().map(|p| p.changed.subscribe());
+                        },
                         result = async { match &mut peer { Some(p) => p.changed().await.is_ok(), None => std::future::pending().await } } => if !result { peer = None; },
                         _ = watched(&mut engine) => {},
                         _ = watched(&mut vault) => {},
@@ -198,4 +372,87 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
             }))
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_requests_share_the_snapshot_only_until_it_finishes() {
+        let parts = Arc::new(Parts::default());
+        let first = parts.current();
+        let joined = parts.current();
+        let one = first.get_or_init(|| async { json!(1) }).await;
+        let two = joined.get_or_init(|| async { panic!("second page read") }).await;
+        assert_eq!(one, two);
+        drop((first, joined));
+        let fresh = parts.current();
+        assert_eq!(fresh.get_or_init(|| async { json!(2) }).await, &json!(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ordered_parts_outlive_slow_reads_on_every_settings_tab() {
+        for &(tab, sections) in TABS {
+            let parts = Arc::new(Parts::default());
+            let mut changes = parts.changed.subscribe();
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let slow = sections[0].id();
+            assert!(
+                parts
+                    .part(slow, true, async move { receive.await.unwrap() })
+                    .is_none()
+            );
+            assert!(parts.part("ready", true, async { Ok(json!(42)) }).is_none());
+            changes.changed().await.unwrap();
+            for _ in 0..3 {
+                tokio::time::advance(Duration::from_secs(30)).await;
+                assert_eq!(
+                    parts.part("ready", false, std::future::pending()),
+                    Some(Ok(json!(42))),
+                    "{tab}"
+                );
+                assert!(
+                    parts
+                        .part(slow, true, async { panic!("duplicate read") })
+                        .is_none(),
+                    "{tab}"
+                );
+                assert!(parts.pending());
+            }
+            send.send(Ok(json!(7))).unwrap();
+            changes.changed().await.unwrap();
+            assert_eq!(
+                parts.part(slow, false, std::future::pending()),
+                Some(Ok(json!(7))),
+                "{tab}"
+            );
+            assert!(!parts.pending());
+        }
+    }
+
+    #[tokio::test]
+    async fn failure_and_retry_are_local_to_one_part() {
+        let parts = Arc::new(Parts::default());
+        let mut changes = parts.changed.subscribe();
+        parts.part("items", true, async { Ok(json!(1)) });
+        changes.changed().await.unwrap();
+        parts.part("activity", true, async {
+            Err("Unreadable file".to_owned())
+        });
+        changes.changed().await.unwrap();
+        assert_eq!(
+            parts.part("activity", true, async { Ok(json!(2)) }),
+            Some(Err("Unreadable file".to_owned()))
+        );
+        changes.changed().await.unwrap();
+        assert_eq!(
+            parts.part("items", false, std::future::pending()),
+            Some(Ok(json!(1)))
+        );
+        assert_eq!(
+            parts.part("activity", false, std::future::pending()),
+            Some(Ok(json!(2)))
+        );
+    }
 }

@@ -1,5 +1,4 @@
 //! This computer's settings and the resident's existing restart/update routes.
-use super::pages::computer_title;
 use super::*;
 use kuvo_agents::program_updates::notices::agents_update_themselves;
 use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer};
@@ -7,50 +6,73 @@ use kuvo_store::files;
 use crate::mac_permissions::{self, Screen};
 
 pub async fn read(ctx: &Context) -> Value {
-    let accounts = async {
-        // (Only what's known already: nothing is started to ask it, and the page doesn't wait for it.)
-        let read = ctx.ask(Method::GET, "kuvo/accounts/catalog?layout=rows&passive=1", None);
-        tokio::time::timeout(Duration::from_millis(1500), read).await.ok()?.ok()
-    };
-    let (title, info, update, setup, work, permissions, approval, accounts) = tokio::join!(
-        computer_title(ctx),
-        ctx.ask(Method::GET, "kuvo/info", None),
-        ctx.ask(Method::GET, "kuvo/update", None),
-        ctx.ask(Method::GET, "kuvo/setup", None),
-        ctx.ask(Method::GET, "kuvo/work/settings", None),
-        ctx.ask(Method::GET, "kuvo/box/permissions", None),
-        ctx.ask(Method::GET, "kuvo/approval", None),
-        accounts
+    let (info, update, setup, work, permissions, approval, accounts) = tokio::join!(
+        ctx.detail("kuvo/info"),
+        ctx.detail("kuvo/update"),
+        ctx.detail("kuvo/setup"),
+        ctx.detail("kuvo/work/settings"),
+        ctx.detail("kuvo/box/permissions"),
+        ctx.detail("kuvo/approval"),
+        ctx.detail("kuvo/accounts/catalog?layout=rows&passive=1")
     );
-    let info = info.unwrap_or_default();
-    let (update, work, permissions) = (update.unwrap_or_default(), work.ok(), permissions.ok());
+    let value = |answer: &Option<Result<Value, String>>| answer.clone().and_then(Result::ok);
+    let info = value(&info).unwrap_or_default();
+    let title = if from_here(ctx) { super::pages::local_title() } else { info["name"].as_str().unwrap_or("This Computer").to_owned() };
+    let permissions_read = value(&permissions);
+    let setup_read = value(&setup);
     // (Asked from elsewhere, a pane opens on this Mac's own screen: whose it is says if it can.)
-    let asks_screen = !from_here(ctx) && permissions.as_ref().is_some_and(|permissions| permissions["applies"] == true);
+    let asks_screen = !from_here(ctx) && permissions_read.as_ref().is_some_and(|permissions| permissions["applies"] == true);
     let screen = if asks_screen { ctx.settings.screen.at_screen() } else { None };
     let disk = super::storage::disk(ctx);
     // (What there is to win is worth looking at every worktree only where it's needed.)
-    let done_with = if !ctx.searching && disk.as_ref().is_some_and(|disk| disk.almost_full) { super::storage::done_with(ctx).await } else { None };
+    let done_with =
+        if !ctx.searching && disk.as_ref().is_some_and(|disk| disk.almost_full) { super::storage::done_with(ctx).await } else { None };
     // (Not known whether there are others: it's kept here either way, and shown.)
-    let alone = setup.as_ref().is_ok_and(|setup| setup["computers"].as_array().is_none_or(|computers| computers.len() < 2));
-    let others = (!alone).then(|| approval.ok().and_then(|approval| approval["otherComputers"].as_bool()).ok_or(()));
+    let alone = setup_read.as_ref().is_some_and(|setup| setup["computers"].as_array().is_none_or(|computers| computers.len() < 2));
+    let others = (!alone).then(|| value(&approval).and_then(|approval| approval["otherComputers"].as_bool()).ok_or(()));
     let mut page = computer::page(&Computer {
         title: &title,
         name: info["name"].as_str().unwrap_or("this computer"),
         here: from_here(ctx),
-        update: &update,
-        main: setup.is_ok_and(|setup| setup["you"]["role"] != "member"),
+        update: &value(&update).unwrap_or_default(),
+        main: setup_read.is_some_and(|setup| setup["you"]["role"] != "member"),
         agents_update: agents_update_themselves(&ctx.settings.home),
         disk,
         done_with,
-        work: work.as_ref(),
+        work: value(&work).as_ref(),
         others,
-        permissions: permissions.as_ref(),
+        permissions: permissions_read.as_ref(),
         screen,
         opened: &opened_now(&ctx.settings.opened, asks_screen.then_some(screen)),
-        idle: accounts.as_ref().and_then(computer::no_agent),
+        idle: value(&accounts).as_ref().and_then(computer::no_agent),
     });
+    // The same rows are used on a read, while it is pending and on a refusal.
+    // Do not offer an update until this computer's role is known.
+    for row in kuvo_protocol::settings_pages::rows_mut(&mut page) {
+        let part = match row["id"].as_str() {
+            Some("keep-awake") => &work,
+            Some("other-computers") => &approval,
+            Some("version") if matches!(update, Some(Ok(_))) => &setup,
+            Some("version") => &update,
+            _ => continue,
+        };
+        if !matches!(part, Some(Ok(_))) {
+            *row = tabs::status(
+                row["id"].as_str().unwrap(),
+                row["title"].as_str().unwrap(),
+                part.as_ref().and_then(|p| p.as_ref().err()).map(String::as_str),
+            );
+        }
+    }
+    for (id, title, part) in [("permissions", "System permissions", permissions), ("accounts", "Coding agents", accounts)] {
+        if let Some(Err(why)) = part {
+            page["groups"].as_array_mut().unwrap().push(json!({"id":id,"rows":[tabs::status(id,title,Some(&why))]}));
+        }
+    }
     // (What's beside its name or off Settings isn't on the page: an agent is told whose it is.)
-    if ctx.for_agent && let Some(groups) = page["groups"].as_array_mut() {
+    if ctx.for_agent
+        && let Some(groups) = page["groups"].as_array_mut()
+    {
         groups.push(computer::persons(kuvo_setup::leaving::rented(&ctx.settings.home)));
     }
     stamped(page)

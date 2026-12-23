@@ -1622,7 +1622,7 @@
     },
     "GET kuvo/settings/tabs/:tab": {
       "area": "settings-pages",
-      "description": "One whole computer Settings tab, in section order. Independent sections are read together; a section which cannot answer within 1.5 seconds has timedOut and a heading with words instead of controls. retryAfter is milliseconds for a client without streaming."
+      "description": "A Settings snapshot in section order. Independent reads fill their places as they finish. Older computers can return timedOut for a pending section. retryAfter is milliseconds for a client without streaming."
     },
     "GET kuvo/settings/tabs/:tab/events": {
       "area": "settings-pages",
