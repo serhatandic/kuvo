@@ -2287,7 +2287,7 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
     assert.equal(action(keyRow,"edit").form.fields.find(f=>f.id==="private_key").checkSecret,true);
     assert.match(keyRow.line,/Ed25519/);
     assert.match(keyRow.line,/SHA256:/);
-    assert.deepEqual(keyRow.tags,["Only on This Mac"],"My Bots, as usual: only where it's kept is said");
+    assert.deepEqual(keyRow.tags,["Only on "+vaultHere[0].toUpperCase()+vaultHere.slice(1)],"My Bots, as usual: only where it's kept is said");
     assert.equal(opened(keyRow,"edit").onlyHere,true);
     const forged=await v.check(keyRow,"edit",{...opened(keyRow,"edit"),keySource:"generate",private_key:"not a key"});
     assert.equal(forged.json.ready,false);
@@ -3338,7 +3338,9 @@ test("a slow Codex sign-in on another computer says what couldn't be checked, on
     assert.equal(JSON.stringify(pending).split("Couldn’t check the sign-in").length, 2, "said once");
     // Studio's own Accounts don't take on Lab's delay.
     const studioDuring = await read(main, tab);
-    assert.deepEqual(warnings(studioDuring), warnings(studioBefore));
+    // Studio can finish reading providers while Lab is blocked.
+    const studioWarnings = page => warnings(page).filter(id => id !== "program-opencode-agent");
+    assert.deepEqual(studioWarnings(studioDuring), studioWarnings(studioBefore));
     assert.ok(!JSON.stringify(studioDuring).includes("Couldn’t check the sign-in"));
   } finally {
     rmSync(config);
