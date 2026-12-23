@@ -11,7 +11,7 @@ pub(in crate::queue) mod moving;
 pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path, moved_contents_unchanged_checked};
 mod offline;
 #[cfg(test)]
-mod outside_edits;
+pub(super) mod outside_edits;
 mod peer_actions;
 mod replace;
 mod rows;

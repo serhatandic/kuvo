@@ -1,0 +1,668 @@
+//! Keeps what counts on every computer (`kuvo_setup::choices`) in step with this computer's own
+//! settings files, where every agent and page reads it. A choice changed here, by a page, an agent
+//! or by hand, goes to the setup; one the setup accepted from elsewhere is written here.
+use std::{collections::BTreeMap, io, path::{Path, PathBuf}, sync::Arc, time::Duration};
+
+use kuvo_os::watch::{FileSet, WatchHub};
+use kuvo_setup::{SetupHandle, choices::{self, SetupChoices}};
+use kuvo_store::{files, format::ObjectFormat, new_sessions};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::{browser::settings as browser, config::{ConfigPaths, SettingsChanged, SettingsRead}};
+
+const FORMAT: ObjectFormat = ObjectFormat::additive("Choices for every computer");
+/// What this computer last had in common with its setup, under Kuvo's home.
+pub const FILE: &str = "box/setup-choices.json";
+const BEFORE_FORMAT: ObjectFormat = ObjectFormat::additive("Choices before every computer shared them");
+/// What was chosen here before the setup's own counted here too, for the person to look up.
+pub const BEFORE: &str = "box/choices-before.json";
+
+/// Each choice kept in the computer's settings, and its key there.
+const IN_SETTINGS: [(&str, &str); 6] = [
+    (choices::MODEL, "model"),
+    (choices::SUBAGENT_MODEL, "subagent_model"),
+    (choices::PERMISSIONS, "permissions"),
+    (choices::BRANCH_PREFIX, "branch_prefix"),
+    (choices::COMMIT_INSTRUCTIONS, "commit_instructions"),
+    (choices::PULL_REQUEST_INSTRUCTIONS, "pull_request_instructions"),
+];
+/// Each kept in the browser's, and its key there.
+const IN_BROWSER: [(&str, &str); 3] = [
+    (choices::SEARCH_ENGINE, "searchEngine"),
+    (choices::OFFERS_TO_SAVE, "offersToSave"),
+    (choices::NEVER_OFFERED, "never"),
+];
+
+/// What's this computer's own, by its name (`choices::KEEP_AWAKE`): where the box keeps it.
+pub trait Own: Send + Sync + 'static {
+    fn read(&self) -> Map<String, Value>;
+    fn write(&self, name: &str, value: &Value) -> Result<(), String>;
+    /// The files it's kept in.
+    fn files(&self) -> Vec<PathBuf>;
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Common {
+    /// The setup it was in common with. Another one starts anew.
+    #[serde(default)]
+    setup: String,
+    /// Each choice as this computer and the setup last agreed.
+    #[serde(default)]
+    agreed: Map<String, Value>,
+    /// What each is here where the setup has never had one, so a later change is told from it.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    alone: Map<String, Value>,
+    /// Each choice made here that the main computer hasn't settled.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sent: BTreeMap<String, Sent>,
+    /// Each choice another computer changed, until it's changed here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    changed: BTreeMap<String, Changed>,
+    /// Those of `BEFORE` a page still names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    before: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Sent {
+    value: Value,
+    operation: String,
+    /// The setup's copy here when it was sent: an accepted change comes with a later one.
+    sequence: u64,
+    /// The main computer couldn't take it (an older Kuvo): sent again once this one starts again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
+}
+
+/// A choice another computer changed: who, when (Unix ms), and what it was here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Changed {
+    pub by: String,
+    pub at: i64,
+    pub was: Value,
+}
+
+/// How long a page says that a choice was changed elsewhere.
+pub const SAID_MS: i64 = 24 * 3_600_000;
+
+/// What the pages say of the choices, beside their values.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Said {
+    pub changed: BTreeMap<String, Changed>,
+    /// Made here, and not at the main computer yet.
+    pub waiting: BTreeMap<String, Waiting>,
+    /// What was chosen here before the first day, until it was seen.
+    pub before: Vec<String>,
+}
+
+/// A choice made here that the main computer hasn't settled: its value, and whether that computer has to
+/// update first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Waiting {
+    pub value: Value,
+    pub updates: bool,
+}
+
+/// As kept here, at `now` (Unix ms). Nothing where it can't be read.
+pub fn said(home: &Path, now: i64) -> Said {
+    let common = read(home).unwrap_or_default();
+    Said {
+        changed: common.changed.into_iter().filter(|(_, changed)| now - changed.at < SAID_MS).collect(),
+        waiting: common.sent.into_iter().map(|(key, sent)| (key, Waiting { value: sent.value, updates: sent.held })).collect(),
+        before: common.before,
+    }
+}
+
+/// The person saw what was chosen here before: the pages no longer name it. (Its file stays.)
+pub fn before_seen(home: &Path, seen: &[String]) -> io::Result<()> {
+    change(home, |common| common.before.retain(|key| !seen.contains(key)))
+}
+
+/// Chooses `value` for what's another computer's own (`choices::whose`): it counts once that computer
+/// has it, however long this one or the main computer is away until then.
+pub async fn choose_for(home: &Path, setup: &SetupHandle, key: &str, value: Value) -> Result<(), kuvo_server::Refusal> {
+    let failed = |error: String| kuvo_server::Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, format!("It couldn’t be saved: {error}"));
+    let accepted = setup.choices().ok_or_else(|| failed("this computer has no others".into()))?;
+    let (_, receipt) = setup.choose(key, value.clone()).await?;
+    let sent = Sent { value, operation: receipt["operation"].as_str().unwrap_or_default().to_owned(), sequence: accepted.sequence, held: false };
+    let (home, key) = (home.to_owned(), key.to_owned());
+    off(move || change(&home, |common| {
+        match accepted.fields.get(&key) {
+            Some(value) => common.agreed.insert(key.clone(), value.clone()),
+            None => common.agreed.remove(&key),
+        };
+        common.sent.insert(key, sent);
+    })).await.map_err(failed)?.map_err(|error| failed(error.to_string()))
+}
+
+/// What became of a sent change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    Waiting,
+    Accepted,
+    /// It was made from too old a copy of the setup: nothing is said of the choice itself.
+    Stale,
+    /// The main computer couldn't take it.
+    Declined,
+}
+
+/// What to do about each choice.
+#[derive(Debug, Default, PartialEq)]
+struct Steps {
+    /// Changed here: for the setup.
+    tell: Map<String, Value>,
+    /// Accepted elsewhere: for this computer's files.
+    take: Map<String, Value>,
+    /// The same on both sides now.
+    agreed: Map<String, Value>,
+    /// Here alone: the setup has none, or none that came yet.
+    alone: Map<String, Value>,
+    /// Replaced on the first day, kept beside.
+    before: Map<String, Value>,
+    /// Sent, and not taken by a main computer that doesn't know of it.
+    held: Vec<String>,
+}
+
+/// `own` is what this computer's files say (null: nothing chosen), `accepted` what the setup has.
+/// A choice that can't be read isn't in `own`, and nothing happens to it.
+fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fate: impl Fn(&Sent) -> Fate) -> Steps {
+    let mut steps = Steps::default();
+    for (key, mine) in own {
+        let theirs = accepted.fields.get(key);
+        let agreed = common.agreed.get(key);
+        // Changed again since it was sent: that goes too, but only once the one before is settled. (Told
+        // apart from it till then, neither the setup's copy without it nor the one with it counts here.)
+        if let Some(sent) = common.sent.get(key).filter(|sent| &sent.value != mine) {
+            let settled = match fate(sent) {
+                Fate::Waiting => false,
+                Fate::Accepted => accepted.sequence > sent.sequence,
+                Fate::Stale | Fate::Declined => true,
+            };
+            if settled && theirs != Some(mine) {
+                steps.tell.insert(key.clone(), mine.clone());
+            }
+            if !settled || theirs != Some(mine) {
+                continue;
+            }
+        }
+        if theirs == Some(mine) {
+            steps.agreed.insert(key.clone(), mine.clone());
+            continue;
+        }
+        if let Some(sent) = common.sent.get(key).filter(|sent| &sent.value == mine) {
+            match (fate(sent), theirs) {
+                (Fate::Waiting, _) => {}
+                // (Accepted, and the copy that says so is on its way.)
+                (Fate::Accepted, _) if accepted.sequence <= sent.sequence => {}
+                // Nobody else changed it.
+                (Fate::Stale, theirs) if theirs == agreed || theirs.is_none() => {
+                    steps.tell.insert(key.clone(), mine.clone());
+                }
+                (_, Some(theirs)) if Some(theirs) != agreed || fate(sent) == Fate::Accepted => {
+                    steps.take.insert(key.clone(), theirs.clone());
+                }
+                (Fate::Accepted, _) => {}
+                _ => steps.held.push(key.clone()),
+            }
+            continue;
+        }
+        // The setup's was chosen here, and nothing notes it as sent: this computer stopped just then. What's
+        // here now came after it.
+        if theirs.is_some() && accepted.made.get(key).is_some_and(|made| made.by == accepted.own) {
+            steps.tell.insert(key.clone(), mine.clone());
+            continue;
+        }
+        match (theirs, agreed) {
+            // What's this computer's own, only it can say.
+            (None, _) if choices::whose(key).is_some() => {
+                steps.tell.insert(key.clone(), mine.clone());
+            }
+            // The setup has never had it: the main computer's choice starts it, and so does one
+            // made anywhere after the first day.
+            (None, agreed) => {
+                let before = agreed.or_else(|| common.alone.get(key));
+                if before.is_some_and(|before| before != mine) || accepted.primary() && !mine.is_null() {
+                    steps.tell.insert(key.clone(), mine.clone());
+                } else if before.is_none() {
+                    steps.alone.insert(key.clone(), mine.clone());
+                }
+            }
+            (Some(_), Some(agreed)) if agreed != mine => {
+                steps.tell.insert(key.clone(), mine.clone());
+            }
+            (Some(theirs), agreed) => {
+                steps.take.insert(key.clone(), theirs.clone());
+                // The first of the setup's to come here: it counts.
+                if agreed.is_none() && !mine.is_null() && choices::whose(key).is_none() {
+                    steps.before.insert(key.clone(), mine.clone());
+                }
+            }
+        }
+    }
+    steps
+}
+
+/// Where one computer keeps its choices.
+#[derive(Clone)]
+struct Kept {
+    paths: ConfigPaths,
+    own: Arc<dyn Own>,
+    key: String,
+}
+
+impl Kept {
+    /// What this computer's files say now. One that can't be read, or holds what no page offers, is
+    /// left out.
+    fn read(&self) -> Map<String, Value> {
+        let mut own = Map::new();
+        let mut take = |kept: &Map<String, Value>, names: &[(&str, &str)]| {
+            for (key, name) in names {
+                if let Some(value) = choices::checked(key, kept.get(*name).unwrap_or(&Value::Null)) {
+                    own.insert((*key).to_owned(), value);
+                }
+            }
+        };
+        if self.paths.owns_settings() && let SettingsRead::Ok(settings) = self.paths.read_settings() {
+            take(&settings, &IN_SETTINGS);
+        }
+        if let Ok(settings) = browser::kept_for_change(&self.paths.home.join("browser")) {
+            take(&settings, &IN_BROWSER);
+        }
+        if let Ok(chosen) = new_sessions::read_for_change(&self.paths.home) {
+            for (key, value) in [(choices::AGENT, json!(chosen.agent)), (choices::THINKING, json!(chosen.thinking))] {
+                own.extend(choices::checked(key, &value).map(|value| (key.to_owned(), value)));
+            }
+        }
+        for (name, value) in self.own.read() {
+            let key = choices::of_computer(&name, &self.key);
+            own.extend(choices::checked(&key, &value).map(|value| (key, value)));
+        }
+        own
+    }
+
+    /// Writes `taken` over `was` in this computer's files. One changed meanwhile stays: it's a choice
+    /// of its own, seen on the next look.
+    fn write(&self, taken: &Map<String, Value>, was: &Map<String, Value>) -> Result<(), String> {
+        let named = |names: &'static [(&'static str, &'static str)]| {
+            names.iter().filter_map(|(key, name)| Some((*name, taken.get(*key)?, was.get(*key).unwrap_or(&Value::Null))))
+        };
+        let mut failed = None;
+        for (name, value, was) in named(&IN_SETTINGS) {
+            if let SettingsChanged::Err { status, message, .. } = self.paths.change_settings(&json!([{ "path": [name], "value": value, "was": was }])) && status != 409 {
+                failed = Some(message);
+            }
+        }
+        let theirs: Vec<_> = named(&IN_BROWSER).collect();
+        if !theirs.is_empty() && let Err(error) = browser::take(&self.paths.home.join("browser"), &theirs) {
+            failed = Some(error.to_string());
+        }
+        let text = |key: &str| taken.get(key).map(|value| (value.as_str().map(str::to_owned), was.get(key).and_then(Value::as_str).map(str::to_owned)));
+        let (agent, thinking) = (text(choices::AGENT), text(choices::THINKING));
+        if (agent.is_some() || thinking.is_some()) && let Err(error) = new_sessions::change(&self.paths.home, |now| {
+            for (now, taken) in [(&mut now.agent, agent), (&mut now.thinking, thinking)] {
+                if let Some((value, was)) = taken && *now == was {
+                    *now = value;
+                }
+            }
+        }) {
+            failed = Some(error.to_string());
+        }
+        for (key, value) in taken.iter().filter(|(key, _)| choices::whose(key) == Some(&self.key)) {
+            if let Err(error) = self.own.write(key.split(':').next().unwrap_or_default(), value) {
+                failed = Some(error);
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    fn files(&self) -> Vec<PathBuf> {
+        let home = &self.paths.home;
+        let mut files = vec![self.paths.config_file.clone(), home.join("browser/settings.json"), home.join(new_sessions::FILE), home.join(FILE)];
+        files.extend(self.own.files());
+        files
+    }
+}
+
+fn read(home: &Path) -> io::Result<Common> {
+    match FORMAT.read(&home.join(FILE)) {
+        Ok(Some(record)) => serde_json::from_value(Value::Object(record.fields)).map_err(io::Error::other),
+        Ok(None) => Ok(Common::default()),
+        Err(error) => Err(io::Error::other(error.to_string())),
+    }
+}
+
+/// Changes what's kept, in turn with the pages.
+fn change(home: &Path, change: impl FnOnce(&mut Common)) -> io::Result<()> {
+    files::create_private_dirs(&home.join("box"))?;
+    let _lock = kuvo_store::locks::file_lock(&home.join("box/.setup-choices.lock"))?;
+    let before = read(home)?;
+    let mut common = before.clone();
+    change(&mut common);
+    if common == before {
+        return Ok(());
+    }
+    let Value::Object(fields) = serde_json::to_value(common).map_err(io::Error::other)? else {
+        unreachable!("a record is an object");
+    };
+    files::write_secret(&home.join(FILE), FORMAT.encode(fields).to_string().as_bytes())
+}
+
+/// Adds what was chosen here to its file, before anything else is written over it.
+fn keep_before(home: &Path, before: &Map<String, Value>) -> io::Result<()> {
+    let file = home.join(BEFORE);
+    let mut kept = match BEFORE_FORMAT.read(&file) {
+        Ok(record) => record.map(|record| record.fields).unwrap_or_default(),
+        Err(error) => return Err(io::Error::other(error.to_string())),
+    };
+    let choices = kept.entry("choices").or_insert_with(|| json!({}));
+    for (key, value) in before {
+        // (The first is what the person had. A look that ended halfway says it once more.)
+        if choices.get(key).is_none() {
+            choices[key] = value.clone();
+        }
+    }
+    files::write_secret(&file, serde_json::to_string_pretty(&BEFORE_FORMAT.encode(kept)).map_err(io::Error::other)?.as_bytes())
+}
+
+/// One look at both sides. Whether something is on its way, and wants another look soon.
+async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first: bool) -> Result<bool, String> {
+    let words = |error: io::Error| error.to_string();
+    let blocking = kept.clone();
+    let (common, mut own) = off(move || (read(&blocking.paths.home), blocking.read())).await?;
+    let mut common = common.map_err(words)?;
+    let known = common.sent.clone();
+    if common.setup != accepted.setup {
+        common = Common { setup: accepted.setup.clone(), before: common.before, ..Default::default() };
+    }
+    // (Refused by a main computer that may have been updated since.)
+    common.sent.retain(|_, sent| !(first && sent.held));
+    // (What was chosen here for another computer is followed until the setup has it.)
+    let others = |key: &str| choices::whose(key).is_some_and(|whose| whose != kept.key);
+    own.extend(common.sent.iter().filter(|(key, _)| others(key)).map(|(key, sent)| (key.clone(), sent.value.clone())));
+    let mut fates = BTreeMap::new();
+    for sent in common.sent.values() {
+        let fate = match setup.edit_status(&sent.operation).await.as_deref() {
+            Some("pending") => Fate::Waiting,
+            Some("committed") => Fate::Accepted,
+            Some("refresh") | None => Fate::Stale,
+            _ => Fate::Declined,
+        };
+        fates.insert(sent.operation.clone(), fate);
+    }
+    let steps = steps(&own, &accepted, &common, |sent| fates[&sent.operation]);
+    let mut failed = None;
+    // (Agreed only once it's written: a stop in between takes it again, and never sends the old one.)
+    if !steps.before.is_empty() {
+        let (home, before) = (kept.paths.home.clone(), steps.before.clone());
+        off(move || keep_before(&home, &before)).await?.map_err(words)?;
+    }
+    let mut taken = Map::new();
+    if !steps.take.is_empty() {
+        let (blocking, take, was) = (kept.clone(), steps.take.clone(), own.clone());
+        match off(move || blocking.write(&take, &was)).await? {
+            Ok(()) => taken = steps.take,
+            Err(error) => failed = Some(error),
+        }
+    }
+    let mut sent = BTreeMap::new();
+    for (key, value) in steps.tell {
+        match setup.choose(&key, value.clone()).await {
+            Ok((_, receipt)) => {
+                let operation = receipt["operation"].as_str().unwrap_or_default().to_owned();
+                sent.insert(key, Sent { value, operation, sequence: accepted.sequence, held: false });
+            }
+            Err(refusal) => failed = Some(format!("a change wasn't taken ({})", refusal.status())),
+        }
+    }
+    let not_here: Vec<String> = own.keys().filter(|key| others(key)).cloned().collect();
+    let (home, was) = (kept.paths.home.clone(), own);
+    let on_its_way = off(move || {
+        let mut on_its_way = false;
+        change(&home, |now| {
+            // (The pages change only what they still name.)
+            let named = now.before.clone();
+            let mut next = common;
+            if next.setup == now.setup {
+                next.before = named;
+            }
+            // (And one may have been chosen for another computer since.)
+            for (key, sent) in now.sent.iter().filter(|(key, sent)| known.get(*key) != Some(*sent)) {
+                next.sent.insert(key.clone(), sent.clone());
+                match now.agreed.get(key) {
+                    Some(value) => next.agreed.insert(key.clone(), value.clone()),
+                    None => next.agreed.remove(key),
+                };
+            }
+            let added: Vec<String> = now.sent.iter().filter(|(key, sent)| known.get(*key) != Some(*sent)).map(|(key, _)| key.clone()).collect();
+            for key in steps.agreed.keys().chain(taken.keys()).chain(sent.keys()) {
+                if !added.contains(key) {
+                    next.sent.remove(key);
+                }
+            }
+            for key in sent.keys() {
+                next.changed.remove(key);
+            }
+            for key in taken.keys() {
+                let made = accepted.made.get(key).filter(|made| made.by != accepted.own);
+                match made.filter(|_| !steps.before.contains_key(key) && !not_here.contains(key)) {
+                    Some(made) => next.changed.insert(key.clone(), Changed { by: made.by.clone(), at: made.at, was: was.get(key).cloned().unwrap_or_default() }),
+                    None => next.changed.remove(key),
+                };
+            }
+            next.before.extend(steps.before.into_iter().map(|(key, _)| key).filter(|key| !next.before.contains(key)).collect::<Vec<_>>());
+            next.agreed.extend(steps.agreed);
+            next.agreed.extend(taken);
+            next.alone.extend(steps.alone);
+            next.alone.retain(|key, _| !next.agreed.contains_key(key));
+            next.sent.extend(sent);
+            for key in &steps.held {
+                // (It isn't this computer's to keep: the page shows that computer's again.)
+                if not_here.contains(key) {
+                    next.sent.remove(key);
+                } else if let Some(sent) = next.sent.get_mut(key) {
+                    sent.held = true;
+                }
+            }
+            on_its_way = next.sent.values().any(|sent| !sent.held);
+            *now = next;
+        }).map(|()| on_its_way)
+    }).await?.map_err(words)?;
+    failed.map_or(Ok(on_its_way), Err)
+}
+
+async fn off<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())
+}
+
+/// Told by whatever changes one of these settings, so it goes to the setup at once: macOS can be
+/// long in saying that a file changed. (What's changed by hand is seen by its file.)
+static CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+pub(crate) fn look() {
+    CHANGED.notify_one();
+}
+
+/// Until the setup's owner is gone.
+pub async fn follow(paths: ConfigPaths, own: Arc<dyn Own>, mut setup: SetupHandle) {
+    let mut kept = Kept { paths, own, key: String::new() };
+    let mut files = FileSet::new(WatchHub::default());
+    files.set_files(kept.files());
+    let (mut said, mut first) = (None, true);
+    loop {
+        let again = match setup.choices() {
+            None => false,
+            Some(accepted) => {
+                kept.key.clone_from(&accepted.own);
+                match settle(&kept, &setup, accepted, std::mem::take(&mut first)).await {
+                    Ok(on_its_way) => {
+                        said = None;
+                        on_its_way
+                    }
+                    Err(error) => {
+                        if said.as_ref() != Some(&error) {
+                            eprintln!("keeping the choices for every computer: {error}");
+                            said = Some(error);
+                        }
+                        true
+                    }
+                }
+            }
+        };
+        let soon = async {
+            match again {
+                true => tokio::time::sleep(Duration::from_secs(20)).await,
+                false => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            changed = setup.changed() => if !changed { return },
+            _ = files.changed() => {}
+            () = CHANGED.notified() => {}
+            () = soon => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    fn setup(primary: bool, sequence: u64, fields: Value) -> SetupChoices {
+        let main = if primary { "here" } else { "main" };
+        SetupChoices { setup: "s".into(), own: "here".into(), main: main.into(), sequence, fields: map(fields), made: BTreeMap::new() }
+    }
+
+    fn common(agreed: Value) -> Common {
+        Common { setup: "s".into(), agreed: map(agreed), ..Default::default() }
+    }
+
+    fn sent(value: Value, sequence: u64) -> Common {
+        Common { sent: BTreeMap::from([("model".into(), Sent { value, operation: "op".into(), sequence, held: false })]), ..common(json!({ "model": "a" })) }
+    }
+
+    fn never(_: &Sent) -> Fate {
+        panic!("nothing was sent")
+    }
+
+    #[test]
+    fn the_main_computers_choices_start_it_and_only_those_somebody_made() {
+        let own = map(json!({ "model": "a", "branchPrefix": null }));
+        let made = steps(&own, &setup(true, 0, json!({})), &Common::default(), never);
+        assert_eq!((made.tell, made.alone, made.agreed), (map(json!({ "model": "a" })), map(json!({ "branchPrefix": null })), Map::new()));
+        // Another computer's wait until the main computer's are known.
+        let waits = steps(&own, &setup(false, 0, json!({})), &Common::default(), never);
+        assert_eq!((waits.tell, waits.alone.clone(), waits.agreed), (Map::new(), own.clone(), Map::new()));
+        // Once they are, what was here is kept beside: it was never the setup's.
+        let alone = Common { setup: "s".into(), alone: waits.alone, ..Default::default() };
+        let came = steps(&own, &setup(false, 3, json!({ "model": "theirs", "branchPrefix": "x/" })), &alone, never);
+        assert_eq!((came.take, came.before), (map(json!({ "model": "theirs", "branchPrefix": "x/" })), map(json!({ "model": "a" }))));
+    }
+
+    #[test]
+    fn on_the_first_day_the_setups_choice_counts_and_the_one_here_is_kept_beside() {
+        let made = steps(&map(json!({ "model": "mine", "branchPrefix": null })), &setup(false, 3, json!({ "model": "a", "branchPrefix": "x/" })), &Common::default(), never);
+        assert_eq!(made.take, map(json!({ "model": "a", "branchPrefix": "x/" })));
+        assert_eq!(made.before, map(json!({ "model": "mine" })), "nothing was chosen for the other");
+        assert!(made.tell.is_empty());
+    }
+
+    #[test]
+    fn a_choice_made_here_goes_to_the_setup_and_one_made_elsewhere_comes_here() {
+        let agreed = common(json!({ "model": "a", "branchPrefix": "x/" }));
+        let made = steps(&map(json!({ "model": "b", "branchPrefix": "x/" })), &setup(false, 4, json!({ "model": "a", "branchPrefix": "y/" })), &agreed, never);
+        assert_eq!((made.tell, made.take, made.before), (map(json!({ "model": "b" })), map(json!({ "branchPrefix": "y/" })), Map::new()));
+        // Taking a choice back is one too.
+        assert_eq!(steps(&map(json!({ "model": null })), &setup(false, 4, json!({ "model": "a" })), &agreed, never).tell, map(json!({ "model": null })));
+        // One the setup never had, made on any computer after the first day.
+        assert_eq!(steps(&map(json!({ "model": "b" })), &setup(false, 0, json!({})), &Common { setup: "s".into(), alone: map(json!({ "model": null })), ..Default::default() }, never).tell, map(json!({ "model": "b" })));
+    }
+
+    #[test]
+    fn a_choice_on_its_way_stays_as_it_was_made_until_the_main_computer_settles_it() {
+        let own = map(json!({ "model": "b" }));
+        let old = |sequence| setup(false, sequence, json!({ "model": "a" }));
+        assert_eq!(steps(&own, &old(9), &sent(json!("b"), 4), |_| Fate::Waiting), Steps::default());
+        assert_eq!(steps(&own, &old(4), &sent(json!("b"), 4), |_| Fate::Accepted), Steps::default(), "its copy hasn't come yet");
+        assert_eq!(steps(&own, &setup(false, 5, json!({ "model": "b" })), &sent(json!("b"), 4), |_| Fate::Accepted).agreed, own);
+        // Somebody else's counts.
+        for fate in [Fate::Stale, Fate::Declined] {
+            assert_eq!(steps(&own, &setup(false, 5, json!({ "model": "c" })), &sent(json!("b"), 4), |_| fate).take, map(json!({ "model": "c" })));
+        }
+        // Made from too old a copy, and nobody else changed it: it's sent again, and never lost.
+        assert_eq!(steps(&own, &old(5), &sent(json!("b"), 4), |_| Fate::Stale).tell, own);
+        // A main computer that can't take it: it stays as it was made here.
+        let held = steps(&own, &old(5), &sent(json!("b"), 4), |_| Fate::Declined);
+        assert_eq!((held.held, held.take, held.tell), (vec!["model".to_owned()], Map::new(), Map::new()));
+    }
+
+    /// (The setup's copy of the first must never come back over the second.)
+    #[test]
+    fn a_choice_changed_again_before_the_first_is_settled_stays_and_goes_after_it() {
+        for (second, first) in [("d", json!({ "model": "a" })), ("d", json!({})), ("a", json!({ "model": "a" }))] {
+            let own = map(json!({ "model": second }));
+            let mut known = sent(json!("b"), 4);
+            if first == json!({}) {
+                known.agreed.clear();
+            }
+            // Not settled, or settled in a copy that hasn't come: nothing happens to it.
+            assert_eq!(steps(&own, &setup(true, 4, first.clone()), &known, |_| Fate::Waiting), Steps::default());
+            assert_eq!(steps(&own, &setup(true, 4, first.clone()), &known, |_| Fate::Accepted), Steps::default());
+            let after = steps(&own, &setup(true, 5, json!({ "model": "b" })), &known, |_| Fate::Accepted);
+            assert_eq!((after.tell, after.take, after.before), (own, Map::new(), Map::new()));
+        }
+    }
+
+    /// (This computer stopped after the setup took it and before that was noted here.)
+    #[test]
+    fn an_earlier_choice_made_here_never_comes_back_over_a_later_one() {
+        let own = map(json!({ "model": "later" }));
+        let theirs = |by: &str| SetupChoices {
+            made: BTreeMap::from([("model".into(), choices::Made { by: by.into(), at: 1 })]),
+            ..setup(true, 5, json!({ "model": "earlier" }))
+        };
+        for known in [Common::default(), common(json!({ "model": "first" })), common(json!({ "model": "later" }))] {
+            let made = steps(&own, &theirs("here"), &known, never);
+            assert_eq!((made.tell, made.take, made.before), (own.clone(), Map::new(), Map::new()));
+        }
+        assert_eq!(steps(&own, &theirs("mini"), &common(json!({ "model": "later" })), never).take, map(json!({ "model": "earlier" })));
+    }
+
+    #[test]
+    fn a_computers_own_is_told_by_it_alone_and_changed_from_anywhere() {
+        let key = choices::of_computer(choices::OTHER_COMPUTERS, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        let own = |on: bool| Map::from_iter([(key.clone(), json!(on))]);
+        assert_eq!(steps(&own(true), &setup(false, 3, json!({})), &Common::default(), never).tell, own(true), "on the first day too");
+        let theirs = SetupChoices { fields: own(false), ..setup(false, 4, json!({})) };
+        let agreed = Common { setup: "s".into(), agreed: own(true), ..Default::default() };
+        let made = steps(&own(true), &theirs, &agreed, never);
+        assert_eq!((made.take, made.before), (own(false), Map::new()));
+    }
+
+    #[test]
+    fn what_was_chosen_before_is_kept_once_and_named_until_it_was_seen() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("box")).unwrap();
+        keep_before(home.path(), &map(json!({ "model": "a" }))).unwrap();
+        keep_before(home.path(), &map(json!({ "model": "b", "agent": "codex-cli" }))).unwrap();
+        let kept: Value = serde_json::from_slice(&std::fs::read(home.path().join(BEFORE)).unwrap()).unwrap();
+        assert_eq!(kept["choices"], json!({ "model": "a", "agent": "codex-cli" }));
+        change(home.path(), |common| common.before = vec!["model".into(), "agent".into()]).unwrap();
+        before_seen(home.path(), &["model".into()]).unwrap();
+        assert_eq!(said(home.path(), 0).before, ["agent"]);
+    }
+
+    #[test]
+    fn a_change_made_elsewhere_is_said_for_a_day() {
+        let home = tempfile::tempdir().unwrap();
+        let changed = Changed { by: "mini".into(), at: 1_000, was: json!("London") };
+        change(home.path(), |common| { common.changed.insert("model".into(), changed.clone()); }).unwrap();
+        assert_eq!(said(home.path(), 2_000).changed["model"], changed);
+        assert!(said(home.path(), 1_000 + SAID_MS).changed.is_empty());
+    }
+}

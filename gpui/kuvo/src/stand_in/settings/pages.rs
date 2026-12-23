@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 use kuvo_protocol::approval::{ACTIONS as WHEN, EFFECTS, engine_default};
 use kuvo_protocol::settings_pages::clock::{self, OWN_CLOCK};
 use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer};
-use kuvo_protocol::settings_pages::{advanced, browser, instructions, new_sessions, sections};
+use kuvo_protocol::settings_pages::{advanced, browser, everywhere, instructions, new_sessions, sections};
 use serde_json::{Value, json};
 
 use super::Settings;
@@ -171,7 +171,7 @@ impl Settings {
     /// order: those it has pages for, This Computer's titled for who asks ("This Mac" to the app
     /// beside it); then a test's own.
     fn sections(&self, name: &str, here: bool) -> Value {
-        let mut has = vec!["clock", "instructions", "activity", "new-sessions", "permissions", "browser", "computer"];
+        let mut has = vec!["clock", "instructions", "activity", "new-sessions", "permissions", "rules", "browser", "computer"];
         if self.agent_settings.on {
             has.push("agents");
         }
@@ -202,7 +202,7 @@ impl Settings {
             work["awakeOnBattery"] = json!(at.awake_on_battery);
         }
         let permissions = at.permissions.said();
-        stamped(computer::page(&Computer {
+        let mut page = computer::page(&Computer {
             title: if here { "This Mac" } else { name },
             name,
             here,
@@ -218,16 +218,77 @@ impl Settings {
             screen: (!here).then_some(if at.nobody_at_screen { AtScreen::Nobody } else { AtScreen::You }),
             opened: &at.opened_panes,
             idle: at.idle,
-        }))
+        });
+        if !self.everywhere.before.is_empty() {
+            let had: Vec<&str> = self.everywhere.before.iter().map(String::as_str).collect();
+            let said = everywhere::before(if here { "This Mac" } else { name }, &had, "~/.kuvo-code/box/choices-before.json");
+            page["groups"].as_array_mut().expect("a list").insert(0, said);
+        }
+        stamped(page)
+    }
+
+    /// What each computer that's away keeps for itself, as this one has it.
+    fn away_page(&self) -> Value {
+        let groups: Vec<Value> = self.everywhere.aways.iter().map(|away| {
+            let rows: Vec<Value> = [computer::awake(Some(&json!({ "keepsAwake": away.keeps_awake }))), Some(computer::others(Ok(away.other_computers)))].into_iter().flatten().map(|mut row| {
+                let id = row["id"].as_str().unwrap_or_default().to_owned();
+                row["id"] = json!(format!("{id}:{}", away.key));
+                if away.waiting.contains(&id) {
+                    everywhere::saved_for(&mut row, &away.name);
+                }
+                row
+            }).collect();
+            json!({ "id": away.key, "title": away.name, "rows": rows })
+        }).collect();
+        stamped(json!({ "id": "away", "title": "Computers That Are Away", "groups": groups }))
     }
 
     fn page(&self, section: &str, name: &str, here: bool) -> Option<Value> {
+        self.described(section, name, here).map(|mut page| {
+            self.everywhere_said(section, &mut page);
+            page
+        })
+    }
+
+    /// What's said on `page` of the choices that count on every computer.
+    pub(super) fn everywhere_said(&self, section: &str, page: &mut Value) {
+        let said = &self.everywhere;
+        for row in kuvo_protocol::settings_pages::rows_mut(page) {
+            let Some(id) = row["id"].as_str().map(str::to_owned) else { continue };
+            if let Some((main, updates)) = said.waits.get(&id) {
+                everywhere::waits(row, main, *updates);
+            } else if let Some((who, when, was)) = said.changed.get(&id).filter(|(_, _, was)| *was != row["value"]) {
+                let words = everywhere::value_words(row, was);
+                everywhere::changed(row, who, when, words.as_deref(), Some(was.clone()), None);
+                row.as_object_mut().expect("a row").remove("line");
+            }
+            if let Some(cant) = said.cant.get(&id) {
+                row["line"] = json!(cant);
+            }
+        }
+        let theirs = match section {
+            "rules" => "permissions",
+            "models" | "new-sessions" | "git" | "agents" | "browser" => "choices",
+            _ => return,
+        };
+        let names: Vec<&str> = said.older.iter().map(String::as_str).collect();
+        if let Some(note) = everywhere::older(&names, theirs) {
+            match page["notes"].as_array_mut() {
+                Some(notes) => notes.push(note),
+                None => page["notes"] = json!([note]),
+            }
+        }
+    }
+
+    fn described(&self, section: &str, name: &str, here: bool) -> Option<Value> {
         match section {
             "clock" => Some(self.clock(name)),
             "instructions" => Some(self.instructions_page()),
             "new-sessions" => Some(self.new_sessions_page()),
             "advanced" => Some(Self::advanced_page()),
             "permissions" => Some(self.permissions()),
+            "rules" => Some(self.rules()),
+            "away" => Some(self.away_page()),
             "browser" => Some(self.browser_page()),
             "computer" => Some(self.computer_page(name, here)),
             "activity" => Some(json!({ "id": "activity", "title": "Activity Card", "groups": [self.activity_card()] })),
@@ -263,9 +324,7 @@ impl Settings {
         fn chosen(picked: &str) -> Option<&str> {
             Some(picked).filter(|picked| *picked != new_sessions::AUTOMATIC)
         }
-        let mut page = new_sessions::page(Some(&agents), None, chosen(&self.new_agent), chosen(&self.new_thinking));
-        new_sessions::add_access(&mut page, &self.approval.answer());
-        stamped(page)
+        stamped(new_sessions::page(Some(&agents), None, chosen(&self.new_agent), chosen(&self.new_thinking)))
     }
 
     /// As a box describes it (`kuvo_protocol::settings_pages::clock`): the zone set, else its own
@@ -281,6 +340,11 @@ impl Settings {
         let rows = vec![
             row(kuvo_protocol::approval::default_mode_row(approval.full_access, Some(&approval.default))),
         ];
+        json!({ "id": "permissions", "title": "Permissions", "groups": [{ "id": "approval", "title": "Approval", "rows": rows }] })
+    }
+
+    /// What agents may do without asking, on every computer.
+    fn rules(&self) -> Value {
         let when: Vec<Value> = WHEN
             .iter()
             .map(|(id, title, line)| {
@@ -297,9 +361,8 @@ impl Settings {
                 row(made)
             })
             .collect();
-        json!({ "id": "permissions", "title": "Permissions",
+        json!({ "id": "rules", "title": "What Agents May Do",
             "groups": [
-                { "id": "approval", "title": "Approval", "rows": rows },
                 { "id": "when", "title": "When the Agent Wants To", "note": kuvo_protocol::approval::ACTIONS_NOTE, "rows": when },
             ],
             "notes": [{ "words": kuvo_protocol::approval::NOT_ON_THE_PAGE, "tone": "quiet" }] })
@@ -329,7 +392,7 @@ impl Settings {
                 let picked = value.as_str().unwrap_or_default().to_owned();
                 if which == "agent" { self.new_agent = picked } else { self.new_thinking = picked }
             }
-            ("permissions" | "new-sessions", "default-mode") => {
+            ("permissions", "default-mode") => {
                 if !fits_choice() {
                     return Some(refused(400, "Pick one of its choices."));
                 }
@@ -344,7 +407,7 @@ impl Settings {
                 Some(allowed) => self.approval.other_computers = allowed,
                 None => return Some(refused(400, "A switch is on or off.")),
             },
-            ("permissions", when) if when.starts_with("when-") => {
+            ("rules", when) if when.starts_with("when-") => {
                 if !fits_choice() {
                     return Some(refused(400, "That isn’t one of its choices."));
                 }
@@ -359,6 +422,14 @@ impl Settings {
                     return Some(refused(400, "That isn’t a search engine the browser knows."));
                 }
                 self.browser["searchEngine"] = value.clone();
+            }
+            ("away", id) => {
+                let (row, key) = id.split_once(':').unwrap_or_default();
+                let (Some(on), Some(away)) = (value.as_bool(), self.everywhere.aways.iter_mut().find(|away| away.key == key)) else { return Some(refused(400, "A switch is on or off.")) };
+                if row == "keep-awake" { away.keeps_awake = on } else { away.other_computers = on }
+                if !away.waiting.iter().any(|waiting| waiting == row) {
+                    away.waiting.push(row.to_owned());
+                }
             }
             ("computer", "keep-awake") => match (value.as_bool(), computer::AWAKE.iter().find(|(id, ..)| value == id)) {
                 (Some(on), _) => self.computer.keeps_awake = on,
@@ -380,36 +451,34 @@ impl Settings {
                 }
                 None => return Some(refused(400, "Send true or false.")),
             },
-            ("browser", "tidies" | "offers") => {
+            ("browser", "offers") => {
                 if !value.is_boolean() {
                     return Some(refused(400, "A switch is on or off."));
                 }
-                self.browser[if id == "tidies" { "tidiesAgentTabs" } else { "offersToSave" }] = value.clone();
+                self.browser["offersToSave"] = value.clone();
             }
             // A section a test added: the value is kept as it's given (a secret's, only that one is set).
-            _ => {
-                for (_, page) in &mut self.more_sections {
-                    if page["id"] != json!(section) {
-                        continue;
-                    }
-                    for group in page["groups"].as_array_mut().into_iter().flatten() {
-                        for each in group["rows"].as_array_mut().into_iter().flatten() {
-                            if each["id"] == json!(id) {
-                                if each["kind"] == json!("secret") {
-                                    each["set"] = json!(!value.is_null());
-                                } else {
-                                    each["value"] = value.clone();
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            _ => self.set_added(section, id, value),
         }
         None
     }
 
+    /// A row's value on a section a test added.
+    pub(in crate::stand_in) fn set_added(&mut self, section: &str, id: &str, value: &Value) {
+        let pages = self.more_sections.iter_mut().map(|(_, page)| page).filter(|page| page["id"] == json!(section));
+        for each in pages.flat_map(kuvo_protocol::settings_pages::rows_mut).filter(|each| each["id"] == json!(id)) {
+            if each["kind"] == json!("secret") {
+                each["set"] = json!(!value.is_null());
+            } else {
+                each["value"] = value.clone();
+            }
+        }
+    }
+
     fn act(&mut self, id: &str, action: &str) {
+        if (id, action) == ("before", "seen") {
+            self.everywhere.before.clear();
+        }
         if let (Some(host), "offer-again") = (id.strip_prefix("never-"), action)
             && let Some(never) = self.browser["never"].as_array_mut()
         {

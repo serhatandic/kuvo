@@ -655,7 +655,6 @@ mod tests {
             "conversations/compaction-bots",
             "conversations/compaction-sessions",
             "browser/search-engine",
-            "browser/tidies",
             "browser/offers",
             "computer/keep-awake",
             "git/branch-prefix",
@@ -678,7 +677,7 @@ mod tests {
             (Section::Instructions, "instructions", None),
             (Section::Permissions, "default-mode", None),
             (Section::Computer, "other-computers", None),
-            (Section::Permissions, "when-shell", None),
+            (Section::Rules, "when-shell", None),
             (Section::Usage, "cap-default-weekly", None),
             (Section::Usage, "cap-account-claude:session", None),
             (Section::Computer, "version", Some("update")),
@@ -686,6 +685,7 @@ mod tests {
             (Section::Storage, "worktrees-folder", None),
             (Section::Storage, "worktrees-done", Some("put-away")),
             (Section::Storage, "worktrees-in-use", Some("put-away")),
+            (Section::Storage, "worktrees-alone", Some("put-back")),
             (Section::Storage, "old-sessions", Some("delete")),
             (Section::Storage, "older-copies", Some("clear")),
             (Section::Archived, "delete-all", Some("delete-all")),
@@ -701,6 +701,10 @@ mod tests {
         }
         for (section, row, action) in [
             (Section::Advanced, "logs-folder", Some("show")),
+            (Section::Computer, "state", Some("stop")),
+            (Section::Computer, "devices", None),
+            (Section::Computer, "remove-kuvo", Some("remove-kuvo")),
+            (Section::Computer, "cancel-sandbox", Some("cancel-sandbox")),
             (Section::Accounts, "account-agents-codex-cli", Some("signIn")),
             (Section::Accounts, "account-agents-codex-cli", Some("signInAgain")),
             (Section::Accounts, "account-agents-codex-cli", Some("addAnother")),
@@ -710,6 +714,22 @@ mod tests {
             (Section::Vault, "anything-new", Some("anything")),
         ] {
             assert!(matches!(judged(section, row, action, None), Mark::Never(_)), "{}/{row}/{action:?}", section.id());
+        }
+    }
+
+    /// What a computer's page has no row for is still said to an agent reading it, by the names it's
+    /// refused by, with where the person does it.
+    #[test]
+    fn an_agent_reads_what_only_the_person_does_with_a_computer_and_where() {
+        for (rented, last, other) in [(false, "remove-kuvo", "cancel-sandbox"), (true, "cancel-sandbox", "remove-kuvo")] {
+            let page = json!({"groups":[kuvo_protocol::settings_pages::computer::persons(rented)]});
+            let said = page_lines(Section::Computer, &page, &[]);
+            assert!(!said.contains(other), "{said}");
+            for (row, action) in [("state", "stop"), ("devices", "add"), (last, last)] {
+                let Mark::Never(why) = judged(Section::Computer, row, Some(action), None) else { panic!("{row}/{action}") };
+                assert!(said.contains(&format!("- {row}: ")) && said.contains(why), "{said}");
+                assert!(said.lines().any(|line| line.contains(&format!("action {action}: ")) && line.ends_with("[person only]")), "{said}");
+            }
         }
     }
 

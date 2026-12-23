@@ -38,7 +38,8 @@ pub const YOURS: &[Listed] = &[
     listed("shortcuts", "Keyboard", IconName::Grid, "", "keys shortcuts"),
     listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install sparkle"),
-    listed("agents", "Agents", IconName::Bot, "", "instructions every session rules use the work queue items status archive inactive merged pull request"),
+    listed("agents", "Agents", IconName::Bot, "", "instructions every session use the work queue items status archive inactive merged pull request default model thinking subagents titles branch commit"),
+    listed("permissions", "Permissions", IconName::Shield, "", "allow ask don't allow rules commands files what agents may do"),
 ];
 
 /// The icon a box names for a section (PROTOCOL.md: a set every client has); one this app
@@ -453,6 +454,13 @@ pub enum Leading {
     Disc(IconName),
 }
 
+/// What's said of a row's value, and what takes it back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Said {
+    pub words: String,
+    pub undo: Option<(String, Act)>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountLayout {
     Banner,
@@ -471,6 +479,9 @@ pub struct Row {
     pub leading: Leading,
     pub title: String,
     pub detail: String,
+    /// Who changed what counts on every computer and what it was, with what brings that back; or
+    /// that a change waits. A line of its own under `detail`.
+    pub said: Option<Said>,
     pub tone: Tone,
     /// Why it can't be changed from here, in the box's words.
     pub why: Option<String>,
@@ -497,7 +508,7 @@ pub struct Row {
 
 impl Row {
     pub fn new(key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, control: Control) -> Row {
-        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false }
+        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), said: None, tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false }
     }
 
     pub(super) fn leading(mut self, leading: Leading) -> Row {
@@ -580,6 +591,9 @@ impl Row {
             }
             other => other,
         };
+        if let Some(said) = &mut self.said {
+            said.undo = None;
+        }
         if let Some(flow) = &mut self.flow {
             pushes(&mut flow.buttons);
             if flow.code.as_ref().is_some_and(|(_, _, act)| act.changes_computer()) {
@@ -622,6 +636,19 @@ pub enum Block {
 
 pub fn note(key: &str, words: impl Into<String>, busy: bool) -> Block {
     Block::Note { key: key.into(), words: words.into(), busy, warning: false }
+}
+
+/// What several sections of one topic each say in the same words is said once, under the last of them.
+pub(super) fn say_once(blocks: &mut Vec<Block>) {
+    let words = |block: &Block| match block {
+        Block::Note { words, .. } => Some(words.clone()),
+        _ => None,
+    };
+    for ix in (0..blocks.len()).rev() {
+        if words(&blocks[ix]).is_some_and(|said| blocks[ix + 1..].iter().any(|later| words(later).as_ref() == Some(&said))) {
+            blocks.remove(ix);
+        }
+    }
 }
 
 /// A reading's state as a note: loading, or why it couldn't be read.

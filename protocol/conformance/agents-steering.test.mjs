@@ -22,6 +22,14 @@ const seed = (fixture, seedOne) => {
     seedOne(id, { directory });
   }
 };
+/** The turn has them all and hasn't read them: they wait in the conversation, with nothing to press. */
+const handedOver = async (fixture, count) => {
+  const queue = await until(async () => {
+    const queue = await request(fixture.listener, "GET", `kuvo/sessions/${target}/queue?items=1`, undefined, headers);
+    return queue.json?.items?.length === count && queue.json.items.every(item => item.on === "engine" && item.actions && !item.actions.running.go) && queue;
+  }, "The messages weren't in the turn");
+  for (const item of queue.json.items) assert.deepEqual([item.shownIn, item.actions.running.menu], ["conversation", []], queue.text);
+};
 const acpWords = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
 
 for (const [name, provider] of Object.entries({ agy: providers.agy })) {
@@ -152,18 +160,16 @@ test("Grok: letters and messages for the next step reach the same running turn",
   assert.ok(interjections[0].params.interjectionId && interjections[0].params.interjectionId !== "msg_nextStep");
   assert.equal(acp.sent("session/prompt").length, 1);
   assert.equal(acp.sent("session/cancel").length, 0);
+  await handedOver(acp, 2);
+  acp.go("tool-ended");
   // Taken into the running turn: both rows land before the turn ends, each with the ID it was sent as.
-  const beforeTool = await until(async () => {
+  const afterTool = await until(async () => {
     const rows = await acp.rows(target);
     const users = rows.filter(row => row.type === "user");
     return users.some(row => row.id === interjections[0].params.interjectionId && row.text?.includes("Now letter"))
       && users.some(row => row.id === "msg_nextStep" && row.text?.includes("Next step message")) && rows;
   }, () => "The steered messages never showed in the running conversation: " + JSON.stringify(acp.heard().slice(-8)), 8000);
-  assert.equal(beforeTool.filter(row => row.type === "idle").length, 0, "The turn ended before the steered messages arrived");
-  const queue = await request(acp.listener, "GET", `kuvo/sessions/${target}/queue?items=1`, undefined, headers);
-  assert.equal(queue.status, 200, queue.text);
-  assert.deepEqual(queue.json.items ?? [], [], queue.text);
-  acp.go("tool-ended");
+  assert.equal(afterTool.filter(row => row.type === "idle").length, 0, "The turn ended before the steered messages arrived");
   const heard = await until(async () => {
     const rows = await acp.rows(target);
     const said = texts(rows).join("");
@@ -201,10 +207,8 @@ test("Claude Code: letters and messages for the next step reach the same running
   assert.equal(heard("Now letter")[0].pid, heard("First task")[0].pid);
   assert.equal(heard("Next step message")[0].pid, heard("First task")[0].pid);
   assert.equal((await claude.rows(target)).filter(row => row.type === "idle").length, 0);
-  // Taken into the turn, neither still waits in the queue the app draws (Work Queue #980).
-  const queue = await request(claude.listener, "GET", `kuvo/sessions/${target}/queue?items=1`, undefined, headers);
-  assert.equal(queue.status, 200, queue.text);
-  assert.deepEqual(queue.json.items ?? [], [], queue.text);
+  // Taken into the turn, neither still waits in the queue over the composer (Work Queue #980).
+  await handedOver(claude, 2);
   claude.go("end");
   await claude.idles(target);
 });

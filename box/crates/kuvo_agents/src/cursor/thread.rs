@@ -22,7 +22,7 @@ use crate::{
     rpc::{Failure, Framing, Incoming, Options as RpcOptions, Rpc, RpcError},
     runtime::AdapterCall,
     session::{
-        ActiveTurn, Delivery, EventEnvelope, ModelRef, Outcome, PermissionMode, Position, Prompt,
+        ActiveTurn, Delivery, EventEnvelope, MessageRead, ModelRef, Outcome, PermissionMode, Position, Prompt,
         SessionContext, Steer, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind,
         TurnResult, TurnSink, VendorState,
     },
@@ -36,8 +36,6 @@ use super::{
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
-/// `Run.steer` settles within the SDK's own short wait; leave it room to answer.
-const STEER_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// How Cursor's agent takes the relay: one process serves every conversation, so Kuvo Code's
 /// tools come over HTTP too.
@@ -119,6 +117,8 @@ enum Command {
         oneshot::Sender<io::Result<Arc<dyn ActiveTurn>>>,
     ),
     Steer(u64, Prompt, oneshot::Sender<io::Result<Steer>>),
+    /// The turn with this run has the message with this ID.
+    Took(u64, String),
     Interrupt(u64, oneshot::Sender<io::Result<()>>),
     Prepare(oneshot::Sender<io::Result<()>>),
     LetGo(TurnNote, oneshot::Sender<io::Result<()>>),
@@ -403,6 +403,7 @@ impl Actor {
                     match cmd {
                         Command::Start(i, s, r) => { let _ = r.send(self.start_turn(i, s).await); }
                         Command::Steer(run, prompt, r) => { self.steer(run, prompt, r); }
+                        Command::Took(run, message) => { self.took(run, message).await; }
                         Command::Interrupt(run, r) => { let _ = r.send(self.interrupt(run).await); }
                         Command::Prepare(r) => { let _ = r.send(self.prepare_replacement().await); }
                         Command::LetGo(n, r) => { let _ = r.send(self.let_go(n).await); }
@@ -979,22 +980,35 @@ impl Actor {
             let _ = reply.send(Ok(Steer::Declined));
             return;
         };
+        let commands = self.commands.clone();
         tokio::spawn(async move {
+            let message = prompt.id;
+            // Without a limit of its own: the SDK holds the message until the turn has it or
+            // ends, so giving up earlier would send it twice.
             let answer = rpc
-                .request(
-                    "steer",
-                    Some(json!({ "run": run, "text": text })),
-                    Some(STEER_TIMEOUT),
-                )
+                .request("steer", Some(json!({ "run": run, "text": text, "message": message })), None)
                 .await;
             let steer = match answer {
                 Ok(answer) if answer["outcome"].as_str() == Some("complete_delivered") => {
-                    Steer::Accepted
+                    let _ = commands.send(Command::Took(run, message)).await;
+                    Ok(Steer::Accepted)
                 }
-                _ => Steer::Declined,
+                // Its turn never had it.
+                Ok(_) | Err(Failure::Refused(_)) => Ok(Steer::Declined),
+                // The worker went with the message: it may have arrived.
+                Err(lost) => Err(lost.into()),
             };
-            let _ = reply.send(Ok(steer));
+            let _ = reply.send(steer);
         });
+    }
+
+    /// The turn has the message. A worker from before it said so among the turn's updates
+    /// leaves open what came first.
+    async fn took(&mut self, run: u64, message: String) {
+        if let Some(live) = self.live.as_ref().filter(|live| live.run == run) {
+            let took = vec![TurnEvent::Message { id: message, read: MessageRead::AfterStep }];
+            emit_batch(&live.sink, took, None, Delivery::Live).await;
+        }
     }
 
     async fn interrupt(&mut self, run: u64) -> io::Result<()> {
@@ -1094,6 +1108,12 @@ impl Actor {
                         let events = live.update(&params["update"]).await;
                         let sink = live.sink.clone();
                         emit_batch(&sink, events, Some(sequence), delivery).await;
+                    }
+                    "read" => {
+                        if let (Some(live), Some(message)) = (self.live.as_ref(), params["message"].as_str()) {
+                            let read = vec![TurnEvent::Message { id: message.into(), read: MessageRead::Now }];
+                            emit_batch(&live.sink, read, Some(sequence), delivery).await;
+                        }
                     }
                     "ended" => {
                         let mut live = self.live.take().expect("live");

@@ -199,7 +199,15 @@ fn trees(ctx: &Context, sizes: Option<&Sizes>) -> Result<(storage::Trees, Option
         bytes: job.bytes,
         stayed: job.stayed.iter().map(|(path, why)| (title(path), why.clone())).collect(),
     });
-    Ok((storage::Trees { trees, ready }, room))
+    let alone = worktrees.alone().map_err(|error| refused(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
+    let alone = alone.into_iter().map(|tree| storage::Alone {
+        path: tree.root.to_string_lossy().into_owned(),
+        branch: tree.branch,
+        project: named(&tree.project),
+        bytes: tree.bytes,
+        hours: tree.left.as_secs() / 3600,
+    }).collect();
+    Ok((storage::Trees { trees, ready, alone }, room))
 }
 
 /// (A developer's build lets the whole-program tests keep small files.)
@@ -362,10 +370,32 @@ async fn put_away(ctx: &Context, at: &Value, values: &Value) -> Result<(), Refus
     Ok(())
 }
 
+/// The folders of the worktrees picked in a row's list.
+fn picked_trees(values: &Value, none: &'static str) -> Result<BTreeSet<PathBuf>, Refusal> {
+    let ids = values["trees"].as_array().filter(|ids| !ids.is_empty()).ok_or_else(|| bad(none))?;
+    ids.iter().map(|id| id.as_str().and_then(storage::tree_path).map(PathBuf::from).ok_or_else(no_action)).collect()
+}
+
+/// Puts back the worktrees picked among those of deleted sessions. One that can't come back keeps
+/// no other from it, and the first of them says why.
+async fn put_back(ctx: &Context, values: &Value) -> Result<(), Refusal> {
+    let picked = picked_trees(values, "Pick the worktrees to put back.")?;
+    let worktrees = &ctx.settings.worktrees;
+    let alone = worktrees.alone().map_err(|error| refused(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
+    let mut failed = None;
+    for tree in alone.iter().filter(|tree| picked.contains(&tree.root)) {
+        if let Err(refusal) = worktrees.put_back(&tree.root).await {
+            failed.get_or_insert(refusal);
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
 pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> Result<(), Refusal> {
     let (row, action) = (at["id"].as_str().unwrap_or_default(), action["id"].as_str().unwrap_or_default());
     match (row, action) {
         ("worktrees-done" | "worktrees-in-use", "put-away") => return put_away(ctx, at, values).await,
+        ("worktrees-alone", "put-back") => put_back(ctx, values).await?,
         ("older-copies", "clear") => {
             ctx.ask(Method::POST, "kuvo/artifacts/storage/clear", Some(json!({"was":at["value"]}))).await?;
         }

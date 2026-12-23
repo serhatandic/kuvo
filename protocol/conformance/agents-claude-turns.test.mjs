@@ -606,17 +606,14 @@ describe("summarizing on its own, as the conversation fills up", () => {
     await until(async () => summaries(await box.claude.rows(id)).length === 1, "It never said it was summarizing.");
     await box.claude.prompt(id, "and the tests too");
     await until(() => heardUser(box.claude, "and the tests too").length === 1, "Claude Code never took it.");
-    // (Its row is written as it's handed over: a moment after Claude Code has it.)
-    const during = await until(async () => {
-      const rows = await box.claude.rows(id);
-      return rows.length >= 4 && rows;
-    }, "Your message never showed.");
+    // (It hasn't read it yet, and the row still says it's summarizing.)
+    const during = await box.claude.rows(id);
     assertMatch(summaries(during), [{ status: "running" }]);
-    // After the row, which still says it's summarizing.
-    assert.deepEqual(during.map(row => row.type), ["user", "assistant", "compaction", "user"]);
+    assert.deepEqual(during.map(row => row.type), ["user", "assistant", "compaction"]);
     box.claude.go(`go-${id}`);
     const rows = await box.claude.idles(id);
     assertMatch(summaries(rows), [{ status: "completed" }]);
+    assert.deepEqual(rows.map(row => row.type), ["user", "assistant", "compaction", "user", "idle"]);
   });
 
   test("told only once it's done (no word as it began): one finished row, not a note", async () => {
@@ -1896,8 +1893,10 @@ for (const count of [1, 3]) {
       };
       assert.deepEqual(await next(), []);
       bot.go("ask");
-      const [card] = await next();
-      assertMatch(card, { kind: "question", session, posted: true });
+      const posted = await next();
+      assert.equal(posted.length, 1);
+      const [card] = posted;
+      assertMatch(card, { kind: "question", session, posted: true, shown: { waits: false } });
       assert.deepEqual(card.questions.map(q => q.question), questions.map(q => q.question));
       const rows = await until(async () => {
         const rows = await bot.rows(session);
@@ -1915,6 +1914,8 @@ for (const count of [1, 3]) {
       bot.go("finish");
       await bot.idles(session, 2);
       await until(async () => (await now()).asking === 1, "The idle bot lost its question.");
+      // Only when the bot finishes its other work does this question need the user's answer.
+      assert.deepEqual(await next(), [{ ...card, shown: { ...card.shown, waits: true } }]);
       const answers = Object.fromEntries(card.questions.map(q => [q.key, q.options[0].value]));
       await answerSessionAsk(listener, session, card.id, { answers });
       assert.deepEqual(await next(), []);

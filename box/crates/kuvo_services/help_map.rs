@@ -1008,8 +1008,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                         call.args.first().and_then(lit),
                         call.args.iter().nth(1).and_then(lit),
                     ) {
+                        // (A computer's tab may have the name of a section all your computers share.)
                         let path = if name == "tab" {
-                            self.nav.settings(&id, false)
+                            vec!["Sidebar".into(), self.nav.area("Settings"), "{computer}".into(), title.clone()]
                         } else {
                             self.nav.settings(&id, self.nav.topics.contains_key(&id))
                         };

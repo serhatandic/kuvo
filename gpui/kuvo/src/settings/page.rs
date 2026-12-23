@@ -241,7 +241,7 @@ impl SettingsView {
         if let Control::Parts(parts) = &row.control {
             return parts_card(&row, parts, first, last, cx);
         }
-        let Row { key, leading, title, detail, tone, why, mut control, badge, notice, flow, aside, measuring, tags, standing, account_layout, .. } = row;
+        let Row { key, leading, title, detail, said, tone, why, mut control, badge, notice, flow, aside, measuring, tags, standing, account_layout, .. } = row;
         // A failed read can arrive as a warning from any computer, including
         // earlier releases. Keep its words and retry the view, never a write.
         let retry = tone == Tone::Warning && (matches!(control, Control::None | Control::Text(_))
@@ -403,6 +403,16 @@ impl SettingsView {
                 div().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail).into_any_element()
             }
         });
+        // Who changed it, or what it waits for: under its line, what takes it back at the end.
+        let line = match said {
+            Some(said) => {
+                let (selector, undo) = (format!("{key}-said"), format!("{key}-undo"));
+                let undo = said.undo.map(|(title, act)| kuvo_ui::small::words_action(undo, title, cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)), cx));
+                let said = div().debug_selector(move || selector).flex().flex_wrap().gap_x(space::S1).text_ui(TypeSize::Small).text_color(c.text_muted).child(div().min_w_0().child(said.words)).children(undo);
+                Some(div().flex().flex_col().children(line).child(said).into_any_element())
+            }
+            None => line,
+        };
         let why = why.map(|why| Empty::new(SharedString::from(format!("{key}-why")), why).icon(IconName::Info).reason());
         let kept = sign_in && !title.is_empty();
         let (doing_key, standing_selector) = (key.clone(), format!("{key}-standing"));

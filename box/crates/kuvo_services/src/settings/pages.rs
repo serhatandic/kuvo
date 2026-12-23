@@ -126,6 +126,8 @@ pub async fn read(ctx: &Context, section: Section) -> Value {
         Section::Git => git(ctx).await,
         Section::Browser => browser(ctx).await,
         Section::Permissions => permissions::read(ctx).await,
+        Section::Rules => permissions::rules(ctx).await,
+        Section::Away => everywhere::away(ctx).await,
         Section::Storage => storage::read(ctx).await,
         Section::Worktrees => worktrees::read(ctx).await,
         Section::Archived => archived::read(ctx).await,
@@ -220,6 +222,8 @@ pub async fn change(
             result?;
         }
         Section::Permissions => permissions::change(ctx, at, value).await?,
+        Section::Rules => permissions::change_rule(ctx, at, value).await?,
+        Section::Away => everywhere::change_away(ctx, at, value).await?,
         Section::Storage => storage::change(ctx, at, given).await?,
         Section::Worktrees => worktrees::change(ctx, at, value).await?,
         Section::Skills => skills::change(ctx, at, value).await?,
@@ -231,7 +235,6 @@ pub async fn change(
         Section::Browser => {
             let field = match at["id"].as_str() {
                 Some("search-engine") => "searchEngine",
-                Some("tidies") => "tidiesAgentTabs",
                 Some("offers") => "offersToSave",
                 _ => return Err(bad("That isn't something to change.")),
             };
@@ -325,6 +328,8 @@ pub(super) fn marks(section: Section) -> &'static [Marked] {
         Section::Activity => page::activity::MARKS,
         Section::Conversations => CONVERSATION_MARKS,
         Section::Permissions => permissions::MARKS,
+        Section::Rules => permissions::RULE_MARKS,
+        Section::Away => everywhere::AWAY_MARKS,
         Section::Browser => page::browser::MARKS,
         Section::Computer => page::computer::MARKS,
         Section::Git => page::git::MARKS,
@@ -349,7 +354,7 @@ mod description_tests {
     #[test]
     fn permissions_search_and_description_use_current_words() {
         let Described { line, keywords, .. } = sections::described("permissions").expect("permissions");
-        assert_eq!(*line, "The mode new sessions start in and what agents may do without asking.");
+        assert_eq!(*line, "The mode new sessions start in on this computer.");
         assert!(!keywords.join(" ").contains("sandbox"));
         for Described { id, title, group, line, keywords, .. } in sections::SECTIONS {
             assert!(!format!("{title} {group} {line} {}", keywords.join(" ")).to_lowercase().contains("sandbox"), "{id}");

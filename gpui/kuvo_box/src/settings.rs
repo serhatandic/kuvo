@@ -30,8 +30,6 @@ pub struct BrowserSettings {
     pub search_engine: String,
     #[serde(default, rename = "searchEngines")]
     pub search_engines: Vec<SearchEngine>,
-    #[serde(default, rename = "tidiesAgentTabs")]
-    pub tidies_agent_tabs: bool,
     #[serde(default, rename = "offersToSave")]
     pub offers_to_save: bool,
     /// Sites it never offers to save a sign-in for.

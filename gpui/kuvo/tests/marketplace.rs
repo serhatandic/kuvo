@@ -266,13 +266,12 @@ fn a_catalog_bot_without_a_look_keeps_the_face_made_from_its_id(cx: &mut TestApp
     assert_eq!(market_looks(&workspace, cx, "garden-log"), (face_for_garden_log(), face_for_garden_log()));
 }
 
-/// Each computer's Agents tab in Settings has no servers of its own: they're in Marketplace (#5210).
+/// Settings' Agents has no servers of its own: they're in Marketplace (#5210).
 #[gpui::test]
-fn settings_agents_tab_lists_no_servers(cx: &mut TestAppContext) {
+fn settings_agents_lists_no_servers(cx: &mut TestAppContext) {
     let (_, _workspace, cx) = open(cx, Sample::InUse);
     click(cx, "rail-settings");
-    click(cx, "settings-computer-here");
-    click(cx, "settings-tab-agents");
+    click(cx, "setting-agents");
     assert!(!shown(cx, "row-servers") && !shown(cx, "row-server-files") && !shown(cx, "row-timeout-startup"));
 }
 

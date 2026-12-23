@@ -32,7 +32,6 @@ const MAX_NEVER: usize = 1000;
 struct Settings {
     search_engine: &'static str,
     search_engines: Vec<Engine>,
-    tidies_agent_tabs: bool,
     offers_to_save: bool,
     never: Vec<String>,
 }
@@ -57,6 +56,37 @@ fn kept(folder: &Path) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+/// As kept (nothing kept: nothing chosen); one that can't be read is an error, never "nothing chosen".
+pub(crate) fn kept_for_change(folder: &Path) -> std::io::Result<Map<String, Value>> {
+    match files::read(&folder.join("settings.json"))? {
+        Some(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+        None => Ok(Map::new()),
+    }
+}
+
+/// Writes choices made on another computer: each its name, its value (null: none) and what it
+/// must still be here.
+pub(crate) fn take(folder: &Path, choices: &[(&str, &Value, &Value)]) -> std::io::Result<()> {
+    files::create_private_dirs(folder)?;
+    let _lock = OwnedLock::acquire(&folder.join(".settings.lock"), Duration::from_secs(3)).map_err(|error| std::io::Error::other(error.to_string()))?;
+    let mut kept = kept_for_change(folder)?;
+    let before = kept.clone();
+    for (name, value, was) in choices {
+        if kept.get(*name).unwrap_or(&Value::Null) != *was {
+            continue;
+        }
+        if value.is_null() {
+            kept.shift_remove(*name);
+        } else {
+            kept.insert((*name).to_owned(), (*value).clone());
+        }
+    }
+    if kept == before {
+        return Ok(());
+    }
+    files::write_secret(&folder.join("settings.json"), &serde_json::to_vec(&kept)?)
+}
+
 fn never(kept: &Map<String, Value>) -> Vec<String> {
     kept.get("never")
         .and_then(Value::as_array)
@@ -78,7 +108,6 @@ fn settings(folder: &Path) -> Settings {
             .iter()
             .map(|&(id, title)| Engine { id, title })
             .collect(),
-        tidies_agent_tabs: !folder.join("keeps-agent-tabs").exists(),
         offers_to_save: kept.get("offersToSave") != Some(&Value::Bool(false)),
         never: never(&kept),
     }
@@ -126,7 +155,9 @@ fn save(folder: &Path, fields: &Map<String, Value>) -> Result<(), Refusal> {
         &folder.join("settings.json"),
         &serde_json::to_vec(fields).map_err(failed)?,
     )
-    .map_err(failed)
+    .map_err(failed)?;
+    crate::setup_choices::look();
+    Ok(())
 }
 
 fn change(folder: &Path, given: Value) -> Result<(), Refusal> {
@@ -134,7 +165,7 @@ fn change(folder: &Path, given: Value) -> Result<(), Refusal> {
         .as_object()
         .ok_or_else(|| invalid("Send the settings to change, as an object."))?;
     if let Some(name) = given.keys().find(|name| {
-        !["searchEngine", "tidiesAgentTabs", "offersToSave", "never"].contains(&name.as_str())
+        !["searchEngine", "offersToSave", "never"].contains(&name.as_str())
     }) {
         return Err(invalid(format!(
             "There's no browser setting {}.",
@@ -150,10 +181,8 @@ fn change(folder: &Path, given: Value) -> Result<(), Refusal> {
             ENGINES.map(|(id, _)| id).join(", ")
         )));
     }
-    for name in ["tidiesAgentTabs", "offersToSave"] {
-        if given.get(name).is_some_and(|v| !v.is_boolean()) {
-            return Err(invalid(format!("{name} is true or false.")));
-        }
+    if given.get("offersToSave").is_some_and(|v| !v.is_boolean()) {
+        return Err(invalid("offersToSave is true or false."));
     }
     let sites = if let Some(list) = given.get("never") {
         let list = list
@@ -180,13 +209,7 @@ fn change(folder: &Path, given: Value) -> Result<(), Refusal> {
     if let Some(sites) = sites {
         kept.insert("never".into(), json!(sites));
     }
-    save(folder, &kept)?;
-    let tab_file = folder.join("keeps-agent-tabs");
-    match given.get("tidiesAgentTabs").and_then(Value::as_bool) {
-        Some(true) => files::remove_file_synced(&tab_file).map_err(failed),
-        Some(false) => files::write_secret(&tab_file, b"").map_err(failed),
-        None => Ok(()),
-    }
+    save(folder, &kept)
 }
 
 pub(super) async fn never_save(home: &Path, site: String) -> Result<(), Refusal> {

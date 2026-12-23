@@ -111,13 +111,10 @@ impl Directory {
         }
         // (Any system: a Windows holder has no SIGTERM to hear.)
         kuvo_store::files::write_atomic(&stop_request(&self.folder, &record.id), b"")?;
+        // The stop request can already be taking effect. Linux can lose /proc/PID/exe
+        // before the holder exits. Its recorded PID and start time identify it throughout.
         #[cfg(unix)]
-        if let Some(holder) = kuvo_os::process::AdoptedProcess::open(
-            record.pid,
-            Some(&record.identity.process.start_identity),
-            |_| true,
-            None,
-        )? {
+        if let Some(holder) = kuvo_os::process::AdoptedProcess::open_identity(&record.identity.process)? {
             holder.terminate()?;
         }
         Ok(())

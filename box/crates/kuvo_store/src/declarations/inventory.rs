@@ -1333,6 +1333,22 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         external: None,
     },
     DataDeclaration {
+        kind: "setupChoices",
+        owner: Authority::Fixed(Owner::Primary),
+        conflict: Conflict::Fields,
+        backup: Backup::Via {
+            policy: BackupVia::AcceptedSetup,
+            storage: &[],
+        },
+        restore: Restore::Portable,
+        families: &["Choices for every computer"],
+        shared: Some(SharedPolicy {
+            publish: true,
+            ..SharedPolicy::DEFAULT
+        }),
+        external: None,
+    },
+    DataDeclaration {
         kind: "setupUsageDisplay",
         owner: Authority::Fixed(Owner::Primary),
         conflict: Conflict::Fields,
@@ -1575,6 +1591,19 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         backup: Backup::Disabled,
         restore: Restore::MachineLocal,
         families: &["Deleted browser downloads"],
+        shared: None,
+        external: None,
+    },
+    // Where this computer and its setup last agreed (box/setup-choices.json), and what was chosen
+    // here before (box/choices-before.json). An old copy brought back would send old choices to
+    // every computer; the choices themselves are backed up with the settings that hold them.
+    DataDeclaration {
+        kind: "agreedChoices",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Choices for every computer"],
         shared: None,
         external: None,
     },

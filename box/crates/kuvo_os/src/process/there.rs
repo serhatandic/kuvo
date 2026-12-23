@@ -3,8 +3,8 @@
 use std::{io, path::Path};
 
 /// The name of a program that works in `root` (its links resolved), besides this one. `None` for
-/// none, as on Windows, where a folder in use can't be renamed. An error where one of them couldn't
-/// be looked at: it may work there.
+/// none, as on Windows, where a folder in use can't be renamed. Linux can hide programs with
+/// different credentials. An unexplained failure to inspect a program is an error: it may work there.
 pub fn working_in(root: &Path) -> io::Result<Option<String>> {
     imp::working_in(root)
 }
@@ -154,7 +154,32 @@ mod imp {
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod proc {
     use super::*;
-    use std::{fs, os::unix::fs::MetadataExt};
+    use std::{cell::OnceCell, fs, os::unix::fs::MetadataExt};
+
+    /// Linux checks cwd and fd links with PTRACE_MODE_READ_FSCREDS. Even when fd belongs to us,
+    /// the program's real, effective or saved IDs can differ from our filesystem IDs, or its
+    /// permitted capabilities can exceed our effective ones. Only check after an actual refusal.
+    fn different_credentials(processes: &Path, at: &Path) -> bool {
+        fn field<'a>(status: &'a str, name: &str) -> Option<&'a str> {
+            status.lines().find_map(|line| line.strip_prefix(name)).map(str::trim)
+        }
+        let (Ok(ours), Ok(theirs)) = (fs::read(processes.join("self/status")), fs::read(at.join("status"))) else {
+            return false;
+        };
+        let (ours, theirs) = (String::from_utf8_lossy(&ours), String::from_utf8_lossy(&theirs));
+        for name in ["Uid:", "Gid:"] {
+            if let Some(id) = field(&ours, name).and_then(|ids| ids.split_whitespace().nth(3)?.parse::<u32>().ok())
+                && let Some(ids) = field(&theirs, name)
+                && ids.split_whitespace().take(3).any(|other| other.parse::<u32>().is_ok_and(|other| other != id))
+            {
+                return true;
+            }
+        }
+        let bits = |value: &str| u64::from_str_radix(value, 16).ok();
+        let effective = field(&ours, "CapEff:").and_then(bits);
+        let permitted = field(&theirs, "CapPrm:").and_then(bits);
+        matches!((effective, permitted), (Some(ours), Some(theirs)) if theirs & !ours != 0)
+    }
 
     /// None once the process has ended, or the file was closed.
     fn unless_ended<T>(read: io::Result<T>) -> io::Result<Option<T>> {
@@ -180,10 +205,19 @@ mod proc {
             if pid == own || files.uid() != account {
                 continue;
             }
-            let ours = || fs::metadata(at.join("fd")).is_ok_and(|files| files.uid() == account);
-            let inside = |link: &Path| unless_ended(fs::read_link(link)).map(|found| found.is_some_and(|found| found.starts_with(root)));
+            // A protected link says nothing about the other links. Still check every readable one.
+            let protected = OnceCell::new();
+            let inside = |link: &Path| match unless_ended(fs::read_link(link)) {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied
+                    && *protected.get_or_init(|| different_credentials(processes, &at)) => Ok(false),
+                result => result.map(|found| found.is_some_and(|found| found.starts_with(root))),
+            };
             let open = || -> io::Result<bool> {
-                for file in unless_ended(fs::read_dir(at.join("fd")))?.into_iter().flatten() {
+                let files = match unless_ended(fs::read_dir(at.join("fd"))) {
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied && protected.get() == Some(&true) => return Ok(false),
+                    result => result?,
+                };
+                for file in files.into_iter().flatten() {
                     if let Some(file) = unless_ended(file)? && inside(&file.path())? {
                         return Ok(true);
                     }
@@ -191,7 +225,7 @@ mod proc {
                 Ok(false)
             };
             let works = match inside(&at.join("cwd")).and_then(|inside| Ok(inside || open()?)) {
-                Err(error) if ours() => return Err(error),
+                Err(error) if unless_ended(fs::metadata(at.join("fd")))?.is_some_and(|files| files.uid() == account) => return Err(error),
                 // (It ended, or became another account's as it started.)
                 Err(_) => false,
                 Ok(works) => works,
@@ -284,6 +318,43 @@ mod tests {
         assert!(imp::listed(Ok(table.clone())).is_ok());
         assert!(imp::listed(Ok(table.into_iter().filter(|process| process.pid != std::process::id()).collect())).is_err());
         assert!(imp::listed(Ok(Vec::new())).is_err());
+    }
+
+    // macOS lets a test deny readlink on a symlink itself, as Linux does on protected proc links.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_protected_program_does_not_hide_an_open_file_or_block_an_unused_folder() {
+        use rustix::fs::{AtFlags, CWD, Mode, chmodat};
+        use std::{fs, os::unix::fs::symlink};
+        let (folder, processes) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let look = || proc::working_in(processes.path(), folder.path());
+        let one = processes.path().join("4000001");
+        fs::create_dir_all(one.join("fd")).unwrap();
+        fs::create_dir(processes.path().join("self")).unwrap();
+        let ids = "Uid:\t501 501 501 501\nGid:\t20 20 20 20\n";
+        fs::write(processes.path().join("self/status"), format!("{ids}CapEff:\t0\n")).unwrap();
+        fs::write(one.join("comm"), "helper\n").unwrap();
+        for link in ["cwd", "fd/3"] {
+            let path = one.join(link);
+            symlink(processes.path(), &path).unwrap();
+            chmodat(CWD, &path, Mode::empty(), AtFlags::SYMLINK_NOFOLLOW).unwrap();
+            assert_eq!(fs::read_link(path).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+        for status in [
+            format!("{ids}CapPrm:\t0000000800000000\nCapEff:\t0000000800000000\n"),
+            format!("{ids}CapPrm:\t0000000000800000\nCapEff:\t0\n"),
+            ids.replace("20 20 20 20", "20 20 42 20"),
+        ] {
+            fs::write(one.join("status"), status).unwrap();
+            assert_eq!(look().unwrap(), None);
+        }
+        symlink(folder.path().join("notes"), one.join("fd/4")).unwrap();
+        assert_eq!(look().unwrap().as_deref(), Some("helper"));
+        fs::remove_file(one.join("fd/4")).unwrap();
+        fs::write(one.join("status"), format!("{ids}CapPrm:\t0\n")).unwrap();
+        assert_eq!(look().unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        fs::remove_file(one.join("status")).unwrap();
+        assert_eq!(look().unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
