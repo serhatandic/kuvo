@@ -160,7 +160,9 @@ async fn each_agent_is_told_on_what_comes_without_the_person_and_the_chat_never_
         // While a turn of the person's own runs, a wake-up joins it.
         let ends = Arc::new(tokio::sync::Notify::new());
         stand.0.lock().unwrap().waits = Some(ends.clone());
-        send(Input::new(name(3), "Ship it".into(), Vec::new(), Delivery::Steer), 3, false).await;
+        let mut theirs = Input::new(name(3), "Ship it".into(), Vec::new(), Delivery::Steer);
+        theirs.metadata = json!({"kuvo": {"person": true}}).as_object().cloned();
+        send(theirs, 3, false).await;
         until("its turn runs", async || runs.running().contains(&id)).await;
         send(wake_up(&name(4), "1800000000-Abe"), 4, false).await;
         stand.0.lock().unwrap().waits = None;
