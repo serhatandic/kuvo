@@ -445,6 +445,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       format: 1, install: "a".repeat(32), key: "b".repeat(32), draft: { message: "Unsent feedback" },
     }));
     write(path.join(home, "run/tray.json"), JSON.stringify({ version: 1, enabled: false }));
+    write(path.join(home, "run/at-computer.json"), JSON.stringify({ v: 1, own: { state: "away", since: 1790000000000 }, others: {} }));
     // The resident wrote these for ses_golden. Renew the timestamps in the private
     // copy so the proposal is still waiting (three days) and Undo is live (30 days).
     const [pending, undo] = ["prp_h4bVZXbVg45T.json", "und_Pp7DK4HyGjUX.json"].map(file => {
