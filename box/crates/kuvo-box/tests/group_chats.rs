@@ -1207,6 +1207,67 @@ async fn a_turn_taken_back_before_it_began_leaves_nothing_watching_its_conversat
     .await
     .unwrap();
 }
+
+// The member moved to Studio before Atlas heard of the turn it was given.
+#[tokio::test]
+async fn a_turn_its_computer_never_got_ends_when_its_member_moves() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (a, b, relay) = pair(true).await;
+        let (studio, atlas) = (a.group_chats.here(), b.group_chats.here());
+        let grant = a.asks(MemberId::Session("ses_neon".into()), atlas.clone()).await;
+        let page = ReadPage {
+            name: None, group_chat: grant.key.group_chat.clone(), revision: grant.key.revision, state: GroupChatState::Discussing,
+            purpose: None, members: vec![], points: vec![], question: None, eligible: vec![], requests: vec![],
+            messages: vec![], through: 1, more: false, result: None,
+        };
+        a.script.store.save_journal(&PeerJournal {
+            kuvo: 2, peer: atlas, direction: Direction::Outgoing, digest: "turn".into(), acknowledged: false,
+            mail: GroupChatMail { kuvo: 1, delivery: "q_turn".into(), body: MailKind::Grant { grant: grant.clone(), page } },
+        }).unwrap();
+        a.holds(RecordScope::Session, "ses_neon").await;
+        b.holds(RecordScope::Bot, "bot_gone").await;
+        let mut reader = a.resident.reader();
+        while !reader.view().owner_of(RecordScope::Session, "ses_neon", reader.now()).is_some_and(|owner| owner.local) {
+            reader.changed().await.unwrap();
+        }
+        assert_eq!(a.group_chats.here(), studio);
+        let a = a.reopen().await;
+        let mut chat = a.script.watch(&grant.key.group_chat).unwrap();
+        chat.wait_for(|chat| chat.grant.is_none()).await.unwrap();
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
+// Atlas had taken the turn in, then it was removed from the setup.
+#[tokio::test]
+async fn a_turn_ends_when_the_computer_that_has_it_leaves() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (a, mut b, relay) = pair(true).await;
+        b.script.busy.send_replace(true);
+        let grant = a.asks(MemberId::Session("ses_neon".into()), b.group_chats.here()).await;
+        let chat = Arc::new(a.script.store.load(&grant.key.group_chat.id).unwrap());
+        let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
+        let turn = Delivery { id: "turn".into(), effect: Effect::Prompt(grant.clone()), status: DeliveryStatus::Pending, reason: None };
+        dispatch.deliver(chat, turn).await.unwrap();
+        b.prompts.recv().await.unwrap();
+        let sent = || a.script.store.journals().unwrap().into_iter().any(|j| matches!(j.mail.body, MailKind::Grant { .. }) && j.acknowledged);
+        while !sent() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut watched = a.script.watch(&grant.key.group_chat).unwrap();
+        assert!(watched.borrow().grant.is_some());
+        let alone = Roster { members: vec![], ..(*a.resident.reader().view().roster).clone() };
+        let rosters = tokio::sync::watch::channel(Some(Arc::new(alone))).0;
+        a.resident.follow_setup_roster(rosters.subscribe()).await;
+        watched.wait_for(|chat| chat.grant.is_none()).await.unwrap();
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
 // The version before kept no start and no last message with a turn it had yet to send.
 #[tokio::test]
 async fn a_turn_still_on_its_way_at_the_update_is_sent_all_the_same() {

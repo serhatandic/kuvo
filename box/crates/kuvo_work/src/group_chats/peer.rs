@@ -219,7 +219,7 @@ impl GroupChats {
             let pending = b
                 .sent
                 .values()
-                .filter(|j| !j.acknowledged)
+                .filter(|j| !j.acknowledged || matches!(j.mail.body, MailKind::Grant { .. }))
                 .map(|j| (j.peer.clone(), j.mail.clone()))
                 .collect::<Vec<_>>();
             let grants = b
@@ -240,6 +240,7 @@ impl GroupChats {
                 .collect::<Vec<_>>();
             (pending, grants)
         };
+        pending.retain(|(peer, mail)| !self.acknowledged(peer, mail) || self.gives_live_turn(mail));
         // The sealed request is the inbox. A missing final reply means the
         // receiving computer still owes work, even after sending Queued.
         let inbox = {
@@ -336,6 +337,20 @@ impl GroupChats {
         Ok(())
     }
 
+    fn acknowledged(&self, peer: &str, mail: &GroupChatMail) -> bool {
+        let key = (peer.to_owned(), mail.delivery.clone());
+        self.0.network.book.lock().unwrap().sent.get(&key).is_some_and(|j| j.acknowledged)
+    }
+
+    /// Whether this mail gives a turn that the chat still waits for.
+    fn gives_live_turn(&self, mail: &GroupChatMail) -> bool {
+        let MailKind::Grant { grant, .. } = &mail.body else { return false };
+        self.0
+            .actor
+            .watch(&grant.key.group_chat)
+            .is_ok_and(|rx| rx.borrow().grant.as_ref().is_some_and(|g| g.key == grant.key))
+    }
+
     fn retry(&self, peer: String, mail: GroupChatMail) {
         let key = (peer.clone(), mail.delivery.clone());
         if !self
@@ -358,6 +373,8 @@ impl GroupChats {
             loop {
                 let Some(inner) = weak.upgrade() else { break };
                 let group_chats = GroupChats(inner);
+                // Its computer keeps a turn until it says how that turn went.
+                let live = group_chats.gives_live_turn(&mail);
                 let (done, blocked) = {
                     let b = group_chats.0.network.book.lock().unwrap();
                     let done = b.sent.get(&key).is_none_or(|j| j.acknowledged);
@@ -368,17 +385,27 @@ impl GroupChats {
                         });
                     (done, blocked)
                 };
-                if done {
+                if done && !live {
                     break;
                 }
-                let connected = group_chats
-                    .computer(&peer)
-                    .is_ok_and(|c| c.freshness == Freshness::Fresh);
+                let computer = group_chats.computer(&peer);
+                if live
+                    && let MailKind::Grant { grant, .. } = &mail.body
+                    && matches!(computer, Err(GroupChatError::Missing))
+                {
+                    // It left, so it never says how that turn went.
+                    let settled = Command::Settled { key: grant.key.clone(), outcome: Settlement::Unavailable };
+                    if group_chats.submit(grant.key.group_chat.clone(), settled).await.is_ok() {
+                        let _ = group_chats.mark_sent(&key);
+                        break;
+                    }
+                }
+                let connected = computer.is_ok_and(|c| c.freshness == Freshness::Fresh);
                 if !connected {
                     next = None;
                     delay = INITIAL_RETRY;
                 }
-                if connected && !blocked && next.is_none() {
+                if connected && !blocked && !done && next.is_none() {
                     if let MailKind::Invite { invitation } | MailKind::Start { invitation, .. } =
                         &mail.body
                         && group_chats.0.actor.watch(&invitation.group_chat).is_ok_and(|rx| {
@@ -391,21 +418,14 @@ impl GroupChats {
                         let _ = group_chats.mark_sent(&key);
                         break;
                     }
-                    if let MailKind::Grant { grant, .. } = &mail.body
-                        && (view::owner(&reader, &grant.key.member)
-                                .is_ok_and(|owner| owner != peer)
-                            || group_chats
-                                .0
-                                .actor
-                                .watch(&grant.key.group_chat)
-                                .is_ok_and(|rx| rx.borrow().grant.as_ref().is_none_or(|g| g.key != grant.key)))
-                    {
+                    if matches!(mail.body, MailKind::Grant { .. }) && !live {
                         let _ = group_chats.mark_sent(&key);
                         break;
                     }
                     let allowed = match &mail.body {
+                        // The computer it was given to ends it, also when its member has moved.
                         MailKind::Grant { grant, .. } => {
-                            group_chats.require_owner(&grant.key.member, &peer)
+                            view::owner(&reader, &grant.key.member).map(drop)
                         }
                         MailKind::Invite { invitation } => {
                             group_chats.require_owner(&invitation.member, &peer)
