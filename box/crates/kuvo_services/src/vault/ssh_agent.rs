@@ -4,7 +4,7 @@
 use kuvo_os::{
     process::{ProcessIdentity, ProcessState},
     timer_fires::{self, Timer},
-    watch::{Options, WatchHub},
+    watch::{Options, Subscription, WatchHub},
 };
 use kuvo_store::vault_ssh::{self, Registration};
 use std::{
@@ -48,13 +48,18 @@ impl Agents {
         let notes = vault_ssh::notes(home);
         kuvo_store::files::create_private_dirs(&notes)?;
         let sockets = Folder::new(home)?;
-        let watches = WatchHub::default();
-        let mut changes = watches.subscribe(&notes, Options::default()).await?;
         let marker = home.join("run/ssh-agents-ready");
         let process = ProcessIdentity::read(std::process::id())?
             .ok_or_else(|| io::Error::other("Cannot identify the vault resident"))?;
         kuvo_store::files::write_secret(&marker, &serde_json::to_vec(&process)?)?;
+        let unwatched = marker.clone();
         let task = tokio::spawn(async move {
+            // (Nothing that starts with this waits for the watch. It begins with a look, which finds
+            // what was registered meanwhile.)
+            let watches = WatchHub::default();
+            let watching = watches.subscribe(&notes, Options::default());
+            tokio::pin!(watching);
+            let mut changes: Option<Subscription> = None;
             let mut agents = HashMap::new();
             let mut exits = HashMap::new();
             let activity = Arc::new(Notify::new());
@@ -72,7 +77,18 @@ impl Agents {
                         Some(at) => timer_fires::sleep_until(Timer::VaultSshAgents, at).await,
                         None => std::future::pending().await,
                     } } => {}
-                    event = changes.recv() => if event.is_none() { break; },
+                    watch = &mut watching, if changes.is_none() => match watch {
+                        Ok(watch) => changes = Some(watch),
+                        Err(error) => {
+                            eprintln!("The vault's SSH agents couldn't start: {error}");
+                            let _ = kuvo_store::files::remove_file_synced(&unwatched);
+                            break;
+                        }
+                    },
+                    event = async { match &mut changes {
+                        Some(changes) => changes.recv().await,
+                        None => std::future::pending().await,
+                    } } => if event.is_none() { break; },
                     _ = activity.notified() => {},
                 }
                 let _ = &watches;

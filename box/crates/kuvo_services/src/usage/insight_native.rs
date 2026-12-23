@@ -69,6 +69,7 @@ impl Service {
         let now = kuvo_store::now_ms();
         let mut affected;
         let mut changed = false;
+        let whole = matches!(change, native_index::Change::Scan(_));
         match change {
             native_index::Change::Roster(roots) => {
                 let _gate = self.hold();
@@ -126,6 +127,13 @@ impl Service {
                 affected = sessions;
                 changed = dirty;
             }
+        }
+        if whole || changed {
+            let _gate = self.hold();
+            native_index::keep_observations(
+                &mut self.open()?,
+                &mut self.native_observations.lock().expect("native usage observations"),
+            )?;
         }
         changed |= self.reconcile_native(affected, now)?;
         if changed {
