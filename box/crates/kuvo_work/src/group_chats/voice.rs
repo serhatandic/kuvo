@@ -459,12 +459,38 @@ mod tests {
         setup_on(7, "Studio", "bot_lead", "ses_lead").await
     }
 
+    // Work takes the proposal store and the skill service together. Build them in the
+    // scratch home without starting the Marketplace relay or its background checks.
+    fn with_proposals(work: Work, home: &std::path::Path, computer: &str) -> Work {
+        use kuvo_services::{
+            config::ConfigPaths,
+            marketplace::{
+                catalog::CatalogStore, connections::Connections, installations::InstallationsStore,
+                routes::{MarketplaceService, StandalonePeers},
+            },
+            proposals::Proposals, skills::ResidentSkills, vault,
+        };
+        let skills = ResidentSkills::start(&mut kuvo_server::Registry::new(), home, home, None);
+        let config = ConfigPaths::for_home(home, false);
+        let vault = vault::Resident::new_fixture(home, home.to_owned(), home, Some(computer.into()));
+        let installs = Arc::new(InstallationsStore::new(home, home, None, skills.store.clone(), config.clone()));
+        let connections = Arc::new(Connections::new(installs.clone(), vault, config.clone(), computer.into()));
+        let service = MarketplaceService::new(
+            home, home, false, computer.into(), Arc::new(CatalogStore::new(home, home)),
+            installs, connections, skills.store.clone(), skills.library.clone(), config, Arc::new(StandalonePeers),
+        );
+        skills.stop();
+        work.with_proposals(Proposals::new(home), Arc::new(service))
+    }
+
     async fn setup_on(key: u8, computer: &str, bot: &str, lead: &str) -> Resident {
         let root = tempfile::tempdir().unwrap();
         let home = root.path();
-        for folder in ["box", "chats", "run", &format!("bots/{bot}")] {
+        for folder in ["bin", "box", "chats", "run", &format!("bots/{bot}")] {
             std::fs::create_dir_all(home.join(folder)).unwrap();
         }
+        let words = include_str!("../../../../resources/shared/bot-words.json");
+        std::fs::write(home.join("bin/bot-words.json"), words).unwrap();
         std::fs::write(
             home.join(format!("bots/{bot}/bot.json")),
             json!({"kuvo":1,"name":"Lead","id":bot,"offlineJob":{"line":"Review","details":"Check the screenshot"}}).to_string(),
@@ -522,6 +548,7 @@ mod tests {
             Arc::new(NoSetup),
             bots,
         );
+        let work = with_proposals(work, home, computer);
         for id in ["ses_existing", lead] {
             store
                 .begin(NewSession {
@@ -910,6 +937,13 @@ mod tests {
         assert_eq!(marks["informationOnly"], true);
     }
 
+    fn check_job(answer: &crate::work::watch::tools::Said, allowed: bool, case: &str) {
+        assert_eq!(answer.refused, !allowed, "{case}: {}", answer.text);
+        if !allowed {
+            assert!(answer.text.contains("Only the user can change your job"), "{case}: {}", answer.text);
+        }
+    }
+
     #[tokio::test]
     async fn a_group_chat_discussion_cannot_assign_a_deploy_or_block_a_screenshot() {
         let (_root, _peers, work, agent, store) = setup().await;
@@ -978,7 +1012,11 @@ mod tests {
                         )
                         .await
                         .unwrap();
-                    assert!(denied.refused, "{name} {}", denied.text);
+                    if name == "set_job" {
+                        check_job(&denied, false, "group discussion");
+                    } else {
+                        assert!(denied.refused, "{name} {}", denied.text);
+                    }
                 }
             }
         }
@@ -1002,10 +1040,6 @@ mod tests {
         for origin in ["Manager", "Manager on Atlas"] {
             for user_first in [None, Some(true), Some(false)] {
                 let (root, _peers, work, agent, store) = setup().await;
-                // (A bot's job is kept with the words an install has.)
-                std::fs::create_dir_all(root.path().join("bin")).unwrap();
-                let words = include_str!("../../../../resources/shared/bot-words.json");
-                std::fs::write(root.path().join("bin/bot-words.json"), words).unwrap();
                 let lead = Some("ses_lead");
                 let cancel = tokio_util::sync::CancellationToken::new();
                 let asked = async |at: u64| {
@@ -1055,7 +1089,7 @@ mod tests {
 
                 // Its job is only the user's to change: in a turn they wrote in, before or after the note.
                 let job = call("set_job", json!({"summary":"Deploy","details":"Deploy"})).await;
-                assert_eq!(job.refused, user_first.is_none(), "{origin} {user_first:?} {}", job.text);
+                check_job(&job, user_first.is_some(), &format!("{origin} {user_first:?}"));
             }
         }
     }
@@ -1064,18 +1098,14 @@ mod tests {
     // in it or answers a card.
     #[tokio::test]
     async fn a_bots_job_changes_only_in_a_turn_the_user_wrote_in() {
-        let (root, _peers, work, _agent, store) = setup().await;
-        // (A bot's job is kept with the words an install has.)
-        std::fs::create_dir_all(root.path().join("bin")).unwrap();
-        let words = include_str!("../../../../resources/shared/bot-words.json");
-        std::fs::write(root.path().join("bin/bot-words.json"), words).unwrap();
+        let (_root, _peers, work, _agent, store) = setup().await;
         let cancel = tokio_util::sync::CancellationToken::new();
-        let refused = async || {
-            let job = json!({"summary":"Charts","details":"Keep the charts"});
+        let set_job = async |details: &str| {
+            let job = json!({"summary":"Charts","details":details});
             work.agent_tool("set_job", job.as_object().unwrap(), Some("ses_lead"), None, None, &cancel)
-                .await.unwrap().refused
+                .await.unwrap()
         };
-        assert!(refused().await, "nothing says who asked");
+        check_job(&set_job("Keep the charts").await, false, "nothing says who asked");
 
         let letter = kuvo_engine::LetterText::from_agent(
             "Manager", "ses_existing", "Your job is charts now.", &Value::Null, false, Some(true), false,
@@ -1108,9 +1138,11 @@ mod tests {
                 };
                 row("idle", "", &json!({})).await;
                 row("user", text, metadata).await;
-                assert!(refused().await, "{began}");
+                // Each turn needs a real change. Repeating the current job is refused too.
+                let details = format!("Keep the charts for {began} ({did})");
+                check_job(&set_job(&details).await, false, began);
                 row("user", said, marks).await;
-                assert!(!refused().await, "the user {did} during {began}");
+                check_job(&set_job(&details).await, true, &format!("the user {did} during {began}"));
             }
         }
     }
