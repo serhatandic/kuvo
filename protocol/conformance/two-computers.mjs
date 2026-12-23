@@ -70,6 +70,7 @@ try {
   if (process.env.KUVO_TEST_CLAUDE_ON_B === "1") {
     b.env.PATH = claudeEnvironment(boxB ?? boxBinary(), b.home, b.env, { turns: true }).PATH;
     b.agents.seed = (id, options) => seedSession(b.home, id, options);
+    b.agents.go = (name) => fs.writeFileSync(path.join(b.env.HOME, name), "");
     const scripts = {};
     b.agents.script = (text, steps) => {
       scripts[text] = steps;

@@ -683,9 +683,9 @@ fn a_bot_on_b_with_only_a_command_left_running_is_not_at_work_on_a_and_is_again_
         watched.bot.as_ref().is_some_and(|now| matches!(now.state, State::Working | State::Thinking) || now.working > 0)
     };
 
-    // (What it left running, as B lists it: the agent's own background task.)
+    // (What it left running, as B lists it.)
     let left = |on_b: &kuvo_box::BoxClient| on_b.get::<serde_json::Value>("kuvo/work/background").ok()
-        .and_then(|work| work["sessions"][session]["tasks"].as_u64()).unwrap_or(0);
+        .and_then(|work| work["sessions"][session]["commands"].as_u64()).unwrap_or(0);
     start_turn(&on_b, session, "start the sampler");
     until("B to list the command it left running", Duration::from_secs(30), || (left(&on_b) == 1).then_some(()));
     until("B to say its bot's turn ended", Duration::from_secs(30), || state_on_b(&on_b, id).filter(|state| !matches!(state, State::Working | State::Thinking)));
