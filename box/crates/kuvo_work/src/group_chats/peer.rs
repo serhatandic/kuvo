@@ -563,11 +563,16 @@ impl GroupChats {
         let weak = Arc::downgrade(&self.0);
         let voice = self.0.voice.clone();
         tokio::spawn(async move {
-            let outcome = noting_limits(&weak, &voice, &key, voice.follow(key.clone()))
-                .await
-                .unwrap_or(Settlement::Failed);
+            let ended = tokio::select! {
+                ended = noting_limits(&weak, &voice, &key, voice.follow(key.clone())) => Some(ended.unwrap_or(Settlement::Failed)),
+                _ = taken_back(&weak, &key) => None,
+            };
             let Some(inner) = weak.upgrade() else { return };
             let group_chats = GroupChats(inner);
+            let Some(outcome) = ended else {
+                group_chats.0.network.book.lock().unwrap().following.remove(&id);
+                return;
+            };
             if key.group_chat.host == group_chats.here() {
                 let _ = group_chats
                     .submit(key.group_chat.clone(), Command::Settled { key, outcome })
@@ -695,7 +700,7 @@ impl GroupChats {
             } else {
                 self.0.store.save_journal(&entry)?;
                 b.received.insert(key.clone(), entry);
-                if matches!(mail.body, MailKind::Result { .. }) {
+                if matches!(mail.body, MailKind::Result { .. } | MailKind::Cancel { .. }) {
                     self.0.network.changed.send_replace(());
                 }
             }
@@ -984,8 +989,12 @@ impl GroupChats {
                 if cancelled(&self.0.network.book.lock().unwrap(), key) {
                     return Err(GroupChatError::Conflict);
                 }
-                self.noting_limits(key, self.0.voice.prompt(grant.clone(), page.clone())).await?;
-                if cancelled(&self.0.network.book.lock().unwrap(), key) {
+                let chats = Arc::downgrade(&self.0);
+                let begun = tokio::select! {
+                    begun = self.noting_limits(key, self.0.voice.prompt(grant.clone(), page.clone())) => Some(begun?),
+                    _ = taken_back(&chats, key) => None,
+                };
+                if begun.is_none() || cancelled(&self.0.network.book.lock().unwrap(), key) {
                     self.0.voice.cancel(key.clone()).await?;
                     return Err(GroupChatError::Conflict);
                 }
@@ -1090,6 +1099,23 @@ async fn noting_limits<T>(
         readable = GroupChats(inner).say_limit(key, n, limit.clone()).await.is_ok();
         was = limit;
     }
+}
+/// Ends once the chat no longer waits for that turn: whatever happens in its conversation then is
+/// no longer the chat's to watch.
+async fn taken_back(chats: &std::sync::Weak<service::Inner>, key: &GrantKey) {
+    let Some(chats) = chats.upgrade().map(GroupChats) else { return };
+    if key.group_chat.host == chats.here() {
+        let Ok(mut chat) = chats.0.actor.watch(&key.group_chat) else { return };
+        drop(chats);
+        let _ = chat.wait_for(|chat| chat.grant.as_ref().is_none_or(|g| g.key != *key)).await;
+        return;
+    }
+    let mut changed = chats.0.network.changed.subscribe();
+    let weak = Arc::downgrade(&chats.0);
+    drop(chats);
+    while weak.upgrade().is_some_and(|inner| !cancelled(&inner.network.book.lock().unwrap(), key))
+        && changed.changed().await.is_ok()
+    {}
 }
 const INITIAL_RETRY: Duration = Duration::from_secs(15);
 const MAX_RETRY: Duration = Duration::from_secs(300);

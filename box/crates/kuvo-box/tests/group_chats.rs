@@ -71,6 +71,8 @@ impl Side {
             dispatch: Mutex::default(),
             prompts: tx,
             busy: watch::channel(false).0,
+            waiting: watch::channel(0).0,
+            limit: watch::channel(None).0,
         });
         let group_chats = GroupChats::open(
             resident.reader(),
@@ -233,6 +235,9 @@ async fn pair(enabled: bool) -> (Side, Side, tokio::task::JoinHandle<()>) {
 
 struct Script {
     busy: watch::Sender<bool>,
+    /// Prompts it still waits to see in a conversation.
+    waiting: watch::Sender<usize>,
+    limit: watch::Sender<Option<Limit>>,
     saved: Mutex<Option<watch::Sender<Arc<GroupChat>>>>,
     store: Arc<Store>,
     dispatch: Mutex<Option<Arc<dyn Dispatch>>>,
@@ -267,6 +272,14 @@ impl Voice for Script {
     }
     fn prompt(&self, g: Grant, p: ReadPage) -> Pending<'_, ()> {
         Box::pin(async move {
+            struct Waits<'a>(&'a watch::Sender<usize>);
+            impl Drop for Waits<'_> {
+                fn drop(&mut self) {
+                    self.0.send_modify(|n| *n -= 1);
+                }
+            }
+            self.waiting.send_modify(|n| *n += 1);
+            let _waits = Waits(&self.waiting);
             let mut busy = self.busy.subscribe();
             self.prompts.send((g, p)).unwrap();
             let _ready = busy.wait_for(|held| !held).await.unwrap();
@@ -275,6 +288,9 @@ impl Voice for Script {
     }
     fn follow(&self, _: GrantKey) -> Pending<'_, Settlement> {
         Box::pin(std::future::pending())
+    }
+    fn limited(&self, _: GrantKey, was: Option<Limit>) -> Pending<'_, Option<Limit>> {
+        Box::pin(async move { Ok(self.limit.subscribe().wait_for(|now| *now != was).await.unwrap().clone()) })
     }
     fn cancel(&self, _: GrantKey) -> Pending<'_, ()> {
         Box::pin(async { Ok(()) })
@@ -1166,6 +1182,31 @@ async fn an_answer_kept_while_its_host_was_away_arrives_before_the_end_of_its_tu
     .unwrap();
 }
 
+#[tokio::test]
+async fn a_turn_taken_back_before_it_began_leaves_nothing_watching_its_conversation() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (a, mut b, relay) = pair(true).await;
+        b.script.busy.send_replace(true);
+        let grant = a.asks(MemberId::Session("ses_neon".into()), b.group_chats.here()).await;
+        let chat = Arc::new(a.script.store.load(&grant.key.group_chat.id).unwrap());
+        let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
+        let delivery = |id: &str, effect| Delivery { id: id.into(), effect, status: DeliveryStatus::Pending, reason: None };
+        dispatch.deliver(chat.clone(), delivery("turn", Effect::Prompt(grant.clone()))).await.unwrap();
+        assert_eq!(b.prompts.recv().await.unwrap().0, grant);
+        assert_eq!(*b.script.waiting.borrow(), 1);
+        let _ = tokio::time::timeout(Duration::from_secs(2), dispatch.deliver(chat, delivery("cancel_turn", Effect::Cancel(grant.key.clone())))).await;
+        let mut waiting = b.script.waiting.subscribe();
+        let gone = tokio::time::timeout(Duration::from_secs(5), waiting.wait_for(|n| *n == 0)).await;
+        assert!(gone.is_ok(), "it still waits for a prompt that was withdrawn");
+        b.script.limit.send_replace(Some(Limit { until: None }));
+        drop(b.group_chats.detail(grant.key.group_chat.clone(), 0).await.unwrap());
+        let said = b.script.store.journals().unwrap().into_iter().any(|j| matches!(j.mail.body, MailKind::Limited { .. }));
+        assert!(!said, "a stopped chat was told of a limit");
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
 // The version before kept no start and no last message with a turn it had yet to send.
 #[tokio::test]
 async fn a_turn_still_on_its_way_at_the_update_is_sent_all_the_same() {
