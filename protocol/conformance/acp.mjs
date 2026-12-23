@@ -454,6 +454,14 @@ export function agentsOn(home, env) {
     sent: (method) => agents.heard().filter((line) => line.message?.method === method).map((line) => line.message),
     /** The words of each prompt the agent was handed, in order. */
     prompts: () => agents.sent("session/prompt").map((message) => message.params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n")),
+    /** New input in acceptance order. A prompt can quote earlier messages before its own.
+     * Count accepted interjections once, excluding refused attempts and their later playback. */
+    inputs: () => agents.heard().flatMap(({ message, interjected }) => {
+      if (interjected) return [interjected.text];
+      if (message?.method !== "session/prompt") return [];
+      const text = message.params.prompt.filter(part => part.type === "text").map(part => part.text).join("\n");
+      return [text.split("\n\nUser message:\n").at(-1)];
+    }),
     /** Record the queue links exactly when a prompt reaches the agent, before it does any work. */
     observeQueuePrompts: folder => write(path.join(root, "acp-observe-queue.json"), JSON.stringify(folder)),
     // A real turn on the stand-in agent, held at a tool call until the test releases it.

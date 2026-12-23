@@ -420,7 +420,8 @@ impl RenderOnce for AskFrame {
     }
 }
 
-fn waits_mark(selector: String, cx: &App) -> AnyElement {
+/// Something waits for the person: the same mark on its card and where it came from.
+pub fn waits_mark(selector: String, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     div()
         .debug_selector(move || selector)

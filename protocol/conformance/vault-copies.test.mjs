@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
 import { boxBinary, relayAddress, until } from "./adapter.mjs";
-import { hasWire, relayDesktop } from "./paired.mjs";
+import { hasWire, loadWire, relayDesktop } from "./paired.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 
 const VAULT = "kuvo/vault";
@@ -32,7 +32,34 @@ async function same(ask, id, value) {
   const answer = await ask("POST", `${VAULT}/items/${id}/same`, { values: { password: value } }, header);
   return answer.status === 200 && answer.json.same === true;
 }
-async function connect(t, bench, main, primary, name, old, { mainHears = true } = {}) {
+// Deliver the new member's catalogue vote and private item proposal before its
+// feature announcement. Leave every other part of the actual join in place.
+async function holdAnnouncement(relay, main, other) {
+  const wire = await loadWire(main.home, main.env);
+  const link = computer => JSON.parse(fs.readFileSync(path.join(computer.home, "run/link.json")));
+  const source = link(other), destination = link(main);
+  const address = link => relayAddress(Buffer.from(link.secret, "base64url"));
+  const secret = Buffer.from(destination.key, "base64url");
+  const key = wire.publicOf(Buffer.from(source.key, "base64url"));
+  const held = [];
+  let arrivals = 0;
+  const release = relay.intercept(address(source), address(destination), packet => {
+    const frame = wire.readFrame(packet.payload);
+    if (frame?.kind !== wire.Frame.mail) return false;
+    const mail = JSON.parse(wire.openOneWay(frame.body, secret, key).payload);
+    if (mail.vaultCopies) arrivals++;
+    if (!mail.agents) return false;
+    held.push(packet);
+    return true;
+  });
+  return async () => {
+    await until(() => arrivals >= 2 && held.length, "The member never sent its first Vault mail.");
+    release();
+    for (const packet of held) relay.replay(packet);
+  };
+}
+
+async function connect(t, bench, main, primary, name, old, { mainHears = true, lateAnnouncement = false } = {}) {
   const other = await bench.computer(name);
   if (old) {
     const process = other.start();
@@ -46,8 +73,10 @@ async function connect(t, bench, main, primary, name, old, { mainHears = true } 
   await until(() => bench.leases.leaseFor(current.setup), "main never claimed its lease", 30000);
   const joined = await other.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
+  const announce = lateAnnouncement && hasWire() ? await holdAnnouncement(bench.relay, main, other) : null;
   const process = other.start();
   const ask = other.connect(await process.ready());
+  await announce?.();
   const key = (await ask("GET", "kuvo/setup")).json.you.key;
   // (A main older than beta.61 reads at most 300 feature names, fewer than a box announces now, so
   // it never hears a member's: there only the member's hearing is waited for.)
@@ -87,7 +116,8 @@ test("a joining computer checks new names against the main's older items before 
   main.key = (await primary("GET", "kuvo/setup")).json.you.key;
   const first = await add(primary, "First", secret("first"));
   const existing = await add(primary, "Existing", secret("original"));
-  const member = await connect(t, fixture, main, primary, "Desk", { name: "Desk item", value: secret("private"), onlyHere: true });
+  const member = await connect(t, fixture, main, primary, "Desk",
+    { name: "Desk item", value: secret("private"), onlyHere: true }, { lateAnnouncement: true });
   const conflict = await member.ask("POST", VAULT + "/items", item("Existing", secret("other")), header);
   assert.equal(conflict.status, 409);
   const local = await listed(member.ask);

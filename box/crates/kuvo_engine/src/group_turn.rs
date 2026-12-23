@@ -41,6 +41,8 @@ fn start_row(rows: &[Value]) -> Option<&Value> {
     start
 }
 
+pub use kuvo_store::message_origin::goes_on;
+
 /// The first message of the turn under way at `at` (ms) in `rows` (newest first): the turns that
 /// ended before it, and those begun after its end, aren't it. None when its start is out of reach.
 fn start_at(rows: &[Value], at: u64, whole: bool) -> Option<&Value> {
@@ -127,7 +129,7 @@ pub trait GroupAnswers: Send + Sync {
 // delegate. An information-only letter is no discussion: it holds nothing back.
 fn discusses(row: &Value) -> bool {
     let marks = &row["metadata"]["kuvo"];
-    row["type"] == "user" && (marks["groupChatGrant"].is_object()
+    row["type"] == "user" && (marks["groupChatGrant"].is_object() || marks["groupResult"].is_object()
         || (group_of_row(row).is_some() && marks["groupWork"] != true))
 }
 
@@ -180,6 +182,7 @@ impl Engine {
 
     /// Delivered prompts in this turn, newest first. An assistant step can
     /// outlive many pages. Fail closed if we lose the beginning of the turn.
+    /// One that went on after a usage limit is read back to where it began.
     pub async fn turn_prompts(&self, session: &str) -> Option<Vec<Value>> {
         let source = self.agent_source()?;
         let mut rows = source.recent(session, READ).await.ok()?;
@@ -189,6 +192,10 @@ impl Engine {
             let before = rows.last().and_then(|row| row["id"].as_str()).map(str::to_owned);
             for row in rows {
                 if row["type"] == "idle" {
+                    if row["outcome"] == "failed" && prompts.last().is_some_and(goes_on) {
+                        prompts.pop();
+                        continue;
+                    }
                     return Some(prompts);
                 }
                 if row["type"] == "user" && (row["delivery"] != "queue" || group_of_row(&row).is_some()) {

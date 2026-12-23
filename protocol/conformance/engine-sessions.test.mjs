@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { assertPrompts, firstTold, isolatedEnv, openLine, readJSON, request, until, write } from "./adapter.mjs";
+import { assertPrompts, firstTold, isolatedEnv, openLine, readJSON, request, until, withoutPersonLine, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
@@ -1737,7 +1737,7 @@ test("Undo keeps a held draft first with its full text, author and display words
   assert.deepEqual(back.json.waiting.map(row => [row.id, row.text, row.from]), [[id, words, "Ada"]]);
   assert.equal((await call("POST", route + "/resume")).status, 200);
   await until(() => here.agents.prompts().length === 3, () => "Not both went: " + JSON.stringify(here.agents.prompts()), 30000);
-  assertPrompts(here.agents.prompts(), ["Keep busy", text, "Later."]);
+  assertPrompts(here.agents.prompts().map(withoutPersonLine), ["Keep busy", text, "Later."]);
 });
 
 test("a message removed while on its way can be taken back when it arrives", { timeout: 45000 }, async t => {
@@ -1950,7 +1950,7 @@ test("a send keeps what the user wrote and the parts that went with it", { timeo
 
 test("the line shows a reordered queue and its selected message goes first without cutting off work", { timeout: 60000 }, async t => {
   const id = "ses_reorder";
-  // The resident waits for this prompt to end naturally before passing the selected message to Grok.
+  // Send Now can join the running turn without stopping it.
   const { here } = await onAgents(t, "engine-reorder", [[id, { title: "Reorder" }]], { start: false });
   here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }, said("Finished naturally")]);
   const record = await here.start().ready();
@@ -1984,10 +1984,15 @@ test("the line shows a reordered queue and its selected message goes first witho
     assert.deepEqual(now.json.waiting.map(row => [row.id, row.from, row.text]), [[letter.id, "Ada", letter.words]]);
     assertPrompts(here.agents.prompts(), ["Keep busy"]);
     assert.equal(here.agents.sent("session/cancel").length, 0);
+    await until(() => here.agents.heard().some(row => row.interjected?.interjectionId === "msg_C"),
+      "Send Now never reached the running agent.", 20000);
     here.agents.go("busy-done");
-    await until(() => here.agents.prompts().includes("msg_C"), "Send Now never reached the agent.", 20000);
+    await until(() => here.agents.heard().some(row => row.steeredInto?.interjectionId === "msg_C"),
+      "The agent never used the selected message.", 20000);
     assert.equal(here.agents.sent("session/cancel").length, 0);
-    assert.equal(here.agents.prompts()[1], "msg_C");
+    const inputs = here.agents.inputs();
+    assert.equal(inputs[1], "msg_C");
+    assert.equal(inputs.filter(text => text.includes("msg_C")).length, 1);
     assert.equal((await call("POST", at + "/queue/msg_missing/now")).status, 404);
   } finally {
     line.close();

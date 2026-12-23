@@ -14,7 +14,7 @@ const otherFile = process.env.KUVO_LEAD_BIN || releasedFixture("kuvo-link.js");
 const other = fs.existsSync(otherFile) ? boxBinary(otherFile) : null;
 const skip = !other ? "no other box (KUVO_LEAD_BIN)" : other.typescript && process.platform === "win32" ? "the TypeScript box doesn't run on native Windows" : false;
 const headers = { "x-kuvo-from": "app" };
-const heard = (agents, text) => agents.prompts().filter(prompt => prompt.includes(text)).length;
+const heard = (agents, text) => agents.inputs().filter(input => input.includes(text)).length;
 
 /** Two computers in one setup, the conversation on the owner's agent; `ownerOther`: the owner
  * runs the other box, else the listing computer does. */
@@ -29,7 +29,9 @@ async function pair(t, session, ownerOther) {
   const invitation = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
   assert.equal(invitation.status, 201, invitation.text);
   await until(() => leases.leaseFor(setup.json.setup), "The listing computer did not claim its setup.");
-  const joined = await owner.join(invitation.json.code);
+  // Bun 1.3.14 calls the old installer's onclose synchronously inside its success
+  // handler. Enroll with today's installer, then run the released resident as-is.
+  const joined = await owner.join(invitation.json.code, other.typescript ? { joinWith: boxBinary() } : {});
   assert.equal(joined.code, 0, joined.log);
   owner.agents.seed(session, { directory: owner.home });
   const target = owner.connect(await owner.start().ready());
@@ -60,10 +62,10 @@ async function delivers(t, ownerOther) {
     }, "A held message's receipt never settled.", 60000, 250);
     assert.equal(settled.status, "committed", JSON.stringify(settled));
   }
-  for (const said of [draft.text, text.words]) {
-    await until(() => heard(owner.agents, said) > 0, `"${said}" never reached the agent.`, 30000);
-    assert.equal(heard(owner.agents, said), 1, said);
-  }
+  const expected = [draft.text, text.words];
+  await until(() => expected.every(said => heard(owner.agents, said) > 0),
+    "Both held messages must reach the agent.", 30000);
+  for (const said of expected) assert.equal(heard(owner.agents, said), 1, said);
 }
 
 test("a message held here for a conversation on a computer still on the earlier Kuvo reaches it", { timeout: 180000, skip }, async t => {

@@ -71,6 +71,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - Use `limits::provider_stack` for the overlapping provider marks on a group of subagents.
 - `ring`: a share as a ring.
 - `WorkingLine`: the one line under a conversation while its agent works, in every kind of chat: the bot's face or the `Worker`'s provider logo, what its last step does or did (`LineWords`), how long once that's worth saying, and in a session its steps (`StepCount`). Where several may speak, `named` puts whose line it is before the words. It stays one row of one height. The face or logo nods once when a step finishes (`nods`), and nothing in it loops: at rest it asks for no frame. Words and pace are the box's (`activity.line`). A finished turn leaves only its `StepCount`. Pressed, the steps open right above the line, which stays where it is (`ChatListState::hold`); the reply over them isn't rearranged.
+- `MessageFace`, `MessageActions` and `bot_message_inset`: a message in a bot's own chat. Its face, still, where the message starts (`large()` over its name in an empty chat), its words set in beside it in line with the `WorkingLine`'s, and under them its time, Copy, Quote and Steps (`StepCount::small`), which show while it's pointed at, while its steps are open and while the keyboard is in them.
 - `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a line that opens a list above itself (`StepCount`), as `above()` (› folded, ⌃ open); a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects and sessions, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
 - `bot_row`: a bot or a group chat in the sidebar, a 40 px face (or two of its members') and its two lines. `bot_lines` lays those out: the name with a computer or a time beside it, and under them the subtitle with the status mark at its end.
@@ -105,7 +106,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Content
 
-- `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. Your own message sits on `colors.bubble`. For links of the app's own (from one note to another), parse with `parse_with` and give `.on_link`.
+- `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. `.quiet()` draws it small and muted, for what says more about the words above it. Your own message sits on `colors.bubble`. For links of the app's own (from one note to another), parse with `parse_with` and give `.on_link`.
 - `CodeBlock`: code, highlighted, numbered where asked, scrolling sideways.
 - `OutputWell`: a command's output in a sunken well.
 - `DiffView`: a file's changes. `.prose()` for words rather than code: lines wrap, with no line numbers.

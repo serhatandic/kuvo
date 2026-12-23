@@ -8,6 +8,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Bots keep a more useful memory: what they’d get wrong without it, not a log of what was said. When a bot’s memory has grown long, Kuvo asks the bot to tidy it along with its next message, and keeps a copy of it as it was first.
 - Agents fill their context more slowly. Bots on Claude Code start with about 5,000 tokens less, all agents are told to print only what they need, and when Kuvo’s instructions change, what no longer holds is named instead of repeated.
+- Adding a Vault item just after joining a setup no longer stalls while the computers exchange their lists.
+- Changing a setting here no longer briefly credits another computer or offers to undo its earlier change.
+- If adding a computer stops and you start work there, retrying now keeps that work in its own setup.
 - A bot’s face now shows only what the bot itself is doing. While only its sessions work, it rests, and “1 at work” with the green dot says so. A session that needs you still shows on its bot.
 - A dash, accented letter or emoji near a colon no longer stops a Codex reply. If Kuvo stops reading a reply, your next message can continue the same conversation.
 - If Kuvo restarts as Codex accepts an answer, the question and your answer stay together in the conversation.
@@ -27,6 +30,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A message an agent took just before it stopped, reached a limit or Kuvo restarted is no longer skipped: its next turn gets it. The same goes for a message to a Codex subagent.
 - When an agent reads a message you sent while it worked, the line that says what it’s doing starts over with that message: it no longer shows words, steps or time from the work before.
 - What Kuvo or another agent sends to a conversation never shows as your own message, also not for a moment while it’s on its way: it’s one line from whoever sent it.
+- A bot’s chat reads as a conversation now. Each message starts at the bot’s face, and a line over it says what started it: a wake-up, a command that ended, a session’s report. No line means it answers you. While a bot works there’s only the one line saying what it’s doing. What it did is under Steps, beside a message’s time, Copy and Quote. Sessions keep their steps line.
 - Your message also starts a new part of the chat: what the agent did before it folds into its own steps line, and what it does after goes into the next.
 - A message sent to Cursor during a long step is no longer sent twice.
 - If Kuvo can’t read a saved conversation, opening it no longer says it’s gone. Other conversations can still be found or confirmed missing.
@@ -35,6 +39,15 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - While an agent works, the line under its chat now says what it’s doing in plain words, like “Running the tests”, “Reading Settings.tsx” or “Waiting for a subagent: Check the relay”, for every agent. Once a step is done, it says what was done (“Ran the tests”) and stays there while the agent thinks. A step that failed says so. A time shows from 10 seconds on.
 - The bot’s face, or the agent’s logo, now nods once each time a step finishes. It no longer moves all the time. The face looks at the words while something runs, up while it thinks, and at you when it needs your answer. With Reduce Motion, only the words change.
 - A bot’s chat no longer counts its steps while it works. Group chats show only the kind of work on their own turn, such as “Reading files”. Names, commands and descriptions stay in the speaker’s chat, where the line also hides anything that looks like a credential.
+- Group chats stay open. After a result, a stop or an answer you can write again, and the chat goes on from what it knows. A later result comes under the first one, and both stay.
+- A group chat waits for whoever was asked, however long it takes, also while their computer is away. It used to skip them after 10 minutes. If you write meanwhile, they keep their turn and yours is next, and everyone you mention answers.
+- A group chat’s leader can’t write a result anymore while someone it needs wasn’t asked, a check still runs, or an objection has no answer. If someone doesn’t answer, the result says who is missing.
+- What a group chat’s result leaves to you is now asked over the message box, like any question: with what the bots suggest, or in your own words. Then it asks whether to hand out the work. Answer whenever you like. The result shows your answer, and the group hears it.
+- A group chat says who it waits for, since when and why, like a computer that’s offline or a usage limit. **Go On Without It** goes on without them. If the leader is missing, you choose who leads from here. In the list, a chat that only waits has no green dot.
+- What a group chat asks you is in the bell too, on every computer, also after you’ve left the chat. It opens the chat, and goes from every bell once it’s answered.
+- Whoever you mention in a group chat’s first message now answers first, before the leader plans.
+- A group chat hears how work went that stopped at a usage limit, once Kuvo has gone on with it. It used to call it failed right away and drop the work after it.
+- In a bot’s own chat, a group chat’s turn now says which group chat it’s for and gives no unread dot. The bot you asked tells you the group’s result there, once.
 - On a computer with many sessions, Kuvo no longer reads all of them again and again for Usage Insights. That kept one to two cores busy all day and slowed the whole computer. Each session is now read once after it changes. After this update, many of them are read one more time.
 - Kuvo connects sooner after it starts on a Mac whose disk is busy. It used to wait for macOS to start watching each of its folders, 20 seconds and more at times.
 - A new list of model prices no longer makes Kuvo work out the cost of your whole usage history again. With a long history that kept a core busy for up to a minute, twice an hour. Now only the usage of models whose price changed is priced again.

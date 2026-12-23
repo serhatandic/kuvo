@@ -7,7 +7,6 @@ use super::{
     *,
 };
 use crate::{queue, work::Work};
-use kuvo_agents::session_store::SessionStore;
 use kuvo_engine::{BoxMessage, Engine};
 use kuvo_peers::setup_lists::{Reader, ResidentPeers};
 use serde_json::json;
@@ -22,7 +21,6 @@ pub fn open<'a>(
     peers: &'a ResidentPeers,
     work: &'a Work,
     queue: &'a queue::Runtime,
-    sessions: SessionStore,
     engine: Engine,
 ) -> Pending<'a, Arc<dyn GroupChatService>> {
     Box::pin(async move {
@@ -40,7 +38,7 @@ pub fn open<'a>(
             peers.reader(),
             peers.relay_handle(),
             store.clone(),
-            Arc::new(work.group_chat_voice(sessions)),
+            Arc::new(work.group_chat_voice()),
             Some(host.clone()),
             None,
             |dispatch| Arc::new(Runner::new(store, dispatch, host)),
@@ -60,6 +58,12 @@ pub(super) struct Native {
     queue: queue::StartLink,
     engine: Engine,
     proposals: Mutex<Vec<Arc<Verified>>>,
+}
+
+impl Native {
+    pub(super) fn zone(&self) -> jiff::tz::TimeZone {
+        kuvo_store::time_labels::display_zone(&self.home)
+    }
 }
 
 // Async permission reads finish before entering the synchronous reducer.
@@ -100,13 +104,12 @@ impl Host for Native {
             return false;
         }
         task.status == TaskStatus::Pending
-            || self.proposals.lock().unwrap().iter().any(|v| {
-                v.mode == mode
-                    && v.group_chat == group_chat.group_chat
-                    && group_chat
-                        .result
-                        .as_ref()
-                        .is_some_and(|r| r.assignments == v.parts)
+            || group_chat.task(&task.id).is_some_and(|(r, _)| {
+                self.proposals.lock().unwrap().iter().any(|v| {
+                    v.mode == mode
+                        && v.group_chat == group_chat.group_chat
+                        && r.result.assignments == v.parts
+                })
             })
     }
 }
@@ -189,32 +192,15 @@ impl Native {
         let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
         let mut changes = source.message_changes().ok_or(GroupChatError::Unsupported)?;
         let prompt = task_prompt(part)?;
-        let mut cursor = prompt.clone();
-        loop {
-            changes.borrow_and_update();
-            if source.has_message(session, &prompt).await? {
-                let page = source.after(session, &cursor, 128).await?;
-                for row in &page {
-                    if row["type"] == "idle" {
-                        return Ok(match row["outcome"].as_str() {
-                            Some("failed") => TaskStatus::Failed,
-                            Some("interrupted") => TaskStatus::Cancelled,
-                            _ => TaskStatus::Completed,
-                        });
-                    }
-                    if row["type"] == "user" && row["delivery"] != "queue" {
-                        return Ok(TaskStatus::Cancelled);
-                    }
-                }
-                if let Some(id) = page.last().and_then(|r| r["id"].as_str()) {
-                    cursor = id.into();
-                    if page.len() == 128 {
-                        continue;
-                    }
-                }
-            }
+        // Its conversation can have other work first.
+        while !source.has_message(session, &prompt).await? {
             changes.changed().await.map_err(|_| GroupChatError::Missing)?;
         }
+        Ok(match voice::turn_end(&self.engine, session, &prompt, false).await? {
+            Settlement::NoReply => TaskStatus::Completed,
+            Settlement::Cancelled => TaskStatus::Cancelled,
+            Settlement::Failed | Settlement::Unavailable | Settlement::Skipped => TaskStatus::Failed,
+        })
     }
 }
 
@@ -223,10 +209,11 @@ fn task_prompt(part: &GroupChatAssignment) -> Reply<String> {
 }
 
 fn part(group_chat: &GroupChat, task: &Task) -> Reply<GroupChatAssignment> {
+    let (recorded, _) = group_chat.task(&task.id).ok_or(GroupChatError::Missing)?;
     Ok(GroupChatAssignment {
         group_chat: group_chat.group_chat.clone(),
-        leader: group_chat.leader.clone(),
-        result: group_chat.result.as_ref().ok_or(GroupChatError::Missing)?.id.clone(),
+        leader: recorded.leader.clone(),
+        result: recorded.result.id.clone(),
         assignment: task.assignment.clone(),
         task: task.id.clone(),
         conversation: group_chat
@@ -272,23 +259,24 @@ impl GroupChats {
                 (Start::Automatic, f.assignments.clone())
             }
             Command::Client {
-                command: ClientCommand::StartWork(c),
+                command: ClientCommand::Answer(c),
                 ..
-            } => {
+            } if c.yes => {
                 let group_chat = self.0.actor.watch(key)?.borrow().clone();
-                if c.revision.as_u64() != Some(group_chat.revision)
-                    || group_chat.result.as_ref().is_none_or(|r| r.id != c.result_id)
-                    || !group_chat.tasks.iter().all(|t| t.status == TaskStatus::Proposed)
+                let Some(recorded) = asks::split_of(&c.ask).and_then(|id| group_chat.recorded(id)) else {
+                    return Ok(None);
+                };
+                if !recorded.tasks.iter().all(|t| t.status == TaskStatus::Proposed)
                 {
                     return Ok(None);
                 }
-                for t in &group_chat.tasks {
+                for t in &recorded.tasks {
                     self.verify_task(&group_chat, t, Start::User, &c.operation)
                         .await?;
                 }
                 (
                     Start::User,
-                    group_chat.tasks.iter().map(|t| t.assignment.clone()).collect(),
+                    recorded.tasks.iter().map(|t| t.assignment.clone()).collect(),
                 )
             }
             _ => return Ok(None),
@@ -305,11 +293,12 @@ impl GroupChats {
     async fn verify_task(&self, group_chat: &GroupChat, t: &Task, mode: Start, attempt: &str) -> Reply<()> {
         let native = self.native()?;
         let owner = native.owner(group_chat, &t.assignment)?;
+        let leader = &group_chat.task(&t.id).ok_or(GroupChatError::Missing)?.0.leader;
         // Recheck each part, even after a previous dependency took hours.
-        // The explicit StartWork receipt is the user's separate authorization.
+        // The person’s own answer is the user's separate authorization.
         let source = native
             .work
-            .group_chat_work_source(&group_chat.leader, &t.assignment)
+            .group_chat_work_source(leader, &t.assignment)
             .await;
         if mode == Start::Automatic && (owner != self.here() || source.is_none()) {
             return Err(GroupChatError::Refused(
@@ -319,7 +308,7 @@ impl GroupChats {
         let part = part(group_chat, t)?;
         if owner == self.here() {
             native
-                .recipient(&group_chat.leader, &t.assignment, &part.conversation)
+                .recipient(leader, &t.assignment, &part.conversation)
                 .await
         } else {
             let id = digest(&("check", &part, attempt))?;
@@ -351,8 +340,8 @@ impl GroupChats {
     pub(super) async fn native_effect(&self, group_chat: Arc<GroupChat>, delivery: Delivery) -> Reply<()> {
         let native = self.native()?;
         match &delivery.effect {
-            Effect::Note(_) => {
-                native.queue.group_chat_note(&group_chat).await?;
+            Effect::Note { result, .. } => {
+                native.queue.group_chat_note(&group_chat, result).await?;
                 self.confirm(&group_chat.group_chat, delivery).await
             }
             Effect::Observe(w) => {
@@ -374,19 +363,15 @@ impl GroupChats {
             }
             Effect::Task(id) => {
                 let mode = work::start_mode(&delivery);
-                for t in group_chat
+                let (recorded, task) = group_chat.task(id).ok_or(GroupChatError::Missing)?;
+                for t in recorded
                     .tasks
                     .iter()
                     .filter(|t| t.status == TaskStatus::Pending)
                 {
                     self.verify_task(&group_chat, t, mode, &delivery.id).await?;
                 }
-                let mut task = group_chat
-                    .tasks
-                    .iter()
-                    .find(|t| &t.id == id)
-                    .ok_or(GroupChatError::Missing)?
-                    .clone();
+                let mut task = task.clone();
                 let owner = native.owner(&group_chat, &task.assignment)?;
                 let part = part(&group_chat, &task)?;
                 if owner == self.here() {
@@ -407,8 +392,7 @@ impl GroupChats {
 
     pub(super) fn resume_tasks(&self, group_chat: &GroupChat) -> Reply<()> {
         for task in group_chat
-            .tasks
-            .iter()
+            .tasks()
             .filter(|t| t.status == TaskStatus::Started)
         {
             if group_chat
@@ -469,13 +453,9 @@ impl GroupChats {
             return Err(GroupChatError::Conflict);
         }
         let snapshot = self.0.actor.watch(group_chat)?.borrow().clone();
-        let mut task = snapshot
-            .tasks
-            .iter()
-            .find(|t| t.id == id)
-            .ok_or(GroupChatError::Missing)?
-            .clone();
-        if self.native()?.owner(&snapshot, &task.assignment)? != sender {
+        let mut task = snapshot.task(id).ok_or(GroupChatError::Missing)?.1.clone();
+        // Whoever it was handed to says how it went, wherever that member is by now.
+        if sender != self.here() && !self.handed(sender, group_chat, id) {
             return Err(GroupChatError::Conflict);
         }
         task.status = status;

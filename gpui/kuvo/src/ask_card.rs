@@ -18,6 +18,7 @@ mod vault;
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
@@ -165,7 +166,9 @@ struct Held {
 /// Keep the prompt and options out of the file. A replacement can reuse the same ID
 /// and field keys. Position labels, on the other hand, can change while typing.
 type Opens = Rc<dyn Fn(&str, &mut Window, &mut App)>;
-type Faces = Rc<dyn Fn(&str, gpui::Pixels) -> AnyElement>;
+type Answers = Arc<dyn Fn(&str, &Answer) -> kuvo_box::Result<()> + Send + Sync>;
+/// The face of whoever does a proposal's part: by their ID where it names a bot, else by the part's own key.
+type Faces = Rc<dyn Fn(&str, gpui::Pixels, &App) -> Option<AnyElement>>;
 
 fn question_prefix(scope: &str, question: &Question) -> String {
     let fields: Vec<_> = question.questions.iter().map(|asked| {
@@ -244,8 +247,8 @@ pub struct AskCard {
     asker: Option<Asker>,
     /// Any bot's face, for what each has a part in.
     faces: Option<Faces>,
-    /// The group chat whose own asks these are: its split is answered by starting it.
-    chat: Option<String>,
+    /// Where these are answered, unless that's the conversation's own asks.
+    answers: Option<Answers>,
     /// Opens a session one of these is asked in, where that isn't this conversation.
     opens: Option<Opens>,
     /// The computer that asks, by its name.
@@ -326,7 +329,7 @@ impl AskCard {
             beside: None,
             asker: None,
             faces: None,
-            chat: None,
+            answers: None,
             opens: None,
             tasks: Vec::new(),
             _words: subscription,
@@ -344,14 +347,23 @@ impl AskCard {
         self.opens = Some(Rc::new(open));
     }
 
-    /// What the group chat `chat` asks itself.
-    pub fn of_chat(mut self, chat: String) -> Self {
-        self.chat = Some(chat);
+    /// What the group chat `chat` asks itself: its split is answered by starting it.
+    pub fn of_chat(self, chat: String) -> Self {
+        let (client, session) = (self.client.clone(), self.session.clone());
+        self.answered_by(move |ask, answer| match kuvo_box::groups::split_of(ask) {
+            Some(message) => client.start_work(&chat, message),
+            None => client.answer_ask(&session, ask, answer),
+        })
+    }
+
+    /// Its answers go through `answers`, by the ask's ID.
+    pub fn answered_by(mut self, answers: impl Fn(&str, &Answer) -> kuvo_box::Result<()> + Send + Sync + 'static) -> Self {
+        self.answers = Some(Arc::new(answers));
         self
     }
 
     /// How its bots look now.
-    pub fn set_faces(&mut self, faces: impl Fn(&str, gpui::Pixels) -> AnyElement + 'static) {
+    pub fn set_faces(&mut self, faces: impl Fn(&str, gpui::Pixels, &App) -> Option<AnyElement> + 'static) {
         self.faces = Some(Rc::new(faces));
     }
 
@@ -612,10 +624,10 @@ impl AskCard {
         self.failed = None;
         cx.notify();
         let prefix = self.prefixes.get(&ask).cloned();
-        let (client, session, chat, id) = (self.client.clone(), self.session.clone(), self.chat.clone(), ask.clone());
+        let (client, session, answers, id) = (self.client.clone(), self.session.clone(), self.answers.clone(), ask.clone());
         let task = cx.background_executor().spawn(async move {
-            match chat.as_deref().zip(kuvo_box::groups::split_of(&id)) {
-                Some((chat, message)) => client.start_work(chat, message),
+            match answers {
+                Some(answers) => answers(&id, &answer),
                 None => client.answer_ask(&session, &id, &answer),
             }
         });

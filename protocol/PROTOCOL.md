@@ -597,11 +597,21 @@ sent to the box that lists `to`.
   (45 s for a start, 20 s for a read) the tool says it couldn't confirm, so nothing starts late or
   twice.
 - **Rows** push sessions whose lead lives on the receiver; an empty `leads` clears them.
-- **Group chats** (`group_chats.v1`). Each remote host contributes all open group chats and up to
-  32 closed group chats to the live list. For more closed group chats, call
-  `GET kuvo/group_chats?host=<key>&before=<id>` with that host’s last closed group chat ID.
+- **Group chats** (`group_chats.v2`). Each remote host contributes all group chats that work or wait and up to
+  32 at rest (`state: "resting"`) to the live list. For more of those, call
+  `GET kuvo/group_chats?host=<key>&before=<id>` with that host’s last resting group chat ID.
   Continue with the last ID of each full page. The detail route still accepts
   any saved group chat link. Use the detail revision for actions.
+  Every group chat takes messages, also at rest. `results` lists each result, oldest first, and
+  `result` is the latest one. `rest` says why nothing goes on.
+  `asks` is what the chat asks the person, in the shape of a conversation’s asks: the questions its
+  results leave to them (`question:<result>:<n>`), then who does what (`split:<result>`).
+  `POST kuvo/group_chats/:id/answer` answers one, from any computer. A question’s answer is also a
+  message of the person, with the question as `answers`. The host tells each once as a notice
+  (`question` or `permission`, `data.requestSession` the chat’s ID, no `session`), which leaves
+  every bell with the ask. `waiting` says who the chat waits for
+  before anything goes on, since when and why (`sending`, `offline`, `queued`, `noReply`, or
+  `limit` with `until`).
 - **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
   another box takes its turn in its own conversation there, and only words travel: the home tells
   that conversation the chat's new lines once per turn id and sends back its answer. A bot busy
@@ -1491,7 +1501,8 @@ handshake; older receivers ignore it.
 - Offer Open only for a session or a supported `data.open` destination. Both the bell and a
   system notification use `usage:<limits row>|<computer key>|<Accounts row>` to select that plan
   on the shared rail, falling back to the named computer’s Accounts row. The sender can be a
-  different computer. `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace ›
+  different computer. `group_chat:<id>:<host key>` opens a group chat, whose own card has the ask.
+  `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace ›
   Skills. A `skill-updates` notice has one body naming the skills with new versions; it is told once
   per check that finds versions not told before, and never twice for the same versions.
 - An `update` notice's data names its agent (`provider`, and `service`, its mark) and says `update: "available"` or

@@ -35,7 +35,7 @@ pub enum Worker {
 
 impl Worker {
     /// An agent whose provider has no logo here is drawn as a plain grey face.
-    fn body(&self) -> Option<(Shape, SharedString)> {
+    pub(crate) fn body(&self) -> Option<(Shape, SharedString)> {
         match self {
             Worker::Bot { shape, color } => Some((*shape, color.clone())),
             Worker::Agent(provider) => provider_mark(provider).is_none().then(|| (Shape::Round, "graphite".into())),
@@ -54,6 +54,8 @@ pub struct LineWords {
     pub object: SharedString,
     /// Whether it still goes on.
     pub running: bool,
+    /// The verb stands out from what follows it: it says who is waited for.
+    pub strong: bool,
     /// Said after them at once ("failed").
     pub note: Option<SharedString>,
     /// Said after them, in the note's place, once it has been a while.
@@ -109,8 +111,8 @@ fn long(been: Duration) -> (String, Duration) {
 }
 
 /// A bot's face, its gap to the words, and a logo's square and gap.
-const FACE: f32 = 20.;
-const FACE_GAP: f32 = 10.;
+pub(crate) const FACE: f32 = 20.;
+pub(crate) const FACE_GAP: f32 = 10.;
 const LOGO: f32 = 18.;
 /// How far down a logo nods.
 const DIP: f32 = 2.;
@@ -263,12 +265,13 @@ pub struct StepCount {
     id: ElementId,
     words: SharedString,
     open: bool,
+    small: bool,
     on_click: Option<OnClick>,
 }
 
 impl StepCount {
     pub fn new(id: impl Into<ElementId>, count: Option<usize>, open: bool) -> Self {
-        Self { id: id.into(), words: Self::words(count), open, on_click: None }
+        Self { id: id.into(), words: Self::words(count), open, small: false, on_click: None }
     }
 
     pub fn on_click(mut self, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -282,7 +285,13 @@ impl StepCount {
         self
     }
 
-    fn words(count: Option<usize>) -> SharedString {
+    /// Among a message's actions, at the size of its time.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    pub fn words(count: Option<usize>) -> SharedString {
         match count {
             None => "Steps".into(),
             Some(1) => "1 step".into(),
@@ -304,11 +313,11 @@ impl RenderOnce for StepCount {
             .aria_label(words.clone())
             .aria_expanded(self.open)
             .flex_none()
-            .h(working_line_height())
+            .h(if self.small { TypeSize::Small.line_height() } else { working_line_height() })
             .flex()
             .items_center()
             .gap(space::S0_5)
-            .text_ui(TypeSize::Small)
+            .text_ui(if self.small { TypeSize::Caption } else { TypeSize::Small })
             .text_color(c.text_faint)
             .child(words)
             .child(Disclosure::new(self.open).above())
@@ -441,7 +450,7 @@ impl RenderOnce for WorkingLine {
             .when(you, |d| d.medium())
             .when(!words.verb.is_empty(), |d| {
                 let verb = if both { SharedString::from(format!("{}\u{a0}", words.verb)) } else { words.verb.clone() };
-                d.child(div().when(both, |d| d.flex_none()).when(!both, |d| d.min_w_0().truncate()).opacity(verb_in).child(verb))
+                d.child(div().when(both, |d| d.flex_none()).when(!both, |d| d.min_w_0().truncate()).when(words.strong, |d| d.text_color(c.text)).opacity(verb_in).child(verb))
             })
             .when(!words.object.is_empty(), |d| d.child(div().min_w_0().truncate().relative().left(further).opacity(object_in).child(words.object.clone())));
         let after = after.map(|after| {

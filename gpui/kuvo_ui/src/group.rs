@@ -148,6 +148,7 @@ pub struct Empty {
     id: ElementId,
     selector: Option<String>,
     icon: Option<IconName>,
+    face: Option<AnyElement>,
     words: SharedString,
     then: Option<SharedString>,
     then_selector: Option<String>,
@@ -161,7 +162,7 @@ pub struct Empty {
 impl Empty {
     /// What's so ("No sessions older than 90 days.").
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, icon: None, words: words.into(), then: None, then_selector: None, actions: Vec::new(), notes: Vec::new(), busy: false, warning: false, form: Form::Row }
+        Self { id: id.into(), selector: None, icon: None, face: None, words: words.into(), then: None, then_selector: None, actions: Vec::new(), notes: Vec::new(), busy: false, warning: false, form: Form::Row }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
@@ -171,6 +172,12 @@ impl Empty {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Filling its room quietly: whose room it is, over its words.
+    pub fn face(mut self, face: impl IntoElement) -> Self {
+        self.face = Some(face.into_any_element());
         self
     }
 
@@ -404,8 +411,9 @@ impl RenderOnce for Empty {
                 .gap(space::S1)
                 .px(space::S5)
                 .text_center()
-                .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(self.words))
-                .children(self.then.map(|then| div().debug_selector(move || then_selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(then)))
+                .child(div().debug_selector(move || words_selector).flex().flex_col().items_center().gap(space::S3).text_ui(TypeSize::Small).medium()
+                    .text_color(if self.face.is_some() { c.text } else { c.text_muted }).children(self.face).child(self.words))
+                .children(self.then.map(|then| div().debug_selector(move || then_selector).max_w(px(420.)).text_ui(TypeSize::Caption).text_color(c.text_faint).child(then)))
                 .when(!actions.is_empty(), |d| d.child(div().pt(space::S2).flex().flex_wrap().justify_center().gap(space::S2).children(actions)))
                 .into_any_element(),
             Form::Whole { fill } => div()
