@@ -481,7 +481,7 @@ impl Writer {
         let count = rows.len();
         if let Some(joined) = setup.joined_work.get(&sender) {
             let store = self.store.clone();
-            let kept = tokio::task::spawn_blocking(move || store.kept()).await.map_err(io::Error::other)??;
+            let kept = tokio::task::spawn_blocking(move || store.shared_items()).await.map_err(io::Error::other)??;
             let mut existing: HashMap<_, _> = kept.iter().filter_map(|item| Some((item.id.clone(), item.number? as u64))).collect();
             // Existing IDs keep their number on a retry (including after a restart between
             // writing the queue and recording taken.json).
@@ -505,7 +505,7 @@ impl Writer {
                     existing.insert(id.to_owned(), allocated.next().expect("one number per new item"));
                 }
             }
-            let original: Vec<_> = rows.iter().filter_map(|row| Item::read(&row.owner, &row.item)).collect();
+            let original: Vec<_> = rows.iter().filter_map(|row| Item::read(&row.owner, &row.item).map(Arc::new)).collect();
             let by_id: HashMap<_, _> = original.iter().map(|item| (item.id.as_str(), item)).collect();
             let old_numbers: HashMap<_, _> = original.iter().filter_map(|item| {
                 Some((item.number? as u32, *existing.get(&item.id)?))

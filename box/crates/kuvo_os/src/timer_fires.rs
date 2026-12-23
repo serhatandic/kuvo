@@ -76,6 +76,7 @@ timers! {
     LettersRetry => "letters.retry",
     WorkQueueExchange => "work-queue.exchange",
     WorkQueueFollow => "work-queue.follow",
+    WorkQueueLook => "work-queue.look",
     RemoteWorkRound => "remote-work.round",
     MoveRound => "moves.round",
     PowerResumeCheck => "power.resume-check",

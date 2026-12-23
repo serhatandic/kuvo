@@ -296,7 +296,7 @@ impl Writer {
         }
 
         // Allocate an order between neighbors, renumbering a dense status first.
-        let same_status = |other: &&Item| {
+        let same_status = |other: &&Arc<Item>| {
             other.id != item.id && other.removed.is_none() && other.status == new_status
         };
         let ordering = status_changed || to_top || fields.get("before").is_some() || fields.get("after").is_some();
@@ -313,7 +313,7 @@ impl Writer {
         let mut peers: Vec<_> = ordered
             .iter()
             .filter(same_status)
-            .map(|other| (other, other.order))
+            .map(|other| (other.as_ref(), other.order))
             .collect();
         peers.sort_by(|a, b| a.1.total_cmp(&b.1));
         let before = fields.get("before");
@@ -660,10 +660,10 @@ pub(super) struct Relations<'a> {
 }
 
 impl<'a> Relations<'a> {
-    pub(super) fn new(all: &'a [Item], item: &'a Item) -> Self {
+    pub(super) fn new(all: &'a [Arc<Item>], item: &'a Item) -> Self {
         use crate::queue::refs::{direct, inverse, parents};
         let live = all.iter().filter(|row| row.removed.is_none())
-            .map(|row| (row.id.as_str(), row)).collect::<std::collections::HashMap<_, _>>();
+            .map(|row| (row.id.as_str(), row.as_ref())).collect::<std::collections::HashMap<_, _>>();
         let mut kinds = direct(item).filter(|(id, _)| live.contains_key(id)).collect::<std::collections::HashMap<_, _>>();
         for other in live.values() {
             for (target, kind) in direct(other) {

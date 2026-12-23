@@ -37,7 +37,7 @@ impl Compaction {
     /// that number bind to its item. `before` is the queue as it was, so only a number that is new
     /// to it binds. The sync reads the whole queue, so it starts only here, and only while some
     /// mention is still unbound (#5611).
-    pub(super) fn numbered(&mut self, before: &[Item]) {
+    pub(super) fn numbered(&mut self, before: &[Arc<Item>]) {
         self.sync_mentions = crate::queue::mentions::before_numbering(before);
     }
 
@@ -135,7 +135,7 @@ impl Writer {
             .map_err(storage_refusal)
     }
 
-    pub(super) fn changes(&self, now: i64) -> Result<(Arc<Vec<Item>>, Compaction), Refusal> {
+    pub(super) fn changes(&self, now: i64) -> Result<(Items, Compaction), Refusal> {
         Ok((self.strict_items(now)?, Compaction::default()))
     }
 
@@ -144,7 +144,7 @@ impl Writer {
     pub(super) fn expire_deleted(&self, now: i64) -> Result<(), Refusal> {
         let due = |item: &Item| item.removed.as_ref()
             .is_some_and(|stamp| now as f64 - stamp.at > RETAIN_DELETED as f64);
-        if !self.store.shared_items().is_ok_and(|items| items.iter().any(due)) {
+        if !self.store.shared_items().is_ok_and(|items| items.iter().any(|item| due(item))) {
             return Ok(());
         }
         let guard = lock_queue(&self.store).map_err(storage_refusal)?;
@@ -212,7 +212,7 @@ impl Writer {
         now: i64,
         before: &std::collections::HashMap<String, u32>,
     ) -> Result<(), Refusal> {
-        let all = self.store.kept().map_err(storage_refusal)?;
+        let all = self.store.shared_items().map_err(storage_refusal)?;
         let updates = crate::queue::mentions::sync_indexes(&all, before);
         let mut documents = std::collections::BTreeMap::new();
         let mut refused = HashSet::new();
@@ -293,7 +293,7 @@ mod scenarios {
         Item::read("usr_you", &row).expect("a queue item")
     }
 
-    fn queue(bound: bool) -> Vec<Item> {
+    fn queue(bound: bool) -> Vec<Arc<Item>> {
         let mention = if bound {
             json!({"start": 4, "end": 9, "number": 9000, "item": "wqi_BBBBBBBBBBBBBBBBBBBB"})
         } else {
@@ -303,7 +303,7 @@ mod scenarios {
         if bound {
             items.push(item("wqi_BBBBBBBBBBBBBBBBBBBB", 9000, "The target", None));
         }
-        items
+        items.into_iter().map(Arc::new).collect()
     }
 
     #[test]
@@ -360,7 +360,7 @@ mod scenarios {
         assert!(creating.syncs_mentions());
         // The new item takes #9000: only a number new since `before` binds.
         let mut after = items.clone();
-        after.push(item("wqi_BBBBBBBBBBBBBBBBBBBB", 9000, "The target", None));
+        after.push(item("wqi_BBBBBBBBBBBBBBBBBBBB", 9000, "The target", None).into());
         let before = before_numbering(&items).expect("an unbound mention");
         let bound = sync_indexes(&after, &before);
         assert_eq!(bound.len(), 1);

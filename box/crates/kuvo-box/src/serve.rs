@@ -130,7 +130,7 @@ pub async fn run(
     stamp("Opening the setup and link");
     kuvo_keeper::note_startup(home, generation, "Opening the setup and link");
     let prepared =
-        kuvo_setup::SetupRuntime::prepare(home, name.clone(), kind == ComputerKind::Mac, relay)
+        kuvo_setup::SetupRuntime::prepare_with_queue(home, name.clone(), kind == ComputerKind::Mac, relay, kuvo_work::queue::highest_number)
             .await?;
     #[cfg(target_os = "macos")]
     let authenticated_helper = prepared.has_mac_identity();

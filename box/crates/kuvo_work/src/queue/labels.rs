@@ -332,6 +332,8 @@ fn strip_as(store: &Store, removed: &[String], actor: Option<&Value>) -> Result<
         return Ok(());
     }
     migration::migrate(&store.root)?;
+    // (Every queue is changed: from each file as it is now.)
+    super::memory::look_again(&store.root);
     let _queues = store::QueueLock::take(&store.root, Duration::from_secs(3))?;
     super::copies::files::recover_transition(store)?;
     strip_locked(store, removed, actor)
@@ -360,6 +362,7 @@ fn owner_documents(store: &Store) -> Result<OwnerDocuments, Error> {
 
 async fn prepare_strip(store: Store) -> Result<(store::QueueLock, OwnerDocuments), Refusal> {
     super::routes::blocking(move || {
+        super::memory::look_again(&store.root);
         let guard = store::QueueLock::take(&store.root, Duration::from_secs(3))?;
         super::copies::files::recover_transition(&store)?;
         let documents = owner_documents(&store)?;
@@ -880,7 +883,7 @@ mod durability_scenarios {
     }
 
     fn carrying(store: &Store, id: &str) -> usize {
-        store.kept().unwrap().iter().filter(|item| item.labels.iter().any(|label| label == id)).count()
+        store.shared_items().unwrap().iter().filter(|item| item.labels.iter().any(|label| label == id)).count()
     }
 
     fn pending(store: &Store) -> Vec<String> {

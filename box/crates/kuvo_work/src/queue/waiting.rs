@@ -118,15 +118,10 @@ pub(super) fn follow(
     tokio::spawn(async move {
         if store.wait_ready().await.is_err() { return; }
         let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-        files.set_targets(
-            Vec::new(),
-            vec![
-                (store.root.join("queues"), false),
-                (store.root.join("peers"), false),
-            ],
-        );
+        files.set_targets(Vec::new(), vec![(store.root.join("peers"), false)]);
         let mut views = peers.reader();
-        // (Its own writes too: the copy of the main's items and what waits for it, as well.)
+        // (Each change of the items, made here or by another program: the copy of the main's items
+        // and what waits for it, as well.)
         let mut written = super::store::writes();
         let mut retries = Retries::new("Work Queue waiting counts");
         loop {

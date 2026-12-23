@@ -33,7 +33,7 @@ use super::{
     retries::Retries,
     routes::{blocking, internal, local_work_queue_app, storage_refusal, typed, work_queue_client},
     status::{self, PRIORITIES, STATUSES},
-    store::{self, Error, Item, QueueLock, Store, limit, owner_id, plain_name},
+    store::{self, Error, Item, Items, QueueLock, Store, limit, owner_id, plain_name},
     told, view,
 };
 use fences::Fence;
@@ -86,7 +86,7 @@ const CREATION_FIELDS: [&str; 13] = [
 ];
 
 struct ChangeContext<'a> {
-    all: &'a [Item],
+    all: &'a [Arc<Item>],
     people: &'a Assignees,
     now: i64,
     who: &'a Value,
@@ -146,7 +146,7 @@ pub(super) fn register(
         ..
     } = &reads;
     let locked_store = store.clone();
-    let copies = Copies::new(store.clone(), setup.clone(), peers.clone(), relay.clone(), move |by, preparing| lock_prepared_queue(&locked_store, Duration::from_secs(3), by, preparing));
+    let copies = Copies::new(store.clone(), setup.clone(), peers.clone(), relay.clone(), move |by| lock_queue_by(&locked_store, Duration::from_secs(3), by));
     let writer = Writer {
         copies,
         waiting_changed: Default::default(),
@@ -335,6 +335,7 @@ impl Writer {
             let mut view = peers.view();
             let mut sessions = self.sessions.clone();
             let mut engine = self.engine.states();
+            let mut outside = store::outside_changes();
             let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
             let root = &self.store.root;
             let run = root.parent().expect("Work Queue under run");
@@ -368,6 +369,7 @@ impl Writer {
                 let changed = tokio::select! {
                     _ = wait_exchange(next) => true,
                     _ = files.changed() => true,
+                    _ = outside.changed() => true,
                     _ = lease_files.changed(), if watch_lease => true,
                     _ = bots_files.changed(), if watch_bots => true,
                     _ = self.waiting_changed.notified() => true,
@@ -811,7 +813,7 @@ impl Writer {
 
     // Read durable ownership once per possible owner, on the disk worker while
     // the queue lock is held. A move starting afterwards must wait for that lock.
-    fn numberable(&self, items: &[Item]) -> HashSet<String> {
+    fn numberable(&self, items: &[Arc<Item>]) -> HashSet<String> {
         items
             .iter()
             .filter(|item| {
@@ -838,14 +840,14 @@ impl Writer {
         .map_err(io::Error::other)??;
         let writer = self.clone();
         let (items, numberable, sync_mentions) = tokio::task::spawn_blocking(move || {
-            let items = writer.store.kept()?;
+            let items = writer.store.shared_items()?;
             let numberable = writer.numberable(&items);
             let sync_mentions = crate::queue::mentions::before_numbering(&items);
             Ok::<_, Error>((items, numberable, sync_mentions))
         })
         .await
         .map_err(io::Error::other)??;
-        let mut book = book::Book::new(items);
+        let mut book = book::Book::new(&items);
         let now = kuvo_store::now_ms();
         let grant = match received {
             Some(answer) => Some(answer),
@@ -955,6 +957,8 @@ impl Writer {
         let writer = self.clone();
         let answer = tokio::task::spawn_blocking(move || {
             let _guard = guard;
+            // (Before its files are placed.)
+            storage::check_untouched(&writer.store.root.join("queues"), &owner, []).map_err(storage_refusal)?;
             let (all, mut compaction) = writer.changes(now)?;
             let id = item["id"].as_str().expect("new item id");
             if let Some(answer) = writer.created(&all, id, &operation, &digest)? {
@@ -993,7 +997,7 @@ impl Writer {
         Ok(answer)
     }
 
-    fn created(&self, all: &[Item], id: &str, operation: &str, digest: &str) -> Result<Option<Value>, Refusal> {
+    fn created(&self, all: &[Arc<Item>], id: &str, operation: &str, digest: &str) -> Result<Option<Value>, Refusal> {
         if let Some(receipt) = self.receipt(all, id)? {
             if receipt["operation"].as_str() == Some(operation) && receipt["digest"].as_str() == Some(digest) {
                 return Ok(Some(receipt["answer"]["value"].clone()));
@@ -1004,7 +1008,7 @@ impl Writer {
         Ok(None)
     }
 
-    fn before_write(&self) -> Result<Arc<Vec<Item>>, Refusal> {
+    fn before_write(&self) -> Result<Items, Refusal> {
         match self.store.committed_items() {
             Err(Error::Transition) => {
                 let _guard = lock_queue(&self.store).map_err(storage_refusal)?;
@@ -1017,7 +1021,7 @@ impl Writer {
     /// The ledger has its own lock and can wait for a lease. Take the queue
     /// only afterwards, rechecking the authority, receipt, space and order.
     #[track_caller]
-    fn reserve_for_add(&self, role: Role, before: &[Item], now: i64) -> impl std::future::Future<Output = Result<(QueueLock, Option<u64>), Refusal>> + Send {
+    fn reserve_for_add(&self, role: Role, before: &[Arc<Item>], now: i64) -> impl std::future::Future<Output = Result<(QueueLock, Option<u64>), Refusal>> + Send {
         let lock = self.lock();
         let high = highest(before);
         async move {
@@ -1294,7 +1298,7 @@ impl Writer {
 
     /// Every owner's queue, and every item: as kept in memory (`memory`), each file read only
     /// once it changed.
-    fn strict_items(&self, now: i64) -> Result<Arc<Vec<Item>>, Refusal> {
+    fn strict_items(&self, now: i64) -> Result<Items, Refusal> {
         let items = self.store.shared_items().map_err(storage_refusal)?;
         // (Each owner's rows are looked through for an ID in two only where what's kept can't
         // say there's none.)
@@ -1357,10 +1361,7 @@ impl Writer {
 
     fn read_owner(&self, owner: &str, _now: i64) -> Result<Document, Refusal> {
         let path = self.store.root.join("queues").join(format!("{owner}.json"));
-        let before = match self.store.current_rows(owner) {
-            Some(rows) => rows,
-            None => storage::owner_rows(&path, owner).map_err(storage_refusal)?.unwrap_or_default(),
-        };
+        let before = storage::owner_rows(&path, owner).map_err(storage_refusal)?.unwrap_or_default();
         Ok(Document {
             owner: owner.into(),
             path,
@@ -1369,7 +1370,7 @@ impl Writer {
         })
     }
 
-    fn receipt(&self, all: &[Item], id: &str) -> Result<Option<Value>, Refusal> {
+    fn receipt(&self, all: &[Arc<Item>], id: &str) -> Result<Option<Value>, Refusal> {
         if let Some(item) = self.refs.find(all, &Reference::Id(id)) {
             storage::seal_item(&self.store.root.join("queues"), &item.owner, &item.id).map_err(storage_refusal)?;
             return Ok(Some(
@@ -1446,7 +1447,7 @@ async fn send(relay: &RelayHandle, peer: kuvo_wire::keys::Host, value: Value, no
     let _ = relay.sender.mail(peer, mail).await;
 }
 
-fn highest(items: &[Item]) -> u64 {
+fn highest(items: &[Arc<Item>]) -> u64 {
     items
         .iter()
         .filter_map(|item| item.number)
@@ -1458,7 +1459,7 @@ enum Removal {
     Restore,
 }
 
-fn position_new(all: &[Item], owner: &str, row: &mut Value, top: bool) -> Result<(), Refusal> {
+fn position_new(all: &[Arc<Item>], owner: &str, row: &mut Value, top: bool) -> Result<(), Refusal> {
     if all
         .iter()
         .filter(|item| {
@@ -1482,7 +1483,7 @@ enum Prepared {
         item: Value,
         owner: String,
         assignees: Assignees,
-        all: Arc<Vec<Item>>,
+        all: Items,
         operation: String,
         digest: String,
         staged: Staged,
@@ -1531,6 +1532,7 @@ impl Document {
             let patch = storage::OwnerPatch { put, remove };
             return super::copies::files::save_local_patch(store, &self.owner, self.before.iter().map(|row| &row.value), patch);
         }
+        storage::check_untouched(&store.root.join("queues"), &self.owner, [])?;
         let items = self.items.iter().filter_map(|row| Item::read(&self.owner, row).map(Item::normalized)).collect::<Vec<_>>();
         storage::save_owner(&self.path, &self.owner, Fields::from_iter([
             ("owner".into(), self.owner.clone().into()),
@@ -1558,24 +1560,18 @@ pub(super) fn lock_queue_wait(queue: &Store, wait: Duration) -> Result<QueueLock
 }
 
 fn lock_queue_by(queue: &Store, wait: Duration, by: &'static std::panic::Location<'static>) -> Result<QueueLock, Error> {
-    lock_prepared_queue(queue, wait, by, super::memory::sequence())
-}
-
-// A member may have already warmed the read copy for an incoming delta.
-fn lock_prepared_queue(queue: &Store, wait: Duration, by: &'static std::panic::Location<'static>, preparing: u64) -> Result<QueueLock, Error> {
     queue.check_ready()?;
     files::create_private_dirs(&queue.root)?;
     migration::migrate(&queue.root)?;
-    // Warm the snapshot outside the lock. Take our turn once, even if
-    // another writer won the race. The first read under this hold checks
-    // the directory again and rescans if the listing cannot be reused.
+    // Read what changed outside the lock. Take our turn once, even if
+    // another writer won the race: what it changed is read under this hold.
     if !moved_path(queue).try_exists()?
         && !crate::queue::copies::files::transition_pending(queue)?
         && migration::split(&queue.root)?
     {
         let _ = queue.shared_items();
     }
-    let lock = QueueLock::take_by(&queue.root, wait, by, preparing)
+    let lock = QueueLock::take_by(&queue.root, wait, by)
         .map_err(|error| if error.kind() == io::ErrorKind::WouldBlock { Error::Busy } else { error.into() })?;
     // A newer writer may have changed the model while we waited for the lock.
     // Check again before replaying a transition or converting any files.
@@ -1721,7 +1717,7 @@ pub(super) fn append_event(item: &mut Value, event: Value) {
     item["events"] = events.into();
 }
 
-fn place(all: &[Item], excluding: Option<&str>, status: &str, top: bool) -> f64 {
+fn place(all: &[Arc<Item>], excluding: Option<&str>, status: &str, top: bool) -> f64 {
     let orders = all
         .iter()
         .filter(|item| {
@@ -1932,12 +1928,14 @@ mod item_storage_scenarios {
             let _other = store::exclusive(&store.root.join(".lock"), Duration::from_secs(3)).unwrap();
             files::write_atomic(&path, &record("Edited")).unwrap();
         }
-        {
+        // (Refused if only the save itself finds it, then planned again from what's there.)
+        let raise = || {
             let _lock = lock_queue(&store).unwrap();
             let mut row = Value::Object((*store.shared_items().unwrap()[0].saved).clone());
             row["priority"] = "high".into();
-            assert!(storage::save_one(&store, owner, &row).unwrap());
-        }
+            storage::save_one(&store, owner, &row)
+        };
+        assert!(match raise() { Err(Error::Busy) => raise(), saved => saved }.unwrap());
         DIRECTORY_CLOCK.set(None);
         let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(saved["items"][0]["priority"], "high");
@@ -1979,7 +1977,8 @@ mod item_storage_scenarios {
             assert_eq!(all[0].title, title);
         }
         crate::queue::memory::DIRECTORY_CLOCK.set(None);
-        assert!(STAMPS_HELD.get() <= 4, "{} file checks for two edits", STAMPS_HELD.get());
+        // (The owner's file and the item before each edit, and the item after it.)
+        assert!(STAMPS_HELD.get() <= 6, "{} file checks for two edits", STAMPS_HELD.get());
     }
 
     #[test]
@@ -2026,7 +2025,7 @@ mod item_storage_scenarios {
         assert!(matches!(legacy.read(&path), Err(kuvo_store::format::Error::Unsupported { .. })));
         let read = store::read_owner_fields(&path, "usr_you").unwrap().unwrap();
         assert_eq!(read["items"], json!(old));
-        assert_eq!(queue.kept().unwrap().len(), 1200);
+        assert_eq!(queue.shared_items().unwrap().len(), 1200);
         let stamps = || storage::owner_files(&folder).unwrap().into_iter()
             .chain(store::queue_files_checked(&folder).unwrap().into_iter().filter(|file| file != &path))
             .map(|file| (file.clone(), files::file_stamp(&file).unwrap().unwrap()))
@@ -2035,14 +2034,15 @@ mod item_storage_scenarios {
         assert_eq!(before.len(), 1201);
         let mut items = old.clone();
         items[0]["title"] = "After migration".into();
-        let kept = old.iter().cloned().map(|row| Arc::new(storage::Row::new(row))).collect();
+        let kept = old.iter().cloned().map(|row| Arc::new(storage::Row::new(row, false))).collect();
         Document { owner: "usr_you".into(), path: path.clone(), before: kept, items: items.into() }.save(&queue).unwrap();
         let after = stamps();
         let written: Vec<_> = after.iter().filter(|(file, stamp)| before.get(*file) != Some(*stamp)).collect();
         assert_eq!(written.len(), 1, "only the changed item reaches disk");
         let bytes = fs::metadata(written[0].0).unwrap().len();
         assert!(bytes < 5000, "one item's worth of storage, not the 3 MB queue: {bytes}");
-        let restarted = Store::new(home.path()).kept().unwrap();
+        crate::queue::memory::forget(&queue.root);
+        let restarted = Store::new(home.path()).shared_items().unwrap();
         assert_eq!(restarted.len(), 1200);
         assert_eq!(restarted[0].title, "After migration");
         assert_eq!(*restarted[1199].saved, old[1199].as_object().unwrap().clone());

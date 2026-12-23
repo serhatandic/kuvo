@@ -2,7 +2,7 @@
 //! copy of the main's items (`copy/queues/<owner>.json`, in the queue files' own format) and how
 //! far it goes (`copy/state.json`).
 
-use crate::queue::{store::{self, Error, Store}, storage::{self, OwnerPatch}, migration};
+use crate::queue::{memory, store::{self, Error, Store}, storage::{self, OwnerPatch}, migration};
 use kuvo_store::{files as disk, format::{Fields, ObjectFormat}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,6 +10,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 const STATE: ObjectFormat = ObjectFormat::additive("Work Queue copy state");
@@ -250,7 +251,7 @@ pub fn own_rows(store: &Store) -> Result<Vec<Row>, Error> {
 }
 
 /// Items as rows of the queue, as saved.
-pub fn item_rows(items: &[store::Item]) -> Vec<Row> {
+pub fn item_rows(items: &[Arc<store::Item>]) -> Vec<Row> {
     items
         .iter()
         .map(|item| Row { owner: item.owner.clone(), item: Value::Object((*item.saved).clone()) })
@@ -274,6 +275,18 @@ fn put(folder: &Path, rows: Vec<Row>, gone: &[String], newer: bool) -> Result<()
 
 type Changes = BTreeMap<String, Vec<Value>>;
 type Patches = BTreeMap<String, OwnerPatch>;
+
+/// `patches` for this computer's own queues, none of them over an edit made outside.
+fn own_patches(store: &Store, changes: Changes) -> Result<Patches, Error> {
+    let folder = own_queues(store);
+    let patches = patches(&folder, changes)?;
+    check_patches(&folder, &patches)?;
+    Ok(patches)
+}
+
+fn check_patches(folder: &Path, patches: &Patches) -> Result<(), Error> {
+    patches.iter().try_for_each(|(owner, patch)| storage::check_untouched(folder, owner, patch.ids()))
+}
 
 fn patches(folder: &Path, changes: Changes) -> Result<Patches, Error> {
     let mut patches = BTreeMap::new();
@@ -394,7 +407,8 @@ pub fn apply_marked(store: &Store, mark: Mark, rows: Vec<Row>, gone: &[String]) 
                 .map(|row| (row.id().expect("validated row"), Some(row.owner.as_str()))),
         );
         let mut patches = Patches::new();
-        let owners = store.copy_owners()?;
+        let copy = store.copy_view()?;
+        let owners = copy.owners();
         for (id, destination) in desired {
             if let Some(owner) = owners.get(id)
                 && destination != Some(owner.as_ref())
@@ -576,7 +590,6 @@ fn apply_transition(store: &Store, transition: Transition) -> Result<(), Error> 
     store::wrote_state(&store.root);
     match transition {
         Transition::StepDown { mark, rows } => {
-            store::wrote(store);
             validate_rows(&rows)?;
             replace_at(&copy_queues(store), rows)?;
             write_mark(store, &mark)?;
@@ -587,7 +600,6 @@ fn apply_transition(store: &Store, transition: Transition) -> Result<(), Error> 
             remove_main(store)?;
         }
         Transition::TakeOver { main, rows, moved, aside } => {
-            store::wrote(store);
             validate_rows(&rows)?;
             if let Some(aside) = aside {
                 archive_moved(store, &aside)?;
@@ -677,6 +689,8 @@ impl Replica {
 /// its read copy. A strictly older copy must not bring back dropped items.
 pub(super) fn take_over(store: &Store, main: &MainMark, given: Option<Replica>) -> Result<(), Error> {
     recover_transition(store)?;
+    // (Its rows become the queue, and their files go: from what's there this moment.)
+    memory::look_again(&store.root);
     let kept = checked_mark(store)?;
     checked_main(store)?;
     let moved = crate::queue::items::moved_contents_unchanged_checked(store)?;
@@ -751,6 +765,7 @@ fn archive_moved(store: &Store, name: &str) -> Result<(), Error> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => disk::replace_synced(&folder, &target)?,
         Err(error) => return Err(error.into()),
     }
+    memory::look_again(&folder);
     disk::sync_folder_through(&aside, &store.root)?;
     Ok(())
 }
@@ -840,7 +855,7 @@ pub fn retire_merges(store: &Store, setup: &str, retired: &[RetiredMerge]) -> Re
         } else {
             disk::write_atomic(&merge_path(store, setup), &serde_json::to_vec(&remaining).map_err(io::Error::other)?)?;
         }
-        store::wrote(store);
+        store::wrote_state(&store.root);
     }
     Ok(())
 }
@@ -871,7 +886,7 @@ pub(in crate::queue) struct Replacements {
 impl Replacements {
     pub(in crate::queue) fn prepare(
         store: &Store,
-        all: &[store::Item],
+        all: &[Arc<store::Item>],
         mut changed: BTreeMap<String, Value>,
     ) -> Result<Self, Error> {
         let folder = own_queues(store);
@@ -911,6 +926,14 @@ impl Replacements {
         Ok(Self { patches, writes, undo, journal })
     }
 
+    /// Under the writer lock: nothing outside changed the files these replace since the snapshot.
+    pub(in crate::queue) fn untouched(&self, store: &Store) -> Result<bool, Error> {
+        match check_patches(&own_queues(store), &self.patches) {
+            Err(Error::Busy) => Ok(false),
+            checked => checked.map(|()| true),
+        }
+    }
+
     // Shared with recovery through the OwnItems journal. One file is
     // already atomic. A refused write restores only the affected files.
     pub(in crate::queue) fn commit(mut self, store: &Store) -> Result<(), Error> {
@@ -932,7 +955,6 @@ impl Replacements {
                 }
                 storage::kill::reached(&store.root, "journal");
             }
-            store::writing();
             let written = writes.publish(|_| storage::kill::reached(&folder, "replaced"));
             store::wrote_files(self.undo.iter().map(|(path, _)| path.as_path()));
             written?;
@@ -1030,12 +1052,9 @@ pub(in crate::queue) fn save_local_patch<'a>(
     {
         return Ok(());
     }
-    let result = begin_transition(
-        store,
-        Transition::OwnItems {
-            patches: BTreeMap::from([(owner.into(), patch)]),
-        },
-    );
+    let patches = BTreeMap::from([(owner.into(), patch)]);
+    check_patches(&own_queues(store), &patches)?;
+    let result = begin_transition(store, Transition::OwnItems { patches });
     result.inspect_err(|_| {
         // A refused edit must not be made later by replaying its journal.
         if let Err(error) = undo_local_owner(store, owner, before) {
@@ -1069,7 +1088,7 @@ pub fn replace_own(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
         begin_transition(
             store,
             Transition::OwnItems {
-                patches: patches(&own_queues(store), changes)?,
+                patches: own_patches(store, changes)?,
             },
         )
     } else {
@@ -1096,10 +1115,13 @@ pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<Vec<RetiredMerge>, Err
             begin_transition(
                 store,
                 Transition::OwnItems {
-                    patches: patches(&own_queues(store), changes)?,
+                    patches: own_patches(store, changes)?,
                 },
             )?;
         } else {
+            for owner in changes.keys() {
+                storage::check_untouched(&own_queues(store), owner, [])?;
+            }
             begin_transition(store, Transition::OwnChanges { changes })?;
         }
     }
@@ -1110,6 +1132,7 @@ pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<Vec<RetiredMerge>, Err
 /// to be brought up to date by the new main.
 pub fn step_down(store: &Store, mark: Mark) -> Result<(), Error> {
     recover_transition(store)?;
+    memory::look_again(&store.root);
     let rows = merged_rows(copy_rows(store)?, own_rows(store)?);
     begin_transition(store, Transition::StepDown { mark, rows })
 }
@@ -1126,8 +1149,9 @@ pub fn remove_copy(store: &Store) -> Result<(), Error> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {},
         Err(error) => return Err(error.into()),
     }
+    memory::look_again(&copy);
     disk::remove_tree_synced(&retired)?;
-    store::wrote(store);
+    store::wrote_state(&store.root);
     Ok(())
 }
 
@@ -1146,7 +1170,7 @@ pub fn pages(rows: Vec<Row>, bytes: usize) -> Vec<Vec<Row>> {
 }
 
 /// Where each page of these items ends, as `pages` splits their rows.
-pub fn item_page_ends(items: &[store::Item], bytes: usize) -> Vec<usize> {
+pub fn item_page_ends(items: &[Arc<store::Item>], bytes: usize) -> Vec<usize> {
     page_ends(items.iter().map(|item| serde_json::to_string(&item.saved).map_or(0, |text| text.len()) + item.owner.len()), bytes)
 }
 
@@ -1200,7 +1224,7 @@ mod tests {
         all
     }
 
-    fn item_titles(items: &[store::Item]) -> Vec<(String, String)> {
+    fn item_titles(items: &[Arc<store::Item>]) -> Vec<(String, String)> {
         let mut all: Vec<_> = items.iter().map(|item| (item.owner.clone(), item.title.clone())).collect();
         all.sort();
         all
@@ -1281,8 +1305,23 @@ mod tests {
         let added = row("usr_you", "b", 2, "Added").item;
         // ("a" is written first; "b"'s file can't be, and while it's in the way nothing can be read.)
         let obstacle = folder.join(format!("usr_you~{}.json", hex::encode(added["id"].as_str().unwrap())));
+        let save = || save_local_owner(&store, "usr_you", std::slice::from_ref(&kept), &[edited.clone(), added.clone()]);
+        // In the way already: refused before anything's written.
         fs::create_dir_all(obstacle.join("in-the-way")).unwrap();
-        assert!(save_local_owner(&store, "usr_you", std::slice::from_ref(&kept), &[edited.clone(), added.clone()]).is_err());
+        assert!(save().is_err());
+        assert!(!transition_path(&store).exists());
+        fs::remove_dir_all(&obstacle).unwrap();
+        drop(lock);
+        assert_eq!(saved(), json!([kept]));
+
+        let lock = crate::queue::store::QueueLock::take_by(&store.root, std::time::Duration::from_secs(3), std::panic::Location::caller()).unwrap();
+        let place = obstacle.clone();
+        storage::kill::at(&store.root, move |point| {
+            if point == "journal" {
+                fs::create_dir_all(place.join("in-the-way")).unwrap();
+            }
+        });
+        assert!(save().is_err());
         assert!(transition_path(&store).exists(), "the edit is kept to be finished");
         drop(lock);
 
@@ -1442,7 +1481,7 @@ mod tests {
     }
 
     /// What a computer shows of `rows`: each ID once, with its queue and title.
-    fn shown(items: &[store::Item]) -> Vec<(String, String, String)> {
+    fn shown(items: &[Arc<store::Item>]) -> Vec<(String, String, String)> {
         let mut all: Vec<_> = items.iter().map(|item| (item.id.clone(), item.owner.clone(), item.title.clone())).collect();
         all.sort();
         all

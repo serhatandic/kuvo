@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    sync::Arc,
 };
 
 pub(super) struct Mentions {
@@ -278,7 +279,7 @@ impl Index {
         .then_some(index)
     }
 
-    pub fn rebuild(parser: &Mentions, item: &Item, all: &[Item], prior: Option<&Self>) -> Self {
+    pub fn rebuild(parser: &Mentions, item: &Item, all: &[Arc<Item>], prior: Option<&Self>) -> Self {
         Self::rebuild_numbered(parser, item, all, &numbered(all), prior)
     }
 
@@ -286,7 +287,7 @@ impl Index {
     fn rebuild_numbered<'a>(
         parser: &Mentions,
         item: &'a Item,
-        all: &'a [Item],
+        all: &'a [Arc<Item>],
         numbered: &HashMap<u32, &'a str>,
         prior: Option<&'a Self>,
     ) -> Self {
@@ -350,7 +351,7 @@ impl Index {
 }
 
 /// Each live item by its number (the first, where two have one).
-fn numbered(all: &[Item]) -> HashMap<u32, &str> {
+fn numbered(all: &[Arc<Item>]) -> HashMap<u32, &str> {
     let mut by_number = HashMap::new();
     for other in all.iter().filter(|other| other.removed.is_none()) {
         if let Some(number) = other.number.filter(|number| *number < 1_000_000.0) {
@@ -406,8 +407,8 @@ pub(super) fn needs_sync(item: &Item) -> bool {
     })
 }
 
-pub(super) fn before_numbering(items: &[Item]) -> Option<HashMap<String, u32>> {
-    items.iter().any(needs_sync).then(|| {
+pub(super) fn before_numbering(items: &[Arc<Item>]) -> Option<HashMap<String, u32>> {
+    items.iter().any(|item| needs_sync(item)).then(|| {
         items
             .iter()
             .filter(|item| item.removed.is_none())
@@ -421,7 +422,7 @@ pub(super) fn before_numbering(items: &[Item]) -> Option<HashMap<String, u32>> {
     })
 }
 
-pub(super) fn sync_indexes(items: &[Item], before: &HashMap<String, u32>) -> Vec<(usize, Index)> {
+pub(super) fn sync_indexes(items: &[Arc<Item>], before: &HashMap<String, u32>) -> Vec<(usize, Index)> {
     let by_number = numbered(items);
     items
         .iter()
@@ -450,7 +451,7 @@ pub(super) fn sync_indexes(items: &[Item], before: &HashMap<String, u32>) -> Vec
 /// Rewrite only Work Queue references (not code, links or issue numbers) in the old queue's
 /// numbering space. The parser reports UTF-16 ranges, as the saved mention index does.
 pub(super) fn rewrite_joined(
-    parser: &Mentions, row: &mut serde_json::Value, item: &Item, incoming: &[Item],
+    parser: &Mentions, row: &mut serde_json::Value, item: &Item, incoming: &[Arc<Item>],
     assigned: &HashMap<String, u64>, numbers: &HashMap<u32, u64>,
 ) {
     let mut index = Index::read(item).unwrap_or_else(|| Index::rebuild(parser, item, incoming, None));
@@ -506,7 +507,7 @@ pub(super) fn rewrite_joined(
 /// for the item at `shown`, and for each other that may mention it (its text has
 /// `#` and that item's number: a mention binds an item only through its number).
 /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
-pub(super) fn recover(parser: &Mentions, items: &mut [Item], shown: usize) {
+pub(super) fn recover(parser: &Mentions, items: &mut [Arc<Item>], shown: usize) {
     let by_number = numbered(items);
     let named = items[shown].number.filter(|number| *number < 1_000_000.0).map(|number| number as u32);
     let names = |item: &Item| {
@@ -523,7 +524,7 @@ pub(super) fn recover(parser: &Mentions, items: &mut [Item], shown: usize) {
         .map(|(index, item)| (index, Index::rebuild_numbered(parser, item, items, &by_number, None)))
         .collect();
     for (index, rebuilt) in updates {
-        let saved = std::sync::Arc::make_mut(&mut items[index].saved);
+        let saved = Arc::make_mut(&mut Arc::make_mut(&mut items[index]).saved);
         saved.insert("mentionIndex".into(), serde_json::json!(rebuilt));
         saved.remove("mentionLinks");
     }

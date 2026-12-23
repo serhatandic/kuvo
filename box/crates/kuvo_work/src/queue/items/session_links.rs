@@ -86,7 +86,7 @@ pub(super) fn unlink_sessions(
     args: &Value,
     who: &Value,
     now: i64,
-    all: &[Item],
+    all: &[Arc<Item>],
     live_work: impl FnOnce(&Item) -> bool,
 ) {
     if args["working"] != false && args.get("unlink").is_none() {
@@ -463,7 +463,7 @@ impl StartLink {
         blocking(move || {
             Ok(store.items()?.iter()
                 .filter(|item| item.removed.is_none() && item.status == "needs-you")
-                .flat_map(automatic_asks).collect())
+                .flat_map(|item| automatic_asks(item)).collect())
         }).await.unwrap_or_default()
     }
 
@@ -563,18 +563,18 @@ impl StartLink {
         let store = writer.store.clone();
         let session_id = session.to_owned();
         let Ok(items) = blocking(move || {
-            Ok(store.items()?.into_iter().filter_map(|item| {
-                let status = activity_status(&item, &session_id, activity, &source, false).or_else(|| {
+            Ok(store.items()?.iter().filter_map(|item| {
+                let status = activity_status(item, &session_id, activity, &source, false).or_else(|| {
                     // The authority can already have the link or start absent in our copy. (Not a
                     // link our copy shows as off the item: it moves nothing, #5568. A session that
                     // took it up a moment ago, before our copy heard, waits for its next turn.)
                     let linked = item.sessions.iter().any(|row| row["session"] == session_id
-                        && (matches!(activity, Activity::Answered | Activity::Idle) || crate::queue::view::on_it(&item, row)));
+                        && (matches!(activity, Activity::Answered | Activity::Idle) || crate::queue::view::on_it(item, row)));
                     (item.on_main && item.removed.is_none() && (known.contains(&item.id) || linked))
                         .then_some(activity.target())
                 })?;
                 let status = status.to_owned();
-                Some((item.id, status))
+                Some((item.id.clone(), status))
             }).collect::<Vec<_>>())
         }).await else { return false; };
         if items.is_empty() { return true; }
