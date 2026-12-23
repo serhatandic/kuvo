@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On Linux, quitting Kuvo now stops the remaining agents even when one exits just as Kuvo asks it to stop.
 - On Linux, background services with extra permissions no longer prevent Kuvo from deleting browser downloads or clearing expired recovery copies.
 - On Linux, a background service with extra permissions no longer prevents Kuvo from putting away or removing unused worktrees.
 - A session that has sub-sessions shows an arrow when you point at it in the sessions list. Press it, or use → and ←, to see its subagents, side chats, and the sessions and reviews it started, whichever of your computers they’re on. A session it started in the same project no longer has a row of its own beside it, unless you pin it. While it’s folded, its own dot tells you when one of them is working, waiting on you or has a new reply. Chats have it too.
