@@ -784,7 +784,7 @@ async fn an_open_work_queue_list_by_owner_follows_a_conversation_told_after_its_
         }]}));
         let _relay = run_relay(listener);
         let (_child, record) = start(home.path()).await;
-        let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
+        let peer = connecting_client(&url, 2, vec![host(1)]).await;
         let mail = |v: Value| Envelope(v.as_object().unwrap().clone());
         let session = |id: &str| json!({"id":id,"agent":"claude-code","actions":["open"],"facts":{
             "kind":"chat","directory":"/work","title":id,"created":1,"updated":2,
