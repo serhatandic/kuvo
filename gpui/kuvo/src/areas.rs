@@ -114,7 +114,8 @@ pub struct Picked;
 /// Somewhere the window is to go, asked from an area's page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Go {
-    AddBotItem(String),
+    /// The Work Queue, with only what a bot (its id and name) is to do.
+    BotItems { bot: String, name: String },
     BotItem(String),
     PairAgain,
     SearchBotsAndSessions,
@@ -268,8 +269,7 @@ impl AreaView {
             .map(|page| {
                 vec![
                     cx.subscribe(page, |this: &mut AreaView, _, event: &BotsEvent, cx| match event {
-                        BotsEvent::AddItem(id) => cx.emit(Go::AddBotItem(id.clone())),
-                        BotsEvent::Item(id) => cx.emit(Go::BotItem(id.clone())),
+                        BotsEvent::Items { bot, name } => cx.emit(Go::BotItems { bot: bot.clone(), name: name.clone() }),
                         BotsEvent::Chat { bot, session, draft } => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: draft.clone() }),
                         BotsEvent::File { bot, session, path } => cx.emit(Go::BotFile { bot: bot.clone(), session: session.clone(), path: path.clone() }),
                         BotsEvent::AskChief { bot, session, text } => cx.emit(Go::AskBot { bot: bot.clone(), session: session.clone(), text: text.clone() }),

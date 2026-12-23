@@ -1214,6 +1214,34 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-job-discarded-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-none-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-away-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    // Its Work and Settings, whole and with what can go otherwise (`bot_work_states`).
+    Screen { slug: "bot-work", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-many", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-all", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-all-foot", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-older-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-menu", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-cancel", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-cancelling", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-partial", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-queue-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-bots", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-bot-saving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-long", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-all-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-cancel-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-none-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-partial-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-bots-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-long-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-settings", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-settings-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work_loading) },
+    Screen { slug: "bot-settings-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-settings-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-on-devbox-work-away-many", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-work-away-many-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
     // Its Memory: the notes, one read and one written, what the bot changed meanwhile, and what
     // can't be shown or saved now (`bot_memory_states`).
     Screen { slug: "bot-memory", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
@@ -2783,7 +2811,11 @@ fn mira_on_devbox(stand_in: &StandIn) -> StandIn {
     let owner = stand_in.peer_box("key_devbox").expect("devbox");
     stand_in.move_bot("bot_mira", "devbox");
     owner.add_bot("bot_mira", "Mira", serde_json::json!({ "color": "sky", "shape": "round", "face": "calm" }));
-    let line = kuvo_box::bots::BotChange { job_line: Some("Looks after the website".into()), ..Default::default() };
+    let line = kuvo_box::bots::BotChange {
+        job_line: Some("Looks after the website".into()),
+        model: Some(serde_json::from_value(serde_json::json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" })).expect("its model")),
+        ..Default::default()
+    };
     BoxClient::new(owner.clone()).change_bot("bot_mira", &line).expect("devbox's Mira");
     owner
 }
@@ -2912,6 +2944,91 @@ fn bot_job_states(page: &gpui::Entity<BotsView>, stand_in: &StandIn, state: &str
         cx.notify();
     });
 }
+/// The tab, and what's shown of it.
+fn work_state(slug: &str) -> (bool, &str) {
+    let slug = slug.trim_end_matches("-narrow");
+    match slug.strip_prefix("bot-settings") {
+        Some(state) => (true, state.trim_start_matches('-')),
+        None => (false, slug.trim_start_matches("bot-work").trim_start_matches('-')),
+    }
+}
+fn bot_work(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_memory(workspace, window, cx);
+}
+/// The same, what it can be set to still on its way.
+fn bot_work_loading(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    std::mem::forget(bots_page(workspace, cx).update(cx, |page, _| page.hold_offers()));
+    bot_work(workspace, window, cx);
+}
+/// A bot's sessions: `ended` of them long done.
+fn shop_work(stand_in: &StandIn, ended: usize) {
+    const TITLES: [&str; 8] = [
+        "Check the site on a phone and a wide window", "Shorter words on the class page", "Move posts 7 to 14 to the new editor", "Why the basket was slow on Saturday",
+        "New opening hours on every page", "Photos of the spring workshops", "Answer the two questions about shipping", "Fix the broken link in the newsletter",
+    ];
+    let session = |id: String, title: &str, state: &str, ago: f64| serde_json::json!({ "session": id, "title": title, "folder": "/home/sam/website", "project": "website", "state": state, "started": NOW - ago * 60_000. });
+    let mut sessions = vec![
+        session("ses_shop_1".into(), "Which hero photo for the winter sale?", "asking", 24.),
+        session("ses_shop_2".into(), "Move posts 15 to 22 to the new editor", "working", 65.),
+    ];
+    sessions.extend((0..ended).map(|at| session(format!("ses_done_{at}"), TITLES[at % TITLES.len()], if at == 3 { "failed" } else { "finished" }, 480. + 610. * at as f64)));
+    stand_in.set_bot_work("bot_mira", sessions);
+}
+fn bot_work_setup(stand_in: &StandIn, slug: &str) {
+    let (settings, state) = work_state(slug);
+    stand_in.shop_job("bot_mira");
+    if settings {
+        stand_in.bot_offers_fail(state == "failed");
+        return;
+    }
+    if state == "none" {
+        stand_in.set_bot_work("bot_mira", Vec::new());
+        stand_in.set_bot_wakes("bot_mira", Vec::new(), Vec::new());
+        return;
+    }
+    shop_work(stand_in, if matches!(state, "many" | "all" | "all-foot" | "older-failed") { 2_312 } else { 3 });
+    stand_in.older_rows_fail(state == "older-failed");
+    let long = state == "long";
+    let summary = if long { "Look at the site on a phone and on a wide window, fix what’s broken, and tell Sam in one line what changed since yesterday" } else { "Check the site on a phone and a wide window" };
+    stand_in.set_bot_wakes(
+        "bot_mira",
+        vec![serde_json::json!({ "id": "morning", "due": (NOW + 14. * 3_600_000.) / 1000., "every": "1d", "summary": summary, "cancelKey": "morning" })],
+        vec![serde_json::json!({ "letters": "w1", "next": (NOW + 600_000.) / 1000., "every": "10m", "summary": "New reviews in the shop" })],
+    );
+    let client = BoxClient::new(stand_in.clone());
+    for bot in if long { &["bot_docs", "bot_release", "bot_inbox"][..] } else { &["bot_docs"] } {
+        client.bot_source("bot_mira", bot, true).expect("a bot it takes work from");
+    }
+    let mut queue = serde_json::json!({ "items": (0..3).map(|at| serde_json::json!({ "id": format!("i{at}"), "title": "An item", "status": "todo" })).collect::<Vec<_>>(), "statuses": [{ "id": "todo", "name": "Todo", "closed": false }] });
+    if state == "partial" {
+        queue["pendingComputers"] = serde_json::json!([{ "id": "key_devbox", "name": "devbox" }]);
+    }
+    stand_in.bot_page_queue(Some(if state == "queue-failed" { serde_json::Value::Null } else { queue }));
+}
+/// What's pressed once the page is drawn: a row, whether at its end, and the keys after it.
+fn work_pressed(state: &str) -> Option<(&'static str, bool, &'static [&'static str])> {
+    match state {
+        "menu" => Some(("morning", true, &[])),
+        "cancel" | "cancelling" => Some(("morning", true, &["down", "enter"])),
+        "bots" => Some(("bots", false, &[])),
+        "bot-saving" => Some(("bots", false, &["down", "enter"])),
+        _ => None,
+    }
+}
+fn bot_work_states(page: &gpui::Entity<BotsView>, slug: &str, cx: &mut gpui::App) {
+    let (settings, state) = work_state(slug);
+    page.update(cx, |page, cx| {
+        page.show_tab(if settings { "settings" } else { "work" }, cx);
+        match state {
+            "cancelling" => std::mem::forget(page.hold_read("bot_mira/stop")),
+            "bot-saving" => std::mem::forget(page.hold_read("bot_mira/sources")),
+            _ => {}
+        }
+        if matches!(state, "all" | "all-foot" | "older-failed") {
+            page.show_sessions(cx);
+        }
+    });
+}
 /// The tab, and how its computer stands.
 fn on_devbox(slug: &str) -> (&str, &str) {
     slug.trim_start_matches("bot-on-devbox-").trim_end_matches("-narrow").split_once('-').expect("a tab and a state")
@@ -2952,6 +3069,7 @@ fn bot_on_devbox_setup(stand_in: &StandIn, state: &str) {
         session("ses_shop_4", "Shorter words on the class page", "finished", 1500.),
     ]);
     match state {
+        "away-many" => shop_work(&owner, 2_312),
         "failed" => owner.bots_readable(false),
         "away-none" => devbox_away(stand_in, false),
         "waking-none" | "unwoken-none" => devbox_away(stand_in, true),
@@ -2963,8 +3081,8 @@ fn bot_on_devbox_states(workspace: &mut Workspace, stand_in: &StandIn, slug: &st
     let (tab, state) = on_devbox(slug);
     let page = bots_page(workspace, cx);
     page.update(cx, |page, cx| page.show_tab(tab, cx));
-    if matches!(state, "away" | "asleep" | "waking" | "unwoken") {
-        devbox_away(stand_in, state != "away");
+    if matches!(state, "away" | "away-many" | "asleep" | "waking" | "unwoken") {
+        devbox_away(stand_in, !state.starts_with("away"));
         workspace.read_bots_at_once(cx);
         workspace.read_at_once(cx);
     }
@@ -6455,6 +6573,7 @@ fn main() -> anyhow::Result<()> {
             _ if screen.slug.starts_with("chief-") => chief_setup(&stand_in, screen.slug),
             _ if screen.slug.starts_with("bot-on-devbox-") => bot_on_devbox_setup(&stand_in, on_devbox(screen.slug).1),
             _ if screen.slug.starts_with("bot-job") => bot_job_setup(&stand_in, job_state(screen.slug)),
+            _ if screen.slug.starts_with("bot-work") || screen.slug.starts_with("bot-settings") => bot_work_setup(&stand_in, screen.slug),
             _ if screen.slug.starts_with("bot-memory") => bot_memory_setup(&stand_in, memory_state(screen.slug)),
             "tooltip-rail-dot" => stand_in.set_bot_now("bot_inbox", serde_json::json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. })),
             "tooltip-bot-mark" => stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. })),
@@ -8558,6 +8677,56 @@ fn main() -> anyhow::Result<()> {
                 cx.advance_clock(std::time::Duration::from_millis(250));
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
+            }
+            if screen.slug.starts_with("bot-work") || screen.slug.starts_with("bot-settings") {
+                let (_, state) = work_state(screen.slug);
+                cx.update_window(any, |root, window, cx| {
+                    let page = bots_page(root.downcast::<Workspace>().expect("the workspace").read(cx), cx);
+                    bot_work_states(&page, screen.slug, cx);
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(250));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                // (By the real clock: what's still being read says so only once it's slow.)
+                if state == "loading" {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    cx.update_window(any, |_, window, _| window.refresh())?;
+                    cx.run_until_parked();
+                }
+                if state == "all-foot" {
+                    cx.update_window(any, |root, window, cx| {
+                        bots_page(root.downcast::<Workspace>().expect("the workspace").read(cx), cx).read(cx).scroll_to_end();
+                        window.refresh();
+                    })?;
+                    cx.run_until_parked();
+                }
+                if let Some((row, end, keys)) = work_pressed(state) {
+                    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+                    cx.update_window(any, |root, window, cx| {
+                        let bounds = bots_page(root.downcast::<Workspace>().expect("the workspace").read(cx), cx).read(cx).work_row_bounds(row).expect("the row is visible");
+                        // (The page's column sits in the middle of the list; what's at a row's end, at the column's.)
+                        let column = (bounds.size.width - px(64.)).min(px(720.));
+                        let position = if end { gpui::point(bounds.center().x + column / 2. - px(14.), bounds.center().y) } else { bounds.center() };
+                        mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                        mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1 }));
+                        window.refresh();
+                    })?;
+                    cx.run_until_parked();
+                    for key in keys {
+                        cx.update_window(any, |_, window, cx| window.dispatch_keystroke(gpui::Keystroke::parse(key).expect("a key"), cx))?;
+                        cx.run_until_parked();
+                    }
+                    if state == "cancelling" {
+                        cx.update_window(any, |root, _, cx| {
+                            bots_page(root.downcast::<Workspace>().expect("the workspace").read(cx), cx).update(cx, |page, cx| page.stop_asked(cx));
+                        })?;
+                        cx.run_until_parked();
+                    }
+                    cx.update_window(any, |_, window, _| window.refresh())?;
+                    cx.run_until_parked();
+                }
             }
             if screen.slug.starts_with("bot-on-devbox-") {
                 cx.update_window(any, |root, window, cx| {

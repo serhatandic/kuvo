@@ -995,7 +995,13 @@ pub struct PageSection {
     pub partial: Option<String>,
     pub empty: Option<String>,
     pub more: Option<String>,
+    /// How many there are, where `more` says there are others.
+    #[serde(default)]
+    pub all: Option<usize>,
     pub rows: Vec<PageRow>,
+    /// The others an older computer listed with them, for one that can't be asked for more.
+    #[serde(default)]
+    pub rest: Vec<PageRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -1017,12 +1023,20 @@ impl BoxClient {
 
     pub fn bot_page_with_memory(&self, id: &str, file: Option<&str>) -> Result<BotPage> {
         // (Its notes are read on their own: a computer from before that says them here, with `file`'s words.)
-        let mut path = format!("kuvo/bots/{}/page?memory=apart", crate::paths::segment(id));
+        let mut path = format!("kuvo/bots/{}/page?memory=apart&work=short", crate::paths::segment(id));
         if let Some(file) = file {
             path.push_str("&memoryFile=");
             path.push_str(&crate::paths::query_value(file));
         }
-        let page: BotPage = self.get(&path)?;
+        let mut said: serde_json::Value = self.get(&path)?;
+        // COMPAT(2027-06-22): a computer from before `work=short` lists its work whole.
+        let sections = said["sections"].as_array();
+        if sections.is_some_and(|sections| sections.iter().any(|section| section["id"] == "sources")) {
+            let listed = sections.into_iter().flatten().find(|section| section["id"] == "sessions").map(|section| section["rows"].clone());
+            kuvo_protocol::bot_page::short(&mut said, None);
+            said["sections"][0]["rest"] = kuvo_protocol::bot_page::left_out(&said["sections"][0], listed.unwrap_or_default());
+        }
+        let page: BotPage = serde_json::from_value(said).map_err(|error| Error::BadAnswer(error.to_string()))?;
         if page.bot.id != id {
             return Err(Error::BadAnswer("The computer answered for another bot.".into()));
         }

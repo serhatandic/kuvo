@@ -47,6 +47,12 @@ pub struct Bots {
     pub pending: Vec<String>,
     /// The Work Queue as a bot's page reads it (`Null`: the read failed); none, an empty list.
     pub page_queue: Option<Value>,
+    /// The bots that can hand a bot work, by its id.
+    pub sources: HashMap<String, Vec<String>>,
+    /// What a bot can be set to can't be read.
+    pub offers_fail: bool,
+    /// COMPAT(2027-06-22): it lists a bot's work whole, as a box from before `work=short`.
+    pub lists_work_whole: bool,
     /// It can't check what it holds now: `held` and `refused` are left out of its list.
     pub unsealed: bool,
     /// Nothing can be made or changed now (503, as with its engine stopped).
@@ -191,6 +197,9 @@ impl Bots {
             down: false,
             pending: Vec::new(),
             page_queue: None,
+            sources: HashMap::new(),
+            offers_fail: false,
+            lists_work_whole: false,
             unsealed: false,
             stopped: false,
             keeps_job: true,
@@ -359,7 +368,8 @@ impl Bots {
                         && row["unlisted"] != true
                         && row["name"].is_string()
                 }).collect();
-                let choices: Vec<Value> = others.iter().map(|row| {
+                let sources = self.sources.get(*id).cloned().unwrap_or_default();
+                let choices: Vec<Value> = others.iter().filter(|row| !sources.iter().any(|source| row["id"] == json!(source))).map(|row| {
                     let id = row["id"].as_str().unwrap_or_default();
                     // Only a name two bots share shows its computer.
                     let twin = others.iter().filter(|other| other["name"] == row["name"]).count() > 1;
@@ -369,11 +379,15 @@ impl Bots {
                 let sources = json!({
                     "id":"sources","title":"Takes work from",
                     "note":format!("These bots can hand {} work that fits its job. Only you can change this list.", bot["name"].as_str().unwrap_or_default()),
-                    "rows":[]
+                    "rows":others.iter().filter(|row| sources.iter().any(|source| row["id"] == json!(source))).map(|row| json!({"id":row["id"],"kind":"source","title":row["name"],"detail":"","meta":"","action":"remove","label":"Remove"})).collect::<Vec<_>>()
                 });
                 let picker = json!({"id":"choices","title":"Add Bot…","rows":choices});
                 let memory = self.notes.on_page(id, query("memory").as_deref() == Some("apart"), query("memoryFile"), now);
                 answer["sections"].as_array_mut().unwrap().extend([sources, picker].into_iter().chain(memory));
+                if !self.lists_work_whole && query("work").as_deref() == Some("short") {
+                    let ended = sessions.iter().filter(|session| !matches!(session["state"].as_str(), Some("working" | "asking" | "idle"))).count();
+                    kuvo_protocol::bot_page::short(&mut answer, Some(ended));
+                }
                 match self.job_changed.get(*id) {
                     Some(at) => answer["jobChanged"] = json!(at),
                     None if self.primary.as_ref().is_some_and(|primary| primary.bot == *id) => answer["jobBy"] = json!("kuvo"),
@@ -381,12 +395,22 @@ impl Bots {
                 }
                 (200,answer)
             }
+            ("POST", ["kuvo", "bots", id, "sources"]) => {
+                let sources = self.sources.entry((*id).to_owned()).or_default();
+                let source = body["id"].as_str().unwrap_or_default().to_owned();
+                sources.retain(|each| *each != source);
+                if body["add"] == true {
+                    sources.push(source);
+                }
+                (200, json!({}))
+            }
             ("GET" | "PUT", ["kuvo", "bots", id, "memory"]) => self.notes_answer(method, id, query, body, now),
             // (None: a box from before.)
             ("GET", ["kuvo", "bots", "describe"]) => match &self.describe {
                 Some(said) => (200, said.clone()),
                 None => (404, json!({ "message": "No such route." })),
             },
+            ("GET", ["kuvo", "bots", "templates"]) if self.offers_fail => (503, json!({ "message": "Not now." })),
             ("GET", ["kuvo", "bots", "templates"]) => {
                 let mut offered = templates(projects, market);
                 if let Some(edited) = &self.edited_personality
@@ -480,8 +504,14 @@ impl Bots {
         Some((activity["sessions"].as_array().cloned().unwrap_or_default(), finished))
     }
 
-    pub fn set_work(&mut self, bot: &str, sessions: Vec<Value>) {
+    pub fn set_work(&mut self, bot: &str, mut sessions: Vec<Value>) {
         self.stopped_work.remove(bot);
+        // (What the box says of every session, where a test leaves it out: one it started itself.)
+        for session in sessions.iter_mut().filter_map(Value::as_object_mut) {
+            for (field, value) in [("startedBy", json!(bot)), ("depth", json!(1)), ("tokens", json!(0))] {
+                session.entry(field).or_insert(value);
+            }
+        }
         self.work_overrides.insert(bot.to_owned(), sessions);
     }
 

@@ -616,6 +616,9 @@ impl RenderOnce for SectionHeader {
 /// As wide as a description cut to a few lines gets.
 pub const DESCRIPTION_WIDTH: Pixels = px(620.);
 
+/// How wide the labels of rows that say a value ([`ListRow::value`]) are.
+pub const LABEL_WIDTH: Pixels = px(108.);
+
 /// How much room a [`ListRow`] has over and under it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RowSpacing {
@@ -659,6 +662,8 @@ pub struct ListRow {
     /// With no card, on the page itself; whether its hairline is under it.
     ruled: Option<bool>,
     cut: Option<usize>,
+    /// What its title says of it, beside it.
+    value: Option<AnyElement>,
     selected: bool,
     muted: bool,
     danger: bool,
@@ -689,6 +694,7 @@ impl ListRow {
             inset: false,
             ruled: None,
             cut: None,
+            value: None,
             selected: false,
             muted: false,
             danger: false,
@@ -841,6 +847,13 @@ impl ListRow {
         self
     }
 
+    /// A setting on the page itself: its title is a quiet label in a column of [`LABEL_WIDTH`], and
+    /// `value` stands beside it, its description under that.
+    pub fn value(mut self, value: impl IntoElement) -> Self {
+        self.value = Some(value.into_any_element());
+        self
+    }
+
     /// The one it was opened for, or picked: the selected wash, as a sidebar row's.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
@@ -874,9 +887,17 @@ impl RenderOnce for ListRow {
         let group: SharedString = format!("list-row-{selector}").into();
         let hovered = self.shown == Some(RowState::Hovered);
         let last = self.card.is_some_and(|(_, last)| last);
-        let words = match self.body {
-            Some(body) => div().flex_1().min_w_0().child(body),
-            None => div()
+        let words = match (self.body, self.value) {
+            (Some(body), _) => div().flex_1().min_w_0().child(body),
+            (None, Some(value)) => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_start()
+                .gap(space::S4)
+                .child(div().w(LABEL_WIDTH).flex_none().truncate().text_ui(TypeSize::Body).text_color(c.text_muted).child(self.title))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5).text_ui(TypeSize::Body).text_color(c.text).child(value).children(self.description).children(self.below)),
+            (None, None) => div()
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -947,7 +968,7 @@ impl RenderOnce for ListRow {
             .child(words)
             .children(end)
             .children(toggle)
-            .when(self.opens, |d| d.child(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.icon)));
+            .when(self.opens, |d| d.child(title_line(div().flex().flex_none().items_center()).child(Icon::new(IconName::ChevronRight).size(IconSize::Nav).color(c.icon))));
         let row = match self.card {
             Some((first, last)) => card_piece(first, last, cx).card_corners(first, last).px(space::S5),
             None if self.inset => div().mx(-space::S2).px(space::S2).rounded(radius::NAV),

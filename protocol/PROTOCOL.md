@@ -644,6 +644,8 @@ The box of the computer it lives on gives that memory to whichever agent runs it
 With `bots.memory`, a client reads the page with `memory=apart` and the notes from
 `kuvo/bots/:id/memory`: the list with the revision it has, then only the texts that changed. A save's
 409 has both versions; a client asks which to keep and never saves over the other by itself.
+With `work=short` the page carries only the work it shows, and the older sessions are read a page at
+a time.
 
 ## Conversations
 

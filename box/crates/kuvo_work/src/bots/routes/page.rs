@@ -141,6 +141,8 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                 .to_owned();
             let asked = asked(&call);
             let one = |name: &str| asked.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
+            // COMPAT(2027-06-22): an app from before the page's tabs lists its work whole.
+            let short = one("work").is_some_and(|work| work == "short");
             // (An app from before `bots.memory` reads the notes here.)
             let (selected, apart) = (one("memoryFile"), one("memory").is_some_and(|memory| memory == "apart"));
             let peers = bots.inner.peers.clone();
@@ -165,6 +167,9 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
             );
             let (sections, job_changed) = extra.await.map_err(failed)??;
             answer["sections"].as_array_mut().unwrap().extend(sections);
+            if short {
+                bot_page::short(&mut answer, work["ended"].as_u64().map(|ended| ended as usize));
+            }
             if primary::is_primary(id) && bot["jobDetails"].as_str().is_some_and(primary::wrote) {
                 answer["jobBy"] = json!("kuvo");
             } else if let Some(at) = job_changed {

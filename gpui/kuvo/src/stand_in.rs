@@ -1791,6 +1791,16 @@ impl StandIn {
         self.state().bots.page_queue = read;
     }
 
+    /// COMPAT(2027-06-22): it lists a bot's work whole on its page, as a box from before.
+    pub fn lists_bot_work_whole(&self) {
+        self.state().bots.lists_work_whole = true;
+    }
+
+    /// What a bot can be set to (its models, personalities and looks) can't be read, or can again.
+    pub fn bot_offers_fail(&self, fail: bool) {
+        self.state().bots.offers_fail = fail;
+    }
+
     pub fn bots_readable(&self, readable: bool) {
         let mut state = self.state();
         state.bots.down = !readable;

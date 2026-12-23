@@ -106,7 +106,7 @@ impl Work {
             read(&self.records.folder().join("stopped.json")),
             self.midnight(),
         );
-        let (mut sessions, mut answered, mut recent) = (Vec::new(), Vec::new(), 0);
+        let (mut sessions, mut answered, mut recent, mut ended) = (Vec::new(), Vec::new(), 0, 0);
         let mut today =
             json!({"started": 0, "answered": 0, "working": activity["working"], "tokens": 0});
         let mut cost = 0.0;
@@ -127,6 +127,9 @@ impl Work {
             }
             let state = state(id);
             if state.is_none() {
+                if ended_state(work, &facts["unread"], &stopped[*id]) != "idle" {
+                    ended += 1;
+                }
                 recent += 1;
                 if recent > 60 {
                     continue;
@@ -187,7 +190,7 @@ impl Work {
             .get("work")
             .and_then(|work| limits_from(work.get("limits")));
         Ok(json!({
-            "bot": bot, "activity": activity, "sessions": sessions, "today": today, "answered": answered,
+            "bot": bot, "activity": activity, "sessions": sessions, "ended": ended, "today": today, "answered": answered,
             "limits": limits,
             "asks": self.asks().into_iter().filter(|ask| ask["bot"] == bot).collect::<Vec<_>>(),
             "projects": projects.projects.iter().filter(|each| each["removed"] != true && each["madeBy"]["bot"] == bot).collect::<Vec<_>>(),

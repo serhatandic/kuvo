@@ -2,7 +2,7 @@
 //! but it can never grant permission to edit.
 use super::*;
 use kuvo_box::Error;
-use kuvo_box::bots::{BotPage, PageRow};
+use kuvo_box::bots::BotPage;
 use kuvo_box::wakes::Cancel;
 use std::time::Duration;
 
@@ -40,7 +40,7 @@ pub(super) struct Overview {
     pub retrying: bool,
     /// Its computer sleeps and nothing of the page was ever read here, so it was woken for it.
     pub woken: bool,
-    pub expanded: Vec<String>,
+    pub sessions: work::AllSessions,
     pub confirm: Option<Cancel>,
     /// Each bot's notes, as last read.
     pub notes: HashMap<(String, String), memory::Kept>,
@@ -115,7 +115,7 @@ impl BotsView {
     /// box's note.
     pub fn section_line(&self, id: &str) -> Option<String> {
         let section = self.snapshot()?.sections.iter().find(|section| section.id == id)?;
-        section.partial.clone().or_else(|| section.note.clone()).filter(|_| section.failed.is_none())
+        section.partial.clone().or_else(|| section.note.clone()).filter(|words| section.failed.is_none() && !words.is_empty())
     }
 
     /// Whether it takes no change now.
@@ -424,30 +424,12 @@ impl BotsView {
                 this.overview.unanswered = unreached;
                 match answer {
                     Ok(mut page) => {
+                        this.sessions_changed(&page, cx);
                         let notes = page.sections.iter().position(|section| section.id == "memory").map(|ix| page.sections.remove(ix));
                         this.took_page_notes(&key, &page.bot.session, notes, cx);
                         this.overview.cache.insert(key, (page, this.now()));
                     }
-                    Err(_) if key.0.is_empty() => {
-                        this.overview.cache.remove(&key);
-                        let bot = key.1.clone();
-                        this.run(
-                            "read-work",
-                            move |client| client.bot_work(&bot),
-                            move |this, read, _| {
-                                if this.page_key().as_ref() == Some(&key) {
-                                    this.work = match read {
-                                        Ok(work) => Reading::Ready(work),
-                                        Err(e) => Reading::Failed(e.to_string()),
-                                    };
-                                }
-                            },
-                            cx,
-                        );
-                    }
-                    Err(_) => {
-                        this.editor = None;
-                    }
+                    Err(_) => this.editor = None,
                 }
             },
             cx,
@@ -483,61 +465,6 @@ impl BotsView {
         self.rebuild(cx);
     }
 
-    pub(super) fn page_action(&mut self, row: PageRow, cx: &mut Context<Self>) {
-        match (row.kind.as_str(), row.action.as_deref()) {
-            ("source" | "wake" | "watch", Some(_)) => {}
-            (_, Some("session")) => return self.act(Act::OpenSession(row.id), cx),
-            (_, Some("item")) => return cx.emit(BotsEvent::Item(row.id)),
-            _ => return,
-        }
-        if self.read_only()
-            || self.unreached()
-            || !self
-                .snapshot()
-                .is_some_and(|page| page.sections.iter().any(|section| section.rows.contains(&row)))
-        {
-            return;
-        }
-        let Some(bot) = self.bot() else { return };
-        let (id, session) = (bot.id.clone(), bot.session.clone());
-        if self.change_pending(&id) {
-            return;
-        }
-        let cancel = match row.kind.as_str() {
-            "wake" => row.action.clone().map(Cancel::Wake),
-            "watch" => row.action.clone().map(Cancel::Watch),
-            _ => None,
-        };
-        if cancel.is_some() && cancel != self.overview.confirm {
-            self.overview.confirm = cancel;
-            self.rebuild(cx);
-            return;
-        }
-        self.overview.confirm = None;
-        let key = format!("{id}/work");
-        self.set_busy(&key, "Saving…");
-        let shown = self.shown.clone();
-        self.run_on(
-            self.owner_client(),
-            key.clone(),
-            move |client| match cancel {
-                Some(cancel) => client.cancel_wake(&session, &cancel),
-                None => client.bot_source(&id, &row.id, row.action.as_deref() == Some("add")),
-            },
-            move |this, result, cx| {
-                this.done(&key);
-                if this.shown == shown {
-                    if let Err(error) = result {
-                        this.problem = Some(error.to_string())
-                    }
-                    this.read_overview(cx);
-                }
-            },
-            cx,
-        );
-        self.rebuild(cx);
-    }
-
     /// What's over the page's tabs, for a bot as it's known here.
     fn headed(&self, id: &str, name: &str, look: Option<Look>, job: &str, computer: &str) -> Item {
         Item::Head(Box::new(Headed {
@@ -568,92 +495,18 @@ impl BotsView {
         match self.overview.tab {
             Tab::Settings => {
                 items.push(Item::Profile);
+                items.extend(self.setting_rows(bot).into_iter().map(|row| Item::Row(Box::new(row))));
                 if matches!(self.templates, Reading::Failed(_)) || matches!(self.offered, Reading::Failed(_)) {
                     items.push(Item::Failed {
                         key: "offers-failed".into(),
                         words: "Couldn’t load models, personalities and avatars.".into(),
                     });
                 }
-                items.push(Item::Group("Setup".into()));
-                let mut rows = self.setting_rows(bot);
-                let source = self.move_source(&bot.id);
-                let can_move = !self.read_only() && (self.owner().is_none() || source.is_some());
-                rows.push(Self::computer_row(&bot.id, &self.computer(bot), source, can_move));
-                let folder = bot.project.clone().unwrap_or_else(|| "A folder of its own".into());
-                rows.push(Row {
-                    key: "bot-works".into(),
-                    title: "Works in".into(),
-                    detail: String::new(),
-                    control: Control::Text(folder),
-                });
-                let count = rows.len();
-                items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row {
-                    row: Box::new(row),
-                    first: ix == 0,
-                    last: ix + 1 == count,
-                }));
-                items.push(Item::Group("Delete Bot".into()));
-                let mut row = delete_row();
-                row.title = format!("Delete {}", bot.name);
-                row.detail = format!("Stops its wake-ups and watches and removes it from {}.", self.computer(bot));
-                items.push(Item::Row {
-                    row: Box::new(row),
-                    first: true,
-                    last: true,
-                });
+                items.push(Item::Row(Box::new(delete_row(&bot.name))));
             }
             Tab::Job => items.push(Item::Job(self.job_body())),
             Tab::Memory => items.extend(self.memory_items(cx)),
-            Tab::Work => {
-                if let Some(page) = self.snapshot() {
-                    for section in &page.sections {
-                        if section.id == "choices" {
-                            continue;
-                        }
-                        if let Some(words) = section.failed.clone() {
-                            items.push(Item::Heading(section.id.clone(), section.title.clone(), None));
-                            items.push(Item::Failed {
-                                key: format!("{}-failed", section.id),
-                                words,
-                            });
-                            continue;
-                        }
-                        let limit = match section.id.as_str() {
-                            "sessions" => 4,
-                            "queue" => 3,
-                            _ => usize::MAX,
-                        };
-                        let more = section.more.clone().filter(|_| !self.overview.expanded.contains(&section.id));
-                        let n = if more.is_some() {
-                            limit.min(section.rows.len())
-                        } else {
-                            section.rows.len()
-                        };
-                        items.push(Item::Heading(section.id.clone(), section.title.clone(), self.section_line(&section.id)));
-                        if let Some(words) = section.empty.clone() {
-                            items.push(Item::Note {
-                                key: if section.id == "sessions" {
-                                    "work-none".into()
-                                } else {
-                                    format!("{}-empty", section.id)
-                                },
-                                words,
-                                busy: false,
-                            });
-                        }
-                        for (i, row) in section.rows.iter().take(n).enumerate() {
-                            items.push(Item::WorkRow(row.clone(), i == 0, i + 1 == n && more.is_none()));
-                        }
-                        if let Some(label) = more {
-                            items.push(Item::Expand(section.id.clone(), label))
-                        }
-                    }
-                } else if self.overview.failed && self.owner().is_none() {
-                    items.extend(self.legacy_sessions());
-                } else {
-                    items.push(self.unread(Tab::Work));
-                }
-            }
+            Tab::Work => items.extend(self.work_items()),
         }
         items.push(Item::End);
         items

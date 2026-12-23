@@ -52,7 +52,7 @@ fn every_note_opens_at_once_and_only_what_changed_is_read_again(cx: &mut TestApp
     bot(&workspace, cx, "bot_mira");
     // The list, as the page opens and not for its chat; the page itself leaves them out.
     assert_eq!(reads(&stand_in), [NOTES]);
-    assert!(stand_in.seen_at("GET", "kuvo/bots/bot_mira/page").iter().all(|seen| seen.path.ends_with("?memory=apart")));
+    assert!(stand_in.seen_at("GET", "kuvo/bots/bot_mira/page").iter().all(|seen| seen.path.contains("memory=apart")));
 
     // Their texts, all at once, as Memory opens.
     click(cx, "bot-tab-memory");

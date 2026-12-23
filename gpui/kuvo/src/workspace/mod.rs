@@ -644,10 +644,13 @@ impl Workspace {
 
         area_subscriptions.extend(areas.iter().map(|(_, view)| {
             cx.subscribe_in(view, window, |this: &mut Workspace, view, go: &Go, window, cx| match go {
-                Go::AddBotItem(id) => {
-                    this.show_area(Area::Queue, window, cx);
-                    if let Some(queue) = this.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()) {
-                        queue.update(cx, |queue, cx| queue.new_for_bot(id, cx));
+                Go::BotItems { bot, name } => {
+                    if let Some(area) = this.area_view(Area::Queue).cloned() {
+                        area.update(cx, |area, cx| area.select(None, cx));
+                        this.show_area(Area::Queue, window, cx);
+                        if let Some(queue) = area.read(cx).queue_page().cloned() {
+                            queue.update(cx, |queue, cx| queue.show_bot(bot, name, cx));
+                        }
                     }
                 }
                 Go::BotItem(id) => this.open_queue_reference(id, window, cx),

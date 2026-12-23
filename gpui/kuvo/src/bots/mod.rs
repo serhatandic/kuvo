@@ -14,6 +14,7 @@ mod page;
 mod overview;
 mod memory;
 mod job;
+mod work;
 
 use std::collections::HashMap;
 
@@ -22,7 +23,7 @@ use kuvo_box::{BoxClient, bot_words};
 use kuvo_box::accounts::said;
 use kuvo_box::areas::{Bot, Look};
 use kuvo_box::areas::DeleteLine;
-use kuvo_box::bots::{BotChange, BotsSaid, Elsewhere, Held, NewBot, Outcome, Personality, Refused, Templates, Work, WorkSession, WorkState};
+use kuvo_box::bots::{BotChange, BotsSaid, Elsewhere, Held, NewBot, Outcome, Personality, Refused, Templates, WorkState};
 use kuvo_box::models::Offered;
 use kuvo_box::typed::ModelRef;
 use kuvo_ui::{TextField, TextFieldEvent};
@@ -31,9 +32,6 @@ use crate::areas::{Reading, reading};
 use crate::dots::Dot;
 use crate::time;
 use crate::unsent::{SentEdit, Written};
-
-/// How many of a bot's sessions its page lists before "Show All".
-const RECENT: usize = 6;
 
 /// What the main view shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,8 +53,8 @@ const DESCRIBE_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
 /// What the view asks of the window around it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BotsEvent {
-    AddItem(String),
-    Item(String),
+    /// The Work Queue, with only what this bot (its id and name) is to do.
+    Items { bot: String, name: String },
     /// Open a bot's own conversation, with `draft` in its composer where the box gave one.
     Chat { bot: String, session: String, draft: Option<String> },
     /// Open a file on its computer, beside its own conversation.
@@ -86,6 +84,7 @@ pub enum BotsEvent {
 /// What a control asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
+    /// Whether this bot can hand it work, turned on or off.
     Source(kuvo_box::bots::PageRow),
     Chat,
     /// Marketplace › Agents.
@@ -93,7 +92,6 @@ pub enum Act {
     /// Read again what couldn't be read: the bots, and what the page shows.
     TryAgain,
     OpenSession(String),
-    ShowAll,
     Rename,
     EditLook,
     EditPersonality,
@@ -142,9 +140,8 @@ pub enum Control {
     MoveTo { bot: String, computer: String, source: Option<crate::moves::RemoteSource> },
     /// What's chosen, and the choices: each one's name, a line under it, what it does, whether it's on.
     Menu { shown: String, choices: Vec<(String, String, Act, bool)>, personality: bool },
-    /// A model, from the model picker: what's shown, the model now, and whether it's New Bot's
-    /// (whose first choice leaves it to the box: what `unset` says).
-    Model { shown: String, current: Option<ModelRef>, new: Option<(String, String)> },
+    /// A model, from the model picker: what's shown, and the model now.
+    Model { shown: String, current: Option<ModelRef> },
 }
 
 /// A settings row: its name, a line under it, and its control.
@@ -161,19 +158,6 @@ pub struct Row {
 pub enum Tone {
     Waiting,
     Refused,
-}
-
-/// A session's line on its bot's page: its project and how it stands, with where "Waiting on
-/// you" is in it (the only part coloured).
-pub(crate) fn session_line(project: &str, state: WorkState) -> (String, Option<std::ops::Range<usize>>) {
-    let mut line = project.to_owned();
-    let Some(words) = state_words(state) else { return (line, None) };
-    if !line.is_empty() {
-        line.push_str(" · ");
-    }
-    let start = line.len();
-    line.push_str(words);
-    (line, (state == WorkState::Asking).then(|| start..start + words.len()))
 }
 
 /// Who a page is about, over its tabs.
@@ -204,18 +188,18 @@ enum Item {
     Loading(overview::Tab),
     NotRead { tab: overview::Tab, words: String, retrying: bool },
     OutOfReach(overview::Tab),
-    WorkRow(kuvo_box::bots::PageRow, bool, bool),
-    Expand(String,String),
+    WorkRow(kuvo_box::bots::PageRow),
+    /// Its other sessions, not listed yet: how many of them are, and what's said of the rest.
+    MoreSessions { shown: usize, rest: work::Rest },
+    /// It has nothing to do yet.
+    NoWork { name: String },
     Title(String),
     Head(Box<Headed>),
     Tabs,
     /// A bot that lives elsewhere: what's known of it here.
-    ElsewhereHead { key: String, name: String, look: Option<Look>, line: String, editable: bool },
+    ElsewhereHead { key: String, name: String, look: Option<Look>, line: String },
     Notice { key: String, tone: Tone, title: String, words: String },
-    Group(String),
-    Row { row: Box<Row>, first: bool, last: bool },
-    Session { session: WorkSession, project: String, ago: String, first: bool, last: bool },
-    More { count: usize },
+    Row(Box<Row>),
     Note { key: String, words: String, busy: bool },
     /// What couldn't be read, and what to do: [`kuvo_ui::CouldntLoad`], in a page's line.
     Failed { key: String, words: String },
@@ -397,8 +381,6 @@ pub struct BotsView {
     /// The computers being woken, by their keys, and what's sent once each is back.
     waking: HashMap<String, Vec<overview::Waiting>>,
     /// Sessions from a computer that predates the full page.
-    work: Reading<Work>,
-    all_sessions: bool,
     templates: Reading<Templates>,
     /// New Bot's default comes from the chosen computer, independently of the form.
     starting: Reading<Option<ModelRef>>,
@@ -473,8 +455,8 @@ impl BotsView {
     }
 
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> BotsView {
-        let name = cx.new(|cx| TextField::new(cx).in_frame().tab_stop().placeholder("Name"));
-        let line = cx.new(|cx| TextField::new(cx).in_frame().tab_stop().placeholder("Describe what your bot does"));
+        let name = cx.new(|cx| TextField::new(cx).inline().placeholder("Name"));
+        let line = cx.new(|cx| TextField::new(cx).inline().placeholder("Describe what your bot does"));
         let details = cx.new(|cx| {
             TextField::new(cx)
                 .in_frame()
@@ -533,8 +515,6 @@ impl BotsView {
             overview: overview::Overview::default(),
             sandbox_bots: Default::default(),
             waking: Default::default(),
-            work: Reading::NotYet,
-            all_sessions: false,
             templates: Reading::NotYet,
             starting: Reading::NotYet,
             offered: Reading::NotYet,
@@ -769,8 +749,6 @@ impl BotsView {
             self.edit_error = None;
             // (A change still on its way answers for its own bot, not for what's shown now.)
             self.saving = false;
-            self.all_sessions = false;
-            self.work = Reading::NotYet;
             self.list.scroll_to(gpui::ListOffset::default());
             // Keep the request and its fields if creation is still pending or failed while away.
             if self.shown == Shown::New && !resume_draft && !self.form.creating && self.form.error.is_none() {
@@ -1100,7 +1078,7 @@ impl BotsView {
             None
         } else {
             items.iter().find_map(|item| match item {
-                Item::Row { row, .. } if matches!(&row.control, Control::Busy(words) if words.starts_with("Loading")) => Some(row.key.clone()),
+                Item::Row(row) if matches!(&row.control, Control::Busy(words) if words.starts_with("Loading")) => Some(row.key.clone()),
                 _ => None,
             })
         };
@@ -1152,43 +1130,13 @@ impl BotsView {
         self.overview_items(bot, cx)
     }
 
-    fn legacy_sessions(&self)->Vec<Item>{
-        let mut items=vec![Item::Group("Sessions".into())];
-        match &self.work {
-            Reading::NotYet => items.push(Item::Note { key: "work-loading".into(), words: "Loading its sessions…".into(), busy: true }),
-            Reading::Failed(_) => items.push(Item::Failed { key: "work-failed".into(), words: "Couldn’t load this bot’s sessions.".into() }),
-            Reading::Ready(work) if work.sessions.is_empty() => items.push(Item::Note { key: "work-none".into(), words: "It hasn’t started a session yet.".into(), busy: false }),
-            Reading::Ready(work) => {
-                let count = work.sessions.len();
-                let listed = if self.all_sessions { count } else { count.min(RECENT) };
-                let more = count > listed;
-                for (index, session) in work.sessions.iter().take(listed).enumerate() {
-                    items.push(Item::Session {
-                        session: session.clone(),
-                        project: session.project.as_deref().map(|project| self.project_name(project)).unwrap_or_default(),
-                        // (At work it says no time: its spinner says it works.)
-                        ago: session.started.filter(|_| session.state != WorkState::Working).map(|started| time::relative(started, self.now(), time::Direction::Past).short).unwrap_or_default(),
-                        first: index == 0,
-                        last: index + 1 == listed && !more,
-                    });
-                }
-                if more {
-                    items.push(Item::More { count });
-                }
-            }
-        }
-
-        items
-    }
-
     /// A bot whose making never finished (no description in its folder, here or on `computer`):
     /// said so, with only Delete, which clears it away.
     fn unfinished_items(&self, id: &str, name: &str, look: Option<Look>, computer: &str) -> Vec<Item> {
-        let mut items = vec![Item::ElsewhereHead { key: id.to_owned(), name: name.to_owned(), look, line: format!("Unfinished · Lives on {computer}"), editable: false }];
+        let mut items = vec![Item::ElsewhereHead { key: id.to_owned(), name: name.to_owned(), look, line: format!("Unfinished · Lives on {computer}") }];
         items.extend(self.notices(id));
         items.push(Item::Note { key: "bot-unfinished".into(), words: "Making this bot didn’t finish. Delete it to clear it away.".into(), busy: false });
-        items.push(Item::Group("Manage Bot".into()));
-        items.push(Item::Row { row: Box::new(delete_row()), first: true, last: true });
+        items.push(Item::Row(Box::new(delete_row(name))));
         items.push(Item::End);
         items
     }
@@ -1247,7 +1195,7 @@ impl BotsView {
         let (name, description) = match (&self.templates, &bot.personality) {
             (_, None) => (OWN_WAY.into(), OWN_WAY_DESCRIPTION.into()),
             (Reading::NotYet, Some(_)) if self.unreached() => (String::new(), format!("Its name shows when {} is back.", computer_name(&self.computer(bot)))),
-            (Reading::NotYet, Some(_)) => ("Loading personality…".into(), String::new()),
+            (Reading::NotYet, Some(_)) => Default::default(),
             (Reading::Failed(_), Some(_)) => ("Personality unavailable".into(), String::new()),
             (Reading::Ready(templates), Some(id)) => templates.personalities.iter()
                 .find(|each| &each.id == id)
@@ -1260,6 +1208,8 @@ impl BotsView {
         };
         let control = if self.is_busy("bot-personality") {
             Control::Busy("Saving…".into())
+        } else if matches!(self.templates, Reading::NotYet) && bot.personality.is_some() && !self.unreached() {
+            Control::Busy("Loading…".into())
         } else if let Some(templates) = self.templates().filter(|_| self.can_open_editor()) {
             let mut choices = vec![(OWN_WAY.into(), OWN_WAY_DESCRIPTION.into(), Act::SetPersonality(None), bot.personality.is_none())];
             choices.extend(templates.personalities.iter().map(|choice| {
@@ -1297,17 +1247,25 @@ impl BotsView {
             (Reading::NotYet, _) if self.unreached() => Control::Text(model_label),
             (Reading::NotYet, _) => Control::Busy("Loading…".into()),
             (Reading::Ready(_), _) if locked => Control::Text(model_label),
-            (Reading::Ready(_), model) => Control::Model { shown: model_label, current: model.clone(), new: None },
+            (Reading::Ready(_), model) => Control::Model { shown: model_label, current: model.clone() },
             (Reading::Failed(_), _) => Control::Text(bot.model_words.clone().unwrap_or_default()),
         };
         let model_line = match &self.offered {
             Reading::Failed(_) => "Couldn’t load models.".into(),
             _ => String::new(),
         };
-        vec![
+        let source = self.move_source(&bot.id);
+        let can_move = !self.read_only() && (self.owner().is_none() || source.is_some());
+        let mut rows = vec![
             Row { key: "bot-model".into(), title: "Model".into(), detail: model_line, control: busy_or("bot-model", model) },
             self.personality_row(bot),
-        ]
+            Self::computer_row(&bot.id, &self.computer(bot), source, can_move),
+        ];
+        // (One in a folder of its own has nothing to say here.)
+        if let Some(folder) = &bot.project {
+            rows.push(Row { key: "bot-works".into(), title: "Works in".into(), detail: String::new(), control: Control::Text(self.project_name(folder)) });
+        }
+        rows
     }
 
     fn elsewhere_items(&self, id: &str, cx: &App) -> Vec<Item> {
@@ -1331,7 +1289,6 @@ impl BotsView {
             key: id.to_owned(),
             name: there.name.clone(),
             look: there.look.clone(),
-            editable: false,
             line: if there.job.is_empty() { format!("Lives on {computer}") } else { format!("{} · Lives on {computer}", there.job) },
         }];
         items.extend(self.notices(id));
@@ -1545,14 +1502,13 @@ impl BotsView {
             return;
         }
         match act {
-            Act::Source(row)=>self.page_action(row,cx),
+            Act::Source(row) => self.set_source(row, cx),
             Act::Chat => {
                 if let Some(bot) = self.bot() {
                     cx.emit(BotsEvent::Chat { bot: bot.id.clone(), session: bot.session.clone(), draft: None });
                 }
             }
             Act::OpenSession(session) => cx.emit(BotsEvent::Session(session)),
-            Act::ShowAll => self.all_sessions = true,
             Act::Rename => {
                 self.wants_focus = Some(self.name.focus_handle(cx));
             }
@@ -2275,8 +2231,8 @@ impl BotsView {
 pub(crate) const OWN_WAY: &str = "Default tone";
 pub(crate) const OWN_WAY_DESCRIPTION: &str = "Uses the model’s default style.";
 
-fn delete_row() -> Row {
-    Row { key: "bot-delete".into(), title: "Delete Bot".into(), detail: String::new(), control: Control::Delete }
+fn delete_row(bot: &str) -> Row {
+    Row { key: "bot-delete".into(), title: format!("Delete {bot}…"), detail: String::new(), control: Control::Delete }
 }
 
 fn edit_problem(error: &kuvo_box::Error, problem: &str, retry: &str) -> String {
@@ -2394,21 +2350,5 @@ mod tests {
         assert_eq!(shown(serde_json::json!({ "message": "That isn’t a model." })), "Couldn’t save the job. Try again.");
         // COMPAT(2027-03-11): an older box's, known by its message.
         assert_eq!(shown(serde_json::json!({ "message": bot_words::MOVING })), bot_words::MOVING);
-    }
-
-    /// A session waiting on you colours only "Waiting on you" on its bot's page, never its project
-    /// (a project named like the words included); others colour nothing.
-    #[test]
-    fn only_waiting_on_you_is_coloured_in_a_session_line() {
-        let coloured = |project: &str, state| {
-            let (line, range) = super::session_line(project, state);
-            (line.clone(), range.map(|range| line[range].to_owned()))
-        };
-        assert_eq!(coloured("Website", WorkState::Asking), ("Website · Waiting on you".into(), Some("Waiting on you".into())));
-        let (line, range) = super::session_line("Waiting on you", WorkState::Asking);
-        assert_eq!(range, Some("Waiting on you · ".len()..line.len()), "the state, not the project of the same name");
-        assert_eq!(coloured("", WorkState::Asking), ("Waiting on you".into(), Some("Waiting on you".into())));
-        assert_eq!(coloured("Website", WorkState::Working), ("Website · At work".into(), None));
-        assert_eq!(coloured("Website", WorkState::Other), ("Website".into(), None));
     }
 }
