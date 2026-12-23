@@ -10,17 +10,22 @@ use super::status;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+/// What says where a row is drawn.
+pub(super) struct Spot<'a> {
+    pub id: &'a str,
+    pub parent: Option<&'a str>,
+    pub status: &'a str,
+}
+
 /// Each row's parent row, where it's drawn under one.
-fn placed(rows: &[Value]) -> Vec<Option<usize>> {
-    let at: HashMap<&str, usize> = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(at, row)| Some((row["id"].as_str()?, at)))
-        .collect();
-    let status = |at: usize| rows[at]["status"].as_str().unwrap_or_default();
+fn placed(rows: &[Spot<'_>]) -> Vec<Option<usize>> {
+    if rows.iter().all(|row| row.parent.is_none()) {
+        return vec![None; rows.len()];
+    }
+    let at: HashMap<&str, usize> = rows.iter().enumerate().map(|(at, row)| (row.id, at)).collect();
     let parent_of = |child: usize| {
-        let parent = *at.get(rows[child]["parent"].as_str()?)?;
-        (parent != child && (status(parent) == status(child) || !status::closed(status(parent))))
+        let parent = *at.get(rows[child].parent?)?;
+        (parent != child && (rows[parent].status == rows[child].status || !status::closed(rows[parent].status)))
             .then_some(parent)
     };
     (0..rows.len())
@@ -52,7 +57,11 @@ fn top(under: &[Option<usize>], child: usize) -> (usize, usize) {
 /// Says on each listed row where it's drawn: `under`, the id of the row it's drawn beneath, and
 /// `depth`, how far beneath (only for one drawn under another).
 pub(super) fn place(rows: &mut [Value]) {
-    let under = placed(rows);
+    let under = placed(&rows.iter().map(|row| Spot {
+        id: row["id"].as_str().unwrap_or_default(),
+        parent: row["parent"].as_str(),
+        status: row["status"].as_str().unwrap_or_default(),
+    }).collect::<Vec<_>>());
     for (child, parent) in under.iter().enumerate() {
         if let Some(parent) = *parent {
             rows[child]["under"] = rows[parent]["id"].clone();
@@ -63,7 +72,7 @@ pub(super) fn place(rows: &mut [Value]) {
 
 /// Each lane's count, as it's drawn: the statuses' counts (`statuses`, of every row, each in its own
 /// status) with each sub-item of `rows` (the view's, whole) counted in its top parent's lane.
-pub(super) fn lanes(rows: &[Value], statuses: &Value) -> Value {
+pub(super) fn lanes(rows: &[Spot<'_>], statuses: &Value) -> Value {
     let mut lanes: HashMap<String, i64> = statuses
         .as_object()
         .into_iter()
@@ -71,12 +80,11 @@ pub(super) fn lanes(rows: &[Value], statuses: &Value) -> Value {
         .map(|(status, count)| (status.clone(), count.as_i64().unwrap_or_default()))
         .collect();
     let under = placed(rows);
-    let status = |at: usize| rows[at]["status"].as_str().unwrap_or_default().to_owned();
     for child in 0..rows.len() {
         let (drawn_in, _) = top(&under, child);
-        if status(drawn_in) != status(child) {
-            *lanes.entry(status(child)).or_default() -= 1;
-            *lanes.entry(status(drawn_in)).or_default() += 1;
+        if rows[drawn_in].status != rows[child].status {
+            *lanes.entry(rows[child].status.to_owned()).or_default() -= 1;
+            *lanes.entry(rows[drawn_in].status.to_owned()).or_default() += 1;
         }
     }
     json!(

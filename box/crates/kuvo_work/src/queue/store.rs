@@ -447,6 +447,27 @@ impl Store {
         Ok(all)
     }
 
+    /// What `items` puts together, before the changes that wait for the main are shown on it: its
+    /// own items and the copy, each the same list until a file of it changed. Named without being
+    /// held: the store changes a list in place as long as no one holds it, and an allocation stays
+    /// while it's named, so its address isn't another's. None while a change is being written.
+    pub(super) fn kept_lists(&self) -> Result<Option<[std::sync::Weak<Vec<Arc<Item>>>; 2]>, Error> {
+        self.check_ready()?;
+        self.migrate_for_read()?;
+        self.stable_read(|pending| {
+            if pending.is_some() {
+                return Ok(None);
+            }
+            // (Those that went to the main are read no more: `read_shared_items`.)
+            let own = if super::items::moved_path(self).exists() {
+                std::sync::Weak::new()
+            } else {
+                Arc::downgrade(&memory::view(&self.own_queues())?.all)
+            };
+            Ok(Some([own, Arc::downgrade(&self.copy_view()?.all)]))
+        })
+    }
+
     pub(super) fn transition_guard(&self) -> TransitionGuard<'_> {
         self.transition_epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         TransitionGuard(&self.transition_epoch)
