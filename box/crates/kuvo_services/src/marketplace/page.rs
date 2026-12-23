@@ -4,7 +4,6 @@
 
 use super::*;
 use super::look::first_sentence;
-use crate::skills::look::plain_title;
 
 /// A Kuvo skill's own mark; any other is drawn as a skill. (The last ones are no longer offered,
 /// but stay with whoever added them.)
@@ -20,7 +19,7 @@ fn action(id: &str, title: &str) -> Value { json!({ "id": id, "title": title }) 
 
 /// What typed words are looked for in, in small letters.
 fn findable(row: &mut Value, more: &[&str]) {
-    let words = ["title", "by", "line"].iter().filter_map(|key| opt(row, key)).chain(more.iter().copied()).collect::<Vec<_>>().join("\n").to_lowercase();
+    let words = ["title", "by", "place", "line"].iter().filter_map(|key| opt(row, key)).chain(more.iter().copied()).collect::<Vec<_>>().join("\n").to_lowercase();
     row["find"] = json!(words);
 }
 
@@ -75,18 +74,13 @@ fn had_integration(item: &Value) -> Value {
 
 fn plain_address(address: &str) -> String { address.trim_start_matches("https://").trim_start_matches("http://").to_owned() }
 
-/// Whose a skill is, as far as it's known, and where it is when that isn't everywhere.
+/// Whose a skill is, as far as it's known.
 fn whose(item: &Value) -> Option<String> {
-    let maker = match opt(item, "origin") {
+    match opt(item, "origin") {
         Some("catalog") => Some("Kuvo".to_owned()),
         Some("found") if item["location"] == "Built in" => Some("Kuvo".to_owned()),
         Some("created") => Some("You".to_owned()),
         _ => opt(&item["source"], "repository").and_then(|r| r.split_once('/')).map(|(owner, _)| owner.to_owned()),
-    };
-    let place = text(item, "detail");
-    match (maker, place) {
-        (Some(maker), Some(place)) => Some(format!("{maker}, {}", place.strip_prefix("Only").map_or_else(|| place.clone(), |rest| format!("only{rest}")))),
-        (maker, place) => maker.or(place),
     }
 }
 
@@ -98,6 +92,8 @@ pub(super) fn skill(item: &Value) -> Value {
         "line": first_sentence(str_at(item, "summary")),
     });
     if let Some(by) = whose(item) { row["by"] = json!(by); }
+    // Where it is, when that isn't everywhere: said in the row instead of whose it is.
+    if let Some(place) = text(item, "detail") { row["place"] = json!(place); }
     let owner = opt(&item["source"], "repository").and_then(|r| r.split_once('/')).map(|(owner, _)| owner);
     if let Some(owner) = owner { row["picture"] = json!(look::picture_route(owner)); }
     row["icon"] = json!(match opt(item, "origin") {

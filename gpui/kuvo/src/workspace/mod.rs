@@ -355,6 +355,8 @@ pub struct Workspace {
     carry: Option<(String, bool)>,
     /// What the box said of sessions started here, until its list has them: their projects.
     started: HashMap<String, Option<String>>,
+    /// What a chat begun here is called, until its list has it.
+    begun: HashMap<String, String>,
     /// Sessions started here on another computer (picked in Runs on), by that computer's key, until
     /// the setup's list says where they are.
     started_on: HashMap<String, String>,
@@ -605,7 +607,7 @@ impl Workspace {
         .detach();
         cx.subscribe_in(&marketplace, window, |this: &mut Self, _, event: &crate::marketplace::MarketEvent, window, cx| match event {
             crate::marketplace::MarketEvent::Draft(words) => this.draft_session(words, window, cx),
-            crate::marketplace::MarketEvent::Chat { session, draft } => this.open_begun(session, draft, window, cx),
+            crate::marketplace::MarketEvent::Chat { session, title, draft } => this.open_begun(session, title.clone(), draft, window, cx),
         }).detach();
         let mut area_subscriptions: Vec<Subscription> = areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &Picked, window, cx| this.area_picked(&view, window, cx))).collect();
         // (The rail's offer and the sidebar's card follow what the setup's account holds as it's read.)
@@ -766,6 +768,7 @@ impl Workspace {
             startable_read: None,
             carry: None,
             started: HashMap::new(),
+            begun: HashMap::new(),
             started_on: HashMap::new(),
             opening_session: None,
             runs_on: Vec::new(),

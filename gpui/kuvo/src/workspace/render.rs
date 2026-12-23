@@ -42,7 +42,8 @@ impl Workspace {
         match self.opened() {
             Some(session) => {
                 let facts = self.listing.facts(session);
-                let title = facts.map_or(kuvo_box::sessions::UNTITLED, |facts| facts.shown_title()).to_owned();
+                let begun = || self.begun.get(session).map_or(kuvo_box::sessions::UNTITLED, String::as_str);
+                let title = facts.map_or_else(begun, |facts| facts.shown_title()).to_owned();
                 // (One started here, before the list has it: the project its box said.)
                 let project = facts.and_then(|facts| facts.project.clone()).or_else(|| self.started.get(session).cloned().flatten()).map(|project| self.project_name(&project));
                 (Some(title.into()), project.map(SharedString::from))

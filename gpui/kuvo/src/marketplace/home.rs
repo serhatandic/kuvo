@@ -32,7 +32,7 @@ pub enum MarketEvent {
     /// A new session with these words typed, the cursor after them. Nothing is sent.
     Draft(String),
     /// A chat the box began, opened with these words in its message box.
-    Chat { session: String, draft: String },
+    Chat { session: String, title: Option<String>, draft: String },
 }
 
 impl EventEmitter<MarketEvent> for MarketplaceView {}
@@ -637,6 +637,7 @@ impl MarketplaceView {
                 now
             }))).collect();
             for (at, row) in &kept {
+                now.place = None;
                 rows.insert((*at).min(rows.len()), (row, true));
             }
             if rows.is_empty() {
@@ -861,11 +862,16 @@ impl MarketplaceView {
             .description_element(line);
         let open = cx.listener(move |this, _: &ClickEvent, window, cx| this.open_row(&pressed, window, cx));
         drawn = if row.kind == "collection" { drawn.opens(open) } else { drawn.on_click(open) };
-        // (The name comes first: whoever made it takes at most about a third of the row.)
+        // (The name comes first: whoever made it takes at most about a third of the row.
         let room = self.width.get() - SIDES * 2.;
-        let maker_room = (if self.narrow() { room } else { room.min(MAX_W) / 2. } * 0.35).min(180.);
-        if let Some(by) = row.by.clone().filter(|by| !by.is_empty()) {
-            drawn = drawn.title_extra(div().max_w(px(maker_room)).truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(by));
+        // Where it is, when that isn't everywhere, matters more than who made it, and gets half.)
+        let room = if self.narrow() { room } else { room.min(MAX_W) / 2. };
+        let (extra, most) = match &row.place {
+            Some(place) => (Some(place), (room * 0.5).min(260.)),
+            None => (row.by.as_ref(), (room * 0.35).min(180.)),
+        };
+        if let Some(by) = extra.cloned().filter(|by| !by.is_empty()) {
+            drawn = drawn.title_extra(div().max_w(px(most)).truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(by));
         }
         for part in end {
             drawn = drawn.end_slot(part);

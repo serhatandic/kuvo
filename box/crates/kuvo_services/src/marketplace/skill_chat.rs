@@ -20,7 +20,7 @@ struct Kept {
 
 impl MarketplaceService {
     /// `{draft}` for a new skill, whose chat the app opens; with `skill`, also the `session` its
-    /// card waits in, and its `title`.
+    /// card waits in, that `chat`'s title, and the skill's own `title`.
     pub(super) async fn skill_chat(&self, dispatcher: &Dispatcher, request: &DispatchRequest, body: &Value) -> (u16, Value) {
         let Some(skill) = opt(body, "skill") else {
             let draft = self.kept_draft("new").map_or_else(|| NEW.to_owned(), |kept| kept_request(&kept));
@@ -38,7 +38,7 @@ impl MarketplaceService {
         };
         let title = card.title.clone();
         let answer = |session: &str| (200, json!({
-            "draft": format!("Change the skill {skill} so that "), "session": session, "title": title,
+            "draft": format!("Change the skill {skill} so that "), "session": session, "title": title, "chat": format!("Change {title}"),
         }));
         // (Pressed again before anything came of it: the same chat, not one more.)
         if kept.is_none() && let Some(session) = proposals.quiet_about(KIND, &card.key) {

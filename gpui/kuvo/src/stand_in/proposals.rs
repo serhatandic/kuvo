@@ -271,7 +271,7 @@ impl State {
         let card = by_hand(&session, &title, from.as_deref(), vec![field("name", "Name", "title", &title), field("description", "Used when", "text", &used), field("instructions", "Instructions", "markdown", &instructions)]);
         self.asks.insert(session.clone(), vec![super::shown::complete(&session, 0, card)]);
         self.list_changed();
-        (200, json!({ "draft": format!("Change the skill {skill} so that "), "session": session, "title": title }))
+        (200, json!({ "draft": format!("Change the skill {skill} so that "), "session": session, "title": title, "chat": format!("Change {title}") }))
     }
 
     /// The answer to a proposal's card, as its box takes it; none: `ask` isn't one.

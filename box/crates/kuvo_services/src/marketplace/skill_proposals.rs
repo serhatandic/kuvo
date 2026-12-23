@@ -50,14 +50,7 @@ struct Current {
     theirs: Option<String>,
 }
 
-/// A skill's name as people read it: "release-checklist" is "Release checklist".
-fn plain(name: &str) -> String {
-    let words = name.replace(['-', '_'], " ");
-    let mut letters = words.chars();
-    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
-}
-
-fn message((_, answer): (u16, Value)) -> String {
+pub(super) fn message((_, answer): (u16, Value)) -> String {
     answer["message"].as_str().unwrap_or("That couldn't be done. Try again.").to_owned()
 }
 
@@ -194,7 +187,7 @@ impl MarketplaceService {
             }
             let content = proposed(&payload, None, &BTreeMap::new()).map_err(message)?;
             package(&content, "").map_err(message)?;
-            let (key, title) = (format!("skill:{name}"), plain(name));
+            let (key, title) = (format!("skill:{name}"), plain_title(name));
             let declined = format!("The skill {name} wasn't added.");
             return Ok(Draft {
                 kind: KIND, key, title, declined, declined_words: "Not added".into(), quiet: false, reason,
@@ -211,7 +204,7 @@ impl MarketplaceService {
         payload.base = Some(current.revision);
         let declined = format!("The skill {skill} wasn't changed.");
         Ok(Draft {
-            kind: KIND, key: format!("skill:{skill}"), title: plain(&skill), declined, declined_words: "Not saved".into(),
+            kind: KIND, key: format!("skill:{skill}"), title: plain_title(&skill), declined, declined_words: "Not saved".into(),
             quiet: false, reason, payload: json!(payload),
         })
     }
@@ -238,7 +231,7 @@ impl MarketplaceService {
                 .collect();
         }
         Ok(Draft {
-            kind: KIND, key: format!("skill:{skill}"), title: plain(skill), quiet: payload.gives_nothing(), reason: None,
+            kind: KIND, key: format!("skill:{skill}"), title: plain_title(skill), quiet: payload.gives_nothing(), reason: None,
             declined: format!("The skill {skill} wasn't changed."), declined_words: "Not saved".into(), payload: json!(payload),
         })
     }
@@ -280,7 +273,7 @@ fn field(key: &str, title: &str, style: Style, now: &str) -> Change {
 
 /// The card's fields: all of a new skill's, or, for a change, what differs from how it is now.
 fn fields(content: &Content, current: Option<&Current>, payload: &Payload) -> Vec<Change> {
-    let mut name = field("name", "Name", Style::Title, &plain(&content.name));
+    let mut name = field("name", "Name", Style::Title, &plain_title(&content.name));
     let used = field("description", "Used when", Style::Text, content.description.trim());
     let text = field("instructions", "Instructions", Style::Markdown, content.instructions.trim_end());
     let file = |path: &str, now: Option<&str>| Change {
@@ -294,7 +287,7 @@ fn fields(content: &Content, current: Option<&Current>, payload: &Payload) -> Ve
     };
     let was = &current.content;
     name.same = content.name == was.name;
-    if !name.same { name.was = Some(plain(&was.name)); }
+    if !name.same { name.was = Some(plain_title(&was.name)); }
     let mut fields = vec![name, changed(used, Some(was.description.trim())), changed(text, Some(was.instructions.trim_end()))];
     for path in payload.files.keys() {
         let find = |content: &Content| content.files.iter().find(|file| file.path == *path).and_then(file_text);
@@ -317,7 +310,7 @@ impl ProposalKind for SkillProposals {
                 let content = proposed(&payload, None, &BTreeMap::new()).map_err(message)?;
                 return Ok(View {
                     line: Some("New skill".into()),
-                    notice: Some(format!("Add the skill {}?", plain(&content.name))),
+                    notice: Some(format!("Add the skill {}?", plain_title(&content.name))),
                     note: Some("Every agent on your computers can use it.".into()),
                     verb: Some("Add Skill".into()),
                     changes: fields(&content, None, &payload),
@@ -327,7 +320,7 @@ impl ProposalKind for SkillProposals {
             let Some(current) = self.0.skill_now(skill).map_err(message)? else {
                 return Ok(View {
                     line: Some("What changes".into()),
-                    notice: Some(format!("Change the skill {}?", plain(skill))),
+                    notice: Some(format!("Change the skill {}?", plain_title(skill))),
                     stale: Some("This skill has been removed since, so there's nothing to change.".into()),
                     base: "gone".into(),
                     ..View::default()
@@ -343,7 +336,7 @@ impl ProposalKind for SkillProposals {
                     Some(by) => format!("Skill by {by}"),
                     None => "Your skill".into(),
                 }),
-                notice: Some(format!("Change the skill {}?", plain(skill))),
+                notice: Some(format!("Change the skill {}?", plain_title(skill))),
                 verb: (!done).then(|| "Save".to_owned()),
                 by_hand,
                 only_changes: !by_hand,
@@ -385,7 +378,7 @@ impl ProposalKind for SkillProposals {
             if was != Some(content.name.as_str()) {
                 let (_, check) = service.check_skill_name(&content.name, was).await;
                 if check["takenOn"].as_array().is_some_and(|on| !on.is_empty()) {
-                    return Err(refused_text("name", format!("You already have a skill called {}. Give this one another name.", plain(&content.name))));
+                    return Err(refused_text("name", format!("You already have a skill called {}. Give this one another name.", plain_title(&content.name))));
                 }
                 if check["available"] != true {
                     let words = check["words"].as_str().unwrap_or("That name isn’t available.");
@@ -407,7 +400,7 @@ impl ProposalKind for SkillProposals {
             Ok(Done {
                 line,
                 words: format!("{did}. {USED}"),
-                title: Some(plain(name)),
+                title: Some(plain_title(name)),
                 look: None,
                 open: Some(format!("skill:{name}")),
                 brief: None,

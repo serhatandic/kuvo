@@ -47,6 +47,9 @@ pub struct Row {
     pub title: String,
     #[serde(default)]
     pub by: Option<String>,
+    /// Where it is, when that isn't on every computer alike: goes before whose it is.
+    #[serde(default)]
+    pub place: Option<String>,
     #[serde(default)]
     pub line: String,
     /// Someone has to act: its line says what.

@@ -20,6 +20,7 @@ use crate::{
     config::{ConfigPaths, SettingsChanged, SettingsRead},
     skills::{
         library::{SkillLibrary, pasted_source},
+        look::plain_title,
         names::{decode_uri_component, is_item_id, is_skill_folder, skill_about, skill_name},
         store::{MARKETPLACE_SKILL, SkillFailure, SkillFile, SkillStore, is_repo_id, local_skill, now_secs, sha256_hex},
     },
@@ -606,7 +607,7 @@ impl MarketplaceService {
         let places = settings.get("skills").and_then(Value::as_array)
             .map(|a| a.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).collect()).unwrap_or_default();
         let deleted = self.skills.skill_trash_entries().into_iter()
-            .map(|e| json!({ "id": str_at(&e, "id"), "title": crate::skills::look::plain_title(str_at(&e, "name")), "summary": str_at(&e, "description"), "detail": days_left(e["goes"].as_i64().unwrap_or_default() - now_secs()) })).collect();
+            .map(|e| json!({ "id": str_at(&e, "id"), "title": plain_title(str_at(&e, "name")), "summary": str_at(&e, "description"), "detail": days_left(e["goes"].as_i64().unwrap_or_default() - now_secs()) })).collect();
         Ok(SkillsHere { can_switch: perms.is_none() || perms.is_some_and(Value::is_array), denied, deleted, places })
     }
 
@@ -1327,7 +1328,7 @@ impl MarketplaceService {
         if skill.is_some() || listed.is_some() {
             let info = skill.cloned().unwrap_or_else(|| Self::offer_skill(listed.as_ref().unwrap()));
             let mut card = card_skill(&info, skill.map(|_| &state));
-            let title = listed.as_ref().map(|l| l.title.clone()).or_else(|| opt(&card, "name").map(str::to_owned)).unwrap_or_else(|| id.into());
+            let title = listed.as_ref().map(|l| l.title.clone()).unwrap_or_else(|| plain_title(opt(&card, "name").unwrap_or(id)));
             let summary = listed.as_ref().map(|l| l.summary.clone()).or_else(|| opt(&card, "description").map(str::to_owned));
             let mut actions = Vec::new();
             if let Some(sk) = skill {
@@ -1367,7 +1368,7 @@ impl MarketplaceService {
             let mut actions = if owned_skill_path(&self.home, &self.skills.skills_dir, &f.folder) { vec![remove_action(&f.title, SkillRemoval::Computer(&self.computer_name))] } else { vec![] };
             if own && source.is_none() && !f.text.is_empty() { actions.push(json!({ "id": "edit", "title": "Edit", "form": edit_form(&f.title, &f.text) })); }
             let mut out = json!({
-                "id": id, "title": f.title, "summary": f.summary, "category": YOUR_SKILLS,
+                "id": id, "title": plain_title(&f.title), "summary": f.summary, "category": YOUR_SKILLS,
                 "origin": if own { "local" } else { "found" }, "location": f.folder.to_string_lossy(),
                 "installed": true, "revision": folder_rev(&f.folder, &f.text), "actions": actions,
                 "files": [skill_md_file(&f.text)],
@@ -1726,7 +1727,7 @@ enum SkillRemoval<'a> {
 }
 
 fn remove_action(title: &str, removal: SkillRemoval<'_>) -> Value {
-    let title = crate::skills::look::plain_title(title);
+    let title = plain_title(title);
     let (scope, body) = match removal {
         SkillRemoval::Computer(name) => ("computer", format!("No agent on {name} uses it any more.")),
         SkillRemoval::Shared => ("all", "No agent uses it any more, on any computer. You can restore it for 30 days.".into()),
@@ -1759,11 +1760,8 @@ fn unconfirmed_areas(answer: &mut Value, list: &list_state::ListState) {
 /// One notice for a check's new skill updates: how many, and their names.
 fn skill_updates_notice(names: &[String]) -> SkillUpdatesNotice {
     let title = if names.len() == 1 { "Update for 1 skill".to_owned() } else { format!("Updates for {} skills", names.len()) };
-    let body = match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    };
+    let titles: Vec<String> = names.iter().map(|name| plain_title(name)).collect();
+    let body = own_skills::listed(&titles);
     SkillUpdatesNotice { title, body, names: names.to_vec() }
 }
 

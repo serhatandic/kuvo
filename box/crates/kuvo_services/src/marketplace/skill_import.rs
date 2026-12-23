@@ -557,12 +557,15 @@ impl MarketplaceService {
                         let mut value = json!({
                             "id": skill.id,
                             "name": skill.name,
+                            "title": plain_title(&skill.name),
                             "description": skill.description,
                             "synced": skill.synced,
                             "clash": clash,
                         });
                         if clash {
-                            value["alternative"] = json!(alternative_name(&skill.name, id, &existing));
+                            let other = alternative_name(&skill.name, id, &existing);
+                            value["alternativeTitle"] = json!(plain_title(&other));
+                            value["alternative"] = json!(other);
                         }
                         value
                     })
@@ -570,7 +573,7 @@ impl MarketplaceService {
                 let blocked: Vec<Value> = blocked
                     .into_iter()
                     .map(|skill| {
-                        let mut blocked = json!({ "name": skill.name, "state": skill.state.as_str() });
+                        let mut blocked = json!({ "name": skill.name, "title": plain_title(&skill.name), "state": skill.state.as_str() });
                         if skill.state == ImportState::TooLarge { blocked["reason"] = json!(skill.description); }
                         blocked
                     })
@@ -714,6 +717,7 @@ impl MarketplaceService {
                     "agent": kind.name(),
                     "source": kind.display_name(),
                     "name": target,
+                    "title": plain_title(&target),
                     "reason": reason,
                 }));
                 for (kind, _source, target, _files) in planned.by_ref() {
@@ -733,6 +737,7 @@ impl MarketplaceService {
                 "agent": kind.name(),
                 "source": kind.display_name(),
                 "name": target,
+                "title": plain_title(&target),
                 "from": source.name,
             }));
         }

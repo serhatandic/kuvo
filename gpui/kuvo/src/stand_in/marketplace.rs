@@ -186,28 +186,28 @@ impl Market {
             self.skills.push(skill);
         }
         self.skills.push(json!({
-            "id": "pr-checklist", "title": "pr-checklist", "summary": "Walk a diff for edge cases, error handling, missing tests and regressions.",
+            "id": "pr-checklist", "title": "PR checklist", "summary": "Walk a diff for edge cases, error handling, missing tests and regressions.",
             "category": "Your skills", "origin": "github", "source": { "repository": "acme/agent-skills", "path": "pr-checklist", "commit": "3f2c9a1d0b7e" },
             "files": [file("SKILL.md", &skill_md("pr-checklist", "Walk a diff for edge cases, error handling, missing tests and regressions.", PR_CHECKLIST)), file("examples/review-template.md", "## What I checked\n\n- Edge cases:\n- Errors:\n- Tests:\n- Regressions:\n")],
         }));
         self.skills.push(json!({
-            "id": "release", "title": "release", "summary": "Write release notes from the commits since the last tag.", "category": "Your skills", "origin": "local",
+            "id": "release", "title": "Release", "summary": "Write release notes from the commits since the last tag.", "category": "Your skills", "origin": "local",
             "files": [file("SKILL.md", &skill_md("release", "Write release notes from the commits since the last tag.", "List the commits since the last tag, group them by what users notice, and write one plain line for each."))],
         }));
         // An older one of this computer's that the other has differently (`onlyHere`), and a
         // shared one this computer keeps its own version of (`ownHere`): the box's lines for them.
         self.skills.push(json!({
-            "id": "frontend-design", "title": "frontend-design", "summary": "Distinctive, production-grade front ends that don't look templated.", "category": "Your skills", "origin": "local", "onlyHere": true,
+            "id": "frontend-design", "title": "Frontend design", "summary": "Distinctive, production-grade front ends that don't look templated.", "category": "Your skills", "origin": "local", "onlyHere": true,
             "location": "~/.kuvo-code/config/opencode/skills/frontend-design",
             "files": [file("SKILL.md", &skill_md("frontend-design", "Distinctive, production-grade front ends that don't look templated.", "Pick a clear aesthetic direction before writing any code, and carry it through type, colour and motion."))],
         }));
         self.skills.push(json!({
-            "id": "write-changelog", "title": "write-changelog", "summary": "One plain line for each change people will notice.", "category": "Your skills", "origin": "local", "ownHere": true,
+            "id": "write-changelog", "title": "Write changelog", "summary": "One plain line for each change people will notice.", "category": "Your skills", "origin": "local", "ownHere": true,
             "files": [file("SKILL.md", &skill_md("write-changelog", "One plain line for each change people will notice.", "Say what people see, in their words, under Unreleased."))],
         }));
-        self.found.push(json!({ "id": "pdf", "title": "pdf", "summary": "Read, fill and merge PDF files.", "category": "Your skills", "origin": "found", "location": "~/.claude/skills/pdf" }));
+        self.found.push(json!({ "id": "pdf", "title": "PDF", "summary": "Read, fill and merge PDF files.", "category": "Your skills", "origin": "found", "location": "~/.claude/skills/pdf" }));
         self.disabled.insert("pdf".into());
-        self.deleted.push(json!({ "id": "meeting-notes-1794600000", "title": "meeting-notes", "summary": "Turn a meeting transcript into decisions and next steps." }));
+        self.deleted.push(json!({ "id": "meeting-notes-1794600000", "title": "Meeting notes", "summary": "Turn a meeting transcript into decisions and next steps." }));
         self.other = Some(("mini-key".into(), "Studio Mini".into()));
         self.locals.push(json!({ "computer": "here-key", "server": "filesystem", "transport": "local", "connection": "running", "words": "Running", "tone": "good" }));
         self.locals.push(json!({ "computer": "mini-key", "server": "postgres", "transport": "local", "connection": "running", "words": "Running", "tone": "good" }));
@@ -790,7 +790,7 @@ impl Market {
         let text = skill["files"][0]["data"].as_str().and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok()).and_then(|bytes| String::from_utf8(bytes).ok())?;
         let said = |key: &str| skill[key].as_str().unwrap_or_default().to_owned();
         let from = skill["source"]["repository"].as_str().and_then(|repository| repository.split('/').next()).map(str::to_owned);
-        Some((said("title"), said("summary"), text.splitn(3, "---").nth(2).unwrap_or_default().trim().to_owned(), from))
+        Some((looks::title_of(&said("title")), said("summary"), text.splitn(3, "---").nth(2).unwrap_or_default().trim().to_owned(), from))
     }
 
     fn preview(&mut self, body: &Value) -> (u16, Value) {
@@ -848,17 +848,19 @@ impl Market {
                             let mut value = json!({
                                 "id": skill.name,
                                 "name": skill.name,
+                                "title": looks::title_of(skill.name),
                                 "description": import::description(skill.name),
                                 "synced": skill.synced,
                                 "clash": clash,
                             });
                             if let Some(alternative) = alternative {
+                                value["alternativeTitle"] = json!(looks::title_of(&alternative));
                                 value["alternative"] = json!(alternative);
                             }
                             value
                         })
                         .collect();
-                    let blocked: Vec<Value> = source.blocked.iter().map(|blocked| json!({ "name": blocked.name, "state": blocked.state })).collect();
+                    let blocked: Vec<Value> = source.blocked.iter().map(|blocked| json!({ "name": blocked.name, "title": looks::title_of(blocked.name), "state": blocked.state })).collect();
                     json!({ "id": source.service, "title": source.title, "skills": skills, "blocked": blocked })
                 })
                 .collect()
@@ -902,7 +904,7 @@ impl Market {
                 return (409, json!({ "message": format!("A skill named {target} already exists in Kuvo.") }));
             }
             if self.import_fail_on.as_deref() == Some(skill.name) {
-                failed.push(json!({ "agent": source.service, "source": source.title, "name": target, "reason": "The skill couldn’t be copied." }));
+                failed.push(json!({ "agent": source.service, "source": source.title, "name": target, "title": looks::title_of(&target), "reason": "The skill couldn’t be copied." }));
                 for later in &picks[index + 1..] {
                     let (agent, skill_id) = (later["agent"].as_str().unwrap_or_default(), later["skill"].as_str().unwrap_or_default());
                     let Some(source) = import::SOURCES.iter().find(|source| source.service == agent) else { continue };
@@ -925,10 +927,10 @@ impl Market {
             }
             let text = skill_md(&target, &format!("Imported from {}.", source.title), "Instructions from the original.");
             self.skills.push(json!({
-                "id": target, "title": target, "summary": format!("Imcarried over from {}.", source.title),
+                "id": target, "title": looks::title_of(&target), "summary": format!("Imported from {}.", source.title),
                 "category": "Your skills", "origin": "folder", "files": [file("SKILL.md", &text)]
             }));
-            copied.push(json!({ "agent": source.service, "source": source.title, "name": target, "from": skill.name }));
+            copied.push(json!({ "agent": source.service, "source": source.title, "name": target, "title": looks::title_of(&target), "from": skill.name }));
         }
         (200, json!({ "copied": copied, "skipped": skipped, "failed": failed, "notTried": not_tried, "problems": [] }))
     }
@@ -1258,7 +1260,7 @@ impl Market {
                 let Some(at) = self.skills.iter().position(|each| each["id"] == json!(id)) else { return missing() };
                 let skill = self.skills.remove(at);
                 if skill["origin"] != json!("catalog") {
-                    self.deleted.push(json!({ "id": format!("{id}-{}", now as u64 / 1000), "title": id, "summary": skill["summary"] }));
+                    self.deleted.push(json!({ "id": format!("{id}-{}", now as u64 / 1000), "title": looks::title_of(id), "summary": skill["summary"] }));
                 }
                 json_answer(200, json!({ "installed": false }))
             }
