@@ -32,6 +32,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Coding agent native storage | `Accounts.add` and synthetic Codex auth input | `machine/agents/codex/accounts/golden/auth.json` | Preserved provider bytes |
 | Letters, receipts and calls | `leaveLetter` | `machine/run/outbox/sending/ltr_golden.json` | Expired letter removed |
 | Pending work and work status | `noteStopped` | `machine/run/work/stopped.json` | Preserved stop marker |
+| Proposals waiting on the person | `Proposals::put`, `Proposals::done_at_once` | `machine/run/proposals/*.json` | Preserved pending proposal and Undo, both visible in the conversation |
 | Bot metadata and edits | `makeBot` with a loopback OpenCode stand-in | `machine/bots/bot_*/bot.json` | Preserved bot descriptor and list answer |
 | Bot text and ownership markers | `makeBot` | `machine/bots/bot_*/MEMORY.md` | Preserved bot memory |
 | Wake-ups and watches | `seedRoutine` | `machine/wakes/ses_golden/wakes/*` | Preserved schedule |
