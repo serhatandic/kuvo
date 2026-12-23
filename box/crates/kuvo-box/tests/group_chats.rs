@@ -364,6 +364,15 @@ impl GroupChatActor for Script {
                     })))
                 }
                 Command::Delivered { .. } => Ok(Outcome::Applied),
+                Command::Settled { key, .. } => {
+                    let mut group_chat = self.store.load(&r.id)?;
+                    if group_chat.grant.as_ref().is_some_and(|g| g.key == key) {
+                        group_chat.grant = None;
+                        group_chat.revision += 1;
+                        self.commit(&group_chat)?;
+                    }
+                    Ok(Outcome::Applied)
+                }
                 Command::Resume => {
                     self.publish(self.store.load(&r.id)?);
                     Ok(Outcome::Applied)
@@ -1036,6 +1045,105 @@ async fn the_next_grant_follows_a_moved_leader_but_the_group_chat_stays_on_studi
         assert_eq!(detail.borrow().members[0].person.computer.name,"Atlas");
         relay.abort();
     }).await.unwrap()
+}
+
+impl Side {
+    /// A group chat kept here, where `member` on `computer` has the turn.
+    async fn asks(&self, member: MemberId, computer: String) -> Grant {
+        let body = json!({"operation":format!("{member:?}"),"leader":"bot_ivy","host":self.group_chats.here()});
+        let receipt = self.route("kuvo/group_chats", Some(body), 200).await;
+        let group_chat: GroupChatRef = serde_json::from_value(receipt["groupChat"].clone()).unwrap();
+        let mut chat = self.script.store.load(&group_chat.id).unwrap();
+        post(&mut chat, None, "Ready?".into());
+        chat.state = GroupChatState::Discussing;
+        let conversation = match &member {
+            MemberId::Bot(_) => "ses_ivy",
+            MemberId::Session(id) => id,
+        }
+        .to_owned();
+        let key = GrantKey { group_chat, revision: chat.revision, grant: "turn".into(), member, computer, conversation, prompt: "prompt_turn".into() };
+        let grant = Grant { key, kind: GrantKind::Speak, question: "Ready?".into(), needs: vec![], since: NOW as u64, through: 1 };
+        chat.grant = Some(grant.clone());
+        self.script.commit(&chat).unwrap();
+        grant
+    }
+
+    async fn holds(&self, scope: RecordScope, id: &str) {
+        let mut local = (*self.resident.reader().view().local).clone();
+        local.ownership.held.clear();
+        local.ownership.held.insert((scope, id.into()));
+        self.resident.local(local).await;
+    }
+}
+
+// Each is the last to know how a turn ended that was given to it: the member lives on the other
+// computer by then.
+#[tokio::test]
+async fn a_turn_ends_even_when_its_member_moved_to_another_computer_meanwhile() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (a, b, relay) = pair(true).await;
+        let (studio, atlas) = (a.group_chats.here(), b.group_chats.here());
+        let ivy = a.asks(MemberId::Bot("bot_ivy".into()), studio.clone()).await;
+        *a.script.saved.lock().unwrap() = None;
+        let neon = a.asks(MemberId::Session("ses_neon".into()), atlas.clone()).await;
+        let still = async |grant: &Grant| a.script.store.load(&grant.key.group_chat.id).unwrap().grant.is_some();
+        a.holds(RecordScope::Session, "ses_neon").await;
+        b.holds(RecordScope::Bot, "bot_ivy").await;
+        let mut reader = a.resident.reader();
+        loop {
+            let view = reader.view();
+            let of = |scope, id: &str| view.owner_of(scope, id, reader.now()).and_then(|owner| if owner.local { Some(studio.clone()) } else { owner.key.as_ref().map(|key| encode(key)) });
+            if of(RecordScope::Session, "ses_neon").as_ref() == Some(&studio) && of(RecordScope::Bot, "bot_ivy").as_ref() == Some(&atlas) {
+                break;
+            }
+            reader.changed().await.unwrap();
+        }
+        // Atlas says how the turn ended that it had.
+        let settle = GroupChatMail { kuvo: 1, delivery: "ended".into(), body: MailKind::Settle { key: neon.key.clone(), outcome: Settlement::NoReply } };
+        assert!(still(&neon).await);
+        let mut chat = a.script.watch(&neon.key.group_chat).unwrap();
+        a.group_chats.receive(atlas, settle).await.unwrap();
+        chat.wait_for(|chat| chat.grant.is_none()).await.unwrap();
+        // Studio's own bot left during its turn, and Studio started again since.
+        assert!(still(&ivy).await);
+        let snapshot = Arc::new(a.script.store.load(&ivy.key.group_chat.id).unwrap());
+        *a.script.saved.lock().unwrap() = None;
+        a.script.publish((*snapshot).clone());
+        let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
+        let begun = Delivery { id: "turn".into(), effect: Effect::Prompt(ivy.clone()), status: DeliveryStatus::Accepted, reason: None };
+        dispatch.deliver(snapshot, begun).await.unwrap();
+        assert!(!still(&ivy).await);
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
+// The version before kept no start and no last message with a turn it had yet to send.
+#[tokio::test]
+async fn a_turn_still_on_its_way_at_the_update_is_sent_all_the_same() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (a, mut b, relay) = pair(true).await;
+        let grant = a.asks(MemberId::Session("ses_neon".into()), b.group_chats.here()).await;
+        let page = ReadPage {
+            name: Some("Ready?".into()), group_chat: grant.key.group_chat.clone(), revision: grant.key.revision, state: GroupChatState::Discussing,
+            purpose: None, members: vec![], points: vec![], question: None, eligible: vec![], requests: vec![],
+            messages: vec![], through: 1, more: false, result: None,
+        };
+        a.script.store.save_journal(&PeerJournal {
+            kuvo: 2,
+            peer: b.group_chats.here(),
+            direction: Direction::Outgoing,
+            mail: GroupChatMail { kuvo: 1, delivery: "turn".into(), body: MailKind::Grant { grant: Grant { since: 0, through: 0, ..grant.clone() }, page } },
+            digest: "earlier".into(),
+            acknowledged: false,
+        }).unwrap();
+        let _a = a.reopen().await;
+        assert_eq!(b.prompts.recv().await.unwrap().0.key, grant.key);
+        relay.abort();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
