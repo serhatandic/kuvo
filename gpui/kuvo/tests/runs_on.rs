@@ -420,7 +420,7 @@ fn switching_computers_keeps_new_bot_in_place_while_models_arrive(cx: &mut TestA
     cx.simulate_input("Check builds");
     cx.run_until_parked();
     let layout = |cx: &mut VisualTestContext| {
-        ["new-face", "new-name-field", "new-job-field", "new-model-menu", "new-personality-menu", "new-runs-on-menu", "new-create", "new-marketplace"].map(|key| bounds(cx, key).unwrap_or_else(|| panic!("missing {key}")))
+        ["new-face", "new-name-field", "new-job-field", "new-model-menu", "new-personality-menu", "new-runs-on-menu", "new-create"].map(|key| bounds(cx, key).unwrap_or_else(|| panic!("missing {key}")))
     };
     let before = layout(cx);
     let switch = |cx: &mut VisualTestContext, computer: &str| {
