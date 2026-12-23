@@ -45,10 +45,13 @@ offline, updating or older, while nobody is signed in there, or while its accoun
 another account has room. With no Chief it's a session too. What isn't known yet is `looking`, never a guess.
 
 **A team is one card.** `bot_propose` takes several `bots`, kept as `members` of one proposal, each with
-its own plan, id and look, and shown as a row each. The person may leave some out (`out`). Create makes
+its own plan, id and look, and shown as a row each. A rename reserves its old row before new names
+are matched. The team keeps its own creation key, separate from a deletion of any member.
+The person may leave some out (`out`). Create makes
 them one after another and keeps after each what came of it (`made`, or why it `failed`), so a stop
 halfway or a computer that didn't answer leaves a card that says which are there, and Try Again makes
-only the others. One of them proposed again alone changes its row and leaves the rest. A team of one
+only the others. Each row stays pending until made or left out, even after a restart while its
+computer is away. One of them proposed again alone changes its row and leaves the rest. A team of one
 is an ordinary card.
 
 **A suggestion is one line.** `bot_propose` with `suggest` puts no card up: its step carries an offer

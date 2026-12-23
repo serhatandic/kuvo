@@ -54,6 +54,10 @@ fn members(payload: &Value) -> Vec<Value> {
     }
 }
 
+fn pending(member: &Value) -> bool {
+    member["made"] != true && member["out"] != true
+}
+
 fn name_in(member: &Value) -> String {
     folded(member["plan"]["name"].as_str().unwrap_or_default())
 }
@@ -392,7 +396,7 @@ impl Work {
                 Err(why) => return said(why),
             },
         };
-        let mut given: Vec<Map<String, Value>> = match args.get("bots") {
+        let given: Vec<Map<String, Value>> = match args.get("bots") {
             None | Some(Value::Null) => vec![args.clone()],
             Some(bots) => match bots.as_array().and_then(|bots| bots.iter().map(|bot| bot.as_object().cloned()).collect::<Option<Vec<_>>>()) {
                 Some(bots) if (1..=MOST).contains(&bots.len()) => bots,
@@ -400,7 +404,15 @@ impl Work {
                 None => return refused("Give each of the bots as an object, with a name and a job."),
             },
         };
-        let named = |given: &Map<String, Value>| -> Vec<String> { [text(given, "replaces"), text(given, "name")].into_iter().flatten().map(folded).collect() };
+        // Assign previous rows before planning. A rename owns its old row, even if another
+        // teammate takes that name earlier in the list.
+        let mut renamed = std::collections::BTreeSet::new();
+        for old in given.iter().filter_map(|one| text(one, "replaces")).map(folded) {
+            if !renamed.insert(old) { return refused("Only one bot can replace each previous bot."); }
+        }
+        let previous = |one: &Map<String, Value>| text(one, "replaces").map(folded)
+            .or_else(|| text(one, "name").map(folded).filter(|name| !renamed.contains(name)));
+        let matches = |member: &Value| given.iter().any(|one| previous(one) == Some(name_in(member)));
         for (at, one) in given.iter().enumerate() {
             let name = text(one, "name").map(folded);
             if name.is_some() && given[..at].iter().any(|other| text(other, "name").map(folded) == name) {
@@ -410,24 +422,24 @@ impl Work {
         // (Proposed before in this conversation, by one of these names or the one it replaces: the
         // same card, and the same bots.)
         let before = proposals.open_with(&caller.session, KIND).into_iter().find(|open| {
-            members(&open.payload).iter().any(|member| given.iter().any(|one| named(one).contains(&name_in(member))))
+            suggest.is_none() && members(&open.payload).iter().any(matches)
         });
         // (Said yes to, and cut short: only those bots are still made from it.)
         if let Some(before) = before.as_ref().filter(|before| before.payload["accepted"] == true) {
-            let left: Vec<String> = members(&before.payload).iter().filter(|member| member["made"] != true && member["out"] != true)
+            let left: Vec<String> = members(&before.payload).iter().filter(|member| pending(member))
                 .filter_map(|member| member["plan"]["name"].as_str().map(str::to_owned)).collect();
             return refused(format!("The user already said yes to {}, and creating it was cut short: its card finishes it. Tell them to press the button there again; change it after that with bot_change.", listed(&left)));
         }
         let kept = before.as_ref().map(|before| members(&before.payload)).unwrap_or_default();
         // (Some of a team are there already, and the rest couldn't be made.)
-        if let Some(there) = kept.iter().find(|member| member["made"] == true && given.iter().any(|one| named(one).contains(&name_in(member)))) {
+        if let Some(there) = kept.iter().find(|member| member["made"] == true && matches(member)) {
             return refused(format!("{} is there already: change it with bot_change, and propose only the others again.", there["plan"]["name"].as_str().unwrap_or_default()));
         }
         // (One of a team, proposed again alone: the others stay as they are.)
         let others = (args.get("bots").is_none_or(Value::is_null) && kept.len() > 1).then(|| kept.clone());
         let mut made = Vec::new();
-        for one in &mut given {
-            let was = kept.iter().find(|member| named(one).contains(&name_in(member)));
+        for one in &given {
+            let was = kept.iter().find(|member| previous(one) == Some(name_in(member)));
             let mut now = match self.planned(caller, one, was).await {
                 Ok(now) => now,
                 Err(why) if made.is_empty() && kept.len() < 2 && args.get("bots").is_none_or(Value::is_null) => return refused(why),
@@ -445,7 +457,7 @@ impl Work {
                 if let Some(place) = team.iter_mut().find(|member| Some(name_in(member)) == was) { *place = now; }
             }
             for member in &mut team {
-                if !given.iter().any(|one| named(one).contains(&name_in(member))) && let Some(member) = member.as_object_mut() { member.remove("changed"); }
+                if !given.iter().any(|one| text(one, "name").map(folded) == Some(name_in(member))) && let Some(member) = member.as_object_mut() { member.remove("changed"); }
             }
             made = team.into_iter().map(|member| (None, member)).collect();
         } else {
@@ -469,7 +481,7 @@ impl Work {
         let draft = Draft {
             kind: KIND,
             // (The card it's in place of is found by its key.)
-            key: before.as_ref().map_or_else(|| format!("bot:{first}"), |before| before.key.clone()),
+            key: before.as_ref().map_or_else(|| format!("make:{first}"), |before| before.key.clone()),
             title,
             declined,
             declined_words,
@@ -569,7 +581,7 @@ impl Work {
     }
 
     /// What one bot would be, as its computer plans it; the same bot as `was`.
-    async fn planned(&self, caller: &Caller, given: &mut Map<String, Value>, was: Option<&Value>) -> Result<Value, String> {
+    async fn planned(&self, caller: &Caller, given: &Map<String, Value>, was: Option<&Value>) -> Result<Value, String> {
         let there = self.computer_of(given.get("computer"))?;
         let mut asked = given.clone();
         for field in ["id", "look"] {
@@ -603,7 +615,7 @@ impl Work {
         let Named { title, declined, declined_words } = not_deleted(&found.name);
         let draft = Draft {
             kind: KIND,
-            key: format!("bot:{}", found.id),
+            key: format!("delete:{}", found.id),
             title,
             declined,
             declined_words,
@@ -949,13 +961,20 @@ impl Work {
             }
             // (With all of them made, it's the answer that's kept next: cut short before that, a
             // press finds the last one there and finishes.)
-            if all.iter().any(|member| member["made"] != true && member["out"] != true) {
-                let going = all.iter().any(|member| member["accepted"] == true && member["made"] != true);
+            if all.iter().any(pending) {
+                let going = all.iter().any(|member| pending(member) && member["accepted"] == true);
                 answer.keep.payload(whole(&all, going))?;
             }
         }
-        for member in all.iter().filter(|member| team && member["out"] != true && member["made"] != true && member["accepted"] != true && member["failed"].is_null()) {
-            if let Some(there) = self.offline(member) { failures.push((member["plan"]["name"].as_str().unwrap_or_default().to_owned(), format!("{there} is offline."))); }
+        // A retry may have skipped a computer that was available at the first press. The
+        // saved rows, including those skipped this time, decide whether the card is finished.
+        if team {
+            failures = all.iter().filter(|member| pending(member)).map(|member| {
+                let why = self.offline(member).map(|there| format!("{there} is offline."))
+                    .or_else(|| member["failed"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "Check which computer it runs on and try again.".into());
+                (member["plan"]["name"].as_str().unwrap_or_default().to_owned(), why)
+            }).collect();
         }
         if !team && let Some((_, why)) = failures.first() { return Err(Refusal::new(StatusCode::CONFLICT, why.clone())); }
         if let Some(why) = not_made(&failures) { return Err(Refusal::new(StatusCode::CONFLICT, why)); }
@@ -1007,7 +1026,7 @@ impl Work {
     }
 
     fn team_done(&self, all: &[Value]) -> Done {
-        let (out, made): (Vec<&Value>, Vec<&Value>) = all.iter().partition(|member| member["out"] == true);
+        let (made, out): (Vec<&Value>, Vec<&Value>) = all.iter().partition(|member| member["made"] == true);
         let name = |member: &Value| member["plan"]["name"].as_str().unwrap_or_default().to_owned();
         let names: Vec<String> = made.iter().map(|member| name(member)).collect();
         let told: Vec<String> = made.iter().map(|member| {

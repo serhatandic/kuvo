@@ -381,6 +381,24 @@ const TEAM = [
 ];
 const named = (rows, name) => rows.find(row => row.title === name);
 
+test("reusing a name after a rename gives a new teammate its own selection and job", { timeout: 180000 }, async t => {
+  const d = await desk(t);
+  await d.agent(["bot_propose", { bots: TEAM }]);
+  const first = await d.card();
+  const original = named(first.proposal.rows, "Scout").id;
+  const ranger = { ...TEAM[0], replaces: "Scout", name: "Ranger" };
+  const scout = { name: "Scout", job: "Only read new messages." };
+  await d.agent(["bot_propose", { bots: [scout, ranger] }]);
+  const card = await d.card();
+  const [fresh, renamed] = card.proposal.rows;
+  assert.equal(card.id, first.id);
+  assert.equal(renamed.id, original);
+  assert.notEqual(fresh.id, original);
+  assert.equal((await d.answer(card, { answer: "once", version: card.proposal.version, picked: [fresh.id] })).status, 200);
+  assert.deepEqual(d.bots(), [fresh.id]);
+  assert.equal((await d.bot(fresh.id)).jobDetails, scout.job);
+});
+
 test("a team is one card: the yes is for those left in, and one of them can be proposed again alone", { timeout: 240000 }, async t => {
   const d = await desk(t);
   const [twice] = await d.agent(["bot_propose", { bots: [TEAM[0], TEAM[0]] }]);
@@ -448,6 +466,13 @@ test("a team made in part says which are there, and Try Again makes only the oth
   const [refused] = await d.agent(propose({ job: "Something else." }));
   assert.match(refused.text, /Scout is there already/);
 
+  await d.agent(["bot_delete", { bot: scout }]);
+  const both = await d.cards();
+  assert.equal(both.length, 2, "deleting the first bot leaves the team open");
+  const deletion = both.find(card => card.proposal.destructive);
+  assert.equal((await d.answer(deletion, { answer: "reject", version: deletion.proposal.version })).status, 200);
+  assert.equal((await d.card()).id, left.id);
+
   const back = lab.start();
   await back.ready();
   const again = await until(async () => { const now = await d.card(); return now.proposal.accept && now; }, "Lab never came back.", 120000, 500);
@@ -457,6 +482,32 @@ test("a team made in part says which are there, and Try Again makes only the oth
   assert.deepEqual([d.bots(), labs().length], [[scout], 1]);
   assert.equal((await d.record("Created.")).title, "2 bots created");
   assert.equal((await d.begun(await d.bot(scout))).length, 1, "the first began once");
+});
+
+test("after a restart finishing the available bots keeps an accepted offline member pending", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  const { resident } = await add(d, "Lab");
+  const bots = [TEAM[0], { ...TEAM[1], computer: "Lab" }, TEAM[2]];
+  await until(async () => !(await d.agent(["bot_propose", { bots }]))[0].isError, "No team.", 90000, 500);
+  const card = await d.card();
+  await resident.stop();
+  await d.stop();
+  // The durable plan immediately after Create, before the first member starts.
+  const file = path.join(d.box.home, "run/proposals", card.id + ".json");
+  const saved = JSON.parse(fs.readFileSync(file));
+  saved.payload.accepted = true;
+  for (const member of saved.payload.members) member.accepted = true;
+  fs.writeFileSync(file, JSON.stringify(saved));
+  await d.start();
+  const away = await until(async () => {
+    const now = await d.card();
+    return named(now.proposal.rows, "Harbor").failed && now;
+  }, "Lab never went offline.", 120000, 500);
+  assert.equal((await d.yes(away)).status, 409);
+  const waiting = await d.card();
+  assert.equal(waiting.title, "2 of 3 bots created");
+  assert.deepEqual(waiting.proposal.rows.filter(row => row.made).map(row => row.title), ["Scout", "Lagoon"]);
+  assert.equal(d.bots().length, 2);
 });
 
 test("a suggested bot is one line, once a week at most, and never again once the person said no", { timeout: 240000 }, async t => {
