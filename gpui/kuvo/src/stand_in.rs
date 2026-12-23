@@ -1833,6 +1833,16 @@ impl StandIn {
         self.state().bots.primary.clone()
     }
 
+    /// A bot's job, as it was changed at `at` (ms): by Chief, say.
+    pub fn set_bot_job(&self, bot: &str, details: &str, at: f64) {
+        let mut state = self.state();
+        if let Some(row) = state.bots.bots.iter_mut().find(|each| each["id"] == json!(bot)) {
+            row["jobDetails"] = json!(details);
+            state.bots.job_changed.insert(bot.to_owned(), at);
+        }
+        state.sync_bots();
+    }
+
     /// Whether a bot can be made or changed (`503` while not, as with its engine stopped).
     pub fn bots_changeable(&self, changeable: bool) {
         self.state().bots.stopped = !changeable;

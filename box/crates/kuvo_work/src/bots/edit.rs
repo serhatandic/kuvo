@@ -229,6 +229,12 @@ pub(super) fn edited_times(folder: &Path) -> std::io::Result<Map<String, Value>>
     times_of(folder, &serde_json::from_slice(&bytes)?)
 }
 
+/// When a bot's job was last changed, where that's still known.
+pub(super) fn job_changed(here: &BotHere) -> Option<i64> {
+    let times = times_of(&here.folder, &here.described).ok()?;
+    Some(last_edited(&times, "jobDetails")).filter(|at| *at > 0)
+}
+
 pub(super) fn project_edited(here: &BotHere) -> io::Result<()> {
     if !here.described.contains_key("edited") { return Ok(()) }
     let mut projection = None;

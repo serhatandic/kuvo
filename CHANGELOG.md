@@ -83,6 +83,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When a bot wants to make a project or use a limit reset, its question now shows in the conversation and in your notifications. The bot keeps working and answering while you decide, also after a restart. If you haven’t picked a folder for new projects yet, you can choose it right there.
 - In a bot’s memory, the notes stay on screen while one of them opens or saves. The technical lines agents keep at the top of a note are no longer shown, and saving leaves them as they are.
 - A bot’s **Memory** is a page to read. Each note says what’s in it and when it last changed, newest first, and opens at once, several at a time. Press **Edit** to change one. If the bot changed it meanwhile, both changes are kept, or you pick which one stays. A bot on another computer keeps its notes readable while that computer is away.
+- A bot’s **Job** is a page to read too, with headings and lists, and says when it last changed. Press **Edit** to change it: only **Save** sends it to the bot. What you wrote and didn’t save stays, also after a restart, and **Cancel** can be undone.
 - Headings in a text field with formatting are the size they have when you read them.
 - A bot’s reply in a group chat no longer goes missing when you answer it, or give it a Vault item, while it’s still working.
 - A question a bot asks in a group chat stays the group’s after the bot’s turn ends, and the group always says once it’s answered.

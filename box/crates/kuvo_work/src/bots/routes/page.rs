@@ -2,6 +2,7 @@
 use super::{Access, Bots, Refusal, Registry, RouteReply, StatusCode, Value, body_of, bot_of, said, typed};
 use crate::bots::here::{BotHere, MOVING, change_description};
 use crate::bots::memory::{self, Texts};
+use crate::bots::{edit, primary};
 use http_body_util::BodyExt;
 use kuvo_protocol::bot_page;
 use kuvo_protocol::routes::{
@@ -149,7 +150,7 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                 if !apart {
                     sections.push(memory::section(&here, selected.as_deref()));
                 }
-                Ok::<_, Refusal>(sections)
+                Ok::<_, Refusal>((sections, edit::job_changed(&here)))
             });
             let id = bot["id"].as_str().ok_or_else(gone)?;
             let (work, wakes, queue) = tokio::join!(
@@ -162,10 +163,13 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                 &bot, &work, &wakes, &queue, kuvo_store::now_ms() as f64,
                 |key| Some(view.roster.member(&kuvo_wire::keys::decode_exact(key)?)?.name.as_str()),
             );
-            answer["sections"]
-                .as_array_mut()
-                .unwrap()
-                .extend(extra.await.map_err(failed)??);
+            let (sections, job_changed) = extra.await.map_err(failed)??;
+            answer["sections"].as_array_mut().unwrap().extend(sections);
+            if primary::is_primary(id) && bot["jobDetails"].as_str().is_some_and(primary::wrote) {
+                answer["jobBy"] = json!("kuvo");
+            } else if let Some(at) = job_changed {
+                answer["jobChanged"] = json!(at);
+            }
             Ok(RouteReply::json::<200>(typed(answer)?))
         }
     });

@@ -702,6 +702,8 @@ impl BotsView {
                 }
             } else if session != self.shown_session() {
                 self.want_notes(cx);
+            } else if matches!(self.shown, Shown::Bot(_)) && !self.overview.reading && self.job_elsewhere() {
+                self.read_overview(cx);
             }
             if away && self.offline_line().is_none() {
                 self.notes_back();
@@ -2010,7 +2012,10 @@ impl BotsView {
                     Err(error) if state.error.is_none() => {
                         state.error = Some(FieldError {
                             generation: sent.generation,
-                            message: edit_problem(error, "Couldn’t save the change.", "Check the fields and try again."),
+                            message: match field {
+                                ProfileField::Instructions => edit_problem(error, "Couldn’t save the job.", "What you wrote is still here. Try again."),
+                                _ => edit_problem(error, "Couldn’t save the change.", "Check the fields and try again."),
+                            },
                         });
                     }
                     // A newer draft already has its own retry notice.
@@ -2210,10 +2215,15 @@ impl BotsView {
     /// What the box answered a change or a delete with, drawn: the bot as it is now, or what it
     /// holds for the computer the bot lives on.
     fn took(&mut self, bot: &str, outcome: Outcome, deleted: bool, cx: &mut Context<Self>) {
-        if let (Some(key),Outcome::Done(Some(now)))=(self.page_key(),&outcome)
-            && key.1==bot && !key.0.is_empty()
-            && let Some((page,_))=self.overview.cache.get_mut(&key) {
-            page.bot=(**now).clone();
+        let at = self.now();
+        if let (Some(key), Outcome::Done(Some(now))) = (self.page_key(), &outcome)
+            && key.1 == bot
+            && let Some((page, _)) = self.overview.cache.get_mut(&key)
+        {
+            if page.bot.job_details != now.job_details {
+                (page.job_changed, page.job_by) = (Some(at), None);
+            }
+            page.bot = (**now).clone();
         }
         if let Reading::Ready(said) = &mut self.said {
             match outcome {

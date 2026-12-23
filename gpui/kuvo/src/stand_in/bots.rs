@@ -56,6 +56,8 @@ pub struct Bots {
     /// (`bots.make.job`); without, it makes a bot as a box from before did.
     pub keeps_job: bool,
     pub started_job: Option<(String, String)>,
+    /// When a bot's job last changed, by its id (`jobChanged`).
+    pub job_changed: HashMap<String, f64>,
     /// Chief, the setup's main bot, where it names one (`bots.primary`).
     pub primary: Option<Primary>,
     /// Who New Bot's sentence goes to (`kuvo/bots/describe`); none, a box from before.
@@ -193,6 +195,7 @@ impl Bots {
             stopped: false,
             keeps_job: true,
             started_job: None,
+            job_changed: HashMap::new(),
             primary: None,
             describe: None,
         }
@@ -205,7 +208,7 @@ impl Bots {
             "id": "bot_chief", "session": "ses_chief", "name": "Chief",
             "look": { "color": "indigo", "shape": "round", "face": "bright" },
             "job": "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you, and shows new users around",
-            "jobDetails": "", "paused": false, "watching": 0, "agents": false, "personality": "preset.mentor",
+            "jobDetails": "Do quick things yourself, and hand bigger work to sessions and the other bots.\n\n- Keep track of it, and say when something needs you.\n- Show new people around.", "paused": false, "watching": 0, "agents": false, "personality": "preset.mentor",
             "folder": format!("{HOME}/.kuvo-code/bots/chief"), "created": made_at(now - 60_000.0),
             "now": { "working": 0, "asking": 0, "finished": now - 60_000.0, "state": "done", "since": now - 60_000.0 },
         }));
@@ -371,6 +374,11 @@ impl Bots {
                 let picker = json!({"id":"choices","title":"Add Bot…","rows":choices});
                 let memory = self.notes.on_page(id, query("memory").as_deref() == Some("apart"), query("memoryFile"), now);
                 answer["sections"].as_array_mut().unwrap().extend([sources, picker].into_iter().chain(memory));
+                match self.job_changed.get(*id) {
+                    Some(at) => answer["jobChanged"] = json!(at),
+                    None if self.primary.as_ref().is_some_and(|primary| primary.bot == *id) => answer["jobBy"] = json!("kuvo"),
+                    None => {}
+                }
                 (200,answer)
             }
             ("GET" | "PUT", ["kuvo", "bots", id, "memory"]) => self.notes_answer(method, id, query, body, now),
@@ -622,6 +630,9 @@ impl Bots {
         // (Its old model's words go with it.)
         if change.contains_key("model") || change.contains_key("effort") {
             bot.as_object_mut().map(|bot| bot.remove("modelWords"));
+        }
+        if change.get("jobDetails").is_some_and(|details| *details != bot["jobDetails"]) {
+            self.job_changed.insert(id.to_owned(), now);
         }
         for (field, value) in change {
             match field.as_str() {

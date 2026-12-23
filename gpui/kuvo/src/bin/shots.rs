@@ -1162,7 +1162,23 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-describe-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
     Screen { slug: "bot-new-refused", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_refused) },
     Screen { slug: "bot-rename", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_rename) },
-    Screen { slug: "bot-job", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    // Job: read, written on, and what can become of a change (`bot_job_states`).
+    Screen { slug: "bot-job", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-scrolled", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-edit", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-edit-scrolled", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-draft", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-saving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-discarded", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-edit-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-draft-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-discarded-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-none-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-away-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     // Its Memory: the notes, one read and one written, what the bot changed meanwhile, and what
     // can't be shown or saved now (`bot_memory_states`).
     Screen { slug: "bot-memory", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
@@ -2728,13 +2744,18 @@ fn bot_memory_loading(workspace: &mut Workspace, window: &mut Window, cx: &mut C
     std::mem::forget(bots_page(workspace, cx).update(cx, |page, _| page.hold_read("read-notes")));
     bot_memory(workspace, window, cx);
 }
+fn mira_on_devbox(stand_in: &StandIn) -> StandIn {
+    let owner = stand_in.peer_box("key_devbox").expect("devbox");
+    stand_in.move_bot("bot_mira", "devbox");
+    owner.add_bot("bot_mira", "Mira", serde_json::json!({ "color": "sky", "shape": "round", "face": "calm" }));
+    let line = kuvo_box::bots::BotChange { job_line: Some("Looks after the website".into()), ..Default::default() };
+    BoxClient::new(owner.clone()).change_bot("bot_mira", &line).expect("devbox's Mira");
+    owner
+}
 /// The bots' stand-in for each of Memory's screens, before the window opens.
 fn bot_memory_setup(stand_in: &StandIn, state: &str) {
     let owner = if matches!(state, "failed" | "away" | "away-none" | "lost" | "older") {
-        let owner = stand_in.peer_box("key_devbox").expect("devbox");
-        stand_in.move_bot("bot_mira", "devbox");
-        owner.add_bot("bot_mira", "Mira", serde_json::json!({ "color": "indigo", "shape": "bloom", "face": "calm" }));
-        owner
+        mira_on_devbox(stand_in)
     } else {
         stand_in.clone()
     };
@@ -2808,12 +2829,53 @@ fn bot_memory_states(page: &gpui::Entity<BotsView>, stand_in: &StandIn, state: &
         cx.notify();
     });
 }
+fn job_state(slug: &str) -> &str {
+    slug.trim_start_matches("bot-job").trim_end_matches("-narrow").trim_start_matches('-')
+}
 fn bot_job(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    bots(workspace, window, cx);
-    let page = bots_page(workspace, cx);
-    page.update(cx, |page, cx| page.show_bot_text(false, cx));
-    let (_, details) = page.read(cx).job_fields();
-    window.focus(&details.focus_handle(cx), cx);
+    bot_memory(workspace, window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| page.show_bot_text(false, cx));
+}
+/// The bots' stand-in for each of Job's screens, before the window opens.
+fn bot_job_setup(stand_in: &StandIn, state: &str) {
+    let owner = if state == "away" { mira_on_devbox(stand_in) } else { stand_in.clone() };
+    if state == "none" {
+        owner.set_bot_job("bot_mira", "", NOW);
+    } else {
+        owner.shop_job("bot_mira");
+    }
+}
+/// Job as it's come to in each of its screens.
+fn bot_job_states(page: &gpui::Entity<BotsView>, stand_in: &StandIn, state: &str, cx: &mut gpui::App) {
+    const MORE: &str = "Look after the website of the shop: keep it working, keep it quick, and make it a little better every week. Sam decides what goes live.\n\n## What to do without asking\n- Look at the site every weekday at 8:00, on a phone and on a wide window. Fix what’s broken and tell Sam in one line.\n- Move the blog to the new editor, eight posts at a time, oldest first.\n\n## What to ask first\n- Anything that goes live.\n- Anything that costs money, even a trial.";
+    page.update(cx, |page, cx| {
+        if state == "away" {
+            stand_in.bot_computer_away("bot_mira", Some(NOW - 3. * 3_600_000.));
+            let said = BoxClient::new(stand_in.clone()).bots_said().expect("the bots");
+            page.set_said(kuvo::areas::Reading::Ready(said), cx);
+        }
+        if matches!(state, "edit" | "edit-scrolled" | "draft" | "saving" | "refused" | "discarded") {
+            page.edit_job(cx);
+        }
+        if matches!(state, "edit" | "draft" | "saving" | "refused" | "discarded") {
+            page.job_fields().1.clone().update(cx, |field, cx| field.set_text(MORE, cx));
+        }
+        match state {
+            "scrolled" | "edit-scrolled" => page.scroll_page(px(420.)),
+            "draft" => page.show_bot_text(false, cx),
+            "saving" => {
+                std::mem::forget(page.hold_read("bot_mira/profile"));
+                page.save_job(cx);
+            }
+            "refused" => {
+                stand_in.bots_changeable(false);
+                page.save_job(cx);
+            }
+            "discarded" => page.cancel_job(cx),
+            _ => {}
+        }
+        cx.notify();
+    });
 }
 fn bot_look(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bots(workspace, window, cx);
@@ -6282,6 +6344,7 @@ fn main() -> anyhow::Result<()> {
             },
             "thinking-replies" => thinking_replies(&stand_in),
             _ if screen.slug.starts_with("chief-") => chief_setup(&stand_in, screen.slug),
+            _ if screen.slug.starts_with("bot-job") => bot_job_setup(&stand_in, job_state(screen.slug)),
             _ if screen.slug.starts_with("bot-memory") => bot_memory_setup(&stand_in, memory_state(screen.slug)),
             "tooltip-rail-dot" => stand_in.set_bot_now("bot_inbox", serde_json::json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. })),
             "tooltip-bot-mark" => stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. })),
@@ -8370,10 +8433,14 @@ fn main() -> anyhow::Result<()> {
             cx.run_until_parked();
             cx.update_window(any, |_, window, _| window.refresh())?;
             cx.run_until_parked();
-            if screen.slug.starts_with("bot-memory") {
+            if screen.slug.starts_with("bot-memory") || screen.slug.starts_with("bot-job") {
                 cx.update_window(any, |root, window, cx| {
                     let page = bots_page(root.downcast::<Workspace>().expect("the workspace").read(cx), cx);
-                    bot_memory_states(&page, &stand_in, memory_state(screen.slug), cx);
+                    if screen.slug.starts_with("bot-job") {
+                        bot_job_states(&page, &stand_in, job_state(screen.slug), cx);
+                    } else {
+                        bot_memory_states(&page, &stand_in, memory_state(screen.slug), cx);
+                    }
                     window.refresh();
                 })?;
                 cx.run_until_parked();

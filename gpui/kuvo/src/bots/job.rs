@@ -35,6 +35,11 @@ impl BotsView {
         kept.or_else(|| Some(self.bot()?.job_details.as_str())).unwrap_or_default().trim()
     }
 
+    /// Its job changed since the page was read: by Chief, the bot itself or another window.
+    pub(super) fn job_elsewhere(&self) -> bool {
+        self.snapshot().zip(self.bot()).is_some_and(|(page, bot)| page.bot.job_details != bot.job_details)
+    }
+
     /// It was written on, and not saved.
     pub(super) fn job_changed(&self) -> bool {
         self.job_field().is_some_and(|field| {

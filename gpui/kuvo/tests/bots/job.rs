@@ -27,7 +27,7 @@ fn a_job_is_read_until_edit_and_only_save_sends_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, page, cx) = job(cx, &stand_in);
     let before = name_and_job(&page, cx).2;
-    assert!(shown(cx, "bot-job-text") && shown(cx, "bot-job-edit") && !shown(cx, "bot-job-details") && !shown(cx, "bot-job-said"));
+    assert!(shown(cx, "bot-job-text") && shown(cx, "bot-job-edit") && !shown(cx, "bot-job-details") && !shown(cx, "bot-job-said-Unsaved changes"));
 
     // Its field takes the keyboard. Nothing's changed yet, so there's nothing to save.
     click(cx, "bot-job-edit");
@@ -42,11 +42,11 @@ fn a_job_is_read_until_edit_and_only_save_sends_it(cx: &mut TestAppContext) {
     click(cx, "bot-head");
     click(cx, "bot-tab-settings");
     click(cx, "bot-tab-job");
-    assert!(shown(cx, "bot-job-text") && shown(cx, "bot-job-said"), "the job as the bot has it, and that there's more");
+    assert!(shown(cx, "bot-job-text") && shown(cx, "bot-job-said-Unsaved changes"), "the job as the bot has it, and that there's more");
     bot(&workspace, cx, "bot_docs");
     bot(&workspace, cx, "bot_mira");
     click(cx, "bot-tab-job");
-    assert!(shown(cx, "bot-job-said") && !shown(cx, "bot-edit-error"));
+    assert!(shown(cx, "bot-job-said-Unsaved changes") && !shown(cx, "bot-edit-error"));
     assert_eq!(name_and_job(&page, cx).2, before);
     assert!(bodies(&stand_in, "PATCH", MIRA).is_empty());
 
@@ -56,7 +56,7 @@ fn a_job_is_read_until_edit_and_only_save_sends_it(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     assert_eq!(bodies(&stand_in, "PATCH", MIRA), vec![json!({ "jobDetails": "# Review **releases**" })]);
-    assert!(shown(cx, "bot-job-text") && !shown(cx, "bot-job-details") && !shown(cx, "bot-job-said"));
+    assert!(shown(cx, "bot-job-text") && !shown(cx, "bot-job-details") && !shown(cx, "bot-job-said-Unsaved changes"));
 }
 
 #[gpui::test]
@@ -77,7 +77,7 @@ fn cancel_lets_a_jobs_words_go_and_undo_brings_them_back(cx: &mut TestAppContext
     assert_eq!(field(&page, cx), "Half a thought");
 
     click(cx, "bot-job-cancel");
-    assert!(shown(cx, "bot-job-text") && !shown(cx, "bot-job-said"));
+    assert!(shown(cx, "bot-job-text") && !shown(cx, "bot-job-said-Unsaved changes"));
     click(cx, "bot-undo");
     assert!(shown(cx, "bot-job-details") && !shown(cx, "bot-undo"));
     assert_eq!(field(&page, cx), "Half a thought");
@@ -138,8 +138,42 @@ fn a_jobs_unsaved_words_are_there_after_a_restart(app: &mut TestAppContext) {
 
     app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
     let (_, page, cx) = job(app, &stand_in);
-    assert!(shown(cx, "bot-job-text") && shown(cx, "bot-job-said") && !shown(cx, "bot-edit-error"));
+    assert!(shown(cx, "bot-job-text") && shown(cx, "bot-job-said-Unsaved changes") && !shown(cx, "bot-edit-error"));
     click(cx, "bot-job-edit");
     assert_eq!(field(&page, cx), "Check the shop each morning.");
     assert!(bodies(&stand_in, "PATCH", MIRA).is_empty());
+}
+
+#[gpui::test]
+fn a_job_says_when_it_changed_and_who_wrote_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.with_chief(true);
+    let (workspace, page, cx) = job(cx, &stand_in);
+    // (By Chief, with the page open.)
+    let changed = |job: &str, hours: f64, cx: &mut VisualTestContext| {
+        stand_in.set_bot_job("bot_mira", job, NOW - hours * 3_600_000.0);
+        let said = BoxClient::new(stand_in.clone()).bots_said().unwrap();
+        page.update(cx, |page, cx| page.set_said(kuvo::areas::Reading::Ready(said), cx));
+        cx.run_until_parked();
+        assert_eq!(name_and_job(&page, cx).2, job);
+    };
+
+    // Its computer doesn't know when, so nothing is said of it.
+    let said = page.read_with(cx, |page, _| page.job_since());
+    assert!(shown(cx, "bot-job-edit") && said.is_none(), "{said:?}");
+    changed("Watch the shop.", 8.0 * 24.0, cx);
+    assert!(shown(cx, "bot-job-said-Changed 1 week ago"));
+
+    // Saved here, it changed just now, and Chief can change it again.
+    click(cx, "bot-job-edit");
+    write(cx, "Watch the shop and the stock.");
+    click(cx, "bot-job-save");
+    assert!(shown(cx, "bot-job-said-Changed just now"));
+    changed("Watch the stock.", 3.0, cx);
+    assert!(shown(cx, "bot-job-said-Changed 3 hours ago"));
+
+    // Chief's own is Kuvo's until it's changed.
+    bot(&workspace, cx, "bot_chief");
+    click(cx, "bot-tab-job");
+    assert!(shown(cx, "bot-job-said-Written by Kuvo"));
 }

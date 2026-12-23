@@ -67,6 +67,9 @@ test("a job edit commits both fields and held edit timestamps together",opts,asy
   assert.ok(saved.edited.jobLine>0 && saved.edited.jobDetails>0);
   assert.deepEqual(readJSON(path.join(folder,"edited.json")),saved.edited);
   assert.notEqual(saved.jobPending,true);
+  // Its page says when, and nothing of who wrote it.
+  const page=(await request(record,"GET",`kuvo/bots/${id}/page?memory=apart`,undefined,headers)).json;
+  assert.deepEqual([page.jobChanged,page.jobBy],[saved.edited.jobDetails,undefined]);
 });
 
 test("a deletion interrupted after moving the folder still removes the bot conversation",opts,async t=>{

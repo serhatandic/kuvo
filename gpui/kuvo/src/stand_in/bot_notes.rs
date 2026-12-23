@@ -160,6 +160,12 @@ impl StandIn {
         }
     }
 
+    /// That bot's job, a long one.
+    pub fn shop_job(&self, bot: &str) {
+        let made = self.state().made.unwrap_or_else(now_ms);
+        self.set_bot_job(bot, include_str!("shop-job.md").trim(), made - 8. * 24. * HOUR);
+    }
+
     /// A note the bot wrote `ago` hours ago.
     pub fn write_bot_note(&self, bot: &str, file: &str, text: &str, ago: f64) {
         self.change_notes(|notes, now| notes.of(bot, now).insert(file.to_owned(), Some(Now { text: text.to_owned(), changed: Some(now - ago * HOUR) })));

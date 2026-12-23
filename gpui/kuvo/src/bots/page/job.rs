@@ -50,6 +50,15 @@ impl BotsView {
         .into_any_element()
     }
 
+    /// When the job was last changed, where that's known.
+    pub fn job_since(&self) -> Option<String> {
+        let page = self.snapshot().filter(|_| !self.job_elsewhere())?;
+        if page.job_by.as_deref() == Some("kuvo") {
+            return Some("Written by Kuvo".into());
+        }
+        Some(format!("Changed {}", kuvo_box::display_words::age_in_words(page.job_changed?, self.now())?))
+    }
+
     /// The tab line's end: how the job stands, and what can be done with it.
     pub(super) fn job_end(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let end = div().flex().items_center().gap(space::S2);
@@ -73,8 +82,9 @@ impl BotsView {
             return None;
         }
         let draft = self.job_changed();
-        let said = draft.then(|| {
-            div().debug_selector(|| "bot-job-said".into()).text_ui(TypeSize::Small).text_color(cx.theme().colors.text_faint).child("Unsaved changes")
+        let said = if draft { Some("Unsaved changes".to_owned()) } else { self.job_since() }.map(|said| {
+            let selector = format!("bot-job-said-{said}");
+            div().debug_selector(move || selector).text_ui(TypeSize::Small).text_color(cx.theme().colors.text_faint).child(said)
         });
         let edit = Button::new("bot-job-edit", if draft { "Continue" } else { "Edit" }).outlined().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.edit_job(cx)));
         Some(end.children(said).child(edit).into_any_element())
