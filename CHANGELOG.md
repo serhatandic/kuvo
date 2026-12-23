@@ -62,6 +62,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings says the same as the update menu about each computer’s update. It shows a computer as updating only while that computer is downloading, preparing or switching.
 - In the update menu, each computer stays on one line. A long name is shortened with “…”, and you can point at it to read all of it.
 - A large Work Queue is much lighter on your computers: changing one item no longer looks through every item’s file. An open list also takes far less work for each change, on every computer it’s open on. An item file you edit by hand or with a script shows up within moments, and Kuvo never saves over such an edit.
+- The Work Queue’s Owner filter shows an item as soon as Kuvo knows which agent works on it on another computer. An open list could leave it out until something else changed.
 - A computer that connects just as your main computer starts gets the Work Queue’s latest changes within seconds. Sometimes that took a minute.
 - The model picker has a refresh button at the end of its search field. It asks that agent for its models and whether a newer version is out, and you can update it there. Point at it to see when the list was last checked, or press ⌘R (Ctrl+R on Windows and Linux). A line under the list shows only when there’s something to know or do. New models are marked **New**. It works for a session on another computer too.
 - In the model picker, Antigravity’s own list no longer repeats “(Antigravity)” after every model.

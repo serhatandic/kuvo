@@ -72,6 +72,18 @@ impl Reader {
 
     pub fn changes(&self) -> watch::Receiver<u64> { self.changed.subscribe() }
 
+    /// When a read that failed is tried again: a list follows it, though the failure is in no file.
+    pub fn retry(&self) -> i64 { self.retry_until.load(Ordering::Relaxed) }
+
+    /// GitHub's answer for an issue, kept and told of as a read of it ends.
+    #[cfg(test)]
+    pub fn answered(&self, key: &str, value: Value) {
+        let mut cache = Cache::read(&self.file).unwrap();
+        cache.reads.insert(key.into(), Reading::seen(None, Some(value), now()));
+        cache.keep(&self.file, now()).unwrap();
+        self.changed.send_modify(|revision| *revision = revision.wrapping_add(1));
+    }
+
     /// An agent asking for a specific issue gets the full description and may retry a backed-off host.
     pub(crate) async fn read_issue(
         &self,

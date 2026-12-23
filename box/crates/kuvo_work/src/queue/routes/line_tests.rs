@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::queue::{
-    copies::files as copies,
-    items::outside_edits::served,
+    copies::{files as copies, waiting},
+    items::outside_edits::{main_away, served},
     store::QueueLock,
     view::made,
 };
@@ -61,10 +61,11 @@ impl List {
         }
     }
 
-    /// Until it shows this item with this title; then what it was built from is counted, once
+    /// Until it shows this item with this; then what it was built from is counted, once
     /// anything else the change could still wake it for has had its time.
-    async fn shows(&mut self, store: &Store, n: usize, title: &str) -> (usize, usize) {
-        while !self.next().await["items"].as_array().unwrap().iter().any(|row| row["id"] == id(n) && row["title"] == title) {}
+    async fn shows(&mut self, store: &Store, n: usize, words: &str) -> (usize, usize) {
+        while !self.next().await["items"].as_array().unwrap().iter()
+            .any(|row| row["id"] == id(n) && (row["title"] == words || row["lastNote"]["text"] == words)) {}
         self.settled(store).await
     }
 
@@ -139,4 +140,42 @@ async fn an_open_list_is_built_once_for_a_change_and_only_what_it_sends() {
         kuvo_store::files::write_atomic(&file, &serde_json::to_vec(&saved).unwrap()).unwrap();
         list.shows(&store, 5, "Edited outside").await;
     }
+}
+
+/// What's told of more than once builds one list too: a note that waits for the main (as it's
+/// written, and by its file), and GitHub's answer (by its file, and as the read ends).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_note_and_a_github_answer_each_build_an_open_list_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::new(folder.path());
+    kuvo_store::files::write_atomic(&store.root.join("model.json"), br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#).unwrap();
+    let mut rows: Vec<Value> = (0..ITEMS).map(item).collect();
+    rows[0]["source"] = json!({"kind": "github", "ref": "gh:kuvo-test/app#7"});
+    copies::save_local_owner(&store, "usr_you", &[], &rows).unwrap();
+    let issue = |title: &str| json!({"kind": "github", "id": "I_7", "number": 7, "title": title, "state": "open",
+        "url": "https://github.com/kuvo-test/app/issues/7"});
+    let (queue, routes, _kept) = served(folder.path()).await;
+    main_away(&queue);
+    let github = queue.reads().github.clone();
+    // (Read a moment ago: opening the list asks GitHub nothing.)
+    github.answered("github.com/kuvo-test/app#7", issue("As first read"));
+    let routes = routes.build(LineTiming::default());
+    let mut list = List::open(&routes).await;
+    let before = list.shows(&store, 0, "As first read").await;
+
+    github.answered("github.com/kuvo-test/app#7", issue("As read again"));
+    let read = list.shows(&store, 0, "As read again").await;
+    assert_eq!(read.0 - before.0, 1, "lists built for GitHub's answer");
+
+    let now = kuvo_store::now_ms();
+    waiting::stage(&store, &waiting::Waiting {
+        id: waiting::new_id(now).unwrap(), at: now, act: json!({}), session: None, main: "Studio".into(),
+        shown: waiting::Shown { item: id(5), note: Some("Said offline".into()), by: json!({"user": true}), ..Default::default() },
+    }).unwrap();
+    let noted = list.shows(&store, 5, "Said offline").await;
+    assert_eq!(noted.0 - read.0, 1, "lists built for a note that waits");
+
+    // While it waits, a write that shows in no list still builds none.
+    crate::queue::store::wrote_state(&store.root);
+    assert_eq!(list.settled(&store).await, noted, "lists built for nothing while a note waits");
 }

@@ -768,6 +768,57 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
     .expect("the returning member gets the signed revocation without its main");
 }
 
+/// The item can be here before the conversation that works on it is heard of: an open list
+/// narrowed to a coding agent takes the item in as soon as the other computer says it's one of its.
+#[tokio::test]
+async fn an_open_work_queue_list_by_owner_follows_a_conversation_told_after_its_item() {
+    time::timeout(Duration::from_secs(60), async {
+        let home = tempfile::tempdir().unwrap();
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(home.path(), &url, 1, Some(2));
+        write(home.path(), "run/work-queue/model.json", json!({"formatVersion":1,"model":2}));
+        write(home.path(), "run/work-queue/queues/usr_you.json", json!({"formatVersion":1,"owner":"usr_you","items":[{
+            "id":"wqi_abcdefghijklmnopqrst","title":"Worked on far away","status":"todo",
+            "sessions":[{"session":"ses_far","title":"Far"}],
+        }]}));
+        let _relay = run_relay(listener);
+        let (_child, record) = start(home.path()).await;
+        let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
+        let mail = |v: Value| Envelope(v.as_object().unwrap().clone());
+        let session = |id: &str| json!({"id":id,"agent":"claude-code","actions":["open"],"facts":{
+            "kind":"chat","directory":"/work","title":id,"created":1,"updated":2,
+        }});
+        let lists = |at: i64, sessions: Value| mail(json!({"at":at,"setupLists":{
+            "at":at,"sessions":sessions,"projects":[],"queues":[],"waiting":[],
+            "catalog":{"agents":[],"offered":{"known":{"engine":false,"agents":false},"models":[]}},
+        }}));
+        let at = system_clock();
+        peer.sender.mail(host(1), mail(json!({"at":at,"agents":{"at":at,"list":[],
+            "features":["line.setup-lists",kuvo_peers::WORK_QUEUE_SNAPSHOTS,kuvo_peers::WORK_QUEUE_MAIN]}}))).await.unwrap();
+        peer.sender.mail(host(1), lists(at, json!([session("ses_other")]))).await.unwrap();
+        // The other computer is known, reached and told of its lists: nothing else changes after.
+        loop {
+            let (_, location) = request(&record, "GET", "kuvo/sessions/ses_other/location", None, false).await;
+            if location["on"]["id"] == encode(&public(2)) { break }
+            time::sleep(Duration::from_millis(50)).await;
+        }
+        let route = "kuvo/work-queue/events?owner=all&counts=1&owners=claude-code";
+        get_after_loading(&record, "kuvo/work-queue?owner=all&counts=1", true, "The Work Queue is still starting.").await;
+        let (status, mut line) = request_start(&record, "GET", route, None, true).await;
+        assert_eq!(status, 200);
+        assert_eq!(next_line(&mut line).await["items"], json!([]));
+        // (Whatever its start still brings has come.)
+        while time::timeout(Duration::from_secs(3), next_line(&mut line)).await.is_ok() {}
+
+        peer.sender.mail(host(1), lists(at + 1, json!([session("ses_far"), session("ses_other")]))).await.unwrap();
+        let shown = time::timeout(Duration::from_secs(10), next_line(&mut line)).await.expect("the open list was never told");
+        assert_eq!(shown["items"][0]["title"], "Worked on far away", "{shown}");
+        assert_eq!(shown["ownerFilters"], json!([{"kind":"you","id":"usr_you","name":"Your own"},
+            {"kind":"agent","id":"claude-code","name":"Claude Code"}]));
+    }).await.expect("the open list follows whose the item is");
+}
+
 #[tokio::test]
 async fn another_computers_session_is_in_the_first_state_after_restart_and_stays_visible_away() {
     const ACTIVE: &str = "ses_active";

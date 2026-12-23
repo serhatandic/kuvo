@@ -24,6 +24,7 @@ pub(super) mod worded;
 mod history;
 mod nesting;
 mod owners;
+pub(super) use owners::changed as owners_changed;
 mod related;
 mod rows;
 use rows::Row;

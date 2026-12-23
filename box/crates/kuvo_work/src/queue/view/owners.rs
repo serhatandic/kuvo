@@ -26,7 +26,7 @@ fn agents() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 /// What says whose a conversation is.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Facts<'a> {
     /// The bot it was started for, by id.
     bot: Option<&'a str>,
@@ -49,6 +49,39 @@ impl<'a> Facts<'a> {
     }
 }
 
+/// The bots your other computers told of, by id, name and conversation: the latest heard first.
+fn far_bots(peers: &View, now: i64) -> impl Iterator<Item = (&str, &str, &str)> {
+    let mut told = peers.bots_told(now);
+    told.sort_by_key(|computer| Reverse(computer.heard));
+    told.into_iter()
+        .flat_map(|computer| computer.bots)
+        .filter(|bot| bot.unfinished != Some(true))
+        .filter_map(|bot| Some((bot.id.as_deref()?, bot.name.as_str(), bot.session.as_str())))
+}
+
+/// The conversations your other computers told of, by id.
+fn far_sessions(peers: &View, now: i64) -> HashMap<&str, &lists::Session> {
+    peers.list_origins(now)
+        .flat_map(|(lists, _)| &lists.sessions)
+        .map(|session| (session.id.as_str(), session.as_ref()))
+        .collect()
+}
+
+/// Whether your other computers now tell otherwise whose a conversation is, as one heard of after
+/// the item it works on. (Its title, its turns and which computer was heard last say nothing of it.)
+pub(in crate::queue) fn changed(before: &View, after: &View, now: i64) -> bool {
+    fn bots(peers: &View, now: i64) -> HashSet<(&str, &str, &str)> {
+        far_bots(peers, now).collect()
+    }
+    fn facts(peers: &View, now: i64) -> HashMap<&str, Facts<'_>> {
+        far_sessions(peers, now).into_iter()
+            .map(|(id, session)| (id, Facts::told(session)))
+            .filter(|(_, facts)| *facts != Facts::default())
+            .collect()
+    }
+    bots(before, now) != bots(after, now) || facts(before, now) != facts(after, now)
+}
+
 type FactsOf<'a> = Box<dyn Fn(&str) -> Option<Facts<'a>> + 'a>;
 
 pub(super) struct Owners<'a> {
@@ -64,17 +97,7 @@ pub(super) struct Owners<'a> {
 impl<'a> Owners<'a> {
     /// From the bots and conversations here, and what your other computers last told of theirs.
     pub fn read(assignees: &'a Assignees, sessions: &'a Sessions, peers: &'a View, now: i64) -> Self {
-        let mut told = peers.bots_told(now);
-        told.sort_by_key(|computer| Reverse(computer.heard));
-        let elsewhere = told
-            .into_iter()
-            .flat_map(|computer| computer.bots)
-            .filter(|bot| bot.unfinished != Some(true))
-            .filter_map(|bot| Some((bot.id.as_deref()?, bot.name.as_str(), bot.session.as_str())));
-        let mut far: HashMap<&'a str, &'a lists::Session> = HashMap::new();
-        for (lists, _) in peers.list_origins(now) {
-            far.extend(lists.sessions.iter().map(|session| (session.id.as_str(), session.as_ref())));
-        }
+        let far = far_sessions(peers, now);
         let facts = move |id: &str| {
             if let Some(row) = sessions.row(id) {
                 let line = row.fact("line").and_then(Value::as_array).into_iter().flatten();
@@ -86,7 +109,7 @@ impl<'a> Owners<'a> {
             }
             far.get(id).copied().map(Facts::told)
         };
-        Self::new(assignees.bots().chain(elsewhere), Box::new(facts))
+        Self::new(assignees.bots().chain(far_bots(peers, now)), Box::new(facts))
     }
 
     /// `bots`: each by id, name and conversation; one said twice (it's moving between computers)
@@ -325,5 +348,52 @@ mod tests {
     fn a_conversation_or_group_chat_still_finds_the_items_it_keeps() {
         assert_eq!(found("ses_mira"), ["kept"]);
         assert_eq!(found("ses_gone,grp_launch"), ["gone", "group"]);
+    }
+
+    /// Whose a conversation is can be told after the item it works on. Only that counts as a
+    /// change: another computer tells of its conversations' titles and turns all the time.
+    #[tokio::test]
+    async fn only_whose_a_conversation_is_counts_as_told_otherwise() {
+        use kuvo_peers::{directory::{Member, Roster}, session::ComputerKind, setup_lists::{ResidentPeers, system_clock}};
+        let now = system_clock();
+        let view = async |sessions: Vec<lists::Session>, bot: &str, heard: i64| {
+            let home = tempfile::tempdir().unwrap();
+            let far = [7; 32];
+            let key = kuvo_wire::keys::encode(&far);
+            let run = home.path().join("run");
+            std::fs::create_dir_all(run.join("peers").join(&key)).unwrap();
+            std::fs::write(run.join("peers").join(&key).join("lists-v1.json"), json!({
+                "at": 1, "seen": heard, "sessions": sessions, "projects": [], "queues": [], "waiting": [],
+                "catalog": {"agents": [], "offered": {"known": {"engine": false, "agents": false}, "models": []}},
+            }).to_string()).unwrap();
+            std::fs::write(run.join("peer-agents.json"), json!({key: {"at": 1, "heard": heard, "kind": "machine", "list": [
+                {"session": "ses_mira", "name": bot, "kind": "bot", "id": "bot_mira"},
+            ]}}).to_string()).unwrap();
+            let roster = Roster { here: None, main: None, name: "Here".into(), members: vec![
+                Member { id: None, key: far, address: None, name: "Far".into(), kind: ComputerKind::Machine },
+            ] };
+            let peers = ResidentPeers::start(home.path(), roster, None, None, std::sync::Arc::new(system_clock)).await.unwrap();
+            peers.reader().view()
+        };
+        let claude = || told("ses_far", json!("claude-code"), false, json!({}));
+        let first = view(vec![claude()], "Mira", now - 10).await;
+        assert_eq!(first.list_origins(now).map(|(lists, _)| lists.sessions.len()).sum::<usize>(), 1);
+        assert_eq!(first.bots_told(now)[0].bots.len(), 1);
+
+        // Heard again, another title, at work, and one that says nothing of whose it is.
+        let quiet = vec![told("ses_far", json!("claude-code"), true, json!({"title": "Another title"})), told("ses_plain", Value::Null, true, json!({}))];
+        assert!(!changed(&first, &*view(quiet, "Mira", now).await, now));
+
+        for (sessions, bot) in [
+            (vec![claude(), told("ses_new", json!("codex-cli"), false, json!({}))], "Mira"),
+            (vec![told("ses_far", json!("codex-cli"), false, json!({}))], "Mira"),
+            (vec![told("ses_far", json!("claude-code"), false, json!({"bot": "bot_mira"}))], "Mira"),
+            (vec![told("ses_far", json!("claude-code"), false, json!({"line": ["ses_mira"]}))], "Mira"),
+            (Vec::new(), "Mira"),
+            (vec![claude()], "Miranda"),
+        ] {
+            let after = view(sessions, bot, now).await;
+            assert!(changed(&first, &after, now) && changed(&after, &first, now), "{bot}");
+        }
     }
 }

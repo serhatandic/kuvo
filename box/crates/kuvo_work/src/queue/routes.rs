@@ -27,7 +27,6 @@ use kuvo_server::{
     Access, Caller, JsonLine, LocalOrigin, Refusal, Registry, RouteReply, Transport,
 };
 use kuvo_setup::SetupHandle;
-use kuvo_store::files::FileStamp;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{io, path::Path, sync::{Arc, Weak}, time::Duration};
@@ -431,8 +430,13 @@ impl Views {
 
     /// None where it can't be said: then it counts as changed.
     async fn standing(&self) -> Option<Standing> {
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || Standing::read(&store).ok()).await.ok().flatten()
+        let (store, retry) = (self.store.clone(), self.github.retry());
+        tokio::task::spawn_blocking(move || Standing::read(&store, retry).ok().flatten()).await.ok().flatten()
+    }
+
+    async fn changed_since(&self, before: Option<&Standing>) -> bool {
+        let now = self.standing().await;
+        before.zip(now.as_ref()).is_none_or(|(before, now)| !before.same(now))
     }
 
     async fn read(&self, query: Arc<Query>, wait: Duration) -> Result<Value, Refusal> {
@@ -475,29 +479,50 @@ impl Views {
 }
 
 /// What a list is made from in the queue's own folder, to tell whether it changed since without
-/// making the list. (A receipt or a journal is written there too, and shows in none.)
+/// making the list: one change can be told of more than once (as it's written, by its files, by
+/// what read it), and a receipt or a journal is written there too, and shows in none.
 struct Standing {
-    /// (Not held: the store changes its own list in place, as long as no one holds it. Its
-    /// allocation stays while this does, so its address names it.)
-    items: Weak<Vec<Arc<Item>>>,
-    main: Option<String>,
-    beside: Vec<Option<FileStamp>>,
+    items: [Weak<Vec<Arc<Item>>>; 2],
+    /// The setup and the main the copy is of.
+    copied: Option<(String, String)>,
+    /// (Their contents: a file's stamp can repeat, in an inode just freed within one clock tick.)
+    beside: [u8; 32],
+    /// When GitHub is asked again after a read that failed.
+    retry: i64,
 }
 
-/// The files and folders beside the items that a list shows something of.
-const BESIDE: [&str; 7] = ["peers", "to-main", "moved.json", "taken.json", "labels.json", "seen.json", "opened.json"];
+/// The files beside the items that a list shows something of, and the folders of such files.
+const BESIDE: [&str; 5] = ["moved.json", "taken.json", "labels.json", "seen.json", "opened.json"];
+const BESIDE_FOLDERS: [&str; 3] = ["peers", "copy-merges", "to-main"];
 
 impl Standing {
-    fn read(store: &Store) -> Result<Self, Error> {
-        Ok(Self {
-            items: Arc::downgrade(&store.items()?),
-            main: super::copies::files::checked_mark(store)?.map(|mark| mark.main),
-            beside: BESIDE.iter().map(|name| kuvo_store::files::file_stamp(&store.root.join(name))).collect::<io::Result<_>>()?,
-        })
+    fn read(store: &Store, retry: i64) -> Result<Option<Self>, Error> {
+        use sha2::{Digest, Sha256};
+        let Some(items) = store.kept_lists()? else { return Ok(None) };
+        let mut files: Vec<_> = BESIDE.iter().map(|name| store.root.join(name)).collect();
+        for name in BESIDE_FOLDERS {
+            files.extend(super::store::queue_files_checked(&store.root.join(name))?);
+        }
+        // (What became of an agent's new item shows only on a change that still waits for the main.)
+        if files.last().is_some_and(|file| file.parent() == Some(&store.root.join("to-main"))) {
+            files.extend(super::store::queue_files_checked(&store.root.join("pending-items"))?);
+        }
+        let mut beside = Sha256::new();
+        for file in files {
+            if let Some(bytes) = kuvo_store::files::read(&file)? {
+                beside.update(file.as_os_str().as_encoded_bytes());
+                beside.update([0]);
+                beside.update(bytes.len().to_le_bytes());
+                beside.update(bytes);
+            }
+        }
+        let copied = super::copies::files::checked_mark(store)?.map(|mark| (mark.setup, mark.main));
+        Ok(Some(Self { items, copied, beside: beside.finalize().into(), retry }))
     }
 
     fn same(&self, other: &Self) -> bool {
-        Weak::ptr_eq(&self.items, &other.items) && self.main == other.main && self.beside == other.beside
+        self.items.iter().zip(&other.items).all(|(mine, theirs)| Weak::ptr_eq(mine, theirs))
+            && self.copied == other.copied && self.beside == other.beside && self.retry == other.retry
     }
 }
 
@@ -552,36 +577,34 @@ fn follow(registry: &mut Registry, views: Views) {
                         last = Some(value);
                         yield JsonLine::new(answer)?;
                     }
-                    // Ignore peer traffic that cannot change the queue's routing or standing.
+                    // Ignore peer traffic that can't change the queue's routing or standing, or whose an item is.
                     loop {
                         let now = kuvo_store::now_ms();
                         let peer_now = peers.now();
                         let peer_deadline = peer_view.next_standing_change(peer_now)
                             .map(|at| now.saturating_add(at.saturating_sub(peer_now)));
                         let deadline = [read_at, midnight, peer_deadline].into_iter().flatten().min();
-                        let mut written = false;
                         let relevant = tokio::select! {
                             () = call.cancel.cancelled() => return,
-                            () = beside_change(&mut files) => true,
-                            _ = writes.changed() => { written = true; true }
+                            () = beside_change(&mut files) => reader.changed_since(standing.as_ref()).await,
+                            _ = writes.changed() => reader.changed_since(standing.as_ref()).await,
                             _ = bots_files.changed() => true,
                             changed = catalog.changed_beyond_moments() => if !changed { return } else { true },
                             changed = setup.changed() => if !changed { return } else { true },
-                            changed = readings.changed() => if changed.is_err() { return } else { true },
+                            changed = readings.changed() => {
+                                if changed.is_err() { return; }
+                                reader.changed_since(standing.as_ref()).await
+                            }
                             changed = peers.changed() => {
                                 if changed.is_err() { return; }
                                 let current = peers.view();
-                                let changed = super::items::queue_routing_changed(&peer_view, &current, peers.now());
+                                let changed = super::items::queue_routing_changed(&peer_view, &current, peers.now())
+                                    || view::owners_changed(&peer_view, &current, peers.now());
                                 peer_view = current;
                                 changed
                             }
                             () = wait_follow(deadline) => true,
                         };
-                        if written && let Some(before) = &standing
-                            && reader.standing().await.is_some_and(|now| now.same(before))
-                        {
-                            continue;
-                        }
                         if relevant { break; }
                     }
                 }
