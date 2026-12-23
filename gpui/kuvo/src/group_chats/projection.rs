@@ -5,6 +5,8 @@ use super::*;
 pub(super) struct Projection {
     pub group_chat: Reference,
     pub detail: Option<GroupChatDetail>,
+    /// What its speaker does, as it came with `detail`: its time counts from then.
+    line: Option<kuvo_box::messages::Activity>,
     pub messages: Vec<Message>,
     pub problem: Option<String>,
     pub ready: bool,
@@ -23,6 +25,7 @@ impl Projection {
             live,
             transcript,
             detail: None,
+            line: None,
             messages: vec![],
             problem: None,
             ready: false,
@@ -147,6 +150,7 @@ impl Projection {
         {
             self.ready = false;
         } else {
+            self.line = d.line.take().and_then(|line| serde_json::from_value(line).ok());
             self.detail = Some(d);
             self.ready = !more;
         }
@@ -173,6 +177,12 @@ impl Projection {
         }
     }
 
+    /// What its speaker does, as its own conversation's line says it, once it's at something.
+    pub(super) fn said(&self, d: &GroupChatDetail) -> Option<(LineWords, Look, u32)> {
+        let activity = self.line.clone().filter(|activity| activity.line.is_some() && d.wait.is_none())?;
+        Some(crate::entries::said_line(activity, None)).filter(|(_, look, _)| *look != Look::Start)
+    }
+
     pub fn status(&self, d: &GroupChatDetail, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         let stale = !self.fresh();
@@ -187,10 +197,19 @@ impl Projection {
             .role(gpui::Role::Status)
             .aria_label(text.clone());
         if !stale && !idle && !closed && !attention {
-            // (Whose turn it is, by its own mark; between turns, a plain one.)
+            // (Whose turn it is, by its own face; between turns, a plain one.)
             let speaker = d.speaker.as_ref().and_then(|speaker| person(d, speaker));
-            let mark = if d.wait.is_some() { MarkKind::Other } else { MarkKind::Think };
-            return row.child(WorkingLine::new("working-row", worker(speaker), mark, text)).into_any_element();
+            let said = speaker.zip(self.said(d)).map(|(speaker, (words, look, nods))| {
+                WorkingLine::new("working-row", worker(Some(speaker)), look, words).named(Some(speaker.name.clone().into())).nods(nods)
+            });
+            let line = said.unwrap_or_else(|| {
+                let look = if speaker.is_some() && d.wait.is_none() { Look::Work } else { Look::Start };
+                let words = LineWords { running: look == Look::Work, ..LineWords::plain(text) };
+                WorkingLine::new("working-row", worker(speaker), look, words)
+            });
+            // (A line for each who speaks: another's steps are no news of this one's.)
+            let whose = speaker.map_or_else(String::new, |speaker| format!("{:?}", speaker.member));
+            return row.child(div().id(SharedString::from(whose)).child(line)).into_any_element();
         }
         let tone = if stale || attention { c.warning_text } else { c.text_muted };
         let mark = if stale || idle { I::Clock } else if attention { I::Hand } else { I::Check };

@@ -2,17 +2,22 @@
 //! the commit point of the legacy conversion: until it is published, the old
 //! document (not any staged item files) is authoritative.
 //! Goes when supported upgrades, restores and rollbacks no longer need the old records.
-use super::store::{self, Error, QUEUE};
+use super::{
+    memory,
+    store::{self, Error, QUEUE},
+};
 use kuvo_store::{
     files,
-    format::{Fields, ObjectFormat},
+    format::{Fields, Object, ObjectFormat},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     io,
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
 };
 
 const HEADER: ObjectFormat = ObjectFormat {
@@ -104,13 +109,17 @@ fn owner_path(folder: &Path, owner: &str) -> PathBuf {
     folder.join(format!("{owner}.json"))
 }
 
-fn item_path(folder: &Path, owner: &str, id: &str) -> PathBuf {
+pub(super) fn item_name(owner: &str, id: &str) -> OsString {
     // The IDs are case-sensitive, including on case-insensitive filesystems.
-    folder.join(format!("{owner}~{}.json", hex::encode(id)))
+    format!("{owner}~{}.json", hex::encode(id)).into()
+}
+
+fn item_path(folder: &Path, owner: &str, id: &str) -> PathBuf {
+    folder.join(item_name(owner, id))
 }
 
 fn item_files(folder: &Path, owner: &str) -> Result<Vec<PathBuf>, Error> {
-    super::memory::items(folder, owner)
+    memory::items(folder, owner)
 }
 
 fn invalid(path: &Path) -> Error {
@@ -121,12 +130,46 @@ fn invalid(path: &Path) -> Error {
     .into()
 }
 
-/// An owner's header, as last read (`memory`).
-fn header(path: &Path, owner: &str) -> Result<Option<std::sync::Arc<kuvo_store::format::Object>>, Error> {
-    super::memory::read(path, || header_on_disk(path, owner))
+/// An owner's file: its queue's header, or a legacy document with the rows themselves.
+pub(super) struct Header {
+    pub record: Object,
+    rows: OnceLock<Vec<Arc<Row>>>,
 }
 
-fn header_on_disk(path: &Path, owner: &str) -> Result<Option<kuvo_store::format::Object>, Error> {
+impl Header {
+    /// A legacy document's rows.
+    pub(super) fn rows(&self, on_main: bool) -> &[Arc<Row>] {
+        self.rows.get_or_init(|| {
+            store::array(self.record.fields.get("items")).iter().cloned().map(|row| Arc::new(Row::new(row, on_main))).collect()
+        })
+    }
+
+    pub(super) fn highest(&self) -> u64 {
+        highest_of(|name| self.record.fields.get(name))
+    }
+}
+
+fn number(row: &Value) -> u64 {
+    row["number"].as_u64().unwrap_or_default()
+}
+
+/// The highest number in a queue file as it's saved, whatever else is in it.
+pub(super) fn highest_in(file: &Value) -> u64 {
+    highest_of(|name| file.get(name))
+}
+
+/// Its items' numbers, and the ones an older record keeps for its queue itself (`number`, `top`).
+fn highest_of<'a>(field: impl Fn(&str) -> Option<&'a Value>) -> u64 {
+    let kept = ["number", "top"].into_iter().filter_map(|name| field(name)?.as_u64());
+    store::array(field("items")).iter().map(number).chain(kept).max().unwrap_or_default()
+}
+
+/// An owner's header, by the path of its file.
+fn header(path: &Path, owner: &str) -> Result<Option<Arc<Header>>, Error> {
+    memory::header(path.parent().expect("a queue folder"), owner)
+}
+
+pub(super) fn header_on_disk(path: &Path, owner: &str) -> Result<Option<Header>, Error> {
     let bad = || {
         Error::Migration(format!(
             "{owner}'s Work Queue file can't be read, so nothing was changed. Its bytes are kept at {}; restore the file before trying again.",
@@ -168,7 +211,7 @@ fn header_on_disk(path: &Path, owner: &str) -> Result<Option<kuvo_store::format:
     {
         return Err(bad());
     }
-    Ok(Some(record))
+    Ok(Some(Header { record, rows: OnceLock::new() }))
 }
 
 /// The layout fence and the owner headers are small enough to check before the server
@@ -187,26 +230,30 @@ pub(super) fn check_headers(folder: &Path) -> Result<(), Error> {
 /// An item's row as saved, with the item it reads as, made once for as long as it's kept.
 pub(super) struct Row {
     pub value: Value,
-    item: std::sync::OnceLock<Option<store::Item>>,
+    on_main: bool,
+    item: OnceLock<Option<Arc<store::Item>>>,
 }
 
 impl Row {
-    pub(super) fn new(value: Value) -> Self {
-        Self { value, item: Default::default() }
+    pub(super) fn new(value: Value, on_main: bool) -> Self {
+        Self { value, on_main, item: OnceLock::new() }
+    }
+
+    pub(super) fn number(&self) -> u64 {
+        number(&self.value)
     }
 
     /// What `store::Item::read` makes of it in `owner`'s queue (always the same owner's).
-    pub(super) fn item(&self, owner: &str) -> Option<&store::Item> {
-        self.item.get_or_init(|| store::Item::read(owner, &self.value)).as_ref()
+    pub(super) fn item(&self, owner: &str) -> Option<&Arc<store::Item>> {
+        self.item.get_or_init(|| {
+            let mut item = store::Item::read(owner, &self.value)?;
+            item.on_main = self.on_main;
+            Some(Arc::new(item))
+        }).as_ref()
     }
 }
 
-/// An item's file, as last read (`memory`).
-fn read_item(path: &Path, owner: &str) -> Result<Option<std::sync::Arc<Row>>, Error> {
-    super::memory::read(path, || Ok(read_item_on_disk(path, owner)?.map(Row::new)))
-}
-
-fn read_item_on_disk(path: &Path, owner: &str) -> Result<Option<Value>, Error> {
+pub(super) fn read_item_on_disk(path: &Path, owner: &str) -> Result<Value, Error> {
     store::read_one();
     let Some(record) = QUEUE.read(path)? else {
         return Err(invalid(path));
@@ -227,68 +274,87 @@ fn read_item_on_disk(path: &Path, owner: &str) -> Result<Option<Value>, Error> {
     {
         return Err(invalid(path));
     }
-    Ok(Some(item.clone()))
+    Ok(item.clone())
 }
 
 pub(super) fn read_owner(path: &Path, owner: &str) -> Result<Option<Fields>, Error> {
-    read_owner_except(path, owner, &BTreeSet::new())
-}
-
-/// COMPAT(2027-03-11): `read_owner` without reading the item files of `skip`: the ones a pending journal is
-/// rewriting, which may be half way there (gone, or after a power cut empty). The caller puts
-/// those rows in from the journal; rows of a legacy owner file it takes out itself.
-/// Goes when supported upgrades, restores and rollbacks no longer need the old records.
-pub(super) fn read_owner_except(path: &Path, owner: &str, skip: &BTreeSet<String>) -> Result<Option<Fields>, Error> {
     // Item files without their owner's header belong to no queue (see owner_paths).
-    let Some(record) = header(path, owner)? else {
+    let Some(header) = header(path, owner)? else {
         return Ok(None);
     };
-    let mut fields = record.fields.clone();
-    if record.version == 2 {
-        let folder = path.parent().unwrap();
-        let skipped: BTreeSet<PathBuf> = skip.iter().map(|id| item_path(folder, owner, id)).collect();
-        let mut rows = Vec::new();
-        for file in item_files(folder, owner)? {
-            if skipped.contains(&file) {
-                continue;
-            }
-            if let Some(row) = read_item(&file, owner)? {
-                rows.push(row.value.clone());
-            }
-        }
-        fields.insert("items".into(), rows.into());
+    let mut fields = header.record.fields.clone();
+    if header.record.version == 2 {
+        let rows = owner_rows(path, owner)?.unwrap_or_default();
+        fields.insert("items".into(), rows.iter().map(|row| row.value.clone()).collect::<Vec<_>>().into());
     }
     Ok(Some(fields))
 }
 
 /// An owner's rows as `read_owner` gives them, shared with what's kept in memory rather than
 /// copied: none if it has no header.
-pub(super) fn owner_rows(path: &Path, owner: &str) -> Result<Option<Vec<std::sync::Arc<Row>>>, Error> {
+pub(super) fn owner_rows(path: &Path, owner: &str) -> Result<Option<Vec<Arc<Row>>>, Error> {
     owner_rows_except(path, owner, &BTreeSet::new())
 }
 
-/// COMPAT(2027-03-11): `owner_rows` without the item files of `skip` (`read_owner_except`). A legacy owner file's rows
-/// are all given: the caller takes those out itself.
+/// COMPAT(2027-03-11): `owner_rows` without reading the item files of `skip`: the ones a pending journal is
+/// rewriting, which may be half way there (gone, or after a power cut empty). The caller puts
+/// those rows in from the journal. A legacy owner file's rows are all given: the caller takes
+/// those out itself.
 /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
-pub(super) fn owner_rows_except(path: &Path, owner: &str, skip: &BTreeSet<String>) -> Result<Option<Vec<std::sync::Arc<Row>>>, Error> {
-    let Some(record) = header(path, owner)? else {
-        return Ok(None);
-    };
-    if record.version != 2 {
-        return Ok(Some(store::array(record.fields.get("items")).iter().cloned().map(|row| std::sync::Arc::new(Row::new(row))).collect()));
-    }
-    let folder = path.parent().unwrap();
-    let skipped: BTreeSet<PathBuf> = skip.iter().map(|id| item_path(folder, owner, id)).collect();
-    let mut rows = Vec::new();
-    for file in item_files(folder, owner)? {
-        if skipped.contains(&file) {
-            continue;
+pub(super) fn owner_rows_except(path: &Path, owner: &str, skip: &BTreeSet<String>) -> Result<Option<Vec<Arc<Row>>>, Error> {
+    memory::rows(path.parent().expect("a queue folder"), owner, skip)
+}
+
+/// The files a change of these items of `owner`'s goes by: the owner's own, and each item's.
+pub(super) fn files_of<'a>(folder: &Path, owner: &str, ids: impl IntoIterator<Item = &'a str>) -> Vec<PathBuf> {
+    std::iter::once(owner_path(folder, owner)).chain(ids.into_iter().map(|id| item_path(folder, owner, id))).collect()
+}
+
+/// Before a change is saved, under the writer lock: the owner's file and the files of these items
+/// are still the ones it was planned from. Another program's edit of one is never written over:
+/// it's refused, and planned again from what's there now.
+pub(super) fn check_untouched<'a>(folder: &Path, owner: &str, ids: impl IntoIterator<Item = &'a str>) -> Result<(), Error> {
+    check_files(&files_of(folder, owner, ids)).or_else(|error| {
+        // (What's there now may say itself why it can't be changed.)
+        header(&owner_path(folder, owner), owner)?;
+        Err(error)
+    })
+}
+
+/// `check_untouched` for these files.
+pub(super) fn check_files(paths: &[PathBuf]) -> Result<(), Error> {
+    if memory::untouched(paths.iter().map(PathBuf::as_path))? { Ok(()) } else { Err(Error::Busy) }
+}
+
+/// `check_untouched` for all there is in these folders, once a plan was made from the whole of
+/// them (`memory::plan_whole`).
+pub(super) fn check_folders(folders: &[PathBuf]) -> Result<(), Error> {
+    for folder in folders {
+        if !memory::all_untouched(folder)? {
+            return Err(Error::Busy);
         }
-        if let Some(row) = read_item(&file, owner)? {
-            rows.push(row);
-        }
     }
-    Ok(Some(rows))
+    Ok(())
+}
+
+/// Makes a write that looks once more for outside edits just before it replaces anything
+/// (`files::write_atomic_checked`). What `check` refuses is given as it said it.
+pub(super) fn checked(
+    check: impl FnOnce() -> Result<(), Error>,
+    write: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
+) -> Result<(), Error> {
+    let (mut check, mut refused) = (Some(check), None);
+    let written = write(&mut || match check.take().map_or(Ok(()), |check| check()) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            refused = Some(error);
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    });
+    match refused {
+        Some(error) => Err(error),
+        None => Ok(written?),
+    }
 }
 
 fn map_rows<'a>(rows: impl IntoIterator<Item = &'a Value>) -> Result<BTreeMap<&'a str, &'a Value>, Error> {
@@ -324,12 +390,44 @@ fn item_file(folder: &Path, owner: &str, item: &Value) -> Result<(PathBuf, Field
 }
 
 pub(super) fn split_owner(folder: &Path, owner: &str) -> Result<bool, Error> {
-    Ok(store::owner_id(owner) && header(&owner_path(folder, owner), owner)?.is_some_and(|h| h.version == 2))
+    Ok(store::owner_id(owner) && header(&owner_path(folder, owner), owner)?.is_some_and(|header| header.record.version == 2))
 }
 
 pub(super) fn encoded_item(folder: &Path, owner: &str, item: &Value) -> Result<(PathBuf, Vec<u8>), Error> {
     let (path, fields) = item_file(folder, owner, item)?;
     Ok((path, serde_json::to_vec(&QUEUE.encode(fields)).map_err(io::Error::other)?))
+}
+
+/// Replaces one file, unless another program changed one of `ours` by the moment it's replaced
+/// (`Error::Busy`, and nothing is).
+fn replace_checked(path: &Path, bytes: &[u8], ours: &[PathBuf]) -> Result<(), Error> {
+    let mut refused = false;
+    let written = checked(
+        || {
+            kill::reached(path, "drafted");
+            check_files(ours).inspect_err(|_| refused = true)
+        },
+        |check| files::write_atomic_checked(path, bytes, check),
+    );
+    // (What another program wrote stays found, not taken for ours.)
+    if !refused {
+        store::wrote_files([path]);
+    }
+    written
+}
+
+/// An owner's file with its rows in it, as before each had one of its own, and what else it says:
+/// the highest number an older record gave out isn't given out again. (No rows and no such number:
+/// no file.)
+fn encoded_owner(folder: &Path, owner: &str, rows: &[Value]) -> Result<(PathBuf, Option<Vec<u8>>), Error> {
+    let path = owner_path(folder, owner);
+    let mut fields = header(&path, owner)?.map(|header| header.record.fields.clone()).unwrap_or_default();
+    fields.insert("owner".into(), owner.into());
+    fields.insert("items".into(), rows.into());
+    let bytes = if highest_of(|name| fields.get(name)) == 0 && rows.is_empty() { None } else {
+        Some(serde_json::to_vec(&QUEUE.encode(fields)).map_err(io::Error::other)?)
+    };
+    Ok((path, bytes))
 }
 
 fn write_item(folder: &Path, owner: &str, item: &Value) -> Result<(), Error> {
@@ -338,38 +436,102 @@ fn write_item(folder: &Path, owner: &str, item: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+/// A change of this computer's own items as it's written: each of its files before and after it
+/// (none: no file), and those it has replaced or taken out so far.
+#[derive(Default)]
+pub(super) struct Change {
+    files: BTreeMap<PathBuf, (Option<Vec<u8>>, Option<Vec<u8>>)>,
+    done: BTreeSet<PathBuf>,
+}
+
+impl Change {
+    /// What `patches` make of a folder with a file for each item.
+    pub(super) fn of_items(folder: &Path, patches: &BTreeMap<String, OwnerPatch>) -> Result<Self, Error> {
+        let mut change = Self::default();
+        for (owner, patch) in patches {
+            // COMPAT(2027-03-11): (An owner not split yet has its rows in its own file, and is split
+            // by this change: each item is put back in the file it has by then.)
+            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
+            let whole = if split_owner(folder, owner)? { None } else {
+                Some(owner_rows(&owner_path(folder, owner), owner)?.unwrap_or_default())
+            };
+            let before = |id: &str| -> Result<Option<Vec<u8>>, Error> {
+                let row = match &whole {
+                    Some(rows) => rows.iter().find(|row| row.value["id"] == id).cloned(),
+                    None => memory::row(folder, owner, id)?,
+                };
+                row.map(|row| Ok(encoded_item(folder, owner, &row.value)?.1)).transpose()
+            };
+            for row in &patch.put {
+                let (path, after) = encoded_item(folder, owner, row)?;
+                change.files.insert(path, (before(row["id"].as_str().unwrap_or_default())?, Some(after)));
+            }
+            for id in &patch.remove {
+                change.files.insert(item_path(folder, owner, id), (before(id)?, None));
+            }
+        }
+        Ok(change)
+    }
+
+    /// What `owners` (each with all its rows) make of a folder with a file for each owner.
+    pub(super) fn of_owners(folder: &Path, owners: &BTreeMap<String, Vec<Value>>) -> Result<Self, Error> {
+        let mut change = Self::default();
+        for (owner, rows) in owners {
+            let (path, after) = encoded_owner(folder, owner, rows)?;
+            change.files.insert(path.clone(), (files::read(&path)?, after));
+        }
+        Ok(change)
+    }
+
+    /// Takes a refused change back, so it's not made later either: each file it wrote is as it was
+    /// before. One another program changed since is that program's, and stays.
+    pub(super) fn take_back(&self, folder: &Path) -> Result<(), Error> {
+        let (mut writes, mut gone) = (Vec::new(), Vec::new());
+        for path in &self.done {
+            let Some((before, after)) = self.files.get(path) else { continue };
+            if files::read(path)? != *after {
+                continue;
+            }
+            match before {
+                Some(bytes) => writes.push((path.clone(), bytes.clone())),
+                None => gone.push(path.clone()),
+            }
+        }
+        write_encoded(folder, &writes, &gone, None)
+    }
+}
+
 /// An edit of one item with an existing split header has one atomic
 /// replacement. Keep readers out until the flush succeeds or is undone.
 /// Creating a header and changing several files still need a journal.
+/// (Only for `copies::files::save_own`, the way in for every change of this computer's items.)
 pub(super) fn save_one(store: &store::Store, owner: &str, item: &Value) -> Result<bool, Error> {
     let folder = store.root.join("queues");
     if !split_owner(&folder, owner)? {
         return Ok(false);
     }
-    let (path, fields) = item_file(&folder, owner, item)?;
-    let before = if path.try_exists()? {
-        read_item(&path, owner)?
-    } else {
-        None
-    };
+    let (path, bytes) = encoded_item(&folder, owner, item)?;
+    let id = item["id"].as_str().expect("a valid item");
+    check_untouched(&folder, owner, [id])?;
+    let before = memory::row(&folder, owner, id)?;
     if before.as_ref().is_some_and(|row| row.value == *item) {
         return Ok(true);
     }
     let _transition = store.transition_guard();
-    if let Err(error) = store::write(&path, QUEUE, fields) {
+    if let Err(error) = replace_checked(&path, &bytes, &files_of(&folder, owner, [id])) {
+        if matches!(error, Error::Busy) {
+            return Err(error);
+        }
         // An error can follow a successful rename. Undo only that item.
-        let undo = match before {
-            Some(row) => write_item(&folder, owner, &row.value),
-            None => {
-                let removed = files::remove_file_synced(&path);
-                store::wrote_files([path.as_path()]);
-                removed.map_err(Error::from)
-            }
+        let before = before.map(|row| encoded_item(&folder, owner, &row.value)).transpose()?.map(|(_, bytes)| bytes);
+        let change = Change {
+            files: BTreeMap::from([(path.clone(), (before, Some(bytes)))]),
+            done: BTreeSet::from([path]),
         };
-        if let Err(undo) = undo {
+        if let Err(undo) = change.take_back(&folder) {
             eprintln!("Work Queue: couldn't roll back a refused edit of {owner}'s item ({undo}).");
         }
-        return Err(error.into());
+        return Err(error);
     }
     Ok(true)
 }
@@ -388,13 +550,15 @@ fn write_header(path: &Path, owner: &str, fields: Fields) -> Result<(), Error> {
 /// Called with the queue writer lock. A failed conversion can be retried from
 /// the unchanged owner document. No old writer can run once the trial is over.
 pub(super) fn upgrade_folder(folder: &Path) -> Result<(), Error> {
+    // (The whole folder is made over once: from what's there this moment.)
+    memory::plan_whole(folder)?;
     for path in owner_files(folder)? {
         let owner = path.file_stem().unwrap().to_str().unwrap();
-        let Some(record) = header(&path, owner)? else {
+        let Some(header) = header(&path, owner)? else {
             continue;
         };
-        if record.version < 2 {
-            upgrade_owner(&path, owner, record.fields.clone())?;
+        if header.record.version < 2 {
+            upgrade_owner(&path, owner, header.record.fields.clone())?;
         }
     }
     Ok(())
@@ -408,7 +572,7 @@ fn upgrade_owner(path: &Path, owner: &str, fields: Fields) -> Result<(), Error> 
     // Goes when all supported peers, clients and rollback releases use the replacement.
     let mut seen = BTreeSet::new();
     // Clean leftovers from a conversion interrupted before the header commit.
-    write_batch(folder, Vec::new(), &item_files(folder, owner)?)?;
+    write_batch(folder, Vec::new(), &item_files(folder, owner)?, None)?;
     // COMPAT(2027-03-11): (Flushed by the batch, as a copy's are (#5567): until the header below is written, the
     // legacy file is what's read, and an interrupted conversion starts again from it.)
     // Goes when supported upgrades, restores and rollbacks no longer need the old records.
@@ -422,39 +586,33 @@ fn upgrade_owner(path: &Path, owner: &str, fields: Fields) -> Result<(), Error> 
     }
     let mut items = items.into_iter().peekable();
     while items.peek().is_some() {
-        write_batch(folder, items.by_ref().take(BATCH).collect(), &[])?;
+        write_batch(folder, items.by_ref().take(BATCH).collect(), &[], None)?;
     }
-    write_header(path, owner, fields)
+    // (Its rows are in this file until now: one changed meanwhile isn't written over.)
+    let bytes = serde_json::to_vec(&HEADER.encode(header_fields(owner, fields))).map_err(io::Error::other)?;
+    replace_checked(path, &bytes, &[path.to_owned()])
 }
 
-pub(super) fn save_owner(
-    path: &Path,
-    owner: &str,
-    fields: Fields,
-    split: bool,
+/// These owners' files, each with all its rows in it (`encoded_owner`).
+pub(super) fn save_whole_owners<'a>(
+    folder: &Path,
+    owners: impl IntoIterator<Item = (&'a str, &'a [Value])>,
+    change: Option<&mut Change>,
 ) -> Result<(), Error> {
+    let (mut writes, mut gone) = (Vec::new(), Vec::new());
+    for (owner, rows) in owners {
+        match encoded_owner(folder, owner, rows)? {
+            (path, Some(bytes)) => writes.push((path, bytes)),
+            (path, None) => gone.push(path),
+        }
+    }
+    write_encoded(folder, &writes, &gone, change)
+}
+
+/// An owner's rows, each in a file of its own.
+pub(super) fn save_owner(path: &Path, owner: &str, fields: Fields) -> Result<(), Error> {
     let before = read_owner(path, owner)?;
     let folder = path.parent().unwrap();
-    if !split && !header(path, owner)?.is_some_and(|record| record.version == 2) {
-        if store::array(fields.get("items")).is_empty() {
-            let removed = files::remove_file_synced(path);
-            store::wrote_files([path]);
-            removed?;
-        } else {
-            let run = path
-                .ancestors()
-                .find(|path| path.file_name().is_some_and(|name| name == "run"))
-                .unwrap_or(folder);
-            let written = files::write_atomic_through(
-                path,
-                &serde_json::to_vec(&QUEUE.encode(fields)).map_err(io::Error::other)?,
-                run,
-            );
-            store::wrote_files([path]);
-            written?;
-        }
-        return Ok(());
-    }
     let rows = store::array(fields.get("items"));
     let old = before
         .as_ref()
@@ -468,7 +626,7 @@ pub(super) fn save_owner(
         write_header(path, owner, fields)?;
         return apply_patch(folder, owner, &patch);
     }
-    if !header(path, owner)?.is_some_and(|record| record.version == 2) {
+    if !header(path, owner)?.is_some_and(|header| header.record.version == 2) {
         // COMPAT(2027-03-11): A legacy owner remains authoritative until its header commits.
         // Goes when all supported peers, clients and rollback releases use the replacement.
         map_rows(rows)?;
@@ -493,13 +651,19 @@ pub(super) struct OwnerPatch {
     pub(super) remove: Vec<String>,
 }
 
+/// `rows` by ID: of one that's there twice, the first, which is the one shown.
+fn first_rows<'a>(rows: impl IntoIterator<Item = &'a Value>) -> Result<BTreeMap<&'a str, &'a Value>, Error> {
+    let mut seen = BTreeSet::new();
+    map_rows(rows.into_iter().filter(|row| row["id"].as_str().is_none_or(|id| seen.insert(id))))
+}
+
 impl OwnerPatch {
     pub(super) fn between<'a, 'b>(
         before: impl IntoIterator<Item = &'a Value>,
         after: impl IntoIterator<Item = &'b Value>,
     ) -> Result<Self, Error> {
-        let old = map_rows(before)?;
-        let new = map_rows(after)?;
+        let old = first_rows(before)?;
+        let new = first_rows(after)?;
         Ok(Self {
             put: new
                 .iter()
@@ -515,6 +679,10 @@ impl OwnerPatch {
     }
     pub(super) fn empty(&self) -> bool {
         self.put.is_empty() && self.remove.is_empty()
+    }
+    /// The items it puts or removes.
+    pub(super) fn ids(&self) -> impl Iterator<Item = &str> {
+        self.put.iter().filter_map(|row| row["id"].as_str()).chain(self.remove.iter().map(String::as_str))
     }
     pub(super) fn validate(&self) -> Result<(), Error> {
         map_rows(&self.put)?;
@@ -541,7 +709,7 @@ pub(super) fn apply_patch(folder: &Path, owner: &str, patch: &OwnerPatch) -> Res
     }
     let path = owner_path(folder, owner);
     match header(&path, owner)? {
-        Some(record) if record.version < 2 => upgrade_owner(&path, owner, record.fields.clone())?,
+        Some(header) if header.record.version < 2 => upgrade_owner(&path, owner, header.record.fields.clone())?,
         None if patch.put.is_empty() => return Ok(()),
         None => {
             set_aside_items(folder, owner)?;
@@ -569,9 +737,14 @@ const BATCH: usize = 256;
 /// it, but flushed by the batch (`write_atomic_batch`) rather than each file and its folder on
 /// their own: a first copy of 344 items took over 30 s that way (#5567). Until the journal is
 /// removed, a crash may leave any of them old or new: its replay writes them all again, and
-/// reads take those rows from the journal (`read_owner_except`). New owners' headers are
+/// reads take those rows from the journal (`owner_rows_except`). New owners' headers are
 /// in place before any item, as an item without its header belongs to no queue.
-pub(super) fn apply_patches(folder: &Path, patches: &BTreeMap<String, OwnerPatch>) -> Result<(), Error> {
+/// With `change` (one made here now, not a replay), each batch looks once more for outside edits.
+pub(super) fn apply_patches(
+    folder: &Path,
+    patches: &BTreeMap<String, OwnerPatch>,
+    mut change: Option<&mut Change>,
+) -> Result<(), Error> {
     for (owner, patch) in patches {
         if !store::owner_id(owner) {
             return Err(invalid(folder));
@@ -583,7 +756,7 @@ pub(super) fn apply_patches(folder: &Path, patches: &BTreeMap<String, OwnerPatch
     for (owner, patch) in patches {
         let path = owner_path(folder, owner);
         match header(&path, owner)? {
-            Some(record) if record.version < 2 => upgrade_owner(&path, owner, record.fields.clone())?,
+            Some(header) if header.record.version < 2 => upgrade_owner(&path, owner, header.record.fields.clone())?,
             None if patch.put.is_empty() => continue,
             None => {
                 set_aside_items(folder, owner)?;
@@ -597,7 +770,7 @@ pub(super) fn apply_patches(folder: &Path, patches: &BTreeMap<String, OwnerPatch
     if owners.is_empty() {
         return Ok(());
     }
-    write_batch(folder, headers, &[])?;
+    write_batch(folder, headers, &[], change.as_deref_mut())?;
     kill::reached(folder, "headers");
     let mut items = Vec::new();
     for (owner, patch) in &owners {
@@ -612,17 +785,22 @@ pub(super) fn apply_patches(folder: &Path, patches: &BTreeMap<String, OwnerPatch
         .collect();
     let mut items = items.into_iter().peekable();
     while items.peek().is_some() {
-        write_batch(folder, items.by_ref().take(BATCH).collect(), &[])?;
+        write_batch(folder, items.by_ref().take(BATCH).collect(), &[], change.as_deref_mut())?;
     }
     for batch in gone.chunks(BATCH) {
-        write_batch(folder, Vec::new(), batch)?;
+        write_batch(folder, Vec::new(), batch, change.as_deref_mut())?;
     }
     // (The folder's own entry, once: it may have been made for these.)
     files::sync_folder_through(folder, folder.parent().expect("queue folder parent"))?;
     Ok(())
 }
 
-fn write_batch(folder: &Path, writes: Vec<(PathBuf, ObjectFormat, Fields)>, gone: &[PathBuf]) -> Result<(), Error> {
+fn write_batch(
+    folder: &Path,
+    writes: Vec<(PathBuf, ObjectFormat, Fields)>,
+    gone: &[PathBuf],
+    change: Option<&mut Change>,
+) -> Result<(), Error> {
     if writes.is_empty() && gone.is_empty() {
         return Ok(());
     }
@@ -630,18 +808,53 @@ fn write_batch(folder: &Path, writes: Vec<(PathBuf, ObjectFormat, Fields)>, gone
         .into_iter()
         .map(|(path, format, fields)| Ok((path, serde_json::to_vec(&format.encode(fields)).map_err(io::Error::other)?)))
         .collect::<Result<Vec<_>, Error>>()?;
-    write_encoded(folder, &writes, gone)
+    write_encoded(folder, &writes, gone, change)
 }
 
-pub(super) fn write_encoded(folder: &Path, writes: &[(PathBuf, Vec<u8>)], gone: &[PathBuf]) -> Result<(), Error> {
+fn write_encoded(
+    folder: &Path,
+    writes: &[(PathBuf, Vec<u8>)],
+    gone: &[PathBuf],
+    change: Option<&mut Change>,
+) -> Result<(), Error> {
     if writes.is_empty() && gone.is_empty() { return Ok(()); }
-    // (Counted before, so a read meanwhile is read again; told after, once it's there to read.)
-    store::writing();
-    let written = files::write_atomic_batch(folder, writes, gone, |_| kill::reached(folder, "replaced"));
-    store::wrote_files(writes.iter().map(|(path, _)| path.as_path()).chain(gone.iter().map(PathBuf::as_path)));
+    let ours: Option<Vec<_>> = change.is_some()
+        .then(|| writes.iter().map(|(path, _)| path).chain(gone).cloned().collect());
+    finish_batch(folder, change, |done| checked(
+        || ours.map_or(Ok(()), |ours| {
+            kill::reached(folder, "drafted");
+            check_files(&ours)
+        }),
+        |check| files::write_atomic_batch_checked(folder, writes, gone, check, done),
+    ))
+}
+
+/// A batch's files as `publish` replaces them: read again, and kept as done by `change`.
+fn finish_batch(
+    folder: &Path,
+    change: Option<&mut Change>,
+    publish: impl FnOnce(&mut dyn FnMut(&Path)) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut done = Vec::new();
+    let written = publish(&mut |path| {
+        done.push(path.to_owned());
+        kill::reached(folder, "replaced");
+    });
+    // (Only those: a file it didn't come to may be another program's edit, found and not ours.)
+    store::wrote_files(done.iter().map(PathBuf::as_path));
+    if let Some(change) = change {
+        change.done.extend(done);
+    }
     written?;
     kill::reached(folder, "flushed");
     Ok(())
+}
+
+/// Replaces the files of a change drafted before the queue's lock was taken (`PreparedBatch`).
+pub(super) fn publish_prepared(folder: &Path, drafts: files::PreparedBatch, change: &mut Change) -> Result<(), Error> {
+    let paths: Vec<_> = change.files.keys().cloned().collect();
+    check_files(&paths)?;
+    finish_batch(folder, Some(change), |done| Ok(drafts.publish(done)?))
 }
 
 /// Where a test stops a transition as a crash would: a process paused at one of these is killed
@@ -657,6 +870,17 @@ pub(super) mod kill {
     #[cfg(test)]
     pub fn at(root: &Path, hook: impl Fn(&str) + Send + Sync + 'static) {
         HOOKS.lock().unwrap().push((root.to_owned(), std::sync::Arc::new(hook)));
+    }
+
+    /// Calls `act` once: the `nth` time a transition under `root` reaches `point`.
+    #[cfg(test)]
+    pub fn once(root: &Path, point: &'static str, nth: usize, act: impl Fn() + Send + Sync + 'static) {
+        let times = std::sync::atomic::AtomicUsize::new(0);
+        at(root, move |reached| {
+            if reached == point && times.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == nth {
+                act();
+            }
+        });
     }
 
     #[cfg(test)]
@@ -690,7 +914,7 @@ pub(super) fn remove_owner(path: &Path, owner: &str) -> Result<(), Error> {
 
 pub(super) fn seal_item(folder: &Path, owner: &str, id: &str) -> Result<(), Error> {
     let path = owner_path(folder, owner);
-    if header(&path, owner)?.is_some_and(|record| record.version == 2) {
+    if header(&path, owner)?.is_some_and(|header| header.record.version == 2) {
         files::seal_file(&item_path(folder, owner, id))?;
     } else {
         files::seal_file(&path)?;
@@ -751,7 +975,7 @@ mod tests {
         let mut stale = row.clone();
         stale["title"] = "Stale".into();
         write_item(&folder, "usr_you", &stale).unwrap();
-        assert_eq!(store.kept().unwrap()[0].title, "Kept");
+        assert_eq!(store.shared_items().unwrap()[0].title, "Kept");
         let _lock =
             store::exclusive(&store.root.join(".lock"), std::time::Duration::from_secs(3)).unwrap();
         migration::upgrade_storage_locked(&store.root).unwrap();
@@ -759,7 +983,7 @@ mod tests {
             read_owner(&path, "usr_you").unwrap().unwrap()["items"],
             json!([row])
         );
-        assert_eq!(store.kept().unwrap()[0].title, "Kept");
+        assert_eq!(store.shared_items().unwrap()[0].title, "Kept");
         assert_eq!(
             files::read_json::<Value>(&store.root.join("model.json"))
                 .unwrap()
@@ -785,7 +1009,7 @@ mod tests {
         let mut stale = row.clone();
         stale["title"] = "Stale".into();
         write_item(&folder, "ses_lead", &stale).unwrap();
-        let kept = store.kept().unwrap();
+        let kept = store.shared_items().unwrap();
         assert_eq!(
             kept.iter().map(|item| (item.owner.as_str(), item.title.as_str())).collect::<Vec<_>>(),
             [("ses_other", "Handed")]
@@ -820,7 +1044,7 @@ mod tests {
         )
         .unwrap();
         migration::migrate(&store.root).unwrap();
-        assert_eq!(store.kept().unwrap()[0].title, "First");
+        assert_eq!(store.shared_items().unwrap()[0].title, "First");
         let _lock =
             store::exclusive(&store.root.join(".lock"), std::time::Duration::from_secs(3)).unwrap();
         migration::upgrade_storage_locked(&store.root).unwrap();
@@ -835,7 +1059,7 @@ mod tests {
             &[changed],
         )
         .unwrap();
-        let kept = store.kept().unwrap();
+        let kept = store.shared_items().unwrap();
         assert_eq!(kept[0].title, "Edited");
         assert_eq!(kept[0].saved["restoreReview"], "review-1");
     }

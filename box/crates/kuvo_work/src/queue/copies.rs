@@ -20,7 +20,7 @@ pub(super) mod files;
 mod outbox;
 pub(super) mod waiting;
 
-use super::store::{Error, Item, Store};
+use super::store::{Error, Item, Items, Store};
 use files::{MainMark, Mark, Row};
 use outbox::{Outbox, Post};
 use kuvo_peers::{directory::ComputerKey, relay::RelayHandle, setup_lists::Reader};
@@ -101,7 +101,7 @@ struct MainSide {
     // exchange round need not hash or clone the whole queue. (Not held: the store moves
     // what didn't change into its next list rather than copy it, as long as no one holds this
     // one. Its allocation stays while this does, so its address names it.)
-    items: Option<std::sync::Weak<Vec<Item>>>,
+    items: Option<std::sync::Weak<Vec<Arc<Item>>>>,
     history: VecDeque<Delta>,
     full_offers: HashMap<ComputerKey, Offer>,
     said: i64,
@@ -288,8 +288,31 @@ struct MemberSide {
     /// The main we've checked our position with on this connection.
     contacted: Option<ComputerKey>,
     asked: Option<Instant>,
+    /// Where the main said it is while an ask was still to be answered. That ask was from before it
+    /// moved on, and may bring nothing: where the copy isn't there once the ask's while is over, it
+    /// asks again, rather than when the main next says where it is (`SAYING`).
+    told: Option<(u64, u64)>,
     merge_sent: Option<Instant>,
     pages: Pages,
+}
+
+impl MemberSide {
+    /// Whether to ask `main` now, having heard it's at `told`. Not while an ask is still to be
+    /// answered: `asks_again` says when.
+    fn asks(&mut self, main: ComputerKey, told: Option<(u64, u64)>, now: Instant) -> bool {
+        if self.contacted == Some(main) && self.asked.is_some_and(|asked| now.duration_since(asked) < ASKING_AGAIN) {
+            self.told = self.told.max(told);
+            return false;
+        }
+        (self.contacted, self.asked, self.told) = (Some(main), Some(now), None);
+        true
+    }
+
+    /// How long until a copy at `at` asks for what it was told of and hasn't got yet.
+    fn asks_again(&self, at: (u64, u64), now: Instant) -> Option<Duration> {
+        self.told.filter(|told| at < *told)?;
+        Some(self.asked.map_or(Duration::ZERO, |asked| ASKING_AGAIN.saturating_sub(now.duration_since(asked))))
+    }
 }
 
 #[derive(Clone)]
@@ -301,7 +324,7 @@ struct Inner {
     peers: Reader,
     outbox: Outbox,
     /// The queue's writer lock: held while the copy and the queue trade places.
-    lock: Box<dyn Fn(&'static std::panic::Location<'static>, u64) -> Result<super::store::QueueLock, Error> + Send + Sync>,
+    lock: Box<dyn Fn(&'static std::panic::Location<'static>) -> Result<super::store::QueueLock, Error> + Send + Sync>,
     main: tokio::sync::Mutex<MainSide>,
     member: tokio::sync::Mutex<MemberSide>,
     /// What each member said it holds: (term, seq).
@@ -326,7 +349,7 @@ impl Copies {
         setup: SetupHandle,
         peers: Reader,
         relay: Option<RelayHandle>,
-        lock: impl Fn(&'static std::panic::Location<'static>, u64) -> Result<super::store::QueueLock, Error> + Send + Sync + 'static,
+        lock: impl Fn(&'static std::panic::Location<'static>) -> Result<super::store::QueueLock, Error> + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(Inner {
             store,
@@ -456,7 +479,7 @@ impl Copies {
     fn lock(&self) -> impl std::future::Future<Output = Result<super::store::QueueLock, Error>> + Send + 'static {
         let (copies, by) = (self.clone(), std::panic::Location::caller());
         async move {
-            tokio::task::spawn_blocking(move || (copies.0.lock)(by, super::memory::sequence()))
+            tokio::task::spawn_blocking(move || (copies.0.lock)(by))
                 .await
                 .map_err(io::Error::other)?
         }
@@ -580,10 +603,16 @@ impl Copies {
                             self.send_to(&main, json!({"copyMerge":{"setup":setup,"rows":page}}));
                         }
                     }
-                    let missing = self.blocking(files::checked_mark).await?.is_none_or(|mark| mark.setup != setup || mark.main != sender);
-                    if connecting || missing { self.ask(&setup, &main).await?; }
-                    if missing || waiting_merges {
+                    let at = self.blocking(files::checked_mark).await?
+                        .filter(|mark| mark.setup == setup && mark.main == sender)
+                        .map(|mark| mark.position());
+                    let again = self.0.member.lock().await.asks_again(at.unwrap_or_default(), Instant::now());
+                    if connecting || at.is_none() || again == Some(Duration::ZERO) { self.ask(&setup, &main, None).await?; }
+                    if at.is_none() || waiting_merges {
                         return Ok(Some(kuvo_store::now_ms() + ASKING_AGAIN.as_millis() as i64));
+                    }
+                    if let Some(wait) = again.filter(|wait| !wait.is_zero()) {
+                        return Ok(Some(kuvo_store::now_ms() + wait.as_millis() as i64 + 1));
                     }
                 } else {
                     let mut member = self.0.member.lock().await;
@@ -633,7 +662,7 @@ impl Copies {
         .await
     }
 
-    async fn snapshot(&self) -> Result<Arc<Vec<Item>>, Error> {
+    async fn snapshot(&self) -> Result<Items, Error> {
         match self.blocking(Store::committed_items).await {
             Err(Error::Transition) => {
                 // A simultaneous multi-file write. Wait for its turn and
@@ -1018,7 +1047,7 @@ impl Copies {
             }
             let mark = self.blocking(|store| Ok(files::read_mark(store))).await?;
             if mark.is_none_or(|mark| mark.setup != setup || mark.main != sender || position(at).is_some_and(|at| mark.position() < at)) {
-                self.ask(&setup, &from).await?;
+                self.ask(&setup, &from, position(at)).await?;
             }
         } else if let Some(ask) = field("copyAsk") {
             if let Role::Main { term, .. } = role
@@ -1132,14 +1161,10 @@ impl Copies {
         Ok(true)
     }
 
-    async fn ask(&self, setup: &str, main: &ComputerKey) -> Result<(), Error> {
-        let mut member = self.0.member.lock().await;
-        if member.contacted == Some(*main) && member.asked.is_some_and(|asked| asked.elapsed() < ASKING_AGAIN) {
+    async fn ask(&self, setup: &str, main: &ComputerKey, told: Option<(u64, u64)>) -> Result<(), Error> {
+        if !self.0.member.lock().await.asks(*main, told, Instant::now()) {
             return Ok(());
         }
-        member.contacted = Some(*main);
-        member.asked = Some(Instant::now());
-        drop(member);
         let sender = kuvo_wire::keys::encode(main);
         let at = self.blocking(|store| Ok(files::read_mark(store))).await?
             .filter(|mark| mark.setup == setup && mark.main == sender)
@@ -1175,7 +1200,7 @@ impl Copies {
                 return Ok(());
             }
             if page.is_none() && kept.is_none_or(|mark| mark.term != at.0 || Some(mark.seq) != base) {
-                self.ask(setup, &main).await?;
+                self.ask(setup, &main, Some(at)).await?;
                 return Ok(());
             }
         }
@@ -1212,13 +1237,12 @@ impl Copies {
         };
         let held = self
             .blocking(move |store| {
-                let preparing = super::memory::sequence();
-                // Warm only. apply_marked reads the current owner index
-                // under the lock, even if this copy changed while waiting.
+                // Read what changed outside the lock. apply_marked reads whose queue each
+                // item is in under it, even if this copy changed while waiting.
                 if matches!(delivery, Delivery::Delta(..)) && !files::transition_pending(store)? {
                     let _ = store.copy_items();
                 }
-                let _guard = (copies.0.lock)(std::panic::Location::caller(), preparing)?;
+                let _guard = (copies.0.lock)(std::panic::Location::caller())?;
                 if copies.role() != role {
                     return Ok(None);
                 }
@@ -1239,12 +1263,6 @@ impl Copies {
                 }
                 match delivery {
                     Delivery::Whole(rows) => {
-                        // Retain newer work under the earlier main until a
-                        // durable copy from the new one proves it has those rows.
-                        if kept.as_ref().is_some_and(|kept| kept.term < at.0) {
-                            let later = files::newer_than(files::copy_rows(store)?, &rows);
-                            files::keep_merges(store, &mark.setup, later)?;
-                        }
                         files::replace_marked(store, mark, rows)?;
                     }
                     Delivery::Delta(rows, gone) => {
@@ -1265,7 +1283,7 @@ impl Copies {
         {
             match held {
                 Some(at) => self.held(setup, &main, at),
-                None => self.ask(setup, &main).await?,
+                None => self.ask(setup, &main, Some(at)).await?,
             }
         }
         Ok(())
@@ -1390,6 +1408,26 @@ mod tests {
         assert!(main.holds(&stuck, (3, 9)));
         assert!(main.strays(&followed, (3, 10)), "past the count");
         assert!(!main.holds(&followed, (3, 10)));
+    }
+
+    /// The main moves on just after a member asked it: what it says then isn't lost, though that ask
+    /// is still to be answered.
+    #[test]
+    fn a_member_told_of_more_while_it_waits_for_an_answer_asks_again() {
+        let main = [1; 32];
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let mut member = MemberSide::default();
+        assert!(member.asks(main, None, start), "as it connects");
+        assert_eq!(member.asks_again((3, 7), after(1)), None, "told of nothing more");
+        assert!(!member.asks(main, Some((3, 9)), after(2)));
+        assert!(!member.asks(main, Some((3, 8)), after(3)));
+        // Where it has that by then, there's nothing to ask.
+        assert_eq!(member.asks_again((3, 9), after(4)), None);
+        assert_eq!(member.asks_again((3, 8), after(4)), Some(Duration::from_secs(6)));
+        assert_eq!(member.asks_again((3, 8), after(10)), Some(Duration::ZERO));
+        assert!(member.asks(main, None, after(10)));
+        assert_eq!(member.asks_again((3, 8), after(11)), None, "asked once for what it was told");
     }
 
     fn rows(title: &str) -> Vec<Row> {

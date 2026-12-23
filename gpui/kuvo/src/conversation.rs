@@ -26,7 +26,7 @@ use kuvo_box::BoxClient;
 use kuvo_box::error::Offered;
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, Tone, TypeSize, Worker,
-    bot::{MarkKind, Shape},
+    bot::{Look, Shape},
     chat_list::{ChatListState, chat_list},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu},
     selection::{self, SelectionState},
@@ -726,16 +726,16 @@ impl ConversationView {
 
     /// What its working line says instead of what its turn was last heard doing: nobody can say
     /// now, or its box (one from before the line) says only that it works.
-    pub fn working_instead(&self, cx: &App) -> Option<(MarkKind, SharedString)> {
+    pub fn working_instead(&self, cx: &App) -> Option<(Look, SharedString)> {
         let Some(Entry::Working(live)) = self.entries.last() else { return None };
         if let Some(away) = &self.away {
-            return Some((MarkKind::Unknown, format!("{} is offline", away.computer.name).into()));
+            return Some((Look::Shut, format!("{} is offline", away.computer.name).into()));
         }
         if self.checking {
             let words = self.computer_name.as_ref().map_or_else(|| "Checking…".into(), |name| format!("Checking with {name}"));
-            return Some((MarkKind::Unknown, words.into()));
+            return Some((Look::Shut, words.into()));
         }
-        (!live.told && self.asks.read(cx).waits_for_answer()).then(|| (MarkKind::You, "Waiting on you".into()))
+        (!live.told && self.asks.read(cx).waits_for_answer()).then(|| (Look::You, "Needs your answer".into()))
     }
 
     /// Its working line drawn again.

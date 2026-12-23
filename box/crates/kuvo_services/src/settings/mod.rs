@@ -860,11 +860,12 @@ pub fn register(
             let mut files = FileSet::new(ctx.settings.watches.clone());
             let mut peer = (everywhere::SHARED.contains(&section) || matches!(section, Section::Archived | Section::Computer | Section::Vault | Section::Away)).then(|| ctx.settings.peers.clone());
             let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Archived | Section::Computer | Section::Mcp | Section::Away).then(|| ctx.settings.setup.clone());
-            let mut sessions = matches!(section, Section::Archived | Section::Worktrees).then(|| ctx.settings.sessions.clone());
+            let mut sessions = matches!(section, Section::Archived | Section::Worktrees | Section::Storage).then(|| ctx.settings.sessions.clone());
             let mut engine = matches!(section, Section::Agents | Section::Worktrees | Section::Mcp).then(|| ctx.settings.engine.states());
             let mut agent = matches!(section, Section::Accounts | Section::Models | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut vault = matches!(section, Section::Vault | Section::Mcp).then(|| ctx.settings.vault.changes());
             let mut asks = (section == Section::Vault).then(|| ctx.settings.vault.session_waiting());
+            let mut checks = matches!(section, Section::Storage | Section::Computer).then(|| ctx.settings.worktrees.merges.changed.subscribe());
             let mut sizes = (section == Section::Storage).then(|| ctx.settings.measurement.changes());
             Ok(RouteReply::ndjson::<200>(async_stream::stream! {
                 let mut previous = None;
@@ -893,6 +894,7 @@ pub fn register(
                         _ = watched(&mut engine) => {},
                         _ = watched(&mut vault) => {},
                         _ = watched(&mut asks) => {},
+                        _ = watched(&mut checks) => {},
                         _ = watched(&mut sizes) => {},
                         _ = agent_events(&mut agent) => {},
                         result = async { match &mut setup { Some(s) => s.changed().await, None => std::future::pending().await } } => if !result { setup = None; },

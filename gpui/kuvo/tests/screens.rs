@@ -2751,7 +2751,7 @@ fn a_compaction_shows_only_the_working_row_until_it_finishes(cx: &mut TestAppCon
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(active), cx));
     cx.run_until_parked();
     let rows = view.read_with(cx, |view, _| view.entries().to_vec());
-    assert!(matches!(rows.as_slice(), [Entry::Working(live)] if live.title == "Summarizing the conversation…"), "{rows:?}");
+    assert!(matches!(rows.as_slice(), [Entry::Working(live)] if live.words.object == "Summarizing the conversation…"), "{rows:?}");
     assert!(bounds(cx, "entry-working").is_some(), "summarizing row rendered");
 }
 

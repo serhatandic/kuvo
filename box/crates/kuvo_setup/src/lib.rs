@@ -143,6 +143,7 @@ pub use actor::analytics::{AnalyticsChanged, SetupAnalytics, Shared as SharedAna
 pub use discovery::locate;
 pub use installer::carried::JoinedWork;
 pub use model::{Receipt, SharedKind};
+pub use storage::QueueNumbers;
 
 /// Relay used when a new setup has no saved relay.
 pub const DEFAULT_RELAY: &str = "wss://link.kuvo.run";

@@ -2186,6 +2186,8 @@ impl StandIn {
         detail["members"][1]["person"]["provider"] = "codex".into();
         detail["speaker"] = json!({"session":"ses_neon"});
         detail["status"] = "Neon is answering…".into();
+        detail["line"] = json!({ "phase": "did", "mark": "think", "title": "Read search.rs", "order": 4,
+            "line": { "step": "st_n2", "verb": "Read", "object": "search.rs", "running": false, "look": "think", "nods": 2, "timed": "thinking {}", "from": 10_000, "elapsed": 24_000 } });
         detail["actions"] = json!({"send":true,"stop":true,"viewed":false,"startWork":false});
         detail["page"] = json!({"after":0,"through":3,"more":false,"messages":[
             {"sequence":1,"at":123,"timeWords":"10:14","kind":"user","text":"What should people be able to find without Wi-Fi?"},
@@ -2211,6 +2213,13 @@ impl StandIn {
     pub fn group_busy(&self, group: &str, bot: &str, stopped: bool) {
         let mut state = self.state();
         state.groups.busy(group, bot, stopped);
+        state.group_changed(group);
+    }
+
+    /// What the bot speaking in `group` does now, as its own conversation's `line` says it.
+    pub fn group_line(&self, group: &str, line: &Value) {
+        let mut state = self.state();
+        state.groups.does(group, line);
         state.group_changed(group);
     }
 

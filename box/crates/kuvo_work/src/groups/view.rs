@@ -210,7 +210,37 @@ pub struct State {
     pub discussing: bool,
     pub paused: bool,
     pub activity: Vec<Value>,
+    /// When `activity` was heard: its times go on from there.
+    pub heard: Option<tokio::time::Instant>,
     pub stopped: Vec<String>,
+}
+
+impl State {
+    /// What the bot speaking is doing, its times as they are now.
+    pub fn doing(&self) -> Vec<Value> {
+        let since = self.heard.map_or(0, |heard| heard.elapsed().as_millis() as u64);
+        let mut doing = self.activity.clone();
+        for step in &mut doing {
+            for at in ["/said/elapsed", "/said/line/elapsed"] {
+                if let Some(time) = step.pointer_mut(at)
+                    && let Some(elapsed) = time.as_u64()
+                {
+                    *time = (elapsed + since).into();
+                }
+            }
+        }
+        doing
+    }
+}
+
+/// A step without its times, which go on by themselves.
+pub(super) fn untimed(mut step: Value) -> Value {
+    for at in ["/said", "/said/line"] {
+        if let Some(said) = step.pointer_mut(at).and_then(Value::as_object_mut) {
+            said.remove("elapsed");
+        }
+    }
+    step
 }
 
 fn name_of(members: &[Member], id: &str) -> String {
@@ -363,7 +393,7 @@ fn chat_at(
         value["busy"] = json!(true);
     }
     if !state.activity.is_empty() {
-        value["activity"] = json!(state.activity);
+        value["activity"] = json!(state.doing());
     }
     if !state.stopped.is_empty() {
         value["stopped"] = json!(state.stopped);
@@ -374,6 +404,18 @@ fn chat_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another computer's clock is another: its time goes on here from when it was heard, and a
+    /// line that only grew older isn't told again.
+    #[tokio::test(start_paused = true)]
+    async fn how_long_a_bot_has_been_at_it_goes_on_where_its_shown() {
+        let step = |elapsed: u64, step: &str| json!({ "kind": "tool", "call": {}, "said": { "elapsed": elapsed, "line": { "step": step, "timed": "{}", "elapsed": elapsed } } });
+        assert_eq!(untimed(step(1_000, "a")), untimed(step(9_000, "a")));
+        assert_ne!(untimed(step(1_000, "a")), untimed(step(1_000, "b")));
+        let state = State { activity: vec![step(4_000, "a"), json!({ "kind": "writing" })], heard: Some(tokio::time::Instant::now()), ..State::default() };
+        tokio::time::advance(std::time::Duration::from_secs(30)).await;
+        assert_eq!(state.doing(), [step(34_000, "a"), json!({ "kind": "writing" })]);
+    }
     use crate::groups::store::{Record, Status};
 
     #[test]

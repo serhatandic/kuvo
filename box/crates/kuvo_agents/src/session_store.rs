@@ -51,6 +51,29 @@ pub use metadata::{NewSession, SessionPatch, Viewed};
 const FORMAT: ObjectFormat = ObjectFormat::additive("Coding-agent session");
 const TRANSCRIPT: &str = "messages-v1.sqlite";
 
+/// A folder without a header may still contain the conversation. Only a definite
+/// absence counts, including when the header is damaged or belongs to another ID.
+fn has_files(folder: &Path) -> bool {
+    [TRANSCRIPT, "messages.json", "session.json"].iter().any(|name| {
+        !fs::symlink_metadata(folder.join(name)).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    })
+}
+
+/// Confirm a miss from the display list without reading or importing any conversation.
+/// The list can omit one it couldn't decode, in either store.
+pub async fn recorded(home: &Path, id: &str) -> io::Result<bool> {
+    if !valid_id(id) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let (home, id) = (home.to_owned(), id.to_owned());
+    tokio::task::spawn_blocking(move || {
+        if has_files(&home.join("agents/sessions").join(&id)) {
+            return Ok(true);
+        }
+        crate::acp::opencode_history::recorded(&home, &id)
+    }).await?
+}
+
 #[derive(Clone, Copy)]
 pub enum MessageOrder {
     OldestFirst,
@@ -398,7 +421,7 @@ impl SessionStore {
         };
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
-            read_header(&folder, &id)
+            conversation_header(&folder, &id)
                 .map(|header| header.map(|header| activity::fill(&folder, header).0))
         })
         .await?
@@ -671,7 +694,7 @@ impl SessionStore {
         let attachments = self.attachments();
         let lock = self.root.join(format!(".{id}.lock"));
         tokio::task::spawn_blocking(move || {
-            if read_header(&folder, &id)?.is_none() {
+            if conversation_header(&folder, &id)?.is_none() {
                 return Ok(None);
             }
             let db = folder.join(TRANSCRIPT);
@@ -1316,6 +1339,15 @@ fn read_header(folder: &Path, id: &str) -> io::Result<Option<SessionHeader>> {
             fields: std::sync::Arc::new(saved.fields),
             listed_model: None,
         }))
+}
+
+// A reader can still have the address from a list made before the header was lost.
+fn conversation_header(folder: &Path, id: &str) -> io::Result<Option<SessionHeader>> {
+    let header = read_header(folder, id)?;
+    if header.is_none() && has_files(folder) {
+        return Err(io::Error::new(ErrorKind::InvalidData, "The session header is missing or belongs to another conversation."));
+    }
+    Ok(header)
 }
 
 /// Native conversation keys an agent kept at the top of `agent.json` before

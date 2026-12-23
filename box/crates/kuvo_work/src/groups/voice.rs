@@ -1,7 +1,10 @@
 //! A bot speaks in a group from its own conversation: the group's words reach that conversation as
 //! a message of their own, and the answer it gives there is what the group hears. One context and
 //! one model for the bot, wherever it's asked.
-use super::rules::{self, Said};
+use super::{
+    rules::{self, Said},
+    view,
+};
 use crate::bots::here::BotHere;
 use kuvo_engine::{AgentSessionSource, BoxMessage, Engine, WakeEngine};
 use serde_json::{Value, json};
@@ -340,10 +343,11 @@ impl Voices {
                 }
             }
             if active && watch.is_some_and(|watch| watch.activity) {
-                let latest = self.activity(session, prompt).await?;
-                if latest != seen.shown {
-                    tell(Progress::Activity(latest.clone().into_iter().collect()));
-                    seen.shown = latest;
+                let latest = self.activity(session, prompt);
+                let shown = latest.clone().map(view::untimed);
+                if shown != seen.shown {
+                    tell(Progress::Activity(latest.into_iter().collect()));
+                    seen.shown = shown;
                 }
             }
         } else if agents.waits(session, prompt).await {
@@ -419,18 +423,14 @@ impl Voices {
             .ok_or_else(|| error("The group turn's prompt could not be read."))
     }
 
-    /// The bot's latest step, while the turn under way is the one reading `prompt`.
-    async fn activity(&self, session: &str, prompt: &str) -> io::Result<Option<Value>> {
-        let recent = self.source.recent(session, 8).await?;
-        let ours = recent
-            .iter()
-            .find(|row| row["type"] == "user")
-            .is_some_and(|row| row["id"] == prompt);
-        if !ours {
-            return Ok(None);
-        }
-        let shown = self.engine.shown_rows(session, recent).await;
-        Ok(rules::latest_activity(&shown))
+    /// Older clients read call.line. Neither they nor peers get a transcript row or reasoning.
+    fn activity(&self, session: &str, prompt: &str) -> Option<Value> {
+        let kuvo_engine::GroupActivity::Answers(said) = self.engine.group_activity(session, prompt) else { return None };
+        Some(match said["phase"].as_str() {
+            Some("writing") => json!({"kind":"writing","said":said}),
+            Some("thinking" | "starting") => json!({"kind":"thinking","text":said["title"],"said":said}),
+            _ => json!({"kind":"tool","call":{"line":said["title"]},"said":said}),
+        })
     }
 
     /// Message `prompt` taken back if it still waits, or the turn reading it stopped.
