@@ -918,6 +918,7 @@ async fn another_computers_chats_and_pinned_are_named_and_cut_here() {
             sessions.insert(format!("ses_chat{n}"), chat(n * 10, json!({"title":format!("Chat {n}")})));
         }
         sessions.insert("ses_chat7".into(), chat(70, json!({})));
+        sessions.insert("ses_chat1".into(), chat(10, json!({"title":"Chat 1","line":["ses_chat7"]})));
         sessions.insert("ses_kept".into(), chat(1, json!({"title":"Kept at hand","pinned":true})));
         sessions.insert("ses_away".into(), chat(99, json!({"title":"Put away","archived":true})));
         sessions.insert("ses_work".into(), row(json!({
@@ -964,6 +965,15 @@ async fn another_computers_chats_and_pinned_are_named_and_cut_here() {
         let (status, own) = request(&record, "GET", &more("s5000.0"), None, false).await;
         assert_eq!(status, 200);
         assert_eq!(own["total"], 0);
+        // For an app that draws what a session started under it, that one is only there.
+        let (status, mut under) = request_start(&record, "GET", "kuvo/setup/sessions/list/events?started=under&changes=rows", None, false).await;
+        assert_eq!(status, 200);
+        let under = next_line(&mut under).await;
+        assert_eq!(under["sessions"]["ses_chat7"]["subSessions"], json!(["ses_chat1"]));
+        assert_eq!((&under["chats"]["total"], &under["chats"]["more"]), (&json!(7), &json!({"cursor":"u5000.0","count":1})));
+        let (status, all) = request(&record, "GET", &more("u5000.0"), None, false).await;
+        assert_eq!(status, 200);
+        assert_eq!(all["sessions"], json!(["ses_kept","ses_chat7","ses_chat6","ses_chat5","ses_chat4","ses_chat3","ses_chat2"]));
 
         // One given a title there and two archived: named as it is now, and nothing more to show.
         let mut local = kuvo_peers::lists::Local::load(&b.join("run"));
