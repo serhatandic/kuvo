@@ -531,6 +531,8 @@ test("Storage puts away the worktrees you're done with, and one comes back whole
   const put=await ask("POST","kuvo/settings/storage/worktrees-done/put-away",{was:at.revision},undefined,45000);
   assert.equal(put.status,200,put.text);
   await until(()=>!fs.existsSync(done),"the merged worktree to be put away",30000).catch(async error=>{throw new Error(error.message+", but it said "+JSON.stringify((await page()).groups[1]));});
+  // (Gone from its place, it's only set aside: a message then brings all of it back as it was.)
+  await until(async()=>row(await page(),"putting-away")?.state==="done","putting it away to be over",30000);
   assert.equal(fs.readFileSync(path.join(busy,"draft"),"utf8"),"Not committed\n");
   await here.agents.finishTurn("ses_roomBusy");
   // Its session goes on: it's there again before the agent hears a word.
