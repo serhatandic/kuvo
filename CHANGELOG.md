@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Bots keep a more useful memory: what they’d get wrong without it, not a log of what was said. When a bot’s memory has grown long, Kuvo asks the bot to tidy it along with its next message, and keeps a copy of it as it was first.
+- Agents fill their context more slowly. Bots on Claude Code start with about 5,000 tokens less, all agents are told to print only what they need, and when Kuvo’s instructions change, what no longer holds is named instead of repeated.
 - A bot’s face now shows only what the bot itself is doing. While only its sessions work, it rests, and “1 at work” with the green dot says so. A session that needs you still shows on its bot.
 - A dash, accented letter or emoji near a colon no longer stops a Codex reply. If Kuvo stops reading a reply, your next message can continue the same conversation.
 - If Kuvo restarts as Codex accepts an answer, the question and your answer stay together in the conversation.

@@ -11,6 +11,8 @@ bots/<id>/
                    box started or it left for another computer; 2: at its first turn after, or made
                    since)
   memory-sort      there while the bot is still to be asked, once, to sort what was brought
+  memory-tidied    how much its memory held after the bot was last asked to tidy it, or less since
+  memory-copies/   its memory as it was each time before that, by when
   workspace/       where it works (or its project's folder)
 ```
 
@@ -72,6 +74,23 @@ that memory runs for a given account under `agy acp` isn't known.
 It's apart from the bot's memory: a bot on Antigravity gets and writes its `MEMORY.md` as with any
 agent. Anything `agy` keeps itself is in its profile, which every conversation on that account
 shares, so it could carry between bots and ordinary sessions.
+
+## Tidied once it has grown (`box/crates/kuvo_agents/src/bot_memory/tidy.rs`)
+
+Once `MEMORY.md` is over `LIMIT`, or the files in `memory/` hold over 100 KB together, the bot is
+asked to tidy its memory: merge, replace, and drop what's out of date. 100 KB is about what a bot can
+still read through in one turn (some 25,000 tokens); what was brought over from Claude Code isn't
+counted, as it stays. It's asked ahead of a message it got anyway, never in a turn of its own, and
+not in the turn that sorts what was brought over.
+
+First the memory is copied whole to `memory-copies/<ms>/`, written beside it and there under its
+name only once it reads back the same. Where that can't be done (a disk error, a link in it, over
+16 MB), the bot isn't asked. It's told where the copy is, so it can bring something back. The copies
+go wherever the bot goes and are in the backups; those older than 30 days go when a new one is kept.
+
+As that turn ends, what the memory holds is kept in `memory-tidied`, and lowered when it shrinks
+later. The bot is asked again only when it's over the limit and half as big again as that. A turn
+that failed asks again with the next message; the copy from before it stays.
 
 ## Read and changed on the bot's page (`box/crates/kuvo_work/src/bots/memory.rs`)
 

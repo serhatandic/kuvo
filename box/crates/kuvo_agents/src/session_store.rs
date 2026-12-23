@@ -880,6 +880,7 @@ impl SessionStore {
                     agent: &kind,
                     place: &place,
                     prompt,
+                    now: kuvo_store::now_ms_u64(),
                 };
                 let (changed, note) = crate::bot_memory::at_start(&mut agent, &words, &start);
                 if changed {
