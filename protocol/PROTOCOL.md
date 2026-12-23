@@ -1124,14 +1124,15 @@ and another ask names its own news. Other computers receive the same Activity fa
   request of the starter's (its task, or its `send_message` to the session) is told of as its first
   turn ends, in a `[Session finished]` that names what still runs, kept in `run/work/wakes.json`
   until it's sent. With nothing running, that answers it. Otherwise the request stays open (`open`
-  in `run/work/told.json`), and the first turn that ends with nothing left running, whoever began
+  in `run/work/told.json`, whose `through` says up to which turn's end all was dealt with: only what
+  came after it is news), and the first turn that ends with nothing left running, whoever began
   it, sends the final report and answers it. What still ran can also end with no turn after it: the
   final report then goes once the session had time to go on by itself. A report carries the last
   message of each turn since the one before, in order. While an open request's session says more
   with something still running, that waits for the final report; after 30 minutes with no turn it's
   sent as it is, and the request stays open. A message of the starter's to an open request is told
   of at once as its own turn ends, and one final report answers both. What runs past the background
-  work limit no longer holds a request open. A message that waited for the session's turn to end is a separate request
+  work limit no longer holds a request open: a turn that begins after that is none of it. A message that waited for the session's turn to end is a separate request
   with its own report. When a usage limit pauses work that Kuvo will resume automatically,
   the starter hears `[Session paused]` with the reset time if known. The request stays open
   through retries. Continuing after the reset belongs to that request and its finish answers

@@ -43,13 +43,16 @@ impl BotEngine {
 
     /// A conversation's record, as clients read it; why not where it isn't here.
     pub async fn session_data(&self, session: &str) -> Result<Value, Unreachable> {
+        let gone = || Unreachable("That conversation isn't here.".into());
+        self.session_here(session).await?.ok_or_else(gone)
+    }
+
+    /// As `session_data`, none where the conversation isn't here: one that couldn't be read may be.
+    pub async fn session_here(&self, session: &str) -> Result<Option<Value>, Unreachable> {
         let theirs = self.engine.agent_session(session).await.map_err(|_| {
             Unreachable("The coding agents on this computer aren't answering.".into())
         });
-        match theirs? {
-            Some((_, header)) => Ok(Value::Object(header)),
-            None => Err(Unreachable("That conversation isn't here.".into())),
-        }
+        Ok(theirs?.map(|(_, header)| Value::Object(header)))
     }
 
     /// The coding agents' conversations here, and whether each is in a turn; none where they

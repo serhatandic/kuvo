@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use kuvo_engine::BotEngine;
+use kuvo_peers::calls::known_home;
 use tokio::sync::mpsc;
 use serde_json::{Value, json};
 
@@ -140,10 +141,28 @@ impl Watcher {
                 self.look_at_open(&id, AFTER_START);
             }
             if caught || self.inner.over() {
+                self.forget_deleted().await;
                 break;
             }
             tokio::time::sleep(AGAIN).await;
         }
+    }
+
+    /// What was told of sessions deleted since is kept no longer. (One that went to another computer
+    /// may come back.)
+    async fn forget_deleted(&self) {
+        let Some(engine) = self.work().list.engine().bot_engine() else {
+            return;
+        };
+        let told = self.kept().told().await.unwrap_or_default();
+        let run = self.work().home.join("run");
+        let mut deleted = Vec::new();
+        for (id, _) in told["sessions"].as_object().into_iter().flatten() {
+            if matches!(engine.session_here(id).await, Ok(None)) && known_home(&run, id).is_none() {
+                deleted.push(id.clone());
+            }
+        }
+        self.kept().forget_sessions(deleted).await;
     }
 
     /// Answered after their tool stopped waiting, and not told yet: told now.

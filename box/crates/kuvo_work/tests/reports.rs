@@ -46,8 +46,19 @@ struct Agent {
     left_changes: watch::Sender<u64>,
     completion: AtomicBool,
     events: AgentEventHub,
-    /// What the starter was sent: each message's lines.
+    /// What the starter was sent: each message's lines, and their ids.
     told: watch::Sender<Vec<String>>,
+    told_ids: Mutex<Vec<String>>,
+    /// Its conversations can't be read now.
+    unread: AtomicBool,
+    /// The box stops as it sends to the starter: before that arrives, or once it has.
+    stops_sending: Mutex<Option<Arrives>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Arrives {
+    Not,
+    First,
 }
 
 impl Agent {
@@ -61,6 +72,9 @@ impl Agent {
             completion: AtomicBool::new(false),
             events: AgentEventHub::new(),
             told: watch::channel(Vec::new()).0,
+            told_ids: Mutex::default(),
+            unread: AtomicBool::new(false),
+            stops_sending: Mutex::default(),
         })
     }
 
@@ -120,7 +134,12 @@ impl AgentSessionSource for Agent {
     }
 
     fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
-        Box::pin(async move { Ok([LEAD, WORK].contains(&id).then(|| header(id))) })
+        Box::pin(async move {
+            if self.unread.load(Ordering::SeqCst) {
+                return Err(std::io::Error::other("The disk is busy."));
+            }
+            Ok([LEAD, WORK].contains(&id).then(|| header(id)))
+        })
     }
 
     fn line<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
@@ -144,13 +163,20 @@ impl AgentSessionSource for Agent {
 
     fn put_in_line<'a>(&'a self, _: &'a str, prompt: AgentLinePrompt) -> AgentCall<'a, ()> {
         Box::pin(async move {
-            self.told.send_modify(|told| told.push(prompt.text));
+            let stops = *self.stops_sending.lock().unwrap();
+            if stops != Some(Arrives::Not) {
+                self.told_ids.lock().unwrap().push(prompt.id);
+                self.told.send_modify(|told| told.push(prompt.text));
+            }
+            if stops.is_some() {
+                std::future::pending::<()>().await;
+            }
             Ok(())
         })
     }
 
-    fn has_message<'a>(&'a self, _: &'a str, _: &'a str) -> AgentCall<'a, bool> {
-        Box::pin(async { Ok(false) })
+    fn has_message<'a>(&'a self, _: &'a str, message: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move { Ok(self.told_ids.lock().unwrap().iter().any(|id| id == message)) })
     }
 
     fn interrupt<'a>(&'a self, id: &'a str, _: bool) -> AgentCall<'a, bool> {
@@ -235,8 +261,16 @@ async fn fresh(agent: Arc<Agent>) -> Fixture {
 
 /// As a box finds it as it starts: what was told of the session (`its`), as kept.
 async fn started_with(agent: Arc<Agent>, its: Value) -> Fixture {
+    started_as(agent, json!({ "since": 1, "sessions": { WORK: its } }), None).await
+}
+
+/// As `started_with`, with all that was told, and what waits for the starter.
+async fn started_as(agent: Arc<Agent>, told: Value, waits: Option<Value>) -> Fixture {
     let home = Arc::new(tempfile::tempdir().unwrap());
-    write(home.path(), "run/work/told.json", &json!({ "since": 1, "sessions": { WORK: its } }).to_string());
+    write(home.path(), "run/work/told.json", &told.to_string());
+    if let Some(waits) = waits {
+        write(home.path(), "run/work/wakes.json", &json!({ LEAD: waits }).to_string());
+    }
     fixture(agent, home).await
 }
 
@@ -449,7 +483,8 @@ fn conversation(ago: u64, later: u64) -> Vec<Value> {
 fn told_and_open(rows: &[Value]) -> Value {
     let at = rows[2]["time"]["created"].clone();
     json!({ "reply": "msg_2", "at": at, "failure": "",
-        "open": { "request": "msg_1", "since": rows[0]["time"]["created"], "upto": "idl_1", "at": at } })
+        "through": { "id": "idl_1", "at": at },
+        "open": { "request": "msg_1", "since": rows[0]["time"]["created"], "at": at, "until": now_ms_u64() + 3_600_000 } })
 }
 
 // Kuvo restarts between a report with its build still running and the end, which comes while it's
@@ -493,7 +528,7 @@ async fn what_was_said_since_is_sent_after_half_an_hour_of_quiet() {
     assert!(fixture.told()[0].contains(":\nword-two\n(Still running: `cargo build`"), "{:?}", fixture.told());
     tokio::time::sleep(SETTLED).await;
     assert_eq!(fixture.told().len(), 1);
-    assert_eq!(fixture.kept()["open"]["upto"], "idl_2");
+    assert_eq!(fixture.kept()["through"]["id"], "idl_2");
     fixture.agent.begin(user("[Wake-up] Look."), "word-three");
     fixture.agent.leave(None);
     fixture.agent.end(None);
@@ -509,7 +544,7 @@ async fn what_was_said_since_waits_while_the_session_isnt_quiet() {
     let fixture = started_with(Agent::new(rows, Some(command())), its).await;
     tokio::time::sleep(SETTLED).await;
     assert_eq!(fixture.told(), Vec::<String>::new());
-    assert_eq!(fixture.kept()["open"]["upto"], "idl_1");
+    assert_eq!(fixture.kept()["through"]["id"], "idl_1");
 }
 
 // A server left up past how long background work counts, with nothing said since: the request is
@@ -547,4 +582,180 @@ async fn a_build_ending_as_its_turn_does_is_told_with_what_it_says_of_it() {
     tokio::time::sleep(SETTLED).await;
     assert_eq!(fixture.told().len(), 1);
     assert!(fixture.told()[0].ends_with(":\nword-one\n\nword-two"), "{:?}", fixture.told());
+}
+
+/// The request answered, as kept, with all up to the end at `end` of `rows`.
+fn answered_through(rows: &[Value], end: usize) -> Value {
+    let at = &rows[end]["time"]["created"];
+    json!({ "reply": rows[end - 1]["id"], "at": at, "failure": "", "request": "msg_1", "requestAt": rows[0]["time"]["created"],
+        "requestTold": at, "through": { "id": rows[end]["id"], "at": at } })
+}
+
+// Told of long ago, with hundreds of sessions told of since: the person's own turn there is theirs,
+// as is one in a session an earlier Kuvo let go of for as many others.
+#[tokio::test]
+async fn an_answered_session_stays_answered_however_many_others_there_are() {
+    let rows: Vec<Value> = conversation(3 * 60, 5).into_iter().take(3).collect();
+    let others = (0..450).map(|n| (format!("ses_{n}"), json!({ "request": "msg_1", "at": 5 })));
+    let mut kept = Map::from_iter([(WORK.to_owned(), answered_through(&rows, 2))]);
+    kept.extend(others);
+    let let_go: Map<String, Value> = kept.iter().skip(50).map(|(id, its)| (id.clone(), its.clone())).collect();
+    for sessions in [kept, let_go] {
+        let told = json!({ "since": now_ms_u64() - 60_000, "sessions": sessions });
+        let fixture = started_as(Agent::new(rows.clone(), None), told, None).await;
+        fixture.agent.begin(user("[Wake-up] Look."), "word-two");
+        fixture.agent.end(None);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        fixture.agent.begin(user("Just between us?"), "word-three");
+        fixture.agent.end(None);
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        assert_eq!(fixture.told(), Vec::<String>::new());
+    }
+}
+
+// A server that runs on with no word of it: past how long it counts, the request is over by the
+// time alone, so the person's turn there is theirs. What it said before that still goes.
+#[tokio::test]
+async fn a_request_is_over_by_the_time_though_nothing_says_so() {
+    let rows = conversation(7 * 60, 5);
+    let over = now_ms_u64() - 30 * 60_000;
+    let mut server = command();
+    server["commands"][0]["started"] = json!(over - 6 * 3_600_000);
+    for (said, expected) in [(3, 0), (6, 1)] {
+        let rows: Vec<Value> = rows.iter().take(said).cloned().collect();
+        let mut its = told_and_open(&rows);
+        its["open"]["until"] = json!(over);
+        let fixture = started_with(Agent::new(rows, Some(server.clone())), its).await;
+        // (Before what's open is looked at after a start.)
+        fixture.agent.begin(user("Just between us?"), "word-three");
+        fixture.agent.end(None);
+        tokio::time::sleep(SETTLED).await;
+        let told = fixture.told();
+        assert_eq!(told.len(), expected, "{told:?}");
+        assert!(told.iter().all(|line| line.ends_with(":\nword-two")), "{told:?}");
+        assert!(fixture.kept()["open"].is_null(), "{:#}", fixture.kept());
+    }
+}
+
+// One request done, then two more, each told of with a build running: what the build's end brings
+// is told once, and neither of the two again.
+#[tokio::test]
+async fn requests_after_a_finished_one_are_each_told_once() {
+    let fixture = fresh(Agent::new(Vec::new(), None)).await;
+    let agent = &fixture.agent;
+    agent.begin(from_lead("Plan it"), "word-one");
+    agent.end(None);
+    fixture.hears(1).await;
+    agent.leave(Some(command()));
+    for (count, word) in [(2, "word-two"), (3, "word-three")] {
+        agent.begin(from_lead("Next"), word);
+        agent.end(None);
+        fixture.hears(count).await;
+    }
+    agent.begin(json!({ "type": "synthetic", "metadata": { "source": "shell" }, "text": "It ended." }), "word-four");
+    agent.leave(None);
+    agent.end(None);
+    fixture.hears(4).await;
+    tokio::time::sleep(SETTLED).await;
+    let told = fixture.told();
+    assert_eq!(told.len(), 4, "{told:#?}");
+    for (line, word) in told.iter().zip(["word-one", "word-two", "word-three", "word-four"]) {
+        assert!(line.contains(&format!(":\n{word}")) && line.matches("word-").count() == 1, "{told:#?}");
+    }
+}
+
+// Several long turns since its last report, more than is read at once, then its starter writes:
+// none of what it said is left out.
+#[tokio::test]
+async fn nothing_said_since_is_left_out_however_long_ago() {
+    let mut rows = conversation(20, 5);
+    let its = told_and_open(&rows);
+    let at = rows[5]["time"]["created"].as_u64().unwrap();
+    for step in 0..500u64 {
+        rows.insert(5 + step as usize, json!({ "id": format!("msg_step{step}"), "type": "assistant", "content": [], "time": { "created": at } }));
+    }
+    let fixture = started_with(Agent::new(rows, Some(command())), its).await;
+    fixture.agent.begin(from_lead("And the docs?"), "word-three");
+    fixture.agent.end(None);
+    fixture.hears(1).await;
+    assert!(fixture.told()[0].contains(":\nword-two\n\nword-three\n(Still running"), "{:?}", fixture.told());
+}
+
+// Its conversation can't be read for a moment, as its build ends or as a turn of it does: that's
+// told once it can be.
+#[tokio::test]
+async fn a_session_that_couldnt_be_read_is_told_of_once_it_can_be() {
+    let fixture = fresh(Agent::new(Vec::new(), None)).await;
+    let agent = &fixture.agent;
+    agent.begin(from_lead("Build it"), "word-one");
+    agent.leave(Some(command()));
+    agent.end(None);
+    fixture.hears(1).await;
+    agent.unread.store(true, Ordering::SeqCst);
+    agent.leave(None);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    agent.unread.store(false, Ordering::SeqCst);
+    fixture.hears(2).await;
+    assert!(fixture.told()[1].contains("It said nothing after its last report."), "{:?}", fixture.told());
+    agent.begin(from_lead("And the docs?"), "word-two");
+    agent.unread.store(true, Ordering::SeqCst);
+    agent.end(None);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    agent.unread.store(false, Ordering::SeqCst);
+    fixture.hears(3).await;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(fixture.told().len(), 3);
+    assert!(fixture.told()[2].ends_with(":\nword-two"), "{:?}", fixture.told());
+}
+
+// The box stops as it sends a report, before that's there or just after: told once, either way.
+#[tokio::test]
+async fn a_report_being_sent_as_the_box_stops_is_told_once() {
+    for stops in [Arrives::Not, Arrives::First] {
+        let fixture = fresh(Agent::new(Vec::new(), None)).await;
+        *fixture.agent.stops_sending.lock().unwrap() = Some(stops);
+        fixture.agent.begin(from_lead("Build it"), "word-one");
+        fixture.agent.end(None);
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        let (home, agent) = (fixture.home.clone(), fixture.agent.clone());
+        drop(fixture);
+        *agent.stops_sending.lock().unwrap() = None;
+        let again = self::fixture(agent, home).await;
+        again.hears(1).await;
+        tokio::time::sleep(SETTLED).await;
+        assert_eq!(again.told().len(), 1, "{:?}", again.told());
+        let waits = std::fs::read_to_string(again.home.path().join("run/work/wakes.json")).unwrap();
+        assert_eq!(waits, "{}");
+    }
+}
+
+// The box stopped with a report queued and not yet noted as told: what it tells is noted as it starts.
+#[tokio::test]
+async fn a_report_queued_as_the_box_stopped_is_told_once() {
+    let rows = conversation(20, 5);
+    let line = format!("[Session finished] \"{WORK}\" in work (address {WORK}), after 5 min:\nword-two");
+    let waits = json!({ "lines": [line], "asks": false, "since": now_ms_u64(), "reports": { &line: {
+        "session": WORK, "note": answered_through(&rows, 5) } } });
+    let told = json!({ "since": 1, "sessions": { WORK: told_and_open(&rows) } });
+    let fixture = started_as(Agent::new(rows, None), told, Some(waits)).await;
+    fixture.hears(1).await;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(fixture.told().len(), 1, "{:?}", fixture.told());
+}
+
+// Paused at a usage limit until long after what it left running counts: as it goes on, that's the
+// request's, and told.
+#[tokio::test]
+async fn a_request_paused_at_a_limit_goes_on_after_its_time() {
+    let rows: Vec<Value> = conversation(9 * 60, 5).into_iter().take(3).collect();
+    let mut its = told_and_open(&rows);
+    its["open"]["until"] = json!(now_ms_u64() - 60 * 60_000);
+    its["failure"] = json!("[usage limit paused]");
+    let fixture = started_with(Agent::new(rows, None), its).await;
+    fixture.agent.begin(user("[Wake-up] Your usage limit has reset: go on."), "word-three");
+    fixture.agent.end(None);
+    fixture.hears(1).await;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(fixture.told().len(), 1, "{:?}", fixture.told());
+    assert!(fixture.told()[0].ends_with(":\nword-three"), "{:?}", fixture.told());
 }

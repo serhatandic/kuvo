@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 /// What waits to be told a conversation: its lines, whether one is an ask (read at its next step,
-/// not after its turn), and since when (ms). `tried`: its first lines went once already under this
-/// id, the answer lost, so they go again alone under the same id, which a conversation takes once.
+/// not after its turn), and since when (ms). `tried`: its first lines are being sent under this id,
+/// or were, the answer lost: they stay until they're known to be there, and go again alone under the
+/// same id, which a conversation takes once.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Waiting {
     pub lines: Vec<String>,
@@ -28,6 +29,32 @@ pub struct Waiting {
     /// The actual asks behind the gathered lines, kept across retries.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "askLines")]
     pub ask_lines: BTreeMap<String, AskLine>,
+    /// What each line that's a session's report tells: noted as the box starts, where it stopped
+    /// between keeping the line and noting that.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reports: BTreeMap<String, Report>,
+}
+
+impl Waiting {
+    fn of(kept: Option<&Value>) -> Self {
+        let kept = kept.and_then(|kept| serde_json::from_value(kept.clone()).ok());
+        kept.unwrap_or_else(|| Self { since: now(), ..Self::default() })
+    }
+
+    /// Without what's kept of lines that are gone.
+    fn only_its_lines(mut self) -> Self {
+        self.asks = self.lines.iter().any(super::is_ask);
+        self.ask_lines.retain(|line, _| self.lines.contains(line));
+        self.reports.retain(|line, _| self.lines.contains(line));
+        self
+    }
+}
+
+/// A report of `session`, and what's noted as it's told.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Report {
+    pub session: String,
+    pub note: Note,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -108,12 +135,28 @@ pub struct SessionTold {
     pub request_at: Option<u64>,
     #[serde(default, rename = "requestTold", skip_serializing_if = "Option::is_none")]
     pub request_told: Option<u64>,
+    /// The end of the turn everything up to was dealt with: told, or none of its starter's to hear.
+    /// Only what came after it is news.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<End>,
     /// The request that was told of and is still to finish: what it left running goes on, or its
     /// turn failed. None once its final report, or a stop, answered it. (An older box drops it and
     /// takes the request for one not told of yet; a request one marked answered while its work went
     /// on stays answered.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<Open>,
+    /// COMPAT(2027-03-11): Until when what a session nothing is kept of ended well was told, as
+    /// `told.json` has it (`all_kept_since`): older boxes let go of all but the latest few hundred.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
+    #[serde(skip)]
+    pub told_until: Option<u64>,
+}
+
+/// A turn's end in a conversation: its message's id, and when it was.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct End {
+    pub id: String,
+    pub at: u64,
 }
 
 /// A request its starter heard of that isn't finished (`SessionTold::open`).
@@ -124,12 +167,13 @@ pub struct Open {
     pub request: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
-    /// The turn's end the last report went up to: what's said after it is still to be sent. None
-    /// while only a failure was told.
+    /// When its last report was sent; none while only its failure was told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upto: Option<String>,
-    /// When the last report was sent, or the first failure.
-    pub at: u64,
+    pub at: Option<u64>,
+    /// When nothing of what it left running counts any more, whatever still runs then: a turn that
+    /// begins after that is none of it. None for one whose turn failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
 }
 
 impl SessionTold {
@@ -138,30 +182,11 @@ impl SessionTold {
         ask.is_some_and(|ask| self.asks.iter().any(|each| each == ask))
     }
 
-    /// COMPAT(2027-03-11): Whether the starter's request (its message's id, and when it was written) was answered:
-    /// its finish, or its failure, told. `held`: a finish of it waits on what the session left
-    /// running. As an older box kept it (no request noted), a finish or failure told since the
-    /// request was written answered it, unless one waits now.
-    /// Goes when all supported peers, clients and rollback releases use the replacement.
-    pub fn answered(&self, request: &str, asked: Option<u64>, held: bool) -> bool {
-        // (While one told of is still to finish, when it was told says nothing of another.)
-        if let Some(open) = &self.open {
-            return open.request != request && self.request.as_deref() == Some(request);
-        }
-        match &self.request {
-            Some(told) => told == request,
-            None => {
-                !held
-                    && self
-                        .at
-                        .is_some_and(|at| asked.is_none_or(|asked| at >= asked))
-            }
-        }
-    }
 }
 
 /// What's noted of a session as it's told (each field only where it's given).
-#[derive(Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Note {
     pub reply: Option<String>,
     pub ask: Option<String>,
@@ -171,6 +196,8 @@ pub struct Note {
     pub request: Option<String>,
     pub reopened: Option<String>,
     pub request_at: Option<u64>,
+    /// Everything up to there dealt with.
+    pub through: Option<End>,
     /// Its request told of, and still to finish.
     pub open: Option<Open>,
 }
@@ -178,9 +205,15 @@ pub struct Note {
 impl Note {
     /// What telling of `request` notes: still to finish as `open` says, or answered.
     pub fn told_of(request: Option<super::turns::Request>, open: Option<Open>) -> Self {
+        let answered = Self::answering(request);
         match open {
-            Some(open) => Self { open: Some(open), ..Self::default() },
-            None => Self::answering(request),
+            Some(open) => Self {
+                open: Some(open),
+                through: answered.through,
+                reopened: answered.reopened,
+                ..Self::default()
+            },
+            None => answered,
         }
     }
 
@@ -194,6 +227,7 @@ impl Note {
             request_at: request.at.filter(|_| request.reopened.is_none()),
             request: Some(request.id),
             reopened: request.reopened,
+            through: request.last_end,
             ..Self::default()
         }
     }
@@ -202,11 +236,26 @@ impl Note {
 /// The engine's place, as `told.json` names it: its time is `since`; the others' are in `sinces`.
 pub const ENGINE: &str = "engine";
 const OTHERS: &[&str] = &["bridge"];
-const KEPT: usize = 400;
+const STOPPED_KEPT: usize = 400;
+
+/// COMPAT(2027-03-11): How long before an older box last ran the sessions it kept nothing of were told for sure:
+/// one whose end it was still to tell as it stopped is told now.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
+const SURELY_TOLD: u64 = 60 * 60_000;
+
+/// COMPAT(2027-03-11): Since when `told.json` has every session that was told (`allKept`): older boxes kept the
+/// latest few hundred, and move `since` on without it.
+/// Goes when all supported peers, clients and rollback releases use the replacement.
+fn all_kept_since(told: &Value) -> u64 {
+    let kept = &told["allKept"];
+    let since = told["since"].as_u64().unwrap_or(0);
+    let ours = kept["from"].as_u64().filter(|_| kept["since"] == told["since"]);
+    ours.unwrap_or(since.saturating_sub(SURELY_TOLD))
+}
 
 /// The oldest let go of, past the latest few hundred.
 fn drop_oldest(kept: &mut Map<String, Value>) {
-    let over = kept.len().saturating_sub(KEPT);
+    let over = kept.len().saturating_sub(STOPPED_KEPT);
     let oldest: Vec<String> = kept.keys().take(over).cloned().collect();
     for key in oldest {
         kept.shift_remove(&key);
@@ -343,6 +392,18 @@ pub fn shutdown() {
     IO.shutdown();
 }
 
+/// What waits for `starter` kept as `waiting`; whether anything does.
+fn keep(all: &mut Map<String, Value>, starter: &str, waiting: Waiting) -> bool {
+    let waiting = waiting.only_its_lines();
+    let any = !waiting.lines.is_empty();
+    if any {
+        all.insert(starter.to_owned(), json!(waiting));
+    } else {
+        all.shift_remove(starter);
+    }
+    any
+}
+
 impl Kept {
     pub fn new(run: &std::path::Path) -> Self {
         Self {
@@ -362,7 +423,7 @@ impl Kept {
     }
 
     /// Each accepted change runs once, in order, even on disconnect. Reads
-    /// and especially take_waiting need a recipient and stay on cancellable io.
+    /// need a recipient and stay on cancellable io.
     async fn save<T: Send + 'static>(&self, work: impl FnOnce(Kept) -> T + Send + 'static) -> T {
         let kept = self.clone();
         IO.run_to_end(move || work(kept)).await.expect("work watcher files stopped")
@@ -399,14 +460,6 @@ impl Kept {
         .await
     }
 
-    /// Change pending notices without taking a batch out for delivery.
-    pub async fn change_waiting(
-        &self,
-        change: impl FnOnce(&mut Map<String, Value>) + Send + 'static,
-    ) {
-        self.save(move |kept| kept.change_waiting_now(change)).await
-    }
-
     fn change_waiting_now<T>(
         &self,
         change: impl FnOnce(&mut Map<String, Value>) -> T,
@@ -419,16 +472,91 @@ impl Kept {
         })
     }
 
-    /// Taking a batch waits for the asks in it to have been noted in told.json.
-    pub async fn take_waiting(&self, starter: &str) -> Option<Value> {
+    /// What waits for `starter`, to send: once the asks in it have been noted in told.json. It stays
+    /// there until it's `sent`.
+    pub async fn to_send(&self, starter: &str) -> Option<Waiting> {
         let starter = starter.to_owned();
-        self.io(move |kept| kept.take_waiting_now(&starter)).await
+        self.io(move |kept| {
+            kept.locked(".wakes.lock-asks", || {
+                serde_json::from_value(kept.waiting_now().get(&starter)?.clone()).ok()
+            })
+        })
+        .await
     }
 
-    fn take_waiting_now(&self, starter: &str) -> Option<Value> {
-        self.locked(".wakes.lock-asks", || {
-            self.change_waiting_now(|all| all.shift_remove(starter))
+    /// What was `read` of `starter`'s, now as `made` of it (none: nothing of it is sent), with what
+    /// came since after it. Whether it was: not where what was read isn't there as it was.
+    pub async fn make_of(&self, starter: &str, read: Vec<String>, made: Option<Waiting>) -> bool {
+        let starter = starter.to_owned();
+        self.save(move |kept| {
+            kept.change_waiting_now(|all| {
+                let mut now = Waiting::of(all.get(&starter));
+                if !now.lines.starts_with(&read) {
+                    return false;
+                }
+                now.lines.drain(..read.len());
+                let mut made = made.unwrap_or(Waiting { since: now.since, ..Waiting::default() });
+                made.lines.append(&mut now.lines);
+                made.ask_lines.append(&mut now.ask_lines);
+                made.reports.append(&mut now.reports);
+                keep(all, &starter, made);
+                true
+            })
         })
+        .await
+    }
+
+    /// `starter` has the message `id`, so its lines wait no longer. Whether others do.
+    pub async fn sent(&self, starter: &str, id: &str) -> bool {
+        let (starter, id) = (starter.to_owned(), id.to_owned());
+        self.save(move |kept| {
+            kept.change_waiting_now(|all| {
+                let mut now = Waiting::of(all.get(&starter));
+                if let Some(sent) = now.tried.take_if(|tried| tried.id == id) {
+                    now.lines.drain(..sent.lines.min(now.lines.len()));
+                }
+                keep(all, &starter, now)
+            })
+        })
+        .await
+    }
+
+    /// A line for `starter`, kept until it's sent.
+    pub async fn add_line(&self, starter: &str, line: String) {
+        self.add_lines(&[(starter.to_owned(), line)], true).await;
+    }
+
+    /// A report for `starter`, kept until it's sent, and noted told (`from` as for `note_told`).
+    pub async fn tell_report(&self, starter: &str, line: String, report: Report, from: Option<&str>) {
+        let (starter, from) = (starter.to_owned(), from.map(str::to_owned));
+        self.save(move |kept| {
+            kept.add_report_now(&starter, line, report.clone());
+            kept.note_told_now(&report.session, report.note, from.as_deref());
+        })
+        .await;
+    }
+
+    fn add_report_now(&self, starter: &str, line: String, report: Report) {
+        self.change_waiting_now(|all| {
+            let mut kept = Waiting::of(all.get(starter));
+            kept.lines.push(line.clone());
+            kept.reports.insert(line, report);
+            keep(all, starter, kept);
+        });
+    }
+
+    /// Reports kept to be sent that a box stopped before noting as told, noted now.
+    pub async fn note_reports(&self) {
+        self.save(|kept| {
+            let waiting = kept.waiting_now().into_values();
+            let waiting = waiting.filter_map(|row| serde_json::from_value::<Waiting>(row).ok());
+            for report in waiting.flat_map(|waiting| waiting.reports.into_values()) {
+                if kept.session_told_now(&report.session).at < report.note.at {
+                    kept.note_told_now(&report.session, report.note, None);
+                }
+            }
+        })
+        .await;
     }
 
     /// What `starter` was still to hear of its sessions, dropped (Stop All).
@@ -438,7 +566,9 @@ impl Kept {
     }
 
     fn forget_wakes_now(&self, starter: &str) {
-        let dropped = self.take_waiting_now(starter);
+        let dropped = self.locked(".wakes.lock-asks", || {
+            self.change_waiting_now(|all| all.shift_remove(starter))
+        });
         if let Some(waiting) = dropped.and_then(|row| serde_json::from_value::<Waiting>(row).ok()) {
             self.discard_ask_news_now(waiting.ask_lines.into_values().collect());
         }
@@ -497,20 +627,14 @@ impl Kept {
     }
 
     /// Lines kept for conversations from outside a watcher (a stop), each with what else waits for
-    /// it; one waiting already isn't added again. The starters to send to.
-    pub async fn add_lines(&self, told: &[(String, String)]) -> Vec<String> {
+    /// it; one waiting already isn't added again, unless `again`. The starters to send to.
+    pub async fn add_lines(&self, told: &[(String, String)], again: bool) -> Vec<String> {
         let told = told.to_vec();
         self.save(move |kept| {
             kept.change_waiting_now(|all| {
                 for (starter, line) in &told {
-                    let kept = all
-                        .get(starter)
-                        .and_then(|kept| serde_json::from_value(kept.clone()).ok());
-                    let mut kept: Waiting = kept.unwrap_or(Waiting {
-                        since: now(),
-                        ..Waiting::default()
-                    });
-                    if !kept.lines.contains(line) {
+                    let mut kept = Waiting::of(all.get(starter));
+                    if again || !kept.lines.contains(line) {
                         kept.lines.push(line.clone());
                     }
                     all.insert(starter.clone(), json!(kept));
@@ -558,13 +682,7 @@ impl Kept {
                 return false;
             }
             self.change_waiting_now(|all| {
-                let kept = all
-                    .get(starter)
-                    .and_then(|kept| serde_json::from_value(kept.clone()).ok());
-                let mut kept: Waiting = kept.unwrap_or(Waiting {
-                    since: now(),
-                    ..Waiting::default()
-                });
+                let mut kept = Waiting::of(all.get(starter));
                 for (ask, line) in &untold {
                     if let Some(ask) = ask {
                         kept.ask_lines.insert(line.clone(), AskLine { session: session.to_owned(), ask: ask.clone() });
@@ -719,12 +837,14 @@ impl Kept {
 
     fn session_told_now(&self, session: &str) -> SessionTold {
         let told = self.told_now().unwrap_or_default();
-        serde_json::from_value(told["sessions"][session].clone()).unwrap_or_default()
+        let its: SessionTold = serde_json::from_value(told["sessions"][session].clone()).unwrap_or_default();
+        SessionTold { told_until: Some(all_kept_since(&told)), ..its }
     }
 
     /// What's been told, as `change` leaves it; with `from`, the box has heard of everything of its
     /// place until `until`, and of the engine's turns' ends until where its watcher is done with
-    /// them (`heard`, once a look back has set it). The latest few hundred sessions are kept.
+    /// them (`heard`, once a look back has set it). Every session's is kept while the session is
+    /// (`forget_sessions`).
     pub async fn change_told(
         &self,
         change: impl FnOnce(&mut Value) + Send + 'static,
@@ -738,9 +858,11 @@ impl Kept {
 
     fn change_told_now(&self, change: impl FnOnce(&mut Value), from: Option<&str>, until: u64) {
         self.locked(".wakes.lock-told", || {
-            let mut told = self
-                .told_now()
-                .unwrap_or_else(|| json!({ "since": until, "sessions": {} }));
+            // (What happened before a box followed any session isn't news.)
+            let mut told = self.told_now().unwrap_or_else(|| {
+                json!({ "since": until, "allKept": { "from": until, "since": until }, "sessions": {} })
+            });
+            let all_kept = all_kept_since(&told);
             if !told["sessions"].is_object() {
                 told["sessions"] = json!({});
             }
@@ -778,8 +900,7 @@ impl Kept {
                 told_object.shift_remove("heard");
                 told_object.shift_remove("heardSince");
             }
-            let sessions = told["sessions"].as_object_mut().expect("sessions");
-            drop_oldest(sessions);
+            told["allKept"] = json!({ "from": all_kept, "since": told["since"] });
             self.write("told.json", &told);
         });
     }
@@ -814,6 +935,7 @@ impl Kept {
                     its.open = None;
                 }
                 its.open = note.open.or(its.open.take());
+                its.through = note.through.or(its.through.take());
                 // A new request answered: when it was written and answered, and the re-opening of
                 // the one before left behind it.
                 if note.request.is_some() && note.request != its.request {
@@ -928,15 +1050,24 @@ impl Kept {
     /// `session`'s request that was told of, no longer to finish: it's gone from here.
     pub async fn close(&self, session: &str) {
         let session = session.to_owned();
-        self.save(move |kept| {
-            let forget = |told: &mut Value| {
-                if let Some(its) = told["sessions"][session.as_str()].as_object_mut() {
-                    its.shift_remove("open");
-                }
-            };
-            kept.change_told_now(forget, None, now());
-        })
-        .await;
+        let forget = move |told: &mut Value| {
+            if let Some(its) = told["sessions"][session.as_str()].as_object_mut() {
+                its.shift_remove("open");
+            }
+        };
+        self.change_told(forget, None, now()).await;
+    }
+
+    /// What was told of `sessions`, deleted here, no longer kept.
+    pub async fn forget_sessions(&self, sessions: Vec<String>) {
+        if sessions.is_empty() {
+            return;
+        }
+        let forget = move |told: &mut Value| {
+            let kept = told["sessions"].as_object_mut().expect("sessions");
+            kept.retain(|id, _| !sessions.contains(id));
+        };
+        self.change_told(forget, None, now()).await;
     }
 
     /// `session`'s finish noted as waiting.
@@ -1000,7 +1131,7 @@ mod tests {
 
         let run = tempfile::tempdir().unwrap();
         let kept = Kept::new(run.path());
-        kept.add_lines(&[("ses_bot".into(), "first".into())]).await;
+        kept.add_lines(&[("ses_bot".into(), "first".into())], false).await;
         // Hold the lane ahead of the requests. Poll each through submission,
         // then drop the request while its file operation is still waiting.
         let (release, gate) = std::sync::mpsc::channel();
@@ -1016,8 +1147,8 @@ mod tests {
             replaces: Vec::new(),
         };
         assert!(kept.note_unread("ses_bot", sent).now_or_never().is_none());
-        assert!(kept.add_lines(&[("ses_bot".into(), "second".into())]).now_or_never().is_none());
-        assert!(kept.take_waiting("ses_bot").now_or_never().is_none());
+        assert!(kept.add_lines(&[("ses_bot".into(), "second".into())], false).now_or_never().is_none());
+        assert!(kept.to_send("ses_bot").now_or_never().is_none());
         release.send(()).unwrap();
         busy.await.unwrap();
 
@@ -1045,36 +1176,79 @@ mod tests {
         assert_eq!(kept.session_told("ses_one").await.asks, ["per_one", "per_two"]);
     }
 
-    // #5575: a request is answered once; one an older box told (no request noted) counts as
-    // answered by a finish told since it was written, unless a finish of it still waits, so an
-    // upgrade neither tells an old finish again nor loses a waiting one.
+    // What was told of a session is kept while the session is, however many others are told of
+    // since: with nothing kept of it, a turn there would be taken for its request's. One an older
+    // box kept nothing of was told until a while before that box last ran.
     #[tokio::test]
-    async fn a_request_is_answered_once_and_an_older_boxs_finish_still_counts() {
+    async fn what_was_told_of_a_session_goes_only_with_the_session() {
         let run = tempfile::tempdir().unwrap();
         let kept = Kept::new(run.path());
-        // Kept by an older box: told at 500, with what it kept then.
-        kept.change_told(
-            |told| {
-                told["sessions"]["ses_old"] =
-                    json!({ "reply": "msg_r", "at": 500, "said": "abc", "early": true, "upto": 400, "unread": false });
-            },
-            None,
-            now(),
-        ).await;
-        let was = kept.session_told("ses_old").await;
-        assert!(was.answered("msg_request", Some(450), false), "told after it was written");
-        assert!(!was.answered("msg_request", Some(450), true), "its finish still waits");
-        assert!(!was.answered("msg_next", Some(600), false), "written after the finish told");
-        // Noted now: that request only.
-        kept.note_told(
-            "ses_old",
-            Note { request: Some("msg_next".into()), at: Some(700), ..Note::default() },
-            None,
-        ).await;
-        let was = kept.session_told("ses_old").await;
-        assert!(was.answered("msg_next", Some(600), false));
-        assert!(!was.answered("msg_after", Some(650), false), "another request, though older than the tell");
-        assert_eq!(was.reply.as_deref(), Some("msg_r"));
+        let hour = SURELY_TOLD;
+        kept.locked("test", || {
+            let old: Map<String, Value> = (0..3).map(|n| (format!("ses_old{n}"), json!({ "request": "msg_1", "at": 5 }))).collect();
+            kept.write("told.json", &json!({ "since": 10 * hour, "sessions": old }));
+        });
+        assert_eq!(kept.session_told("ses_dropped").await.told_until, Some(9 * hour));
+        for n in 0..STOPPED_KEPT + 5 {
+            let note = Note { request: Some("msg_2".into()), at: Some(7), ..Note::default() };
+            kept.note_told(&format!("ses_{n}"), note, Some(ENGINE)).await;
+        }
+        assert_eq!(kept.session_told("ses_old0").await.request.as_deref(), Some("msg_1"));
+        assert_eq!(kept.session_told("ses_dropped").await.told_until, Some(9 * hour), "as the older box left it");
+        kept.forget_sessions(vec!["ses_old0".into()]).await;
+        assert_eq!(kept.session_told("ses_old0").await.request, None);
+        assert_eq!(kept.session_told("ses_old1").await.request.as_deref(), Some("msg_1"));
+        // An older box ran again since, and may have let some go.
+        let mut told = kept.told().await.unwrap();
+        told["since"] = json!(now() + 20 * hour);
+        kept.write("told.json", &told);
+        assert_eq!(kept.session_told("ses_dropped").await.told_until, Some(told["since"].as_u64().unwrap() - hour));
+    }
+
+    // Lines wait in the file until the message they went in is known to be there, so a box that
+    // stops on the way sends them again under the same id; what came meanwhile stays.
+    #[tokio::test]
+    async fn lines_wait_until_their_message_is_there() {
+        let run = tempfile::tempdir().unwrap();
+        let kept = Kept::new(run.path());
+        let lines = || async { kept.waiting_for("ses_bot").await.map(|waiting| waiting.lines).unwrap_or_default() };
+        for line in ["first", "first", "next"] {
+            kept.add_line("ses_bot", line.into()).await;
+        }
+        let waiting = kept.to_send("ses_bot").await.unwrap();
+        let tried = Tried { id: "msg_1".into(), lines: 2, asks: false, replaces: Vec::new(), folded: 0 };
+        let made = Waiting { tried: Some(tried), ..waiting.clone() };
+        assert!(kept.make_of("ses_bot", waiting.lines, Some(made)).await);
+        kept.add_line("ses_bot", "later".into()).await;
+        let again = Kept::new(run.path()).to_send("ses_bot").await.unwrap();
+        assert_eq!((again.lines.len(), again.tried.unwrap().id.as_str()), (4, "msg_1"));
+        assert!(kept.sent("ses_bot", "msg_other").await, "another message's");
+        assert_eq!(lines().await.len(), 4);
+        assert!(kept.sent("ses_bot", "msg_1").await);
+        assert_eq!(lines().await, ["next", "later"]);
+        // Dropped by a stop as it was being sent: what came since isn't taken for it.
+        assert!(!kept.make_of("ses_bot", vec!["gone".into()], None).await);
+        assert!(kept.make_of("ses_bot", vec!["next".into(), "later".into()], None).await);
+        assert!(kept.waiting_for("ses_bot").await.is_none());
+    }
+
+    // A report kept to be sent says what it tells, so a box that stopped before noting that notes
+    // it as it starts; once noted, or told of since, not again.
+    #[tokio::test]
+    async fn a_report_kept_but_not_noted_is_noted_as_the_box_starts() {
+        let run = tempfile::tempdir().unwrap();
+        let kept = Kept::new(run.path());
+        let report = |request: &str, at| Report {
+            session: "ses_one".into(),
+            note: Note { request: Some(request.into()), at: Some(at), ..Note::default() },
+        };
+        kept.locked("test", || kept.add_report_now("ses_bot", "done".into(), report("msg_1", 5)));
+        kept.note_reports().await;
+        assert_eq!(kept.session_told("ses_one").await.request.as_deref(), Some("msg_1"));
+        kept.tell_report("ses_bot", "more".into(), report("msg_2", 6), None).await;
+        kept.note_reports().await;
+        assert_eq!(kept.session_told("ses_one").await.request.as_deref(), Some("msg_2"));
+        assert_eq!(kept.waiting_for("ses_bot").await.unwrap().lines, ["done", "more"]);
     }
 
     // #5584: when a request was written and first answered is kept with it; its re-open's finish

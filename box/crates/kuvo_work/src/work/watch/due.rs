@@ -27,6 +27,8 @@ pub const OVER: Duration = Duration::from_secs(12);
 /// How long after the box started what a session left running may still be on its way to being
 /// listed, as its agent's process is taken up again.
 pub const AFTER_START: Duration = Duration::from_secs(15);
+/// How soon a session that couldn't be read is looked at again.
+const UNREAD: Duration = Duration::from_secs(10);
 /// How long changes to what's left running are gathered before the open requests are looked at.
 const CHANGED: Duration = Duration::from_secs(1);
 
@@ -49,21 +51,17 @@ fn due(request: &Request, open: Option<&Open>, running: Option<&Running>, yours:
     let Some(running) = running else {
         return Due::Now;
     };
-    let first = open.is_none_or(|open| open.request != request.id || open.upto.is_none());
+    let first = open.is_none_or(|open| open.request != request.id || open.at.is_none());
     if first && !yours {
         return Due::Now;
     }
     if request.report().is_none() {
         return Due::At(running.until());
     }
-    let last = request.ended_at.unwrap_or(0).max(open.map_or(0, |open| open.at));
+    let ended = request.last_end.as_ref().map(|end| end.at);
+    let last = ended.max(open.and_then(|open| open.at)).unwrap_or(0);
     let quiet = last.saturating_add(QUIET);
     if now >= quiet { Due::Now } else { Due::At(quiet) }
-}
-
-/// Whether nothing came of an open request since its last report: no turn of it ended.
-fn unchanged(request: &Request, open: Option<&Open>) -> bool {
-    open.is_some_and(|open| open.upto.is_some() && open.upto == request.last_end)
 }
 
 impl Watcher {
@@ -83,12 +81,14 @@ impl Watcher {
             return due(request, open, running, yours, at);
         }
         let in_a_while = |rest: Duration| Due::At(at.saturating_add(rest.as_millis() as u64));
-        if open.is_some_and(|open| open.upto.is_some())
+        let reported = open.is_some_and(|open| open.at.is_some());
+        if reported
             && let Some(rest) = AFTER_START.checked_sub(self.inner.started.elapsed())
         {
             return in_a_while(rest);
         }
-        if !unchanged(request, open) {
+        // (No turn of it ended since its last report.)
+        if !reported || request.last_end.is_some() {
             return Due::Now;
         }
         // (It runs still, past how long it counts: a server left up isn't news as it's let go of.)
@@ -170,7 +170,9 @@ impl Watcher {
             return self.look_at_open(id, AGAIN);
         };
         // (Gone, moved away, or no longer followed: nothing to wait for.)
-        let session = Self::session(&engine, id).await;
+        let Ok(session) = Self::session(&engine, id).await else {
+            return self.look_at_open(id, UNREAD);
+        };
         let followed = session
             .as_ref()
             .filter(|session| wakes_of(session).contains(&"finished"))

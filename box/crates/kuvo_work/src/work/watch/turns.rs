@@ -6,7 +6,7 @@
 use kuvo_engine::BotEngine;
 use serde_json::Value;
 
-use super::told::{Open, SessionTold};
+use super::{background::Running, told::{End, Open, SessionTold}};
 
 /// The most of a final message a finish carries (a report, whole; past this, read the rest), and
 /// of all it carries.
@@ -274,6 +274,8 @@ pub struct LastReply {
     pub text: String,
     pub began: Began,
     pub under_way: bool,
+    /// Where it ended; none while it's under way.
+    pub end: Option<End>,
     pub whole: Vec<Value>,
 }
 
@@ -364,8 +366,20 @@ pub async fn last_reply(engine: &BotEngine, session: &str) -> Option<LastReply> 
         text,
         began: began_by(turn),
         under_way: from == 0 && turn.iter().any(of_turn),
+        end: from.checked_sub(1).and_then(|at| end_of(&messages[at])),
         whole,
     })
+}
+
+/// The turn's end `row` is, if it's one.
+fn end_of(row: &Value) -> Option<End> {
+    let id = row["id"].as_str().filter(|_| row["type"] == "idle")?;
+    Some(End { id: id.to_owned(), at: time_of(Some(row))? })
+}
+
+/// Where the latest turn of `rows` (newest first) to have ended did.
+fn end_in(rows: &[Value]) -> Option<End> {
+    rows.iter().find(|row| row["type"] == "idle").and_then(end_of)
 }
 
 // The marks a line of Markdown starts with: a heading, a quote, a list's.
@@ -509,12 +523,12 @@ fn next_request(work: &[Value], newest: usize, first: usize, starter: &str) -> O
     })
 }
 
-/// A lead's request of a session it started: its newest message (`from_starter`) not answered yet
-/// (`id`), when the first was written (`at`, `order`), whether its turn has ended, and each turn
-/// since the first that its starter hasn't been told of, newest first.
+/// A lead's request of a session it started, from what came since its conversation was last dealt
+/// with (`SessionTold::through`): the newest of its starter's messages (`id`), when the first was
+/// written (`at`, `order`), whether its turn has ended, and each turn since, newest first.
 ///
-/// A request that was told of and isn't finished (`told::Open`) goes on: it's what came after the
-/// last report, and with a message its starter wrote since, one request from the first on.
+/// A request that was told of and isn't finished (`told::Open`) goes on with what came since,
+/// whoever began it, and with what its starter wrote since, as one request from the first on.
 ///
 /// A request whose finish was told is re-opened by the user's late answer to what the session
 /// asked within it (`late_answer`): it's then the turns since that answer (`at`, `order`), told
@@ -532,103 +546,105 @@ pub struct Request {
     pub turns: Vec<TurnSaid>,
     pub reopened: Option<String>,
     pub earlier: Option<Box<Request>>,
-    /// The end of its latest turn: its id, and when that was.
-    pub last_end: Option<String>,
-    pub ended_at: Option<u64>,
+    /// The end of its latest turn since its last report; none for none.
+    pub last_end: Option<End>,
 }
 
 impl Request {
-    /// It, as told of and still to finish (`told::Open`): up to its latest turn's end, or as
-    /// before where that `failed`, as a failure's line says nothing of what the turn said.
-    pub fn open(&self, was: &SessionTold, failed: bool) -> Open {
-        let before = was.open.as_ref();
+    /// It, as told of now and still to finish, with `running` left going on.
+    pub fn told_with(&self, running: &Running) -> Open {
         Open {
             request: self.id.clone(),
             since: self.at,
-            upto: if failed { before.and_then(|open| open.upto.clone()) } else { self.last_end.clone() },
-            at: match before.filter(|_| failed) {
-                Some(open) => open.at,
-                None => super::told::now(),
-            },
+            at: Some(super::told::now()),
+            until: Some(running.until()),
         }
     }
 
-    /// The request whose newest message is at `newest` in `work` (newest first, past the
-    /// summaries), the first of its messages at `first`, and the turns since that its
-    /// starter wasn't told of (`told`).
-    fn at(work: &[Value], newest: usize, first: usize, starter: &str, told: &SessionTold) -> Option<Self> {
-        let asked = &work[first];
-        let open = told.open.as_ref();
+    /// It, as still to finish though its turn failed: `was` it told of before that?
+    pub fn failed(&self, was: Option<&Open>) -> Open {
+        Open { request: self.id.clone(), since: self.at, at: was.and_then(|open| open.at), until: None }
+    }
+
+    /// The request whose newest message is at `newest` in `news` (newest first, past the
+    /// summaries), the first of its messages at `first`; with one still `open`, that one going on.
+    fn at(news: &[Value], newest: usize, first: usize, starter: &str, open: Option<&Open>) -> Option<Self> {
+        let asked = &news[first];
         let at = open.and_then(|open| open.since).or(time_of(Some(asked)));
-        // (Back to the last report, though its starter's own message came after that.)
-        let from = untold(work, open).unwrap_or(first + 1);
-        let end_in = |rows: &[Value]| {
-            let end = rows.iter().find(|row| row["type"] == "idle");
-            (end.and_then(|end| end["id"].as_str()).map(str::to_owned), time_of(end))
-        };
-        let next = next_request(work, newest, first, starter);
+        let from = if open.is_some() { news.len() } else { first + 1 };
+        let next = next_request(news, newest, first, starter);
         let earlier = next.and_then(|next| {
-            let own_newest = (next + 1..=first).find(|at| from_starter(&work[*at], starter))?;
-            let rows = &work[next + 1..from.max(next + 1)];
-            let (last_end, ended_at) = end_in(rows);
+            let own_newest = (next + 1..=first).find(|at| from_starter(&news[*at], starter))?;
+            let rows = &news[next + 1..from];
             Some(Box::new(Self {
-                id: work[own_newest]["id"].as_str()?.to_owned(),
+                id: news[own_newest]["id"].as_str()?.to_owned(),
                 at,
                 order: order_of(asked),
                 ended: true,
                 turns: turns_in(rows, starter),
                 reopened: None,
                 earlier: None,
-                last_end,
-                ended_at,
+                last_end: end_in(rows),
             }))
         });
+        // (From the next one on, where the first is a request of its own.)
         let from = next.filter(|_| earlier.is_some()).map_or(from, |next| next + 1);
-        let (last_end, ended_at) = end_in(&work[..newest]);
+        let last_end = end_in(&news[..newest]);
         Some(Self {
-            id: work[newest]["id"].as_str()?.to_owned(),
+            id: news[newest]["id"].as_str()?.to_owned(),
             at,
             order: order_of(asked),
             ended: last_end.is_some(),
-            // (From the next one on, where the first is a request of its own.)
-            turns: turns_in(&work[..from], starter),
+            turns: turns_in(&news[..from], starter),
             reopened: None,
             earlier,
             last_end,
-            ended_at,
         })
     }
 
-    /// The request `self` (its newest message at `newest` in `work`), whose finish `told` was told,
-    /// re-opened by the user's late answers since (`late_answer`) to what the session asked
-    /// within it, after it was first written and before its finish was first told (as `told`
-    /// keeps them; as far back as was read, and when a finish was last told, as a box before
-    /// that kept it): the turns since the first of those not told yet. None where there's no
-    /// such answer.
-    fn reopened(self, work: &[Value], newest: usize, starter: &str, told: &SessionTold) -> Option<Self> {
-        let told_at = told.request_told.or(told.at)?;
-        let first = told.request_at.or(self.at);
-        let mut answers = Vec::new();
-        for (at, row) in work[..newest].iter().enumerate() {
-            // (What the last finish told covers: answers up to it.)
-            if told.reopened.is_some() && row["id"].as_str() == told.reopened.as_deref() {
-                break;
-            }
-            let within = late_answer(row).is_some_and(|asked| {
-                first.is_none_or(|first| asked >= first) && asked <= told_at
-            });
-            if within && time_of(Some(row)).is_some_and(|written| written > told_at) {
-                answers.push(at);
-            }
-        }
-        let (newest_answer, first_answer) = (*answers.first()?, *answers.last()?);
-        let since = Self::at(work, newest_answer, first_answer, starter, told)?;
-        Some(Self {
-            id: self.id,
-            reopened: work[newest_answer]["id"].as_str().map(str::to_owned),
-            turns: turns_in(&work[..untold(work, told.open.as_ref()).unwrap_or(first_answer + 1)], starter),
+    /// The one still `open`, with what came since its last report (`news`).
+    fn going_on(open: &Open, news: &[Value], starter: &str) -> Self {
+        Self {
+            id: open.request.clone(),
+            at: open.since,
+            order: None,
+            ended: true,
+            turns: turns_in(news, starter),
+            reopened: None,
             earlier: None,
-            ..since
+            last_end: end_in(news),
+        }
+    }
+
+    /// The request whose finish `told` was told, re-opened by the user's late answers since
+    /// (`late_answer`) to what the session asked within it, after it was first written (`asked`,
+    /// where `told` doesn't keep that) and before its finish was first told: the turns since the
+    /// first of those not told yet. None where there's no such answer.
+    fn reopened(news: &[Value], asked: Option<u64>, starter: &str, told: &SessionTold) -> Option<Self> {
+        let id = told.request.clone()?;
+        let told_at = told.request_told.or(told.at)?;
+        let first = told.request_at.or(asked);
+        // (What the last finish told covers: answers up to it.)
+        let since = news.iter().take_while(|row| told.reopened.is_none() || row["id"].as_str() != told.reopened.as_deref());
+        let answers: Vec<usize> = since
+            .enumerate()
+            .filter(|(_, row)| {
+                late_answer(row).is_some_and(|asked| first.is_none_or(|first| asked >= first) && asked <= told_at)
+                    && time_of(Some(row)).is_some_and(|written| written > told_at)
+            })
+            .map(|(at, _)| at)
+            .collect();
+        let (newest, first) = (*answers.first()?, *answers.last()?);
+        let last_end = end_in(&news[..newest]);
+        Some(Self {
+            id,
+            at: time_of(Some(&news[first])),
+            order: order_of(&news[first]),
+            ended: last_end.is_some(),
+            turns: turns_in(&news[..=first], starter),
+            reopened: news[newest]["id"].as_str().map(str::to_owned),
+            earlier: None,
+            last_end,
         })
     }
 
@@ -644,23 +660,6 @@ impl Request {
             (earlier, own) => own.or(earlier),
         }
     }
-}
-
-/// Where in `work` (newest first) what was told ends: at the turn's end the last report went up
-/// to, or by when that was where it isn't there any more; before the request's first message where
-/// none went yet. None for a request nothing was told of.
-fn untold(work: &[Value], open: Option<&Open>) -> Option<usize> {
-    let open = open?;
-    let written = |row: &Value| time_of(Some(row));
-    let found = match (&open.upto, open.since) {
-        (Some(upto), _) => work
-            .iter()
-            .position(|row| row["id"].as_str() == Some(upto))
-            .or_else(|| work.iter().position(|row| written(row).is_some_and(|at| at <= open.at))),
-        (None, Some(since)) => work.iter().position(|row| written(row).is_some_and(|at| at < since)),
-        (None, None) => return None,
-    };
-    Some(found.unwrap_or(work.len()))
 }
 
 /// What `turns` (newest first) said, the first of it first; the latest of it where it's more than
@@ -689,87 +688,137 @@ fn report_of(turns: &[TurnSaid]) -> Option<String> {
     })
 }
 
-/// The lead's request a session works on now, as its conversation says: its newest message from
-/// `starter`, and the first of those `told` hasn't answered yet (as far back as was read for the
-/// newest). Read back from its latest turn a page at a time, `REQUEST_READ` messages at most, then
-/// whole. None where the conversation has no message from `starter`, or can't be read.
-pub async fn request_of(
+/// Where in `work` (newest first) what was dealt with begins, as `told` keeps it: the end of the
+/// turn it was told through, or the request answered last (a stop answers one before its turn
+/// ends), by when that was where the row is gone. None where what was read doesn't reach it.
+/// `held`: a finish waits.
+fn dealt_with(work: &[Value], starter: &str, told: &SessionTold, held: bool) -> Option<usize> {
+    let ended = |by: u64, how: fn(&Value) -> bool| {
+        work.iter().position(|row| end_of(row).is_some_and(|end| end.at <= by) && how(row))
+    };
+    if told.through.is_some() || told.request.is_some() {
+        let through = told.through.as_ref().map(|end| end.id.as_str());
+        let marks = [through, told.request.as_deref()];
+        let marked = work.iter().position(|row| row["id"].is_string() && marks.contains(&row["id"].as_str()));
+        let by = told.through.as_ref().map(|end| end.at).or(told.request_told).or(told.at);
+        return marked.or_else(|| ended(by?, |_| true));
+    }
+    // COMPAT(2027-03-11): As older boxes kept it: only when a finish or failure was told, its request not noted
+    // (one waiting is of the newest message); or nothing at all, as they let go of the oldest,
+    // though what ended well by then was told.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
+    match told.at {
+        _ if told.open.is_some() => None,
+        Some(_) if held => work.iter().position(|row| from_starter(row, starter)).map(|at| at + 1),
+        Some(at) => ended(at, |_| true),
+        None if held => None,
+        None => ended(told.told_until?, |row| row["outcome"] == "succeeded"),
+    }
+}
+
+/// A session's messages (newest first, past the summaries), read back from `last` to where what
+/// was dealt with begins (`dealt_with`), and where that is: a page at a time, `REQUEST_READ`
+/// messages at most, then whole. An error where they can't be read.
+async fn since_told(
     engine: &BotEngine,
     session: &str,
     starter: &str,
     last: &LastReply,
     told: &SessionTold,
-) -> Option<Request> {
+    held: bool,
+) -> Result<(Vec<Value>, usize), ()> {
     let mut rows = last.whole.clone();
     let mut whole = false;
-    let work = loop {
+    loop {
         let work = past_summaries(&rows);
-        if whole || work.iter().any(|row| from_starter(row, starter)) {
-            break work;
+        if let Some(at) = dealt_with(&work, starter, told, held) {
+            return Ok((work, at));
         }
-        let oldest = rows.iter().rev().find_map(|row| row["id"].as_str());
+        let oldest = rows.iter().rev().find_map(|row| row["id"].as_str()).map(str::to_owned);
+        if whole || oldest.is_none() {
+            let all = work.len();
+            return Ok((work, all));
+        }
         let page = match oldest.filter(|_| rows.len() < REQUEST_READ) {
-            Some(oldest) => engine.agent_before(session, oldest, TURN_READ).await.map(|page| {
+            Some(oldest) => engine.agent_before(session, &oldest, TURN_READ).await.map(|page| {
                 let page = page.into_iter().filter(|row| {
-                    row["id"].is_string() && row["id"].as_str() != Some(oldest)
+                    row["id"].is_string() && row["id"].as_str() != Some(&oldest)
                 });
                 page.collect::<Vec<_>>()
             }),
             None => None,
         };
         match page {
-            // (Its start reached: none from its starter.)
-            Some(page) if page.is_empty() => return None,
+            // (Its start reached.)
+            Some(page) if page.is_empty() => whole = true,
             Some(page) => rows.extend(page),
             None => {
                 // (Where it can't be read a page at a time, or past that many: all of it.)
-                rows = engine.agent_transcript(session).await?;
+                rows = engine.agent_transcript(session).await.ok_or(())?;
                 rows.retain(|row| row["id"].is_string());
                 whole = true;
             }
         }
-    };
-    let newest = work.iter().position(|row| from_starter(row, starter))?;
-    // (What was written before the request answered last began was answered before it, or with
-    // it: never a request again, whatever answered the last, a failure too, #5748.)
-    let answered = |row: &Value| {
-        let id = row["id"].as_str();
-        let written = time_of(Some(row));
-        match &told.request {
-            Some(request) => {
-                id == Some(request.as_str())
-                    || told.request_at.zip(written).is_some_and(|(first, written)| written < first)
-            }
-            None => told.at.is_some_and(|at| written.is_some_and(|written| at >= written)),
-        }
-    };
-    // (One told of and not finished goes on with what was written since: its own messages aren't
-    // a request before that one.)
-    let told_of = |row: &Value| {
-        told.open.as_ref().is_some_and(|open| {
-            work[newest]["id"].as_str() != Some(&open.request) && row["id"].as_str() == Some(&open.request)
-                || open.since.zip(time_of(Some(row))).is_some_and(|(since, written)| written < since)
-        })
-    };
-    let mut first = newest;
-    // (The newest answered, everything before it was, with it or before.)
-    let before = if work[newest]["id"].as_str() == told.request.as_deref() { work.len() } else { newest + 1 };
-    for (at, row) in work.iter().enumerate().skip(before) {
-        if from_starter(row, starter) {
-            if answered(row) || told_of(row) {
+    }
+}
+
+/// The request of `starter`'s that a session works on now: what it wrote since its conversation was
+/// last dealt with, one still open, or one the user's late answer re-opened. None where nothing of
+/// its starter's is still to be told; an error where its conversation can't be read. `held`: a
+/// finish of it waits.
+pub async fn request_of(
+    engine: &BotEngine,
+    session: &str,
+    starter: &str,
+    last: &LastReply,
+    told: &SessionTold,
+    held: bool,
+) -> Result<Option<Request>, ()> {
+    let (work, dealt) = since_told(engine, session, starter, last, told, held).await?;
+    let news = &work[..dealt];
+    let open = told.open.as_ref();
+    // (Told of as its turn failed, its own message isn't a new one.)
+    let told_of = open.and_then(|open| news.iter().position(|row| row["id"].as_str() == Some(&open.request)));
+    let asked = |at: &usize| from_starter(&news[*at], starter);
+    let newest = (0..told_of.unwrap_or(dealt)).find(asked);
+    let first = (0..told_of.unwrap_or(dealt)).rfind(asked);
+    if let (Some(newest), Some(first)) = (newest, first) {
+        return Ok(Request::at(news, newest, first, starter, open));
+    }
+    if let Some(open) = open {
+        return Ok(Some(Request::going_on(open, news, starter)));
+    }
+    let written = work.iter().find(|row| row["id"].is_string() && row["id"].as_str() == told.request.as_deref());
+    Ok(Request::reopened(news, time_of(written), starter, told))
+}
+
+/// What an open request that was over at `until` still has to say: of the turns since its last
+/// report that began by then. None where the session's latest turn did too, or it can't be read.
+pub async fn said_by(
+    engine: &BotEngine,
+    session: &str,
+    starter: &str,
+    last: &LastReply,
+    told: &SessionTold,
+) -> Option<Request> {
+    let open = told.open.as_ref()?;
+    let until = open.until?;
+    if last.began.at.is_none_or(|began| began <= until) {
+        return None;
+    }
+    let (work, dealt) = since_told(engine, session, starter, last, told, false).await.ok()?;
+    let (mut from, mut began) = (dealt, None);
+    for (at, row) in work[..dealt].iter().enumerate().rev() {
+        if row["type"] == "idle" {
+            (from, began) = (at, None);
+        } else if began.is_none() && of_turn(row) {
+            began = time_of(Some(row));
+            if began.is_some_and(|began| began > until) {
                 break;
             }
-            first = at;
         }
     }
-    let request = Request::at(&work, newest, first, starter, told)?;
-    // Answered already: the user's late answer to what it asked within it re-opens it.
-    if told.request.as_deref() == Some(request.id.as_str()) {
-        if let Some(reopened) = request.clone().reopened(&work, newest, starter, told) {
-            return Some(reopened);
-        }
-    }
-    Some(request)
+    Some(Request::going_on(open, &work[from..dealt], starter))
 }
 
 /// When what `message` answers was asked (ms), for the user's answer the box delivers to the
@@ -788,6 +837,14 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    async fn request_of(engine: &BotEngine, session: &str, starter: &str, last: &LastReply, told: &SessionTold) -> Option<Request> {
+        super::request_of(engine, session, starter, last, told, false).await.unwrap()
+    }
+
+    fn end(id: &str, at: u64) -> Option<End> {
+        Some(End { id: id.into(), at })
+    }
 
     /// A conversation whose latest turn is `steps` messages long, begun by a message at `began`.
     struct LongTurn {
@@ -997,11 +1054,8 @@ mod tests {
         assert_eq!(request.id, "msg_work");
         assert_eq!(request.turns.len(), 1);
         assert_eq!(request.report().as_deref(), Some("Built."));
-        let told = super::super::told::SessionTold { request: Some(request.id), ..Default::default() };
-        let after = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
-        assert_eq!(after.id, "msg_work");
-        assert!(after.reopened.is_none());
-        assert!(told.answered(&after.id, None, false));
+        let told = SessionTold { request: Some(request.id), ..Default::default() };
+        assert!(request_of(&engine, "ses_work", "ses_lead", &last, &told).await.is_none());
     }
 
     // #5575: a lead's request is the newest message from it, found however many turns the session
@@ -1032,7 +1086,7 @@ mod tests {
         let last = last_reply(&engine, "ses_work").await.unwrap();
         assert_eq!(last.began.kind, BeganBy::Left);
         // (Its first request answered already.)
-        let told = super::super::told::SessionTold { request: Some("msg_first".into()), ..Default::default() };
+        let told = SessionTold { request: Some("msg_first".into()), ..Default::default() };
         let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
         assert_eq!((request.id.as_str(), request.at, request.ended), ("msg_request", Some(10), true));
         assert_eq!(
@@ -1073,13 +1127,13 @@ mod tests {
             row("idl_build", "idle", 14, ""),
         ]);
         let last = last_reply(&engine, "ses_work").await.unwrap();
-        let told = super::super::told::SessionTold { request: Some("msg_task".into()), ..Default::default() };
+        let told = SessionTold { request: Some("msg_task".into()), ..Default::default() };
         let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
         assert_eq!((request.id.as_str(), request.at, request.ended), ("msg_steer", Some(10), true));
         // (Written into its turn: no request before it of its own.)
         assert!(request.earlier.is_none());
         // Told by an older box at 5, after the task was written: the same.
-        let older = super::super::told::SessionTold { at: Some(5), ..Default::default() };
+        let older = SessionTold { at: Some(5), ..Default::default() };
         let request = request_of(&engine, "ses_work", "ses_lead", &last, &older).await.unwrap();
         assert_eq!(request.at, Some(10));
         // A message of the lead's whose turn hasn't ended.
@@ -1151,9 +1205,10 @@ mod tests {
             row("msg_docs", "assistant", 21, later),
             row("idl_next", "idle", 22, ""),
         ];
-        let open = |upto: &str, at| super::super::told::SessionTold {
+        let open = |upto: &str, at| SessionTold {
             at: Some(at),
-            open: Some(Open { request: "msg_task".into(), since: Some(10), upto: Some(upto.into()), at }),
+            through: end(upto, at),
+            open: Some(Open { request: "msg_task".into(), since: Some(10), at: Some(at), until: None }),
             ..Default::default()
         };
         let (_home, engine) = conversation(rows("Docs done."));
@@ -1161,15 +1216,109 @@ mod tests {
         for told in [open("idl_task", 12), open("idl_gone", 12)] {
             let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
             assert_eq!((request.id.as_str(), request.at, request.ended), ("msg_next", Some(10), true));
-            assert!(request.earlier.is_none() && !told.answered(&request.id, request.at, false));
+            assert!(request.earlier.is_none());
             assert_eq!(request.report().as_deref(), Some("Built.\n\nDocs done."));
-            assert_eq!(request.last_end.as_deref(), Some("idl_next"));
+            assert_eq!(request.last_end, end("idl_next", 22));
         }
         let (_long, engine) = conversation(rows(&"x".repeat(FINAL_MOST - 2)));
         let last = last_reply(&engine, "ses_work").await.unwrap();
         let request = request_of(&engine, "ses_work", "ses_lead", &last, &open("idl_task", 12)).await.unwrap();
         let report = request.report().unwrap();
         assert!(report.starts_with("(What it said before this is left out") && !report.contains("Built."));
+    }
+
+    // As older boxes kept it: only when the last finish was told, or nothing at all of a session,
+    // as they let go of the oldest. What ended by then was told, unless its finish still waits.
+    #[tokio::test]
+    async fn what_an_older_box_told_isnt_a_request_again() {
+        let lead = |id: &str, at: u64| row(id, "user", at, "[Message from Foreman · ses_lead] (…)\n\nBuild it");
+        let (_home, engine) = conversation(vec![
+            lead("msg_task", 450),
+            row("msg_built", "assistant", 470, "Built."),
+            row("idl_task", "idle", 480, ""),
+            row("msg_you", "user", 600, "What's this?"),
+            row("msg_this", "assistant", 610, "Private."),
+            row("idl_you", "idle", 620, ""),
+        ]);
+        let last = last_reply(&engine, "ses_work").await.unwrap();
+        let of = |told: SessionTold, held: bool| {
+            let (engine, last) = (&engine, &last);
+            async move { super::request_of(engine, "ses_work", "ses_lead", last, &told, held).await.unwrap().map(|request| request.id) }
+        };
+        let told = |at| SessionTold { at: Some(at), ..Default::default() };
+        assert_eq!(of(told(500), false).await, None, "told after its turn ended");
+        assert_eq!(of(told(500), true).await.as_deref(), Some("msg_task"), "its finish still waits");
+        assert_eq!(of(told(400), false).await.as_deref(), Some("msg_task"), "asked after the finish told");
+        let none = |until| SessionTold { told_until: Some(until), ..Default::default() };
+        assert_eq!(of(none(500), false).await, None);
+        assert_eq!(of(none(460), false).await.as_deref(), Some("msg_task"), "under way as the older box stopped");
+        assert_eq!(of(none(500), true).await.as_deref(), Some("msg_task"));
+    }
+
+    // Several requests, each told of on its own, are one to finish: what its end tells is only what
+    // came after the last report, and none of them comes back as one of its own.
+    #[tokio::test]
+    async fn requests_told_of_apart_finish_as_one() {
+        let lead = |id: &str, at: u64| row(id, "user", at, "[Message from Foreman · ses_lead] (…)\n\nNext");
+        let mut rows = Vec::new();
+        for (n, name) in ["a", "b", "c"].into_iter().enumerate() {
+            let at = 10 * (n as u64 + 1);
+            rows.extend([
+                lead(&format!("msg_{name}"), at),
+                row(&format!("msg_{name}Said"), "assistant", at + 1, &format!("{name} said.")),
+                row(&format!("idl_{name}"), "idle", at + 2, ""),
+            ]);
+        }
+        rows.extend([
+            row("msg_left", "left", 40, "It ended."),
+            row("msg_built", "assistant", 41, "Built."),
+            row("idl_left", "idle", 42, ""),
+        ]);
+        let (_home, engine) = conversation(rows);
+        let last = last_reply(&engine, "ses_work").await.unwrap();
+        let told = SessionTold {
+            request: Some("msg_a".into()),
+            request_at: Some(10),
+            request_told: Some(12),
+            through: end("idl_c", 32),
+            open: Some(Open { request: "msg_c".into(), since: Some(20), at: Some(33), until: Some(99) }),
+            ..Default::default()
+        };
+        let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
+        assert_eq!((request.id.as_str(), request.at), ("msg_c", Some(20)));
+        assert!(request.earlier.is_none());
+        assert_eq!(request.report().as_deref(), Some("Built."));
+    }
+
+    // More than a page came since the last report, then its starter wrote again: all of it is told.
+    #[tokio::test]
+    async fn all_since_the_last_report_is_read_however_far_back_that_is() {
+        let mut rows = vec![
+            row("msg_task", "user", 10, "[Message from Foreman · ses_lead] (…)\n\nBuild it"),
+            row("msg_said", "assistant", 11, "Building."),
+            row("idl_task", "idle", 12, ""),
+        ];
+        for turn in 0..3u64 {
+            let at = 1_000 * (turn + 1);
+            rows.push(row(&format!("msg_left{turn}"), "left", at, "It went on."));
+            rows.extend((0..TURN_READ as u64 / 2).map(|step| row(&format!("msg_{turn}step{step}"), "assistant", at + 1 + step, "")));
+            rows.push(row(&format!("msg_part{turn}"), "assistant", at + 800, &format!("Part {turn}.")));
+            rows.push(row(&format!("idl_left{turn}"), "idle", at + 900, ""));
+        }
+        rows.extend([
+            row("msg_next", "user", 9_000, "[Message from Foreman · ses_lead] (…)\n\nAnd the docs"),
+            row("msg_docs", "assistant", 9_001, "Docs done."),
+            row("idl_next", "idle", 9_002, ""),
+        ]);
+        let (_home, engine) = conversation(rows);
+        let last = last_reply(&engine, "ses_work").await.unwrap();
+        let told = SessionTold {
+            through: end("idl_task", 12),
+            open: Some(Open { request: "msg_task".into(), since: Some(10), at: Some(12), until: None }),
+            ..Default::default()
+        };
+        let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
+        assert_eq!(request.report().as_deref(), Some("Part 0.\n\nPart 1.\n\nPart 2.\n\nDocs done."));
     }
 
     // The lead's next message waited for the session's turn to end (one under way when it was
@@ -1228,7 +1377,7 @@ mod tests {
             assert_eq!(request.at, Some(10), "{name}");
         }
         // Once the brief's finish is told, the next is the request, alone.
-        let told = super::super::told::SessionTold { request: Some("msg_brief".into()), ..Default::default() };
+        let told = SessionTold { request: Some("msg_brief".into()), ..Default::default() };
         let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
         assert_eq!((request.id.as_str(), request.at), ("msg_next", Some(20)));
         assert!(request.earlier.is_none());
@@ -1254,7 +1403,7 @@ mod tests {
             row("idl_after", "idle", 32, ""),
         ];
         // Its finish told at 20, the ask asked at 11.
-        let told = super::super::told::SessionTold {
+        let told = SessionTold {
             request: Some("msg_request".into()),
             at: Some(20),
             ..Default::default()
@@ -1268,20 +1417,18 @@ mod tests {
         );
         assert_eq!(request.report().as_deref(), Some("Went on without the project."));
         // Told once more: answered.
-        let again = super::super::told::SessionTold { reopened: Some("msg_answer".into()), ..told.clone() };
-        let request = request_of(&engine, "ses_work", "ses_lead", &last, &again).await.unwrap();
-        assert_eq!(request.reopened, None);
-        assert!(again.answered(&request.id, request.at, false));
+        let again = SessionTold { reopened: Some("msg_answer".into()), ..told.clone() };
+        assert!(request_of(&engine, "ses_work", "ses_lead", &last, &again).await.is_none());
         // Asked after its finish was told, or answered before: not part of it.
         for (at, asked) in [(30, 25), (15, 11)] {
             let (_home, engine) = conversation(rows(answer("msg_answer", at, asked)));
             let last = last_reply(&engine, "ses_work").await.unwrap();
-            let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
-            assert_eq!(request.reopened, None, "answered at {at}, asked at {asked}");
+            let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await;
+            assert!(request.is_none(), "answered at {at}, asked at {asked}");
         }
         // Its first finish told at 20 and a re-open since (at 40): what it asked after 20 isn't
         // within it, though asked before the last finish.
-        let reopened = super::super::told::SessionTold {
+        let reopened = SessionTold {
             request_at: Some(10),
             request_told: Some(20),
             at: Some(40),
@@ -1289,11 +1436,11 @@ mod tests {
         };
         let (_home, engine) = conversation(rows(answer("msg_later", 50, 22)));
         let last = last_reply(&engine, "ses_work").await.unwrap();
-        assert_eq!(request_of(&engine, "ses_work", "ses_lead", &last, &reopened).await.unwrap().reopened, None);
+        assert_eq!(request_of(&engine, "ses_work", "ses_lead", &last, &reopened).await.map(|request| request.id), None);
         // Another agent's message, no answer: as before.
         let (_home, engine) = conversation(rows(row("msg_other", "user", 30, "[Message from Mira · ses_mira] Hi")));
         let last = last_reply(&engine, "ses_work").await.unwrap();
-        assert_eq!(request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap().reopened, None);
+        assert_eq!(request_of(&engine, "ses_work", "ses_lead", &last, &told).await.map(|request| request.id), None);
         // Two requests: an answer to what it asked within the first doesn't re-open the second.
         let (_home, engine) = conversation(vec![
             row("msg_first", "user", 10, "[Message from Foreman · ses_lead] (…)\n\nMake the project"),
@@ -1306,7 +1453,7 @@ mod tests {
             row("msg_after", "assistant", 51, "Went on without the project."),
             row("idl_after", "idle", 52, ""),
         ]);
-        let second = super::super::told::SessionTold {
+        let second = SessionTold {
             request: Some("msg_second".into()),
             request_at: Some(30),
             request_told: Some(40),
@@ -1314,8 +1461,7 @@ mod tests {
             ..Default::default()
         };
         let last = last_reply(&engine, "ses_work").await.unwrap();
-        let request = request_of(&engine, "ses_work", "ses_lead", &last, &second).await.unwrap();
-        assert_eq!((request.id.as_str(), request.reopened), ("msg_second", None));
+        assert!(request_of(&engine, "ses_work", "ses_lead", &last, &second).await.is_none());
     }
 
     #[test]
