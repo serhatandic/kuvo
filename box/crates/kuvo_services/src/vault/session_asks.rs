@@ -239,10 +239,22 @@ impl Resident {
                 || question.kind == AskKind::Item && answer.decision == Decision::Once;
             let mut retry = None;
             let mut once_item = None;
+            let to = question.bot_name.clone().or_else(|| question.session_name.clone()).unwrap_or_else(|| "the agent".to_owned());
+            let how_long = if answer.decision == Decision::Always { "from now on" } else { "this once" };
+            let mut given = None;
+            let mut came = match question.kind {
+                AskKind::Use if answer.decision == Decision::No => "Not allowed.".to_owned(),
+                AskKind::Use => format!("Allowed, {how_long}."),
+                AskKind::Item => "Not given.".to_owned(),
+            };
             let response = match question.kind {
                 AskKind::Item => {
-                    let (response, once) = resident.give_item(&caller, answer).await?;
-                    once_item = once;
+                    let added = answer.saved.is_some();
+                    let (response, once, name) = resident.give_item(&caller, answer).await?;
+                    if name.is_some() {
+                        came = if added { format!("You added it to your Vault for {to}, {how_long}.") } else { format!("You gave it to {to}, {how_long}.") };
+                    }
+                    (given, once_item) = (name, once);
                     response.text
                 },
                 AskKind::Use => {
@@ -263,6 +275,7 @@ impl Resident {
             let caveat = if transient || once_item.is_some() {
                 " One-use consent may no longer be available if this computer restarts again or the conversation stays stopped; check it before continuing, and request fresh consent if necessary."
             } else { "" };
+            self.broker.asks.land(&question, given.as_deref(), &came);
             self.broker.asks.finish(&id, format!("Vault request {id} ({}) was answered. {response}{caveat}", plain(&question)), || {
                 if let Some(answer) = retry { self.broker.asks.approve_retry(question, answer); }
                 if let Some(item) = once_item { self.broker.allow_once(&caller, &item); }

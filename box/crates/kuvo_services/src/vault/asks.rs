@@ -105,6 +105,19 @@ pub(super) struct Answer {
     pub saved: Option<super::items::ItemVersion>,
 }
 
+/// A request's card once it's answered: what it was for, by name, and `words`.
+fn landed_card(question: &Question, item: Option<&str>, words: &str) -> serde_json::Value {
+    let title = match item.or(question.item_name.as_deref()).or(question.want_name.as_deref()) {
+        Some(name) => name.to_owned(),
+        None if !question.item_names.is_empty() => question.item_names.join(", "),
+        None => match question.wanted_words() {
+            Some(what) => format!("{} {what}", if what.ends_with("key") { "An" } else { "A" }),
+            None => "A Vault item".to_owned(),
+        },
+    };
+    serde_json::json!({ "id": question.id, "kind": "vault", "title": title, "changes": [], "words": words })
+}
+
 /// Only the open request and the informational result of an answer go on disk. In
 /// particular, restored bytes never authorize a command or grant access to a secret.
 #[derive(Clone, Serialize, Deserialize)]
@@ -190,6 +203,9 @@ pub(super) struct Book {
     /// the list is never said to be whole, and the file is left as it is until the next start.
     unreadable: Option<String>,
     approved: Mutex<Vec<(Question, Answer)>>,
+    /// What each answered request's card says of it, for as long as its delivery takes. Only in
+    /// memory: after a restart its card says that it was answered.
+    landed: Mutex<BTreeMap<String, serde_json::Value>>,
     changes: watch::Sender<Vec<Question>>,
     waiting: watch::Sender<Arc<Vec<VaultWaiting>>>,
 }
@@ -272,6 +288,7 @@ impl Default for Book {
             revision: Mutex::default(),
             unreadable: None,
             approved: Mutex::default(),
+            landed: Mutex::default(),
             changes: watch::channel(Vec::new()).0,
             waiting: watch::channel(Arc::new(Vec::new())).0,
         }
@@ -698,6 +715,19 @@ impl Book {
         }
     }
 
+    /// Keeps what came of `question` for its card: `words`, and the item's name, never its value.
+    pub fn land(&self, question: &Question, item: Option<&str>, words: &str) {
+        if let Ok(mut landed) = self.landed.lock() {
+            landed.insert(question.id.clone(), landed_card(question, item, words));
+        }
+    }
+
+    /// The answered card as its conversation keeps it (`kuvo.proposal` on the answer's message).
+    pub fn landed(&self, question: &Question) -> serde_json::Value {
+        let kept = self.landed.lock().ok().and_then(|landed| landed.get(&question.id).cloned());
+        kept.unwrap_or_else(|| landed_card(question, None, "Answered."))
+    }
+
     pub fn deliveries(&self) -> Vec<(Question, String)> {
         self.open
             .lock()
@@ -759,6 +789,9 @@ impl Book {
         {
             open.insert(id.into(), entry);
             return Err(error);
+        }
+        if let Ok(mut landed) = self.landed.lock() {
+            landed.remove(id);
         }
         self.publish(&open);
         Ok(())

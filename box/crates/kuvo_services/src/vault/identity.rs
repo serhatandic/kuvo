@@ -501,6 +501,18 @@ fn json_equal(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// What marks an answered request's message as the person's answer, with its `card`.
+fn answered_marks(ask: &super::asks::Question, card: serde_json::Value) -> serde_json::Value {
+    let mut kuvo = serde_json::json!({
+        "note": {"from": "Your answer", "line": format!("{}: {}", card["title"].as_str().unwrap_or_default(), card["words"].as_str().unwrap_or_default())},
+        "proposal": card,
+    });
+    if let Some(group) = &ask.group {
+        kuvo["groupCard"] = serde_json::json!(group);
+    }
+    serde_json::json!({ "kuvo": kuvo })
+}
+
 impl super::Resident {
     pub fn attach_engine(&self, engine: kuvo_engine::Engine) {
         self.broker.reader.attach_engine(engine.clone());
@@ -531,7 +543,7 @@ impl super::Resident {
             if wake.tell(session, kuvo_engine::BoxMessage {
                 id: format!("msg_vault{}", ask.id.trim_start_matches("q_")),
                 text: text.clone(),
-                metadata: ask.group.as_ref().map(|group| serde_json::json!({"kuvo":{"groupCard":group}})),
+                metadata: Some(answered_marks(&ask, book.landed(&ask))),
                 from: "Vault",
                 words: &text,
                 steer: ask.kind == super::asks::AskKind::Item,

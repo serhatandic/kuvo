@@ -229,6 +229,15 @@ test("a bot's overnight Vault request survives restart, can be answered, and wak
   assert.equal(answer.status, 200, answer.text);
   await until(() => box.agents.prompts().some(prompt => prompt.includes(card.id) && prompt.includes("STAGING_TOKEN")), "The answer never reached the bot.", 30000);
   assert.ok(!box.agents.prompts().some(prompt => prompt.includes("fixture-overnight")));
+  // Its answered card is in the chat by the item's name, and the words for the agent aren't shown as the person's.
+  const kept = await until(async () => {
+    const page = (await resumed("GET", `kuvo/agents/api/session/${session.id}/message?limit=50`, undefined, header)).json?.data ?? [];
+    return page.map(row => row.metadata?.kuvo).find(marks => marks?.proposal?.kind === "vault");
+  }, "The answered request left nothing in the chat.");
+  assert.equal(kept.note.from, "Your answer");
+  assert.equal(kept.proposal.title, "STAGING_TOKEN");
+  assert.match(kept.proposal.words, /^You gave it to .+, this once\.$/);
+  assert.ok(!JSON.stringify(kept).includes("fixture-overnight"));
   await until(async () => !rowFor(await bell(record), card.id), "Answered request stayed in the bell.");
 });
 

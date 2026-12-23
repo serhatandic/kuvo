@@ -316,14 +316,15 @@ impl Resident {
         }
         // Only bots have a durable return address for later Vault answers.
         let given = self.broker.wait(question, cancel).await?;
-        let (answer, once) = self.give_item(caller, given).await?;
+        let (answer, once, _) = self.give_item(caller, given).await?;
         if let Some(item) = once { self.broker.allow_once(caller, &item); }
         Ok(answer)
     }
 
+    /// What the agent is told, the item where it's for this once, and the name of what was given.
     pub(super) async fn give_item(
         self: &Arc<Self>, caller: &Identity, mut given: super::asks::Answer,
-    ) -> Result<(Answer, Option<Item>)> {
+    ) -> Result<(Answer, Option<Item>, Option<String>)> {
         let chosen = given.item.clone();
         let item = self.block(move |local| chosen.as_deref().map(|id| local.vault.item(id)).transpose().map(Option::flatten)).await?;
         if let Some(version) = &given.saved
@@ -333,7 +334,7 @@ impl Resident {
         }
         let Some(item) = item.filter(|item| given.decision != Decision::No && item.for_agents()) else {
             given.acknowledge()?;
-            return Ok((Answer::spoken("The user didn't give you anything for this. Go on without it, or say what's missing in your report."), None));
+            return Ok((Answer::spoken("The user didn't give you anything for this. Go on without it, or say what's missing in your report."), None, None));
         };
         let who = (given.decision == Decision::Always).then(|| caller.always_for(&self.broker.account)).flatten();
         let once = who.is_none();
@@ -348,7 +349,8 @@ impl Resident {
                 &Where::default(), Some("once"), by.as_deref())).await?;
         }
         given.acknowledge()?;
-        Ok((Answer::spoken(gave_item(&item, once)), once.then_some(item)))
+        let name = item.name.clone();
+        Ok((Answer::spoken(gave_item(&item, once)), once.then_some(item), Some(name)))
     }
 }
 
@@ -605,7 +607,13 @@ mod tests {
         let again = call(&resident, "vault_ask", &args, &cancel).await.unwrap();
         assert_eq!(again.text, posted.text);
         assert_eq!(resident.session_waiting().borrow().len(), 1);
-        late(&resident, &id, asks::Answer::default()).await;
+        let book = &resident.broker.asks;
+        let question = book.list().remove(0);
+        assert_eq!(book.landed(&question)["words"], "Answered.", "nothing more is known after a restart");
+        let Ok(reply) = book.reply(&id, Some(SESSION), asks::Answer::default()) else { panic!("it isn't waiting") };
+        resident.finish_reply(reply).await.unwrap();
+        assert_eq!(book.landed(&question)["words"], "Not given.");
+        book.remove(&id, None).unwrap();
         assert!(resident.session_waiting().borrow().is_empty());
     }
 
