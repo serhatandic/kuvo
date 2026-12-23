@@ -1353,7 +1353,7 @@
     },
     "DELETE kuvo/sessions/:id": {
       "area": "sessions",
-      "description": "Delete a session where it runs, with its wake-ups and watches; one already gone counts as done. With `was` (`updated`, `archived` and its menu's `confirm`), one changed since is left (409). With the `was` Delete All's question gave (`running` and `sides` too: its side chats, each with when it was last changed), it goes only with exactly those side chats, and stays (409) if one of them changed, is at work or has a message waiting."
+      "description": "Delete a session where it runs, with its wake-ups and watches; one already gone counts as done. With `was` (`updated`, `archived` and its menu's `confirm`), one changed since is left (409). With the `was` Delete All's question gave (`running` and `sides` too: its side chats, each with when it was last changed), it goes only with exactly those side chats, and stays (409) if one of them changed, is at work or has a message waiting. `named` (its menu's `confirm.named`, or in `was`) says exactly what of its worktree the question named: only that, unchanged, goes for good; without it, or once anything there changed, the worktree is put away and kept for a week."
     },
     "POST kuvo/sessions": {
       "area": "sessions",

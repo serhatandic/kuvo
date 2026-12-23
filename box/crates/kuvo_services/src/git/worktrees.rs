@@ -49,9 +49,14 @@ struct Tree {
     /// put away. None for one from before there were marks.
     #[serde(skip_serializing_if = "Option::is_none")]
     mark: Option<String>,
-    /// When the person deleted its last session, and with it what was in it then.
-    #[serde(rename = "letGo", skip_serializing_if = "Option::is_none")]
-    let_go: Option<u64>,
+    /// It got its mark later, only because it's where Kuvo makes them: nobody can say it's surely
+    /// Kuvo's, so what's in it never goes without being kept.
+    #[serde(rename = "takenOver", skip_serializing_if = "Option::is_none")]
+    taken_over: Option<bool>,
+    /// What the person agreed goes with its last session, exactly as it was then (`put_away::as_is`,
+    /// or the id of what was kept): only that goes for good. All else is kept for a week.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    named: Option<String>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -106,12 +111,12 @@ struct Saved {
     /// What it took on the disk.
     #[serde(skip_serializing_if = "Option::is_none")]
     bytes: Option<u64>,
-    /// No session goes on in it, and the person never let go of what's in it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    alone: Option<bool>,
+    /// Since when no session goes on in it: it's kept for a week from then.
+    #[serde(rename = "aloneSince", skip_serializing_if = "Option::is_none")]
+    alone_since: Option<u64>,
 }
 
-/// What was kept of a worktree that's back: gone a week later.
+/// What was kept of a worktree that's back: gone a while later.
 #[derive(Clone, Deserialize, Serialize)]
 struct Returned {
     #[serde(flatten)]
@@ -119,7 +124,8 @@ struct Returned {
     back: u64,
 }
 
-const RETURNED_FOR_MS: u64 = 7 * 86_400_000;
+/// How long what was kept stays that nobody needs any more.
+const KEPT_FOR_MS: u64 = 7 * 86_400_000;
 
 #[derive(Default, Deserialize, Serialize)]
 struct Records {
@@ -139,6 +145,13 @@ struct Records {
     /// What else is in the file, and rows that can't be read: written back as they are.
     #[serde(skip)]
     unread: Map<String, Value>,
+}
+
+impl Records {
+    /// Every row of `key` could be read: without that, nobody can say one isn't there.
+    fn all_read(&self, key: &str) -> bool {
+        !self.unread.contains_key(key)
+    }
 }
 
 fn refusal(status: StatusCode, message: impl Into<String>) -> Refusal {
@@ -346,6 +359,15 @@ impl kuvo_engine::WorktreeGit for Git {
         project: &'a Path,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
         Box::pin(first_commit(project))
+    }
+
+    fn as_is<'a>(
+        &'a self,
+        project: &'a Path,
+        root: &'a Path,
+        mark: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(super::put_away::seen_as_is(project, root, mark))
     }
 
     fn beside<'a>(&'a self, root: &'a Path) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>> {
@@ -715,7 +737,8 @@ impl Owner {
                 restored: None,
                 detached: None,
                 mark: None,
-                let_go: None,
+                taken_over: None,
+                named: None,
                 extra: Map::new(),
             };
             change(&self.home, |records| {
@@ -826,6 +849,8 @@ impl Owner {
         };
         self.adopt(&records, &rows).await;
         let mut used = Vec::new();
+        // (One with a session again: what was agreed for its last one is over.)
+        let goes_on: Vec<_> = records.worktrees.iter().filter(|tree| tree.named.is_some() && tree.has_session(&rows)).map(|tree| tree.root.clone()).collect();
         for tree in &records.worktrees {
             if match tree.used {
                 None => tree.has_session(&rows),
@@ -835,11 +860,14 @@ impl Owner {
                 used.push(tree.root.clone());
             }
         }
-        if !used.is_empty() {
+        if !used.is_empty() || !goes_on.is_empty() {
             change(&self.home, |records| {
                 for tree in &mut records.worktrees {
                     if used.contains(&tree.root) {
                         tree.used = Some(true);
+                    }
+                    if goes_on.contains(&tree.root) {
+                        tree.named = None;
                     }
                 }
             })
@@ -861,47 +889,61 @@ impl Owner {
             if self.stays_because(&tree.root).is_some() {
                 continue;
             }
-            // (Nobody said it can go: it's kept, and not at once.)
-            let unused = (!keep && tree.let_go.is_none()).then_some(auto::AT_LEAST);
+            // (Nobody said it can go: not at once.)
+            let unused = (!keep && tree.named.is_none()).then_some(auto::AT_LEAST);
             let rule = room::Rule { keep, unused, or_merged: false, now: std::time::SystemTime::now(), low: true };
             let _ = self.put_away_noted(&tree.root, &rows, rule).await;
         }
-        // The complete inventory also identifies saved checkouts whose last session is gone.
-        if due.has_changed().unwrap_or(true) {
-            return Ok(());
-        }
-        // (Only those kept before it was read: one put away since can have a session it doesn't.)
-        let orphans: Vec<_> = records
-            .restorable
-            .into_iter()
-            .filter(|saved| {
-                let let_go = saved.tree.let_go.is_some_and(|let_go| let_go >= saved.at.unwrap_or_default());
-                let_go && !saved.tree.has_session(&rows)
-            })
-            .collect();
-        let mut removed = Vec::new();
-        for saved in &orphans {
-            if due.has_changed().unwrap_or(true) {
-                break;
+        self.forget_alone(&records, &rows).await
+    }
+
+    /// What was kept of those no session goes on in goes: at once where the person agreed to just
+    /// that, otherwise after a week.
+    async fn forget_alone(&self, records: &Records, rows: &[WorktreeConversation]) -> Result<(), Refusal> {
+        let now = kuvo_store::now_ms_u64();
+        let mut over = Vec::new();
+        let (mut alone, mut in_use) = (Vec::new(), Vec::new());
+        for saved in &records.restorable {
+            let agreed = saved.id.is_some() && saved.tree.named == saved.id;
+            match saved.alone_since {
+                since if saved.tree.has_session(rows) => in_use.extend(since.map(|_| &saved.tree.root)),
+                _ if agreed => over.push(saved),
+                Some(since) if now.saturating_sub(since) >= KEPT_FOR_MS => over.push(saved),
+                Some(_) => {}
+                None => alone.push(&saved.tree.root),
             }
-            self.forget(saved).await;
-            removed.push(saved);
         }
-        if !removed.is_empty() {
+        if !alone.is_empty() || !in_use.is_empty() {
             change(&self.home, |records| {
-                records
-                    .restorable
-                    .retain(|saved| !removed.iter().any(|gone| gone.tree.root == saved.tree.root))
+                for saved in &mut records.restorable {
+                    if alone.contains(&&saved.tree.root) {
+                        saved.alone_since = Some(now);
+                    } else if in_use.contains(&&saved.tree.root) {
+                        saved.alone_since = None;
+                    }
+                }
             })
             .await?;
         }
-        Ok(())
+        // (Nobody starts in one from here on; and a session that did since `rows` were read keeps it.)
+        let over: Vec<_> = over.into_iter().filter_map(|saved| Some((saved, self.engine.folders().close(&saved.tree.root)?))).collect();
+        if over.is_empty() {
+            return Ok(());
+        }
+        let Ok(rows) = self.engine.worktree_sessions().await else { return Ok(()) };
+        let kept = read(&self.home)?.restorable;
+        let still = |saved: &Saved| kept.iter().any(|now| now.tree.root == saved.tree.root && now.id == saved.id && now.snapshot == saved.snapshot);
+        let over: Vec<_> = over.into_iter().filter(|(saved, _)| still(saved) && !saved.tree.has_session(&rows)).collect();
+        for (saved, _closed) in &over {
+            self.forget(saved).await;
+        }
+        change(&self.home, |records| records.restorable.retain(|saved| !over.iter().any(|(gone, _)| gone.tree.root == saved.tree.root))).await
     }
 
     /// What was kept of those that have been back for a week goes.
     async fn forget_returned(&self, records: &Records) -> Result<(), Refusal> {
         let now = kuvo_store::now_ms_u64();
-        let over: Vec<_> = records.returned.iter().filter(|each| now.saturating_sub(each.back) >= RETURNED_FOR_MS).collect();
+        let over: Vec<_> = records.returned.iter().filter(|each| now.saturating_sub(each.back) >= KEPT_FOR_MS).collect();
         if over.is_empty() {
             return Ok(());
         }
@@ -1180,13 +1222,14 @@ mod sweep_tests {
             restored: None,
             detached: None,
             mark: None,
-            let_go: Some(2),
+            taken_over: None,
+            named: Some("three".into()),
             extra: Map::new(),
         };
         let saved = change(home.path(), |records| {
             records.worktrees = vec![gone("one"), gone("two")];
             records.restorable =
-                vec![Saved { tree: gone("three"), head: "0".repeat(40), snapshot: None, id: None, at: Some(1), bytes: None, alone: None }];
+                vec![Saved { tree: gone("three"), head: "0".repeat(40), snapshot: None, id: Some("three".into()), at: Some(1), bytes: None, alone_since: None }];
         })
         .await;
         assert!(saved.is_ok(), "records kept");
@@ -1196,6 +1239,6 @@ mod sweep_tests {
         let Ok(records) = read(home.path()) else { panic!("records read") };
         assert!(records.worktrees.is_empty(), "both checkouts removed");
         assert!(records.restorable.is_empty(), "the kept one let go");
-        assert_eq!(agents.0.load(Ordering::SeqCst), 1, "the conversations listed once");
+        assert_eq!(agents.0.load(Ordering::SeqCst), 2, "the conversations listed once, and once more before anything kept goes");
     }
 }

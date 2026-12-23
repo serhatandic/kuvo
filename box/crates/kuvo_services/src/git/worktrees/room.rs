@@ -44,15 +44,15 @@ pub(super) enum To {
     /// Put away, once the records say it is.
     Away,
     Back,
-    /// Its last session was deleted: nothing of it is kept.
+    /// Its last session was deleted, and the person agreed to what goes with it: nothing is kept.
     Gone,
 }
 
 /// Which worktrees one round takes, and how.
 #[derive(Clone, Copy)]
 pub(crate) struct Rule {
-    /// What's in it is kept, for a session that goes on. Without: its last one was deleted, and
-    /// it's kept only where something in it is newer than that.
+    /// For a session that goes on. Without: its last one was deleted, and what's in it is kept too
+    /// but where the person agreed to exactly that going.
     pub(crate) keep: bool,
     /// Only where nobody used it for this long.
     pub(crate) unused: Option<Duration>,
@@ -190,9 +190,15 @@ impl Owner {
             return Err(Stays::for_now("Its files changed not long ago."));
         }
         put_away::others_work(git, &tree.root, &survey).await?;
-        // (Whoever deleted its last session let go of what was in it then, not of what came since.)
-        let let_go = tree.let_go.map(|at| SystemTime::UNIX_EPOCH + Duration::from_millis(at + 1));
-        let keep = rule.keep || let_go.is_none_or(|at| survey.newest > at || put_away::last_moved(&state).is_none_or(|moved| moved > at));
+        // (After it was looked through: whatever changes from here on is another, or found below.)
+        let goes = match (&tree.named, &tree.mark) {
+            (Some(named), Some(mark)) if !rule.keep && tree.taken_over != Some(true) => {
+                *named == put_away::as_is(git, &tree.root, &state, &survey, mark).await?
+                    // (No question names commits that only its own history has.)
+                    && put_away::unnamed(git, &tree.root, &state).await?.is_empty()
+            }
+            _ => false,
+        };
 
         let id = new_id()?;
         let moving = Moving {
@@ -207,7 +213,7 @@ impl Owner {
         change(&self.home, |records| records.moving.push(noted)).await.map_err(|_| unread(()))?;
         self.at(Step::Noted).await;
         let wanted = || closed.wanted();
-        let gone = match self.take(git, &tree, &moving, &state, &survey, (keep, !rule.keep), &wanted).await {
+        let gone = match self.take(git, &tree, &moving, &state, &survey, !goes, &wanted).await {
             Ok(gone) => gone,
             Err(stays) => {
                 self.undo(&moving).await;
@@ -223,7 +229,7 @@ impl Owner {
     }
 
     /// Everything until the records say it's put away. Any refusal is undone by the caller. `keep`:
-    /// whether what's in it is kept, though (`alone`) no session goes on in it.
+    /// whether what's in it is kept.
     #[allow(clippy::too_many_arguments)]
     async fn take(
         &self,
@@ -232,7 +238,7 @@ impl Owner {
         moving: &Moving,
         state: &State,
         survey: &Survey,
-        (keep, alone): (bool, bool),
+        keep: bool,
         wanted: &(dyn Fn() -> bool + Sync),
     ) -> Result<Moving, Stays> {
         let still = || if wanted() { Err(Stays::for_now("Its session goes on.")) } else { Ok(()) };
@@ -272,7 +278,7 @@ impl Owner {
                     id: Some(end.id.clone()),
                     at: Some(kuvo_store::now_ms_u64()),
                     bytes: Some(bytes),
-                    alone: alone.then_some(true),
+                    alone_since: None,
                 });
             }
             records.over(&end);
@@ -334,6 +340,9 @@ impl Owner {
             let records = read(&self.home).map_err(|_| unread(()))?;
             let here = records.worktrees.iter().any(|tree| tree.root == root);
             let moving = records.moving.iter().find(|moving| here && moving.to == To::Away && moving.root == root).cloned();
+            if here && moving.is_none() && !records.all_read("moving") && left_empty(root) {
+                return Err(unread(()));
+            }
             Ok(moving.map(|moving| (records, moving)))
         };
         if let Some((records, moving)) = halfway()? {
@@ -374,6 +383,7 @@ impl Owner {
         change(&self.home, |records| {
             for tree in records.worktrees.iter_mut().filter(|tree| &tree.root == root) {
                 tree.mark = Some(noted.clone());
+                tree.taken_over = Some(true);
             }
         })
         .await
@@ -386,7 +396,7 @@ impl Owner {
         let _ = put_away::forget(&self.home, id);
     }
 
-    /// What was kept of one whose last session is gone goes. (Never its branch.)
+    /// What was kept of it goes. (Never its branch.)
     pub(super) async fn forget(&self, saved: &Saved) {
         match (&saved.id, &saved.snapshot) {
             (Some(id), _) => self.drop_kept(&saved.tree.project, &saved.tree.root, id).await,
@@ -430,7 +440,7 @@ impl Owner {
         let _ = change(&self.home, |records| records.over(moving)).await;
     }
 
-    /// A worktree whose folder is gone or empty. With a session it comes back as its last commit.
+    /// A worktree whose folder is gone or empty. It can come back as its last commit.
     async fn tidy_leftover(&self, tree: &Tree, has_session: bool) -> Result<(), Stays> {
         // (Its disk isn't connected, say. With no session left, nobody misses its project either.)
         if !tree.root.parent().is_some_and(Path::is_dir) || has_session && !tree.project.is_dir() {
@@ -473,9 +483,9 @@ impl Owner {
         let mark = saved.mark.clone();
         change(&self.home, move |records| {
             records.let_go(&saved);
-            if has_session && let Some(head) = head {
+            if let Some(head) = head {
                 let at = Some(kuvo_store::now_ms_u64());
-                records.restorable.push(Saved { tree: saved, head, snapshot: None, id: None, at, bytes: Some(0), alone: None });
+                records.restorable.push(Saved { tree: saved, head, snapshot: None, id: None, at, bytes: Some(0), alone_since: None });
             }
         })
         .await
@@ -505,6 +515,8 @@ impl Owner {
         match moving.to {
             To::Gone => self.finish(moving).await,
             To::Away if away => self.finish(moving).await,
+            // (It can be put away in a row that can't be read: then what was kept is all there is.)
+            To::Away if !records.all_read("restorable") && not_there(&moving.aside) => {}
             To::Away => self.undo(moving).await,
             To::Back => {
                 let git = Git { low: false };
@@ -631,7 +643,8 @@ impl Owner {
         tree.prefix = None;
         tree.used = Some(false);
         tree.mark = Some(moving.id.clone());
-        tree.let_go = None;
+        tree.taken_over = None;
+        tree.named = None;
         tree.restored = Some(true);
         let on = git.text(&tree.root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await.ok();
         let off = on.is_none() && saved.tree.detached != Some(true);

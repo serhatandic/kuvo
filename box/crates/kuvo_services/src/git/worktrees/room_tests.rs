@@ -154,17 +154,36 @@ impl Here {
         self.agents.rows.lock().unwrap().push(json!({"id":id,"title":"One","location":{"directory":folder},"time":{"created":1,"updated":used,"activity":used}}));
     }
 
-    /// The person deletes its last session now, as the engine notes it.
+    /// The person deletes its last session now, after a question that named what's in its worktree, as
+    /// the engine writes it down.
     async fn lets_go(&self) {
         // (A sweep saw it in use before: from then on it goes with its last session.)
         self.sweep().await;
         self.agents.rows.lock().unwrap().clear();
-        let now = Some(kuvo_store::now_ms_u64());
+        use kuvo_engine::WorktreeGit;
+        let mark = self.records().worktrees.first().and_then(|tree| tree.mark.clone()).unwrap_or_default();
+        let named = super::Git.as_is(&self.project, &self.root, &mark).await;
         let noted = change(self.home.path(), |records| {
-            records.worktrees.iter_mut().for_each(|tree| tree.let_go = now);
-            records.restorable.iter_mut().for_each(|saved| saved.tree.let_go = now);
+            records.worktrees.iter_mut().for_each(|tree| tree.named = named.clone());
+            records.restorable.iter_mut().for_each(|saved| saved.tree.named = saved.id.clone());
         });
         assert!(noted.await.is_ok());
+    }
+
+    /// `days` go by with no session in it, and it's swept.
+    async fn alone_for(&self, days: u64) {
+        let aged = change(self.home.path(), |records| {
+            for saved in &mut records.restorable {
+                saved.alone_since = saved.alone_since.map(|since| since - days * 86_400_000);
+            }
+        });
+        assert!(aged.await.is_ok());
+        self.sweep().await;
+    }
+
+    /// Put away with its last session gone, whenever that was.
+    async fn away_alone(&self) -> Result<u64, String> {
+        self.away_as(Rule { keep: false, unused: None, or_merged: false, now: SystemTime::now(), low: false }).await
     }
 
     async fn sweep(&self) {
@@ -774,10 +793,13 @@ async fn an_empty_leftover_goes_and_with_a_session_comes_back_as_its_last_commit
     assert_eq!(git_in(&here.root, &["rev-parse", "HEAD"]), head);
     assert!(here.told("ses_one").unwrap().contains("wasn't committed isn't there"));
 
-    // Without one, only its record goes; its branch never does.
+    // Without one, its last commit is remembered for a week; its branch never goes.
     std::fs::remove_dir_all(&here.root).unwrap();
     here.agents.rows.lock().unwrap().clear();
     here.away().await.unwrap();
+    here.sweep().await;
+    assert_eq!(here.records().restorable.len(), 1);
+    here.alone_for(7).await;
     assert!(here.records().restorable.is_empty());
     assert!(here.refs().contains("refs/heads/kuvo/one"));
     // Its disk not connected is no leftover.
@@ -794,10 +816,6 @@ async fn deleting_the_last_session_takes_what_was_kept_but_never_a_branch() {
     work(&here.root);
     here.away().await.unwrap();
     assert!(here.refs().contains("refs/kuvo/worktrees/one-"));
-    here.agents.rows.lock().unwrap().clear();
-    // A session gone without the person deleting it lets go of nothing.
-    here.sweep().await;
-    assert_eq!(here.records().restorable.len(), 1);
     here.lets_go().await;
     here.sweep().await;
     here.assert_settled();
@@ -938,6 +956,9 @@ async fn a_session_is_found_by_any_name_of_its_folder() {
     let through = link.path().join("trees");
     symlink(here.root.parent().unwrap(), &through).unwrap();
     let mut names = vec![through.join("one"), through.join("one/web")];
+    // (It leads nowhere once the worktree is put away.)
+    symlink(&here.root, link.path().join("straight")).unwrap();
+    names.push(link.path().join("straight"));
     let capitals = here.root.with_file_name("ONE");
     if capitals.exists() {
         names.push(capitals);
@@ -1057,13 +1078,23 @@ async fn one_from_before_there_were_marks_goes_only_where_its_known_to_be_kuvos(
     let rows = here.owner.engine.worktree_sessions().await.unwrap();
     let said = here.owner.put_away(&own.join("not"), &rows, rule(false)).await.unwrap_err();
     assert_eq!(said.why, "Kuvo can’t tell whether it made it.");
-    // A sweep marks the one that's known: it's Kuvo's from then on, also once its session is gone.
+    // A sweep marks the one that's known: it can be put away from then on, also once its session is gone.
     here.sweep().await;
     let mark = |name: &str| here.records().worktrees.iter().find(|tree| tree.root.ends_with(name)).unwrap().mark.clone();
     assert!(mark("known").is_some() && mark("not").is_none());
     here.agents.rows.lock().unwrap().clear();
-    here.owner.put_away(&own.join("known"), &[], rule(false)).await.unwrap();
-    assert!(!own.join("known").exists() && own.join("not").exists());
+    // It can still be someone's own, made where Kuvo's was: whatever was agreed to, it's kept.
+    use kuvo_engine::WorktreeGit;
+    let known = own.join("known");
+    write(&known.join("theirs.txt"), "theirs\n");
+    let named = super::Git.as_is(&here.project, &known, &mark("known").unwrap()).await;
+    assert!(named.is_some());
+    let agreed = change(here.home.path(), |records| records.worktrees.iter_mut().for_each(|tree| tree.named = named.clone()));
+    assert!(agreed.await.is_ok());
+    here.owner.put_away(&known, &[], rule(false)).await.unwrap();
+    assert!(!known.exists() && own.join("not").exists());
+    here.go_on(&known).await.unwrap();
+    assert_eq!(std::fs::read_to_string(known.join("theirs.txt")).unwrap(), "theirs\n");
 }
 
 /// Back at its place, it can still be lost to a power cut: what was kept stays a week longer.
@@ -1104,9 +1135,10 @@ async fn what_changed_after_its_last_session_was_deleted_is_kept() {
     here.assert_settled();
 
     type Change = fn(&Path);
-    let changes: [(&str, Change); 3] = [
+    let changes: [(&str, Change); 4] = [
         ("a file", |root| write(&root.join("notes/today.txt"), "mine\nand more\n")),
         ("its permissions", |root| std::fs::set_permissions(root.join("run.sh"), std::fs::Permissions::from_mode(0o700)).unwrap()),
+        ("only staged", |root| drop(git_in(root, &["add", "code.txt"]))),
         ("a commit", |root| drop(git_in(root, &["commit", "-q", "--allow-empty", "-m", "more"]))),
     ];
     for (what, change_it) in changes {
@@ -1123,14 +1155,116 @@ async fn what_changed_after_its_last_session_was_deleted_is_kept() {
         sleep.wait().unwrap();
         here.sweep().await;
         assert!(!here.root.exists(), "{what}");
-        assert_eq!(here.records().restorable[0].alone, Some(true), "{what}");
-        // No later sweep takes it either, and it can come back.
+        // No sweep takes it for a week either, and it can come back.
         here.sweep().await;
+        here.alone_for(6).await;
+        assert_eq!(here.records().restorable.len(), 1, "{what}");
         here.go_on(&here.root).await.unwrap();
         assert_eq!(whole(&here.root), before, "{what}");
         here.sweep().await;
         assert!(here.root.exists(), "{what}: not at once again");
     }
+}
+
+/// Its last session is gone and no question named what's in it (two that shared it were deleted at
+/// once, each question naming the other): it's put away as any other, and what was kept stays a week.
+#[tokio::test]
+async fn what_no_question_named_is_kept_for_a_week() {
+    let here = Here::new().await;
+    work(&here.root);
+    let before = whole(&here.root);
+    here.sweep().await;
+    here.agents.rows.lock().unwrap().clear();
+    here.sweep().await;
+    assert!(here.root.exists(), "not at once");
+    here.away_alone().await.unwrap();
+    here.sweep().await;
+    here.alone_for(6).await;
+    // Someone goes on in it, and the week starts again after them.
+    here.session("ses_two", &here.root, 0);
+    here.sweep().await;
+    here.agents.rows.lock().unwrap().clear();
+    here.sweep().await;
+    here.alone_for(6).await;
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(whole(&here.root), before);
+
+    here.away_alone().await.unwrap();
+    here.sweep().await;
+    here.alone_for(7).await;
+    assert!(here.records().restorable.is_empty());
+    here.assert_settled();
+    assert!(here.refs().contains("refs/heads/kuvo/one"));
+}
+
+/// What was agreed to counts for the last session there was then, not for one that came after.
+#[tokio::test]
+async fn whats_agreed_is_over_once_a_session_goes_on_in_it() {
+    let here = Here::new().await;
+    work(&here.root);
+    here.lets_go().await;
+    here.session("ses_two", &here.root, 0);
+    here.sweep().await;
+    here.agents.rows.lock().unwrap().clear();
+    here.away_alone().await.unwrap();
+    assert_eq!(here.records().restorable.len(), 1);
+}
+
+/// Commits made and undone are only in its own history: the question names none, so they're kept.
+#[tokio::test]
+async fn commits_only_its_history_has_are_kept_though_all_else_may_go() {
+    let here = Here::new().await;
+    git_in(&here.root, &["commit", "-q", "--allow-empty", "-m", "undone"]);
+    let undone = git_in(&here.root, &["rev-parse", "HEAD"]);
+    git_in(&here.root, &["reset", "-q", "--hard", "HEAD~1"]);
+    here.lets_go().await;
+    here.sweep().await;
+    assert!(!here.root.exists());
+    let kept = here.records().restorable[0].snapshot.clone().unwrap();
+    assert!(git_in(&here.project, &["rev-list", &kept]).contains(undone.trim()));
+}
+
+/// Kuvo stopped as its folder was set aside, and its last session is deleted before that's put right:
+/// the question found no folder and named nothing.
+#[tokio::test]
+async fn one_set_aside_as_its_last_session_was_deleted_is_kept() {
+    let mut here = Here::new().await;
+    work(&here.root);
+    let before = whole(&here.root);
+    here.sweep().await;
+    at_step(&here, Step::Renamed, async |_| {}).await;
+    here.restarted();
+    here.lets_go().await;
+    assert!(here.records().worktrees[0].named.is_none());
+    here.owner.recover().await;
+    here.away_alone().await.unwrap();
+    here.sweep().await;
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(whole(&here.root), before);
+}
+
+/// Put away, but the row that says so can't be read when Kuvo takes up what a stop left: it isn't
+/// taken for absent, and what was kept stays.
+#[tokio::test]
+async fn whats_kept_stays_while_its_row_cant_be_read() {
+    let mut here = Here::new().await;
+    work(&here.root);
+    let before = whole(&here.root);
+    at_step(&here, Step::Deleted, async |_| {}).await;
+    let file = here.home.path().join("box/worktrees.json");
+    let good = std::fs::read(&file).unwrap();
+    let mut bad: Value = serde_json::from_slice(&good).unwrap();
+    bad["restorable"][0]["head"] = json!(7);
+    std::fs::write(&file, bad.to_string()).unwrap();
+    here.restarted();
+    here.owner.recover().await;
+    assert!(here.refs().contains("refs/kuvo/worktrees/one-"));
+    // An older or newer Kuvo that can read it has all of it.
+    std::fs::write(&file, good).unwrap();
+    here.restarted();
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(whole(&here.root), before);
+    here.assert_settled();
 }
 
 /// `out` can be anyone's: it's left out only where a tool's own file in it says what it is.
@@ -1172,7 +1306,11 @@ async fn work_in_another_repository_that_git_ignores_keeps_it_here() {
         git_in(&inner, &["stash", "drop", "-q"]);
         git_in(&inner, &["commit", "-q", "--allow-empty", "-m", "mine"]);
         stays(&here, own).await;
+        // Only a tag has it, and no remote has that.
+        git_in(&inner, &["tag", "mine"]);
         git_in(&inner, &["reset", "-q", "--hard", "origin/HEAD"]);
+        stays(&here, own).await;
+        git_in(&inner, &["tag", "-d", "mine"]);
     }
     here.away().await.unwrap();
     here.go_on(&here.root).await.unwrap();

@@ -151,7 +151,7 @@ async fn commit(git: Git, root: &Path, to: &Path, state: &State) -> Result<Kept,
 }
 
 /// The commits only the worktree's own history (its reflog) still names, at most the last 200.
-async fn unnamed(git: Git, root: &Path, state: &State) -> Result<Vec<String>, Stays> {
+pub(crate) async fn unnamed(git: Git, root: &Path, state: &State) -> Result<Vec<String>, Stays> {
     let log = match fs::read_to_string(state.gitdir.join("logs/HEAD")) {
         Ok(log) => log,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),

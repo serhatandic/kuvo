@@ -172,19 +172,27 @@ impl Place {
     }
 }
 
-/// `path` with its links resolved, also where its last parts aren't there (put away, or not yet made).
+/// `path` with its links resolved, also where its last parts aren't there (put away, or not yet
+/// made), and where a link leads to one that isn't.
 pub fn real(path: &Path) -> PathBuf {
     let mut missing = Vec::new();
-    let mut at = path;
+    let mut at = path.to_owned();
+    // (Links that lead to each other never end.)
+    let mut links = 0;
     loop {
-        if let Ok(found) = std::fs::canonicalize(at) {
+        if let Ok(found) = std::fs::canonicalize(&at) {
             return missing.iter().rev().fold(found, |path, name| path.join(name));
         }
         let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else {
             return path.to_owned();
         };
-        missing.push(name);
-        at = parent;
+        if links < 40 && let Ok(to) = std::fs::read_link(&at) {
+            links += 1;
+            at = parent.join(to);
+            continue;
+        }
+        missing.push(name.to_owned());
+        at = parent.to_owned();
     }
 }
 
@@ -245,6 +253,11 @@ mod tests {
         std::fs::create_dir(home.path().join("trees")).unwrap();
         std::os::unix::fs::symlink(home.path().join("trees"), home.path().join("link")).unwrap();
         assert_eq!(real(&home.path().join("link/away/web")), real(&home.path().join("trees/away/web")));
+        // Also by a link straight to it, which leads nowhere now.
+        std::os::unix::fs::symlink("trees/away", home.path().join("straight")).unwrap();
+        assert_eq!(real(&home.path().join("straight/web")), real(&home.path().join("trees/away/web")));
+        std::os::unix::fs::symlink("round", home.path().join("round")).unwrap();
+        real(&home.path().join("round/web"));
     }
 
     #[cfg(unix)]

@@ -25,6 +25,14 @@ pub trait WorktreeGit: Send + Sync {
         &'a self,
         project: &'a Path,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>;
+    /// The worktree of `project` at `root`, exactly as it is, in one word that's another once anything
+    /// in it changed. None where it isn't the one Kuvo marked with `mark`, or can't be told.
+    fn as_is<'a>(
+        &'a self,
+        project: &'a Path,
+        root: &'a Path,
+        mark: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;
     /// What a person can have written in the worktree at `root` that Git ignores (`.env`, notes),
     /// by its first name there.
     fn beside<'a>(&'a self, root: &'a Path) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>>;
@@ -122,6 +130,9 @@ pub(crate) struct Worktree {
     /// an older Kuvo put away, which kept something only where there were changes).
     pub(crate) head: Option<String>,
     pub(crate) id: Option<String>,
+    mark: Option<String>,
+    #[serde(rename = "takenOver")]
+    taken_over: Option<bool>,
     #[serde(skip)]
     place: std::sync::OnceLock<Place>,
 }
@@ -129,6 +140,11 @@ pub(crate) struct Worktree {
 impl Worktree {
     fn folder(&self) -> &str {
         self.folder.as_deref().unwrap_or(&self.root)
+    }
+
+    /// Kuvo's mark, where Kuvo surely made what's in its folder.
+    pub(crate) fn mark(&self) -> Option<&str> {
+        self.mark.as_deref().filter(|_| self.taken_over != Some(true))
     }
 
     /// Its folder as sessions' are compared with it.
@@ -311,9 +327,11 @@ impl Engine {
         conversations(inventory)
     }
 
-    /// The person deletes the sessions `going`, which work in `folder`. Where they're the last ones
-    /// there, its worktree is told when: what's in it goes too, but not what changed after that.
-    pub(crate) async fn lets_go(&self, going: &[&str], folder: &str) {
+    /// The person deletes the sessions `going`, which work in `folder`, as a question that named what
+    /// goes with them (`named`) was answered. Where they're the last ones there, that's written down
+    /// with its worktree: exactly that may go. Without it, all that's in it is kept for a while.
+    pub(crate) async fn lets_go(&self, going: &[&str], folder: &str, named: Option<&str>) {
+        let Some(named) = named.map(str::to_owned) else { return };
         let Ok(records) = read(&self.home).await else { return };
         let Some((tree, _)) = records.at(folder) else { return };
         let Ok(rows) = self.worktree_sessions().await else { return };
@@ -321,17 +339,16 @@ impl Engine {
             return;
         }
         let root = tree.root.clone();
-        let now = kuvo_store::now_ms_u64();
         let noted = crate::start_session::change_records(self, move |record| {
             for kind in ["worktrees", "restorable"] {
                 for row in record[kind].as_array_mut().into_iter().flatten().filter(|row| row["root"] == root.as_str()) {
-                    row["letGo"] = now.into();
+                    row["named"] = named.as_str().into();
                 }
             }
             Ok(())
         });
         if let Err(error) = noted.await {
-            eprintln!("A worktree wasn't told that its session is deleted, so it's kept: {error}");
+            eprintln!("It couldn't be written down that a worktree may go, so it's kept for a week: {error}");
         }
     }
 

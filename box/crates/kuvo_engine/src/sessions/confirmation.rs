@@ -23,6 +23,11 @@ pub(super) struct Confirmation {
     title: String,
     message: String,
     label: &'static str,
+    /// The worktree that goes with it, exactly as it is now (`WorktreeGit::as_is`, or what was kept
+    /// of it): sent back with the answer, only that goes for good. None where the words don't name
+    /// all that would: it's kept for a week then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    named: Option<String>,
 }
 
 /// What deleting several sessions asks first, and each one as it was read where that was asked for.
@@ -95,12 +100,14 @@ struct Only {
     loose: bool,
     /// What someone can have written there that Git ignores (`.env`, notes).
     beside: BTreeSet<String>,
+    /// All of it as it is, for the answer to name.
+    as_is: Option<String>,
 }
 
 impl Only {
     fn with(mut self, other: Self) -> Self {
         self.beside.extend(other.beside);
-        Self { uncommitted: self.uncommitted || other.uncommitted, loose: self.loose || other.loose, beside: self.beside }
+        Self { uncommitted: self.uncommitted || other.uncommitted, loose: self.loose || other.loose, beside: self.beside, as_is: other.as_is }
     }
 
     fn nothing(&self) -> bool {
@@ -128,14 +135,20 @@ impl Only {
         crate::start_session::git(Path::new(folder), &only).await.is_some_and(|commit| !commit.is_empty())
     }
 
-    async fn live(engine: &Engine, root: &str) -> Self {
+    async fn live(engine: &Engine, tree: &worktree_notes::Worktree) -> Self {
+        let root = &tree.root;
+        // (First: what changes after it isn't in the words below, and makes it another.)
+        let as_is = match (&engine.worktree_git, tree.mark()) {
+            (Some(git), Some(mark)) => git.as_is(Path::new(&tree.project), Path::new(root), mark).await,
+            _ => None,
+        };
         let status = ["status", "--porcelain", "--untracked-files=normal"];
         let status = crate::start_session::git(Path::new(root), &status).await;
         let beside = match &engine.worktree_git {
             Some(git) => git.beside(Path::new(root)).await.into_iter().collect(),
             None => BTreeSet::new(),
         };
-        Self { uncommitted: status.is_none_or(|status| !status.is_empty()), loose: Self::loose(root, "HEAD").await, beside }
+        Self { uncommitted: status.is_none_or(|status| !status.is_empty()), loose: Self::loose(root, "HEAD").await, beside, as_is }
     }
 
     /// Of one put away.
@@ -153,7 +166,7 @@ impl Only {
             Some(git) => git.kept_beside(&engine.home, Path::new(&tree.project), id, snapshot).await.into_iter().collect(),
             None => BTreeSet::new(),
         };
-        Self { uncommitted: !same, loose: Self::loose(&tree.project, head).await, beside }
+        Self { uncommitted: !same, loose: Self::loose(&tree.project, head).await, beside, as_is: Some(id.clone()) }
     }
 
     /// Of every worktree `sessions` are in, several at a time: there can be a hundred.
@@ -164,7 +177,7 @@ impl Only {
                 async move {
                     let only = match at {
                         Location::Removed => Self::kept(engine, tree).await,
-                        Location::Live if Path::new(&tree.root).exists() => Self::live(engine, &tree.root).await,
+                        Location::Live if Path::new(&tree.root).exists() => Self::live(engine, tree).await,
                         Location::Live => Self::default(),
                     };
                     (tree.root.clone(), only)
@@ -371,9 +384,12 @@ fn describe(
         message.push_str(UNDO);
         (format!("Delete {count} sessions?"), message)
     };
+    // (Several are answered one by one.)
+    let named = if deleting.len() == 1 { worktrees.lost.as_is.or(worktrees.kept_lost.as_is) } else { None };
     Confirmation {
         title,
         message,
         label: "Delete",
+        named,
     }
 }

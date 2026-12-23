@@ -131,8 +131,9 @@ fn is_cache(folder: &Path) -> bool {
         .is_ok_and(|()| &start == b"Signature: 8a477f597d28d172789f06886806bc55")
 }
 
-/// Everything in the worktree at `root`. Refused where it holds what can't be kept.
-pub(super) fn walk(root: &Path, names: &Ignored, now: SystemTime) -> Result<Survey, Stays> {
+/// Everything in the worktree at `root`. Refused where it holds what can't be kept. `whole`: what's
+/// left out is looked through too, for its size and its last change.
+pub(super) fn walk(root: &Path, names: &Ignored, now: SystemTime, whole: bool) -> Result<Survey, Stays> {
     let top = fs::symlink_metadata(root).map_err(|error| Stays::failed(root, &error))?;
     if !top.is_dir() {
         return Err(Stays::until_changed("Its folder is a link to another one."));
@@ -164,8 +165,8 @@ pub(super) fn walk(root: &Path, names: &Ignored, now: SystemTime) -> Result<Surv
             let ignored = all_ignored || names.0.contains(&place);
             // (An ignored repository is kept whole, as the files it is. A `.git` that's a file leads
             // to one elsewhere, which could change meanwhile.)
-            let whole = ignored && info.is_dir() && skipped.is_none();
-            if is_git && !own && !whole && skipped != Some(LeftOut::Packages) {
+            let kept_whole = ignored && info.is_dir() && skipped.is_none();
+            if is_git && !own && !kept_whole && skipped != Some(LeftOut::Packages) {
                 let inside = place.parent().unwrap_or(&place).display();
                 return Err(Stays::until_changed(format!("There’s another Git repository in it, at “{inside}”.")));
             }
@@ -197,7 +198,7 @@ pub(super) fn walk(root: &Path, names: &Ignored, now: SystemTime) -> Result<Surv
             if skipped.is_none() {
                 found.entries.insert(place.clone(), described(&info));
             }
-            if info.is_dir() {
+            if info.is_dir() && (whole || skipped.is_none()) {
                 folders.push((place, ignored, skipped));
             }
         }
@@ -343,11 +344,10 @@ pub(crate) async fn others_work(git: Git, root: &Path, survey: &Survey) -> Resul
             return Err(Stays::until_changed("There are more Git repositories in it than Kuvo looks through."));
         }
         let at = root.join(place);
-        // (Changes, commits it pushed nowhere, and what was stashed.)
+        // (Changes, and whatever a branch, a tag or its stash holds that no remote has.)
         for args in [
             &["status", "--porcelain", "--untracked-files=normal"][..],
-            &["rev-list", "--max-count=1", "HEAD", "--branches", "--not", "--remotes", "--tags"],
-            &["for-each-ref", "--count=1", "refs/stash"],
+            &["rev-list", "--max-count=1", "HEAD", "--all", "--not", "--remotes"],
         ] {
             match git.own(&at, args).await {
                 Ok(found) if found.is_empty() => {}
@@ -359,10 +359,29 @@ pub(crate) async fn others_work(git: Git, root: &Path, survey: &Survey) -> Resul
     Ok(())
 }
 
-/// The last change to where the worktree's own history stands.
-pub(crate) fn last_moved(state: &State) -> Option<SystemTime> {
-    let at = |name: &str| fs::metadata(state.gitdir.join(name)).and_then(|info| info.modified()).ok();
-    at("HEAD").max(at("logs/HEAD"))
+/// The worktree Kuvo marked with `mark`, exactly as it is, in one word: another word once anything
+/// in it changed, was staged or committed. (Not what's left out: that's nobody's work.)
+pub(crate) async fn as_is(git: Git, root: &Path, state: &State, survey: &Survey, mark: &str) -> Result<String, Stays> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(format!("{mark}\n{}\n{:?}\n", state.head, state.on));
+    hash.update(git.own(root, &["ls-files", "--stage", "-z"]).await.map_err(|_| unread())?);
+    for entry in &survey.entries {
+        hash.update(format!("{entry:?}\n"));
+    }
+    Ok(hex::encode(hash.finalize()))
+}
+
+/// The same, for whoever asks the person about it. None where it isn't the one Kuvo marked, or
+/// can't be looked through.
+pub(crate) async fn seen_as_is(project: &Path, root: &Path, mark: &str) -> Option<String> {
+    let git = Git { low: false };
+    let state = state(git, project, root).await.ok()?;
+    if kuvo_engine::mark(&state.gitdir).ok()?.as_deref() != Some(mark) {
+        return None;
+    }
+    let survey = looked(git, root, SystemTime::now(), false).await.ok()?;
+    as_is(git, root, &state, &survey, mark).await.ok()
 }
 
 /// What tools write beside a person's own files: never named as theirs.
@@ -497,7 +516,11 @@ fn underway(gitdir: &Path) -> Result<(), Stays> {
 
 /// What's in the worktree at `root`, `now`.
 pub(crate) async fn survey(git: Git, root: &Path, now: SystemTime) -> Result<Survey, Stays> {
+    looked(git, root, now, true).await
+}
+
+async fn looked(git: Git, root: &Path, now: SystemTime, whole: bool) -> Result<Survey, Stays> {
     let ignored = Ignored::read(git, root).await?;
     let root = root.to_owned();
-    super::on_own_thread(git.low, move || walk(&root, &ignored, now)).await.map_err(|_| unread())?
+    super::on_own_thread(git.low, move || walk(&root, &ignored, now, whole)).await.map_err(|_| unread())?
 }

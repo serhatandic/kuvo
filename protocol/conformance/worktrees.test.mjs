@@ -128,7 +128,11 @@ test("the first worktree leaves staged files alone, followers see it and its las
     assert.ok(records().worktrees[0].mark);
     for (const told of [tree, visible.worktrees[0]]) assert.equal("mark" in told, false);
     write(path.join(tree.root, "draft.txt"), "No session will use this\n");
-    const removed = await request(record, "DELETE", "kuvo/sessions/" + id, undefined, { "x-kuvo-from": "app" }, 30000);
+    // The answer sends back what the question named of its worktree: just that goes for good.
+    const { json: menu } = await request(record, "GET", `kuvo/sessions/${id}/actions`, undefined, { "x-kuvo-from": "app" });
+    const { confirm } = menu.actions.find(action => action.id === "delete");
+    assert.equal(confirm.message, "Its worktree and changes that weren’t committed are deleted too.");
+    const removed = await request(record, "DELETE", "kuvo/sessions/" + id, { named: confirm.named }, { "x-kuvo-from": "app" }, 30000);
     assert.equal(removed.status, 200, removed.text);
     await until(() => !fs.existsSync(tree.root) && records().worktrees.length === 0 && records().restorable.length === 0, "the deleted session's worktree to be removed");
     // (Its branch stays: Kuvo deletes none. "+": Git still has the worktree it's checked out in.)
@@ -138,6 +142,35 @@ test("the first worktree leaves staged files alone, followers see it and its las
     assert.deepEqual(visible.worktrees, []);
     assert.equal(fs.readFileSync(path.join(project, "staged.txt"), "utf8"), "Staged before first commit\n");
   } finally { line.close(); }
+});
+
+test("two sessions that share a worktree, deleted at once, let nothing in it go", { timeout: 60000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const here = await computer("shared-worktree-deleted");
+  const env = isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
+  const project = path.join(here.home, "project");
+  write(path.join(project, "file"), "Fixture\n");
+  git(env, project, "init", "-q");
+  git(env, project, "add", "file");
+  git(env, project, "commit", "-qm", "Fixture");
+  const record = await here.start().ready();
+  const ask = (method, route, body) => request(record, method, route, body, { "x-kuvo-from": "app" }, 30000);
+  const tree = (await ask("POST", "kuvo/worktrees", { project })).json;
+  const records = () => JSON.parse(fs.readFileSync(path.join(here.home, "box/worktrees.json"), "utf8"));
+  const begin = async () => (await ask("POST", "kuvo/sessions", { folder: tree.root, model: { providerID: "grok-cli", id: "acp-test" } })).json.session;
+  const both = [await begin(), await begin()];
+  write(path.join(tree.root, "draft.txt"), "Mine\n");
+  const question = async id => (await ask("GET", `kuvo/sessions/${id}/actions`)).json.actions.find(action => action.id === "delete").confirm;
+  // Each question sees the other session, so neither names what's in it.
+  const asked = await Promise.all(both.map(question));
+  for (const confirm of asked) assert.deepEqual([confirm.message, confirm.named], ["This can’t be undone.", undefined]);
+  const gone = await Promise.all(both.map((id, at) => ask("DELETE", "kuvo/sessions/" + id, { named: asked[at].named })));
+  assert.deepEqual(gone.map(reply => reply.status), [200, 200]);
+  const [left] = records().worktrees;
+  assert.equal(left.root, tree.root);
+  assert.equal(left.named, undefined);
+  assert.equal(fs.readFileSync(path.join(tree.root, "draft.txt"), "utf8"), "Mine\n");
 });
 
 test("worktree records written by a newer version are refused without changes", async t => {
