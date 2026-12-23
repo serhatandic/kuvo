@@ -193,6 +193,10 @@ impl Home {
         if sends {
             home.ask_usage_note(cx);
         }
+        // Whether you're at this computer, for its own Kuvo.
+        if live && let Some(nearest) = boxes.nearest().filter(BoxClient::here) {
+            crate::at_computer::start(nearest);
+        }
         // Links opened in the app (`kuvo-code://open`: the menu bar's Kuvo Helper opens its
         // computers and their sessions so), shown as a notification clicked would show them,
         // those from before the window was there first.

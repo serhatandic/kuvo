@@ -10,6 +10,8 @@ use serde_json::{Map, Value, json};
 
 pub const MODEL: &str = "model";
 pub const SUBAGENT_MODEL: &str = "subagentModel";
+/// The model that suggests what to write next. None: nothing is suggested.
+pub const SUGGESTION_MODEL: &str = "suggestionModel";
 /// The coding agent a new session starts on where no model is chosen.
 pub const AGENT: &str = "agent";
 pub const THINKING: &str = "thinking";
@@ -124,7 +126,7 @@ pub fn checked(key: &str, value: &Value) -> Option<Value> {
         return fits.then(|| value.clone());
     }
     let fits = match key {
-        MODEL | SUBAGENT_MODEL => value.is_null() || text(value, 300) && value != "",
+        MODEL | SUBAGENT_MODEL | SUGGESTION_MODEL => value.is_null() || text(value, 300) && value != "",
         // (Empty is a choice of its own: branches start with nothing.)
         BRANCH_PREFIX => value.is_null() || text(value, 200),
         AGENT | THINKING => value.is_null() || text(value, 200) && value != "",
@@ -153,6 +155,7 @@ mod tests {
         for (key, good, bad) in [
             (MODEL, json!("anthropic/claude"), json!("")),
             (SUBAGENT_MODEL, Value::Null, json!(3)),
+            (SUGGESTION_MODEL, json!("codex-cli/gpt"), json!("")),
             (BRANCH_PREFIX, json!(""), json!("a\nb")),
             (SEARCH_ENGINE, json!("kagi"), json!("")),
             (OFFERS_TO_SAVE, json!(false), json!("no")),

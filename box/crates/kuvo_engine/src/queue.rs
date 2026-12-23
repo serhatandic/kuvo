@@ -20,7 +20,7 @@ use kuvo_protocol::routes::{
     post_kuvo_sessions_id_stop as stop,
 };
 use kuvo_server::{Access, JsonLine, Refusal, Registry, RouteCall, RouteReply};
-use kuvo_store::format;
+use kuvo_store::{format, message_origin};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -233,6 +233,18 @@ pub(crate) struct Prompt {
     pub metadata: Option<Value>,
 }
 
+impl Prompt {
+    /// Marks whose it is (`message_origin::mark_person`).
+    pub(crate) fn mark_person(&mut self, person: bool) {
+        let mut metadata = match self.metadata.take() {
+            Some(Value::Object(metadata)) => Some(metadata),
+            _ => None,
+        };
+        message_origin::mark_person(&mut metadata, person);
+        self.metadata = metadata.map(Value::Object);
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Inbox {
     pub(crate) id: String,
@@ -325,7 +337,10 @@ impl Inbox {
             .map(Vec::as_slice)
             && let Some(answer) = field["answer"].as_str()
         {
-            return (answer.to_owned(), None);
+            return (answer.to_owned(), self.passed_on_by());
+        }
+        if let Some(summary) = wake_summary(text, self.metadata()) {
+            return (summary, Some(crate::wake_port::WAKE_FROM.to_owned()));
         }
         if let Some(parts) = self.metadata().and_then(|data| data.pointer("/kuvo/parts"))
             && let Some(words) = parts["words"].as_str()
@@ -335,14 +350,22 @@ impl Inbox {
                 parts
                     .pointer("/mail/name")
                     .and_then(Value::as_str)
-                    .map(str::to_owned),
+                    .map(str::to_owned)
+                    .or_else(|| self.passed_on_by()),
             );
         }
         let parts = parts::read_parts(text);
         (
             parts.words.to_owned(),
-            parts.mail.map(|mail| mail.name.to_owned()),
+            parts.mail.map(|mail| mail.name.to_owned()).or_else(|| self.passed_on_by()),
         )
+    }
+
+    fn passed_on_by(&self) -> Option<String> {
+        if self.kind.as_deref() == Some("synthetic") {
+            return Some(KUVO.to_owned());
+        }
+        passed_on_by(self.text().unwrap_or_default(), self.metadata())
     }
 }
 
@@ -543,9 +566,17 @@ impl QueueStore {
         if row.payload_revision.is_some_and(|revision| revision != row.revision) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "The waiting message revision does not match its payload"));
         }
-        let prompt = self.read_payload(&row.id, row.payload_revision).await?;
+        let mut prompt = self.read_payload(&row.id, row.payload_revision).await?;
         if row.payload_revision.is_some() && prompt.is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "The committed waiting message payload is missing"));
+        }
+        // (Saved before messages were marked: it's marked now, by what its row and its text say.)
+        if let Some(prompt) = &mut prompt
+            && message_origin::persons_mark(prompt.metadata.as_ref()).is_none()
+        {
+            let person = row.from.as_deref().is_none_or(|from| from == crate::wake_port::ANSWER_FROM)
+                && message_origin::from_person(&prompt.text, prompt.metadata.as_ref());
+            prompt.mark_person(person);
         }
         Ok(prompt)
     }
@@ -677,6 +708,10 @@ impl QueueStore {
             return Ok(false);
         }
         let mut prompt = prompt.clone();
+        if message_origin::persons_mark(prompt.metadata.as_ref()).is_none() {
+            prompt.mark_person(false);
+        }
+        let from = from.or_else(|| passed_on_by(&prompt.text, prompt.metadata.as_ref()));
         if arriving {
             prompt.delivery = Delivery::Queue;
             prompt.send_now = false;
@@ -966,7 +1001,7 @@ impl Queue {
         self.order(inbox).into_iter().filter(|id| !open_edit(id)).min_by_key(|id| {
             // The first timer wakes the whole batch. A known result has none.
             inbox.iter().find(|item| item.id == *id && item.is_routine()).map(|item| {
-                item.metadata().and_then(|m| kuvo_store::message_origin::routine_deadline(&m["kuvo"]))
+                item.metadata().and_then(|m| message_origin::routine_deadline(&m["kuvo"]))
                     .unwrap_or(u64::MAX)
             })
         })
@@ -1134,6 +1169,21 @@ fn sender(text: &str, metadata: Option<&Value>) -> Option<String> {
     parts.pointer("/mail/session").and_then(Value::as_str).filter(|session| session.starts_with("ses_")).map(str::to_owned)
 }
 
+/// Who a message is from, where nothing names them.
+const KUVO: &str = "Kuvo";
+
+/// Who a message that isn't the person's is from; none for the person's own.
+fn passed_on_by(text: &str, metadata: Option<&Value>) -> Option<String> {
+    if message_origin::from_person(text, metadata) {
+        return None;
+    }
+    let kuvo = metadata.and_then(|metadata| metadata.get("kuvo")).unwrap_or(&Value::Null);
+    let named = [&kuvo["note"]["from"], &kuvo["parts"]["mail"]["name"]].into_iter().find_map(Value::as_str);
+    // (A lead answered its session's question.)
+    let answered = kuvo["questionAnswer"]["by"].is_string().then_some("Another agent");
+    Some(named.or(answered).unwrap_or(KUVO).to_owned())
+}
+
 /// Whether a message is the box's news of the conversation's sessions (`kuvo.note.sessions`).
 fn is_news(metadata: Option<&Value>) -> bool {
     let sessions = metadata.and_then(|metadata| metadata.pointer("/kuvo/note/sessions"));
@@ -1198,8 +1248,10 @@ async fn with_items(
                 .as_ref()
                 .and_then(|message| wake_summary(&message.text, message.metadata.as_ref()));
             let words = wake.as_deref().unwrap_or(&waiting.text);
+            let from = waiting.from.clone()
+                .or_else(|| payload.as_ref().and_then(|message| passed_on_by(&message.text, message.metadata.as_ref())));
             let mut item = json!({ "id": id, "words": words, "files": waiting.files,
-                "from": waiting.from, "on": "box", "delivery": delivery, "held": held });
+                "from": from, "on": "box", "delivery": delivery, "held": held });
             if waiting.revision > 0 {
                 item["revision"] = json!(waiting.revision);
             }
@@ -1221,14 +1273,6 @@ async fn with_items(
                 continue;
             }
             let (words, from) = item.shown();
-            let (words, from) = if from.is_none()
-                && let Some(summary) =
-                    wake_summary(item.text().unwrap_or_default(), item.metadata())
-            {
-                (summary, Some("Wake-up".to_owned()))
-            } else {
-                (words, from)
-            };
             let mut row = json!({ "id": id, "words": words, "files": file_names(item.files()),
                 "from": from, "on": "engine", "delivery": item.delivery, "held": held });
             if item.revision > 0 {
@@ -3191,10 +3235,7 @@ fn own_steer(item: &Value) -> bool {
     let text = item["payload"]["text"].as_str().unwrap_or_default();
     item["type"] == "user"
         && item["delivery"] == "steer"
-        && !item
-            .pointer("/payload/metadata/kuvo/note")
-            .is_some_and(Value::is_object)
-        && !kuvo_store::message_origin::has_automated_opening(text)
+        && message_origin::from_person(text, item.pointer("/payload/metadata"))
 }
 
 pub(crate) fn watch_limits(

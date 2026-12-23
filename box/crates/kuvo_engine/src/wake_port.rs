@@ -50,7 +50,7 @@ pub enum Delivered {
 }
 
 /// Who the message with an answer is from, as it shows.
-const ANSWER_FROM: &str = "Your answer";
+pub(crate) const ANSWER_FROM: &str = "Your answer";
 
 /// What the person answered to something a conversation asked, once the call that asked is over
 /// (`WakeEngine::tell_answer`): a project, a limit reset, a proposal, something from the Vault.
@@ -291,6 +291,7 @@ impl WakeEngine {
     /// taken once.
     pub async fn tell_answer(&self, answer: LateAnswer<'_>) -> Result<Delivered, Unreachable> {
         let mut kuvo = json!({
+            "person": true,
             "note": { "from": ANSWER_FROM, "line": answer.line },
             "answer": { "ask": answer.ask, "asked": answer.asked },
         });

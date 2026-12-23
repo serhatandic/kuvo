@@ -1,0 +1,249 @@
+//! The next prompt, suggested in the message box: when it shows and when something of yours comes
+//! first, what Tab, →, Escape and its key do, and that taking it moves nothing. Whether there's one
+//! is the box's to say; the stand-in box says it here, on the route the app follows. Keys and
+//! clicks go through the window.
+
+use std::time::{Duration, Instant};
+
+use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::composer::Composer;
+use kuvo::stand_in::{Replies, StandIn};
+use kuvo::workspace::Workspace;
+use kuvo_box::BoxClient;
+use kuvo_box::suggestion::Suggestion;
+use kuvo_ui::{Appearance, Theme};
+
+const NOW: f64 = 1_794_650_000_000.0;
+const SHORT: &str = "Make a shopping list for the risotto.";
+const LONG: &str = "Add the two missing tests for a card that expires during checkout and for one that’s declined twice, then run the whole checkout suite again.";
+
+/// `session` open, the keyboard in its composer. `live`: following the box, as the app does.
+fn open(cx: &mut TestAppContext, stand_in: StandIn, session: &str, live: bool) -> (Entity<Workspace>, Entity<Composer>, &'static mut VisualTestContext) {
+    if live {
+        // (Its follows run on threads of their own.)
+        cx.executor().allow_parking();
+    }
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = BoxClient::new(stand_in);
+    let window = cx.add_window(move |window, cx| Workspace::new(client, live, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+        workspace.open_read_at_once(session, window, cx);
+    });
+    settle(cx);
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().clone());
+    let field = composer.read_with(cx, |composer, _| composer.field().clone());
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&field.focus_handle(cx), cx);
+    });
+    settle(cx);
+    (workspace, composer, cx)
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+fn suggest(composer: &Entity<Composer>, cx: &mut VisualTestContext, id: &str, text: &str) {
+    composer.update(cx, |composer, cx| composer.set_suggestion(Some(Suggestion { id: id.into(), text: text.into() }), cx));
+    settle(cx);
+}
+
+/// What's offered, as the field shows it.
+fn offered(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> Option<String> {
+    composer.read_with(cx, |composer, cx| composer.field().read(cx).offered().map(ToString::to_string))
+}
+
+fn written(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> (String, usize) {
+    composer.read_with(cx, |composer, cx| {
+        let field = composer.field().read(cx);
+        (field.text().to_owned(), field.selection().end)
+    })
+}
+
+fn press(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    settle(cx);
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
+    cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str())).unwrap_or_else(|| panic!("{selector} isn't on screen"))
+}
+
+fn sent(stand_in: &StandIn) -> usize {
+    stand_in.seen().iter().filter(|seen| seen.method == "POST" && seen.path.contains("/delivery")).count()
+}
+
+#[gpui::test]
+fn tab_the_arrow_and_its_key_write_it_and_send_nothing(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, composer, cx) = open(cx, stand_in.clone(), "ses_recipes", false);
+    assert_eq!(offered(&composer, cx), None);
+    for how in ["tab", "right", "its key"] {
+        suggest(&composer, cx, "msg_r1", SHORT);
+        assert_eq!(offered(&composer, cx).as_deref(), Some(SHORT), "{how}");
+        assert_eq!(written(&composer, cx).0, "", "it isn't yours until you take it");
+        if how == "its key" {
+            let key = bounds(cx, "take-suggestion").center();
+            cx.simulate_click(key, Modifiers::default());
+            settle(cx);
+        } else {
+            press(cx, how);
+        }
+        assert_eq!(written(&composer, cx), (SHORT.into(), SHORT.len()), "{how}: written, the caret after it");
+        assert_eq!(offered(&composer, cx), None);
+        // It's ordinary text: written on, and undone.
+        cx.simulate_input(" Thanks");
+        assert_eq!(written(&composer, cx).0, format!("{SHORT} Thanks"));
+        press(cx, "cmd-a backspace");
+        assert_eq!(offered(&composer, cx).as_deref(), Some(SHORT), "{how}: the box empty again, it's back");
+    }
+    assert_eq!(sent(&stand_in), 0);
+}
+
+#[gpui::test]
+fn escape_puts_it_away_for_that_answer_only(cx: &mut TestAppContext) {
+    let (_, composer, cx) = open(cx, StandIn::at(Replies::Never, NOW), "ses_recipes", false);
+    suggest(&composer, cx, "msg_r1", SHORT);
+    press(cx, "escape");
+    assert_eq!(offered(&composer, cx), None);
+    // The same one said again (the conversation opened again), and the box written in and emptied.
+    composer.update(cx, |composer, cx| composer.set_suggestion(None, cx));
+    suggest(&composer, cx, "msg_r1", SHORT);
+    press(cx, "a backspace");
+    assert_eq!(offered(&composer, cx), None);
+    // Nothing shows: → and Tab write nothing.
+    press(cx, "right tab");
+    assert_eq!(written(&composer, cx).0.trim(), "");
+    press(cx, "cmd-a backspace");
+    suggest(&composer, cx, "msg_r9", LONG);
+    assert_eq!(offered(&composer, cx).as_deref(), Some(LONG));
+}
+
+#[gpui::test]
+fn what_you_write_attach_or_are_asked_comes_first(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, composer, cx) = open(cx, stand_in, "ses_recipes", false);
+    // A draft: its → and Tab are the draft's.
+    cx.simulate_input("Or soup");
+    suggest(&composer, cx, "msg_r1", SHORT);
+    assert_eq!(offered(&composer, cx), None);
+    press(cx, "left right tab");
+    assert_eq!(written(&composer, cx).0.trim_end(), "Or soup");
+    press(cx, "cmd-a backspace");
+    assert!(offered(&composer, cx).is_some());
+    // The agent at work.
+    composer.update(cx, |composer, cx| composer.set_running(true, cx));
+    settle(cx);
+    assert_eq!(offered(&composer, cx), None);
+    composer.update(cx, |composer, cx| composer.set_running(false, cx));
+    // Something waiting its turn.
+    composer.update(cx, |composer, cx| composer.set_has_queue(true, cx));
+    settle(cx);
+    assert_eq!(offered(&composer, cx), None);
+    composer.update(cx, |composer, cx| composer.set_has_queue(false, cx));
+    settle(cx);
+    assert!(offered(&composer, cx).is_some());
+    // A file.
+    let file = tempfile::NamedTempFile::new().unwrap();
+    composer.update(cx, |composer, cx| composer.attach(vec![file.path().to_owned()], cx));
+    settle(cx);
+    assert_eq!(offered(&composer, cx), None);
+}
+
+#[gpui::test]
+fn a_question_has_the_boxs_place(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission()]);
+    let (_, composer, cx) = open(cx, stand_in, "ses_limits", false);
+    composer.update(cx, |composer, cx| composer.set_running(false, cx));
+    suggest(&composer, cx, "msg_l1", SHORT);
+    assert!(cx.debug_bounds("suggestion-key").is_none());
+    press(cx, "tab");
+    assert_eq!(written(&composer, cx).0.trim(), "");
+}
+
+#[gpui::test]
+fn the_mention_list_keeps_tab_and_escape(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, composer, cx) = open(cx, stand_in, "ses_recipes", false);
+    suggest(&composer, cx, "msg_r1", SHORT);
+    cx.simulate_input("@");
+    settle(cx);
+    let listed = composer.read_with(cx, |composer, cx| composer.shown_offers(cx).len());
+    assert!(listed > 0, "bots and sessions are listed");
+    press(cx, "tab");
+    let now = written(&composer, cx).0;
+    assert!(now.starts_with('@') && now.len() > 1, "Tab picked one: {now}");
+    assert!(!now.contains(SHORT));
+}
+
+/// A long one wraps, whole; the answer being read stays where it is as the box makes room; and
+/// taking it moves nothing.
+#[gpui::test]
+fn a_long_one_wraps_and_taking_it_moves_nothing(cx: &mut TestAppContext) {
+    let (workspace, composer, cx) = open(cx, StandIn::at(Replies::Never, NOW), "ses_lighthouse", false);
+    let last = workspace.read_with(cx, |workspace, cx| format!("entry-{}", workspace.conversation().unwrap().read(cx).entries().last().unwrap().key()));
+    let places = |cx: &mut VisualTestContext| [bounds(cx, "composer-card"), bounds(cx, "composer-field"), bounds(cx, &last)];
+    let before = places(cx);
+    suggest(&composer, cx, "msg_h", LONG);
+    let shown = places(cx);
+    assert!(shown[0].size.height > before[0].size.height + px(10.), "two lines: {shown:?}");
+    assert_eq!(shown[0].bottom(), before[0].bottom());
+    assert!((shown[2].top() - before[2].top()).abs() < px(1.), "the answer stayed: {before:?} {shown:?}");
+    press(cx, "tab");
+    assert_eq!(written(&composer, cx).0, LONG);
+    assert_eq!(places(cx), shown, "taken, nothing moved");
+    press(cx, "cmd-a backspace escape");
+    assert_eq!(places(cx), before, "put away, the box is as it was");
+}
+
+/// Followed on the box's own route while it's on screen, and not after; sent, it's over.
+#[gpui::test]
+fn it_comes_from_the_box_while_the_conversation_is_open(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, composer, cx) = open(cx, stand_in.clone(), "ses_recipes", true);
+    until(cx, |_| stand_in.follows_suggestions("ses_recipes") == 1);
+    stand_in.suggest("ses_recipes", Some(("msg_r1", SHORT)));
+    until(cx, |cx| offered(&composer, cx).as_deref() == Some(SHORT));
+    press(cx, "tab enter");
+    until(cx, |_| sent(&stand_in) == 1);
+    assert_eq!(offered(&composer, cx), None, "sent: it isn't suggested again");
+    workspace.update_in(cx, |workspace, window, cx| workspace.new_chat(window, cx));
+    until(cx, |_| stand_in.follows_suggestions("ses_recipes") == 0);
+}
+
+/// A computer from before there were suggestions: none, and not a word about it.
+#[gpui::test]
+fn an_older_computer_suggests_nothing_and_says_nothing(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.without_suggestions();
+    let (_, composer, cx) = open(cx, stand_in.clone(), "ses_recipes", true);
+    until(cx, |_| stand_in.seen().iter().any(|seen| seen.path.ends_with("ses_recipes/suggestion/events")));
+    std::thread::sleep(Duration::from_millis(100));
+    settle(cx);
+    assert_eq!(offered(&composer, cx), None);
+    assert!(cx.debug_bounds("conversation-notices").is_none());
+}
+
+fn until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        settle(cx);
+        if done(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "never happened");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

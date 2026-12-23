@@ -28,15 +28,17 @@ Ask Chief, or any other agent, for another name, job, personality or model, or t
 
 A bot keeps what it learns in a memory, in its own folder on its computer, so it remembers from one session to the next. To change what it remembers, tell it.
 
+To read its notes, click **Bot Settings** in its chat, then **Memory**. Click a note to open it, and **Edit** to change it. **Remove Note**, in an open note’s **⋯** menu, takes it away, and **Undo** brings it back. When there are many, **Find a note** looks through all of them, their text too.
+
 ## Wake-ups and watches
 
 Tell a bot when to work, like "every weekday at 9", and it schedules its own wake-ups. A watch is a check it runs, like a page or a command, that wakes it only when what it sees changes.
 
-On the bot's page, click **Open bot chat**. In the conversation, click **Activity**. When there's a schedule, **Wake-ups** says what's next: click it to see them all. You can cancel a wake-up or stop a check there. If it's hidden, open **Settings › Appearance** and turn it on under **Activity Card**. Times follow the time zone in **Settings › General › Clock**.
+On the bot's page, the **Work** tab lists them: click **⋯** beside one to cancel it. You can do it from its chat too: click **Activity**. When there's a schedule, **Wake-ups** says what's next: click it to see them all. You can cancel a wake-up or stop a check there. If it's hidden, open **Settings › Appearance** and turn it on under **Activity Card**. Times follow the time zone in **Settings › General › Clock**.
 
 ## A bot's sessions
 
-To give a bot a new task, select its name in **Bots** and send a message in its conversation. If you're on the bot's settings page, click **Open bot chat** first. To see work it has done, click **Bot Settings** and open a session under **Recent Sessions** on the bot's page.
+To give a bot a new task, select its name in **Bots** and send a message in its conversation. If you're on the bot's page, click **Open Chat** first. To see its work, click **Bot Settings** in its chat: the **Work** tab lists what waits for you, what it's doing and its latest sessions, and **Show all** lists every one.
 
 ## Group chats
 

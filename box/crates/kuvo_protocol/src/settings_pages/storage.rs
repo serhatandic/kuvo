@@ -119,7 +119,7 @@ pub struct Yours {
 }
 
 /// Where new worktrees go.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Place {
     /// The folder chosen, as it's kept; empty for the default.
     pub chosen: String,
@@ -151,7 +151,7 @@ pub struct Read {
     pub yours: Vec<Yours>,
     /// Older versions and downloads get a row once they take this much (`WORTH_A_ROW`).
     pub worth_a_row: u64,
-    pub place: Result<Place, String>,
+    pub place: Option<Result<Place, String>>,
 }
 
 /// What's wrong with the folder new worktrees go in (`kuvo/worktrees/where`), for one project or all.
@@ -485,7 +485,8 @@ pub fn page(read: &Read) -> Value {
     }
 
     groups.push(apart("place", vec![match &read.place {
-        Ok(place) => {
+        None => json!({"id":"worktrees-folder","title":"New worktrees go in","kind":"status","busy":"Reading…"}),
+        Some(Ok(place)) => {
             let mut row = json!({"id":"worktrees-folder","title":"New worktrees go in","line":place.problem.as_deref().unwrap_or(&place.shown),"kind":"folder","value":place.chosen,"placeholder":place.shown,
                 "folder":{"choose":"Choose a Folder…","clear":"Default Folder","prompt":"Choose","message":"Choose where new worktrees go. Each one is a folder in it.","button":"Change…"},
                 "can":place.why.as_ref().map_or(json!(true), |why| json!({"why":why}))});
@@ -494,7 +495,7 @@ pub fn page(read: &Read) -> Value {
             }
             row
         }
-        Err(words) => couldnt("worktrees-folder", "New worktrees go in", words),
+        Some(Err(words)) => couldnt("worktrees-folder", "New worktrees go in", words),
     }]));
     made("storage", "Storage", groups)
 }
@@ -548,12 +549,23 @@ mod tests {
             downloads: Some(Ok(Downloads::default())),
             worth_a_row: WORTH_A_ROW,
             yours: Vec::new(),
-            place: Ok(Place { shown: "~/.kuvo-code".into(), ..Default::default() }),
+            place: Some(Ok(Place { shown: "~/.kuvo-code".into(), ..Default::default() })),
         }
     }
 
     fn row<'a>(page: &'a Value, id: &str) -> Option<&'a Value> {
         page["groups"].as_array().unwrap().iter().flat_map(|g| g["rows"].as_array().unwrap()).find(|r| r["id"] == id)
+    }
+
+    #[test]
+    fn the_meter_stays_while_the_worktrees_folder_is_checked() {
+        let mut facts = read();
+        let before = page(&facts);
+        facts.place = None;
+        let checking = page(&facts);
+        assert_eq!(row(&checking, "used"), row(&before, "used"));
+        let folder = row(&checking, "worktrees-folder").unwrap();
+        assert!(folder["busy"].is_string() && folder.get("can").is_none());
     }
 
     #[test]

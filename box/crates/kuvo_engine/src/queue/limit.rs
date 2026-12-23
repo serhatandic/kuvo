@@ -264,7 +264,7 @@ pub(super) fn said(home: &Path, account: Option<&str>, status: Status, now: u64)
 
 /// When, in the person's time zone, as words go on from "goes on": "at 15:11", "tomorrow at
 /// 05:26", "Friday at 05:26" within the week, else "Dec 21 at 05:26".
-pub(crate) fn when(home: &Path, at: u64, now: u64) -> String {
+pub fn when(home: &Path, at: u64, now: u64) -> String {
     let zone = display_zone(home);
     let zoned = |ms: u64| Timestamp::from_millisecond(i64::try_from(ms).unwrap_or(i64::MAX)).map(|at| at.to_zoned(zone.clone()));
     let (Ok(at), Ok(now)) = (zoned(at), zoned(now)) else { return String::new() };

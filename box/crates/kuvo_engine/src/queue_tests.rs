@@ -1473,3 +1473,160 @@ async fn busy_mail_follows_the_steered_id_until_the_adapter_answers() {
     assert_eq!(*agents.sent.lock().unwrap(), ["msg_taken"]);
     assert_eq!(agents.waiting.lock().unwrap()[0]["id"], "msg_declined");
 }
+
+/// Coding agents that take what they're given at once, each message's metadata kept.
+#[derive(Default)]
+struct Marked(std::sync::Mutex<std::collections::BTreeMap<String, Value>>);
+
+impl AgentSessionSource for Marked {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            Ok(json!({ "id": id, "model": { "providerID": "stand-in", "id": "one" } }).as_object().cloned())
+        })
+    }
+
+    fn line<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
+        Box::pin(async { Ok(Some(vec![])) })
+    }
+
+    fn put_in_line<'a>(&'a self, _: &'a str, prompt: crate::AgentLinePrompt) -> AgentCall<'a, ()> {
+        Box::pin(async move {
+            self.0.lock().unwrap().insert(prompt.id, prompt.metadata.map_or(Value::Null, Value::Object));
+            Ok(())
+        })
+    }
+
+    fn has_message<'a>(&'a self, _: &'a str, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move { Ok(self.0.lock().unwrap().contains_key(id)) })
+    }
+}
+
+/// Everyone who can reach the send route, and whether it's the person.
+fn senders() -> [(&'static str, Caller, bool); 6] {
+    let paired = |desktop| Caller::Paired {
+        transport: Transport::Relay,
+        pairing: kuvo_server::Pairing::verified([7; 32], "pairing".into(), "Phone".into(), desktop, || true),
+    };
+    let http = |origin| Caller::Local(Transport::Http { origin, internal: false });
+    [
+        ("theApp", http(LocalOrigin::App), true),
+        ("theHelper", http(LocalOrigin::Mac), true),
+        ("anotherComputer", Caller::Local(Transport::Ssh { internal: true }), true),
+        ("aPairedDesktop", paired(true), true),
+        ("aPhone", paired(false), true),
+        // An agent's own command on this computer.
+        ("anAgent", http(LocalOrigin::Direct), false),
+    ]
+}
+
+// Only the person's own apps, on any of their computers and phones, send in their name: neither an
+// agent that calls the route itself, whatever it says of the message, nor anything of Kuvo's. It's
+// the same for a message that goes at once and for one that waits here.
+#[tokio::test]
+async fn a_message_is_marked_the_persons_only_by_their_own_apps() {
+    for paused in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Marked::default());
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        if paused {
+            assert!(engine.pause_for_user(SESSION, false).await.is_ok());
+        }
+        let dispatcher = routes(&engine);
+        let mut wanted = std::collections::BTreeMap::new();
+        for (who, caller, person) in senders() {
+            let id = format!("msg_{who}");
+            let request = DispatchRequest {
+                method: Method::POST,
+                path: format!("kuvo/sessions/{SESSION}/send"),
+                headers: HeaderMap::new(),
+                body: json!({ "id": id, "words": "Hello", "delivery": "queue", "person": true, "metadata": { "kuvo": { "person": true } } }).to_string().into(),
+                caller,
+            };
+            let answer = dispatcher.dispatch(request, CancellationToken::new()).await;
+            assert_eq!(answer.status, StatusCode::OK, "{who}");
+            wanted.insert(id, person);
+        }
+        // Words sent again that were another agent's.
+        let (status, _) = call(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/send"),
+            json!({ "id": "msg_again", "text": "[Message from Mira · ses_mira]\n\nHello", "delivery": "queue" })).await;
+        assert_eq!(status, StatusCode::OK);
+        wanted.insert("msg_again".into(), false);
+        let letter = super::super::LetterPrompt {
+            id: "msg_letter".into(), immediate: super::super::LetterText { text: "Hello".into(), metadata: None },
+            when_queued: None, from: "Mira".into(), words: "Hello".into(), timing: super::super::LetterTiming::Legacy { steer: false },
+        };
+        assert!(engine.deliver_letter(SESSION, letter).await.is_ok());
+        wanted.insert("msg_letter".into(), false);
+        // Of a kind nothing here knows.
+        let wake = engine.agents_wake_engine().unwrap();
+        wake.tell(SESSION, crate::BoxMessage {
+            id: "msg_later".into(), text: "Hello".into(), metadata: Some(json!({ "kuvo": { "hologram": {} } })),
+            from: "Kuvo", words: "Hello", steer: false,
+        }).await.unwrap();
+        wanted.insert("msg_later".into(), false);
+
+        if paused {
+            assert!(agents.0.lock().unwrap().is_empty());
+            let saved = engine.queues.get(SESSION).await.unwrap();
+            for row in &saved.waiting {
+                let prompt = engine.queues.waiting_prompt(row).await.unwrap().unwrap();
+                agents.0.lock().unwrap().insert(row.id.clone(), prompt.metadata.unwrap());
+                assert_eq!(row.from.is_none(), wanted[&row.id], "{}: who it's from", row.id);
+            }
+        }
+        // (One handed on without a mark is marked as not theirs where the conversation takes it.)
+        let marks: std::collections::BTreeMap<_, _> = agents.0.lock().unwrap().iter()
+            .map(|(id, metadata)| (id.clone(), metadata["kuvo"]["person"] == true)).collect();
+        // (Before the queue's own stop, one sent to wait goes on to the agent's line.)
+        assert_eq!(marks, wanted, "paused: {paused}");
+    }
+}
+
+// One that waited here since before messages were marked is still the person's once it goes, and a
+// wake-up that did isn't.
+#[tokio::test]
+async fn a_message_that_waited_since_before_the_mark_keeps_whose_it_is() {
+    let home = tempfile::tempdir().unwrap();
+    let store = super::QueueStore::open(home.path());
+    for (id, from, text) in [("msg_yours", None, "Hello"), ("msg_wake", Some("Wake-up"), "Look at the build"), ("msg_reset", None, "[Limit reset] Go on.")] {
+        store.put(SESSION, |queue| queue.held_by = Some(super::HeldBy::Person)).await.unwrap();
+        let prompt = super::Prompt { id: id.into(), text: text.into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
+        assert!(store.keep(SESSION, &prompt, None, from.map(str::to_owned), None).await.unwrap());
+        // As the version before left it.
+        let file = store.payload_file(id, None).unwrap();
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["metadata"]["kuvo"]["person"], false);
+        saved.as_object_mut().unwrap().remove("metadata");
+        std::fs::write(&file, saved.to_string()).unwrap();
+    }
+    store.put(SESSION, |queue| queue.waiting.iter_mut().filter(|row| row.id != "msg_wake").for_each(|row| row.from = None)).await.unwrap();
+    let queue = store.get(SESSION).await.unwrap();
+    for row in &queue.waiting {
+        let prompt = store.waiting_prompt(row).await.unwrap().unwrap();
+        assert_eq!(prompt.metadata.unwrap()["kuvo"]["person"], row.id == "msg_yours", "{}", row.id);
+    }
+}
+
+// In the agent's line, whatever isn't the person's says who it's from, known kind or not.
+#[test]
+fn what_waits_in_the_agents_line_names_whoever_isnt_the_person() {
+    let from = |kind: &str, text: &str, kuvo: Value| {
+        let item: super::Inbox = serde_json::from_value(json!({ "id": "msg_one", "type": kind, "delivery": "steer", "payload": { "text": text, "metadata": { "kuvo": kuvo } } })).unwrap();
+        item.shown().1
+    };
+    assert_eq!(from("user", "Hello", json!({ "person": true })), None);
+    assert_eq!(from("user", "Hello", json!({})), None, "from before the mark");
+    let answer = |by: Value| json!({ "note": "askAnswer", "person": by.is_null(), "questionAnswer": { "by": by, "fields": [{ "question": "Which?", "answer": "Redis" }] } });
+    assert_eq!(from("user", "Which?\nRedis", answer(Value::Null)), None);
+    assert_eq!(from("user", "Which?\nRedis", answer(json!("ses_lead"))).as_deref(), Some("Another agent"));
+    assert_eq!(from("user", "[Wake-up] Look.", json!({ "person": false })).as_deref(), Some("Wake-up"));
+    assert_eq!(from("user", "Done.", json!({ "person": false, "note": { "from": "Its sessions", "line": "“Build” finished" } })).as_deref(), Some("Its sessions"));
+    assert_eq!(from("user", "Hi", json!({ "person": false, "parts": { "words": "Hi", "mail": { "name": "Mira", "session": "ses_mira" } } })).as_deref(), Some("Mira"));
+    assert_eq!(from("user", "Your turn.", json!({ "person": false, "groupChatGrant": {} })).as_deref(), Some("Kuvo"));
+    assert_eq!(from("user", "Hello", json!({ "person": false, "hologram": {} })).as_deref(), Some("Kuvo"));
+    assert_eq!(from("synthetic", "Passed on.", json!({})).as_deref(), Some("Kuvo"));
+}

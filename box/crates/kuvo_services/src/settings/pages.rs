@@ -23,25 +23,20 @@ pub(super) fn from_here(ctx: &Context) -> bool {
 
 pub(super) use kuvo_protocol::settings_pages::in_words;
 
-pub(super) async fn computer_title(ctx: &Context) -> String {
-    let here = from_here(ctx);
-    let info = ctx
-        .ask(Method::GET, "kuvo/info", None)
-        .await
-        .unwrap_or_default();
-    if here {
-        // (As the system calls it: This Mac, This PC; Linux's has no name of its own.)
-        if kuvo_os::platform::ON_MAC || kuvo_os::platform::ON_WINDOWS {
-            format!("This {}", kuvo_os::platform::KIND_NAME)
-        } else {
-            "This Computer".into()
-        }
+pub(super) fn local_title() -> String {
+    if kuvo_os::platform::ON_MAC || kuvo_os::platform::ON_WINDOWS {
+        format!("This {}", kuvo_os::platform::KIND_NAME)
     } else {
-        info["name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("This Computer")
-            .into()
+        "This Computer".into()
+    }
+}
+
+pub(super) async fn computer_title(ctx: &Context) -> String {
+    if from_here(ctx) {
+        local_title()
+    } else {
+        let info = ctx.ask(Method::GET, "kuvo/info", None).await.unwrap_or_default();
+        info["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("This Computer").into()
     }
 }
 

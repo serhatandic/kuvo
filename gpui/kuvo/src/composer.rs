@@ -44,6 +44,7 @@ mod editing;
 pub mod dock;
 pub mod history;
 mod names;
+mod suggested;
 pub mod tiles;
 
 const CONTEXT: &str = "Composer";
@@ -69,6 +70,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", ListPick, context),
         KeyBinding::new("escape", ListDismiss, context),
     ]);
+    suggested::bind_keys(cx);
 }
 
 /// Where what's written goes.
@@ -476,6 +478,8 @@ pub struct Composer {
     /// are still out; how a send asked for meanwhile goes once they're all here.
     files_coming: Option<(u64, usize)>,
     send_when_back: Option<SendAs>,
+    /// The next prompt its conversation's box suggests, while it's on screen (`suggested`).
+    suggested: suggested::Suggested,
     tasks: Vec<Task<()>>,
     _field: Subscription,
     _pasting: Subscription,
@@ -746,6 +750,7 @@ impl Composer {
             place_known: false,
             place_failed: None,
             shown: true,
+            suggested: Default::default(),
             list_scroll: ScrollHandle::new(),
             list_at: 0,
             list_dismissed: None,
@@ -1134,6 +1139,7 @@ impl Composer {
         self.shown = shown;
         if !shown {
             self.retrying = None;
+            self.leave_suggestion(cx);
         } else {
             if self.unsaid && self.live {
                 self.read_models(cx);
@@ -1712,6 +1718,7 @@ impl Composer {
         }
         self.note = None;
         self.list_dismissed = None;
+        self.spend_suggestion(cx);
         // (Sent from history: what was being written before ↑ comes back after it.)
         let kept = self.sent_from_history();
         self.field.update(cx, |field, cx| {
@@ -1846,6 +1853,8 @@ impl Composer {
 
     pub(crate) fn set_delivery_box(&mut self, delivery: kuvo_box::queue::DeliveryBox) {
         self.delivery_box = delivery;
+        // (Followed again where it is now, as it's next drawn.)
+        self.suggested.unfollow();
     }
 
     pub(crate) fn delivery_box(&self) -> &kuvo_box::queue::DeliveryBox {
@@ -3515,6 +3524,8 @@ impl Render for Composer {
         let empty = text.trim().is_empty() && self.attached.is_empty() && self.quotes.is_empty();
         let offers = self.shown_offers(cx);
         self.list_at = self.list_at.min(offers.len().saturating_sub(1));
+        self.follow_suggestion(cx);
+        let suggested = self.show_suggestion(cx);
         let group = matches!(self.target, Target::Group { .. });
         let stop = self.running && (matches!(self.target, Target::GroupChat { .. })
             || empty && matches!(self.target, Target::Session { .. } | Target::Group { .. }));
@@ -3542,12 +3553,18 @@ impl Render for Composer {
         let choices = (self.running && !empty && self.editing.is_none() && matches!(self.target, Target::Session { .. })).then(|| self.send_choices(cx));
         // The list's keys while it shows, and while a mention's suggestions are on their way.
         let waiting = self.mention_pending && !group && mention_query(&text).is_some() && self.list_dismissed.as_deref() != Some(text.as_str());
-        let context = if offers.is_empty() && !waiting { CONTEXT.to_owned() } else { format!("{CONTEXT} {LIST}") };
+        let context = if !offers.is_empty() || waiting {
+            format!("{CONTEXT} {LIST}")
+        } else if suggested {
+            format!("{CONTEXT} {}", suggested::CONTEXT)
+        } else {
+            CONTEXT.to_owned()
+        };
         let input = card(cx)
             .children(self.editing_strip(cx))
             .children(self.quote_cards(cx))
             .children(self.attachments(cx))
-            .child(field_line(self.field.clone(), choices.into_iter().chain([send])));
+            .child(field_line(self.field.clone(), choices.into_iter().chain(self.suggestion_key(suggested, cx)).chain([send])));
         // Alone (a new conversation's), it says its own notices over itself; in a conversation,
         // its conversation says them with its own, in one slot (#5103).
         let notices = (!self.docked).then(|| kuvo_ui::NoticeSlot::new("composer-notices", self.notices())).filter(|slot| !slot.is_empty());
@@ -3565,6 +3582,12 @@ impl Render for Composer {
             }))
             .on_action(cx.listener(|this, _: &ChooseModel, window, cx| {
                 this.open_model_picker(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &suggested::TakeSuggestion, window, cx| {
+                if !this.take_suggestion(window, cx) { cx.propagate() }
+            }))
+            .on_action(cx.listener(|this, _: &suggested::DismissSuggestion, _, cx| {
+                if !this.dismiss_suggestion(cx) { cx.propagate() }
             }))
             .on_action(cx.listener(|this, _: &ListNext, _, cx| this.list_step(1, cx)))
             .on_action(cx.listener(|this, _: &ListPrevious, _, cx| this.list_step(-1, cx)))

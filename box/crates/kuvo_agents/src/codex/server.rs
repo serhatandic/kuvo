@@ -1214,3 +1214,6 @@ pub(super) fn lock<T>(value: &Plain<T>) -> std::sync::MutexGuard<'_, T> {
 pub(super) fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "Codex stopped.")
 }
+
+#[cfg(all(test, unix))]
+mod reader_tests;

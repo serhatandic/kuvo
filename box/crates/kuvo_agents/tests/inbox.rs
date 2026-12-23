@@ -85,6 +85,8 @@ struct Script {
     judgment_wait: bool,
     judgment_started: Arc<Notify>,
     judged: Vec<(String, String)>,
+    /// The level each was asked at.
+    judged_at: Vec<Option<String>>,
     steered: Vec<String>,
     /// Steers asked for, answered or not yet.
     asked: usize,
@@ -121,6 +123,7 @@ fn script() -> Shared {
         judgment_wait: false,
         judgment_started: Arc::new(Notify::new()),
         judged: Vec::new(),
+        judged_at: Vec::new(),
         steered: Vec::new(),
         asked: 0,
         stops: 0,
@@ -201,15 +204,16 @@ impl Agent for StandAgent {
         )
     }
 
-    fn generate<'a>(&'a self, prompt: &'a str, model: Option<&'a kuvo_agents::session::ModelRef>) -> AdapterCall<'a, String> {
+    fn generate<'a>(&'a self, prompt: &'a str, model: Option<&'a kuvo_agents::session::ModelRef>) -> AdapterCall<'a, kuvo_agents::generate::OneOff> {
         let mut script = self.0.lock().unwrap();
         script.judged.push((prompt.into(), model.map(|model| model.id.clone()).unwrap_or_default()));
+        script.judged_at.push(model.and_then(|model| model.variant.clone()));
         let result = script.judgment.clone();
         let wait = script.judgment_wait;
         script.judgment_started.notify_one();
         Box::pin(async move {
             if wait { std::future::pending::<()>().await; }
-            result.filter(|answer| answer != "ERROR").ok_or_else(|| std::io::Error::other("No answer"))
+            result.filter(|answer| answer != "ERROR").map(Into::into).ok_or_else(|| std::io::Error::other("No answer"))
         })
     }
 
@@ -1555,6 +1559,8 @@ async fn a_messages_metadata_stays_with_it_waiting_and_sent() {
     );
     marked.metadata = metadata.as_object().cloned();
     case.runs.prompt(id.clone(), marked, None).await.unwrap();
+    // (It didn't say it's the person's, so it isn't.)
+    let metadata = json!({"kuvo": {"note": {"from": "Goal", "line": "Goal started"}, "person": false}});
     let listed = case.inbox(&id).await[0].listed(&id);
     assert_eq!(listed["payload"]["metadata"], metadata);
     let enqueued = loop {
@@ -4473,6 +4479,7 @@ async fn posted_answers_in_the_conversation_keep_their_author_and_are_readable_b
         let saved = &row["metadata"]["kuvo"]["questionAnswer"];
         assert_eq!(saved["by"], if lead { json!("Mira") } else { Value::Null });
         assert_eq!(saved["id"], "call_one");
+        assert_eq!(row["metadata"]["kuvo"]["person"], !lead, "a lead's answer isn't the person's");
         let page = case.store.conversation_page(&id, None, 20, MessageOrder::NewestFirst)
             .await.unwrap().unwrap();
         let cards: Vec<_> = page.messages.iter().filter_map(|row| row["metadata"]["kuvo"]["news"].as_array()).flatten().collect();
@@ -4483,4 +4490,231 @@ async fn posted_answers_in_the_conversation_keep_their_author_and_are_readable_b
         assert_eq!(said.contains("Mira"), lead);
         assert_ne!(said.trim(), "Large");
     }
+}
+
+/// The person's plans, as a suggestion's model is held on them.
+#[derive(Default)]
+struct StandPlans(Mutex<Option<kuvo_agents::suggestions::Held>>, Mutex<Vec<String>>);
+
+impl kuvo_agents::suggestions::Plans for StandPlans {
+    fn held(&self, _: &str, _: &str, session: Option<&str>) -> Option<kuvo_agents::suggestions::Held> {
+        self.1.lock().unwrap().extend(session.map(str::to_owned));
+        self.0.lock().unwrap().clone()
+    }
+
+    fn spent(&self, _: &str, _: &kuvo_agents::session::ModelRef, _: kuvo_agents::session::Usage) {}
+}
+
+struct Suggesting {
+    case: Case,
+    agents: ResidentAgents,
+    plans: Arc<StandPlans>,
+    suggestions: kuvo_agents::suggestions::Suggestions,
+}
+
+type Shown = tokio::sync::watch::Receiver<Option<kuvo_agents::suggestions::Suggestion>>;
+
+impl Suggesting {
+    /// A computer whose person picked `stand-mini` for suggestions, which answers `answer`.
+    async fn new(answer: &str) -> Self {
+        let mut case = Case::new().await;
+        let home = kuvo_store::home::Home::new(case.root.clone()).unwrap();
+        let factories = HashMap::from([(AgentKind::Codex, Arc::new(Stand(case.script.clone())) as Arc<dyn Factory>)]);
+        let (agents, _) = ResidentAgents::start(Runtime::for_home(&home), factories).await.unwrap();
+        case.runs = SessionRuns::start_after(agents.clone(), case.store.clone(), case.root.clone(), ConfigLocation::Machine, Update::default());
+        case.events = case.runs.events();
+        case.with(|script| {
+            script.judgment = Some(answer.into());
+            script.models = Some(vec![kuvo_agents::catalog::Model {
+                id: "stand-mini".into(), efforts: vec!["high".into(), "low".into()], ..Default::default()
+            }]);
+        });
+        let plans = Arc::new(StandPlans::default());
+        let suggestions = kuvo_agents::suggestions::Suggestions::start(
+            agents.clone(), case.store.clone(), case.runs.clone(), case.root.clone(), false, plans.clone(),
+        );
+        let made = Self { case, agents, plans, suggestions };
+        made.pick(Some("codex-cli/stand-mini"));
+        made
+    }
+
+    fn pick(&self, model: Option<&str>) {
+        self.picked_elsewhere(model);
+        self.suggestions.setting_changed();
+    }
+
+    /// As the setup writes what another computer chose.
+    fn picked_elsewhere(&self, model: Option<&str>) {
+        let file = self.case.root.join(kuvo_store::settings::FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let settings = model.map_or(json!({}), |model| json!({"suggestion_model": model}));
+        std::fs::write(file, settings.to_string()).unwrap();
+    }
+
+    fn asked(&self) -> usize {
+        self.case.with(|script| script.judged.len())
+    }
+
+    /// One more answered message, and one the suggestions had every chance to follow: a second
+    /// conversation, open too, gets its suggestion after it.
+    async fn nothing_for(&mut self, shown: &mut Shown) {
+        assert_eq!(shown.borrow().clone(), None);
+        let before = self.asked();
+        let other = self.case.create(&format!("ses_witness{}", self.case.sent));
+        let mut witness = self.suggestions.watch(&other);
+        self.case.send(&other, "Fix the witness", Delivery::Steer).await;
+        suggested(&mut witness).await;
+        assert_eq!(self.asked(), before + 1, "only the other conversation's was asked for");
+        assert_eq!(shown.borrow().clone(), None);
+    }
+}
+
+async fn suggested(shown: &mut Shown) -> kuvo_agents::suggestions::Suggestion {
+    let found = tokio::time::timeout(Duration::from_secs(10), shown.wait_for(Option::is_some)).await;
+    found.expect("a suggestion comes").unwrap().clone().unwrap()
+}
+
+// The answer to a typed message, in a conversation somebody has open, gets one suggestion: from
+// the last words alone, at the model's least effort. The next message takes it away at once.
+#[tokio::test]
+async fn an_answered_message_gets_one_suggestion_until_the_next_one() {
+    let mut on = Suggesting::new("Run the tests again").await;
+    let id = on.case.create("ses_suggests");
+    let mut shown = on.suggestions.watch(&id);
+    let turn = on.case.send(&id, "Fix the login", Delivery::Steer).await;
+    let first = suggested(&mut shown).await;
+    assert_eq!((first.id.as_str(), first.text.as_str()), (turn.as_str(), "Run the tests again"));
+    let (prompt, model) = on.case.with(|script| script.judged[0].clone());
+    assert!(prompt.contains("Fix the login") && prompt.contains("on: Fix the login"));
+    assert_eq!((model.as_str(), on.case.with(|script| script.judged_at[0].clone())), ("stand-mini", Some("low".into())));
+    // Nothing of it is in the conversation.
+    assert!(!json!(on.case.rows(&id).await).to_string().contains("Run the tests again"));
+    on.case.with(|script| script.mode = Mode::Works);
+    on.case.send(&id, "And the logout", Delivery::Steer).await;
+    tokio::time::timeout(Duration::from_secs(10), shown.wait_for(Option::is_none)).await.unwrap().unwrap();
+    // Stopped, it isn't followed by one.
+    until("the second turn", || on.case.runs().len() == 2).await;
+    on.case.runs.interrupt(id.clone()).await.unwrap();
+    turn_idle(&mut on.case.events, &id).await;
+    on.case.with(|script| script.mode = Mode::Replies);
+    on.nothing_for(&mut shown).await;
+}
+
+// Turned off on another computer, what's shown here goes too.
+#[tokio::test]
+async fn a_suggestion_goes_when_another_computer_turns_them_off() {
+    let mut on = Suggesting::new("Run the tests again").await;
+    let id = on.case.create("ses_elsewhere");
+    let mut shown = on.suggestions.watch(&id);
+    on.case.send(&id, "Fix the login", Delivery::Steer).await;
+    suggested(&mut shown).await;
+    on.picked_elsewhere(None);
+    tokio::time::timeout(Duration::from_secs(20), shown.wait_for(Option::is_none)).await.expect("it goes").unwrap();
+}
+
+// Made only for who has the conversation open: when it's opened later, once, and not again.
+#[tokio::test]
+async fn a_conversation_nobody_has_open_waits_for_its_suggestion() {
+    let mut on = Suggesting::new("Run the tests again").await;
+    let id = on.case.create("ses_unopened");
+    on.case.send(&id, "Fix the login", Delivery::Steer).await;
+    on.case.settled(&id, 1).await;
+    assert_eq!(on.asked(), 0);
+    let mut shown = on.suggestions.watch(&id);
+    suggested(&mut shown).await;
+    let mut again = on.suggestions.watch(&id);
+    assert_eq!(suggested(&mut again).await.text, "Run the tests again");
+    assert_eq!(on.asked(), 1);
+}
+
+// Off, nothing is asked of any model; and only a person's own messages, answered whole, are
+// followed by one.
+#[tokio::test]
+async fn nothing_is_suggested_where_it_should_not_be() {
+    let mut on = Suggesting::new("Run the tests again").await;
+    let off = on.case.create("ses_off");
+    let shown = on.suggestions.watch(&off);
+    on.pick(None);
+    assert_eq!(on.suggestions.standing().await, kuvo_agents::suggestions::Standing::Off);
+    on.case.send(&off, "Fix the login", Delivery::Steer).await;
+    on.case.settled(&off, 1).await;
+    assert_eq!((on.asked(), shown.borrow().clone()), (0, None));
+    drop(shown);
+    on.pick(Some("codex-cli/stand-mini"));
+    let id = on.case.create("ses_quiet");
+    let mut shown = on.suggestions.watch(&id);
+    for text in ["[Message from Mira] Is it done?", "[Wake-up] Look again", "[Group chat \"Launch\"] Your turn"] {
+        on.case.send(&id, text, Delivery::Steer).await;
+        turn_idle(&mut on.case.events, &id).await;
+        on.nothing_for(&mut shown).await;
+    }
+    // A failed turn.
+    on.case.with(|script| script.mode = Mode::Works);
+    let runs = on.case.runs().len();
+    on.case.send(&id, "Fix the logout", Delivery::Steer).await;
+    until("the turn that fails", || on.case.runs().len() == runs + 1).await;
+    on.case.release(Outcome::Failed(TurnError { kind: "provider.unknown".into(), message: "No".into(), status: None, limit: None }));
+    turn_idle(&mut on.case.events, &id).await;
+    on.case.with(|script| script.mode = Mode::Replies);
+    on.nothing_for(&mut shown).await;
+    // A subagent's conversation.
+    let child = on.case.create("ses_child");
+    let file = on.case.root.join("agents/sessions").join(&child).join("session.json");
+    let mut header: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    header["metadata"] = json!({"kuvoSubagent": true});
+    std::fs::write(file, header.to_string()).unwrap();
+    let mut childs = on.suggestions.watch(&child);
+    on.case.send(&child, "Fix the login", Delivery::Steer).await;
+    turn_idle(&mut on.case.events, &child).await;
+    on.nothing_for(&mut childs).await;
+    // An answer that isn't a message.
+    on.case.with(|script| script.judgment = Some("NONE".into()));
+    let asked = on.asked();
+    on.case.send(&id, "Fix the menu", Delivery::Steer).await;
+    until("the model is asked", || on.asked() == asked + 1).await;
+    on.case.with(|script| script.judgment = Some("Run the tests again".into()));
+    on.nothing_for(&mut shown).await;
+}
+
+// A newer message stops the one being made, and what it would have said never shows.
+#[tokio::test]
+async fn a_newer_message_stops_a_suggestion_being_made() {
+    let mut on = Suggesting::new("Too late").await;
+    let id = on.case.create("ses_late");
+    let mut shown = on.suggestions.watch(&id);
+    on.case.with(|script| script.judgment_wait = true);
+    on.case.send(&id, "Fix the login", Delivery::Steer).await;
+    until("the first is being made", || on.asked() == 1).await;
+    on.case.with(|script| {
+        script.judgment_wait = false;
+        script.judgment = Some("In time".into());
+    });
+    on.case.send(&id, "And the logout", Delivery::Steer).await;
+    assert_eq!(suggested(&mut shown).await.text, "In time");
+    // Another model picked: what the one before suggested goes.
+    on.pick(Some("codex-cli/other"));
+    assert_eq!(shown.borrow().clone(), None);
+}
+
+// Signed out, or its limit used up: nothing is suggested, by any model, and it can say why.
+#[tokio::test]
+async fn a_model_that_cannot_answer_suggests_nothing_and_says_why() {
+    use kuvo_agents::suggestions::{Held, Standing};
+    let mut on = Suggesting::new("Run the tests again").await;
+    let id = on.case.create("ses_held");
+    let mut shown = on.suggestions.watch(&id);
+    assert_eq!(on.suggestions.standing().await, Standing::Ready);
+    let held = Held { window: "Weekly".into(), cap: None, until: Some(1) };
+    *on.plans.0.lock().unwrap() = Some(held.clone());
+    assert_eq!(on.suggestions.standing().await, Standing::Held { name: "Codex".into(), held });
+    on.case.send(&id, "Fix the login", Delivery::Steer).await;
+    on.case.settled(&id, 1).await;
+    until("its plan is looked at", || on.plans.1.lock().unwrap().contains(&id)).await;
+    *on.plans.0.lock().unwrap() = None;
+    on.nothing_for(&mut shown).await;
+    on.case.with(|script| script.signed_out = true);
+    on.agents.roster().find(&kuvo_agents::accounts::Provider::of_model("codex-cli").unwrap()).unwrap().credentials_changed().await;
+    assert_eq!(on.suggestions.standing().await, Standing::SignedOut { provider: "codex-cli".into(), name: "Codex".into() });
+    on.pick(Some("claude-code/haiku"));
+    assert!(matches!(on.suggestions.standing().await, Standing::Missing { .. }));
 }

@@ -1763,7 +1763,7 @@ mod tests {
         folders.kept_by(&keeper);
         runs.use_folders(folders);
         // It can't come back: said, and nothing is put where it was.
-        for refused in [runs.stage_revert("ses_old".into(), "msg_one".into()).await.map(drop), runs.clear_revert("ses_old".into()).await] {
+        for refused in [runs.stage_revert("ses_old".into(), "msg_one".into()).await.map(drop), runs.clear_revert("ses_old".into()).await.map(drop)] {
             assert_eq!(refused.unwrap_err().to_string(), "Its project’s folder is gone.");
         }
         assert!(!folder.exists());

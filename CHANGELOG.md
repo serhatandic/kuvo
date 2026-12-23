@@ -6,15 +6,24 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A dash, accented letter or emoji near a colon no longer stops a Codex reply. If Kuvo stops reading a reply, your next message can continue the same conversation.
+- If Kuvo restarts as Codex accepts an answer, the question and your answer stay together in the conversation.
+- Agents now know whether you’re at one of your computers, away since when, or that Kuvo can’t tell. While you’re away they carry on with what doesn’t need you and collect their questions. An agent can also ask to be woken once when you’re back, shown among its wake-ups as “When you’re back”. Kuvo looks only at when a computer was last used and whether it’s locked, never at which app you use or what for, and that stays between your own computers.
+- If adding a Linux computer stops during sign-in, Kuvo can clean up the keys it copied there.
+- On Linux, Kuvo now notices when a session arrives with its whole folder and marks its worktree in use.
 - Settings lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
+- Vault has its own page in Settings. You can add an item while activity from another computer is still loading. Settings keeps what’s ready on screen and fills in the rest as it arrives.
+
 - On Linux, quitting Kuvo now stops the remaining agents even when one exits just as Kuvo asks it to stop.
 - On Linux, background services with extra permissions no longer prevent Kuvo from deleting browser downloads or clearing expired recovery copies.
 - On Linux, a background service with extra permissions no longer prevents Kuvo from putting away or removing unused worktrees.
 - A session that has sub-sessions shows an arrow when you point at it in the sessions list. Press it, or use → and ←, to see its subagents, side chats, and the sessions and reviews it started, whichever of your computers they’re on. A session it started in the same project no longer has a row of its own beside it, unless you pin it. While it’s folded, its own dot tells you when one of them is working, waiting on you or has a new reply. Chats have it too.
 - A message you send while an agent works now stands where the agent read it. What it was still writing stays above your message, and the answer comes below it. Your message used to land in the middle, with the end of the earlier work under it as if that were the answer.
 - Undo, and editing a message you sent while an agent worked, now takes back only what the agent changed after it read that message. It used to take back everything since you sent it. Where Kuvo can’t tell what the files were by then, it says so and leaves them alone.
+- Undo, and editing a message, no longer touches files you changed yourself. A file you saved while the agent was thinking or waiting for you, or changed after it was done, stays as it is. Redo doesn’t touch what you changed since the Undo either. Only a file you save while the agent runs a command, or that the agent changes after you in the same turn, can still go back, as Kuvo can’t tell the two apart.
 - A message an agent took just before it stopped, reached a limit or Kuvo restarted is no longer skipped: its next turn gets it. The same goes for a message to a Codex subagent.
 - When an agent reads a message you sent while it worked, the line that says what it’s doing starts over with that message: it no longer shows words, steps or time from the work before.
+- What Kuvo or another agent sends to a conversation never shows as your own message, also not for a moment while it’s on its way: it’s one line from whoever sent it.
 - Your message also starts a new part of the chat: what the agent did before it folds into its own steps line, and what it does after goes into the next.
 - A message sent to Cursor during a long step is no longer sent twice.
 - If Kuvo can’t read a saved conversation, opening it no longer says it’s gone. Other conversations can still be found or confirmed missing.
@@ -92,6 +101,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Accounts in Settings has **Check for Updates** for all your coding agents, and **Update All** when more than one has an update. An agent is only called up to date after it was really asked.
 - Claude Code, Codex and Grok can use **Early Versions**: new models sooner, but they can have bugs. Turn them on in Accounts, or get just one from the model picker when it’s the only newer version. Kuvo keeps its own copy, so what you installed stays as it is, and **Go Back** returns to it at once.
 - An agent you update outside Kuvo, in Terminal for example, is noticed right away, along with its new models.
+- After an agent answers, the message box can suggest what you’d write next, in faint words. Press Tab or → to use it, Esc to put it away, or just write your own. It’s off until you pick a model for **Suggest what to write next** in Settings › Agents. Your recent messages go to that model, and each suggestion uses a little of its plan.
 - The message box shows a model’s thinking level only when you picked one or Kuvo knows which one it uses, instead of “Default”.
 
 - Ask an agent to see or change a setting, check your coding agents for updates, or say what fills your disk. It does what’s easy to put back, like your default model, time zone or branch prefix, and tells you what it was. It asks you on a card before anything that deletes, interrupts work or gives agents more power. Your passwords, signing in, and stopping or removing Kuvo stay yours alone, in Full Access too.
@@ -114,6 +124,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Only you can change a bot’s job: it changes in a turn you wrote something in, never because of another bot’s message, a wake-up, a session’s report or a group chat’s task.
 - When a session finishes, the bot that started it now reads the report right away. Before, the report sat in the chat for up to 45 seconds first. Scheduled wake-ups and watches still share a turn.
 - When a bot wants to make a project or use a limit reset, its question now shows in the conversation and in your notifications. The bot keeps working and answering while you decide, also after a restart. If you haven’t picked a folder for new projects yet, you can choose it right there.
+- In a bot’s memory, the notes stay on screen while one of them opens or saves. The technical lines agents keep at the top of a note are no longer shown, and saving leaves them as they are.
+- A bot’s **Memory** is a page to read. Each note says what’s in it and when it last changed, newest first, and opens at once, several at a time. Press **Edit** to change one. If the bot changed it meanwhile, both changes are kept, or you pick which one stays. **⋯ › Remove Note** takes one away at once, and **Undo** brings it back with its line in the main notes. **Find a note** (⌘F) looks through all of them, their text too. A bot on another computer keeps its notes readable while that computer is away.
+- A bot’s **Job** is a page to read too, with headings and lists, and says when it last changed. Press **Edit** to change it: only **Save** sends it to the bot. What you wrote and didn’t save stays, also after a restart, and **Cancel** can be undone. If the bot or Chief changed the job while you were editing, both changes are kept. Where they touch, you see what differs and choose which one stays.
+- A bot’s **Work** tab starts with what waits for you and what it’s doing, then its latest sessions. **Show all** lists every session it ever had, a page at a time, also for a bot with thousands. Its Work Queue items are one line that opens the queue with only those, and you check the bots it takes work from in one menu. Its **Settings** are one plain list.
+- When a bot’s computer is away, its page keeps showing what it last read and says since when it’s been offline, on every tab. A list that was empty says so as of then. A page that couldn’t be read says why and offers **Try Again**. If the bot lives on a sandbox that’s asleep, you can still edit its job and notes: **Save** wakes the sandbox and sends your change once it’s up.
+- Headings in a text field with formatting are the size they have when you read them.
 - A bot’s reply in a group chat no longer goes missing when you answer it, or give it a Vault item, while it’s still working.
 - A question a bot asks in a group chat stays the group’s after the bot’s turn ends, and the group always says once it’s answered.
 - **Activity** says what’s going on in one line each: who is at work and who waits on you, the longest command, the next wake-up, the newest file and picture, and how full the context is. Click a line for the whole list. An open card holds still: nothing moves under your pointer as sessions start and end.

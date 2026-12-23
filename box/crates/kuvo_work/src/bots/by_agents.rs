@@ -336,7 +336,7 @@ impl Bots {
         let mine: Vec<String> = patch.keys().map(|field| if field == "effort" { "model" } else { field.as_str() })
             .chain(paused.map(|_| "paused")).map(str::to_owned).collect();
         // (Stopped partway, what was changed is still said, with its Undo.)
-        let stopped = self.change_and_pause(&before.here, patch, paused).await.err();
+        let stopped = self.change_and_pause(&before.here, patch, paused, text(args, "by")).await.err();
         let after = self.state_of(id)?;
         let (mut was, mut now, mut changes) = (Map::new(), Map::new(), Vec::new());
         for (field, then) in &before.fields {
@@ -382,12 +382,12 @@ impl Bots {
     }
 
     /// Under the bot's turn (`one_at_a_time`).
-    async fn change_and_pause(&self, here: &BotHere, patch: Map<String, Value>, paused: Option<bool>) -> Result<(), (u16, String)> {
+    async fn change_and_pause(&self, here: &BotHere, patch: Map<String, Value>, paused: Option<bool>, by: Option<&str>) -> Result<(), (u16, String)> {
         if !patch.is_empty() {
             if patch.contains_key("model") {
                 self.forget_model_names();
             }
-            self.change_locked(&here.id, Value::Object(patch), None).await?;
+            self.change_locked(&here.id, Value::Object(patch), None, by).await?;
         }
         if let Some(paused) = paused {
             self.inner.wakes.pause(&here.session, paused).await?;
@@ -413,7 +413,7 @@ impl Bots {
         let paused = patch.remove("paused").and_then(|paused| paused.as_bool());
         // (One that had no model can't be given none.)
         patch.retain(|field, value| field != "model" || !value.is_null());
-        self.change_and_pause(&state.here, patch, paused).await?;
+        self.change_and_pause(&state.here, patch, paused, None).await?;
         Ok(json!({ "name": self.state_of(&state.here.id)?.here.listed_name() }))
     }
 }

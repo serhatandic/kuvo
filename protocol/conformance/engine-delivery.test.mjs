@@ -602,6 +602,11 @@ test("a message queued for a conversation on another computer stays in the queue
     await reached(two.owner.agents, queued.text, "The queued message never reached the agent after the run.");
     await nextFrame(frames, frame => Array.isArray(frame.items) && !frame.items.some(item => item.id === queued.id),
       "The queue still listed the message the agent had.");
+    // Written on another of the person's computers, it's theirs all the same.
+    const owner = two.owner.connect(two.ownerRecord);
+    const row = await until(async () => (await owner("GET", `kuvo/agents/api/session/${session}/message?limit=20&order=desc`, undefined, headers))
+      .json?.data?.find(row => row.id === queued.id), "The message isn't in its conversation.");
+    assert.equal(row.metadata.kuvo.person, true);
   } finally {
     line.close();
   }

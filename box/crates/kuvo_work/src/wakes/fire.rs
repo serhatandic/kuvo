@@ -65,7 +65,8 @@ impl Reach for WakeEngine {
         note: &str,
         summary: Option<&str>,
     ) -> Result<WakeDelivered, Unreachable> {
-        if note.starts_with("Your watch (") && note.contains(" is paused:") {
+        // (Those that waited for the person gather for nothing: they're here now.)
+        if note.starts_with("Your watch (") && note.contains(" is paused:") || kuvo_store::at_computer::waited_for_return(occurrence) {
             WakeEngine::deliver(self, session, occurrence, note, summary).await
         } else {
             WakeEngine::deliver_routine(self, session, occurrence, note, summary).await
@@ -115,6 +116,9 @@ pub fn next_wake(roots: &Roots) -> Option<f64> {
             let Some(wake) = WakeName::parse(&name) else {
                 continue;
             };
+            if super::back::waits(&name) {
+                continue;
+            }
             let at = wake.due.max(retry);
             soonest = Some(soonest.map_or(at, |soonest: f64| soonest.min(at)));
         }
@@ -460,7 +464,7 @@ impl<R: Reach> Round<'_, R> {
                 },
             };
             let went = waits || self.reach.deliver(&recipient, &wake.name, &note, summary).await.is_ok();
-            let kind = if repeating {
+            let kind = if wake.every().is_some() {
                 kuvo_telemetry::catalog::RoutineKind::Repeating
             } else {
                 kuvo_telemetry::catalog::RoutineKind::OneOff

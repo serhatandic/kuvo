@@ -11,6 +11,7 @@ pub mod app_menu;
 pub mod area;
 pub mod areas;
 pub mod ask_card;
+pub mod at_computer;
 pub mod blocked;
 pub mod chrome;
 pub mod bot_face;
@@ -106,6 +107,7 @@ pub fn bind_keys(cx: &mut App) {
     composer::bind_keys(cx);
     conversation::bind_keys(cx);
     queue::bind_keys(cx);
+    bots::bind_keys(cx);
     model_picker::bind_keys(cx);
     sidebar::bind_keys(cx);
     session_menu::bind_keys(cx);

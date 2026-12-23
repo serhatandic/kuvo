@@ -19,6 +19,7 @@ fn choice_of(section: Section, row: &str, own: &str) -> Option<String> {
     let key = match (section, row) {
         (Section::Models, "new-model") => choices::MODEL,
         (Section::Models, "subagent-model") => choices::SUBAGENT_MODEL,
+        (Section::Models, "suggestion-model") => choices::SUGGESTION_MODEL,
         (Section::NewSessions, "agent") => choices::AGENT,
         (Section::NewSessions, "thinking") => choices::THINKING,
         (Section::Git, "branch-prefix") => choices::BRANCH_PREFIX,
@@ -142,6 +143,7 @@ fn named(key: &str) -> Option<&'static str> {
     Some(match key {
         choices::MODEL => "default model",
         choices::SUBAGENT_MODEL => "model for subagents",
+        choices::SUGGESTION_MODEL => "model for suggestions",
         choices::AGENT => "agent for new sessions",
         choices::THINKING => "thinking level",
         choices::PERMISSIONS => "permissions",
@@ -203,6 +205,12 @@ async fn name_and_check(ctx: &Context, section: Section, page: &mut Value, model
         let cant = match row["id"].as_str() {
             Some("new-model") => words::cant_use_model(&value, &computers, Instead::PicksModel),
             Some("subagent-model") => words::cant_use_model(&value, &computers, Instead::SubagentsUseTheirs),
+            // (Why not here is the row's own notice, with the way out.)
+            Some("suggestion-model") => {
+                let told = !row["notice"].is_null();
+                let computers: Vec<_> = computers.iter().filter(|each| !(told && each.here)).copied().collect();
+                words::cant_use_model(&value, &computers, Instead::NothingSuggested)
+            }
             Some("title-model") => words::cant_use_model(&value, &computers, Instead::TitlesUseTheirs),
             // (Where a model is chosen, sessions start on that one's agent.)
             Some("agent") if model.is_null() => words::cant_use_agent(&value, &computers),

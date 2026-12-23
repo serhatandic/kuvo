@@ -61,8 +61,10 @@ impl Agent {
         id: &str,
         prompt: String,
         text: String,
-        metadata: Option<Map<String, Value>>,
+        mut metadata: Option<Map<String, Value>>,
     ) -> std::io::Result<()> {
+        // As a conversation's own line takes it.
+        kuvo_store::message_origin::mark_unsaid(&mut metadata);
         let n = self.tick();
         let row = json!({"type":"user","id":prompt,"text":text,"time":{"created":self.tick()},"metadata":metadata});
         // The scripted agent starts a new turn after finishing the old
@@ -875,6 +877,7 @@ fn the_bot_you_asked_tells_you_the_first_result_once_even_after_another_leads() 
         let told = a.take(LEAD).await;
         assert_eq!(told["metadata"]["kuvo"]["groupResult"]["groupChat"], json!(r));
         assert!(told["metadata"]["kuvo"]["groupChatGrant"].is_null());
+        assert_eq!(told["metadata"]["kuvo"]["person"], false);
         assert!(told["text"].as_str().unwrap().contains("Undo and Teams."));
         let refused = a.refused(LEAD, "send_message", json!({"to":BUILD,"text":"Post them"})).await;
         assert!(refused.contains("can't authorize"), "{refused}");
@@ -1359,6 +1362,34 @@ async fn what_a_chat_asks_is_in_the_bell_until_you_answer_it() {
         assert_eq!((row.body.as_deref(), row.category.as_str()), (Some("Ivy asks to hand out the work."), "permission"));
         post(&work, "later").await;
         told(&a.work, None).await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn only_what_you_wrote_or_answered_counts_as_yours() {
+    timeout(LIMIT, async {
+        let mut a = Machine::single().await;
+        let r = a.open("Which clip first?", json!([{"session":BUILD}])).await;
+        let yours = |row: &Value| (row["metadata"]["kuvo"]["person"].clone(), kuvo_store::message_origin::persons_word(row));
+        let turn = a.take(LEAD).await;
+        assert_eq!(yours(&turn), (json!(false), false), "a turn in the chat");
+        let result = a.finish_now(json!({"summary":"Two ways","decided":[],"open":[{"point":"first","question":"Which clip first?","forYou":true,"cites":{}}]})).await;
+        a.complete(LEAD).await;
+        let body = json!({"groupChat":r,"ask":format!("question:{}:0", result.id),"yes":true,"text":"The short one.","operation":"answer"});
+        request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await;
+        let answer = a.saved(&r).messages.iter().find(|m| m.text == "The short one.").unwrap().clone();
+        assert!(answer.kind == MessageKind::User && answer.author.is_none(), "{answer:?}");
+        // The leader hears it in a turn of the chat's, which isn't your own message to it.
+        let turn = a.take(LEAD).await;
+        assert!(turn["text"].as_str().unwrap().contains("The short one."));
+        assert_eq!(yours(&turn), (json!(false), false), "a turn over your answer");
+        a.finish_now(json!({"summary":"The short one","decided":[],"open":[],"go":true,
+            "assignments":[{"member":{"session":BUILD},"task":"Record it"}]})).await;
+        let task = a.take(BUILD).await;
+        assert!(task["metadata"]["kuvo"]["groupChatTask"].is_string());
+        assert_eq!(yours(&task), (json!(false), false), "handed out work");
     })
     .await
     .unwrap()

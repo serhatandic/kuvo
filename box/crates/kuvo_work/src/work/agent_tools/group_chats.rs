@@ -302,7 +302,7 @@ impl Work {
         let first = prompts.last().ok_or_else(denied)?;
         let prompt = first["id"].as_str().ok_or_else(denied)?.to_owned();
         if let GroupChatTool::GroupChatOpen(open) = &mut tool {
-            open.asked &= prompts.iter().any(persons);
+            open.asked &= prompts.iter().any(kuvo_store::message_origin::persons_word);
         }
         let mut work_source = None;
         let grant = match &tool {
@@ -393,12 +393,6 @@ impl Work {
             tool,
         })
     }
-}
-
-/// The person wrote it. `person` says so; older rows are read as they always were.
-fn persons(row: &Value) -> bool {
-    row["metadata"]["kuvo"]["person"].as_bool()
-        .unwrap_or_else(|| kuvo_store::message_origin::persons_word(row))
 }
 
 /// Pin names and aliases before the actor reserves a member. The destination

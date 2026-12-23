@@ -188,11 +188,27 @@
     },
     "GET kuvo/bots/:id/page": {
       "area": "bots",
-      "description": "The bot’s page on its own computer. Memory lists MEMORY.md and memory/*.md; a listed file’s label, where it has one, is its name to show, with the file’s beside it. Pass memoryFile with a listed title to select it. The editable row has action edit, its text in detail and its revision in meta."
+      "description": "The bot’s page on its own computer. jobChanged is when its job last changed, where that’s known (it’s kept for 30 days); jobBy says that the job is still the one Kuvo wrote. With memory=apart its notes are left out: they have a read of their own. Without it (an app from before bots.memory), memory lists MEMORY.md and memory/*.md; a listed file’s label, where it has one, is its name to show, with the file’s beside it. Pass memoryFile with a listed title to select it. The editable row has action edit, its text in detail and its revision in meta. With work=short the work is what a page shows: the sessions under way and the latest, all being how many there are (the others are read a page at a time, from kuvo/work/background/:session/finished), one row each for its Work Queue items and the bots it takes work from, and choices, the bots that could be (action remove for one it takes work from now, else add)."
+    },
+    "GET kuvo/bots/:id/memory": {
+      "area": "bots",
+      "description": "A bot’s notes on its own computer: MEMORY.md first (always), then memory/*.md, the newest change first, each with its name, about two lines of what it says (summary where the note has one of its own, otherwise gist) and its file’s revision. Pass known with the list’s last revision and an unchanged list isn’t sent again. The texts come only when asked for, without the header agents keep on top of a note: texts=all, or text=<file> for each one; an answer carries as many as fit, so ask again for the rest."
+    },
+    "PUT kuvo/bots/:id/memory": {
+      "area": "bots",
+      "description": "Saves one note, on the bot’s own computer: file, the revision it was written from, text, and summary where it has one. With base (what it said then), a change the bot made elsewhere in it meanwhile is kept too. Where both changed the same lines, 409 carries the note and its text as they are now, with the differing lines of each (theirs, yours); send it again with that revision to save yours. Gone says the bot removed it; an empty revision writes it again."
+    },
+    "DELETE kuvo/bots/:id/memory": {
+      "area": "bots",
+      "description": "Removes one note, on the bot’s own computer: file, the revision it was read from, and id, which whoever asks chooses (8 to 64 letters, digits or -) and which puts it back; asking again with the same one does nothing more. Its file goes to the computer’s trash, and the list items of MEMORY.md that are only about it go with it. Gone says it wasn’t there any more. A note that changed since isn’t removed: 409 carries it as it is now. MEMORY.md can’t be removed (400)."
+    },
+    "POST kuvo/bots/:id/memory/restore": {
+      "area": "bots",
+      "description": "Puts a removed note back, by the id it was removed with: its file as it was, and its items in MEMORY.md where they were, or as near as that can be told by now. 409 where a note of that name is there again; the removed one stays in the trash. A note is kept there for 30 days."
     },
     "PATCH kuvo/bots/:id": {
       "area": "bots",
-      "description": "Changes a bot, for the person’s app or a paired device; an agent uses bot_change, which keeps an Undo. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409."
+      "description": "Changes a bot, for the person’s app or a paired device; an agent uses bot_change, which keeps an Undo. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409. With `bots.job-base`, jobDetails may come with jobBase, the job it was written from: what else changed in it since is kept too, and where both changed the same lines nothing is saved and 409 has the job as it is (text), what differs (theirs, yours) and the bot that changed it (by), where one did. Such an edit is never held for another computer."
     },
     "DELETE kuvo/bots/:id": {
       "area": "bots",
@@ -496,6 +512,14 @@
     "POST kuvo/attention/notice": {
       "area": "box",
       "description": "This Mac's app hands its box a notice for an ask from its panel's browser."
+    },
+    "GET kuvo/at-computer/app/events": {
+      "area": "box",
+      "description": "Followed by this computer's own app (`?app=`, an id it makes for this opening) for as long as it's open: what it says of the person counts only while it is. Its one line has how long after the last input (ms) nobody counts as being there, and asks the app to say how it stands now."
+    },
+    "POST kuvo/at-computer/app": {
+      "area": "box",
+      "description": "Whether the person is at this computer, said by its app only when it changes: here, away (since, Unix ms; left as the session or the computer ends) or unknown (this system doesn't say). offset is the clock's seconds east of UTC. Away is answered once this computer's others were sent it, or after a moment (told: whether each that's there was), so it goes out before the computer sleeps. 404 for an app that isn't following."
     },
     "POST kuvo/attention/answered": {
       "area": "box",
@@ -1441,6 +1465,10 @@
     "GET kuvo/peer-session/:computer/:session/asks/events": {
       "area": "sessions"
     },
+    "GET kuvo/peer-session/:computer/:session/suggestion/events": {
+      "area": "sessions",
+      "description": "The next prompt suggested in a session on another computer, from its owner. Following it never wakes that computer."
+    },
     "GET kuvo/peer-session/:computer/:session/queue": {
       "area": "sessions",
       "description": "A session's queue from its owning computer; queue actions go to the owner's routes."
@@ -1564,6 +1592,10 @@
     "GET kuvo/sessions/:id/asks/events": {
       "area": "sessions"
     },
+    "GET kuvo/sessions/:id/suggestion/events": {
+      "area": "sessions",
+      "description": "The next prompt suggested after the agent’s last answer, or none, as it comes and goes. One is made only while somebody follows this, by the model picked in Settings. `id` stays the same for the same suggestion."
+    },
     "POST kuvo/sessions/:id/asks/:ask": {
       "area": "sessions",
       "description": "Answer one ask live where the session runs. For an integration, send `answer` (accept, decline or cancel) and, when accepting a form, typed `answers` by field key. For a proposal, send `answer` (once or reject) with the `version` its card said, texts the person changed as `edited` by key (`<row id>/<key>` for a row's), and the ids of the rows they left in as `picked` (all, without it); `field` on a refusal is the text it's about. `answer: again` opens one that was turned down; `answer: undo` takes back what an agent did at once, or says no to what it offered, by the ID its step carries (`changed`); `answer: show` puts that offer on a card."
@@ -1630,7 +1662,7 @@
     },
     "GET kuvo/settings/tabs/:tab": {
       "area": "settings-pages",
-      "description": "One whole computer Settings tab, in section order. Independent sections are read together; a section which cannot answer within 1.5 seconds has timedOut and a heading with words instead of controls. retryAfter is milliseconds for a client without streaming."
+      "description": "A Settings snapshot in section order. Independent reads fill their places as they finish. Older computers can return timedOut for a pending section. retryAfter is milliseconds for a client without streaming."
     },
     "GET kuvo/settings/tabs/:tab/events": {
       "area": "settings-pages",
@@ -1947,7 +1979,7 @@
     },
     "GET kuvo/work": {
       "area": "work",
-      "description": "A bot's work (`?bot=`): its sessions latest first, the asks it answered, today's counts, its limits. Session and Activity rows carry optional provider, the resolved mark key."
+      "description": "A bot's work (`?bot=`): its sessions latest first (of those that ended, the latest 60; `ended` counts them all), the asks it answered, today's counts, its limits. Session and Activity rows carry optional provider, the resolved mark key."
     },
     "GET kuvo/work/events": {
       "area": "work",

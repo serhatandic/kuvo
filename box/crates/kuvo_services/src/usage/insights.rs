@@ -36,6 +36,9 @@ pub fn display_model_name(id: &str) -> String {
 mod native;
 #[path = "insight_scan.rs"]
 mod scan;
+#[path = "insight_one_off.rs"]
+mod one_off;
+pub use one_off::OneOff;
 use native::*;
 #[path = "insight_engine.rs"]
 mod engine;

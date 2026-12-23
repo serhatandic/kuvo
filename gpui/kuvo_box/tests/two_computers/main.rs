@@ -439,23 +439,117 @@ fn state_on_b(on_b: &BoxClient, id: &str) -> Option<kuvo_box::areas::BotState> {
 }
 
 #[test]
-fn a_memory_edit_from_a_cannot_replace_a_newer_revision_on_b() {
-    use kuvo_box::bots::{BotChange, MemoryEdit};
+fn a_bots_notes_on_b_are_read_from_a_and_a_save_never_replaces_what_b_wrote_since() {
+    use kuvo_box::bot_memory::{NoteSave, NoteSaved, NoteWords, Texts};
     let two = TwoComputers::start();
     let id = "bot_vpsmanager1";
     a_bot_on_b(&two, id, "ses_botvpsmanager1");
     let memory = two.b.home.join("bots").join(id).join("MEMORY.md");
-    std::fs::write(&memory, "\u{feff}Initial").unwrap();
+    let head = "---\nname: main\n---\n\n";
+    std::fs::write(&memory, format!("{head}One\nTwo\nThree\n")).unwrap();
     let remote = two.b_from_a();
-    let page = remote.bot_page(id).unwrap();
-    let row = &page.sections.iter().find(|section| section.id == "memory").unwrap().rows[0];
-    let save = |client: &BoxClient, text: &str| client.change_bot(id, &BotChange {
-        memory: Some(MemoryEdit { file: row.title.clone(), revision: row.meta.clone(), text: text.into() }),
-        ..Default::default()
+    assert!(remote.bot_page(id).unwrap().sections.iter().all(|section| section.id != "memory"));
+    let read = remote.bot_notes(id, None, Texts::All).unwrap();
+    let (note, text) = (&read.notes.as_ref().unwrap()[0], &read.texts[0].text);
+    assert_eq!((note.file.as_str(), note.always, text.as_str()), ("MEMORY.md", true, "One\nTwo\nThree\n"));
+    // Nothing changed: nothing is sent again.
+    let again = remote.bot_notes(id, Some(&read.revision), Texts::None).unwrap();
+    assert!(again.notes.is_none() && again.texts.is_empty());
+
+    let words = |text: &str| NoteWords { text: text.into(), summary: None };
+    let save = |client: &BoxClient, text: &str| client.save_note(id, &NoteSave { file: note.file.clone(), revision: note.revision.clone(), words: words(text), base: Some(words("One\nTwo\nThree\n")) }).unwrap();
+    let on_disk = || std::fs::read_to_string(&memory).unwrap();
+    assert!(matches!(save(&two.on_b(), "One\nTwo\nThree on B\n"), NoteSaved::Done { .. }));
+    // Elsewhere in it: both. The same line: asked, and what B has stays.
+    assert!(matches!(save(&remote, "One on A\nTwo\nThree\n"), NoteSaved::Done { ref text, .. } if text == "One on A\nTwo\nThree on B\n"));
+    assert_eq!(on_disk(), format!("{head}One on A\nTwo\nThree on B\n"));
+    let NoteSaved::Changed(changed) = save(&remote, "One\nTwo\nThree on A\n") else { panic!("B's words were replaced") };
+    assert_eq!((changed.theirs.contains("Three on B"), changed.yours.contains("Three on A")), (true, true));
+    assert_eq!(on_disk(), format!("{head}One on A\nTwo\nThree on B\n"));
+}
+
+/// What B says of bots, as an install has it.
+fn bot_words_on_b(two: &TwoComputers) {
+    let words = concat!(env!("CARGO_MANIFEST_DIR"), "/../../box/resources/shared/bot-words.json");
+    std::fs::create_dir_all(two.b.home.join("bin")).unwrap();
+    std::fs::copy(words, two.b.home.join("bin/bot-words.json")).unwrap();
+}
+
+/// B's own app changes the bot's job while it's being edited on A.
+#[test]
+fn a_bots_job_on_b_saved_from_a_never_replaces_what_changed_there_since() {
+    use kuvo_box::bots::{JobSaved, Outcome};
+    let two = TwoComputers::start();
+    let id = "bot_vpsmanager1";
+    a_bot_on_b(&two, id, "ses_botvpsmanager1");
+    bot_words_on_b(&two);
+    let (remote, there) = (two.b_from_a(), two.on_b());
+    let job = || there.bots_said().unwrap().bots.into_iter().find(|bot| bot.id == id).unwrap().job_details;
+    let save = |client: &BoxClient, text: &str, base: &str| client.change_job(id, text, Some(base)).unwrap();
+    let start = job();
+    let base = "Ship on Friday.\n\nAsk first.\n\nTell Sam.";
+    assert!(matches!(save(&remote, base, &start), JobSaved::Done(Outcome::Done(Some(ref bot))) if bot.job_details == base));
+
+    // Elsewhere in it: both. The same line: asked, and what B has stays.
+    assert!(matches!(save(&there, "Ship on Friday.\n\nAsk first.\n\nTell Lena.", base), JobSaved::Done(_)));
+    let both = "Ship on Monday.\n\nAsk first.\n\nTell Lena.";
+    let mine = "Ship on Monday.\n\nAsk first.\n\nTell Sam.";
+    assert!(matches!(save(&remote, mine, base), JobSaved::Done(_)));
+    assert_eq!(job(), both);
+    let JobSaved::Changed(changed) = save(&remote, "Ship on Monday.\n\nAsk first.\n\nTell Kim.", mine) else { panic!("B's words were replaced") };
+    assert_eq!((changed.text.as_str(), changed.theirs.contains("Tell Lena."), changed.yours.contains("Tell Kim.")), (both, true, true));
+    assert_eq!(job(), both);
+    assert!(matches!(save(&remote, "Tell Kim.", &changed.text), JobSaved::Done(_)));
+    assert_eq!(job(), "Tell Kim.");
+}
+
+/// The relay carries less for a bot's page than it did when each note's words came with the page
+/// again, and next to nothing for one that hasn't changed.
+#[test]
+fn a_bots_page_on_b_costs_the_relay_less_and_notes_that_didnt_change_arent_sent_again() {
+    use kuvo_box::bot_memory::Texts;
+    let two = TwoComputers::start();
+    let id = "bot_vpsmanager1";
+    a_bot_on_b(&two, id, "ses_botvpsmanager1");
+    let folder = two.b.home.join("bots").join(id);
+    std::fs::create_dir_all(folder.join("memory")).unwrap();
+    let notes = concat!(env!("CARGO_MANIFEST_DIR"), "/../kuvo/src/stand_in/shop-notes.json");
+    let notes: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(notes).unwrap()).unwrap();
+    for note in &notes {
+        std::fs::write(folder.join(note["file"].as_str().unwrap()), note["text"].as_str().unwrap()).unwrap();
+    }
+    bot_words_on_b(&two);
+    let remote = two.b_from_a();
+    // (Counted as the app's own link carries it; whatever else goes over it meanwhile counts too.)
+    let costs = |what: &str, ask: &dyn Fn()| {
+        let before = two.relayed();
+        ask();
+        let bytes = two.relayed() - before;
+        eprintln!("{what}: {bytes} bytes");
+        bytes
+    };
+    let page = |query: &str| drop(remote.get::<serde_json::Value>(&format!("kuvo/bots/{id}/page{query}")).unwrap());
+    let offers = || {
+        costs("  what a bot can be", &|| drop(remote.bot_templates().unwrap()));
+        remote.offered_models(None, None).unwrap();
+    };
+    costs("the first answer from B", &|| page("?memory=apart"));
+    costs("the page alone", &|| page("?memory=apart"));
+    let before = costs("the page as it was, with what Settings offers", &|| { page(""); offers() });
+    let opened = costs("and one note opened", &|| page("?memoryFile=memory/blog-move.md"));
+    let list = std::cell::RefCell::new(String::new());
+    let now = costs("the page as it is, with the notes' list", &|| {
+        page("?memory=apart");
+        *list.borrow_mut() = remote.bot_notes(id, None, Texts::None).unwrap().revision;
     });
-    assert!(matches!(save(&two.on_b(), "On B"), Ok(Outcome::Done(_))));
-    assert!(matches!(save(&remote, "On A"), Err(kuvo_box::Error::Refused(_))));
-    assert_eq!(std::fs::read_to_string(memory).unwrap(), "\u{feff}On B");
+    let texts = costs("every note's words, as Memory opens", &|| assert_eq!(remote.bot_notes(id, Some(&list.borrow()), Texts::All).unwrap().texts.len(), notes.len()));
+    let again = costs("the notes again", &|| assert!(remote.bot_notes(id, Some(&list.borrow()), Texts::None).unwrap().notes.is_none()));
+    let idle = costs("five seconds of an open page", &|| std::thread::sleep(Duration::from_secs(5)));
+    // As the page opens, and with Memory read through: each note opened used to bring the page.
+    assert!(now < before, "{now}, against {before}");
+    assert!(now + texts < before + 2 * opened, "{now} and {texts}, against {before} and {opened}");
+    assert!(again < 1500, "{again}");
+    assert!(idle < 3000, "{idle}");
 }
 
 #[test]
@@ -2282,4 +2376,46 @@ fn a_remote_conversation_reopened_after_a_failed_turn_catches_up_and_stays_live(
         let ConversationUpdate::Conversation(shown) = follow.updates().try_recv().ok()? else { return None };
         last_words(&shown).filter(|words| words == "still live")
     });
+}
+
+// MARK: Whether you're at one of them, as B's agents know it from A's app
+
+/// You were away from A for twenty minutes, then come back: an agent on B is told so on a wake-up
+/// that comes while you're away, and one that waited for you is woken once, after you're back.
+#[test]
+fn an_agent_on_b_knows_you_are_away_from_a_and_is_woken_once_you_are_back() {
+    use kuvo_box::at_computer::Stands;
+    let two = TwoComputers::start();
+    let session = "ses_waitsOnB";
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    until("B to list the conversation", Duration::from_secs(30), || two.on_b().where_is(session).ok());
+    let folder = std::path::Path::new(&two.b.home).join("wakes").join(session);
+    std::fs::create_dir_all(folder.join("wakes")).unwrap();
+    for (file, text) in [("session", session), ("via", "bridge"), ("directory", two.b.home.to_str().unwrap())] {
+        std::fs::write(folder.join(file), text).unwrap();
+    }
+    let wake = |name: &str, note: &str| std::fs::write(folder.join("wakes").join(name), note).unwrap();
+    let told = |note: &str| -> Vec<String> {
+        let prompts = two.agents("B", "agents.prompts", json!([]));
+        prompts.as_array().unwrap().iter().filter_map(|prompt| prompt.as_str()).filter(|prompt| prompt.contains(note)).map(str::to_owned).collect()
+    };
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+
+    let app = two.app();
+    let (asks, asked) = std::sync::mpsc::channel();
+    let _follows = app.follow_at_computer("test-app", move |after| drop(asks.send(after)));
+    assert_eq!(asked.recv_timeout(Duration::from_secs(30)).expect("A asks its app"), Duration::from_secs(300));
+    app.say_at_computer("test-app", Stands::Away { since: now() - 20 * 60_000, leaves: false }, 0).expect("said on A");
+
+    wake("9999999999-Waits1-back", "Ask which database to use");
+    wake("1700000000-Timed1", "Check the deploy");
+    let timed = until("the timed wake-up on B", Duration::from_secs(60), || told("Check the deploy").pop());
+    assert!(timed.contains("[The user has been away from their computers since "), "{timed}");
+    assert!(told("Ask which database to use").is_empty(), "it waits while you're away");
+
+    app.say_at_computer("test-app", Stands::Here, 0).expect("said on A");
+    let back = until("the one that waited", Duration::from_secs(90), || told("Ask which database to use").pop());
+    assert!(back.contains("[The user is back."), "{back}");
+    until("nothing of it to be left", Duration::from_secs(30), || std::fs::read_dir(folder.join("wakes")).ok()?.next().is_none().then_some(()));
+    assert_eq!(told("Ask which database to use").len(), 1);
 }

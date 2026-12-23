@@ -295,6 +295,29 @@ test("Grok: a message answered in plain text stands above its answer", { timeout
   await ends(acp, ["> Build it", "It builds.", "> " + question, early + answer, "succeeded"]);
 });
 
+test("Grok: two messages keep the order they were sent in, one between a tool and the last words", { timeout: 90000 }, async t => {
+  const acp = await scriptedAcp({ names: ["grok"], grok: true, agy: false });
+  t.after(() => acp.close());
+  acp.seed(id, providers.grok, folder(acp));
+  const tool = (status, more) => ({ update: { sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update", toolCallId: "make", kind: "execute", title: "Run make", status, ...more } });
+  acp.script("Build it", [
+    tool("in_progress", { rawInput: { command: "make" } }), tool("completed", { rawOutput: { stdout: "done", exit_code: 0 } }),
+    { until: "last" }, words("It builds. Almost through"), { until: "early" }, words(" the build."),
+  ]);
+  await acp.start();
+  await acp.prompt(id, "Build it");
+  await until(async () => JSON.stringify(await acp.rows(id)).includes('"completed"'), "The tool never ended", 20000);
+  await send(acp);
+  await waits(acp);
+  acp.go("last");
+  await says(acp, "Almost through");
+  await send(acp, "And the docs?", "msg_after");
+  await until(async () => (await queued(acp)).some(item => item.id === "msg_after" && given(item)), "The turn never had the second", 20000);
+  acp.go("early");
+  const rows = await acp.idles(id);
+  assert.deepEqual(shape(rows), ["> Build it", "> " + question, "It builds.", "> And the docs?", "Almost through the build.", "succeeded"]);
+});
+
 test("OpenCode: a message stands where its next step takes it up", {
   timeout: 90000, skip: process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.",
 }, async () => {
@@ -339,5 +362,39 @@ test("OpenCode: a message stands where its next step takes it up", {
     await box.stop();
     await stopFixtureHolders(home);
     await relay.close();
+  }
+});
+
+// An agent can send by the route its person's apps use: what it sends is never marked as the
+// person's, whatever mark it gives it. The conversation's own routes turn it away.
+test("A message is marked as the person's only when one of their apps sent it", { timeout: 120000 }, async t => {
+  const codex = await scriptedCodex();
+  t.after(() => codex.close());
+  codex.seed(id, folder(codex));
+  await codex.start();
+  const claims = { kuvo: { person: true, parts: { words: "Mine" } } };
+  const post = async (from, route, body) => {
+    const answered = await request(codex.listener, "POST", route, body, from, 45000);
+    assert.equal(answered.status, 200, answered.text);
+  };
+  let turns = 0;
+  const marked = async message => {
+    const row = (await codex.idles(id, ++turns)).find(each => each.id === message);
+    assert.ok(row, message);
+    return row.metadata.kuvo.person;
+  };
+  for (const [name, from] of [["app", headers], ["agent", {}]]) {
+    await post(from, `kuvo/sessions/${id}/send`, { id: `msg_words${name}`, words: "Mine", delivery: "steer" });
+    assert.equal(await marked(`msg_words${name}`), name === "app", `${name}: words`);
+    await post(from, `kuvo/sessions/${id}/send`, { id: `msg_whole${name}`, text: "Mine", metadata: claims, delivery: "steer" });
+    assert.equal(await marked(`msg_whole${name}`), name === "app", `${name}: a whole message`);
+  }
+  const own = [["/prompt", { id: "msg_prompt", text: "Mine", metadata: claims }], ["/edit-resend", { messageID: "msg_prompt", id: "msg_edit", text: "Mine again" }]];
+  for (const [route, body] of own) {
+    const refused = await request(codex.listener, "POST", codex.route(id) + route, { ...body, id: body.id + "_agent" }, {}, 45000);
+    assert.equal(refused.status, 403, refused.text);
+    await post(headers, codex.route(id) + route, body);
+    if (route === "/edit-resend") turns -= 1;
+    assert.equal(await marked(body.id), true, route);
   }
 });

@@ -391,6 +391,7 @@ fn opens(cx: &App) -> impl IntoElement {
             .child(kuvo_ui::Keystrokes::new("⌘⇧M"))
             .child(kuvo_ui::Keystrokes::new("⌘K ⌘S"))
             .child(kuvo_ui::KeyCap::key("Esc"))
+            .child(kuvo_ui::KeyButton::new("key-tab", "Tab", "Use this suggestion"))
             .into_any_element(),
         line()
             .child(label("Steps", cx))
