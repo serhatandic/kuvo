@@ -28,6 +28,7 @@ use std::{
 
 use futures_util::future::BoxFuture;
 use kuvo_os::platform::Environment;
+use kuvo_protocol::approval::Asks;
 use kuvo_store::home::Home;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -76,6 +77,9 @@ pub(crate) const ASKS: [(&str, &str); 7] = [
     ("webfetch", "ask"),
     ("external_directory", "ask"),
 ];
+
+/// `ASKS`, as a rule of yours names them.
+pub(crate) const ASKS_KUVO: Asks = Asks { before: &["shell", "edit", "webfetch", "external_directory"], looks: true };
 
 /// Its catalog's sign-in: it has none of its own (its providers' are its settings').
 const CATALOG: &str = "opencode";

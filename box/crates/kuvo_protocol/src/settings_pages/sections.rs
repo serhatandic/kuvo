@@ -19,7 +19,7 @@ pub struct Described {
 
 /// Every section a box has, in its order. (`kuvo/settings` doesn't list Skills and MCP Servers,
 /// which a client draws in Marketplace, and what's away, on each of those computers' own page.)
-pub const SECTIONS: [Described; 24] = [
+pub const SECTIONS: [Described; 23] = [
     Described {
         id: "clock",
         title: "Clock",
@@ -61,17 +61,8 @@ pub const SECTIONS: [Described; 24] = [
         title: "Permissions",
         group: "Agents & Tools",
         icon: "shield",
-        line: "The mode new sessions start in on this computer.",
-        keywords: &["mode", "new sessions", "accept edits", "approval", "full access", "ask first"],
-        tab: Some("permissions"),
-    },
-    Described {
-        id: "rules",
-        title: "What Agents May Do",
-        group: "Agents & Tools",
-        icon: "shield",
-        line: "What agents may do without asking, on every computer.",
-        keywords: &["permissions", "rules", "approval", "allow", "don't allow", "ask first", "also allowed"],
+        line: "How new sessions start, and what's always asked or never allowed, on every computer.",
+        keywords: &["mode", "new sessions", "accept edits", "approval", "full access", "ask first", "rules", "allow", "always ask", "never allow", "commands", "files", "websites"],
         tab: None,
     },
     Described {

@@ -7,6 +7,7 @@ mod shell;
 mod tests;
 pub(crate) mod turn;
 
+pub(crate) use allowance::kinds;
 pub use allowance::{covers, remember};
 pub(crate) use settings::{read_mcp_rules, settings_object, read_blocks};
 pub use settings::ConfigLocation;

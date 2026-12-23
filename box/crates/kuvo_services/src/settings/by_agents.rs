@@ -675,9 +675,12 @@ mod tests {
     fn what_gives_power_deletes_or_interrupts_asks_and_secrets_money_and_the_way_in_are_never_an_agents() {
         for (section, row, action) in [
             (Section::Instructions, "instructions", None),
-            (Section::Permissions, "default-mode", None),
+            (Section::Permissions, "start", None),
+            (Section::Permissions, "start:devbox", None),
+            (Section::Permissions, "different", Some("on-devbox")),
+            (Section::Permissions, "add", Some("add")),
             (Section::Computer, "other-computers", None),
-            (Section::Rules, "when-shell", None),
+            (Section::Permissions, "rule-c2hlbGw", None),
             (Section::Usage, "cap-default-weekly", None),
             (Section::Usage, "cap-account-claude:session", None),
             (Section::Updates, "kuvo-versions", None),

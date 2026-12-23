@@ -323,6 +323,9 @@ impl Kept {
                 own.extend(choices::checked(key, &value).map(|value| (key.to_owned(), value)));
             }
         }
+        if let Ok(start) = new_sessions::start(&self.paths.home) {
+            own.extend(choices::checked(choices::START, &json!(start.everywhere)).map(|value| (choices::START.to_owned(), value)));
+        }
         if let Ok(betas) = kuvo_updates::betas_for_change(&self.paths.home) {
             own.insert(choices::BETAS.into(), json!(betas));
         }
@@ -357,6 +360,13 @@ impl Kept {
                 if let Some((value, was)) = taken && *now == was {
                     *now = value;
                 }
+            }
+        }) {
+            failed = Some(error.to_string());
+        }
+        if let Some((value, was)) = text(choices::START) && let Err(error) = new_sessions::change_start(&self.paths.home, |start| {
+            if start.everywhere == was {
+                start.everywhere = value;
             }
         }) {
             failed = Some(error.to_string());
@@ -455,7 +465,14 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
         };
         fates.insert(sent.operation.clone(), fate);
     }
-    let steps = steps(&own, &accepted, &common, |sent| fates[&sent.operation]);
+    let mut steps = steps(&own, &accepted, &common, |sent| fates[&sent.operation]);
+    // How sessions start stays as it was here: the setup's counts beside it, as this computer's own.
+    let stays = steps.before.remove(choices::START).and_then(|mode| Some(mode.as_str()?.to_owned()));
+    let own_start = stays.is_some();
+    if let Some(mode) = stays {
+        let home = kept.paths.home.clone();
+        off(move || new_sessions::change_start(&home, |start| { start.own.get_or_insert(mode); })).await?.map_err(words)?;
+    }
     let mut failed = None;
     // (Agreed only once it's written: a stop in between takes it again, and never sends the old one.)
     if !steps.before.is_empty() {
@@ -510,7 +527,7 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
             }
             for key in taken.keys() {
                 let made = accepted.made.get(key).filter(|made| made.by != accepted.own);
-                match made.filter(|_| !steps.before.contains_key(key) && !not_here.contains(key)) {
+                match made.filter(|_| !steps.before.contains_key(key) && !not_here.contains(key) && !(own_start && key == choices::START)) {
                     Some(made) => next.changed.insert(key.clone(), Changed { by: made.by.clone(), at: made.at, was: was.get(key).cloned().unwrap_or_default() }),
                     None => next.changed.remove(key),
                 };

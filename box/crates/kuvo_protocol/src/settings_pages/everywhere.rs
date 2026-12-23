@@ -206,7 +206,7 @@ pub fn cant_use_agent(agent: &str, computers: &[Offers]) -> Option<String> {
 }
 
 /// `names` as a sentence lists them.
-fn and(names: &[&str]) -> String {
+pub(super) fn and(names: &[&str]) -> String {
     match names.split_last() {
         None => String::new(),
         Some((last, [])) => (*last).to_owned(),

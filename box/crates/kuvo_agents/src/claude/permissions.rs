@@ -1,5 +1,6 @@
 use std::{io, sync::Arc};
 
+use kuvo_protocol::approval::Asks;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -7,6 +8,9 @@ use crate::file_change::file_change;
 use crate::session::{
     Answer, AskSink, Decision, Field, FieldKind, FormOption, PermissionAsk, Preflight, QuestionAsk,
 };
+
+/// What Claude Code asks before it does it: its hook (`PreToolUse`) is told of every tool.
+pub(crate) const ASKS_KUVO: Asks = Asks::EVERYTHING;
 
 #[derive(Deserialize)]
 #[serde(tag = "subtype", rename_all = "snake_case")]

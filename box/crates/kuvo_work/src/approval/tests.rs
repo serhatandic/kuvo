@@ -50,33 +50,58 @@ fn ask_first_asks_before_everything_and_keeps_settings_and_its_folders() {
         ],
         "outside folders aren't asked about where Settings doesn't allow them everywhere"
     );
-    assert_eq!(made[8], rule("shell", "git status*", "allow"));
-    assert_eq!(made[9], rule("shell", "rm -rf*", "deny"));
     assert_eq!(
-        made[10],
-        rule("external_directory", "/bots/bot_a/*", "allow")
-    );
-    assert_eq!(
-        made.len(),
-        11,
+        made[8..],
+        [
+            rule("external_directory", "/work/*", "allow"),
+            rule("shell", "git status*", "allow"),
+            rule("shell", "rm -rf*", "deny"),
+            rule("external_directory", "/bots/bot_a/*", "allow"),
+        ],
         "a folder Settings names is Settings' to say"
     );
 }
 
 #[test]
-fn approve_all_runs_what_settings_asks_about_and_keeps_its_denies() {
-    let settings = [
-        rule("shell", "npm publish*", "ask"),
-        rule("webfetch", "*", "deny"),
-    ];
-    let made = refreshed_rules(&[], &settings);
-    assert_eq!(
-        made,
-        [
-            rule("shell", "npm publish*", "allow"),
-            rule("webfetch", "*", "deny")
-        ]
-    );
+fn your_own_rules_hold_in_every_mode() {
+    let settings = json!({ "permissions": [
+        { "action": "shell", "resource": "npm publish *", "effect": "ask" },
+        { "action": "shell", "resource": "npm *", "effect": "allow" },
+        { "action": "edit", "resource": "*", "effect": "ask" },
+        { "action": "webfetch", "resource": "*", "effect": "deny" },
+    ] });
+    let (_home, approvals) = machine(Some(settings));
+    for mode in [Approval::AskFirst, Approval::AcceptEdits, Approval::FullAccess] {
+        let made = approvals.rules(mode, &[], &[]);
+        let says = |action: &str, name: &str| made.iter().rev().find(|rule| rule.action == action && kuvo_store::skills::matches_glob(&rule.resource, name)).map(|rule| rule.effect.as_str());
+        assert_eq!(says("shell", "npm publish --tag next"), Some("ask"), "{mode:?}");
+        assert_eq!(says("shell", "npm test"), Some("allow"), "{mode:?}");
+        assert_eq!(says("write", "src/a.rs"), Some("ask"), "{mode:?}");
+        assert_eq!(says("webfetch", "https://example.com"), Some("deny"), "{mode:?}");
+        // And the mode is still told by its own rules.
+        let notes = json!({ "kuvo": { "approval": mode, "applied": mode } });
+        assert!(approvals.of(&json!({ "permissions": made, "metadata": notes }), false, 0., Approval::AskFirst).stored, "{mode:?}");
+        // Made again from what's there, they're the same: a rule taken out of Settings leaves nothing.
+        assert_eq!(approvals.rules(mode, &made, &[]), made, "{mode:?}");
+    }
+}
+
+#[test]
+fn turning_full_access_off_here_leaves_how_the_others_start() {
+    let (home, approvals) = machine(None);
+    kuvo_store::new_sessions::change_start(home.path(), |start| start.everywhere = Some("fullAccess".into())).unwrap();
+    assert_eq!(approvals.default_approval(), Approval::FullAccess);
+    approvals.change_access(Some(false), None).unwrap();
+    assert_eq!(approvals.default_approval(), Approval::AskFirst);
+    let start = approvals.start().unwrap();
+    assert_eq!((start.everywhere.as_deref(), start.own.as_deref()), (Some("fullAccess"), Some("askFirst")));
+}
+
+#[test]
+fn a_computer_nobody_chose_on_waits_for_the_setups_choice() {
+    let (_home, approvals) = machine(None);
+    approvals.since().unwrap();
+    assert_eq!(approvals.start().unwrap(), Start::default());
 }
 
 #[test]

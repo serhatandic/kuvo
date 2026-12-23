@@ -20,6 +20,7 @@ pub mod git;
 pub mod instructions;
 pub mod marks;
 pub mod new_sessions;
+pub mod permissions;
 pub mod sections;
 pub mod storage;
 pub mod updates;

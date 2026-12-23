@@ -19,6 +19,11 @@ pub const ON_LINUX: bool = cfg!(target_os = "linux");
 /// the box words it, so an app on any system says it as the system does.
 pub const KIND_NAME: &str = if ON_MAC { "Mac" } else if ON_WINDOWS { "PC" } else { "computer" };
 
+/// The person's own folder (`~`), as this process was given it.
+pub fn person_home() -> Option<PathBuf> {
+    env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).filter(|home| !home.is_empty()).map(PathBuf::from)
+}
+
 /// The longest path a Unix socket takes: macOS's address holds 104 bytes, Linux's 108, with a NUL.
 pub const SOCKET_PATH_LIMIT: usize = if ON_MAC { 103 } else { 107 };
 

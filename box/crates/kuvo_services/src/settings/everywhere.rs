@@ -1,7 +1,7 @@
 //! What a page says of its choices that count on every computer (`setup_choices`): who changed one, that
 //! it waits for the main computer, and which computers can't use it. And what's a computer's own while it's
 //! away: its rows, kept by the setup, to change from here (the page `away`).
-use kuvo_protocol::settings_pages::{computer, everywhere as words, everywhere::{Instead, Offers}, git, new_sessions::AUTOMATIC, updates};
+use kuvo_protocol::settings_pages::{computer, everywhere as words, everywhere::{Instead, Offers}, git, new_sessions::AUTOMATIC, permissions as rules, updates};
 use kuvo_setup::choices;
 
 use super::pages::computer_title;
@@ -12,7 +12,7 @@ use crate::setup_choices::{self, Said};
 const JUST_NOW: i64 = 3_600_000;
 
 /// The pages whose choices count on every computer.
-pub(super) const SHARED: [Section; 7] = [Section::Models, Section::NewSessions, Section::Git, Section::Agents, Section::Browser, Section::Rules, Section::Updates];
+pub(super) const SHARED: [Section; 7] = [Section::Models, Section::NewSessions, Section::Git, Section::Agents, Section::Browser, Section::Permissions, Section::Updates];
 
 /// Where the setup keeps a row's value; none for a row that isn't one of its choices.
 fn choice_of(section: Section, row: &str, own: &str) -> Option<String> {
@@ -30,7 +30,9 @@ fn choice_of(section: Section, row: &str, own: &str) -> Option<String> {
         (Section::Browser, "never") => choices::NEVER_OFFERED,
         (Section::Updates, updates::KUVO) => choices::BETAS,
         (Section::Updates, updates::AGENTS) => choices::AGENT_UPDATES,
-        (Section::Rules, row) if row.starts_with("when-") => choices::PERMISSIONS,
+        (Section::Permissions, rules::START) => choices::START,
+        (Section::Permissions, row) if row.starts_with("rule-") => choices::PERMISSIONS,
+        (Section::Permissions, row) => return row.strip_prefix("start:").map(|key| choices::of_computer(choices::START, key)),
         (Section::Computer, "keep-awake") => return Some(choices::of_computer(choices::KEEP_AWAKE, own)),
         (Section::Computer, "other-computers") => return Some(choices::of_computer(choices::OTHER_COMPUTERS, own)),
         _ => return None,
@@ -48,9 +50,12 @@ fn shown(section: Section, id: &str, kept: &Value) -> Option<Value> {
         // (Nobody's: each computer went on with the kind it had.)
         (Section::Updates, updates::KUVO) => kept.as_bool().map(|betas| json!(if betas { updates::BETAS } else { updates::RELEASES })),
         (Section::Updates, _) => kept.is_string().then(|| kept.clone()),
-        (Section::Rules, _) => {
-            let action = id.strip_prefix("when-")?;
-            Some(json!(permissions::choice(kept, action).unwrap_or(permissions::engine_default(action))))
+        // (Nobody chose: each computer asks first.)
+        (Section::Permissions, rules::START) => Some(kept.as_str().map_or(json!(kuvo_protocol::approval::FIRST), |mode| json!(mode))),
+        (Section::Permissions, _) if id.starts_with("start:") => kept.is_string().then(|| kept.clone()),
+        (Section::Permissions, _) => {
+            let (action, resource) = rules::rule_of(id)?;
+            rules::effect(kept.as_array()?, &action, &resource).map(|effect| json!(effect))
         }
         (Section::Computer, "keep-awake") => computer::awake(Some(kept)).map(|row| row["value"].clone()),
         (Section::Computer, "other-computers") => Some(kept.clone()),
@@ -101,10 +106,16 @@ impl Others {
         self.view.roster.main.is_some_and(|main| self.view.lacks(&main, kuvo_peers::setup_lists::SETUP_CHOICES))
     }
 
-    /// Those whose Kuvo doesn't know of the choices yet.
-    fn older(&self) -> Vec<&str> {
-        self.view.roster.members_by_name().into_iter().filter(|member| self.view.lacks(&member.key, kuvo_peers::setup_lists::SETUP_CHOICES)).map(|member| member.name.as_str()).collect()
+    /// Those whose Kuvo doesn't know of the choices of `section` yet.
+    fn older(&self, section: Section) -> Vec<&str> {
+        self.view.roster.members_by_name().into_iter().filter(|member| older(&self.view, &member.key, section)).map(|member| member.name.as_str()).collect()
     }
+}
+
+/// Whether a computer's Kuvo is from before the choices of `section` counted there.
+pub(super) fn older(view: &kuvo_peers::setup_lists::View, key: &[u8; 32], section: Section) -> bool {
+    use kuvo_peers::setup_lists::{SETUP_CHOICES, SETUP_START};
+    view.lacks(key, SETUP_CHOICES) || section == Section::Permissions && view.lacks(key, SETUP_START)
 }
 
 /// `page` with what's said of its choices. (A search reads their values alone.)
@@ -135,8 +146,8 @@ pub(super) async fn dressed(ctx: &Context, section: Section, mut page: Value) ->
             groups.insert(0, stamped(json!({ "groups": [words::before(&computer_title(ctx).await, &had)] }))["groups"][0].take());
         }
     }
-    let theirs = if section == Section::Rules { "permissions" } else { "choices" };
-    if section != Section::Computer && let Some(note) = words::older(&others.older(), theirs) {
+    let theirs = if section == Section::Permissions { "permissions" } else { "choices" };
+    if section != Section::Computer && let Some(note) = words::older(&others.older(section), theirs) {
         match page["notes"].as_array_mut() {
             Some(notes) => notes.push(note),
             None => page["notes"] = json!([note]),
@@ -227,6 +238,8 @@ fn describes(section: Section, row: &Value, kept: &Value) -> bool {
 fn say(row: &mut Value, section: Section, key: &str, said: &Said, others: &Others, now: i64) {
     if let Some(waiting) = said.waiting.get(key) {
         if !describes(section, row, &waiting.value) { return; }
+        // (One rule changed: the others are as the main computer has them.)
+        if said.agreed.get(key).is_some_and(|agreed| describes(section, row, agreed)) { return; }
         // (Its own counts here at once, and nowhere else.)
         // (A main computer that doesn't know of the choices leaves a change unanswered.)
         let updates = waiting.updates || others.main_is_older();
@@ -413,9 +426,11 @@ mod tests {
     fn what_a_row_showed_is_read_from_what_the_setup_had() {
         assert_eq!(shown(Section::Models, "new-model", &Value::Null), Some(json!("automatic")));
         assert_eq!(shown(Section::Git, "branch-prefix", &Value::Null), Some(json!("kuvo/")));
-        let rules = json!([{ "action": "edit", "resource": "*", "effect": "ask" }]);
-        assert_eq!(shown(Section::Rules, "when-edit", &rules), Some(json!("ask")));
-        assert_eq!(shown(Section::Rules, "when-external_directory", &rules), Some(json!("ask")), "its default");
+        let kept = json!([{ "action": "shell", "resource": "git push *", "effect": "ask" }]);
+        assert_eq!(shown(Section::Permissions, &rules::rule_id("shell", "git push *"), &kept), Some(json!("ask")));
+        assert_eq!(shown(Section::Permissions, &rules::rule_id("shell", "npm test *"), &kept), None, "there was none");
+        assert_eq!(shown(Section::Permissions, rules::START, &Value::Null), Some(json!("askFirst")));
+        assert_eq!(shown(Section::Permissions, "start:devbox", &Value::Null), None, "as on the others");
         assert_eq!(shown(Section::Browser, "offers", &Value::Null), Some(json!(true)));
         assert_eq!(shown(Section::Computer, "keep-awake", &json!({ "keepsAwake": true, "awakeOnBattery": false })), Some(json!("plugged-in")));
         assert_eq!(shown(Section::Browser, "never", &json!([])), None);

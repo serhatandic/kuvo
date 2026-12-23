@@ -103,7 +103,7 @@ impl RemoteWork for Elsewhere {
             if open && !approvals.other_computers_allowed() {
                 let here = work.own_name();
                 return Ok(Admission::Reject(format!(
-                    "{here} doesn't take work from your other computers. Ask the user to allow it in Settings › Permissions on {here}."
+                    "{here} doesn't take work from your other computers. Ask the user to allow it in Settings › {here}."
                 )));
             }
             let Some(engine) = work.list.engine().bot_engine() else {

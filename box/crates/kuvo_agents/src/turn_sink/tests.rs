@@ -381,3 +381,30 @@ async fn an_unrelated_always_cannot_answer_a_call_when_its_ask_rule_disappears()
     late.go_on();
     case.still_asks(late, 2).await;
 }
+
+#[tokio::test]
+async fn what_the_person_is_asked_is_counted_by_its_kind_and_whats_answered_by_itself_isnt() {
+    let case = Case::new().await;
+    let secret = "npm test -- --token hidden-one";
+    for id in ["first", "second"] {
+        let asked = case.call("ses_one", "turn_1", id, "shell", secret);
+        asked.go_on();
+        case.still_asks(asked, 1).await;
+    }
+    // (Allowed for the conversation: nobody is asked.)
+    case.runs.asks().remembered("ses_one").send_replace(vec![crate::permissions::Allowance { action: "shell".into(), patterns: vec!["git push *".into()] }]);
+    let allowed = case.call("ses_one", "turn_1", "third", "shell", "git push");
+    allowed.go_on();
+    assert_eq!(allowed.answered().await, Decision::Once);
+    let count = || kuvo_store::asked::counted(&case.root, jiff::Zoned::now().date()).unwrap();
+    soon(async {
+        while count().first().is_none_or(|asked| asked.times < 2) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }).await;
+    let counted = count();
+    assert_eq!(counted.len(), 1);
+    assert_eq!((counted[0].action.as_str(), counted[0].resource.as_str(), counted[0].times), ("shell", "npm test *", 2));
+    assert_eq!(counted[0].folder, case.root.join("project").to_string_lossy());
+    assert!(!std::fs::read_to_string(case.root.join(kuvo_store::asked::FILE)).unwrap().contains("hidden-one"));
+}

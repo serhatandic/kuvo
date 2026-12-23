@@ -3,10 +3,11 @@
 //! of its sessions, under one holder: conversations started the same way share it.
 
 mod antigravity;
+pub(crate) use antigravity::ASKS_KUVO as ANTIGRAVITY_ASKS;
 mod flavour;
 mod generate;
 mod grok;
-pub(crate) use grok::grok_home;
+pub(crate) use grok::{ASKS_KUVO as GROK_ASKS, grok_home};
 pub(crate) mod local;
 pub mod opencode_history;
 mod projection;

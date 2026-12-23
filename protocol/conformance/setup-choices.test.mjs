@@ -24,6 +24,17 @@ async function choose(ask, section, id, value) {
   return changed.json.groups.flatMap(group => group.rows).find(row => row.id === id);
 }
 
+/** The row on Permissions of the rule for the website `address`. */
+const site = address => "rule-" + Buffer.from("webfetch " + address).toString("base64url");
+
+/** Never lets an agent open the website `address`, as the sheet on Permissions sends it. */
+async function never(ask, address) {
+  const { revision } = await rowOf(ask, "permissions", "add");
+  const values = { does: "webfetch", "which-webfetch": address, effect: "deny" };
+  const added = await ask("POST", "kuvo/settings/permissions/add/add", { was: revision, values }, app);
+  assert.equal(added.status, 200, added.text);
+}
+
 const has = (ask, section, id, value, words) => until(async () => {
   const row = await rowOf(ask, section, id);
   return row?.value === value && row;
@@ -49,19 +60,23 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   const [a, b] = [await computer("Studio"), await computer("Lab")];
   const studio = a.connect(await a.start().ready());
   await choose(studio, "git", "branch-prefix", "sam/");
-  await choose(studio, "rules", "when-webfetch", "deny");
+  await never(studio, "example.com");
 
   // Lab, by itself so far, with choices of its own.
   const alone = b.start();
   const before = b.connect(await alone.ready());
   await choose(before, "git", "branch-prefix", "lab/");
-  await choose(before, "permissions", "default-mode", "acceptEdits");
+  await choose(before, "permissions", "start", "acceptEdits");
   await alone.stop();
   const lab = await joins(leases, studio, b);
 
   await has(lab.ask, "git", "branch-prefix", "sam/", "The setup's branch prefix never came.");
-  await has(lab.ask, "rules", "when-webfetch", "deny", "The setup's rule never came.");
-  assert.equal((await rowOf(lab.ask, "permissions", "default-mode")).value, "acceptEdits", "how sessions start is each computer's own");
+  await has(lab.ask, "permissions", site("example.com"), "deny", "The setup's rule never came.");
+  // How sessions start stays as it was on Lab, in a row of its own there and on Studio.
+  assert.equal((await rowOf(lab.ask, "permissions", "start")).value, "askFirst");
+  await has(lab.ask, "permissions", "start:" + lab.key, "acceptEdits", "How Lab starts sessions didn't stay.");
+  await has(studio, "permissions", "start:" + lab.key, "acceptEdits", "Studio doesn't say that Lab is different.");
+  assert.equal((await lab.ask("GET", "kuvo/approval")).json.default, "acceptEdits");
   const card = await until(() => rowOf(lab.ask, "computer", "before"), "Nothing says what Lab had.", slow);
   assert.match(card.title, /branch prefix/);
   assert.doesNotMatch(card.title, /permissions/, "it had chosen no rule");
@@ -108,7 +123,7 @@ test("three computers keep every choice while the main one is away, and agree on
 
   await main.stop();
   await choose(lab.ask, "browser", "search-engine", "duckDuckGo");
-  await choose(attic.ask, "rules", "when-webfetch", "deny");
+  await never(attic.ask, "example.com");
   // (Both change the same one too: one of them counts, on all three.)
   const local = await choose(lab.ask, "git", "branch-prefix", "lab/");
   assert.equal(local.value, "lab/");
@@ -125,7 +140,7 @@ test("three computers keep every choice while the main one is away, and agree on
   studio = a.connect(await main.ready());
   for (const ask of [studio, lab.ask, attic.ask]) {
     await has(ask, "browser", "search-engine", "duckDuckGo", "Lab's search engine isn't everywhere.");
-    await has(ask, "rules", "when-webfetch", "deny", "Attic's rule isn't everywhere.");
+    await has(ask, "permissions", site("example.com"), "deny", "Attic's rule isn't everywhere.");
   }
   const agreed = await until(async () => {
     const all = await Promise.all([studio, lab.ask, attic.ask].map(async ask => (await rowOf(ask, "git", "branch-prefix")).value));

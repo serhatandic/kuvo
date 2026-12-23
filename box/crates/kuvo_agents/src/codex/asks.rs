@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use kuvo_protocol::approval::Asks;
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -15,6 +16,10 @@ use crate::{
 };
 
 use super::projection::{Change, TOOLS_SERVER, change_diff, unwrap_shell};
+
+/// What Codex asks before it does it: a change, and a command unless it only looks. Its web search
+/// opens pages by itself.
+pub(crate) const ASKS_KUVO: Asks = Asks { before: &["shell", "edit"], looks: false };
 
 /// The answer Codex hears when no turn here has the thread asking.
 pub(super) fn unasked(method: &str) -> Result<Value, RpcError> {

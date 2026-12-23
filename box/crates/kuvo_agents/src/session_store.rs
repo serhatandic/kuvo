@@ -1039,9 +1039,14 @@ impl SessionStore {
     /// Where a box keeps attachments (`<home>/attachments`), for a store in the box's own
     /// `agents/sessions`.
     fn attachments(&self) -> Option<PathBuf> {
+        Some(self.home()?.join("attachments"))
+    }
+
+    /// The box's home, for a store in its own `agents/sessions`.
+    pub(crate) fn home(&self) -> Option<PathBuf> {
         let agents = self.root.parent()?;
         (self.root.file_name()? == "sessions" && agents.file_name()? == "agents")
-            .then(|| agents.parent().map(|home| home.join("attachments")))
+            .then(|| agents.parent().map(Path::to_path_buf))
             .flatten()
     }
 

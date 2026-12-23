@@ -12,6 +12,7 @@ use std::{
 };
 
 use base64::Engine as _;
+use kuvo_protocol::approval::Asks;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
@@ -34,6 +35,9 @@ use super::{
     projection::Projection,
     worker::{self, CURSOR_SDK, SidecarError},
 };
+
+/// What Cursor asks before it does it: nothing. Its sandbox lets a tool run or declines it.
+pub(crate) const ASKS_KUVO: Asks = Asks::NOTHING;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 

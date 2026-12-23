@@ -698,18 +698,6 @@ async fn create_as(
             eprintln!("Kuvo could not tell side chat {id} which conversation it's beside.");
         }
     }
-    // (A side chat's mode is its own: it doesn't become the one new conversations start in.)
-    if group_chat.is_none() && parent.is_none() && side.is_none() && requested.is_some() {
-        let _turn = engine.turn("approval-settings").await;
-        if let Ok(latest) = disk::read::<Value>(&approval_file).await {
-            let mut updated = latest.filter(Value::is_object).unwrap_or_else(|| json!({}));
-            updated["last"] = json!(wanted);
-            if !updated["since"].is_number() {
-                updated["since"] = json!(disk::now());
-            }
-            let _ = disk::durable(approval_file, updated).await;
-        }
-    }
     let mut answer =
         json!({ "session": id, "title": title, "folder": folder, "project": project_title });
     if local.is_some() || remote.is_some() {
@@ -1362,14 +1350,6 @@ fn permissions(
             };
             rules.push(Permission::new(action, "*", effect));
         }
-        rules.extend(
-            local
-                .iter()
-                .filter(|rule| {
-                    !rule.denied() && rule.resource != "*" && rule.action != "external_directory"
-                })
-                .cloned(),
-        );
     } else if approval == Approval::FullAccess {
         rules.extend([
             Permission::new("external_directory", "*", "allow"),
@@ -1377,12 +1357,6 @@ fn permissions(
             Permission::new("read", "*.env", "allow"),
             Permission::new("read", "*.env.*", "allow"),
         ]);
-        rules.extend(
-            local
-                .iter()
-                .filter(|rule| rule.effect == "ask")
-                .map(|rule| Permission::new(&rule.action, &rule.resource, "allow")),
-        );
     }
     if let Some(project) = project {
         for folder in &project.folders {
@@ -1394,11 +1368,13 @@ fn permissions(
             ));
         }
     }
+    // (Your own hold in every mode.)
+    let person = kuvo_os::platform::person_home();
     rules.extend(
-        local
+        kuvo_store::agent_rules::held(local.iter().map(|rule| (rule.action.as_str(), rule.resource.as_str(), rule.effect.as_str())), person.as_deref())
             .into_iter()
-            .chain(inherited)
-            .filter(Permission::denied),
+            .map(|rule| Permission::new(&rule.action, &rule.resource, &rule.effect))
+            .chain(inherited.into_iter().filter(Permission::denied)),
     );
     rules
 }

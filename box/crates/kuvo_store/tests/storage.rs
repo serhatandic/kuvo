@@ -578,6 +578,7 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
     ("agreedChoices", "choices for every computer came after the TypeScript box was frozen"),
     ("skillUpdateCheck", "the daily skill update check came after the TypeScript box was frozen"),
     ("waitingProposals", "what agents propose for the person to approve came after the TypeScript box was frozen"),
+    ("asksCounted", "counting what the person is asked came after the TypeScript box was frozen"),
 ];
 
 #[test]

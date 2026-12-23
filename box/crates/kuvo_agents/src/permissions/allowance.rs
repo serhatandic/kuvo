@@ -10,6 +10,30 @@ pub fn remember(ask: &PermissionAsk) -> Allowance {
     }
 }
 
+/// What `ask` is for, as a rule in Settings › Permissions would name it: for counting what's asked
+/// most. Only a command's kind (`npm test *`), a website or a folder: a whole command or address
+/// can hold what's nobody's to keep.
+pub(crate) fn kinds(ask: &PermissionAsk) -> Vec<(String, String)> {
+    const WORDS: usize = 4;
+    let named = |action: &str, resources: Vec<String>| resources.into_iter().map(|resource| (action.to_owned(), resource)).collect();
+    if is_shell(&ask.action) {
+        let patterns = save_patterns(ask).into_iter().filter(|pattern| pattern.strip_suffix(" *").is_some_and(|kind| kind.split(' ').count() < WORDS && !kind.contains('*')));
+        return named("shell", patterns.collect());
+    }
+    match ask.action.as_str() {
+        "webfetch" => named("webfetch", ask.resources.iter().filter_map(|address| website(address)).collect()),
+        "external_directory" => named("external_directory", ask.resources.iter().map(|folder| folder.trim_end_matches('*').trim_end_matches(['/', '\\']).to_owned()).filter(|folder| !folder.is_empty()).collect()),
+        _ => Vec::new(),
+    }
+}
+
+fn website(address: &str) -> Option<String> {
+    let (_, rest) = address.split_once("://")?;
+    let site = rest.split(['/', '?', '#', '\\']).next()?;
+    let site = site.rsplit('@').next()?;
+    (!site.is_empty()).then(|| site.to_ascii_lowercase())
+}
+
 pub fn covers(allowance: &Allowance, ask: &PermissionAsk) -> bool {
     (allowance.action == ask.action || changes(&allowance.action) && changes(&ask.action))
         && ask

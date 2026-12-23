@@ -123,7 +123,6 @@ pub async fn read(ctx: &Context, section: Section) -> Value {
         Section::Git => git(ctx).await,
         Section::Browser => browser(ctx).await,
         Section::Permissions => permissions::read(ctx).await,
-        Section::Rules => permissions::rules(ctx).await,
         Section::Away => everywhere::away(ctx).await,
         Section::Storage => storage::read(ctx).await,
         Section::Worktrees => worktrees::read(ctx).await,
@@ -219,7 +218,6 @@ pub async fn change(
             result?;
         }
         Section::Permissions => permissions::change(ctx, at, value).await?,
-        Section::Rules => permissions::change_rule(ctx, at, value).await?,
         Section::Away => everywhere::change_away(ctx, at, value).await?,
         Section::Updates => updates::change(ctx, at, value).await?,
         Section::Storage => storage::change(ctx, at, given).await?,
@@ -264,6 +262,9 @@ pub async fn act(
     if section == Section::Updates {
         return updates::act(ctx, row, action).await;
     }
+    if section == Section::Permissions {
+        return permissions::act(ctx, row, action, _values).await;
+    }
     if section == Section::Vault {
         return vault::act(ctx, row, action, _values).await;
     }
@@ -305,6 +306,9 @@ pub async fn check(
     action: &Value,
     values: &Value,
 ) -> Value {
+    if section == Section::Permissions {
+        return permissions::check(values);
+    }
     if section == Section::Vault {
         return vault::check(ctx, row, action, values).await;
     }
@@ -331,8 +335,7 @@ pub(super) fn marks(section: Section) -> &'static [Marked] {
         Section::Instructions => page::instructions::MARKS,
         Section::Activity => page::activity::MARKS,
         Section::Conversations => CONVERSATION_MARKS,
-        Section::Permissions => permissions::MARKS,
-        Section::Rules => permissions::RULE_MARKS,
+        Section::Permissions => page::permissions::MARKS,
         Section::Away => everywhere::AWAY_MARKS,
         Section::Browser => page::browser::MARKS,
         Section::Computer => page::computer::MARKS,
@@ -360,7 +363,7 @@ mod description_tests {
     #[test]
     fn permissions_search_and_description_use_current_words() {
         let Described { line, keywords, .. } = sections::described("permissions").expect("permissions");
-        assert_eq!(*line, "The mode new sessions start in on this computer.");
+        assert_eq!(*line, "How new sessions start, and what's always asked or never allowed, on every computer.");
         assert!(!keywords.join(" ").contains("sandbox"));
         for Described { id, title, group, line, keywords, .. } in sections::SECTIONS {
             assert!(!format!("{title} {group} {line} {}", keywords.join(" ")).to_lowercase().contains("sandbox"), "{id}");

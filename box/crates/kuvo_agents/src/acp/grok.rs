@@ -14,6 +14,7 @@ use std::{
 
 use futures_util::future::BoxFuture;
 use kuvo_os::{platform::Environment, process::Spawn};
+use kuvo_protocol::approval::Asks;
 use kuvo_store::home::Home;
 use serde_json::{Map, Value, json};
 
@@ -35,6 +36,9 @@ use super::{
     server::lock,
     wire::{Capabilities, Setup},
 };
+
+/// What Grok asks before it does it: a change, a page, and a command unless it only looks.
+pub(crate) const ASKS_KUVO: Asks = Asks { before: &["shell", "edit", "webfetch"], looks: false };
 
 /// A Grok account's sign-in, read without starting Grok.
 #[derive(Clone, Debug, Eq, PartialEq)]

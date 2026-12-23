@@ -248,10 +248,10 @@ async function proposal(ask, session, title) {
 
 test("one that's the person's to decide goes on a card, in full access too, and changes only by their yes", { timeout: 120000 }, async t => {
   const { ask, page, change } = await lab(t);
-  const before = row(await page("permissions"), "default-mode");
+  const before = row(await page("permissions"), "start");
   const to = before.choices.find(choice => choice.id !== before.value).id;
   for (const session of ["ses_asks", "ses_full"]) {
-    const asked = await change({ page: "permissions", row: "default-mode", value: to, reason: "The user told me to." }, session);
+    const asked = await change({ page: "permissions", row: "start", value: to, reason: "The user told me to." }, session);
     assert.equal(asked.isError, false, asked.text);
     assert.match(asked.text, /Nothing is changed yet/);
     const card = await proposal(ask, session);
@@ -259,17 +259,17 @@ test("one that's the person's to decide goes on a card, in full access too, and 
     assert.deepEqual([card.title, card.proposal.line], ["Permissions", "Setting on Lab"]);
     assert.deepEqual(card.proposal.changes.map(({ title, was }) => [title, was]), [[before.title, before.choices.find(choice => choice.id === before.value).title]]);
     assert.ok(card.proposal.accept, JSON.stringify(card));
-    assert.equal(row(await page("permissions"), "default-mode").value, before.value, "Asking changes nothing.");
+    assert.equal(row(await page("permissions"), "start").value, before.value, "Asking changes nothing.");
   }
   // Not Now leaves it.
   const first = await proposal(ask, "ses_asks");
   assert.equal((await ask("POST", ...seen("ses_asks", first, "reject"))).status, 200);
-  assert.equal(row(await page("permissions"), "default-mode").value, before.value);
+  assert.equal(row(await page("permissions"), "start").value, before.value);
   // Yes changes it, through the page's own control.
   const second = await proposal(ask, "ses_full");
   const yes = await ask("POST", ...seen("ses_full", second, "once"));
   assert.equal(yes.status, 200, yes.text);
-  assert.equal(row(await page("permissions"), "default-mode").value, to);
+  assert.equal(row(await page("permissions"), "start").value, to);
 
   // A row changed meanwhile isn't changed by a yes to how it was.
   const text = "instructions";

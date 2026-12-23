@@ -1699,6 +1699,11 @@ What a client must know that the routes don't say.
   may be `measuring` (its size isn't known yet, or not all of it), in a `state` (`going`, `done`, `failed`),
   or open a list to `pick` several from, whose items say `can` or why not. A form's choices may
   have an `aside`, a `note` and their own `submit` words.
+  A choice row with `look: "rows"` has its choices one under the other, each with its `line`. A
+  choice with `confirm` (`title`, `body`, `button`) is asked first, and one with `divider` stands
+  after a line in the menu. A title with `mono` is what someone typed. A row whose
+  `value.layout` is `add` is itself the button of its one action. A client that knows none of these
+  draws the row as any other.
   Accounts' actions specify placement (button or menu); sign-in sheet actions carry
   `accountAction` (kind, side, account, name, label, sheetTitle), and other actions use the normal
   section action route. `busyWords` are the words while the action runs. An install may return
@@ -1732,11 +1737,13 @@ What a client must know that the routes don't say.
   Integrations (the same on every computer); a row's `logo` is a picture route of the same box,
   drawn before its title.
 - **Choices for every computer.** With `settings.away`, the sections `models`, `new-sessions`, `git`,
-  `agents`, `browser` and `rules` are the same on every computer of a setup. Draw them once, from the
+  `agents`, `browser` and `permissions` are the same on every computer of a setup. Draw them once, from the
   box the window is on, and send changes there. It writes them into its own settings and sends them on;
   while the main computer is away they count here and wait. A row's `said: {words, undo?, wordsChangeAt?}`
   is a line under it: who changed it elsewhere, or that others don't have it yet. `undo: {title, value}`
-  is an ordinary change of that row to `value`. How sessions start (`permissions`), `computer` and
+  is an ordinary change of that row to `value`. On `permissions`, `start` is how sessions start on
+  every computer, and `start:<key>` on one that's different (`same` as its value takes that away);
+  a row `rule-…` is what's always the same, in every mode. `computer` and
   folders stay each computer's own. The section `away` has what's another computer's own, a group for
   each by its key, with rows like `other-computers:<key>`: draw a group on that computer's page only
   while it can't answer, and change it through this box. A computer on an older Kuvo keeps its own
@@ -1748,7 +1755,9 @@ What a client must know that the routes don't say.
   change and stays noted; otherwise the change counted highest wins, then the words that sort last
   (`vectors/personalities.json`).
 - **Approval.** Kept on the box with the conversation: `askFirst`, `acceptEdits`, or
-  `fullAccess` (only once confirmed on that computer). It fails closed: Full Access works as Ask
+  `fullAccess` (only once confirmed on that computer). A mode picked in a session is that session's alone; how new
+  ones start is picked in Settings, for every computer or for one, and Full Access picked there is
+  confirmed on those. It fails closed: Full Access works as Ask
   First while it isn't confirmed. Auto isn't offered in this version; a conversation saved in Auto
   keeps it and works as Ask First. It stays set to what you picked, and comes back to that once it
   can. A client draws the modes its box offers.

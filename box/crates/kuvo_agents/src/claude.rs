@@ -6,6 +6,7 @@ mod grants;
 mod model;
 mod owned_paths;
 mod permissions;
+pub(crate) use permissions::ASKS_KUVO;
 mod program;
 pub(crate) use program::config_home;
 pub(crate) mod projection;

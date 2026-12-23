@@ -64,7 +64,6 @@ enum Section {
     NewSessions,
     Storage,
     Permissions,
-    Rules,
     Away,
     EveryAccount,
     Updates,
@@ -80,13 +79,12 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 23] = [
         Self::Clock,
         Self::Instructions,
         Self::Activity,
         Self::Conversations,
         Self::Permissions,
-        Self::Rules,
         Self::Browser,
         Self::Computer,
         Self::Git,
@@ -120,7 +118,6 @@ impl Section {
             Self::NewSessions => "new-sessions",
             Self::Storage => "storage",
             Self::Permissions => "permissions",
-            Self::Rules => "rules",
             Self::Away => "away",
             Self::EveryAccount => "every-account",
             Self::Updates => "updates",
@@ -191,8 +188,8 @@ impl Settings {
             Section::Instructions => vec![kuvo_store::your_instructions::FILE],
             Section::Conversations => vec!["box/conversation-compaction.json", kuvo_agents::session_view::BOTS_FILE, kuvo_agents::session_view::SESSIONS_FILE],
             Section::Activity => vec![],
-            Section::Git | Section::Rules | Section::Away => vec![],
-            Section::Permissions => vec!["box/approval.json"],
+            Section::Git | Section::Away => vec![],
+            Section::Permissions => vec![kuvo_store::new_sessions::APPROVALS],
             Section::Advanced | Section::Accounts | Section::EveryAccount => vec![],
             Section::Updates => updates::FILES.to_vec(),
             Section::Models => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
@@ -233,7 +230,7 @@ impl Settings {
         if matches!(
             section,
             Section::Git
-                | Section::Rules
+                | Section::Permissions
                 | Section::NewSessions
                 | Section::Models
                 | Section::Agents
@@ -875,7 +872,7 @@ pub fn register(
             let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Archived | Section::Computer | Section::Mcp | Section::Away).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees | Section::Storage).then(|| ctx.settings.sessions.clone());
             let mut engine = matches!(section, Section::Agents | Section::Worktrees | Section::Mcp).then(|| ctx.settings.engine.states());
-            let mut agent = matches!(section, Section::Accounts | Section::EveryAccount | Section::Updates | Section::Models | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
+            let mut agent = matches!(section, Section::Accounts | Section::EveryAccount | Section::Updates | Section::Permissions | Section::Models | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut vault = matches!(section, Section::Vault | Section::Mcp).then(|| ctx.settings.vault.changes());
             let mut asks = (section == Section::Vault).then(|| ctx.settings.vault.session_waiting());
             let mut checks = matches!(section, Section::Storage | Section::Computer).then(|| ctx.settings.worktrees.merges.changed.subscribe());

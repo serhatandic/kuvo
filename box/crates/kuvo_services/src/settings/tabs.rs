@@ -209,7 +209,6 @@ const TABS: &[(&str, &[Section])] = &[
     // each computer's own; the page itself is made from it too.
     ("accounts", &[Section::Accounts, Section::Usage]),
     ("agents", &[Section::Conversations]),
-    ("permissions", &[Section::Permissions]),
     ("projects", &[Section::Worktrees]),
     ("vault", &[Section::Vault]),
     ("storage", &[Section::Storage]),
