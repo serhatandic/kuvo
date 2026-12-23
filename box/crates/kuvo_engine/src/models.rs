@@ -1158,7 +1158,7 @@ async fn configured_default(engine: &Engine) -> Option<ModelRef> {
 /// The default model as this computer can use it: it's one for all computers of the setup, and not each has
 /// the same accounts, agents and providers. The same model on another account of its agent here will do;
 /// none: this computer starts as if none were chosen, and never on an error.
-pub(crate) fn usable_here(model: ModelRef, catalog: Option<&Catalog>, agents: Option<&crate::AgentCatalog>) -> Option<ModelRef> {
+fn usable_here(model: ModelRef, catalog: Option<&Catalog>, agents: Option<&crate::AgentCatalog>) -> Option<ModelRef> {
     if agent_provider(&model.provider) {
         // (Nothing known yet: it's asked for as it is.)
         let Some(agents) = agents else { return Some(model) };

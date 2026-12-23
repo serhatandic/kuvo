@@ -208,6 +208,12 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
             }
             continue;
         }
+        // The setup's was chosen here, and nothing notes it as sent: this computer stopped just then. What's
+        // here now came after it.
+        if theirs.is_some() && accepted.made.get(key).is_some_and(|made| made.by == accepted.own) {
+            steps.tell.insert(key.clone(), mine.clone());
+            continue;
+        }
         match (theirs, agreed) {
             // What's this computer's own, only it can say.
             (None, _) if choices::whose(key).is_some() => {
@@ -610,6 +616,21 @@ mod tests {
             let after = steps(&own, &setup(true, 5, json!({ "model": "b" })), &known, |_| Fate::Accepted);
             assert_eq!((after.tell, after.take, after.before), (own, Map::new(), Map::new()));
         }
+    }
+
+    /// (This computer stopped after the setup took it and before that was noted here.)
+    #[test]
+    fn an_earlier_choice_made_here_never_comes_back_over_a_later_one() {
+        let own = map(json!({ "model": "later" }));
+        let theirs = |by: &str| SetupChoices {
+            made: BTreeMap::from([("model".into(), choices::Made { by: by.into(), at: 1 })]),
+            ..setup(true, 5, json!({ "model": "earlier" }))
+        };
+        for known in [Common::default(), common(json!({ "model": "first" })), common(json!({ "model": "later" }))] {
+            let made = steps(&own, &theirs("here"), &known, never);
+            assert_eq!((made.tell, made.take, made.before), (own.clone(), Map::new(), Map::new()));
+        }
+        assert_eq!(steps(&own, &theirs("mini"), &common(json!({ "model": "later" })), never).take, map(json!({ "model": "earlier" })));
     }
 
     #[test]
