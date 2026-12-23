@@ -170,7 +170,7 @@ pub(super) async fn send(
         }
     } else if row.send_now {
         let entries = inbox(engine, target, session).await.map_err(queue_failed)?;
-        if entries.iter().any(|entry| entry.id == id && !entry.send_now && !entry.unconfirmed) {
+        if entries.iter().any(|entry| entry.id == id && !entry.send_now && !entry.unconfirmed && !entry.handed_over) {
             match target.0.advance_line(session, id, true, false).await {
                 Ok(_) => {},
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},

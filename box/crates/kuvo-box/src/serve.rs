@@ -581,8 +581,8 @@ pub async fn run(
         });
     }
     let pages = peers.reader();
-    let sessions = engine.register_with_merged_pages(&mut routes, move |project, shown, step| {
-        kuvo_peers::routes::merged_project_page(&pages, project, shown, step)
+    let sessions = engine.register_with_merged_pages(&mut routes, move |project, shown, step, under| {
+        kuvo_peers::routes::merged_project_page(&pages, project, shown, step, under)
     });
     if let Some(inventory) = agent_reads {
         agents::sessions::register_reads(inventory, sessions.clone(), engine.clone(), &mut routes);

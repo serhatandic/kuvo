@@ -149,22 +149,24 @@ pub fn observe(db: &Connection, source: &str, record: &Record, pricing: &Pricing
     )?;
     Ok(())
 }
-pub fn reprice(db: &Connection, pricing: &Pricing, now: i64) -> Result<()> {
+/// Prices the calls of one model again. How many that was.
+pub fn reprice(db: &Connection, model: &str, pricing: &Pricing, since: i64) -> Result<usize> {
+    let mut again = 0;
     let mut q = db.prepare(
-        "SELECT source,table_version,call,at,model,counts FROM engine_codex_call WHERE at>=?",
+        "SELECT source,table_version,call,at,counts FROM engine_codex_call INDEXED BY engine_codex_call_asks WHERE model=? AND at>=?",
     )?;
-    let mut rows = q.query([now - 35 * DAY])?;
+    let mut rows = q.query(params![model, since])?;
     while let Some(row) = rows.next()? {
         let source: String = row.get(0)?;
         let version: i64 = row.get(1)?;
         let call: String = row.get(2)?;
         let at: i64 = row.get(3)?;
-        let model: String = row.get(4)?;
-        let counts: Counts = serde_json::from_str(&row.get::<_, String>(5)?)?;
-        let price = super::codex_pricing::price(pricing, &model, at, &counts, None);
+        let counts: Counts = serde_json::from_str(&row.get::<_, String>(4)?)?;
+        let price = super::codex_pricing::price(pricing, model, at, &counts, None);
         db.execute("UPDATE engine_codex_call SET cost=?,unknown=? WHERE source=? AND table_version=? AND call=?",params![price.cost,price.unknown,source,version,call])?;
+        again += 1;
     }
-    Ok(())
+    Ok(again)
 }
 pub fn account(
     db: &Connection,

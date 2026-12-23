@@ -8,6 +8,16 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Vault has its own page in Settings. You can add an item while activity from another computer is still loading. Settings keeps what’s ready on screen and fills in the rest as it arrives.
 
+- On Linux, quitting Kuvo now stops the remaining agents even when one exits just as Kuvo asks it to stop.
+- On Linux, background services with extra permissions no longer prevent Kuvo from deleting browser downloads or clearing expired recovery copies.
+- On Linux, a background service with extra permissions no longer prevents Kuvo from putting away or removing unused worktrees.
+- A session that has sub-sessions shows an arrow when you point at it in the sessions list. Press it, or use → and ←, to see its subagents, side chats, and the sessions and reviews it started, whichever of your computers they’re on. A session it started in the same project no longer has a row of its own beside it, unless you pin it. While it’s folded, its own dot tells you when one of them is working, waiting on you or has a new reply. Chats have it too.
+- A message you send while an agent works now stands where the agent read it. What it was still writing stays above your message, and the answer comes below it. Your message used to land in the middle, with the end of the earlier work under it as if that were the answer.
+- Undo, and editing a message you sent while an agent worked, now takes back only what the agent changed after it read that message. It used to take back everything since you sent it. Where Kuvo can’t tell what the files were by then, it says so and leaves them alone.
+- A message an agent took just before it stopped, reached a limit or Kuvo restarted is no longer skipped: its next turn gets it. The same goes for a message to a Codex subagent.
+- When an agent reads a message you sent while it worked, the line that says what it’s doing starts over with that message: it no longer shows words, steps or time from the work before.
+- Your message also starts a new part of the chat: what the agent did before it folds into its own steps line, and what it does after goes into the next.
+- A message sent to Cursor during a long step is no longer sent twice.
 - If Kuvo can’t read a saved conversation, opening it no longer says it’s gone. Other conversations can still be found or confirmed missing.
 - A group chat now waits for a bot or session to start answering. It could close or skip a member while their turn was still starting.
 - Storage lists your worktrees while Kuvo checks which ones can be put away. If it can’t check their sessions, every worktree stays in place.
@@ -16,6 +26,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot’s chat no longer counts its steps while it works. Group chats show only the kind of work on their own turn, such as “Reading files”. Names, commands and descriptions stay in the speaker’s chat, where the line also hides anything that looks like a credential.
 - On a computer with many sessions, Kuvo no longer reads all of them again and again for Usage Insights. That kept one to two cores busy all day and slowed the whole computer. Each session is now read once after it changes. After this update, many of them are read one more time.
 - Kuvo connects sooner after it starts on a Mac whose disk is busy. It used to wait for macOS to start watching each of its folders, 20 seconds and more at times.
+- A new list of model prices no longer makes Kuvo work out the cost of your whole usage history again. With a long history that kept a core busy for up to a minute, twice an hour. Now only the usage of models whose price changed is priced again.
 - The steps of a reply, like “12 steps”, now open right above the line you press, and that line stays where it is. They used to open further up, between the paragraphs, and push the line out of view. A quiet line says what the agent wrote before each run of steps. A long turn shows its latest 20 steps first, with **Show 39 earlier steps** above them. You can open them with the keyboard too.
 - Kuvo makes room by itself. A session’s worktree that nobody used for 14 days is put away, or sooner when your disk is almost full. Your commits, changes, new files and settings files like `.env` are kept, and it all comes back as it was when the session goes on. Only installed packages and build output don’t come back. One that’s in use is never touched.
 - **Storage** in Settings is one page now: how much is free, what Kuvo takes, the worktrees you’re done with and those still in use, old sessions and downloads, each with what it frees. Worktrees moved here from Projects. If one can’t be put away, it says why.
@@ -65,7 +76,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When a computer whose Chief you’ve used joins your setup, that Chief is now named after its computer, like “Chief (Office PC)”, so there’s only one plain Chief. One kept earlier is renamed too. A name you gave it stays.
 - Settings says the same as the update menu about each computer’s update. It shows a computer as updating only while that computer is downloading, preparing or switching.
 - In the update menu, each computer stays on one line. A long name is shortened with “…”, and you can point at it to read all of it.
-- A large Work Queue is much lighter on your computers: changing one item no longer looks through every item’s file. An item file you edit by hand or with a script shows up within moments, and Kuvo never saves over such an edit.
+- A large Work Queue is much lighter on your computers: changing one item no longer looks through every item’s file. An open list also takes far less work for each change, on every computer it’s open on. An item file you edit by hand or with a script shows up within moments, and Kuvo never saves over such an edit.
+- The Work Queue’s Owner filter shows an item as soon as Kuvo knows which agent works on it on another computer. An open list could leave it out until something else changed.
 - A computer that connects just as your main computer starts gets the Work Queue’s latest changes within seconds. Sometimes that took a minute.
 - The model picker has a refresh button at the end of its search field. It asks that agent for its models and whether a newer version is out, and you can update it there. Point at it to see when the list was last checked, or press ⌘R (Ctrl+R on Windows and Linux). A line under the list shows only when there’s something to know or do. New models are marked **New**. It works for a session on another computer too.
 - In the model picker, Antigravity’s own list no longer repeats “(Antigravity)” after every model.

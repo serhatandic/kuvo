@@ -8,6 +8,12 @@ use kuvo_peers::{
 
 /// A queue as a computer without others has it, loaded, and what it needs for as long as it's used.
 pub(super) async fn standing(home: &Path) -> (crate::queue::Runtime, impl Sized + use<>) {
+    let (queue, registry, kept) = served(home).await;
+    (queue, (registry, kept))
+}
+
+/// `standing`, and the routes it answers.
+pub(in crate::queue) async fn served(home: &Path) -> (crate::queue::Runtime, Registry, impl Sized + use<>) {
     let setup = kuvo_setup::SetupRuntime::prepare(home, "Test".into(), false, None)
         .await.unwrap().start_resident(None).unwrap();
     let bootstrap = Devices::load(home, "Test".into(), ComputerKind::Machine).await.unwrap();
@@ -21,7 +27,12 @@ pub(super) async fn standing(home: &Path) -> (crate::queue::Runtime, impl Sized 
     let queue = crate::queue::register(&mut registry, home, sessions, engine, setup.handle(),
         crate::queue::Network { peers: peers.reader(), relay: None, owners, memory }).await.unwrap();
     queue.load(Default::default()).await.unwrap();
-    (queue, (setup, peers, registry))
+    (queue, registry, (setup, peers))
+}
+
+/// What waits for the main goes on waiting, as while the main is away.
+pub(in crate::queue) fn main_away(queue: &crate::queue::Runtime) {
+    queue.start_link().0.sending_waiting.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// A deleted item's receipt shuts its ID out for good, so only an item that really goes gets one:

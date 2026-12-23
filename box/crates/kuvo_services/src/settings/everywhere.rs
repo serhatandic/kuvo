@@ -91,6 +91,10 @@ impl Others {
         self.name(&kuvo_wire::keys::encode(&self.view.roster.main?))
     }
 
+    fn main_is_older(&self) -> bool {
+        self.view.roster.main.is_some_and(|main| self.view.lacks(&main, kuvo_peers::setup_lists::SETUP_CHOICES))
+    }
+
     /// Those whose Kuvo doesn't know of the choices yet.
     fn older(&self) -> Vec<&str> {
         self.view.roster.members_by_name().into_iter().filter(|member| self.view.lacks(&member.key, kuvo_peers::setup_lists::SETUP_CHOICES)).map(|member| member.name.as_str()).collect()
@@ -154,9 +158,11 @@ fn named(key: &str) -> Option<&'static str> {
 fn say(row: &mut Value, section: Section, key: &str, said: &Said, others: &Others, now: i64) {
     if let Some(waiting) = said.waiting.get(key) {
         // (Its own counts here at once, and nowhere else.)
-        let main = if waiting.updates { others.main() } else { others.main_away() };
+        // (A main computer that doesn't know of the choices leaves a change unanswered.)
+        let updates = waiting.updates || others.main_is_older();
+        let main = if updates { others.main() } else { others.main_away() };
         if let Some(main) = main.filter(|_| choices::whose(key).is_none()) {
-            words::waits(row, main, waiting.updates);
+            words::waits(row, main, updates);
         }
         return;
     }

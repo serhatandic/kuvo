@@ -1669,3 +1669,296 @@ async fn logs_written_on_without_usage_are_read_once() {
         assert_eq!(service.native_observations.lock().unwrap().len(), 0, "a log was read again");
     }
 }
+
+/// A new price list prices again only the usage of the models it has another price for.
+#[cfg(test)]
+mod new_price_lists {
+    use super::*;
+    use crate::usage::{cursor_history_store, engine_codex_history, engine_index, history, native_logs};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    const MINUTE: i64 = 60_000;
+
+    struct Computer {
+        home: tempfile::TempDir,
+        service: Service,
+        now: i64,
+        lists: std::cell::Cell<u32>,
+    }
+
+    impl Computer {
+        /// Three models' usage in each of the four histories, `first` and `second` with a price.
+        fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let this = Self {
+                service: Self::service(home.path()),
+                home,
+                now: kuvo_store::now_ms(),
+                lists: Default::default(),
+            };
+            for list in ["models_dev", "supplement"] {
+                this.write(list, &json!({"models":{},"pricing":{},"alias_rules":[],"updated_at":"2099-01-01"}));
+            }
+            this.list(&[("first", 1.0), ("second", 2.0)]);
+            for model in ["first", "second", "third"] {
+                this.uses(model);
+            }
+            this.look();
+            this
+        }
+        fn service(home: &std::path::Path) -> Service {
+            Service::new(home.into(), "Studio".into(), "own".into(), "fixture")
+        }
+        fn restart(&mut self) {
+            self.service = Self::service(self.home.path());
+        }
+        fn write(&self, name: &str, body: &Value) {
+            let folder = self.home.path().join("agents/usage/pricing");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(format!("{name}.json")), body.to_string()).unwrap();
+        }
+        /// A new list, with these models' prices and one nobody here uses.
+        fn list(&self, prices: &[(&str, f64)]) {
+            self.lists.set(self.lists.get() + 1);
+            let mut models = serde_json::Map::new();
+            for (model, price) in prices {
+                models.insert(model.to_string(), json!({"i":price,"o":price * 5.0,"cw":price,"cr":price / 10.0}));
+            }
+            models.insert("unused".repeat(self.lists.get() as usize), json!({"i":9,"o":9,"cw":9,"cr":9}));
+            self.write("litellm", &json!({"models":models}));
+        }
+        /// Two uses of a model in each history, at the prices of now.
+        fn uses(&self, model: &str) {
+            let pricing = self.service.pricing().unwrap();
+            let mut db = self.service.open().unwrap();
+            let mut seq = integer(&db);
+            for n in 1..=2i64 {
+                let at = self.now - n * MINUTE;
+                // One names its models itself.
+                let mut body = json!({"key":format!("{model}-{n}"),"at":at,"session":"ses_1","call":format!("{model}-{n}"),"computer":"own","provider":"grok","model":model,"attributed":true,"tokens":{"input":100*n,"output":50,"cacheRead":500,"cacheWrite5m":2,"cacheWrite1h":0}});
+                if n == 2 {
+                    body["provider"] = json!("codex");
+                    body["model"] = json!("shown");
+                    body["pricingModels"] = json!([model]);
+                }
+                let cost = estimate_body(&body, &pricing, self.now);
+                save_event(&db, &mut seq, self.now, body, cost, Some(150), Some(652), Some(100), Some(500), Some(2), Some(50)).unwrap();
+                let (kind, name) = if n == 1 { (native_logs::Kind::Claude, "claude") } else { (native_logs::Kind::Codex, "codex") };
+                let counts = json!({"input":100*n,"output":50,"cacheRead":500,"cacheWrite5m":2,"cacheWrite1h":0,"reasoning":0,"total":652,"fast":false,"ultrafast":false});
+                let call = json!({"at":at,"session":null,"model":model,"pricing_model":null,"counts":counts,"billed":null,"call":null,"message":null,"request":null,"sidechain":false,"has_speed":false});
+                db.execute(
+                    "INSERT INTO native_call VALUES(?1,?2,0,?3,?3,0,?1||?2,NULL,0,652,0,NULL,?4,?5,1)",
+                    params![model, n, name, at, call.to_string()],
+                )
+                .unwrap();
+                let call = serde_json::from_value(call).unwrap();
+                history::put(&db, model, n as u64, 0, &call, kind, &pricing, None).unwrap();
+                engine_codex_history::observe(&db, "engine", &engine_index::Record {
+                    session: "ses_2".into(),
+                    call: format!("{model}-{n}"),
+                    role: "assistant".into(),
+                    created: at,
+                    completed: Some(at),
+                    provider: Some("openai".into()),
+                    model: Some(model.into()),
+                    agent: None,
+                    usage: Some(json!({"input":100*n,"output":50,"reasoning":0,"cache":{"read":500,"write":2}})),
+                    skills: None,
+                    source: None,
+                    origin: None,
+                    observed_account: None,
+                    cost: None,
+                    version: 1,
+                    codex_history: true,
+                }, &pricing).unwrap();
+            }
+            set(&db, "sequence", &json!(seq)).unwrap();
+            let day = cursor_history_store::Day {
+                start: self.now.div_euclid(DAY) * DAY,
+                complete: true,
+                uses: (1..=2)
+                    .map(|n| cursor_history_store::Use {
+                        slot: self.now.div_euclid(DAY) * DAY + n * 900_000,
+                        model: model.into(),
+                        counts: native_logs::Counts { input: 100, output: 50, ..Default::default() },
+                    })
+                    .collect(),
+            };
+            cursor_history_store::save_day(&mut db, model, day, &pricing, self.now).unwrap();
+        }
+        /// How much usage a look at the lists prices again.
+        fn look(&self) -> usize {
+            let before = self.service.priced_again.load(Relaxed);
+            let mut db = self.service.open().unwrap();
+            self.service.price_index(&mut db, self.now).unwrap();
+            self.service.priced_again.load(Relaxed) - before
+        }
+        /// Every price kept, by model.
+        fn prices(&self) -> BTreeMap<String, Vec<Option<f64>>> {
+            let db = self.service.open().unwrap();
+            let mut query = db.prepare(
+                "SELECT 'event '||key,cost FROM event UNION ALL SELECT 'call '||source||position,cost FROM native_price
+                 UNION ALL SELECT 'engine '||call,cost FROM engine_codex_call UNION ALL SELECT 'cursor '||model||slot,cost FROM cursor_use ORDER BY 1",
+            ).unwrap();
+            let mut prices = BTreeMap::<String, Vec<Option<f64>>>::new();
+            for row in query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?))).unwrap() {
+                let (row, cost) = row.unwrap();
+                let model = ["first", "second", "third", "fourth"].into_iter().find(|model| row.contains(model)).unwrap();
+                prices.entry(model.into()).or_default().push(cost);
+            }
+            prices
+        }
+        /// The same as pricing everything by the lists of now.
+        fn is_right(&self) {
+            let kept = self.prices();
+            let db = self.service.open().unwrap();
+            db.execute("DELETE FROM state WHERE key LIKE '%price-v1'", []).unwrap();
+            assert_eq!(self.look(), 8 * kept.len(), "everything");
+            assert_eq!(kept, self.prices());
+        }
+        /// As a release that priced everything for each list left it.
+        fn left_by_an_older_release(&self) {
+            self.service.pricing().unwrap();
+            let stamp = self.service.prices.lock().unwrap().as_ref().unwrap().stamp;
+            let catalog = hash(&json!(["usage-pricing-v1", stamp]));
+            let db = self.service.open().unwrap();
+            set(&db, "native-price-v1", &json!(hash(&json!([catalog, null])))).unwrap();
+            set(&db, "rust-insight-price-v1", &json!(catalog)).unwrap();
+        }
+    }
+    const DAY: i64 = 86_400_000;
+    fn integer(db: &Connection) -> u64 {
+        get(db, "sequence").unwrap().and_then(|v| v.as_u64()).unwrap_or(0)
+    }
+
+    #[test]
+    fn a_list_without_another_price_for_a_model_used_here_prices_nothing_again() {
+        let mut computer = Computer::new();
+        let prices = computer.prices();
+        assert!(prices["first"].iter().chain(&prices["second"]).all(Option::is_some));
+        assert_eq!(prices["third"], [None; 8]);
+        for _ in 0..3 {
+            computer.list(&[("first", 1.0), ("second", 2.0)]);
+            assert_eq!(computer.look(), 0);
+        }
+        computer.restart();
+        computer.list(&[("first", 1.0), ("second", 2.0)]);
+        assert_eq!(computer.look(), 0, "nor after a restart");
+        assert_eq!(computer.prices(), prices);
+        computer.is_right();
+    }
+
+    #[test]
+    fn another_price_prices_only_that_models_usage_again() {
+        let computer = Computer::new();
+        let before = computer.prices();
+        for (prices, changed) in [
+            (&[("first", 1.0), ("second", 3.0)][..], "second"),
+            // One that had no price gets one, and loses it.
+            (&[("first", 1.0), ("second", 3.0), ("third", 4.0)], "third"),
+            (&[("first", 1.0), ("second", 3.0)], "third"),
+            (&[("second", 3.0)], "first"),
+        ] {
+            let was = computer.prices();
+            computer.list(prices);
+            assert_eq!(computer.look(), 8, "{changed}");
+            let is = computer.prices();
+            for model in ["first", "second", "third"] {
+                assert_eq!(was[model] != is[model], model == changed, "{model} as {changed} changed");
+            }
+            assert_eq!(computer.look(), 0);
+        }
+        assert_eq!(computer.prices()["first"], [None; 8]);
+        assert_ne!(computer.prices()["second"], before["second"]);
+        computer.is_right();
+    }
+
+    #[test]
+    fn a_model_first_used_after_the_last_list_is_priced_by_the_next() {
+        let computer = Computer::new();
+        computer.list(&[("first", 1.0), ("second", 2.0), ("fourth", 4.0)]);
+        assert_eq!(computer.look(), 0);
+        computer.uses("fourth");
+        let prices = computer.prices();
+        assert!(prices["fourth"].iter().all(Option::is_some));
+        computer.list(&[("first", 1.0), ("second", 2.0), ("fourth", 5.0)]);
+        assert_eq!(computer.look(), 8);
+        assert_ne!(computer.prices()["fourth"], prices["fourth"]);
+        computer.list(&[("first", 1.0), ("second", 2.0), ("fourth", 5.0)]);
+        assert_eq!(computer.look(), 0);
+        computer.is_right();
+    }
+
+    #[test]
+    fn an_update_keeps_the_prices_of_the_older_release_and_a_rollback_is_put_right() {
+        let mut computer = Computer::new();
+        // The first start after the update, with the lists it last priced everything by.
+        computer.left_by_an_older_release();
+        computer.service.open().unwrap().execute_batch("DROP TABLE usage_priced;").unwrap();
+        computer.restart();
+        assert_eq!(computer.look(), 0);
+        computer.list(&[("first", 1.0), ("second", 3.0)]);
+        assert_eq!(computer.look(), 8);
+        // A rollback: the older release prices everything by a list this one never saw.
+        computer.list(&[("first", 7.0), ("second", 7.0)]);
+        computer.left_by_an_older_release();
+        computer.service.open().unwrap().execute_batch(
+            "UPDATE event SET cost=7; UPDATE native_price SET cost=7; UPDATE engine_codex_call SET cost=7; UPDATE cursor_use SET cost=7;",
+        ).unwrap();
+        // By the time it's this one again, the prices are what they were before.
+        computer.list(&[("first", 1.0), ("second", 3.0)]);
+        computer.restart();
+        assert_eq!(computer.look(), 24);
+        assert_eq!(computer.prices()["third"], [None; 8]);
+        computer.is_right();
+    }
+
+    #[test]
+    fn a_fallback_prices_only_codex_calls_without_a_price_of_their_own() {
+        let computer = Computer::new();
+        let pricing = computer.service.pricing().unwrap();
+        let fallback = pricing.fallback_choices("codex").remove(0);
+        let mut db = computer.service.open().unwrap();
+        let before = computer.prices();
+        let tx = db.transaction().unwrap();
+        // (One of the two calls of the model without a price is Codex's.)
+        assert_eq!(history::reprice(&tx, &pricing, Some(&fallback), computer.now).unwrap(), 1);
+        assert_eq!(history::reprice(&tx, &pricing, Some(&fallback), computer.now).unwrap(), 0);
+        tx.commit().unwrap();
+        let after = computer.prices();
+        assert_eq!((&after["first"], &after["second"]), (&before["first"], &before["second"]));
+        assert_eq!(after["third"].iter().flatten().count(), 1);
+        assert_eq!(history::reprice(&db, &pricing, None, computer.now).unwrap(), 1);
+        assert_eq!(computer.prices(), before);
+    }
+
+    /// Usage that waited its turn while a new list was held against the rest.
+    #[test]
+    fn usage_written_as_a_list_comes_is_priced_by_that_list() {
+        use crate::usage::insight_mail::{Mail, Scope};
+        let computer = Computer::new();
+        computer.service.peer_roster(Scope {
+            setup: Some("setup".into()),
+            own: Some("own".into()),
+            peers: BTreeMap::from([("lab".into(), "Lab".into())]),
+            connected: BTreeSet::from(["lab".into()]),
+            ..Default::default()
+        }).unwrap();
+        let mut record = more_coverage::record(computer.now - MINUTE, "ses_3", "first-3", "lab", true);
+        record.model = Some("first".into());
+        let key = record.key.clone();
+        let page = Mail::Page { after: 0, next: 1, more: false, epoch: "epoch".into(), reset: false, scanned: Some(computer.now), issues: vec![], records: vec![record] };
+        let gate = computer.service.gate.lock().unwrap();
+        let service = computer.service.clone();
+        let taking = std::thread::spawn(move || service.take_page("lab", page).unwrap());
+        // (Time to come as far as it can without the gate. Too little would only miss a fault.)
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        computer.list(&[("first", 6.0), ("second", 2.0)]);
+        assert_eq!(computer.look(), 8);
+        drop(gate);
+        taking.join().unwrap().unwrap();
+        let cost = |db: &Connection| db.query_row("SELECT cost FROM event WHERE key=?", [&key], |r| r.get::<_, f64>(0)).unwrap();
+        let expected = (100.0 * 6.0 + 50.0 * 30.0 + 2.0 * 6.0 + 500.0 * 0.6) / 1e6;
+        assert!((cost(&computer.service.open().unwrap()) - expected).abs() < 1e-12);
+    }
+}
