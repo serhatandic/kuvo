@@ -1316,20 +1316,23 @@ impl ConversationView {
             })
             .collect();
         let elsewhere = |item: &&Item| item.shown_in.as_deref() == Some("conversation") && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id);
-        // Another agent's, for its next step: drawn as every message from another agent is, from
-        // it (#5631), never as if you wrote it.
+        // One that isn't yours, for its next step: a line, as it's drawn once it's read (#5631),
+        // never as if you wrote it.
         drawn.extend(self.queued().iter().filter(elsewhere).filter_map(|item| {
-            let from = item.from.as_deref().filter(|_| !item.is_yours() && item.from.as_deref() != Some("Wake-up"))?;
+            let from = item.from.as_deref()?;
             let session = item.from_session.clone().unwrap_or_default();
-            let row = serde_json::json!({ "type": "user", "id": item.id, "time": { "created": self.now() }, "text": item.words,
-                "metadata": { "kuvo": { "parts": { "words": item.words, "mail": { "name": from, "session": session } } } } });
+            let kuvo = match from {
+                "Wake-up" => serde_json::json!({ "wake": { "summary": item.words, "note": item.words } }),
+                _ => serde_json::json!({ "parts": { "words": item.words, "mail": { "name": from, "session": session } } }),
+            };
+            let row = serde_json::json!({ "type": "user", "id": item.id, "time": { "created": self.now() }, "text": item.words, "metadata": { "kuvo": kuvo } });
             let message: kuvo_box::messages::Message = serde_json::from_value(row).ok()?;
             Some((Entry::Message(Box::new(message)), if running { u64::MAX - 2 } else { u64::MAX }))
         }));
         // For its next step from elsewhere (another device, a Steer from the queue): here too.
         drawn.extend(self.queued().iter()
             .filter(elsewhere)
-            .filter(|item| item.is_yours() || item.from.as_deref() == Some("Wake-up"))
+            .filter(|item| item.is_yours())
             .map(|item| {
                 // (Its pictures as pictures, where its box says where they are; the rest by name.)
                 let pictures = kuvo_box::pictures::of_queued(&item.id, &item.attached);

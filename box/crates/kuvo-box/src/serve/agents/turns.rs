@@ -5,7 +5,7 @@ use kuvo_agents::{
     feed::Feed,
     inbox::{Delivery, Input},
     session_runs::SessionRuns,
-    session_store::SessionStore,
+    session_store::{BY_PERSON, SessionStore},
 };
 use kuvo_protocol::routes::{
     post_kuvo_agents_api_session_id_agent as select_agent,
@@ -19,6 +19,7 @@ use kuvo_protocol::{
     shape::{Primitive, Shape},
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
+use kuvo_store::message_origin;
 use serde_json::Value;
 use std::{io, sync::Arc};
 
@@ -212,6 +213,7 @@ pub(crate) fn register(
             if let Some(pasted) = call.body.get("pasted") {
                 input.other.insert("pasted".into(), pasted.clone());
             }
+            input.other.insert(BY_PERSON.into(), kuvo_engine::from_persons_app(&call.request.caller).into());
             let _admitted = engine.admit_agent_prompt(&session).await?;
             let names = engine.edit_name_lookup(&list, &session, &input.text).await;
             let answer = runs
@@ -272,7 +274,11 @@ pub(crate) fn register(
         let engine = engine.clone();
         async move {
             let id = session_id(call.param("id"))?;
-            let input = read_input(&call.body)?;
+            let mut input = read_input(&call.body)?;
+            let given = input.metadata.clone().map(serde_json::Value::Object);
+            let person = kuvo_engine::from_persons_app(&call.request.caller)
+                && message_origin::from_person(&input.text, given.as_ref());
+            message_origin::mark_person(&mut input.metadata, person);
             let handoff = call.body["handoffToken"].as_str().map(str::to_owned);
             if handoff.is_none() && engine.keep_agent_prompt_at_cap(&id, kuvo_engine::AgentLinePrompt {
                 id: input.id.clone(), text: input.text.clone(), files: input.files.clone(),

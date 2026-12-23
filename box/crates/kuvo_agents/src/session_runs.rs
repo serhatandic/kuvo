@@ -913,7 +913,9 @@ impl SessionRuns {
         let Some((message, text)) = words else {
             return self.asks.reply(key, AskReply::Question(answer)).await;
         };
-        let mut metadata = serde_json::json!({"kuvo":{"note":"askAnswer"}});
+        // (Neither a lead's answer nor one put away with a reason is the person's.)
+        let person = lead.is_none() && !matches!(answer, Answer::Dismissed { reason: Some(_) });
+        let mut metadata = serde_json::json!({"kuvo":{"note":"askAnswer", "person": person}});
         // Private/native forms take the direct reply path above. Keep the posted answer
         // with its original question and author, even after the lead's audit list rolls over.
         if matches!(answer, Answer::Dismissed { .. }) {
@@ -1035,7 +1037,7 @@ impl SessionRuns {
             was.question, was.answer,
         );
         let mut input = Input::new(id, text, vec![], Delivery::Steer);
-        input.metadata = serde_json::json!({"kuvo": {"note": "askAnswer", "questionAnswer": {
+        input.metadata = serde_json::json!({"kuvo": {"note": "askAnswer", "person": true, "questionAnswer": {
             "changes": message, "by": null, "choice": choice,
             "fields": [{"question": was.question, "answer": answer}],
         }}}).as_object().cloned();

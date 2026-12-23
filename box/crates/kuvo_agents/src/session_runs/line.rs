@@ -9,6 +9,7 @@ use crate::{
     turn_runtime::RunningTurn,
     turn_setup::turn_setup,
 };
+use kuvo_store::message_origin;
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -960,6 +961,9 @@ impl Service {
                 .any(|command| matches!(command, Command::EditResend { .. }))
         {
             return Err(refused("An edit is already under way."));
+        }
+        if input.synthetic.is_none() {
+            message_origin::mark_unsaid(&mut input.metadata);
         }
         if let Some(header) = self.store.read(session).await? {
             if let Some(parent) = header.parent().filter(|id| !id.is_empty()).map(str::to_owned) {

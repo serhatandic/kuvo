@@ -1231,6 +1231,13 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   chat's computer keeps them with the message (the words trimmed, so moved the same), lists them as
   `pasted` on it in `GET kuvo/groups/<id>` and its events, and a move of the chat carries them. A
   box before drops them and its messages fold as words; an older app sends none.
+- **Whose a message is.** `metadata.kuvo.person` on a waiting message and its transcript row: `true`
+  for what the person wrote or answered in one of their own apps, on any of their computers and
+  phones; `false` for everything else, also of a kind a client doesn't know. The box that takes the
+  message sets it, over any it came with; an agent calling a route itself gets `false`. Clients draw
+  only `true` as the person's, and anything else as a line from whoever sent it, else from Kuvo. A
+  queue item says the same by `from`: `null` for the person's own. A message from before the mark has
+  none, and is read as before.
 - **What the box writes in.** The box's own messages to an agent (its sessions' news, a late answer of yours) are user messages marked `metadata.kuvo.note {from, line}`.
   Clients leave the `line` out of the conversation, Find, copy, export and history. Sessions' news
   (`metadata.kuvo.news`) and wake-up cards (`metadata.kuvo.wake`) are drawn as given. OpenCode and

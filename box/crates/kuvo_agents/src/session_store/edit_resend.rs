@@ -15,6 +15,10 @@ use std::{
 /// In `agent.json`, beside the receipt of the last edit: what it says of the files it left.
 const LEFT: &str = "editResendLeft";
 
+/// Beside an edit's words (`Input.other`), and never kept: whether one of the person's own apps sent
+/// it. Without it, the edit isn't marked as theirs.
+pub const BY_PERSON: &str = "byPerson";
+
 pub(super) const JOURNAL: &str = "edit-resend-v1.json";
 
 // COMPAT(2027-03-11): A settled record has no rollback payload, so an older reader refuses it
@@ -273,8 +277,10 @@ impl SessionStore {
                 .collect::<io::Result<Vec<_>>>()?;
             if rows.is_empty() { return Err(ErrorKind::NotFound.into()); }
             let mut input = input;
+            let person = input.other.remove(BY_PERSON) == Some(Value::Bool(true));
             carry_over(&rows[0], &mut input, names.as_ref());
             if empty(&input) { return Err(empty_edit()); }
+            kuvo_store::message_origin::mark_person(&mut input.metadata, person);
             let backup = Rollback { directory: backup_directory, tree: backup_tree, paths: backup_paths, agent: read_agent(folder)?, rows };
             files::write_atomic(&folder.join(JOURNAL), &serde_json::to_vec(&backup)?)?;
             Ok(input)

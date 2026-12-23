@@ -105,8 +105,9 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
         async move {
             let given = sessions::body(&call)
                 .map_err(|_| bad("Send {task}, and title, folder, startedBy, wait."))?;
+            let person = crate::typed::from_persons_app(&call.request.caller);
             let mut started = tokio::spawn(async move {
-                let started = create(&engine, &given).await?;
+                let started = create(&engine, &given, person).await?;
                 list.refresh();
                 if let Some(id) = started["session"].as_str() {
                     list.until_listed(id, std::time::Duration::from_secs(10)).await;
@@ -148,8 +149,9 @@ fn bad(message: impl Into<String>) -> Refusal {
     Refusal::new(StatusCode::BAD_REQUEST, message)
 }
 
-async fn create(engine: &Engine, given: &Map<String, Value>) -> Result<Value, Refusal> {
-    create_as(engine, given, None, None, None, None).await
+/// `person`: asked for from one of the person's own apps.
+async fn create(engine: &Engine, given: &Map<String, Value>, person: bool) -> Result<Value, Refusal> {
+    create_as(engine, given, None, None, None, None, person).await
 }
 
 async fn create_as(
@@ -159,6 +161,7 @@ async fn create_as(
     local: Option<&ParentLead>,
     steps: Option<&dyn StartSteps>,
     group_chat: Option<(&str, &str)>,
+    person: bool,
 ) -> Result<Value, Refusal> {
     let string = |field| {
         given
@@ -847,7 +850,9 @@ async fn create_as(
             },
         ),
         };
-        let metadata = json!({ "kuvo": { "parts": parts::read_parts(&text) } });
+        // (A task its starter gave is that agent's, whoever's app asked.)
+        let person = person && parent.is_none() && remote.is_none();
+        let metadata = json!({ "kuvo": { "parts": parts::read_parts(&text), "person": person } });
         let message = send::new_id(engine)?;
         if let Some(steps) = steps {
             steps.making(&json!({ "session": id, "prompt": { "id": message, "text": text }, "started": answer }));
@@ -1180,7 +1185,7 @@ impl Engine {
             "project":fresh.project, "worktree":fresh.worktree.unwrap_or(!fresh.chat),
             "approval":"askFirst", "startedBy":local_leader
         });
-        let started = create_as(self, given.as_object_mut().unwrap(), None, None, None, Some((id, &receipt))).await?;
+        let started = create_as(self, given.as_object_mut().unwrap(), None, None, None, Some((id, &receipt)), false).await?;
         if started["session"] != *id {
             return Err(bad("The reserved conversation couldn't be confirmed."));
         }
@@ -1194,7 +1199,7 @@ impl Engine {
         lead: &RemoteLead,
         steps: &dyn StartSteps,
     ) -> Result<Value, Refusal> {
-        create_as(self, given, Some(lead), None, Some(steps), None).await
+        create_as(self, given, Some(lead), None, Some(steps), None, false).await
     }
 
     /// A session started by the conversation `given.startedBy` here, with its agent's tool.
@@ -1204,7 +1209,7 @@ impl Engine {
         lead: &ParentLead,
         steps: &dyn StartSteps,
     ) -> Result<Value, Refusal> {
-        create_as(self, given, None, Some(lead), Some(steps), None).await
+        create_as(self, given, None, Some(lead), Some(steps), None, false).await
     }
 }
 

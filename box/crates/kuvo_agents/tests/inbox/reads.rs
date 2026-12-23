@@ -741,3 +741,34 @@ async fn editing_one_leaves_what_you_saved_while_a_tool_waited_for_you() {
     let status = case.runs.revert_status(&id, "msg_test00000001").await.unwrap();
     assert_eq!((&status["paths"], &status["left"]), (&json!(["notes.txt"]), &json!(["yours.txt"])), "{status}");
 }
+
+// Nothing in a conversation passes for the person's by leaving its mark out, waiting or read, and
+// once Kuvo has started again.
+#[tokio::test]
+async fn what_comes_without_a_mark_is_kept_as_not_the_persons() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_marks", None).await;
+    for (sent, metadata) in [
+        ("msg_yours", json!({"kuvo": {"person": true}})),
+        ("msg_later", json!({"kuvo": {"hologram": {}}})),
+        ("msg_plain", Value::Null),
+    ] {
+        let mut input = Input::new(sent.into(), sent.into(), vec![], Delivery::Steer);
+        input.metadata = metadata.as_object().cloned();
+        case.runs.prompt(id.clone(), input, None).await.unwrap();
+        case.is_taken(&id, sent).await;
+        let waiting = case.inbox(&id).await;
+        let waiting = waiting.iter().find(|input| input.id == sent).unwrap();
+        assert_eq!(waiting.metadata.as_ref().unwrap()["kuvo"]["person"], sent == "msg_yours", "{sent} waiting");
+        case.says([read(sent, MessageRead::Now), step(), text("Read.")]).await;
+        line_until(&case, &id, "it's read", |line| line.is_empty()).await;
+    }
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    case.store = SessionStore::new(case.root.join("agents/sessions"));
+    let rows = case.rows(&id).await;
+    for sent in ["msg_yours", "msg_later", "msg_plain"] {
+        let row = rows.iter().find(|row| row["id"] == sent).expect(sent);
+        assert_eq!(row["metadata"]["kuvo"]["person"], sent == "msg_yours", "{sent} read");
+    }
+}

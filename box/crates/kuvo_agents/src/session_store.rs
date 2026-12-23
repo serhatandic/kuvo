@@ -24,6 +24,7 @@ mod branch;
 pub mod carry;
 mod edit_resend;
 pub(crate) use edit_resend::sent_file;
+pub use edit_resend::BY_PERSON;
 mod handover;
 mod line;
 mod listed;
