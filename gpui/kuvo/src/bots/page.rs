@@ -1,15 +1,16 @@
 //! Draw the bot profile, its settings and sessions, New Bot, and the pickers and confirmation sheets.
 
+mod job;
 mod overview;
 mod memory;
+mod work;
 
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
     prelude::FluentBuilder as _, px,
 };
-use kuvo_box::areas::{Bot, Look};
-use kuvo_box::bots::{WorkSession, WorkState};
+use kuvo_box::areas::Look;
 use kuvo_ui::{
     ActiveTheme, Empty, Icon, IconName, IconSize, ListHeader, ListRow, Notice, RowSpacing, StyledType, Tone as NoticeTone, TypeSize,
     button::{Button, ButtonSize},
@@ -20,16 +21,18 @@ use kuvo_ui::{
 use std::{rc::Rc, sync::Arc};
 
 use super::{Act, BotsView, Control, Item, ProfileField, Row, Sheet, Shown, Tone};
-use crate::dots::Dot;
 use crate::model_picker::{Catalog, ModelPicker};
 use crate::areas::{Reading, bot_face};
 
 /// The widest the page's cards grow (Settings' width).
 const PAGE_WIDTH: f32 = 720.;
-/// The widest a row's value is drawn before it gives way.
-const VALUE_WIDTH: f32 = 300.;
+/// Room over the tab line, which goes as it reaches the page's top.
+pub(super) const OVER_TABS: gpui::Pixels = space::S3;
+/// As wide as a note's text and the job's get.
+const READING_WIDTH: gpui::Pixels = px(640.);
+/// How far a field's frame reaches past its words, so that they stay where they were read.
+const FRAME: gpui::Pixels = px(13.);
 const ELSEWHERE_AVATAR_SIZE: f32 = 96.;
-const PROFILE_LABEL_GAP: gpui::Pixels = space::S1_5;
 fn focus_by_tab(event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
     let modifiers = event.keystroke.modifiers;
     if event.keystroke.key != "tab" || modifiers.platform || modifiers.alt || modifiers.control || modifiers.function {
@@ -45,30 +48,52 @@ fn focus_by_tab(event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) -
     true
 }
 
+/// The tab line's height, wherever it is.
+pub(super) fn tab_line() -> gpui::Pixels {
+    px(44.)
+}
+
+/// In a column as wide as a page's cards, in the middle.
+fn column(body: impl IntoElement) -> gpui::Div {
+    div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body))
+}
+
+/// Around a field whose words were just read in the same place.
+fn framed() -> gpui::Div {
+    div().mx(-FRAME).max_w(READING_WIDTH + FRAME * 2.)
+}
+
+/// Controls in a row that's pressed itself, or in a text that's selected: a press on them is theirs.
+fn apart(element: impl IntoElement) -> gpui::Div {
+    div().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(element)
+}
+
 impl BotsView {
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         let body: AnyElement = match item {
             Item::Title(title) => div().pt(space::S8).pb(space::S2).text_ui(TypeSize::Title).medium().text_color(c.text).child(title).into_any_element(),
-            Item::Profile | Item::Job => div().pt(space::S5)
-                .child(self.profile_fields(None, matches!(item, Item::Job), cx)).into_any_element(),
-            Item::Away(line) => div()
-                .debug_selector(|| "bot-offline-line".into())
-                .pt(space::S4)
-                .child(crate::computers::joining::status_line("bots-offline", line, true, cx))
-                .into_any_element(),
-            Item::MemoryFile { file, name, first, last, open } => self.memory_file(file, name, first, last, open, cx),
-            Item::MemoryEditor { last } => self.memory_editor(last, cx),
-            Item::Heading(id,title,note)=>self.heading(id,title,note,cx),
-            Item::WorkRow(row,first,last)=>self.work_row(row,first,last,cx),
-            Item::Expand(id,label)=>ListRow::new(SharedString::from(format!("more-{id}")),label)
-                .selector(format!("more-{id}")).in_card(false,true).tab_stop().opens(cx.listener(move|this,_,_,cx|{
-                    this.overview.expanded.push(id.clone());
-                    this.rebuild(cx);
-                })).into_any_element(),
+            Item::Profile => div().pt(space::S2).child(self.profile_fields(cx)).into_any_element(),
+            Item::Job(body) => self.job(body, cx),
+            Item::NotesHeading { always, count } => self.notes_heading(always, count),
+            Item::MemoryNote { note, open, draft, found, .. } => self.note_row(&note, open, draft, found, cx),
+            Item::NoteBody { file, body } => self.note_text(&file, body, cx),
+            Item::NoNotes => self.no_notes(cx),
+            Item::NothingFound { looked_for, words } => self.nothing_found(&looked_for, words, cx),
+            Item::Loading(tab) => self.loading(tab),
+            Item::NotRead { tab, words, retrying } => self.not_read(tab, words, retrying, cx),
+            Item::OutOfReach(tab) => self.out_of_reach(tab),
+            Item::Tabs => div().pt(OVER_TABS).child(self.tabs(cx)).into_any_element(),
+            Item::Heading(id, title, note) => {
+                let first = matches!(ix.checked_sub(1).and_then(|before| self.items.get(before)), Some(Item::Tabs));
+                self.heading(id, title, note, first, cx)
+            }
+            Item::WorkRow(row) => self.work_row(row, cx),
+            Item::MoreSessions { shown, rest } => self.more_sessions(shown, rest, cx),
+            Item::NoWork { name } => self.no_work(name, cx),
             Item::Head(bot) => self.head(&bot, cx),
-            Item::ElsewhereHead { key, name, look, line, editable } => {
+            Item::ElsewhereHead { key, name, look, line } => {
                 let moving = self.move_status(&key, cx);
                 div()
                 .debug_selector({ let key = key.clone(); move || format!("elsewhere-head-{key}") })
@@ -76,10 +101,8 @@ impl BotsView {
                 .flex()
                 .flex_col()
                 .gap(space::S4)
-                .when(editable, |d| d.child(self.profile_fields(Some(self.avatar(&key, look.as_ref(), true, px(ELSEWHERE_AVATAR_SIZE), cx)), false, cx)))
-                .when(!editable, |d| d
-                    .child(div().flex().justify_center().child(self.avatar(&key, look.as_ref(), false, px(ELSEWHERE_AVATAR_SIZE), cx)))
-                    .child(div().text_ui(TypeSize::Title).medium().child(name)))
+                .child(div().flex().justify_center().child(self.avatar(&key, look.as_ref(), false, px(ELSEWHERE_AVATAR_SIZE), cx)))
+                .child(div().text_ui(TypeSize::Title).medium().child(name))
                 .child(moving.unwrap_or_else(|| {
                     // (What it says, for tests: "bot-line-Unfinished · Lives on lab".)
                     let said = format!("bot-line-{line}");
@@ -95,47 +118,14 @@ impl BotsView {
                 };
                 div().pt(space::S4).child(notice.detail(words).callout()).into_any_element()
             }
-            Item::Group(label) => {
-                let selector = format!("bot-group-{label}");
-                ListHeader::new(SharedString::from(selector.clone()), label).selector(selector).into_any_element()
-            }
-            Item::Row { row, first, last } => {
-                // (Delete stands apart from the card above it, unless a heading already does that.)
-                let apart = row.key == "bot-delete" && !matches!(ix.checked_sub(1).and_then(|before| self.items.get(before)), Some(Item::Group(_)));
-                let row = self.profile_row(*row, first, last, cx);
-                if apart { div().pt(space::S5).child(row).into_any_element() } else { row }
-            }
-            Item::Session { session, project, ago, first, last } => self.session(session, project, ago, first, last, cx),
-            Item::More { count } => ListRow::new("work-more", "")
-                .selector("work-more")
-                .in_card(false, true)
-                .spacing(RowSpacing::Dense)
-                .body(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(format!("Show all {count}")))
-                .tab_stop()
-                .on_click(cx.listener(|this, _, _, cx| this.act(Act::ShowAll, cx)))
-                .into_any_element(),
+            Item::Row(row) => self.setting_row(*row, cx),
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
-            // (Open Chat is in the page's header.)
-            Item::Note { key, words, .. } if key == "work-none" => Empty::new("work-none", words).into_any_element(),
-            Item::Note { key, words, .. } if key == "queue-empty" => Empty::new("queue-empty", words)
-                .action(Button::new("bot-add-item", "Add Item…").icon(IconName::Plus).size(ButtonSize::Small).disabled(self.read_only())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(bot) = this.bot() {
-                            cx.emit(super::BotsEvent::AddItem(bot.id.clone()));
-                        }
-                    })))
-                .into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
-            Item::Failed { key, words } if key == "page-failed" => {
-                self.ask_again_later(cx);
-                kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx))).retrying(self.overview.retrying).into_any_element()
-            }
             Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx))).into_any_element(),
             Item::Empty { none } => self.empty(none, cx),
             Item::End => div().h(space::S10).into_any_element(),
         };
-        // Each item in a column as wide as a page's cards, in the middle.
-        div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body)).into_any_element()
+        column(body).into_any_element()
     }
 
     fn move_status(&self, bot: &str, cx: &App) -> Option<AnyElement> {
@@ -144,55 +134,18 @@ impl BotsView {
     }
 
     fn focused_profile_field(&self, window: &Window, cx: &App) -> Option<ProfileField> {
-        ProfileField::ALL.into_iter().find(|&field| self.profile_field(field).focus_handle(cx).is_focused(window))
+        ProfileField::INLINE.into_iter().find(|&field| self.profile_field(field).focus_handle(cx).is_focused(window))
     }
 
-    fn profile_fields(&self, avatar: Option<AnyElement>, job: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let field = |label, key: &'static str, input: &gpui::Entity<kuvo_ui::TextField>, lines: Option<usize>| {
-            let input = kuvo_ui::TextInput::new(input).selector(key);
-            div().flex().flex_col().gap(PROFILE_LABEL_GAP)
-                .child(div().debug_selector(move || format!("{key}-label")).text_ui(TypeSize::Small).text_color(c.text_muted).child(label))
-                .child(match lines {
-                    Some(lines) => input.multi_line(lines),
-                    None => input,
-                })
+    fn profile_fields(&self, cx: &mut Context<Self>) -> AnyElement {
+        let field = |row: &'static str, label: &'static str, key: &'static str, input: &gpui::Entity<kuvo_ui::TextField>| {
+            ListRow::new(row, label).selector(row).ruled(true).spacing(RowSpacing::Dense).value(div().debug_selector(move || key.into()).child(input.clone()))
         };
-        let errors = self.profile_errors(job).map(str::to_owned).collect::<Vec<_>>();
-        let body: AnyElement = match avatar {
-            Some(avatar) => div().flex().items_center().gap(space::S4)
-                .child(div().flex_none().child(avatar))
-                .child(div().flex_1().min_w_0().child(field("Name", "bot-name-field", &self.name, None)))
-                .into_any_element(),
-            None => {
-                let rows = if job {
-                    vec![("bot-profile-job", field("Job", "bot-job-details", &self.details, Some(2)))]
-                } else {
-                    vec![
-                        ("bot-profile-name", field("Name", "bot-name-field", &self.name, None)),
-                        ("bot-profile-description", field("Description", "bot-job-line", &self.line, None)),
-                    ]
-                };
-                let count = rows.len();
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .children(rows.into_iter().enumerate().map(|(ix, (row_key, body))| {
-                        ListRow::new(SharedString::from(row_key), "")
-                            .selector(row_key)
-                            .body(body)
-                            .in_card(ix == 0, ix + 1 == count)
-                    }))
-                    .into_any_element()
-            }
-        };
+        let errors = self.profile_errors().map(str::to_owned).collect::<Vec<_>>();
         div()
             .id("bot-profile-fields")
             .flex()
             .flex_col()
-            .gap(space::S6)
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 if let Some(field) = this.focused_profile_field(window, cx) {
                     this.queue_profile(&[field], false, cx);
@@ -205,17 +158,12 @@ impl BotsView {
                     if let Some(field) = focused && focused != this.focused_profile_field(window, cx) {
                         this.queue_profile(&[field], false, cx);
                     }
-                } else if event.keystroke.key == "enter" && event.keystroke.modifiers.platform
-                    && focused == Some(ProfileField::Instructions)
-                {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    this.queue_profile(&[ProfileField::Instructions], true, cx);
                 }
             }))
-            .child(body)
+            .child(field("bot-profile-name", "Name", "bot-name-field", &self.name))
+            .child(field("bot-profile-description", "In a few words", "bot-job-line", &self.line))
             .when(!errors.is_empty() && self.sheet().is_none(), |d| {
-                d.child(div().debug_selector(|| "bot-edit-error".into())
+                d.child(div().debug_selector(|| "bot-edit-error".into()).py(space::S2)
                     .flex().flex_col()
                     .children(errors.into_iter().map(|error| {
                         let selector = format!("bot-edit-error-{error}");
@@ -227,8 +175,7 @@ impl BotsView {
 
     fn avatar(&self, id: &str, look: Option<&Look>, editable: bool, size: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
         let avatar = face_or_blank(id, look, size);
-        let ready = self.templates().is_some();
-        let can_edit = editable && ready && (look.is_some() || self.first_look().is_some()) && self.can_open_editor();
+        let can_edit = editable && (look.is_some() || self.first_look().is_some()) && self.can_open_editor();
         let c = cx.theme().colors.clone();
         let group: SharedString = format!("bot-avatar-{id}").into();
         let badge = if size >= px(80.) { px(28.) } else { px(20.) };
@@ -240,13 +187,6 @@ impl BotsView {
             .size(size)
             .rounded(radius::PILL)
             .child(avatar)
-            .when(editable && !ready, |d| {
-                let words = match self.templates {
-                    crate::areas::Reading::Failed(_) => "Couldn’t load avatars.",
-                    _ => "Loading avatars…",
-                };
-                d.tooltip(move |_, cx| Tooltip::new(words).build(cx))
-            })
             .when(can_edit, |d| d
                 .debug_selector(|| "bot-avatar-edit".into())
                 .group(group.clone())
@@ -264,7 +204,7 @@ impl BotsView {
                     .size(badge)
                     .rounded(radius::PILL)
                     .border_2()
-                    .border_color(c.sidebar)
+                    .border_color(c.surface)
                     .bg(c.card)
                     .flex()
                     .items_center()
@@ -287,121 +227,85 @@ impl BotsView {
 
     #[cfg(feature = "shots")]
     pub fn personality_menu_center(&self) -> Option<gpui::Point<gpui::Pixels>> {
-        let ix = self.items.iter().position(|item| matches!(item, Item::Row { row, .. } if row.key == "bot-personality"))?;
+        let ix = self.items.iter().position(|item| matches!(item, Item::Row(row) if row.key == "bot-personality"))?;
         Some(self.list.bounds_for_item(ix)?.center())
     }
 
     #[cfg(feature = "shots")]
     pub fn delete_row_center(&self) -> Option<gpui::Point<gpui::Pixels>> {
-        let ix = self.items.iter().position(|item| matches!(item, Item::Row { row, .. } if row.key == "bot-delete"))?;
+        let ix = self.items.iter().position(|item| matches!(item, Item::Row(row) if row.key == "bot-delete"))?;
         Some(self.list.bounds_for_item(ix)?.center())
     }
 
     #[cfg(feature = "shots")]
+    pub fn scroll_page(&self, by: gpui::Pixels) {
+        self.list.scroll_by(by);
+    }
+
+    /// Where a row of the Work tab is drawn.
+    #[cfg(feature = "shots")]
+    pub fn work_row_bounds(&self, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.list.bounds_for_item(self.items.iter().position(|item| matches!(item, Item::WorkRow(row) if row.id == id))?)
+    }
+
+    #[cfg(feature = "stand-in")]
+    pub fn note_row_bounds(&self, file: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.list.bounds_for_item(self.items.iter().position(|item| matches!(item, Item::MemoryNote { note, .. } if note.file == file))?)
+    }
+
+    #[cfg(feature = "stand-in")]
     pub fn scroll_to_end(&self) {
         self.list.scroll_to_end();
     }
 
-    fn profile_row(&mut self, row: Row, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// A setting: its name, what it's on, and what a press opens.
+    fn setting_row(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let Row { key, title, detail, control } = row;
-        match control {
-            Control::Delete => {
-                let ready = self.can_open_editor();
-                self.navigation_row(&key, "bot-delete-button", title, detail, None, false, (first, last), cx)
-                    .when(ready, |row| row.tab_stop().opens(cx.listener(|this, _, _, cx| this.act(Act::Delete, cx))))
-                    .into_any_element()
-            }
-            control @ (Control::Menu { .. } | Control::Model { .. }) => {
-                self.control(&key, control, Some((title, detail, first, last)), cx)
-            }
-            other => {
-                let value = self.control(&key, other, None, cx);
-                self.navigation_row(&key, &key, title, detail, Some(value), false, (first, last), cx).into_any_element()
-            }
+        if control == Control::Delete {
+            let ready = self.can_delete();
+            let row = ListRow::new("bot-delete-button", title).selector("bot-delete-button").inset().spacing(RowSpacing::Dense).danger(ready).muted(!ready)
+                .when(ready, |row| row.tab_stop().on_click(cx.listener(|this, _, _, cx| this.act(Act::Delete, cx))));
+            return div().pt(space::S6).child(row).into_any_element();
         }
-    }
-
-    /// A row of a bot's card (`edges`: whether it's the card's first and last row). `opens`: it's
-    /// what opens a menu (the menu opens on its press): its › and a wash under the pointer.
-    #[allow(clippy::too_many_arguments)]
-    fn navigation_row(&self, key: &str, selector: &str, title: String, detail: String, value: Option<AnyElement>, opens: bool, (first, last): (bool, bool), cx: &App) -> ListRow {
-        let c = &cx.theme().colors;
-        let icon = match key {
-            "bot-model" => IconName::Bot,
-            "bot-personality" => IconName::Sparkle,
-            "bot-lives" | "new-runs-on" => IconName::Computer,
-            "bot-works" => IconName::Folder,
-            "bot-delete" => IconName::Trash,
-            _ => IconName::Settings,
+        let popover = SharedString::from(format!("{key}-popover"));
+        let opens = matches!(control, Control::Menu { .. } | Control::Model { .. } | Control::MoveTo { .. });
+        let row = |value: AnyElement, cx: &App| {
+            let c = &cx.theme().colors;
+            let (selector, detail_selector) = (if opens { format!("{key}-menu") } else { key.clone() }, format!("{key}-detail"));
+            let value = div().flex().items_center().gap(space::S2).min_w_0().child(value)
+                .when(!detail.is_empty(), |d| d.child(div().debug_selector(move || detail_selector).flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail.clone())));
+            ListRow::new(SharedString::from(selector.clone()), title.clone()).selector(selector).ruled(true).spacing(RowSpacing::Dense).value(value)
+                // (What it opens, opens on its press.)
+                .when(opens, |row| row.opens(|_, _, _| {}))
         };
-        let provider_mark = (key == "bot-model").then(|| self.bot()?.model.as_ref())
-            .flatten()
-            .and_then(|model| Some((model.provider_id.clone(), model_mark(&model.provider_id, IconSize::Medium)?)));
-        let danger = key == "bot-delete";
-        let leading = match provider_mark {
-            Some((provider, mark)) => div().debug_selector(move || format!("bot-model-provider-{provider}")).child(mark).into_any_element(),
-            None => Icon::new(icon).color(if danger { c.danger } else { c.icon }).into_any_element(),
+        let words = |said: String| {
+            let selector = format!("{key}-value");
+            div().debug_selector(move || selector).truncate().child(said).into_any_element()
         };
-        let detail_selector = format!("{key}-detail");
-        ListRow::new(SharedString::from(selector.to_owned()), title)
-            .selector(selector)
-            .in_card(first, last)
-            .danger(danger)
-            .start_slot(leading)
-            .when(!detail.is_empty(), |row| row.description_element(div().debug_selector(move || detail_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(detail)))
-            // (Its value gives way first, past a width, where it's long.)
-            .when_some(value, |row, value| row.end_slot(div().min_w_0().max_w(px(VALUE_WIDTH)).overflow_hidden().text_ui(TypeSize::Body).text_color(c.text_muted).child(value)))
-            .when(opens, |row| row.opens(|_, _, _| {}))
-    }
-
-    fn control(&mut self, key: &str, control: Control, navigation: Option<(String, String, bool, bool)>, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         match control {
-            Control::Delete => Button::new("bot-delete-button", "Delete…")
-                .disabled(!self.can_open_editor())
-                .on_click(cx.listener(|this, _, _, cx| this.act(Act::Delete, cx)))
-                .into_any_element(),
-            Control::Text(words) => {
-                let selector = format!("{key}-value");
-                div().debug_selector(move || selector).truncate().text_ui(TypeSize::Body).text_color(c.text_muted).child(words).into_any_element()
-            }
-            Control::Busy(words) => {
-                // Dependencies can arrive separately. The sessions note owns progress while
-                // present; otherwise only the first pending control says that we're reading.
-                if words.starts_with("Loading") && self.loading_control.as_deref() != Some(key) {
-                    div().h(px(24.)).into_any_element()
-                } else {
-                    kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("{key}-busy")), words).compact().into_any_element()
-                }
-            },
+            Control::Delete => unreachable!("drawn above"),
+            Control::Text(said) => row(words(said), cx).into_any_element(),
+            Control::Busy(said) => row(div().h(TypeSize::Body.line_height()).flex().items_center().child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("{key}-busy")), said).flush()).into_any_element(), cx).into_any_element(),
             Control::MoveTo { bot, computer, source } => {
+                let trigger = row(words(computer.clone()), cx);
                 let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Bot, bot);
-                let picker = match &self.moves {
-                    Some(moves) => crate::moves::MovesView::settings_picker(moves, "bot-computer", computer, target, source, cx),
-                    None => div().text_ui(TypeSize::Body).text_color(c.text_muted).child(computer).into_any_element(),
-                };
-                div().debug_selector(|| "bot-computer".into()).child(picker).into_any_element()
-            }
-            Control::Model { shown, current, new } => {
-                let open = self.model_opener(current, new, cx);
-                if let Some((title, detail, first, last)) = navigation {
-                    let value = div().truncate().debug_selector({
-                        let shown = shown.clone();
-                        move || format!("bot-model-value-{shown}")
-                    }).child(shown);
-                    let trigger = self.navigation_row(key, &format!("{key}-menu"), title, detail, Some(value.into_any_element()), true, (first, last), cx);
-                    PopoverMenu::view(SharedString::from(format!("{key}-popover")), trigger, open).fill().align_right().into_any_element()
-                } else {
-                    crate::model_picker::setting_button(key, shown, open, cx)
+                match &self.moves {
+                    Some(moves) => crate::moves::MovesView::settings_picker(moves, popover, trigger, computer, target, source, cx).fill().into_any_element(),
+                    None => trigger.into_any_element(),
                 }
+            }
+            Control::Model { shown, current } => {
+                let mark = current.as_ref().and_then(|model| Some((model.provider_id.clone(), model_mark(&model.provider_id, IconSize::Medium)?)));
+                let selector = format!("bot-model-value-{shown}");
+                let value = div().flex().items_center().gap(space::S2).min_w_0()
+                    .children(mark.map(|(provider, mark)| div().flex_none().debug_selector(move || format!("bot-model-provider-{provider}")).child(mark)))
+                    .child(div().debug_selector(move || selector).truncate().child(shown));
+                let trigger = row(value.into_any_element(), cx);
+                PopoverMenu::view(popover, trigger, self.model_opener(current, None, cx)).fill().into_any_element()
             }
             Control::Menu { shown, choices, personality } => {
-                // (A menu is a row of a bot's card, its whole width.)
-                let Some((title, detail, first, last)) = navigation else { return div().truncate().child(shown).into_any_element() };
-                let id = SharedString::from(format!("{key}-menu"));
-                let value = div().truncate().child(shown).into_any_element();
-                let trigger = self.navigation_row(key, &id, title, detail, Some(value), true, (first, last), cx);
-                self.menu_popover(SharedString::from(format!("{key}-popover")), trigger, choices, personality, cx).align_right().fill().into_any_element()
+                let trigger = row(words(shown), cx);
+                self.menu_popover(popover, trigger, choices, personality, cx).fill().into_any_element()
             }
         }
     }
@@ -484,6 +388,10 @@ impl BotsView {
             let (choices, this) = (choices.clone(), this.clone());
             cx.new(|cx| {
                 let mut menu = Menu::new(cx).width(px(if personality { 440. } else { 300. }));
+                // (A bot that's on keeps its face.)
+                if choices.iter().any(|(.., face)| face.is_some()) {
+                    menu = menu.check_at_end();
+                }
                 for (label, detail, act, checked, disabled, face) in choices {
                     if matches!(act, Act::EditPersonality) {
                         menu = menu.separator();
@@ -505,34 +413,6 @@ impl BotsView {
                 menu
             })
         })
-    }
-
-    /// One of its sessions: how it stands, its title and project, when it started; it opens there.
-    fn session(&mut self, session: WorkSession, project: String, ago: String, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let id = session.session.clone();
-        let mark: AnyElement = match session.state {
-            WorkState::Working => Dot::AtWork.mark(format!("work-working-{id}"), None, cx),
-            WorkState::Asking => Dot::NeedsYou.mark(format!("work-asking-{id}"), None, cx),
-            WorkState::Failed => Icon::new(IconName::Warning).color(c.warning).into_any_element(),
-            WorkState::Finished => Icon::new(IconName::Check).color(c.icon).into_any_element(),
-            WorkState::Stopped | WorkState::Idle | WorkState::Other => Icon::new(IconName::Message).color(c.icon).into_any_element(),
-        };
-        let (line, waiting) = super::session_line(&project, session.state);
-        let title = session.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "New Session".into());
-        let (selector, line_selector) = (format!("work-{id}"), format!("work-{id}-line"));
-        // (What its time says, for tests.)
-        let ago_selector = format!("work-{id}-ago-{ago}");
-        ListRow::new(SharedString::from(selector.clone()), title)
-            .selector(selector)
-            .in_card(first, last)
-            .spacing(RowSpacing::Dense)
-            .start_slot(div().flex().items_center().justify_center().size(px(20.)).child(mark))
-            .when(!line.is_empty(), |row| row.description_element(div().debug_selector(move || line_selector).truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::small::status_words(line, waiting, cx))))
-            .end_slot(div().debug_selector(move || ago_selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(ago))
-            .tab_stop()
-            .opens(cx.listener(move |this, _, _, cx| this.act(Act::OpenSession(id.clone()), cx)))
-            .into_any_element()
     }
 
     /// Nothing picked: what the area is for, and the way to a new bot.
@@ -756,7 +636,7 @@ impl Render for BotsView {
         }
         if !self.watching_profile_focus {
             self.watching_profile_focus = true;
-            for field in ProfileField::ALL {
+            for field in ProfileField::INLINE {
                 let focus = self.profile_field(field).focus_handle(cx);
                 self._subscriptions.push(cx.on_blur(&focus, window, move |this, _, cx| {
                     this.queue_profile(&[field], false, cx);
@@ -765,6 +645,9 @@ impl Render for BotsView {
         }
         if let Some(focus) = self.wants_focus.take() {
             window.focus(&focus, cx);
+        }
+        if std::mem::take(&mut self.overview.memory.due) {
+            cx.defer_in(window, |this, _, cx| this.read_notes(cx));
         }
         // An older computer can answer after the description field has already taken focus.
         if self.shown == Shown::New && matches!(self.describe, Reading::Ready(None))
@@ -792,8 +675,28 @@ impl Render for BotsView {
         }
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
-            None => list(self.list.clone(), cx.processor(|this, ix, _, cx| this.item(ix, cx))).size_full().into_any_element(),
+            None => {
+                let items = list(self.list.clone(), cx.processor(|this, ix, _, cx| this.item(ix, cx))).size_full();
+                if matches!(self.overview.tab, super::overview::Tab::Memory | super::overview::Tab::Job) && self.items.contains(&Item::Tabs) {
+                    // Its job and its open notes are selected in and copied from, as a conversation is.
+                    let (selection, focus, scroller) = (self.selection.clone(), self.text_focus.clone(), self.list.clone());
+                    crate::composer::dock::transcript("bot-text-menu", &selection, &focus, items, move |by| scroller.scroll_by(by), cx)
+                } else {
+                    items.into_any_element()
+                }
+            }
         };
+        let stuck = self.tabs_stuck().then(|| {
+            div()
+                .id("bot-stuck")
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .children(self.stuck_head(cx))
+                .child(div().absolute().top_0().left_0().right_0().occlude().bg(c.surface).child(column(self.tabs(cx))))
+        });
+        let toast = self.toast_shown(cx).map(|toast| div().absolute().bottom(space::S5).left_0().right_0().flex().justify_center().px(space::S8).child(toast));
         let problem = self.problem.clone().map(|problem| {
             div().absolute().top(space::S4).left_0().right_0().flex().justify_center().px(space::S8).child(
                 div().max_w(px(PAGE_WIDTH)).w_full().child(
@@ -814,10 +717,16 @@ impl Render for BotsView {
             .id("bots-page")
             .debug_selector(|| if matches!(self.shown, Shown::New) { "new-bot-page".into() } else { "bots-page".into() })
             .track_focus(&self.focus)
+            .when(self.overview.tab == super::overview::Tab::Memory && self.can_find(cx), |d| {
+                d.key_context("BotNotes").on_action(cx.listener(|this, _: &super::FindNote, _, cx| this.start_finding(cx)))
+            })
             .relative()
             .size_full()
-            .bg(c.sidebar)
+            .bg(if self.page_key().is_some() { c.surface } else { c.sidebar })
+            .when(self.overview.tab == super::overview::Tab::Memory, |d| d.child(self.measure()))
             .child(page)
+            .children(stuck)
+            .children(toast)
             .children(problem)
             .children(sheet)
     }

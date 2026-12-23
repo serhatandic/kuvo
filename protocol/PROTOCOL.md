@@ -659,6 +659,15 @@ source only once the item is listed where it lives now.
 A bot's whole folder moves, its memory with it: `MEMORY.md` and `memory/` (one file per subject).
 The box of the computer it lives on gives that memory to whichever agent runs it, up to 8 KB of
 `MEMORY.md`; a client only shows and edits the files ([A bot's memory](../docs/architecture/bot-memory.md)).
+With `bots.memory`, a client reads the page with `memory=apart` and the notes from
+`kuvo/bots/:id/memory`: the list with the revision it has, then only the texts that changed. A save's
+409 has both versions; a client asks which to keep and never saves over the other by itself.
+With `bots.memory.remove`, `DELETE kuvo/bots/:id/memory` puts a note in its computer's trash and
+`POST …/memory/restore` puts it back, by an ID the client chose when it removed it.
+With `bots.job-base`, a job is saved the same way: `PATCH kuvo/bots/:id` takes `jobBase`, the job
+`jobDetails` was written from, and its 409 has both versions and who changed it.
+With `work=short` the page carries only the work it shows, and the older sessions are read a page at
+a time.
 
 ## Conversations
 

@@ -78,6 +78,7 @@ fn place(context: &str) -> &'static str {
     else if context.contains("QueueEditor") { "Editing an item" }
     else if context.contains("QueueItemPage") { "An item open" }
     else if context.contains("QueueList") { "The item list" }
+    else if context.contains("BotNotes") { "A bot’s notes" }
     else if context.contains("ModelPicker") { "Model picker" }
     else if context.contains("Sidebar") || context.contains("QuickSearch") { "Sidebar" }
     else if context.contains("!KuvoTextField") { "Outside text fields" }

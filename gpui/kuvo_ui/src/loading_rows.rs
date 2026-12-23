@@ -11,7 +11,7 @@ use gpui::{App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels
 use crate::{
     row::{ListRow, RowSpacing},
     small::LOADING_SHOWS_AFTER,
-    theme::{ActiveTheme as _, TypeSize, radius, space},
+    theme::{ActiveTheme as _, TextRole, TypeSize, radius, space},
 };
 
 /// How a list's rows are laid out, given once for its rows' shapes and its failed row: give it
@@ -23,13 +23,14 @@ pub struct RowShape {
     pub(crate) spacing: RowSpacing,
     pub(crate) inset: bool,
     pub(crate) card: bool,
+    pub(crate) ruled: bool,
     pub(crate) end: Pixels,
 }
 
 impl RowShape {
     /// Rows with a tile (an icon, a picture) this size at their start, a title and a line under it.
     pub fn new(tile: Pixels) -> Self {
-        Self { tile, lines: 2, spacing: RowSpacing::Sparse, inset: false, card: false, end: px(0.) }
+        Self { tile, lines: 2, spacing: RowSpacing::Sparse, inset: false, card: false, ruled: false, end: px(0.) }
     }
 
     /// Only a title.
@@ -56,6 +57,12 @@ impl RowShape {
         self
     }
 
+    /// As [`ListRow::ruled`].
+    pub fn ruled(mut self) -> Self {
+        self.ruled = true;
+        self
+    }
+
     /// Room at the end for the rows' control (a switch's or a button's width).
     pub fn end(mut self, width: Pixels) -> Self {
         self.end = width;
@@ -66,6 +73,7 @@ impl RowShape {
     pub(crate) fn lay(self, row: ListRow, ix: usize, count: usize) -> ListRow {
         let row = row.spacing(self.spacing);
         let row = if self.inset { row.inset() } else { row };
+        let row = if self.ruled { row.ruled(true) } else { row };
         if self.card { row.in_card(ix == 0, ix + 1 == count) } else { row }
     }
 }
@@ -96,24 +104,29 @@ impl LoadingRows {
     }
 }
 
+/// Whether a read has taken long enough to show what's being read.
+fn shown(id: &SharedString, window: &mut Window, cx: &mut App) -> bool {
+    *window
+        .use_keyed_state((gpui::ElementId::from(id.clone()), "shown"), cx, |_, cx| {
+            cx.spawn(async move |shown, cx| {
+                cx.background_executor().timer(LOADING_SHOWS_AFTER).await;
+                shown
+                    .update(cx, |shown, cx| {
+                        *shown = true;
+                        cx.notify();
+                    })
+                    .ok();
+            })
+            .detach();
+            false
+        })
+        .read(cx)
+}
+
 impl RenderOnce for LoadingRows {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self { id, words, shape, count } = self;
-        let shown = *window
-            .use_keyed_state((gpui::ElementId::from(id.clone()), "shown"), cx, |_, cx| {
-                cx.spawn(async move |shown, cx| {
-                    cx.background_executor().timer(LOADING_SHOWS_AFTER).await;
-                    shown
-                        .update(cx, |shown, cx| {
-                            *shown = true;
-                            cx.notify();
-                        })
-                        .ok();
-                })
-                .detach();
-                false
-            })
-            .read(cx);
+        let shown = shown(&id, window, cx);
         let fill = cx.theme().colors.selected;
         // (A line of the row's own height, its shape a little smaller, as letters are.)
         let line = |size: TypeSize, width: f32, thick: Pixels| {
@@ -143,6 +156,40 @@ impl RenderOnce for LoadingRows {
             .flex_col()
             .when(!shown, |d| d.invisible())
             .children(rows)
+    }
+}
+
+/// A text still being read, as the still shapes of its lines, where it will be.
+#[derive(IntoElement)]
+pub struct LoadingText {
+    id: SharedString,
+    words: SharedString,
+}
+
+impl LoadingText {
+    /// As [`LoadingRows::new`].
+    pub fn new(id: impl Into<SharedString>, words: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), words: words.into() }
+    }
+}
+
+impl RenderOnce for LoadingText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { id, words } = self;
+        let shown = shown(&id, window, cx);
+        let fill = cx.theme().colors.selected;
+        let selector = id.to_string();
+        div()
+            .id(gpui::ElementId::from(id))
+            .debug_selector(move || selector)
+            .aria_label(words)
+            .w_full()
+            .flex()
+            .flex_col()
+            .when(!shown, |d| d.invisible())
+            .children([0.94, 0.88, 0.96, 0.52].map(|width| {
+                div().h(TextRole::Reading.line_height()).flex().items_center().child(div().w(relative(width)).h(px(10.)).rounded(radius::SMALL).bg(fill))
+            }))
     }
 }
 

@@ -1,5 +1,5 @@
 //! The owner's readings, in display order. Missing readings never mean an empty list.
-use crate::display_words::{AT_WORK, WAITING_ON_YOU, age, session_title, until};
+use crate::display_words::{AT_WORK, WAITING_ON_YOU, age, counted, session_title, until};
 use serde_json::{Value, json};
 
 fn rows(value: &Value) -> impl Iterator<Item = &Value> {
@@ -232,6 +232,82 @@ pub fn page_with_computer_names<'a>(
     page
 }
 
+/// How many sessions a bot's page starts with.
+pub const FIRST: usize = 5;
+
+/// Its page as it's read in tabs (`work=short`): its sessions as those under way and the latest
+/// others, with how many there are, and where its work comes from as a line each. `ended`: how many
+/// of its sessions ended, where that's known.
+pub fn short(page: &mut Value, ended: Option<usize>) {
+    let Some(mut sections) = page["sections"].as_array_mut().map(std::mem::take) else { return };
+    let mut take = |id: &str| sections.iter().position(|section| section["id"] == id).map(|at| sections.remove(at)).unwrap_or_default();
+    let (mut sessions, queue, sources, mut choices) = (take("sessions"), take("queue"), take("sources"), take("choices"));
+    if let Some(mut rows) = sessions["rows"].as_array_mut().map(std::mem::take) {
+        let live = |row: &Value| matches!(row["kind"].as_str(), Some("asking" | "working"));
+        // (One that never ran has nothing to show yet.)
+        rows.retain(|row| live(row) || row["kind"] != "idle");
+        rows.sort_by_key(|row| match row["kind"].as_str() {
+            Some("asking") => 0,
+            Some("working") => 1,
+            _ => 2,
+        });
+        let under_way = rows.iter().filter(|row| live(row)).count();
+        let all = ended.map(|ended| (under_way + ended).max(rows.len()));
+        let listed = rows.len();
+        rows.truncate(under_way.max(FIRST));
+        let fields = sessions.as_object_mut().unwrap();
+        fields.remove("more");
+        if all.unwrap_or(listed) > rows.len() {
+            fields.insert("more".into(), json!(all.map_or("Show All".to_owned(), |all| format!("Show all {}", counted(all)))));
+            fields.extend(all.map(|all| ("all".into(), json!(all))));
+        }
+        fields.insert("rows".into(), json!(rows));
+    }
+    let from = work_from(&queue, &sources, &choices);
+    if let Some(choices) = choices.as_object_mut() {
+        let mut rows = sources["rows"].as_array().cloned().unwrap_or_default();
+        rows.extend(choices.get("rows").and_then(Value::as_array).into_iter().flatten().cloned());
+        choices.insert("rows".into(), json!(rows));
+    }
+    sections.insert(0, sessions);
+    sections.extend([from, choices]);
+    sections.retain(|section| !section.is_null());
+    page["sections"] = json!(sections);
+}
+
+/// The rows of `listed` that a short page's `sessions` left out.
+pub fn left_out(sessions: &Value, listed: Value) -> Value {
+    rows(&listed).filter(|row| row["kind"] != "idle" && rows(&sessions["rows"]).all(|shown| shown["id"] != row["id"])).cloned().collect()
+}
+
+/// Where a bot's work comes from: the Work Queue, and the bots that can hand it some.
+pub fn work_from(queue: &Value, sources: &Value, choices: &Value) -> Value {
+    let open = queue["rows"].as_array().map_or(0, Vec::len);
+    let names: Vec<&str> = rows(&sources["rows"]).filter_map(|row| row["title"].as_str()).collect();
+    let mut items = json!({"id":"queue","kind":"queue","title":"Work Queue","detail":"Items you hand it","meta":"","action":"queue"});
+    match (queue["failed"].as_str(), queue["partial"].is_string()) {
+        (Some(words), _) => items["detail"] = json!(words),
+        // (Another computer may have some.)
+        (None, true) if open == 0 => {}
+        (None, _) => items["meta"] = json!(if open == 0 { "None open".to_owned() } else { format!("{} open", counted(open)) }),
+    }
+    let bots = json!({"id":"bots","kind":"bots","title":"Other bots","detail":"Can hand it work that fits its job","meta":if names.is_empty() { "None".to_owned() } else { names.join(", ") },"action":"bots"});
+    let mut from = json!({"id":"from","title":"Where its work comes from","rows":[items, bots]});
+    // (Who didn't answer for either, said once.)
+    let mut late: Vec<&str> = Vec::new();
+    for words in [&queue["partial"], &choices["partial"]].into_iter().filter_map(Value::as_str) {
+        if !late.contains(&words) {
+            late.push(words);
+        }
+    }
+    if !late.is_empty() {
+        from["partial"] = json!(late.join(" "));
+    } else if queue["failed"].is_string() {
+        from["partial"] = json!("");
+    }
+    from
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,6 +370,43 @@ mod tests {
         let unlinked = json!({"sessions":[], "activity":{"lastSeenSessions":[{"computer":"unlinked_key"}]}});
         let sessions = &sections(unlinked, Value::Null, Value::Null)[0];
         assert_eq!(sessions["partial"], "Some computers are offline. Their sessions will appear when they’re back.");
+    }
+
+    #[test]
+    fn a_short_page_has_whats_under_way_the_latest_and_a_count_of_all() {
+        let state = |n: usize| match n { 3 => "working", 30 => "asking", 31 => "idle", _ => "finished" };
+        let work = json!({"sessions":(0..60).map(|n| json!({"session":format!("ses_{n}"),"title":format!("Task {n}"),"state":state(n),"started":n})).collect::<Vec<_>>()});
+        let queue = json!({"items":items(303),"statuses":[{"id":OPEN,"name":"Todo","closed":false}],"pendingComputers":[{"id":"k","name":"lab"}]});
+        let mut page = page(&json!({"id":"bot_a"}), &work, &json!({"wakes":[],"watches":[]}), &queue, 10_000.);
+        let mut choices = json!({"id":"choices","title":"Add Bot…","rows":[{"id":"bot_c","kind":"source","title":"Docs","action":"add"}]});
+        partial(&mut choices, ["lab"]);
+        page["sections"].as_array_mut().unwrap().extend([
+            json!({"id":"sources","title":"Takes work from","rows":[{"id":"bot_b","kind":"source","title":"Lead","action":"remove"}]}), choices,
+        ]);
+        short(&mut page, Some(2_312));
+        let [sessions, schedule, from, choices] = <[Value; 4]>::try_from(page["sections"].as_array().unwrap().clone()).unwrap();
+        let ids = |section: &Value| rows(&section["rows"]).map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(ids(&sessions), ["ses_30", "ses_3", "ses_0", "ses_1", "ses_2"], "what waits on you, what's at work, then the others in their order");
+        assert_eq!((&sessions["more"], &sessions["all"]), (&json!("Show all 2,314"), &json!(2_314)));
+        assert_eq!(schedule["id"], "schedule");
+        assert_eq!((&from["rows"][0]["meta"], &from["rows"][1]["meta"]), (&json!("303 open"), &json!("Lead")));
+        assert_eq!(from["partial"], "lab didn’t answer.", "said once, though neither heard from it");
+        assert_eq!(ids(&choices), ["bot_b", "bot_c"]);
+    }
+
+    #[test]
+    fn a_short_page_claims_nothing_it_couldnt_read() {
+        let mut unread = page(&json!({"id":"bot_a"}), &Value::Null, &Value::Null, &Value::Null, 10_000.);
+        short(&mut unread, None);
+        let from = &unread["sections"][2];
+        assert_eq!((&from["rows"][0]["detail"], &from["rows"][0]["meta"]), (&json!("Couldn’t load the Work Queue."), &json!("")));
+        assert!(from["partial"].is_string(), "it can be read again");
+        assert!(unread["sections"][0]["failed"].is_string() && unread["sections"][0].get("more").is_none());
+        let late = json!({"items":[],"statuses":[],"pendingComputers":[{"id":"k","name":"lab"}]});
+        let mut some = page(&json!({"id":"bot_a"}), &json!({"sessions":[]}), &json!({"wakes":[],"watches":[]}), &late, 10_000.);
+        short(&mut some, Some(0));
+        assert_eq!(some["sections"][2]["rows"][0]["meta"], "", "lab may have some");
+        assert!(some["sections"][0]["empty"].is_string() && some["sections"][0].get("more").is_none());
     }
 
     #[test]
