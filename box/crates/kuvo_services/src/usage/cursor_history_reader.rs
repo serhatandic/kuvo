@@ -129,7 +129,7 @@ impl Readers {
         let user = jwt_subject(&access)
             .map(|s| s.split('|').nth(1).unwrap_or(&s).to_owned())
             .filter(|s| !s.is_empty())
-            .ok_or("Cursor sign-in does not identify a user")?;
+            .ok_or("Grok Build sign-in does not identify a user")?;
         let who = identity("cursor", &user);
         if index.peer_reads_whole("cursor", &who, at as i64) {
             return Ok(());
@@ -276,7 +276,7 @@ impl Readers {
                 .timeout(Duration::from_secs(15))
                 .json(&json!({"startDate":start.to_string(),"endDate":(end-1).to_string(),"page":page,"pageSize":1000}));
             let (status, body, retry) = self
-                .send(request, "Cursor", now())
+                .send(request, "Grok Build", now())
                 .await
                 .map_err(|_| DayFailure::Failed)?;
             if status == 429 {

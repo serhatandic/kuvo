@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Cursor is now called Grok Build, with Grok’s logo, everywhere in Kuvo. It’s the same agent: your sign-in, settings, bots and conversations go on as they were, and searching for “cursor” still finds it.
+- Kuvo no longer runs Grok’s separate command line, which Grok Build replaces. Your old Grok conversations stay to read: choose another model to go on with one. Bots and defaults set to Grok ask for another model too. Past Grok usage stays in your totals, and the `grok` program and its sign-in on your computer aren’t touched. Grok models through OpenCode work as before.
 - Bots keep a more useful memory: what they’d get wrong without it, not a log of what was said. When a bot’s memory has grown long, Kuvo asks the bot to tidy it along with its next message, and keeps a copy of it as it was first.
 - Agents fill their context more slowly. Bots on Claude Code start with about 5,000 tokens less, all agents are told to print only what they need, and when Kuvo’s instructions change, what no longer holds is named instead of repeated.
 - An agent can ask you to save a key, sign-in, file or note in your Vault without getting to use it. Its card says what, under which name and why; you paste it there, and the agent only hears that it’s saved.
@@ -38,7 +40,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A group chat is one line in the chat of each bot that takes part, where it began. The line says what goes on there now, and opens it. If you asked for the group chat in a bot’s chat, that bot tells you the result there as its own message.
 - In a group chat, point at a message for the steps its bot or session took before it.
 - Your message also starts a new part of the chat: what the agent did before it folds into its own steps line, and what it does after goes into the next.
-- A message sent to Cursor during a long step is no longer sent twice.
+- A message sent to Grok Build during a long step is no longer sent twice.
 - If Kuvo can’t read a saved conversation, opening it no longer says it’s gone. Other conversations can still be found or confirmed missing.
 - A group chat now waits for a bot or session to start answering. It could close or skip a member while their turn was still starting.
 - Storage lists your worktrees while Kuvo checks which ones can be put away. If it can’t check their sessions, every worktree stays in place.
@@ -122,7 +124,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The model picker has a refresh button at the end of its search field. It asks that agent for its models and whether a newer version is out, and you can update it there. Point at it to see when the list was last checked, or press ⌘R (Ctrl+R on Windows and Linux). A line under the list shows only when there’s something to know or do. New models are marked **New**. It works for a session on another computer too.
 - In the model picker, Antigravity’s own list no longer repeats “(Antigravity)” after every model.
 - Accounts in Settings has **Check for Updates** for all your coding agents, and **Update All** when more than one has an update. An agent is only called up to date after it was really asked.
-- Claude Code, Codex and Grok can use **Early Versions**: new models sooner, but they can have bugs. Turn them on in Accounts, or get just one from the model picker when it’s the only newer version. Kuvo keeps its own copy, so what you installed stays as it is, and **Go Back** returns to it at once.
+- Claude Code and Codex can use **Early Versions**: new models sooner, but they can have bugs. Turn them on in Accounts, or get just one from the model picker when it’s the only newer version. Kuvo keeps its own copy, so what you installed stays as it is, and **Go Back** returns to it at once.
 - An agent you update outside Kuvo, in Terminal for example, is noticed right away, along with its new models.
 - After an agent answers, the message box can suggest what you’d write next, in faint words. Press Tab or → to use it, Esc to put it away, or just write your own. It’s off until you pick a model for **Suggest what to write next** in Settings › Agents. Your recent messages go to that model, and each suggestion uses a little of its plan.
 - The message box shows a model’s thinking level only when you picked one or Kuvo knows which one it uses, instead of “Default”.

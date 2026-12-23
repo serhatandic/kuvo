@@ -29,7 +29,7 @@ pub struct Account {
     pub label: Option<String>,
 }
 
-/// A plan whose models are under a coding agent ("SuperGrok", under Grok).
+/// A plan whose models are under a coding agent ("ChatGPT", under Codex).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Plan {
     pub name: String,

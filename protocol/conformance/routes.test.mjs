@@ -28,7 +28,7 @@ const onAgents = new Map([
   ["a message reaches its conversation",
     "COMPAT(0.7 raw prompt): the Rust box passes a released Mac's raw prompt to OpenCode's one server: agents-opencode's \"a released Mac's raw prompt keeps its inline attachments as files, and is sent once\"."],
   ["Stop on a session someone started ends what it left running",
-    "The scripted Grok leaves nothing running: Stop ending what a session left running is agents-codex's (\"Stop on a session someone started ends its turn and what it left running\")."],
+    "The scripted Antigravity leaves nothing running: Stop ending what a session left running is agents-codex's (\"Stop on a session someone started ends its turn and what it left running\")."],
   ["a provider's models asked of again",
     "The Rust box asks OpenCode's own server, which this stand-in isn't: Refresh Models on it is agents-opencode-models'."],
 ]);
@@ -64,7 +64,7 @@ async function run(t, scenario, kind, features, worktrees) {
   const children = [];
   t.after(async () => {
     for (const child of children.reverse()) await child.stop();
-    // (What holds the scripted Grok for the box goes too; Windows lets a folder go a moment later.)
+    // (What holds the scripted Antigravity for the box goes too; Windows lets a folder go a moment later.)
     await stopFixtureHolders(home);
     await Promise.all([engine.close(), relay.close()]);
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -76,7 +76,7 @@ async function run(t, scenario, kind, features, worktrees) {
   if (!mac && !scenario.steps.some(step => step.given?.peers)) {
     write(path.join(root, ".kuvo-code-adding"), "");
   }
-  // (The Rust box has no engine: its conversations are the scripted Grok's, its coding agent here.)
+  // (The Rust box has no engine: its conversations are the scripted Antigravity's, its coding agent here.)
   const agents = agentsOn(home, env);
   if (worktrees) allowFixtureGit(env, agents.env);
   Object.assign(env, agents.env);

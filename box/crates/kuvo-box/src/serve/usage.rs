@@ -23,7 +23,6 @@ fn account_of(
         AgentKind::Codex => limits::Provider::Codex,
         AgentKind::Antigravity => limits::Provider::Antigravity,
         AgentKind::Cursor => limits::Provider::Cursor,
-        AgentKind::Grok => limits::Provider::Grok,
         // (Its plan's limits are read from its own database: it has no plan sign-in here.)
         AgentKind::OpenCode => limits::Provider::Opencode,
     };
@@ -129,7 +128,7 @@ pub async fn refresh(
         let selected = selected.as_deref();
         async move {
             let provider = entry.account.provider();
-            // Standalone readers own Cursor, Grok and Antigravity. A native
+            // Standalone readers own Grok Build and Antigravity. A native
             // stub must never claim their idle slot.
             if !matches!(provider.kind, AgentKind::Claude | AgentKind::Codex) {
                 return false;

@@ -102,22 +102,8 @@ test("Cursor receives enabled Kuvo skills in its extra workspace; the switch upd
   } finally { await h.close(); }
 });
 
-test("Grok receives enabled Kuvo skills as a plugin; the switch updates the next turn", { timeout: 90000 }, async () => {
-  const h = await scriptedAcp({ names: ["grok"], agy: false });
-  const id = "ses_kuvoSkillGrok";
-  try {
-    const root = setup(h);
-    h.seed(id, providers.grok);
-    for (const text of ["First", "Second"]) h.script(text, [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } }]);
-    await turns(h, id, () => {
-      const start = h.started("grok").at(-1);
-      return { folder: plugin(start, "kuvo-code"), started: start.pid };
-    }, root);
-  } finally { await h.close(); }
-});
-
 test("Antigravity receives only enabled Kuvo skills in its managed profile and leaves its own skills alone", { timeout: 90000 }, async () => {
-  const h = await scriptedAcp({ names: ["agy"], grok: false });
+  const h = await scriptedAcp();
   const id = "ses_kuvoSkillAgy";
   try {
     const root = setup(h);

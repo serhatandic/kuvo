@@ -1,7 +1,7 @@
 //! The app on one of your computers, using what's on another: two real Rust boxes joined as a real
 //! setup joins, the app's client on A, the thing on B (`harness.rs`). What's real: both boxes, the
 //! join, the relay's protocol (its stand-in carries it), the app's client end to end. Stand-ins: the
-//! relay server and its leases, and each computer's coding agent (the scripted Grok, `acp.mjs`).
+//! relay server and its leases, and each computer's coding agent (the scripted Antigravity, `acp.mjs`).
 
 mod harness;
 
@@ -748,14 +748,31 @@ fn a_bots_session_on_b_failing_at_its_limit_again_never_makes_the_bot_done_on_a_
 #[test]
 fn a_bot_on_b_with_only_a_command_left_running_is_not_at_work_on_a_and_is_again_when_the_command_wakes_it() {
     use kuvo_box::areas::BotState as State;
-    let two = TwoComputers::start();
+    let two = TwoComputers::with_claude_on_b();
     let (id, session) = ("bot_sampler1", "ses_botsampler1");
     a_bot_on_b(&two, id, session);
-    let tasks = |running: bool| json!({ "ext": ["_x.ai/session/update", { "update": { "sessionUpdate": "background_tasks",
-        "tasks": if running { json!([{ "task_id": "bg1", "status": "running", "command": "sleep 600" }]) } else { json!([]) } } }] });
-    two.agents("B", "agents.script", json!(["start the sampler", [words("Started the sampler."), tasks(true),
-        { "own": { "until": "b-sampled", "steps": [tasks(false), words("The sampler finished; reading it."), { "until": "b-read" }, words("Read it."),
-            { "ext": ["_x.ai/session/prompt_complete", { "promptId": "task-completed-1", "stopReason": "end_turn" }] }] } }]]));
+    let said = |id: &str, part: serde_json::Value| json!({ "type": "assistant", "parent_tool_use_id": null, "session_id": "$SESSION",
+        "message": { "id": id, "role": "assistant", "model": "opus", "content": [part] } });
+    let system = |subtype: &str, more: serde_json::Value| {
+        let mut line = json!({ "type": "system", "subtype": subtype, "session_id": "$SESSION" });
+        line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        line
+    };
+    let ended = json!({ "type": "result", "subtype": "success", "is_error": false, "result": "", "session_id": "$SESSION", "user_message_uuids": ["$UUID"] });
+    two.agents("B", "agents.script", json!(["start the sampler", [
+        said("m_sampler", json!({ "type": "tool_use", "id": "tool_sampler", "name": "Bash", "input": { "command": "sleep 600", "run_in_background": true } })),
+        system("task_started", json!({ "task_id": "bg1", "task_type": "local_bash", "description": "Samples", "tool_use_id": "tool_sampler", "is_backgrounded": true })),
+        system("background_tasks_changed", json!({ "tasks": [{ "task_id": "bg1", "task_type": "local_bash", "description": "Samples" }] })),
+        said("m_started", json!({ "type": "text", "text": "Started the sampler." })), ended,
+        { "background": [
+            system("task_notification", json!({ "task_id": "bg1", "status": "completed", "tool_use_id": "tool_sampler", "summary": "exit code 0" })),
+            system("background_tasks_changed", json!({ "tasks": [] })),
+        ], "afterFile": "b-sampled" },
+    ]]));
+    two.agents("B", "agents.script", json!(["Claude Code reported these background task notifications:", [
+        said("m_ended", json!({ "type": "text", "text": "The sampler finished; reading it." })), { "until": "b-read" },
+        said("m_read", json!({ "type": "text", "text": "Read it." })), ended,
+    ]]));
     let mut watched = watched_on_a(&two, id, session);
     let on_b = two.on_b();
     let at_work_on_a = |watched: &mut Watched| {
@@ -763,9 +780,9 @@ fn a_bot_on_b_with_only_a_command_left_running_is_not_at_work_on_a_and_is_again_
         watched.bot.as_ref().is_some_and(|now| matches!(now.state, State::Working | State::Thinking) || now.working > 0)
     };
 
-    // (What it left running, as B lists it: the agent's own background task.)
+    // (What it left running, as B lists it.)
     let left = |on_b: &kuvo_box::BoxClient| on_b.get::<serde_json::Value>("kuvo/work/background").ok()
-        .and_then(|work| work["sessions"][session]["tasks"].as_u64()).unwrap_or(0);
+        .and_then(|work| work["sessions"][session]["commands"].as_u64()).unwrap_or(0);
     start_turn(&on_b, session, "start the sampler");
     until("B to list the command it left running", Duration::from_secs(30), || (left(&on_b) == 1).then_some(()));
     until("B to say its bot's turn ended", Duration::from_secs(30), || state_on_b(&on_b, id).filter(|state| !matches!(state, State::Working | State::Thinking)));
@@ -807,7 +824,7 @@ fn a_half_made_bot_on_b_is_listed_unfinished_on_a_and_delete_takes_it_whole() {
     std::fs::create_dir_all(&conversation).unwrap();
     std::fs::write(conversation.join("session.json"), json!({
         "id": session, "title": "testbot", "projectID": "fixture", "agent": "build",
-        "location": { "directory": workspace }, "model": { "providerID": "grok-cli", "id": "grok-test" },
+        "location": { "directory": workspace }, "model": { "providerID": "antigravity", "id": "acp-test" },
         "metadata": { "kuvo": { "bot": id } }, "time": { "created": 1, "updated": 2 }, "cost": 0,
         "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
     }).to_string()).unwrap();
@@ -948,12 +965,12 @@ fn post(url: &str, headers: &[(String, String)], body: &serde_json::Value) -> (u
 /// same port (these two boxes run on the same test host). The browser explicitly reaches A;
 /// when A forwards the return, it closes its listener first, leaving only B to answer localhost.
 #[test]
-fn signing_in_to_grok_on_b_from_a_finishes_without_a_paste() {
+fn signing_in_to_codex_on_b_from_a_finishes_without_a_paste() {
     use kuvo_box::accounts::Side;
     let two = TwoComputers::start();
     two.agents("B", "agents.browserSignIn", json!([]));
     let b = two.b_from_a();
-    let attempt = b.start_sign_in(Side::Agents, "grok-cli", "grok", None).expect("native sign-in on B");
+    let attempt = b.start_sign_in(Side::Agents, "codex-cli", "chatgpt", None).expect("native sign-in on B");
     let callback = attempt.return_to_box.as_deref().expect("B names its pending return");
     let local = callback.replace("http://localhost:", "http://127.0.0.1:");
     assert_ne!(local, callback, "the stand-in uses localhost");
@@ -963,7 +980,7 @@ fn signing_in_to_grok_on_b_from_a_finishes_without_a_paste() {
     let (head, _) = get(&format!("{local}?state=fixture-state&code=fixture-code"));
     assert!(head.starts_with("HTTP/1.1 200"), "A's return page did not load: {head}");
     until("B to finish the sign-in", Duration::from_secs(20), || {
-        let status = b.sign_in_status(Side::Agents, "grok-cli", &attempt.id).ok()?;
+        let status = b.sign_in_status(Side::Agents, "codex-cli", &attempt.id).ok()?;
         status.is_complete().then_some(())
     });
 }
@@ -1719,7 +1736,7 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
     assert_eq!(heard.computer.id, two.b.key);
     assert_eq!(heard.computer.name, "B");
     assert_eq!(heard.told.notice.computer_name(), Some("B"));
-    assert_eq!(heard.told.notice.title.as_deref(), Some("Grok 2.0.0 is available"));
+    assert_eq!(heard.told.notice.title.as_deref(), Some("Codex 2.0.0 is available"));
     assert!(heard.told.notice.pending());
     assert!(heard.told.notice.in_bell());
     let provider = heard.told.notice.offers_update().expect("Update action");
@@ -1795,7 +1812,7 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
     });
     until("A stayed on 1.0.0", Duration::from_secs(30), || {
         let accounts = app.sign_in_accounts().expect("A's Accounts");
-        let row = accounts.agents.iter().find(|row| row.integration.id == provider).expect("A's Grok");
+        let row = accounts.agents.iter().find(|row| row.integration.id == provider).expect("A's Codex");
         let version = row.program_version()?;
         assert_eq!(version, "1.0.0");
         Some(())
@@ -2152,7 +2169,7 @@ fn a_new_conversation_on_b_opens_before_a_lists_it() {
     };
     project(&app, &two.a.home);
     let there = project(&b, &two.b.home);
-    let model = kuvo_box::typed::ModelRef { provider_id: "grok-cli".into(), id: "acp-test".into(), variant: None };
+    let model = kuvo_box::typed::ModelRef { provider_id: "antigravity".into(), id: "acp-test".into(), variant: None };
     b.refresh_offered_models(Some(&model), None, None).unwrap();
     two.agents("B", "agents.script", json!(["Hello", [words("Hello from B.")]]));
     let how = StartHow { computer: Some(two.b.key.clone()), ..Default::default() };
@@ -2281,7 +2298,7 @@ fn a_new_side_chat_on_b_opens_before_a_lists_it() {
     let app = two.app();
     let b = two.b_from_a();
     let owner = two.on_b();
-    let model = kuvo_box::typed::ModelRef { provider_id: "grok-cli".into(), id: "acp-test".into(), variant: None };
+    let model = kuvo_box::typed::ModelRef { provider_id: "antigravity".into(), id: "acp-test".into(), variant: None };
     b.refresh_offered_models(Some(&model), None, None).unwrap();
     let main = b.start_session(&StartIn::Chat, Some(&model), &StartHow::default()).unwrap().session;
     until("A to list B's conversation", Duration::from_secs(30), || app.where_is(&main).ok());

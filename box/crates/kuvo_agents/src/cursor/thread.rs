@@ -150,7 +150,7 @@ impl Conversation {
         make: impl FnOnce(oneshot::Sender<io::Result<T>>) -> Command,
     ) -> io::Result<T> {
         let (tx, rx) = oneshot::channel();
-        let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "Cursor conversation closed.");
+        let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "Grok Build conversation closed.");
         self.commands.send(make(tx)).await.map_err(|_| closed())?;
         rx.await.map_err(|_| closed())?
     }
@@ -264,7 +264,7 @@ impl LiveTurn {
                     },
                 );
             }
-            Err(error) => eprintln!("Kuvo could not record Cursor's subagent: {error}"),
+            Err(error) => eprintln!("Kuvo could not record Grok Build's subagent: {error}"),
         }
     }
     async fn update(&mut self, update: &Value) -> Vec<TurnEvent> {
@@ -277,7 +277,7 @@ impl LiveTurn {
             if let Some(child) = self.children.get_mut(call) {
                 for event in child.projection.update(&update["taskUpdate"]) {
                     if let Err(error) = child.handle.event(event).await {
-                        eprintln!("Kuvo could not record Cursor's subagent step: {error}");
+                        eprintln!("Kuvo could not record Grok Build's subagent step: {error}");
                         break;
                     }
                 }
@@ -310,7 +310,7 @@ impl LiveTurn {
                     && let Some(child) = self.children.remove(id)
                 {
                     if let Err(error) = child.handle.finish(outcome).await {
-                        eprintln!("Kuvo could not end Cursor's subagent: {error}");
+                        eprintln!("Kuvo could not end Grok Build's subagent: {error}");
                     }
                 }
             }
@@ -320,7 +320,7 @@ impl LiveTurn {
     async fn finish_children(&mut self) {
         for (_, child) in self.children.drain() {
             if let Err(error) = child.handle.finish(Outcome::Interrupted).await {
-                eprintln!("Kuvo could not end Cursor's subagent: {error}");
+                eprintln!("Kuvo could not end Grok Build's subagent: {error}");
             }
         }
     }
@@ -451,11 +451,11 @@ impl Actor {
             TurnKind::Recover { note } => self.recover_turn(note, model, sink).await,
             TurnKind::Compact { .. } => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Cursor can't summarize on request: it does so by itself when the conversation fills up.",
+                "Grok Build can't summarize on request: it does so by itself when the conversation fills up.",
             )),
             TurnKind::AgentStarted => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Cursor doesn't start turns on its own.",
+                "Grok Build doesn't start turns on its own.",
             )),
             TurnKind::Prompt(prompt) => {
                 self.prompt_turn(id, prompt, model, instructions, permissions, start_cancel, sink)
@@ -471,14 +471,14 @@ impl Actor {
         sink: Arc<dyn TurnSink>,
     ) -> io::Result<Arc<dyn ActiveTurn>> {
         let w = self.worker.as_mut().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "No recovered Cursor holder.")
+            io::Error::new(io::ErrorKind::NotFound, "No recovered Grok Build holder.")
         })?;
         let run = note
             .state
             .as_ref()
             .and_then(|state| state["cursorRun"].as_u64())
             .or_else(|| note.turn.as_deref().and_then(|s| s.parse::<u64>().ok()))
-            .ok_or_else(|| io::Error::other("Recovered Cursor turn has no run ID."))?;
+            .ok_or_else(|| io::Error::other("Recovered Grok Build turn has no run ID."))?;
         let request_id = match note.request {
             Some(RequestId::Number(n)) => u64::try_from(n).ok(),
             _ => None,
@@ -523,7 +523,7 @@ impl Actor {
         let Some((api_key, credential)) = self.shared.api_key() else {
             let err = TurnError {
                 kind: "auth".into(),
-                message: "Sign in to Cursor in Settings › Accounts.".into(),
+                message: "Sign in to Grok Build in Settings › Accounts.".into(),
                 status: Some(401),
                 limit: None,
             };
@@ -632,7 +632,7 @@ impl Actor {
             )
             .await?;
         if !approving && self.state.get("cursorAskNoted") != Some(&Value::Bool(true)) {
-            emit_batch(&sink, vec![TurnEvent::Notice("Cursor can't stop to ask you before it acts here: it runs what its sandbox allows and declines the rest.".into())], None, Delivery::Live).await;
+            emit_batch(&sink, vec![TurnEvent::Notice("Grok Build can't stop to ask you before it acts here: it runs what its sandbox allows and declines the rest.".into())], None, Delivery::Live).await;
             let mut state = self.state.clone();
             state.insert("cursorAskNoted".into(), json!(true));
             sink.save_state(state.clone()).await?;
@@ -689,7 +689,7 @@ impl Actor {
                 if closed {
                     self.worker = None;
                     if !exited {
-                        err_val = json!({"message": "Lost the connection to Cursor. Its previous process may still be running, so the turn was not restarted."});
+                        err_val = json!({"message": "Lost the connection to Grok Build. Its previous process may still be running, so the turn was not restarted."});
                     }
                 }
                 let (mut events, _) = Projection::default().finish_error(
@@ -826,7 +826,7 @@ impl Actor {
                     return Err(if exited {
                         crate::session::process_lost(io::Error::new(io::ErrorKind::BrokenPipe, why))
                     } else {
-                        io::Error::new(io::ErrorKind::ConnectionAborted, "Lost the connection to Cursor. Its previous process may still be running, so the turn was not restarted.")
+                        io::Error::new(io::ErrorKind::ConnectionAborted, "Lost the connection to Grok Build. Its previous process may still be running, so the turn was not restarted.")
                     });
                 }
                 Err(_) if resume.is_some() => {}
@@ -834,7 +834,7 @@ impl Actor {
             }
         }
         let agent_id =
-            agent_id.ok_or_else(|| io::Error::other("Cursor didn't create an agent."))?;
+            agent_id.ok_or_else(|| io::Error::other("Grok Build didn't create an agent."))?;
         let mut state = self.state.clone();
         if saved.is_some() && !resumed {
             state.remove("cursorInstructions");
@@ -1031,7 +1031,7 @@ impl Actor {
         if let (Some(w), Some(live)) = (self.worker.as_ref(), self.live.as_mut()) {
             if !w.rpc.prepare(live.from_seq).await {
                 return Err(io::Error::other(
-                    "Cursor's turn no longer fits in the holder journal.",
+                    "Grok Build's turn no longer fits in the holder journal.",
                 ));
             }
             let mut result = Ok(());
@@ -1199,9 +1199,9 @@ impl Actor {
             return;
         }
         let msg = if confirmed {
-            worker::stderr_tail(&stderr, "Cursor stopped.")
+            worker::stderr_tail(&stderr, "Grok Build stopped.")
         } else {
-            "Lost the connection to Cursor. Its previous process may still be running, so the turn was not restarted.".into()
+            "Lost the connection to Grok Build. Its previous process may still be running, so the turn was not restarted.".into()
         };
         let (mut events, took) = live.projection.finish_error(
             &json!({ "message": msg }),
@@ -1231,7 +1231,7 @@ impl Actor {
             match live.sink.save_state(state.clone()).await {
                 Ok(()) => self.state = state,
                 Err(error) => {
-                    let message = format!("Could not save Cursor's conversation state: {error}");
+                    let message = format!("Could not save Grok Build's conversation state: {error}");
                     eprintln!("{message}");
                     for event in events {
                         if let TurnEvent::Finished(result) = event {
@@ -1396,7 +1396,7 @@ mod tests {
         *host.0.lock().unwrap() = found("notes second");
         let (servers, after) = mcp_servers(&relay, "ses_one", 1, folder.path()).await.unwrap();
         assert!(servers.contains_key("notes"));
-        assert_ne!(before, after, "the servers' key changed, so Cursor's agent starts with them again");
+        assert_ne!(before, after, "the servers' key changed, so Grok Build's agent starts with them again");
         relay.shutdown().await;
     }
 }

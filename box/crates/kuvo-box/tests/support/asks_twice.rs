@@ -77,7 +77,6 @@ pub fn run(
     let output = command
         .env("PATH", bin)
         .env("CODEX_HOME", root.path().join(".codex"))
-        .env("GROK_HOME", root.path().join(".grok"))
         .env("KUVO_TEST_PATH_ONLY", "1")
         .env("FIXTURE_ROOT", root.path())
         .envs(variables.iter().copied())
@@ -276,7 +275,7 @@ async fn asks(
         .prompt(SESSION.into(), message, None)
         .await
         .unwrap();
-    if matches!(env::var("ASK_KIND").as_deref(), Ok("question" | "call question" | "choice")) {
+    if matches!(env::var("ASK_KIND").as_deref(), Ok("question" | "choice")) {
         // The agent can now ask both before either is answered, including across
         // a process retry or an attachment to the same holder.
         let mut pending = resident.runs.asks().pending();

@@ -206,7 +206,7 @@ impl Agent for Kept {
 /// so at once, whichever agent it is, rather than repeat what it read before the install.
 #[tokio::test]
 async fn an_installed_agent_is_listed_as_installed_at_once() {
-    for kind in [AgentKind::Codex, AgentKind::Claude, AgentKind::Grok] {
+    for kind in [AgentKind::Codex, AgentKind::Claude, AgentKind::Antigravity] {
         let temp = tempfile::tempdir().unwrap();
         let prefix = temp.path().canonicalize().unwrap();
         let home = kuvo_store::home::Home::new(prefix.join("box")).unwrap();

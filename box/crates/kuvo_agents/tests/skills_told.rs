@@ -1,5 +1,5 @@
 //! The one sentence every coding agent is told about the skills the user added in Kuvo: the same
-//! for each of the six, only while there's a skill agents here may use. Real: the session store,
+//! for each of the five, only while there's a skill agents here may use. Real: the session store,
 //! the resident's runs and Kuvo's own skill folder; a stand-in: the coding agent (each adapter
 //! takes `TurnInput::instructions` as its own instructions: tests/bot_memory.rs says where that's
 //! covered).

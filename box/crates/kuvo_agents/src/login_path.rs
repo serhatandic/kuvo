@@ -47,7 +47,7 @@ pub async fn refresh(box_home: &std::path::Path) {
         // Kuvo's own scripts (such as kuvo-wake) stay ahead of the shell's commands.
         if rental {
             let owned = [tools, home.join(".local/bin"), home.join(".codex/bin"),
-                home.join(".grok/bin"), home.join(".claude/local")];
+                home.join(".claude/local")];
             return Some(join_path(platform, std::iter::once(bin.as_os_str())
                 .chain(owned.iter().map(|dir| dir.as_os_str()))
                 .chain(std::iter::once(path.as_os_str()))));

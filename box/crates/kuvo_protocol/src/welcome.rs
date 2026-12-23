@@ -20,17 +20,17 @@ pub fn row<'a>(agent: bool, id: &'a str, name: &'a str, plan: bool) -> Option<Ro
     let (name, placement) = match (agent, id) {
         (true, "claude-code") => ("Claude", First(0)),
         (true, "codex-cli") => ("ChatGPT", First(1)),
-        (true, "cursor") => ("Cursor", First(2)),
+        (true, "cursor") => ("Grok Build", First(2)),
         (false, "github-copilot") => ("GitHub Copilot", First(3)),
         (false, "gitlab") => ("GitLab Duo", More(0)),
         (false, "opencode-go") => ("OpenCode Go", More(1)),
         (false, "opencode") => ("OpenCode Zen", More(2)),
         (false, "poe") => ("Poe", More(3)),
-        (true, "grok-cli") => ("SuperGrok", More(4)),
+        (false, "xai") if plan => ("SuperGrok", More(4)),
         (true, "antigravity") => ("Antigravity", More(5)),
         (true, "opencode-agent") | (false, "github-work-queue" | "claude-agent") => return None,
         // Older catalogs can still list a second OAuth route for a native plan.
-        (false, "openai" | "xai" | "anthropic") if plan => return None,
+        (false, "openai" | "anthropic") if plan => return None,
         _ if plan => (name, More(6)),
         _ => (name, Keys),
     };
@@ -47,7 +47,7 @@ mod tests {
         let chat = row(true, "codex-cli", "Codex", true).unwrap();
         assert_eq!((chat.name, chat.program, chat.placement), ("ChatGPT", "codex-cli", Placement::First(1)));
         for id in ["openai", "xai", "anthropic"] {
-            assert!(row(false, id, id, true).is_none());
+            assert_eq!(row(false, id, id, true).map(|row| row.name), (id == "xai").then_some("SuperGrok"));
             assert_eq!(row(false, id, id, false).unwrap().placement, Placement::Keys);
         }
         assert!(row(true, "opencode-agent", "OpenCode", false).is_none());

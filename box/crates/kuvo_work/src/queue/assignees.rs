@@ -4,11 +4,10 @@ use kuvo_store::files;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(super) const AGENTS: [(&str, &str); 5] = [
+pub(super) const AGENTS: [(&str, &str); 4] = [
     ("claude-code", "Claude Code"),
     ("codex-cli", "Codex"),
-    ("cursor", "Cursor"),
-    ("grok-cli", "Grok"),
+    ("cursor", "Grok Build"),
     ("antigravity", "Antigravity"),
 ];
 

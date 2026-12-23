@@ -10,7 +10,7 @@ import { settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.
 import { standInEngine } from "./engine.mjs";
 
 /**
- * With `agents`, each computer's conversations run on the scripted Grok (`acp.mjs`): `computer.agents`
+ * With `agents`, each computer's conversations run on the scripted Antigravity (`acp.mjs`): `computer.agents`
  * seeds and scripts them, and an older release's bridge runs beside its resident.
  */
 export async function bench(t, { handover = false, orderedMessages = false, presenceEvents = false, agents: withAgents = false } = {}) {

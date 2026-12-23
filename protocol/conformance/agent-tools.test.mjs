@@ -218,89 +218,6 @@ test("an agent asks whether you're at a computer, and waits for you once: not wh
   assert.equal(await tool({}, "list_wake_ups"), "No wake-ups scheduled.");
 });
 
-test("a letter to a busy Grok steers into its turn, a queued one waits, and an idle one starts a turn", { timeout: 60000 }, async t => {
-  const lab = await labWith(t, [["ses_lead", "lead"], ["ses_busy", "busy"], ["ses_idle", "idle"]]);
-  const record = await lab.start().ready();
-  const ask = lab.connect(record);
-  lab.agents.script("Initial busy task", [
-    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Busy first." } } },
-    { until: "finish-first" },
-    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "First task finished." } } },
-  ]);
-  const first = await ask("POST", "kuvo/agents/api/session/ses_busy/prompt", { id: "msg_busyFirst", text: "Initial busy task" }, { "x-kuvo-from": "app" });
-  assert.equal(first.status, 200, first.text);
-  await until(async () => (await lab.agents.rows(record, "ses_busy")).some(row =>
-    row.type === "assistant" && row.content?.some(part => part.type === "text" && part.text === "Busy first.")),
-  "The busy agent didn't start its first prompt");
-  lab.agents.script("Check this now.", [
-    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working on the letter." } } },
-  ]);
-  lab.agents.script("Check this next step.", [
-    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Heard next step." } } },
-  ]);
-  lab.agents.script("Check this later.", [
-    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Later done." } } },
-  ]);
-  const send = (to, text, delivery) => ask("POST", "kuvo/agent-tools", { name: "send_message", arguments: { to, text, ...(delivery ? { delivery } : {}) }, session: "ses_lead" });
-  const interjected = text => lab.agents.sent("_x.ai/interject").filter(message => message.params.text.includes(text));
-  const prompts = text => lab.agents.prompts().filter(each => each.includes(text));
-  const cancels = () => lab.agents.sent("session/cancel").length;
-  const busy = await send("ses_busy", "Check this now.");
-  assert.equal(busy.status, 200, busy.text);
-  assert.equal(busy.json.delivery, "steered", busy.text);
-  await until(() => interjected("Check this now.").length === 1,
-    () => "Send Now didn't interject into Grok's turn: " + JSON.stringify(lab.agents.heard().slice(-12)));
-  assert.equal(interjected("Check this now.")[0].params.sessionId, lab.agents.sent("session/prompt")[0].params.sessionId);
-  assert.equal(prompts("Check this now.").length, 0);
-  assert.equal(cancels(), 0);
-  const step = await send("ses_busy", "Check this next step.", "steer");
-  assert.equal(step.status, 200, step.text);
-  assert.equal(step.json.delivery, "steered", step.text);
-  const queued = await send("ses_busy", "Check this later.", "queue");
-  assert.equal(queued.status, 200, queued.text);
-  assert.equal(queued.json.delivery, "queued", queued.text);
-  await until(() => interjected("Check this next step.").length === 1,
-    () => "Next-step didn't interject into Grok's turn: " + JSON.stringify(lab.agents.heard().slice(-12)));
-  assert.equal(interjected("Check this later.").length, 0);
-  assert.equal(lab.agents.sent("session/prompt").length, 1);
-  const inbox = () => readJSON(path.join(lab.home, "agents", "sessions", "ses_busy", "agent.json")).inbox ?? [];
-  assert.equal(inbox().find(row => row.text.includes("Check this later."))?.delivery, "queue");
-  // Accepted interjections stay in the line until the next step shows Grok read them.
-  const steered = ["Check this now.", "Check this next step."];
-  await until(() => steered.every(text => inbox().some(row => row.text.includes(text) && row.steerReceipt?.taken)),
-    "The two letters were not marked as taken.");
-  assert.equal(cancels(), 0);
-  lab.agents.go("finish-first");
-  const finished = await until(async () => {
-    const rows = await lab.agents.rows(record, "ses_busy");
-    const said = rows.flatMap(row => row.type === "assistant" ? (row.content ?? []).filter(part => part.type === "text").map(part => part.text) : []).join("\n");
-    return said.includes("Working on the letter.") && said.includes("Heard next step.") && said.includes("First task finished.") && rows.some(row => row.type === "idle") && rows;
-  }, () => "The first turn didn't take both steered messages: " + JSON.stringify(lab.agents.heard().slice(-12)));
-  assert.equal(finished.filter(row => row.type === "user").map(row => row.text).filter(text => /Check this (now|next step)/.test(text)).length, 2);
-  assert.equal(cancels(), 0);
-  await until(() => prompts("Check this later.").length === 1,
-    () => "The queued letter didn't reach the next turn: " + JSON.stringify(lab.agents.heard().slice(-12)));
-  assert.equal(interjected("Check this later.").length, 0);
-  const nextRows = await until(async () => {
-    const rows = await lab.agents.rows(record, "ses_busy");
-    return rows.filter(row => row.type === "idle").length >= 2 && rows;
-  }, "The queued letter did not finish its new turn");
-  assert.equal(nextRows.filter(row => row.type === "user").map(row => row.text).filter(text => /Check this/.test(text)).length, 3);
-  for (const text of steered) {
-    assert.equal(inbox().some(row => row.text.includes(text)), false);
-    assert.equal(lab.agents.inputs().filter(input => input.includes(text)).length, 1);
-    assert.equal(lab.agents.heard().filter(row => row.steeredInto?.text.includes(text)).length, 1);
-  }
-  const idle = await send("ses_idle", "Check this idle.");
-  assert.equal(idle.json.delivery, "started a turn", idle.text);
-  const rows = await until(async () => {
-    const rows = await lab.agents.rows(record, "ses_idle");
-    return rows.some(row => row.type === "idle") && rows;
-  }, "The idle letter did not finish its new turn");
-  assert.equal(rows.filter(row => row.type === "user" && row.text.includes("Check this idle.")).length, 1);
-  assert.equal(cancels(), 0);
-});
-
 function seedImportedBuild(lab, directory) {
   const updated = Date.now(); // Keep both copies in the default list of recent sessions.
   const metadata = { kuvo: { startedBy: "ses_lead" } };
@@ -322,9 +239,9 @@ test("list_sessions counts an imported conversation once", { timeout: 60000 }, a
   const response = await until(async () => {
     const read = await ask("POST", "kuvo/agent-tools", { name: "list_sessions", arguments: {}, session: "ses_lead" });
     assert.equal(read.status, 200, read.text);
-    return read.json.text.includes("grok-cli/acp-test") && read;
+    return read.json.text.includes("antigravity/acp-test") && read;
   }, "The imported conversation did not appear in its lead's list.", 25000);
-  assert.deepEqual(response.json, { isError: false, text: "Your sessions, the latest first:\n- Build (address ses_build), in api: idle" + (" · grok-cli/acp-test") });
+  assert.deepEqual(response.json, { isError: false, text: "Your sessions, the latest first:\n- Build (address ses_build), in api: idle" + (" · antigravity/acp-test") });
 });
 
 // A project kept without a name, as one moved from 0.7.2 can be (only its folder, its folders and
@@ -343,9 +260,9 @@ test("list_sessions names a session in a project kept without a name by the proj
   let last;
   const response = await until(async () => {
     last = await ask("POST", "kuvo/agent-tools", { name: "list_sessions", arguments: {}, session: "ses_lead" });
-    return last.status === 200 && last.json.text.includes("grok-cli/acp-test") && last;
+    return last.status === 200 && last.json.text.includes("antigravity/acp-test") && last;
   }, () => `The lead's list never came: ${last?.status} ${last?.text}`, 25000);
-  assert.deepEqual(response.json, { isError: false, text: "Your sessions, the latest first:\n- Build (address ses_build), in api: idle" + (" · grok-cli/acp-test") });
+  assert.deepEqual(response.json, { isError: false, text: "Your sessions, the latest first:\n- Build (address ses_build), in api: idle" + (" · antigravity/acp-test") });
   assert.equal((await ask("GET", "kuvo/info")).status, 200, "the computer is still up");
 });
 
@@ -470,7 +387,7 @@ echo "$@" >> '${mark}'
     }
     await new Promise(resolve => setTimeout(resolve, 1000));
   } while (Date.now() < quietUntil);
-  const args = { chat: true, title: "Child", task: "Do it.", model: "grok-cli/acp-test" };
+  const args = { chat: true, title: "Child", task: "Do it.", model: "antigravity/acp-test" };
   await lab.agents.holdTurn("ses_lead", { name: "start_session", args });
   const made = await ask("POST", "kuvo/agent-tools", { name: "start_session", arguments: args, session: "ses_lead", operation: "no-opencode" });
   assert.equal(made.status, 200, made.text);
@@ -484,7 +401,7 @@ echo "$@" >> '${mark}'
   assert.equal(agents.status, 200, agents.text);
   assert.deepEqual(agents.json.engine, []);
   assert.equal(agents.json.engineDown, undefined);
-  assert.ok(agents.json.agents.some(account => account.id === "grok-cli"));
+  assert.ok(agents.json.agents.some(account => account.id === "antigravity"));
   assert.equal(fs.existsSync(mark), false, fs.existsSync(mark) ? fs.readFileSync(mark, "utf8") : "");
 });
 

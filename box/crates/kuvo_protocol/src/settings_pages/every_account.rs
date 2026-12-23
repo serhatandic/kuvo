@@ -10,7 +10,7 @@ use crate::display_words::listed;
 
 pub const SECTION: &str = "every-account";
 const TITLE: &str = "Accounts";
-const ORDER: [&str; 6] = ["claude", "codex", "antigravity", "cursor", "grok", "opencode"];
+const ORDER: [&str; 5] = ["claude", "codex", "antigravity", "cursor", "opencode"];
 
 /// How a computer stands, for what it tells of its accounts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -778,7 +778,7 @@ mod tests {
             "claude" => ("claude-code", "Claude Code"),
             "codex" => ("codex-cli", "Codex"),
             "opencode" => ("opencode-agent", "OpenCode"),
-            "grok" => ("grok-cli", "Grok"),
+            "cursor" => ("cursor", "Grok Build"),
             other => (other, other),
         };
         json!({ "id": id, "name": name, "service": service, "state": state, "line": "", "section": "codingAgents",
@@ -965,21 +965,21 @@ mod tests {
         let away = out(&[at("mac", &[]), Computer { standing: Standing::Away(None), ..at("devbox", &devbox) }]);
         assert_eq!((away.get("confirm"), &away["can"]["why"]), (None, &json!("devbox isn’t answering.")));
         // An agent only its own program signs out can still be taken out of Kuvo.
-        let mut own_only = signed("grok", who, None);
+        let mut own_only = signed("cursor", who, None);
         own_only["actions"] = json!([act("remove")]);
         let rows = [own_only];
         let page = drawn(&[at("mac", &rows)]);
-        let leaves = action(&group(&page, "agent-grok")[0], "signOut").unwrap();
-        assert_eq!((&leaves["title"], &leaves["confirm"]["title"]), (&json!("Remove from Kuvo…"), &json!("Remove Grok from Kuvo?")));
+        let leaves = action(&group(&page, "agent-cursor")[0], "signOut").unwrap();
+        assert_eq!((&leaves["title"], &leaves["confirm"]["title"]), (&json!("Remove from Kuvo…"), &json!("Remove Grok Build from Kuvo?")));
     }
 
     #[test]
     fn adding_an_account_asks_where_and_installs_what_isnt_there() {
-        let missing = json!({ "id": "grok-cli", "name": "Grok", "service": "grok", "state": "signedOut", "section": "addCodingAgent", "actions": [act("install")], "metadata": {} });
+        let missing = json!({ "id": "antigravity", "name": "Antigravity", "service": "antigravity", "state": "signedOut", "section": "addCodingAgent", "actions": [act("install")], "metadata": {} });
         let rows = [signed("claude", "sam@example.com", Some("Max")), missing];
         let menu = |page: &Value| group(page, "add")[0]["actions"][0]["menu"].as_array().unwrap().clone();
         let one = menu(&drawn(&[at("mac", &rows)]));
-        assert_eq!(one.iter().map(|each| (text(each, "title"), each["heading"].as_str())).collect::<Vec<_>>(), [("Claude Code", None), ("Grok", Some("Kuvo installs these for you"))]);
+        assert_eq!(one.iter().map(|each| (text(each, "title"), each["heading"].as_str())).collect::<Vec<_>>(), [("Claude Code", None), ("Antigravity", Some("Kuvo installs these for you"))]);
         assert_eq!((&one[0]["accountAction"]["kind"], one[1].get("accountAction")), (&json!("addAccount"), None), "Kuvo installs it, then its sheet opens");
         let several = menu(&drawn(&[at("mac", &rows), Computer { standing: Standing::Away(None), ..at("devbox", &rows) }]));
         let form = &several[0]["form"];
@@ -988,7 +988,7 @@ mod tests {
         assert_eq!((&choices[0]["id"], choices[0]["accountAction"].is_object()), (&json!("mac"), true));
         assert_eq!((&choices[1]["can"]["why"], &choices[1]["aside"]), (&json!("Not answering"), &json!("Not answering")));
         let installs = &several[1]["form"]["fields"][0]["choices"][0];
-        assert_eq!((&installs["aside"], &installs["submit"], &several[1]["busyWords"]), (&json!("Kuvo installs it first"), &json!("Install"), &json!("Installing Grok…")));
+        assert_eq!((&installs["aside"], &installs["submit"], &several[1]["busyWords"]), (&json!("Kuvo installs it first"), &json!("Install"), &json!("Installing Antigravity…")));
     }
 
     #[test]
@@ -1013,7 +1013,7 @@ mod tests {
 
     #[test]
     fn every_agent_is_listed_by_the_same_rule() {
-        let agents = ["claude", "codex", "antigravity", "cursor", "grok", "kilo"];
+        let agents = ["claude", "codex", "antigravity", "cursor", "kilo"];
         let rows: Vec<Value> = agents.iter().map(|agent| signed(agent, "sam@example.com", None)).collect();
         let mut all = rows.clone();
         all.push(own("opencode", "signedIn", &["signIn"]));

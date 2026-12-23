@@ -235,7 +235,7 @@ impl Projection {
         if self.listed > self.told {
             let diff = self.listed - self.told;
             events.push(TurnEvent::Notice(format!(
-                "Cursor used {diff} more {} than it reports to Kuvo Code.",
+                "Grok Build used {diff} more {} than it reports to Kuvo Code.",
                 if diff == 1 { "tool" } else { "tools" }
             )));
         }
@@ -268,7 +268,7 @@ impl Projection {
         } else if result["status"].as_str() == Some("error") {
             let err = &result["error"];
             Outcome::Failed(classify_error(
-                error_words(err).unwrap_or_else(|| "Cursor stopped with an error.".into()),
+                error_words(err).unwrap_or_else(|| "Grok Build stopped with an error.".into()),
                 err,
                 model_id,
                 now_ms,
@@ -297,7 +297,7 @@ impl Projection {
             Outcome::Interrupted
         } else {
             let te = classify_error(
-                error_words(err).unwrap_or_else(|| "Cursor stopped with an error.".into()),
+                error_words(err).unwrap_or_else(|| "Grok Build stopped with an error.".into()),
                 err,
                 model_id,
                 now_ms,
@@ -351,7 +351,7 @@ pub fn classify_error(message: String, err: &Value, model_id: &str, now_ms: u64)
     }
     let message = if refuses_model(&message) {
         format!(
-            "Cursor can't run {} with your account. Pick another of its models.",
+            "Grok Build can't run {} with your account. Pick another of its models.",
             if model_id.is_empty() {
                 "this model"
             } else {
@@ -794,7 +794,7 @@ mod tests {
         let stop = |code: &str, message: &str| classify_error(message.into(), &json!({"code":code,"message":message}), "grok-4.5", 1).reason();
         assert_eq!(
             stop("RATE_LIMITED_CHANGEABLE", refused),
-            json!({"type":"agent","message":"Cursor can't run grok-4.5 with your account. Pick another of its models."})
+            json!({"type":"agent","message":"Grok Build can't run grok-4.5 with your account. Pick another of its models."})
         );
         for (code, message) in [
             ("RATE_LIMITED_CHANGEABLE", "You've hit your usage limit for Grok 4.5. Switch to an included model to continue."),
@@ -905,7 +905,7 @@ mod tests {
         );
         assert_eq!(
             err.message,
-            "Cursor can't run composer-2 with your account. Pick another of its models."
+            "Grok Build can't run composer-2 with your account. Pick another of its models."
         );
     }
 }

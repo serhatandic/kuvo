@@ -498,14 +498,14 @@ fn an_account_has_the_two_rings_the_box_says_or_the_one(cx: &mut TestAppContext)
     assert!(bounds(cx, "ring-copilot-arc-0").is_some() && bounds(cx, "ring-copilot-arc-1").is_none(), "one window, one ring");
 }
 
-/// A plan that ended (the box's `ended`: Cursor said there's no active subscription) has no ring:
+/// A plan that ended (the box's `ended`: Grok Build said there's no active subscription) has no ring:
 /// the next account takes its place.
 #[gpui::test]
 fn a_plan_that_ended_has_no_ring(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     let second = bounds(cx, "ring-1").expect("a second ring");
     let personal = bounds(cx, "ring-claude-Personal-arc-0").expect("Claude · Personal's ring, next after Claude · Work");
-    assert!(second.contains(&personal.center()), "Cursor's ended plan isn't drawn in its place");
+    assert!(second.contains(&personal.center()), "Grok Build's ended plan isn't drawn in its place");
 }
 
 /// The rail's rings are this computer's: an account signed in only on another computer (its row's

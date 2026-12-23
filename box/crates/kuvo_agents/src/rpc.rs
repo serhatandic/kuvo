@@ -1,5 +1,5 @@
 //! JSON-RPC over a held agent's stdio, one message per line. Codex's
-//! app-server speaks it without the `jsonrpc` field and ACP agents (Grok,
+//! app-server speaks it without the `jsonrpc` field and ACP agents (such as
 //! Antigravity) with it. The agent's own requests (an approval, a question)
 //! reach the adapter as [`Incoming::Request`] and are answered with
 //! [`Rpc::respond`].

@@ -1,9 +1,10 @@
-// What a coding agent asks (the scripted Grok, `acp.mjs`): its cards, the answers that reach it, the
+// What a coding agent asks (the scripted Antigravity, `acp.mjs`): its cards, the answers that reach it, the
 // Blocks they honor, and the waiting counts they change.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 import { openLine, request, until, write } from "./adapter.mjs";
+import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst, stopFixtureHolders } from "./claude.mjs";
 
@@ -21,7 +22,6 @@ const running = (id, command, title) => [
   { update: { sessionUpdate: "tool_call", toolCallId: id, kind: "execute", title, status: "pending", rawInput: { command } } },
   { ask: ["session/request_permission", { toolCall: { toolCallId: id }, options }] },
 ];
-const question = (id, asked) => ({ ask: ["_x.ai/ask_user_question", { toolCallId: id, questions: [asked] }] });
 
 /** A computer whose conversations ask first, each one's message playing its steps. */
 async function asking(t, name, conversations) {
@@ -50,11 +50,10 @@ async function asking(t, name, conversations) {
 
 test("ask cards show the files it edits, its whole command and its question, and take only fitting answers", { timeout: 60000 }, async t => {
   const id = "ses_cards";
-  const asked = { id: "color", question: "Which color?", options: [{ label: "Blue", description: "Calm" }] };
   const { here, record, go, card, asks, answer, answers } = await asking(t, "engine-ask-cards", { [id]: {} });
   // (The file it edits, in its folder.)
   const file = path.join(here.home, "src", "app.txt");
-  here.agents.script(`go ${id}`, [...editing("t1", file), ...running("t2", "cd app && git status --short", "Run `git status`"), question("q1", asked), words("Done.")]);
+  here.agents.script(`go ${id}`, [...editing("t1", file), ...running("t2", "cd app && git status --short", "Run `git status`"), asksWhich("q1", "Which color?", ["Blue"]), words("Done.")]);
   await go(id);
   const change = await card(id, ask => ask.kind === "permission", "No card for the edit.");
   assert.equal(change.title, "Edit src/app.txt?");
@@ -79,9 +78,9 @@ test("ask cards show the files it edits, its whole command and its question, and
   await until(async () => (await marks()).filter(said => said === "You allowed it once").length === 2, "The steps don't say what was answered.", 20000);
 
   const pick = await card(id, ask => ask.kind === "question", "No card for the question.");
-  assert.deepEqual(pick.questions, [{ key: "color", title: "Question 1", question: "Which color?",
-    options: [{ value: "Blue", label: "Blue", description: "Calm" }], multiple: false, custom: true, required: true }]);
-  const wrong = await answer(id, pick.id, { answers: { color: 7 } });
+  assert.deepEqual(pick.questions, [{ key: "answer", title: "Question", question: "Which color?",
+    options: [{ value: "Blue", label: "Blue", description: null }], multiple: false, custom: false, required: true }]);
+  const wrong = await answer(id, pick.id, { answers: { answer: 7 } });
   assert.equal(wrong.status, 400, wrong.text);
   assert.equal((await answer(id, pick.id, { dismiss: true })).status, 200);
   await until(() => answers().length === 3, () => "The dismissed question never reached the agent: " + JSON.stringify(answers()), 20000);
@@ -89,8 +88,7 @@ test("ask cards show the files it edits, its whole command and its question, and
     { outcome: { outcome: "selected", optionId: "yes" } },
     { outcome: { outcome: "selected", optionId: "yes" } },
   ]);
-  assert.equal(answers()[2].outcome, "accepted");
-  assert.equal(answers()[2].answers["Which color?"].length, 1);
+  assert.deepEqual(answers()[2], { outcome: { outcome: "cancelled" } });
   await until(async () => (await asks(id)).length === 0, "The asks stayed.", 20000);
   assert.deepEqual((await marks()).filter(Boolean), ["You allowed it once", "You allowed it once"]);
 });
@@ -148,8 +146,7 @@ test("an answer on its card honors a Block saved after the ask arrived", { timeo
 
 test("a question changes the conversation's asks and the waiting counts on the line", { timeout: 60000 }, async t => {
   const id = "ses_asking";
-  const asked = { id: "language", question: "Which language?", options: [{ label: "Rust" }] };
-  const { here, record, go, answer, answers } = await asking(t, "engine-asks", { [id]: { steps: [question("q1", asked), words("Rust it is.")] } });
+  const { here, record, go, answer, answers } = await asking(t, "engine-asks", { [id]: { steps: [asksWhich("q1", "Which language?", ["Rust"]), words("Rust it is.")] } });
   const base = `kuvo/sessions/${id}/asks`;
   assert.deepEqual((await request(record, "GET", base, undefined, headers)).json, { asks: [] });
   const watch = Buffer.from(JSON.stringify({ asks: base + "/events", counts: "kuvo/waiting/events" })).toString("base64url");
@@ -185,9 +182,8 @@ test("a question changes the conversation's asks and the waiting counts on the l
 
 test("archiving stops a conversation that asks, while an unrelated run keeps going", { timeout: 60000 }, async t => {
   const [parent, busy] = ["ses_archived", "ses_busy"];
-  const asked = { id: "next", question: "Go on?", options: [{ label: "Yes" }] };
   const { here, record, go, card } = await asking(t, "engine-archive-waiting", {
-    [parent]: { steps: [question("q1", asked), words("Going on."), "hang"] },
+    [parent]: { steps: [asksWhich("q1", "Go on?", ["Yes"]), words("Going on."), "hang"] },
     [busy]: { steps: [words("Working"), "hang"] },
   });
   for (const id of [parent, busy]) await go(id);
@@ -217,7 +213,7 @@ test("waiting counts include a bot’s delegated ask and open Work Queue items o
   const [root, work] = ["ses_root", "ses_work"];
   here.agents.seed(root, { directory: folder });
   here.agents.seed(work, { directory: here.home, metadata: { kuvo: { startedBy: root, line: [root] } } });
-  here.agents.script("Ask about it", [question("q1", { id: "step", question: "Choose next step", options: [{ label: "Ship" }] }), words("Shipping.")]);
+  here.agents.script("Ask about it", [asksWhich("q1", "Choose next step", ["Ship"]), words("Shipping.")]);
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Scout" }));
   write(path.join(folder, "session"), root);
   const queue = (owner, items) => write(path.join(here.home, "run", "work-queue", "queues", owner + ".json"),
@@ -256,7 +252,7 @@ test("a bot’s own question counts under Bots only, and once on the dock", { ti
   const folder = path.join(here.home, "bots", bot);
   const root = "ses_root";
   here.agents.seed(root, { directory: folder });
-  here.agents.script("Ask about it", [question("q1", { id: "step", question: "Choose next step", options: [{ label: "Ship" }] }), words("Shipping.")]);
+  here.agents.script("Ask about it", [asksWhich("q1", "Choose next step", ["Ship"]), words("Shipping.")]);
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Scout" }));
   write(path.join(folder, "session"), root);
   const record = await here.start().ready();
@@ -287,7 +283,7 @@ for (const posted of [false, true]) {
     const asking = "ses_answered";
     here.agents.seed(asking, { title: asking, directory: here.home, permissions: askFirst });
     const steps = posted
-      ? [question("q1", { id: "step", question: "Choose next step", options: [{ label: "Ship" }] })]
+      ? [asksWhich("q1", "Choose next step", ["Ship"])]
       : running("t1", "git status", "Run git status");
     here.agents.script("Ask about it", [...steps, words("Shipping.")]);
     const waiting = async record => {
@@ -324,7 +320,7 @@ test("what a session it started asks shows in the chat too, once the starter had
   const [chat, work, other] = ["ses_chat", "ses_fix", "ses_other"];
   for (const id of [chat, other]) here.agents.seed(id, { directory: here.home });
   here.agents.seed(work, { directory: here.home, title: "Fix the upload tests", metadata: { kuvo: { startedBy: chat } } });
-  here.agents.script("Ask about it", [question("q1", { id: "step", question: "Choose next step", options: [{ label: "Ship" }, { label: "Wait" }] }), words("Shipping.")]);
+  here.agents.script("Ask about it", [asksWhich("q1", "Choose next step", ["Ship", "Wait"]), words("Shipping.")]);
   const record = await here.start(undefined, { KUVO_TEST_STARTER_FIRST_MS: "2500" }).ready();
   const asks = async id => (await request(record, "GET", `kuvo/sessions/${id}/asks`, undefined, headers)).json.asks;
   const line = await openLine(record, "", `kuvo/sessions/${chat}/asks/events`, headers, 20000);

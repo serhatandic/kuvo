@@ -17,7 +17,7 @@ const header = { "x-kuvo-from": "app" };
 const BELL = "kuvo/setup/notices/events";
 
 /** A bot, Scout, whose own conversation asks: its folder, its bot.json and its session. */
-function scout(box, provider = providers.grok) {
+function scout(box, provider = providers.agy) {
   const folder = path.join(box.home, "bots", "bot_scout");
   const directory = path.join(folder, "workspace");
   fs.mkdirSync(directory, { recursive: true });
@@ -30,7 +30,7 @@ function scout(box, provider = providers.grok) {
 }
 
 /** A conversation that's nobody's bot. */
-function plainSession(box, provider = providers.grok) {
+function plainSession(box, provider = providers.agy) {
   const directory = path.join(box.home, "work");
   fs.mkdirSync(directory, { recursive: true });
   const session = { ...sessionOf({ id: "ses_limits", title: "Check the limits", directory }), metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } };
@@ -389,7 +389,7 @@ for (const outcome of ["renamed after a restart", "declined", "kept beside the o
     const [renamed, declined, , replaced] = ["renamed", "declined", "kept", "replaced"].map(word => outcome.startsWith(word));
     const taken = !renamed && !declined;
     const box = await fixture.computer("Studio");
-    const session = renamed ? plainSession(box, providers.agy) : scout(box, declined ? providers.agy : providers.grok);
+    const session = renamed ? plainSession(box, providers.agy) : scout(box);
     standInAcp(box.agents.root, ["agy"]);
     seedAgyAuth(box.home);
     let proc = box.start();

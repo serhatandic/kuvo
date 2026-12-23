@@ -115,18 +115,11 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
         ),
         AgentKind::Cursor => facts(
             vec![
-                oauth("browser", "Sign in with Cursor"),
-                key("Use a Cursor API key"),
+                oauth("browser", "Sign in with Grok Build"),
+                key("Use a Grok Build API key"),
             ],
             true,
             false,
-            false,
-            false,
-        ),
-        AgentKind::Grok => facts(
-            vec![oauth("grok", "Sign in with Grok")],
-            own,
-            own,
             false,
             false,
         ),

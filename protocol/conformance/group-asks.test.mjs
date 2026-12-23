@@ -9,7 +9,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { openLine, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { providers } from "./acp.mjs";
+import { asksWhich, providers } from "./acp.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const said = text => [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } }];
@@ -19,7 +19,7 @@ function bot(here, id, name) {
   fs.mkdirSync(dir, { recursive: true });
   // (It asks before it runs a command, whatever its computer starts bots with.)
   here.agents.seed(session, { directory: dir, title: name, permissions: [{ action: "shell", resource: "*", effect: "ask" }], metadata: { kuvo: { approval: "askFirst", applied: "askFirst" } } });
-  write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name, model: { providerID: providers.grok, id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
+  write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name, model: { providerID: providers.agy, id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
   for (const [file, text] of [["session", session], ["via", "bridge"], ["directory", dir], ["MEMORY.md", ""]]) write(path.join(folder, file), text);
   write(path.join(here.home, "bin", "bot-words.json"), fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
   return session;
@@ -43,7 +43,7 @@ const deploy = [
   { update: { sessionUpdate: "tool_call", toolCallId: "t1", kind: "execute", title: "Run `npm run deploy`", status: "pending", rawInput: { command: "npm run deploy" } } },
   { ask: ["session/request_permission", { toolCall: { toolCallId: "t1" }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }] }] },
 ];
-const where = [{ ask: ["_x.ai/ask_user_question", { toolCallId: "q1", questions: [{ id: "where", question: "Which environment?", options: [{ label: "Staging" }, { label: "Production" }] }] }] }];
+const where = [asksWhich("q1", "Which environment?", ["Staging", "Production"])];
 const vaultArgs = { need: "the staging deploy token", why: "Deploy the release to staging.", kind: "api-key" };
 const token = [
   { update: { sessionUpdate: "tool_call", toolCallId: "v1", kind: "other", title: "mcp__kuvo__vault_ask", status: "in_progress", rawInput: vaultArgs } },

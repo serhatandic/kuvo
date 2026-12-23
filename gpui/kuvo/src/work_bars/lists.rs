@@ -87,19 +87,12 @@ impl ActivityCard {
                     .listed()
                     .lead(Some(Icon::new(IconName::Terminal).size(IconSize::Nav).color(c.icon)))
                     .value(ago, Voice::Quiet);
-                if let Some(task) = &command.grok_task {
-                    return entry.detail(Some(format!("Grok task {task}"))).into_any_element();
-                }
                 let (session, opened) = (bars.session.clone(), command.clone());
                 entry.typed_detail((line != title).then_some(line)).on_click(cx.listener(move |this, _, window, cx| {
                     let arrival = crate::panel::Arrival::Process { session: session.clone(), command: opened.clone() };
                     this.open_in_panel(arrival, window, cx);
                 })).into_any_element()
             }))
-            .when(commands.iter().any(|command| command.grok_task.is_some()), |d| {
-                d.child(div().debug_selector(|| "activity-grok-hint".into()).px(ROW_SIDE).py(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted)
-                    .child("Ask Grok to stop a task by its ID."))
-            })
     }
 
     /// Its wake-ups, the next first, then what it checks now and then. Cancelling one asks in its

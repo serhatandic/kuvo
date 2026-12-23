@@ -47,7 +47,7 @@
       "periodMs": 2592000000
      },
      {
-      "label": "Cursor Models",
+      "label": "Grok Build Models",
       "used": 40,
       "limit": 100,
       "format": "percent",
@@ -217,7 +217,7 @@
       "periodMs": 2592000000
      },
      {
-      "label": "Cursor Models",
+      "label": "Grok Build Models",
       "used": 0,
       "limit": 100,
       "format": "percent",
@@ -277,7 +277,7 @@
      "startOfMonth": "2026-11-01T00:00:00.000Z"
     },
     "planName": "enterprise",
-    "unavailable": "Cursor request-based usage data unavailable. Try again later."
+    "unavailable": "Grok Build request-based usage data unavailable. Try again later."
    },
    "expected": {
     "plan": "Enterprise",
@@ -359,7 +359,7 @@
       "periodMs": 2592000000
      },
      {
-      "label": "Cursor Models",
+      "label": "Grok Build Models",
       "used": 10,
       "limit": 100,
       "format": "percent",
@@ -440,10 +440,10 @@
      "startOfMonth": "2026-11-01 00:00:00 UTC"
     },
     "planName": null,
-    "unavailable": "Cursor request-based usage data unavailable. Try again later."
+    "unavailable": "Grok Build request-based usage data unavailable. Try again later."
    },
    "expected": {
-    "error": "Cursor request-based usage data unavailable. Try again later."
+    "error": "Grok Build request-based usage data unavailable. Try again later."
    }
   },
   {
@@ -523,7 +523,7 @@
     "planInfoUnavailable": true
    },
    "expected": {
-    "message": "Cursor request-based usage data unavailable. Try again later."
+    "message": "Grok Build request-based usage data unavailable. Try again later."
    }
   },
   {
@@ -542,7 +542,7 @@
     "planInfoUnavailable": false
    },
    "expected": {
-    "message": "Cursor request-based usage data unavailable. Try again later."
+    "message": "Grok Build request-based usage data unavailable. Try again later."
    }
   },
   {
@@ -746,7 +746,7 @@
      },
      {
       "id": "auto",
-      "name": "Cursor Models",
+      "name": "Grok Build Models",
       "used": 0.4,
       "amount": null
      },

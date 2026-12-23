@@ -1,6 +1,6 @@
 // New Bot's one sentence goes to Chief, or to a session on this computer where Chief can't answer
 // now (PROTOCOL.md, "Bots": `kuvo/bots/describe`). The box says which, in words and with the button.
-// Real: the boxes. Stand-ins: the agent (a scripted Grok) and the relay.
+// Real: the boxes. Stand-ins: the agent (a scripted Antigravity) and the relay.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -48,7 +48,7 @@ test("a bot is described to Chief; with Chief's model used up it says until when
   // Nothing else here has room, so it waits for Chief: said with the time, never as if it were now.
   const hold = path.join(box.home, "run/work/unanswering.json");
   const at = Date.now();
-  write(hold, JSON.stringify([{ key: "grok-cli", scope: "provider", why: "Used up.", at, until: at + 95 * 60000 }]));
+  write(hold, JSON.stringify([{ key: "antigravity", scope: "provider", why: "Used up.", at, until: at + 95 * 60000 }]));
   const used = await says(ask, /usage limit until \d\d:\d\d|usage limit until \w{3} \d\d:\d\d/);
   assert.equal(used.to, "chief");
   assert.match(used.words, /starts on it then\.$/);

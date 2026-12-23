@@ -343,7 +343,6 @@ export async function scriptedCursor({ signedIn = true, installSdk = true, extra
   const env = {
     ...base,
     CODEX_HOME: path.join(base.HOME, ".codex"),
-    GROK_HOME: path.join(base.HOME, ".grok"),
     CLAUDE_CONFIG_DIR: path.join(base.HOME, ".claude"),
     KUVO_CURSOR_BUN: bunPath,
     KUVO_TEST_PRICE_FEEDS: "off",

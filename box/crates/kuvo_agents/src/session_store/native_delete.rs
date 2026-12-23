@@ -16,7 +16,7 @@ pub(super) fn identity(kind: AgentKind, state: &Map<String, Value>) -> Option<&s
         AgentKind::Codex => "codexThread",
         AgentKind::Cursor => "cursorAgent",
         AgentKind::OpenCode => "opencodeSession",
-        AgentKind::Grok | AgentKind::Antigravity => "acpSession",
+        AgentKind::Antigravity => "acpSession",
     };
     state
         .get(key)
@@ -263,9 +263,6 @@ fn remove(
                 homes.extend(crate::codex::codex_home(None));
                 homes.push(agents.join("codex/home"));
             }
-            AgentKind::Grok => {
-                homes.extend(crate::acp::grok_home(&std::env::vars_os().collect(), None));
-            }
             AgentKind::Antigravity => homes.push(agents.join("antigravity")),
             _ => unreachable!(),
         }
@@ -336,17 +333,6 @@ fn remove(
                             .and_then(|s| s.strip_suffix(".sh").or_else(|| s.strip_suffix(".ps1")))
                             .is_some_and(numeric)
                 })?;
-                any
-            }
-            AgentKind::Grok => {
-                let mut any = false;
-                for workspace in dirs(anchor, &path.join("sessions"))? {
-                    let session = workspace.join(native);
-                    if plain_chain(anchor, &session)? && plain_file(&session.join("updates.jsonl"))
-                    {
-                        any |= remove_exact(anchor, &session, true)?;
-                    }
-                }
                 any
             }
             AgentKind::Antigravity => {

@@ -205,7 +205,7 @@ impl ProcessView {
             .border_color(c.border)
             .child(status_dot(if running { c.success } else { c.text_faint }))
             .child(div().flex_1().min_w_0().truncate().text_mono(TypeSize::Small).text_color(c.text).child(self.title()))
-            .when(running && self.command.as_ref().is_some_and(|command| command.grok_task.is_none()), |d| {
+            .when(running && self.command.is_some(), |d| {
                 d.child(
                     Button::new("process-stop", "Stop")
                         .icon(IconName::Stop)

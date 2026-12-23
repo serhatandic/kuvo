@@ -121,7 +121,7 @@ pub fn current_asset() -> io::Result<BunAsset> {
         io::Error::new(
             io::ErrorKind::Unsupported,
             format!(
-                "Cursor's runtime isn't packaged for {}/{}.",
+                "Grok Build's runtime isn't packaged for {}/{}.",
                 std::env::consts::OS,
                 std::env::consts::ARCH
             ),
@@ -162,7 +162,7 @@ pub async fn ensure(home_root: &Path, env: &Environment) -> io::Result<Resolved>
         if !path.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("Cursor's Bun wasn't found at {}.", path.display()),
+                format!("Grok Build's Bun wasn't found at {}.", path.display()),
             ));
         }
         return Ok(Resolved::Override(path));
@@ -221,31 +221,31 @@ async fn download_and_verify(url: &str, expected_sha: &str, dest: &Path) -> io::
         .get(url)
         .send()
         .await
-        .map_err(|e| io::Error::other(format!("Couldn't download Cursor's runtime: {e}")))?;
+        .map_err(|e| io::Error::other(format!("Couldn't download Grok Build's runtime: {e}")))?;
     if !res.status().is_success() {
         return Err(io::Error::other(format!(
-            "Couldn't download Cursor's runtime (HTTP {}).",
+            "Couldn't download Grok Build's runtime (HTTP {}).",
             res.status().as_u16()
         )));
     }
     if res.content_length().is_some_and(|n| n > MAX_ARCHIVE_BYTES) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Cursor's runtime download is larger than expected.",
+            "Grok Build's runtime download is larger than expected.",
         ));
     }
     let (mut file, mut hasher, mut total) = (File::create(dest)?, Sha256::new(), 0u64);
     let mut stream = res.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk
-            .map_err(|e| io::Error::other(format!("Cursor's runtime download failed: {e}")))?;
+            .map_err(|e| io::Error::other(format!("Grok Build's runtime download failed: {e}")))?;
         total = total
             .checked_add(chunk.len() as u64)
             .filter(|n| *n <= MAX_ARCHIVE_BYTES)
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Cursor's runtime download is too large.",
+                    "Grok Build's runtime download is too large.",
                 )
             })?;
         hasher.update(&chunk);
@@ -256,7 +256,7 @@ async fn download_and_verify(url: &str, expected_sha: &str, dest: &Path) -> io::
     if actual != expected_sha {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("Cursor's runtime checksum mismatch (expected {expected_sha}, got {actual})."),
+            format!("Grok Build's runtime checksum mismatch (expected {expected_sha}, got {actual})."),
         ));
     }
     Ok(())
@@ -307,7 +307,7 @@ fn extract_bun_binary(archive: &Path, staging: &Path, binary_name: &str) -> io::
     }
     Err(io::Error::new(
         io::ErrorKind::NotFound,
-        format!("Cursor's runtime archive didn't contain {binary_name}."),
+        format!("Grok Build's runtime archive didn't contain {binary_name}."),
     ))
 }
 

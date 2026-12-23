@@ -303,11 +303,11 @@ fn every_agents_kind_of_step_has_words() {
         ("skill", json!({ "name": "bugfix" }), "Reading the skill bugfix", "Read the skill bugfix"),
         ("todowrite", json!({ "todos": [] }), "Updating its plan", "Updated its plan"),
         ("task", json!({}), "Waiting for a subagent", "A subagent finished"),
-        // Cursor
+        // Grok Build
         ("lints", json!({ "paths": [] }), "Checking the code", "Checked the code"),
         ("record_screen", json!({}), "Recording the screen", "Recorded the screen"),
         ("edit", json!({ "path": "a/b.ts" }), "Editing b.ts", "Edited b.ts"),
-        // Grok
+        // Others
         ("tool_search", json!({ "query": "x" }), "Looking up tools", "Looked up tools"),
         ("think", json!({}), "Thinking it over", "Thought it over"),
         // Antigravity, whose own summary is a description

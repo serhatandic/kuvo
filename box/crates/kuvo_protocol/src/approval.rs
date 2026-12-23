@@ -102,7 +102,7 @@ pub const ACTIONS: [(&str, &str, Option<&str>); 8] = [
 pub const EFFECTS: [(&str, &str); 3] = [("allow", "Allow"), ("ask", "Ask First"), ("deny", "Don't Allow")];
 
 /// The note under them.
-pub const ACTIONS_NOTE: &str = "For every session and mode. Don't Allow holds even in Full Access. Codex, Cursor, Grok and Antigravity may read files without asking.";
+pub const ACTIONS_NOTE: &str = "For every session and mode. Don't Allow holds even in Full Access. Codex, Grok Build and Antigravity may read files without asking.";
 
 /// What the page doesn't set yet.
 pub const NOT_ON_THE_PAGE: &str = "Rules for particular commands or files, approvals saved with Always, and blocks aren't on this page yet.";

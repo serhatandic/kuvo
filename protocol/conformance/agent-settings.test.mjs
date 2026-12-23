@@ -135,8 +135,8 @@ test("what's never an agent's is refused with where the person does it, in full 
   const never = [
     ["computer", "state", "stop", /Only the person stops Kuvo/], ["computer", "devices", undefined, /Settings › Add a Computer…/],
     ["computer", "remove-kuvo", "remove-kuvo", /Remove… in the … menu beside its name/], ["advanced", "logs-folder", "show", /Advanced › Show Logs/],
-    ["computer", "cancel-sandbox", "cancel-sandbox", /pay/], ["accounts", "account-agents-grok-cli", "signIn", /Only the person signs in/],
-    ["accounts", "account-agents-grok-cli", "addAnother", /Only the person signs in/], ["mcp", "server-notes", "sign-in", /Marketplace › Yours/],
+    ["computer", "cancel-sandbox", "cancel-sandbox", /pay/], ["accounts", "account-agents-codex-cli", "signIn", /Only the person signs in/],
+    ["accounts", "account-agents-codex-cli", "addAnother", /Only the person signs in/], ["mcp", "server-notes", "sign-in", /Marketplace › Yours/],
     ["vault", "items", "add", /Settings › Vault/], ["vault", "pause", undefined, /Settings › Vault/],
   ];
   const before = fs.readdirSync(path.join(box.home, "run")).filter(name => ["stopped", "off"].includes(name));
