@@ -1640,7 +1640,7 @@ impl ComputersView {
             Item::Group(label) => ListHeader::new(("computers-group", ix), label).selector(format!("computers-group-{ix}")).into_any_element(),
             Item::Stopped { stands, title, words } => {
                 let mark: AnyElement = match stands {
-                    Stands::Starting => spinner("kuvo-stopped-spin", IconSize::Nav, c.text_muted).into_any_element(),
+                    ref stands if stands.at_work() => spinner("kuvo-stopped-spin", IconSize::Nav, c.text_muted).into_any_element(),
                     _ => Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning).into_any_element(),
                 };
                 let button = stands.button().map(|label| {

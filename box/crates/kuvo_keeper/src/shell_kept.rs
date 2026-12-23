@@ -55,15 +55,9 @@ pub fn stop_resident(home: &Home, grace: Duration) -> io::Result<()> {
 /// agents: false where it isn't one of this home's any more.
 pub(crate) fn make_way(home: &Home, pid: u32, grace: Duration) -> io::Result<bool> {
     let Some(mut resident) = opened(home, pid)? else { return Ok(false) };
-    // (Said before it's asked: one that still hears it stops its agents otherwise. Where it can't be
-    // said, on a full disk, it gets no time to: its agents outlive it as they outlive a crash.)
-    let grace = match crate::worker::announce_next(&home.run(), resident.identity()) {
-        Ok(()) => grace,
-        Err(error) => {
-            eprintln!("Naming the resident that makes way: {error}");
-            Duration::ZERO
-        }
-    };
+    // (Said before it's asked: one that still hears it stops its agents otherwise. Where that can't be
+    // written, the next one couldn't write its files either: this one stays.)
+    crate::worker::announce_next(&home.run(), resident.identity())?;
     resident.stop(grace)?;
     Ok(true)
 }

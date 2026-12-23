@@ -498,6 +498,7 @@ struct LinuxStat {
     group: u32,
     start: u64,
     live: bool,
+    stopped: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -546,6 +547,7 @@ fn linux_stat(pid: u32) -> io::Result<Option<LinuxStat>> {
         group,
         start,
         live: !matches!(state, b"Z" | b"X" | b"x"),
+        stopped: matches!(state, b"T" | b"t"),
     }))
 }
 
@@ -564,6 +566,16 @@ fn start_record(pid: u32) -> io::Result<Option<(String, bool)>> {
         format!("{}:{:06}", record.pbi_start_tvsec, record.pbi_start_tvusec),
         record.pbi_status != libc::SZOMB,
     )))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn paused(pid: u32) -> io::Result<bool> {
+    Ok(linux_stat(pid)?.is_some_and(|stat| stat.stopped))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn paused(pid: u32) -> io::Result<bool> {
+    Ok(bsd_info(pid)?.is_some_and(|record| record.pbi_status == libc::SSTOP))
 }
 
 #[cfg(target_os = "macos")]

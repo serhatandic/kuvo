@@ -36,6 +36,8 @@ pub enum Stands {
     Stopped,
     /// It runs and gives no answer, and didn't come back by itself.
     Silent,
+    /// It runs and gives no answer, as it's bringing data over to its version.
+    Moving,
     /// Start Kuvo or Restart Kuvo was pressed.
     Starting,
     /// It didn't start: why, in the box's words where it gave any, and what it offers to download
@@ -67,9 +69,19 @@ impl Stands {
                 detail: Some("It didn’t come back by itself. What agents were doing goes on where it was.".into()),
                 row: "Not answering",
             },
+            Stands::Moving => Words {
+                title: format!("Kuvo on {HERE_IN_WORDS} is bringing your data over"),
+                detail: Some([Some("It’s back by itself once that’s done."), keep].into_iter().flatten().collect::<Vec<_>>().join(" ")),
+                row: "Bringing data over…",
+            },
             Stands::Starting => Words { title: format!("Starting Kuvo on {HERE_IN_WORDS}…"), detail: Some("This can take a minute.".into()), row: "Starting…" },
             Stands::Failed { .. } => Words { title: format!("Kuvo on {HERE_IN_WORDS} couldn’t start"), detail: keep.map(str::to_owned), row: "Couldn’t start" },
         })
+    }
+
+    /// Whether it's at something that ends by itself.
+    pub fn at_work(&self) -> bool {
+        matches!(self, Stands::Starting | Stands::Moving)
     }
 
     /// Why it couldn't start, and what to do if it goes on.
@@ -102,7 +114,7 @@ pub struct Unchecked {
 impl Unchecked {
     /// The one line that says why your computers can't be checked, and since when.
     pub fn line(&self, now: f64) -> String {
-        let doing = if self.stands != Stands::Silent && self.stands.words(false).is_some() { "running" } else { "answering" };
+        let doing = if !matches!(self.stands, Stands::Silent | Stands::Moving) && self.stands.words(false).is_some() { "running" } else { "answering" };
         let checked = self.checked.map(|at| format!(" Last checked {}.", crate::time::when(at, now))).unwrap_or_default();
         format!("Can’t be checked while Kuvo on {HERE_IN_WORDS} isn’t {doing}.{checked}")
     }
@@ -155,8 +167,8 @@ impl ThisKuvo {
                     let Ok(judge) = this.update(cx, |this: &mut ThisKuvo, cx| this.heard(answers, took, cx)) else { return };
                     if judge {
                         let (nearest, installer) = (asked.clone(), asked_with.clone());
-                        let silent = cx.background_spawn(async move { stays_down(&installer) && !nearest.transport().answers() }).await;
-                        if this.update(cx, |this, cx| this.judged_silent(silent, cx)).is_err() {
+                        let found = cx.background_spawn(async move { found_silent(&installer).filter(|_| !nearest.transport().answers()) }).await;
+                        if this.update(cx, |this, cx| this.judged_silent(found, cx)).is_err() {
                             return;
                         }
                     }
@@ -202,7 +214,7 @@ impl ThisKuvo {
             // (The one that hung is gone. What keeps it starts another.)
             self.silent = false;
             self.quiet = Duration::ZERO;
-            if self.stands == Stands::Silent {
+            if matches!(self.stands, Stands::Silent | Stands::Moving) {
                 self.stands = Stands::Running;
             }
         }
@@ -238,7 +250,7 @@ impl ThisKuvo {
             }
             return false;
         }
-        if self.stands != Stands::Running || slept {
+        if !matches!(self.stands, Stands::Running | Stands::Moving) || slept {
             self.quiet = Duration::ZERO;
             return false;
         }
@@ -246,13 +258,12 @@ impl ThisKuvo {
         self.quiet >= SILENT_AFTER
     }
 
-    fn judged_silent(&mut self, silent: bool, cx: &mut Context<Self>) {
+    /// `found`: how it stands, where nothing is bringing it back.
+    fn judged_silent(&mut self, found: Option<Stands>, cx: &mut Context<Self>) {
         self.quiet = Duration::ZERO;
-        if !silent || self.stands != Stands::Running {
-            return;
-        }
+        let Some(found) = found.filter(|found| *found != self.stands && matches!(self.stands, Stands::Running | Stands::Moving)) else { return };
         self.silent = true;
-        self.stand(Stands::Silent, cx);
+        self.stand(found, cx);
         cx.emit(ThisKuvoEvent::Stopped);
     }
 
@@ -294,6 +305,7 @@ impl ThisKuvo {
         self.stand(Stands::Starting, cx);
         self._restart = cx.spawn_in(window, async move |this, cx| {
             let ran = cx.background_spawn(async move { installer.run(Verb::Restart, &mut |_| {}) }).await;
+            let moving = matches!(&ran, Ran::Answered { answer, .. } if answer.moving);
             let why = match ran {
                 Ran::Answered { exit: 0, .. } => None,
                 Ran::Answered { answer, .. } => Some(answer.message.unwrap_or_else(|| "It couldn’t be restarted.".into())),
@@ -305,6 +317,7 @@ impl ThisKuvo {
                     return;
                 }
                 match why {
+                    None if moving => this.stand(Stands::Moving, cx),
                     None => this.launch(window, cx),
                     Some(why) => this.stand(Stands::Failed { why: why.into(), download: None }, cx),
                 }
@@ -345,4 +358,12 @@ impl ThisKuvo {
 /// doesn't settle it.
 fn stays_down(installer: &Installer) -> bool {
     matches!(installer.run(Verb::Status, &mut |_| {}), Ran::Answered { answer, .. } if answer.verdict.as_deref() == Some("ours") && !answer.switching)
+}
+
+/// How one that gives no answer stands: silent, or at its data. None where something is bringing it back.
+fn found_silent(installer: &Installer) -> Option<Stands> {
+    match installer.run(Verb::Status, &mut |_| {}) {
+        Ran::Answered { answer, .. } if answer.verdict.as_deref() == Some("ours") && !answer.switching => Some(if answer.moving { Stands::Moving } else { Stands::Silent }),
+        _ => None,
+    }
 }

@@ -74,7 +74,7 @@ const QUIET_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// How long the first of any answer may take before this one counts as none: far longer than a busy
 /// box needs.
-const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+const ANSWERS_WITHIN: Duration = Duration::from_secs(45);
 
 impl LocalServer {
     /// A server at a port and password known already.

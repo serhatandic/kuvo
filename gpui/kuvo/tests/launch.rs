@@ -913,6 +913,31 @@ fn a_kuvo_that_hangs_is_said_once_it_stays_so_and_restarted_from_the_card(cx: &m
     assert!(!shown(cx, "fleet-chip-warning") && !shown(cx, "fleet-here-ways"));
 }
 
+/// One that brings its data over says so, and is never offered a restart in the middle of it.
+#[gpui::test]
+fn a_kuvo_that_brings_data_over_says_so_and_isnt_restarted(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, _here, box_here, launch, cx) = running(cx, made.path());
+    let moving = OURS.replacen('{', r#"{"moving":true,"#, 1);
+    bundle.says("status", None, 0, &[&moving]);
+    box_here.set_hung(true);
+    wait(cx, SILENT_AFTER + ASKS_EVERY);
+    assert_eq!(stands(&launch, cx), Stands::Moving);
+    assert!(shown(cx, "fleet-chip-spinner") && !shown(cx, "fleet-here-start"));
+    // It hangs after all; and between that and the press it began again.
+    bundle.says("status", None, 0, &[OURS]);
+    wait(cx, SILENT_AFTER + ASKS_EVERY);
+    assert_eq!(stands(&launch, cx), Stands::Silent);
+    bundle.says("restart", None, 0, &[r#"{"result":"nothing","moving":true}"#]);
+    let before = verbs(&bundle).len();
+    click(cx, "fleet-here-start");
+    assert_eq!(stands(&launch, cx), Stands::Moving);
+    assert_eq!(verbs(&bundle)[before..], ["restart"]);
+    box_here.set_hung(false);
+    wait(cx, ASKS_EVERY);
+    assert_eq!(stands(&launch, cx), Stands::Running);
+}
+
 /// While a new release is put in place, its silence isn't said; one whose process goes is back as
 /// any restart is.
 #[gpui::test]

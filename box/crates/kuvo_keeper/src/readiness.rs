@@ -31,11 +31,16 @@ pub(crate) async fn probe(
     Ok(check(client, run, pid).await?.ok())
 }
 
-/// Write only fixed startup milestones, only during a trial. On an older shell
+/// Write only fixed startup milestones. The latest one is always kept, for the keeper to see that this
+/// start moves on. During a trial it's also kept beside the trial: on an older shell
 /// keeper the last milestone remains even when the replacement's serve.log is
 /// truncated by the rollback. It identifies the trial and process, not user data.
 pub fn note_startup(home: &Path, generation: uuid::Uuid, phase: &str) {
     let run = home.join("run");
+    let step = format!("{}\n{}\n{phase}\n", std::process::id(), kuvo_store::now_ms());
+    if let Err(error) = files::write_atomic_unflushed(&run.join(STEP), step.as_bytes()) {
+        eprintln!("Noting how far this start is: {error}");
+    }
     let Ok(Some(previous)) = crate::Release::read(&run.join("previous")) else {
         return;
     };
@@ -84,8 +89,8 @@ pub(crate) fn resident(home: &Home) -> io::Result<Option<u32>> {
 /// Names the start of the resident that takes requests now. It's recorded, and its port is open, long
 /// before that: until then it's starting.
 const ANSWERS: &str = "serve.answers";
-/// How long a start may take before it counts as one that hangs.
-const STARTS_WITHIN: Duration = Duration::from_secs(10 * 60);
+/// The step a start is at, and when it got there: its process, the time and the step's name.
+const STEP: &str = "serve.step";
 
 /// The resident takes requests from here on.
 pub fn note_serving(home: &Path, generation: uuid::Uuid) {
@@ -94,11 +99,33 @@ pub fn note_serving(home: &Path, generation: uuid::Uuid) {
     }
 }
 
-/// Whether the resident is still starting: it can't answer yet.
-pub(crate) fn starting(run: &Path, pid: u32, now: i64) -> io::Result<bool> {
-    let Some(record) = record(run, pid)? else { return Ok(false) };
-    let answers = files::text_of(&run.join(ANSWERS)).is_some_and(|start| start.trim() == record.generation.to_string());
-    Ok(!answers && now.saturating_sub_unsigned(record.started_at) < STARTS_WITHIN.as_millis() as i64)
+/// Where the resident `pid` is with its start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Start {
+    /// It takes requests.
+    Over,
+    /// It's at a step it reached at this time.
+    At { reached: i64, step: String },
+    /// It doesn't say how far it is: one from before this, or it hasn't got to its first step.
+    Unsaid,
+}
+
+pub(crate) fn start(run: &Path, pid: u32) -> io::Result<Start> {
+    let Some(record) = record(run, pid)? else { return Ok(Start::Unsaid) };
+    if files::text_of(&run.join(ANSWERS)).is_some_and(|start| start.trim() == record.generation.to_string()) {
+        return Ok(Start::Over);
+    }
+    let at = files::text_of(&run.join(STEP)).and_then(|entry| {
+        let mut lines = entry.lines();
+        (lines.next()?.parse::<u32>().ok()? == pid).then_some(())?;
+        Some(Start::At { reached: lines.next()?.parse().ok()?, step: lines.next()?.to_owned() })
+    });
+    Ok(at.unwrap_or(Start::Unsaid))
+}
+
+/// When the resident `pid` says it started.
+pub(crate) fn started_at(run: &Path, pid: u32) -> io::Result<Option<i64>> {
+    Ok(record(run, pid)?.and_then(|record| i64::try_from(record.started_at).ok()))
 }
 
 /// Whether the resident gives any answer at all, right or wrong. None: it has no record to ask it by.

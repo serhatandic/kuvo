@@ -553,6 +553,8 @@ impl Installation {
         let mut restarts = silence::Restarts::open(&self.run);
         let mut listening = silence::Listening::nowhere();
         let mut watched = None;
+        // The last resident ended without anyone asking for it.
+        let mut ended = false;
         let mut exited = None;
         let mut deadline = Some(Instant::now());
         tokio::pin!(shutdown);
@@ -588,6 +590,22 @@ impl Installation {
                     self.stop(&mut worker, false).await?;
                     return Err(error);
                 }
+                // The disk takes no files: the box that runs goes on, and so does its keeper, which it
+                // would end with on Windows.
+                Err(error)
+                    if worker.is_some()
+                        && matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded | io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied) =>
+                {
+                    eprintln!("Reading which release runs: {error}");
+                    // (What it was silent for is over by the time there's room.)
+                    if listening.silent()
+                        && let Some(resident) = &worker
+                    {
+                        listening = silence::Listening::to(&home, resident.identity().pid)?;
+                    }
+                    deadline = None;
+                    continue;
+                }
                 result => result?,
             };
             if selected.as_ref() != Some(&current) {
@@ -606,6 +624,7 @@ impl Installation {
                 && let Some(reason) = resident.finished()?
             {
                 worker = None;
+                ended = true;
                 trial_reason = reason;
                 files::remove_file_synced(&self.worker)?;
                 next_start = Instant::now() + RESTART;
@@ -651,20 +670,28 @@ impl Installation {
             }
             // A release on trial is judged above. One that has worked, and hangs, is started again as it is.
             if listening.silent()
-                && trial.is_none()
                 && let Some(pid) = worker.as_ref().map(|resident| resident.identity().pid)
             {
-                if restarts.one_more(kuvo_store::now_ms()) {
-                    eprintln!("Kuvo hasn't answered for two minutes: starting it again.");
-                    if let Err(error) = self.stop(&mut worker, true).await {
-                        // (It's kept as it is, and asked again.)
-                        eprintln!("Stopping Kuvo, which doesn't answer: {error}");
-                        worker = Worker::adopt(&self.home, &self.worker)?;
-                        listening = silence::Listening::to(&home, pid, true)?;
+                let mut stays = true;
+                if trial.is_none() {
+                    match restarts.may_end(kuvo_store::now_ms()) {
+                        Ok(()) => {
+                            eprintln!("{}", silence::ENDED);
+                            match self.stop(&mut worker, true).await {
+                                Ok(()) => stays = false,
+                                Err(error) => {
+                                    eprintln!("Stopping Kuvo, which doesn't answer: {error}");
+                                    worker = Worker::adopt(&self.home, &self.worker)?;
+                                }
+                            }
+                            next_start = Instant::now() + RESTART;
+                        }
+                        Err(stays) => eprintln!("{stays}"),
                     }
-                    next_start = Instant::now() + RESTART;
-                } else {
-                    listening = silence::Listening::to(&home, pid, true)?;
+                }
+                if stays {
+                    // (It's kept as it is, and listened to from the beginning.)
+                    listening = silence::Listening::to(&home, pid)?;
                 }
             }
             // (Looked for each time one would be started: it may still be opening the first time, and
@@ -683,10 +710,23 @@ impl Installation {
                     Err(error) => eprintln!("Looking for a box that already runs: {error}"),
                 }
             }
+            if worker.is_none()
+                && Instant::now() >= next_start
+                && let Err(error) = silence::takes_files(&self.run)
+            {
+                eprintln!("Kuvo isn't started, as it couldn't write its files: {error}");
+                trial_reason = format!("The resident couldn't write its files ({:?})", error.kind());
+                next_start = Instant::now() + RESTART;
+            }
             if worker.is_none() && Instant::now() >= next_start {
                 self.prepare_start()?;
                 match Worker::start(&self.home, &self.worker, current, env.clone()) {
-                    Ok(resident) => worker = Some(resident),
+                    Ok(resident) => {
+                        worker = Some(resident);
+                        if std::mem::take(&mut ended) {
+                            restarts.started(kuvo_store::now_ms());
+                        }
+                    }
                     Err(error) => {
                         eprintln!("Starting the selected Kuvo release: {error}");
                         trial_reason = format!("The resident could not start ({:?})", error.kind());
@@ -698,7 +738,7 @@ impl Installation {
             if watched != id {
                 exited = id.as_ref().and_then(|id| id.watch_exit().ok());
                 listening = match &id {
-                    Some(id) => silence::Listening::to(&home, id.pid, false)?,
+                    Some(id) => silence::Listening::to(&home, id.pid)?,
                     None => silence::Listening::nowhere(),
                 };
                 watched = id;

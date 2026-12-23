@@ -1469,9 +1469,11 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
   can be cut short and resumed. The app only shows it.
 - `kuvo-install status|new|move|update|restart`, which a release carries, is how the app learns what a
   computer holds and puts a box there. It decides nothing itself. `status` says `"switching": true`
-  while a release is put in place or tried: a box that's down then comes back by itself. `restart`
-  ends a box that runs but doesn't answer (one that answers is left alone: `"result": "nothing"`), and
-  what keeps it starts it again. Windows has no shell for it: the
+  while a release is put in place or tried: a box that's down then comes back by itself. It
+  says `"moving": true` while the box that runs brings data over to its version and may not answer.
+  `restart` ends a box that runs but doesn't answer (one that answers is left alone: `"result":
+  "nothing"`, with `"moving": true` where it's bringing data over), and what keeps it starts it again;
+  where the next one couldn't write its files it's left too (`"result": "failed"`, with a `message`). Windows has no shell for it: the
   app runs the carried `kuvo-box.exe install-windows status|new|move|restart <release> <root>`, which
   answers in the same lines and starts the box by its sign-in task. Uninstalling from Windows asks
   the box (`kuvo/removal`), or where it isn't running `kuvo-box.exe uninstall-windows describe|keep|all
@@ -1479,8 +1481,9 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
   On Linux the app is installed and Kuvo removed from a terminal (`kuvo-box install-app`,
   `kuvo-box uninstall-linux`, which asks the same `kuvo/removal`): both speak to a person, not a client.
 - A box that hangs is started again by what keeps it, or by the updater beside a shell keeper: after
-  two minutes awake without any answer to `GET kuvo/info`, having answered since it started, at most
-  three times an hour. Its agents run apart from it and go on.
+  two minutes awake without any answer to `GET kuvo/info` (a late one counts), or three at one step of
+  its start, or half an hour while it says it's bringing data over; at most three times an hour, and
+  only where the next one can write its files. Its agents run apart from it and go on.
 - A server that hangs (it doesn't answer, sleeps and uses under 2% of a CPU, at every look for ten
   minutes) is stopped and started again by whatever keeps it, at most three times in six hours.
 - OpenCode writes a session's metadata whole. So every writer reads it, changes only its own keys
