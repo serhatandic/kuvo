@@ -320,6 +320,7 @@ fn the_arrow_opens_the_other_party_session_group_or_started_session(cx: &mut Tes
 /// a kind this app doesn't know too, on its way, read, and once the conversation is opened again.
 #[gpui::test]
 fn only_what_you_wrote_is_drawn_as_yours(cx: &mut TestAppContext) {
+    let launch = json!({ "host": "keyA", "id": "group_chat_launch" });
     // Each by who its queue says it's from, and what its box keeps with it.
     let kinds = [
         ("u_mine", None, json!({ "person": true })),
@@ -329,6 +330,7 @@ fn only_what_you_wrote_is_drawn_as_yours(cx: &mut TestAppContext) {
         ("u_ask", Some("Its sessions"), json!({ "person": false, "news": [{ "session": "ses_cms", "title": "CMS move", "status": "asks", "said": "Now?" }] })),
         ("u_mail", Some("Mira"), json!({ "person": false, "parts": { "words": "Hello", "mail": { "name": "Mira", "session": "ses_mira" } } })),
         ("u_turn", Some("Kuvo"), json!({ "person": false, "groupChatGrant": { "prompt": "msg_cpu" } })),
+        ("u_result", Some("Group Chat"), json!({ "person": false, "informationOnly": true, "note": { "from": "Group Chat", "line": "Launch" }, "groupResult": { "groupChat": launch, "result": "r" } })),
         ("u_later", Some("Kuvo"), json!({ "person": false, "hologram": { "words": "Hello" } })),
     ];
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -362,4 +364,17 @@ fn only_what_you_wrote_is_drawn_as_yours(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     drawn(cx, "opened again");
+
+    // A group chat's turn: from the group chat while it's on its way, then the group chat's line.
+    let queue = serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "items": [{ "id": "u_group", "words": "Launch", "from": "Group Chat", "delivery": "steer", "on": "engine", "shownIn": "conversation", "held": false }] })).unwrap();
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    view.update(cx, |view, cx| view.take_queue(queue, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "letter-u_group-0-line").is_some());
+    stand_in.add_message("ses_dark", json!({ "type": "user", "id": "u_group", "time": { "created": NOW }, "text": "[Group Chat] As leader, frame the points.",
+        "metadata": { "kuvo": { "person": false, "informationOnly": true, "note": { "from": "Group Chat", "line": "Launch" }, "groupTurn": { "groupChat": launch, "name": "Launch", "kind": "plan" } } } }));
+    let conversation = kuvo::conversation::read_now(&BoxClient::new(stand_in.clone()), "ses_dark").expect("the conversation");
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "entry-u_group").is_none() && bounds(cx, "group-group_chat_launch:keyA").is_some());
 }

@@ -651,15 +651,15 @@ pub async fn run(
     .await?;
     // (Sign-ins under way, as Chief's getting-started checklist shows them.)
     let signing_in = kuvo_work::accounts::SigningIn::default();
-    kuvo_work::accounts::SignIn::new(&home.join("run"), &work_queue)
+    let accounts_told = kuvo_work::accounts::SignIn::new(&home.join("run"), &work_queue)
         .with_signing_in(signing_in.clone())
         .with_engine(engine.clone())
         .with_limits(limits.clone())
         .with_name({
             let peers = peers.reader();
             move || kuvo_peers::calls::plain(&peers.view().roster.name, 100)
-        })
-        .register(&mut routes);
+        });
+    accounts_told.register(&mut routes);
     engine.attach_session_writes(work_queue.session_write_forward());
     let queue_reads = work_queue.reads();
     let search_engine = engine.clone();
@@ -725,6 +725,7 @@ pub async fn run(
         kind == ComputerKind::Mac,
         vault.clone(),
         peers.reader(),
+        memory.clone(),
         engine.clone(),
         sessions.clone(),
         agent_settings_feed.clone(),
@@ -807,7 +808,10 @@ pub async fn run(
     let library_reader = library_artifacts.clone();
     let marketplace_reader = Arc::new(std::sync::OnceLock::<Arc<kuvo_services::marketplace::routes::MarketplaceService>>::new());
     let sign_ins = marketplace_reader.clone();
+    let account_dispatcher = Arc::new(std::sync::OnceLock::<kuvo_server::Dispatcher>::new());
+    let account_changes = (archives.clone(), account_dispatcher.clone());
     let memory_reads = memory.serve(move |from, read| {
+        let (settings, dispatcher) = account_changes.clone();
         let sign_ins = sign_ins.clone();
         let project_removal = project_removal.clone();
         let owner = read_owner.clone();
@@ -828,6 +832,15 @@ pub async fn run(
                             method: "POST".into(), item: read.item, body: serde_json::Value::Object(read.body.unwrap_or_default()),
                         }).await,
                         None => (503, serde_json::json!({"message":"Marketplace is starting. Try again."})),
+                    };
+                    kuvo_peers::memory_read::Answer { status, value }
+                },
+                Some(area) if read.kind == kuvo_peers::memory_read::Kind::SettingsChange => {
+                    let body = serde_json::Value::Object(read.body.unwrap_or_default());
+                    let (status, value) = match dispatcher.get() {
+                        Some(dispatcher) if area == "updates" => settings.update_change(dispatcher.clone(), &read.item).await,
+                        Some(dispatcher) => settings.account_change(dispatcher.clone(), &read.item, body).await,
+                        None => (503, serde_json::json!({"message":"This computer is starting. Try again."})),
                     };
                     kuvo_peers::memory_read::Answer { status, value }
                 },
@@ -1656,9 +1669,10 @@ pub async fn run(
     }
     let queue_waiting_source = work_queue.follow_waiting(peers.clone());
     let list_kept = sessions.clone();
-    let (signed_in, sign_ins) = tokio::sync::watch::channel(None);
+    let _ = account_dispatcher.set(dispatcher.clone());
+    let (signed_in, sign_ins) = tokio::sync::watch::channel(SignIns::default());
     let sign_in_source = tokio::spawn(follow_agent_sign_ins(
-        bots.engine().clone(), agent_shutdown.clone(), signed_in,
+        bots.engine().clone(), agent_shutdown.clone(), accounts_told, dispatcher.clone(), signed_in,
     ));
     let session_source = tokio::spawn(publish_local_sessions(
         home.join("run"),
@@ -1970,18 +1984,31 @@ async fn has_signed_in_agent(
     engine.has_signed_in_provider().await
 }
 
+/// What the setup is told of this computer's sign-ins: whether a coding agent has one, and its
+/// Accounts' rows. None until read.
+#[derive(Clone, Default, PartialEq)]
+struct SignIns {
+    any: Option<bool>,
+    accounts: Option<Arc<kuvo_peers::lists::accounts::Accounts>>,
+}
+
 /// Account probes run on their own task, never holding up the session and bot lists.
 async fn follow_agent_sign_ins(
     engine: Engine,
     accounts: Option<kuvo_agents::resident::ResidentAgents>,
-    signed_in: tokio::sync::watch::Sender<Option<bool>>,
+    told: kuvo_work::accounts::SignIn,
+    dispatcher: kuvo_server::Dispatcher,
+    signed_in: tokio::sync::watch::Sender<SignIns>,
 ) {
     let mut events = accounts.as_ref().map(|accounts| accounts.feed().subscribe());
     let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
     loop {
         files.set_files(engine.provider_sign_in_files());
-        let observed = Some(has_signed_in_agent(&engine, accounts.as_ref()).await);
+        let any = Some(has_signed_in_agent(&engine, accounts.as_ref()).await);
+        let read = told.told(dispatcher.clone()).await.map(Arc::new);
         signed_in.send_if_modified(|prior| {
+            // (Agents that couldn't be read just now: as they were.)
+            let observed = SignIns { any, accounts: read.or_else(|| prior.accounts.clone()) };
             if *prior == observed { false } else { *prior = observed; true }
         });
         loop {
@@ -2034,7 +2061,7 @@ async fn publish_local_sessions(
     mut sessions: kuvo_engine::LocalSessions,
     bots: kuvo_work::bots::Bots,
     mut wakes: tokio::sync::watch::Receiver<u64>,
-    mut sign_ins: tokio::sync::watch::Receiver<Option<bool>>,
+    mut sign_ins: tokio::sync::watch::Receiver<SignIns>,
 ) {
     let mut views = peers.reader();
     let mut bot_changes = bots.changes();
@@ -2054,11 +2081,12 @@ async fn publish_local_sessions(
             if let Some(list) = kuvo_peers::lists::LocalList::follow(followed.as_ref(), &sessions.catalog()) {
                 followed = Some(list.clone());
                 let (run, listed) = (run.clone(), bots.clone());
-                let signed_in = *sign_ins.borrow_and_update();
+                let known = sign_ins.borrow_and_update().clone();
                 if let Ok(local) = tokio::task::spawn_blocking(move || {
                     let mut local = Local::load_with_list(&run, Some(list));
                     local.bots = bot_activity(&listed).0;
-                    local.agent_signed_in = signed_in;
+                    local.agent_signed_in = known.any;
+                    local.accounts = known.accounts;
                     local
                 })
                 .await

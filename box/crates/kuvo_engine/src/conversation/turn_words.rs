@@ -35,7 +35,7 @@ fn engine_failure(error: &Value) -> Option<String> {
         return None;
     }
     Some(if let Some(required) = reason.strip_suffix(" is required. Update OpenCode.") {
-        format!("This turn needs {required}. Update OpenCode in Accounts.")
+        format!("This turn needs {required}. Update OpenCode in Settings › Updates.")
     } else if reason.is_empty() {
         "OpenCode stopped without reporting a reason. Check its setup in Accounts.".to_owned()
     } else {
@@ -247,7 +247,7 @@ pub(crate) fn agent_title(provider: &str) -> Option<&'static str> {
 }
 
 /// The row's `metadata.kuvo`, made where it has none.
-fn kuvo_marks(row: &mut Value) -> &mut Map<String, Value> {
+pub(super) fn kuvo_marks(row: &mut Value) -> &mut Map<String, Value> {
     if !row["metadata"].is_object() {
         row["metadata"] = json!({});
     }
@@ -519,7 +519,7 @@ fn run_kind(call: &Value) -> String {
     }
 }
 
-fn blank(text: &Value) -> bool {
+pub(super) fn blank(text: &Value) -> bool {
     text.as_str().is_none_or(|text| text.trim().is_empty())
 }
 
@@ -564,7 +564,7 @@ fn sends(part: &Value) -> bool {
 }
 
 /// A file shown to you in the conversation's flow, not as a step (a completed `show_file`).
-fn shown_in_flow(part: &Value) -> bool {
+pub(super) fn shown_in_flow(part: &Value) -> bool {
     super::tool_words::own(part["name"].as_str().unwrap_or_default(), "show_file")
         && part["state"]["status"] == "completed"
         && part["state"]["input"]["path"].as_str().and_then(|path| path.rsplit('/').next()).is_some_and(|name| !name.is_empty())

@@ -222,6 +222,15 @@ check a signed document inventory (`docs.same`) and the main computer’s Work Q
 position (`workQueue.copyAt` with `check`). Older readers keep their separate exchanges.
 Client topics are unchanged.
 
+With `line.accounts`, `setupLists` also carries `accounts`: that computer's coding agents' accounts
+and OpenCode's providers as its own Accounts lists them (names, states and what's offered; never a
+key, a token or a path), and why some couldn't be read. What's done to an account from another
+computer (`signOut`, `disconnect`, `remove`, `rename`, or `install` and `update` for its agent) goes
+over the immediate lane to the computer that has it, which does only what its own Accounts offers now.
+It's never kept for later: a computer that doesn't answer keeps the account as it is. The same lane
+asks a computer to look for updates now (`updates`, `look`): it checks its own release feed and its
+agents' versions, and tries a failed update again.
+
 - Every row has `computer: {id, name}`; key rows by computer and row id. The answering box's rows
   have `here: true`. Another computer's have `away`, and while it's away `lastSeen` (ms). One rule
   says it, the box's (`standingOf`): a computer quiet under a minute isn't away, nor one that said
@@ -609,7 +618,12 @@ sent to the box that lists `to`.
   `POST kuvo/group_chats/:id/answer` answers one, from any computer. A question’s answer is also a
   message of the person, with the question as `answers`. The host tells each once as a notice
   (`question` or `permission`, `data.requestSession` the chat’s ID, no `session`), which leaves
-  every bell with the ask. `waiting` says who the chat waits for
+  every bell with the ask. In a member’s own conversation, the message that gives it a turn there
+  carries `metadata.kuvo.groupTurn` (`groupChat`, `name`, `kind`), also said on the first row of a
+  bot’s page that starts within that turn. `GET kuvo/sessions/:id/group-steps?groupChat=<id>` with
+  `sequence=<n>` or `result=<id>` reads what the member did in the turn that posted it, on the
+  computer of its conversation (`kuvo/peer-session/<computer>/<session>/group-steps` from another).
+  `waiting` says who the chat waits for
   before anything goes on, since when and why (`sending`, `offline`, `queued`, `noReply`, or
   `limit` with `until`).
 - **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
@@ -895,6 +909,16 @@ saved item id, changed stamp and revision with `answer:"allowKey"` and the ticke
 425 means retry this receipt while the copy arrives. Release with `answer:"releaseKey"` and
 the ticket on a definite refusal or after giving up on the receipt. Never replay the add.
 
+For `vault_ask_to_save`, a Vault card carries `saveItem` instead: the same fields, and no item to
+give. Require local `vault.request-save`. Use the reservation and receipt above with `reserveSave`
+(and the `name` entered) and `saved`; never `reserveKey` or `allowKey`. The owner checks the exact
+copy and that nobody may use it, and tells the agent the name. A `saveConflict` on the card, or with a
+409 to the reservation, says the name is taken: `copy` is the free name for Keep Both, and `replace`,
+where it's there, is the version Replace takes the place of, sent as `replaceSaved` with both the
+reservation and the local add. A version changed meanwhile is refused. Release the reservation
+whenever the add fails, so it can be tried again; without an answer to `saved`, leave it to run out. The same
+`saved` can be sent again: it's 200 where it was taken before, and 404 once the reservation ran out.
+
 An integration's `kind: "elicitation"` carries its `server` and `message`. For `mode: "form"`,
 show `fields` by `key`, using each title, description, required flag and optional default. Mask
 only `format: "password"`. Send `{answer:"accept", answers:{…}}` with JSON strings, numbers,
@@ -944,6 +968,15 @@ what was read (one too long to follow, and every cut group from an older box).
 `kuvo/sessions/:session/open` says `workingTitle` for a running turn's row. (`activity` says more: “What a turn is doing”.) A client draws these;
 where a box sends none (an older one) or says `partial`, the steps between two blocks of agent
 words form one group, and a group of two or more tool steps folds to a counted line.
+
+In a bot's own chat the box decides once what each turn is (#6628), and a client draws it. A quiet
+turn's end has `metadata.kuvo.quiet: {line}`: the turn is that one line, and opens to all of it.
+`metadata.kuvo.folded` on a step names the parts of its `content` whose words go with the turn's
+steps instead of standing in the chat; live, `session.text.started` carries the ones that now do as
+`data.folded` (`{message: parts}`). A bot begins its last message with `[note]` for quiet work; the
+box takes the mark off every page, event and list, half written too, so a client never sees it. A
+turn is a message all the same where the person wrote in it, it asks something, shows a file or
+failed. An older box sends the mark as it's written, and none of these.
 
 A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
 {id, name}}`, naming the session it made and the computer it was started on (id is its computer
@@ -1484,8 +1517,9 @@ handshake; older receivers ignore it.
 - Each box tells only its own news, once, and words every notice itself. No client words a box's
   news.
 - What counts as news (`box/crates/kuvo_work/src/notices`): a reply to you; any question, permission or
-  failure; and what an agent sends on purpose (`notify_user`). Wake-ups, watches and
-  replies to another agent never count, though they still leave the conversation unread.
+  failure; and what a bot says by itself (a wake-up, a watch, another agent's message), unless it is
+  quiet work (`metadata.kuvo.quiet`), up to 3 an hour and 12 a day. A plain conversation's wake-ups,
+  watches and replies to another agent never count, though they still leave it unread.
 - Words: one short sentence, never a command line, a path or code. Bodies are cut at a word to 100
   characters; titles and box-worded lines to 60.
 - Categories: asks are `permission`, `question`, `ask` and `blocked`; news is `finished`, `failed`,
@@ -1662,13 +1696,24 @@ What a client must know that the routes don't say.
   Treat an older computer’s `timedOut` section as pending and ask again. Without streaming,
   read again after `retryAfter` milliseconds. A cached tab from an unreachable computer is read-only.
   With `settings.room`, Storage is one page: a meter (`whole`, `parts`), then what can go. A row
-  may be `measuring` (its size isn't known yet, or not all of it), in a `state` (`going`, `done`),
+  may be `measuring` (its size isn't known yet, or not all of it), in a `state` (`going`, `done`, `failed`),
   or open a list to `pick` several from, whose items say `can` or why not. A form's choices may
   have an `aside`, a `note` and their own `submit` words.
   Accounts' actions specify placement (button or menu); sign-in sheet actions carry
   `accountAction` (kind, side, account, name, label, sheetTitle), and other actions use the normal
   section action route. `busyWords` are the words while the action runs. An install may return
-  `nextAction: {row, action}` for the offered sign-in. `versionWords` is the version slot, not part of the row's line; `standing: {words, icon?}` says beside it how that version stood when a person last checked.
+  `nextAction: {row, action}` for the offered sign-in, with its own `accountAction` where no row
+  offers it. An `accountAction` may name the `computer` it signs in on (another than the one
+  answering), a `note` over its ways (whom to sign in as) and its agent's `mark`; a form's choice may
+  have one too, which its button opens instead of sending the form. A form with `behind: true`
+  closes once it's sent, and its row's `busyWords` say how it goes. A menu's action may have a
+  `heading` over it. `versionWords` is the version slot, not part of the row's line; `standing: {words, icon?}` says beside it how that version stood when a person last checked.
+  `every-account` is Accounts across all your computers, each account once. Rows with
+  `value.layout: "everyAccount"` may say `value.where` (the computers without it, or the only one
+  with it) and `value.troubles` (`words`, `detail`, and the row's `action` that puts it right there,
+  or `why` there's none). A row `pageAction` is drawn beside the page's title (`value.main`: it's
+  what to do first), a row `said` as a line on the page (`value.busy`: still being asked). The page's
+  `needs` is said beside its name while something there needs the person.
   On Accounts, a group whose first row has `value.layout` set to `program` starts a separate card even without a
   group title. Its `signIn` rows keep their own action IDs. A healthy sign-in's `title` is the
   account's name (login, label, or “Default account” when none was read); `value.glyph` is

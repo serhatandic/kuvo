@@ -314,6 +314,9 @@ impl ToolServer {
             .filter(|word| !word.is_empty())
             .collect();
         let named = |tool: &Value| tool["name"].as_str().unwrap_or_default().to_owned();
+        if let Some(instead) = words.iter().find_map(|word| own_tools::gone(word)) {
+            return text(instead, true);
+        }
         if words.is_empty() {
             let lines: Vec<String> = tools.iter().map(|tool| {
                 let description = tool["description"].as_str().unwrap_or_default();
@@ -366,6 +369,9 @@ impl ToolServer {
             .map(|(key, _)| key.as_str()).filter(|key| !["name", "arguments"].contains(key)).collect();
         if !stray.is_empty() {
             return Err(format!("call_tool takes only name and arguments: put {} under arguments.", stray.join(", ")));
+        }
+        if let Some(instead) = own_tools::gone(name) {
+            return Err(instead.to_owned());
         }
         let (tools, _) = self.tool_list(session, cancel).await;
         // (A bot's tool, asked for by another conversation, is refused as when called directly; a
@@ -484,6 +490,9 @@ impl ToolServer {
             params
         };
         let name = params["name"].as_str().unwrap_or_default();
+        if let Some(instead) = own_tools::gone(name) {
+            return text(instead, true);
+        }
         if name == own_tools::FIND && !self.exclusive(session) {
             return self.find(session, &params["arguments"], cancel).await;
         }

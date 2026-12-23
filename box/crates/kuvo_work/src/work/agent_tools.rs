@@ -50,7 +50,6 @@ pub const AGENT_TOOLS: &[&str] = &[
     "list_models",
     "make_project",
     "list_projects",
-    "notify_user",
     "plan_limits",
     "use_limit_reset",
     "run_in_background",
@@ -207,6 +206,13 @@ impl Work {
             async move {
                 let given: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
                 let name = given["name"].as_str().unwrap_or_default();
+                if let Some(instead) = kuvo_store::own_tools::gone(name) {
+                    return Ok(RouteReply::json::<200>(
+                        serde_json::from_value(json!({ "text": instead, "isError": true })).map_err(|_| {
+                            Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't say it.")
+                        })?,
+                    ));
+                }
                 let group_chat = kuvo_store::own_tools::GROUP_CHAT_TOOLS.contains(&name);
                 if !AGENT_TOOLS.contains(&name) && !(group_chat && work.group_chats.get().is_some()) {
                     let message = format!(
@@ -722,12 +728,6 @@ impl Work {
                 }
             },
             "set_job" => self.set_job_tool(args, session, caller.as_ref()).await,
-            "notify_user" => match &caller {
-                None => {
-                    refused("Only a conversation on this computer can notify the user from here.")
-                }
-                Some(caller) => self.notify_user_tool(caller, args).await,
-            },
             "skill_read" => self.skill_read_tool(args).await,
             "skill_propose" => self.skill_propose_tool(caller.as_ref(), args).await,
             "bot_read" => self.bot_read_tool(caller.as_ref(), args).await,

@@ -89,7 +89,7 @@ esac
 # private half of this key, the one every Kuvo app shares (0.7 read the release feed with the same
 # key, so it updates into this app). A release reads the newest release's feed; a beta (VERSION like
 # 0.8.0-beta.N) the fixed beta tag's, since GitHub's latest skips prereleases (the keeper's rule
-# too: CHANNELS in box/crates/kuvo_keeper/src/updater.rs).
+# too: public_feed in box/crates/kuvo_keeper/src/updater.rs).
 # 0.7.x and beta.1 always read Latest. Until 0.8.0, publishing also merges each beta into
 # v0.7.2's appcast.xml alongside its stable item for those Macs.
 # From 0.8.0 on, a build also names the live feed beside it (appcast-current.xml, KuvoCurrentFeedURL):

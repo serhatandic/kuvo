@@ -27,10 +27,10 @@ use crate::{
         Accounts, CHECKED_FOR, Changed, Definition, FileStamp, InstallResult, Maintenance, Program, ProgramUpdates, UpdateResult,
         Installer, Newest, Target, file_stamp,
         install,
-        notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves},
+        notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves, THEMSELVES},
         store,
     },
-    removed::AgentList,
+    removed::{EarlyVersions, EARLY},
     resident::ResidentAgents,
     roster::Entry,
 };
@@ -354,12 +354,21 @@ impl AccountRows {
         let rows = Arc::downgrade(&self.0);
         tokio::spawn(async move {
             let mut first = true;
+            // (How they're updated: chosen anew, it counts at once.)
+            let mut choice = FileSet::new(WatchHub::default());
             loop {
+                let mut newest = Newest::Kept;
                 if !first {
-                    timer_fires::sleep(Timer::AgentProgramCheck, CHECKED_FOR).await;
+                    tokio::select! {
+                        () = timer_fires::sleep(Timer::AgentProgramCheck, CHECKED_FOR) => {}
+                        () = choice.changed() => newest = Newest::Read,
+                    }
                 }
                 let Some(inner) = rows.upgrade() else { return };
                 let rows = AccountRows(inner);
+                if first {
+                    choice.set_files(vec![rows.0.home.join(THEMSELVES), rows.0.home.join(EARLY)]);
+                }
                 if !first { crate::login_path::refresh(&rows.0.home).await; }
                 first = false;
                 let mut programs: Vec<Entry> = Vec::new();
@@ -373,7 +382,7 @@ impl AccountRows {
                 }
                 for entry in programs {
                     let opencode = entry.account.kind == AgentKind::OpenCode;
-                    let Some((value, changed)) = rows.read_program(&entry, Newest::Kept, opencode).await else { continue };
+                    let Some((value, changed)) = rows.read_program(&entry, newest, true).await else { continue };
                     // Provision an admitted rental even with automatic upgrades
                     // off. An Accounts refresh never reinstalls a removed agent.
                     if opencode && kuvo_os::rental::rented(&rows.0.home)
@@ -461,10 +470,11 @@ impl AccountRows {
             .iter()
             .find(|each| each.account.kind == kind && each.account.id == "default")
             .unwrap_or(entry);
-        // Native releases managed here follow the same setting; their updater is the box's.
+        // Some agents update themselves as they run, some only when they're started in a terminal
+        // (Codex): each that its installer can update is updated from here too.
         let automatic = agents_update_themselves(&self.0.home);
         let can_update = self.0.updates.can_update(program, &value);
-        if allow_automatic_update && automatic && value.is_outdated() && (kind == AgentKind::OpenCode) && can_update
+        if allow_automatic_update && automatic && value.is_outdated() && can_update
             && let Some(latest) = &value.latest
         {
             let mut attempts = lock(&self.0.automatic_attempts);
@@ -853,16 +863,6 @@ impl AccountRows {
         self.0.updates.update_all(|program| self.pressed(program)).await
     }
 
-    /// `provider`'s early versions turned on or off here. On, its newest one is asked for: it's
-    /// offered as any newer version is. Off, the one in use stays until the normal one reaches it.
-    pub fn set_early_versions(&self, provider: &Provider, on: bool) -> Result<(), Refused> {
-        let entry = self.with_early_versions(provider)?;
-        AgentList::early_versions(&self.0.home.join("agents")).set(entry.account.kind, on)
-            .map_err(|error| Refused { status: 500, message: format!("Kuvo couldn’t save that: {error}") })?;
-        self.check_again(Some(&provider.to_string()));
-        Ok(())
-    }
-
     /// The early version `provider`'s agent is on, and the normal one to go back to, as last read.
     pub fn early_version(&self, provider: &str) -> Option<(String, Option<String>)> {
         let program = Provider::parse(provider)?.kind.name();
@@ -871,8 +871,8 @@ impl AccountRows {
         Some((value.installed.clone()?, value.normal.clone()))
     }
 
-    /// That account's agent taken to its newest early version, this once, or back to the computer's
-    /// own program, which also turns early versions off. Answered as it starts.
+    /// That account's agent taken to its newest early version, or back to the computer's own
+    /// program, where it stays also while the agents get early versions. Answered as it starts.
     pub fn move_to(&self, provider: &Provider, target: Target) -> Result<Vec<String>, Refused> {
         let entry = self.with_early_versions(provider)?;
         let program = entry.account.kind.name();
@@ -880,10 +880,8 @@ impl AccountRows {
         if self.0.updates.is_updating(program) {
             return Err(Refused { status: 409, message: format!("{} is updating. Try again when it’s done.", entry.account.kind.display_name()) });
         }
-        if target == Target::Normal {
-            AgentList::early_versions(&self.0.home.join("agents")).set(entry.account.kind, false)
-                .map_err(|error| Refused { status: 500, message: format!("Kuvo couldn’t save that: {error}") })?;
-        }
+        EarlyVersions::at(&self.0.home.join("agents")).keep_from(entry.account.kind, target == Target::Normal)
+            .map_err(|error| Refused { status: 500, message: format!("Kuvo couldn’t save that: {error}") })?;
         self.pressed(program);
         drop(self.0.updates.update_to(Arc::new(entry), target));
         Ok(vec![program.into()])

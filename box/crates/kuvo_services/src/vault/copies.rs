@@ -976,6 +976,9 @@ impl Fleet {
                         .filter(|grant| grant.item == item.id)
                         .cloned(),
                 );
+            } else if proposal.inline_key && proposal.before.is_some() {
+                if !proposal.chosen.as_ref().is_some_and(Vec::is_empty) { return Err(invalid()); }
+                catalogue.grants.retain(|grant| grant.item != item.id);
             } else if proposal.before.is_none() {
                 catalogue.grants.extend(Grant::chosen_for(item, proposal.chosen.as_deref(), item.created, Some(from)));
             }
@@ -1215,7 +1218,10 @@ impl Fleet {
         };
         if inline_key && !setup.main_here {
             let main = decode_exact::<32>(&setup.primary).ok_or_else(offline)?;
-            if !self.peers.view().advertises(&main, "vault.request-key") {
+            let feature = if matches!(&edit, Edit::Add(given, _) if given.contains_key("replaceSaved")) {
+                "vault.request-save"
+            } else { "vault.request-key" };
+            if !self.peers.view().advertises(&main, feature) {
                 return Err(Error::refused(409, "Try again after the main computer updates."));
             }
         }

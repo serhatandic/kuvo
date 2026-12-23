@@ -4,11 +4,13 @@ use crate::{
     BoxClient, Error, Result,
     asks::{Answer, Asks},
     line::{Said, Watch},
+    messages,
     paths,
     transport::Request,
 };
 use serde::de::DeserializeOwned;
 
+pub use kuvo_protocol::bot_words::MarkKind;
 pub use kuvo_protocol::group_chats::{
     Admission, Candidates, ClientCommand, ClientReceipt, DeliveryStatus, EndKind, FEATURE, MessageKind, GroupChatDetail, GroupChatList, GroupChatState, GroupChatSummary,
 };
@@ -56,6 +58,21 @@ pub fn asks(detail: &GroupChatDetail) -> Asks {
     serde_json::from_value(serde_json::json!({ "asks": asks })).unwrap_or_default()
 }
 
+/// What a member posted to a group chat: a message, by its place there, or a result, by its id.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Post {
+    Message(u64),
+    Result(String),
+}
+
+/// The conversation a member works in; none while it isn't known.
+pub fn conversation_of(person: &Person) -> Option<&str> {
+    person.conversation.as_deref().or(match &person.member {
+        Member::Session(session) => Some(&session.session),
+        Member::Bot(_) => None,
+    })
+}
+
 impl BoxClient {
     /// The person's answer to what the chat asks, from its card.
     pub fn answer_group_chat(&self, group_chat: &Reference, ask: &str, answer: &Answer) -> Result<ClientReceipt> {
@@ -71,6 +88,24 @@ impl BoxClient {
 
     pub fn group_chats(&self) -> Result<GroupChatList> {
         self.get("kuvo/group_chats")
+    }
+
+    /// What `person` did in the turn that posted a message to the group chat (or a result, by its
+    /// id), newest first, from its conversation on its own computer.
+    pub fn group_steps(&self, person: &Person, group_chat: &Reference, post: &Post) -> Result<Vec<messages::Message>> {
+        #[derive(serde::Deserialize)]
+        struct Steps {
+            data: Vec<messages::Message>,
+        }
+        let Some(session) = conversation_of(person) else { return Ok(Vec::new()) };
+        let place = self.where_is(session)?;
+        let route = place.read_route(session, format!("kuvo/sessions/{}/group-steps", paths::segment(session)), "group-steps");
+        let post = match post {
+            Post::Message(sequence) => format!("sequence={sequence}"),
+            Post::Result(result) => format!("result={}", paths::query_value(result)),
+        };
+        let route = format!("{route}?groupChat={}&{post}", paths::query_value(&group_chat.id));
+        self.get::<Steps>(&route).map(|steps| steps.data)
     }
 
     pub fn follow_group_chats(&self) -> Feed<GroupChatList> {

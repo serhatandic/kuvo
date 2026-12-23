@@ -165,3 +165,34 @@ fn a_chat_in_a_list_is_marked_from_what_its_computer_last_said() {
     assert_eq!(mark("resting", true, "stale"), Some(MarkKind::Unread));
     assert_eq!(mark("resting", false, "fresh"), None);
 }
+
+#[test]
+fn a_chat_says_what_goes_on_in_a_few_words() {
+    use kuvo_protocol::group_chats::GroupChatSummary;
+    let directory: Value = serde_json::from_str(include_str!("group_chats/directory.json")).unwrap();
+    let row = &directory["body"]["list"]["groupChats"][0];
+    let says = |changes: Value| {
+        let mut row = row.clone();
+        row.as_object_mut().unwrap().remove("end");
+        for (field, value) in [("state", json!("resting")), ("status", json!("")), ("waitsForYou", json!(0)), ("activity", json!("You: Go on")), ("freshness", json!("fresh"))] {
+            row[field] = value;
+        }
+        for (field, value) in changes.as_object().unwrap() { row[field] = value.clone(); }
+        serde_json::from_value::<GroupChatSummary>(row).unwrap().goes_on().to_owned()
+    };
+    for (said, words) in [
+        (json!({"state":"discussing","status":"Neon is answering…"}), "Neon is answering"),
+        (json!({"state":"discussing","status":"Waiting for Neon on Atlas","waiting":true}), "Waiting for Neon on Atlas"),
+        (json!({"state":"discussing","status":"Neon is answering…","waitsForYou":1}), "Needs your answer"),
+        (json!({"end":"decided"}), "Decided"),
+        (json!({"end":"decided","waitsForYou":2}), "Needs your answer"),
+        (json!({"end":"open"}), "Still open"),
+        (json!({"end":"stopped"}), "Stopped by you"),
+        (json!({"attention":"Mira stopped without a result."}), "Mira stopped without a result."),
+        // (At rest with no result: the last thing said there.)
+        (json!({}), "You: Go on"),
+        (json!({"state":"discussing","status":"Neon is answering…","freshness":"unavailable","notice":"Studio is offline."}), "Studio is offline."),
+    ] {
+        assert_eq!(says(said.clone()), words, "{said}");
+    }
+}

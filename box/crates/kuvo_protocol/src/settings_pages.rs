@@ -14,6 +14,7 @@ pub mod archived;
 pub mod browser;
 pub mod clock;
 pub mod computer;
+pub mod every_account;
 pub mod everywhere;
 pub mod git;
 pub mod instructions;
@@ -21,6 +22,7 @@ pub mod marks;
 pub mod new_sessions;
 pub mod sections;
 pub mod storage;
+pub mod updates;
 pub mod worktrees;
 
 use serde_json::{Value, json};

@@ -1702,7 +1702,8 @@
       "title": "Sign out of Codex?",
       "message": "Codex is signed out on Studio, in other apps that use the same sign-in, and its models leave the model picker. A turn running on it stops; your sessions stay; sign in again to use it.",
       "label": "Sign Out"
-     }
+     },
+     "shared": true
     }
    ],
    "connections": [

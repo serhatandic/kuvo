@@ -29,7 +29,7 @@ import { seedCodexSession, standInCodex } from "./codex.mjs";
 const enabled = process.env.KUVO_TEST_MARKETPLACE_TLS === "1";
 const skip = process.platform === "win32" ? "The keeper's release folders are Unix's here."
   : !enabled && "Set KUVO_TEST_MARKETPLACE_TLS=1 with a box built with agent-runtime-fixture.";
-const BOT_ONLY = ["set_job", "notify_user", "schedule_wake_up", "watch_for_change", "stop_session", "compact_session", "make_project"];
+const BOT_ONLY = ["set_job", "schedule_wake_up", "watch_for_change", "stop_session", "compact_session", "make_project"];
 // (Listed for a bot, beside the few every conversation is.)
 const LISTED_BOT = ["start_session", "show_file", "answer_ask", "schedule_wake_up", "watch_for_change", "cancel_wake_up"];
 // (A conversation that may use every tool without asking.)
@@ -264,6 +264,8 @@ for (const [name, agent] of Object.entries(agents)) {
         for (const client of Object.values(tools)) {
           const vault = await client.call("find_tools", { query: "vault_items vault_ask" });
           assert.match(vault.text, /"vault_items".*"vault_ask"|"vault_ask".*"vault_items"/s, vault.text);
+          const saving = await client.call("find_tools", { query: "vault_ask_to_save" });
+          assert.match(saving.text, /"vault_ask_to_save"/, saving.text);
         }
         assert.deepEqual(before.plain.filter(name => LISTED_BOT.includes(name)), [], "A session isn't given a bot's tools.");
       };

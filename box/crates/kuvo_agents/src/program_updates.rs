@@ -36,7 +36,7 @@ use kuvo_os::{
 };
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
-use crate::{accounts::AgentKind, removed::AgentList};
+use crate::{accounts::AgentKind, removed::{EarlyVersions, Removed}};
 pub use releases::Build;
 pub(crate) use releases::node_platform;
 pub use versions::compare_versions;
@@ -87,7 +87,7 @@ impl Early {
             kind,
             tags,
             build: build?,
-            on: AgentList::early_versions(&home.join("agents")).has(kind),
+            on: EarlyVersions::at(&home.join("agents")).has(kind),
         })
     }
 }
@@ -99,7 +99,7 @@ pub fn in_use(home: &Path, program: &str, own: Executable, env: &Environment) ->
         .unwrap_or(own)
 }
 
-/// Whether an agent started here may update itself: as Settings › Computer says, but never one on
+/// Whether an agent started here may update itself: as Settings › Updates says, but never one on
 /// an early version, which is a copy of Kuvo's own.
 pub(crate) fn may_update_itself(home: &Path, program: &str) -> bool {
     notices::agents_update_themselves(home) && store::early(home, program).is_none()
@@ -142,7 +142,7 @@ fn with_api_status(definition: &Definition, folder: &Path, stamp: &FileStamp, mu
         && std::fs::read(check_file(&folder.join("api-failure"), &definition.executable)).ok()
             .and_then(|bytes| serde_json::from_slice::<FileStamp>(&bytes).ok()).as_ref() == Some(stamp)
     {
-        value.compatibility = Some("OpenCode didn’t pass its compatibility check. Check for updates in Settings › Accounts.".into());
+        value.compatibility = Some("OpenCode didn’t pass its compatibility check. Check for updates in Settings › Updates.".into());
     }
     value
 }
@@ -946,7 +946,7 @@ async fn take_early(definition: &Definition, before: Maintenance, temporary: &Pa
         let (early, version) = (early.clone(), version.clone());
         tokio::task::spawn_blocking(move || {
             // (Taken out of Kuvo while it was downloaded.)
-            if AgentList::at(&early.home.join("agents")).has(early.kind) {
+            if Removed::at(&early.home.join("agents")).has(early.kind) {
                 return Err(io::Error::other("The agent was removed."));
             }
             store::take_early(&early.home, early.kind.name(), &version, &early.build.entry, |folder| {

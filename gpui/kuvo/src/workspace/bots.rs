@@ -335,17 +335,16 @@ impl Workspace {
     /// What's asked from around Chief's conversation.
     pub fn chief_act(&mut self, act: crate::chief::Act, window: &mut Window, cx: &mut Context<Self>) {
         use crate::chief::Act;
-        // (A sign-in is for Chief's own computer: its Accounts, where it lives elsewhere.)
-        let chiefs = self.primary_bot(cx).and_then(|primary| primary.guide.sign_in.and_then(|said| said.computer));
-        let chiefs_accounts = crate::settings::box_key(chiefs.as_deref().unwrap_or(""), "accounts");
         match act {
             Act::SignIn { account, .. } => {
-                self.show_setting(&chiefs_accounts, window, cx);
+                // (On Chief's own computer, where it lives elsewhere.)
+                let chiefs = self.primary_bot(cx).and_then(|primary| primary.guide.sign_in.and_then(|said| said.computer));
+                self.show_setting(crate::settings::ACCOUNTS, window, cx);
                 if let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings().cloned()) {
-                    settings.update(cx, |settings, cx| settings.sign_in_to(&account, cx));
+                    settings.update(cx, |settings, cx| settings.sign_in_to(&account, chiefs.as_deref(), cx));
                 }
             }
-            Act::MoreAgents => self.show_setting(&chiefs_accounts, window, cx),
+            Act::MoreAgents => self.show_setting(crate::settings::ACCOUNTS, window, cx),
             Act::Starter(words) => {
                 let Some(composer) = self.bot_chat().map(|(_, view)| view.read(cx).composer().clone()) else { return };
                 composer.update(cx, |composer, cx| {
@@ -354,7 +353,7 @@ impl Workspace {
                 });
             }
             Act::Open(opens) => match opens.as_str() {
-                "accounts" => self.show_setting(&crate::settings::box_key("", "accounts"), window, cx),
+                "accounts" => self.show_setting(crate::settings::ACCOUNTS, window, cx),
                 "session" => self.new_session(None, window, cx),
                 "computer" => self.show_in_computers("add", window, cx),
                 "bot" => {

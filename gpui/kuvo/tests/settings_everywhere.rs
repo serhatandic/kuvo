@@ -9,6 +9,7 @@ use kuvo::stand_in::settings::Away;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_protocol::settings_pages::everywhere::Had;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
 
@@ -150,17 +151,27 @@ fn a_computer_thats_away_has_its_own_choices_changed_from_here(cx: &mut TestAppC
     assert!(!shown(cx, others));
 }
 
-/// What a computer had different before is named once on its page, with the file it's in; OK puts
-/// it away for good.
+/// What a computer had different before is said once on its page, in words. OK puts it away for good,
+/// and so does using it on every computer.
 #[gpui::test]
 fn what_a_computer_had_different_is_named_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_everywhere(|said| said.before = vec!["default model".into(), "branch prefix".into()]);
+    let had = |what, value: &str| Had { what, value: Some(value.into()), says_it_all: false };
+    let before = vec![had("default model", "Claude Sonnet 4.5"), had("branch prefix", "“work/”")];
+    stand_in.set_everywhere(|said| said.before = before.clone());
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-here");
     let title = settings(&workspace, cx).read_with(cx, |view, _| view.row_title("row-before")).expect("the card");
     assert!(title.contains("default model and branch prefix"), "{title}");
+    let words = settings(&workspace, cx).read_with(cx, |view, _| view.page_words());
+    assert!(words.contains("It had Claude Sonnet 4.5 and “work/”."), "{words}");
     click(cx, "row-before-ok");
     assert_eq!(stand_in.seen_at("POST", "kuvo/settings/computer/before/seen").len(), 1);
+    assert!(!shown(cx, "row-before"));
+    stand_in.set_everywhere(|said| said.before = before);
+    click(cx, "settings-computer-key_devbox");
+    click(cx, "settings-computer-here");
+    click(cx, "row-before-use-them-everywhere");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/settings/computer/before/use").len(), 1);
     assert!(!shown(cx, "row-before"));
 }

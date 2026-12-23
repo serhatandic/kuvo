@@ -96,10 +96,6 @@ async fn a_plain_session_is_offered_no_bot_only_tools_and_a_bot_is_offered_them_
         assert!(bot_found.iter().any(|name| name == tool), "{tool} not offered to a bot");
     }
     assert!(bot_words.contains("schedule_wake_up"), "{bot_words}");
-    let call = json!({"id":4,"method":"tools/call","params":{"name":"find_tools","arguments":{"query":"notify_user"}}});
-    let answer = server.request(Some("ses_bot"), true, call, CancellationToken::new(), None).await;
-    let description = answer["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(description.contains("their computer") && !description.contains("their phone"), "{description}");
     // (Claude Code cuts a server's instructions past 2,048 characters.)
     assert!(bot_words.chars().count() < 2048 && plain_words.chars().count() < 2048, "{}", bot_words.chars().count());
     // A connection shared by several conversations (OpenCode's) lists the bots' own tools for
@@ -143,8 +139,8 @@ async fn a_tool_that_isnt_listed_is_found_and_called_by_its_name() {
         assert_eq!(refused, ("kuvo_help can't be run through call_tool here.".into(), true));
     }
     // Its checks hold: a bot's tool for a bot alone, fields the tool has, only tools Kuvo has.
-    let refused = call("ses_plain", "call_tool", json!({"name":"notify_user","arguments":{}})).await;
-    assert_eq!(refused, ("notify_user is a bot's tool, and this conversation isn't a bot's.".into(), true));
+    let refused = call("ses_plain", "call_tool", json!({"name":"set_job","arguments":{}})).await;
+    assert_eq!(refused, ("set_job is a bot's tool, and this conversation isn't a bot's.".into(), true));
     let misspelled = call("ses_plain", "call_tool", json!({"name":"kuvo_help","arguments":{"questoin":"?"}})).await;
     assert!(misspelled.1 && misspelled.0.contains("kuvo_help has no 'questoin'"), "{misspelled:?}");
     for (name, said) in [("no_such_tool", "Kuvo has no tool named no_such_tool"), ("call_tool", "Kuvo has no tool named call_tool"), ("integration_docs__read", "run it with integration_call")] {
@@ -226,12 +222,31 @@ async fn a_plain_session_calling_a_bot_only_tool_is_refused() {
     let server = ToolServer::new(home.path().to_owned(), false).unwrap();
     server.set_bots(std::sync::Arc::new(Bots(&["ses_bot"])));
     let said = async |session: Option<&str>| {
-        let call = json!({"id":1,"method":"tools/call","params":{"name":"notify_user","arguments":{}}});
+        let call = json!({"id":1,"method":"tools/call","params":{"name":"set_job","arguments":{}}});
         let answer = server.request(session, session.is_some(), call, CancellationToken::new(), None).await;
         answer["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned()
     };
-    let refused = "notify_user is a bot's tool, and this conversation isn't a bot's.";
+    let refused = "set_job is a bot's tool, and this conversation isn't a bot's.";
     assert_eq!(said(Some("ses_plain")).await, refused);
     assert_eq!(said(None).await, refused);
     assert_ne!(said(Some("ses_bot")).await, refused);
+}
+
+// A bot whose memory still names a tool Kuvo had learns what to do instead, however it asks.
+#[tokio::test]
+async fn a_tool_that_went_says_what_to_do_instead() {
+    let home = tempfile::tempdir().unwrap();
+    let server = ToolServer::new(home.path().to_owned(), false).unwrap();
+    server.set_bots(std::sync::Arc::new(Bots(&["ses_bot"])));
+    for (name, arguments) in [
+        ("notify_user", json!({"text":"The build broke."})),
+        ("call_tool", json!({"name":"notify_user","arguments":{"text":"The build broke."}})),
+        ("find_tools", json!({"query":"notify_user"})),
+    ] {
+        let call = json!({"id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+        let answer = server.request(Some("ses_bot"), true, call, CancellationToken::new(), None).await;
+        let said = answer["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(said.contains("write it as your message"), "{name}: {said}");
+        assert_eq!(answer["result"]["isError"], true, "{name}");
+    }
 }

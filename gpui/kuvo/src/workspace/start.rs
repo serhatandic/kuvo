@@ -602,18 +602,11 @@ impl Workspace {
                 self.read_startable(computer.clone(), cx);
                 cx.notify();
             }
-            // Its model's Sign In (or Install, Add Key): the accounts of the computer it runs on.
-            // (Its composer knows its computer, a bot's on another before any list has it too.)
-            ComposerEvent::Accounts { session, computer } => self.open_accounts(session, computer.as_deref(), window, cx),
+            // Its model's Sign In (or Install, Add Key): your accounts, on every computer.
+            ComposerEvent::Accounts => self.show_setting(crate::settings::ACCOUNTS, window, cx),
             // (A group chat's composer is its chat's; what's on its way, its conversation's.)
             ComposerEvent::Submitted | ComposerEvent::StopRequested | ComposerEvent::Wrote | ComposerEvent::Outgoing => {}
         }
     }
 
-    /// A model's Sign In (or Install, Add Key), from `session`'s composer or its side chat's: the
-    /// accounts of the computer it runs on (`computer`, by its key; none: as the lists say).
-    pub(super) fn open_accounts(&mut self, session: &str, computer: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        let computer = computer.map(str::to_owned).or_else(|| self.listing.computer_of(session).map(|on| on.id.clone())).or_else(|| self.started_on.get(session).cloned()).unwrap_or_default();
-        self.show_setting(&crate::settings::box_key(&computer, "accounts"), window, cx);
-    }
 }

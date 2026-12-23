@@ -22,7 +22,7 @@ Once you’re signed in, choose **Continue**. You can choose **Skip for now** at
 
 If macOS needs to allow something first, Kuvo shows it next, with a button that opens System Settings.
 
-To change sign-ins later, open **Settings**, pick the computer, then **Accounts**. See [Agents](/docs/agents/).
+To change sign-ins later, open **Settings › Accounts**. See [Agents](/docs/agents/).
 
 ## Meet Chief
 

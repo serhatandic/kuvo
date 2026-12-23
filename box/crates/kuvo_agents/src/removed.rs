@@ -5,8 +5,8 @@
 //! Code only: its program, wherever it was installed (Kuvo Code's Install included), and its own
 //! sign-in stay, as they work without Kuvo Code (`docs/footprint.md`).
 //!
-//! The agents whose early versions a person turned on here are kept the same way, in
-//! `agents/early-versions.json`.
+//! Whether the agents get their early versions here is kept beside it, in
+//! `agents/early-versions.json` (`EarlyVersions`).
 
 use std::{
     fs, io,
@@ -28,22 +28,17 @@ struct Listed {
     agents: Vec<AgentKind>,
 }
 
-/// The agents a choice was made for on this computer, in a box's `agents` folder.
+/// Where the choice of early versions is kept, under Kuvo's home.
+pub const EARLY: &str = "agents/early-versions.json";
+
+/// The agents removed here, in a box's `agents` folder.
 #[derive(Clone, Debug)]
-pub struct AgentList(PathBuf);
+pub struct Removed(PathBuf);
 
-/// The agents removed here.
-pub type Removed = AgentList;
-
-impl AgentList {
+impl Removed {
     /// Those removed, for a box whose agents' folder is `agents` (`<home>/agents`).
     pub fn at(agents: &Path) -> Self {
         Self(agents.join("removed.json"))
-    }
-
-    /// Those whose early versions are on.
-    pub fn early_versions(agents: &Path) -> Self {
-        Self(agents.join("early-versions.json"))
     }
 
     fn read(&self) -> Listed {
@@ -70,6 +65,67 @@ impl AgentList {
     }
 }
 
+/// Whether the agents get their early versions on this computer: one choice for all of them, also
+/// one added later. One a person took back to its normal version stays there until they ask for an
+/// early one of it again, or choose anew.
+#[derive(Clone, Debug)]
+pub struct EarlyVersions(PathBuf);
+
+#[derive(Default, Deserialize, Serialize)]
+struct Early {
+    #[serde(default)]
+    all: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    except: Vec<AgentKind>,
+}
+
+impl EarlyVersions {
+    /// Those of a box whose agents' folder is `agents` (`<home>/agents`).
+    pub fn at(agents: &Path) -> Self {
+        Self(agents.join("early-versions.json"))
+    }
+
+    fn read(&self) -> Early {
+        files::read_state(&self.0).ok().flatten().unwrap_or_default()
+    }
+
+    /// Whether they were chosen.
+    pub fn chosen(&self) -> bool {
+        self.read().all
+    }
+
+    /// Whether `kind` gets them.
+    pub fn has(&self, kind: AgentKind) -> bool {
+        let file = self.read();
+        file.all && !file.except.contains(&kind)
+    }
+
+    /// Chosen for every agent, or for none.
+    pub fn choose(&self, all: bool) -> io::Result<()> {
+        let _one = WRITING.lock().unwrap_or_else(|error| error.into_inner());
+        let file = self.read();
+        if file.all == all && file.except.is_empty() {
+            return Ok(());
+        }
+        write(&self.0, &Early { all, except: Vec::new() })
+    }
+
+    /// `kind` kept from them (it was taken back to its normal version), or no longer. Nothing where
+    /// they aren't chosen.
+    pub fn keep_from(&self, kind: AgentKind, kept: bool) -> io::Result<()> {
+        let _one = WRITING.lock().unwrap_or_else(|error| error.into_inner());
+        let mut file = self.read();
+        if !file.all || file.except.contains(&kind) == kept {
+            return Ok(());
+        }
+        file.except.retain(|each| *each != kind);
+        if kept {
+            file.except.push(kind);
+        }
+        write(&self.0, &file)
+    }
+}
+
 fn write<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
@@ -90,6 +146,27 @@ pub fn shown(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn early_versions_are_one_choice_that_one_agent_can_be_kept_from() {
+        let scratch = tempfile::tempdir().unwrap();
+        // (An earlier Kuvo could turn them on for one agent alone: that's no choice of today's.)
+        fs::write(scratch.path().join("early-versions.json"), r#"{"agents":["codex"]}"#).unwrap();
+        let early = EarlyVersions::at(scratch.path());
+        assert!(!early.chosen() && !early.has(AgentKind::Codex));
+        // Taken back where they aren't chosen: nothing to keep.
+        early.keep_from(AgentKind::Codex, true).unwrap();
+        early.choose(true).unwrap();
+        assert!(early.chosen() && early.has(AgentKind::Codex) && early.has(AgentKind::Grok));
+        early.keep_from(AgentKind::Codex, true).unwrap();
+        assert!(early.chosen() && !early.has(AgentKind::Codex) && early.has(AgentKind::Claude));
+        early.keep_from(AgentKind::Codex, false).unwrap();
+        assert!(early.has(AgentKind::Codex));
+        early.keep_from(AgentKind::Grok, true).unwrap();
+        early.choose(false).unwrap();
+        early.choose(true).unwrap();
+        assert!(early.has(AgentKind::Grok), "chosen anew, for all of them");
+    }
 
     #[test]
     fn removed_agents_are_kept_until_added_back() {

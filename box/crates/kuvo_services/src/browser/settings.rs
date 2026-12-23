@@ -27,6 +27,11 @@ const ENGINES: [(&str, &str); 6] = [
 ];
 const MAX_NEVER: usize = 1000;
 
+/// A search engine's name, by its id.
+pub(crate) fn engine_name(id: &str) -> Option<&'static str> {
+    ENGINES.iter().find(|(engine, _)| *engine == id).map(|(_, name)| *name)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Settings {
