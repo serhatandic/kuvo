@@ -8,6 +8,7 @@ use kuvo::stand_in::{Replies, StandIn};
 use kuvo_box::BoxClient;
 use kuvo_box::transport::{Request, Transport as _};
 use kuvo_ui::{Appearance, Theme};
+use kuvo_protocol::settings_pages::everywhere::Had;
 use serde_json::json;
 
 /// Each state, the place it's on, how tall its window is, and how far down the page it's looked at.
@@ -29,8 +30,13 @@ const STATES: &[(&str, &str, f32)] = &[
     ("away-saved", "box/key_devbox/overview", 900.),
     ("reading", "yours/agents", 700.),
     ("unread", "yours/agents", 700.),
+    ("unread-elsewhere", "yours/shortcuts", 700.),
     ("search", "yours/general", 900.),
 ];
+
+fn had(each: &[(&'static str, &str, bool)]) -> Vec<Had> {
+    each.iter().map(|&(what, value, says_it_all)| Had { what, value: Some(value.to_owned()), says_it_all }).collect()
+}
 
 pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
     for (state, place, height) in STATES {
@@ -66,8 +72,8 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
                 }
                 "agents-older" | "permissions-older" => said.older = vec!["old-mini".into()],
                 "permissions-changed" => drop(said.changed.insert("when-shell".into(), ("devbox".into(), "at 21:40".into(), json!("deny")))),
-                "before" => said.before = vec!["default model".into(), "branch prefix".into()],
-                "before-many" => said.before = vec!["default model".into(), "branch prefix".into(), "search engine".into(), "rule for commands".into()],
+                "before" => said.before = had(&[("default model", "Claude Sonnet 4.5", false), ("branch prefix", "“work/”", false)]),
+                "before-many" => said.before = had(&[("default model", "Claude Sonnet 4.5", false), ("branch prefix", "“work/”", false), ("search engine", "DuckDuckGo", false), ("permissions", "3 rules for agents", true)]),
                 "away" | "away-saved" => {
                     let waiting = if *state == "away-saved" { vec!["other-computers".to_owned()] } else { Vec::new() };
                     said.aways = vec![Away { key: "key_devbox".into(), name: "devbox".into(), keeps_awake: true, other_computers: *state == "away", waiting }];
@@ -75,7 +81,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
                 _ => {}
             });
             match *state {
-                "unread" => mac.settings_readable(false),
+                "unread" | "unread-elsewhere" => mac.settings_readable(false),
                 _ => {}
             }
             // (Being read: asked on a thread of its own, as the app does, and not heard from yet.)

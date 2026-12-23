@@ -91,6 +91,14 @@ pub fn model_name<'a>(model: &str, computers: &[Offers<'a>]) -> Option<&'a str> 
     computers.iter().find_map(|each| listed(each.offered, provider, id)?["name"].as_str())
 }
 
+/// The coding agent sessions start on (`cant_use_agent`), by its name on any computer that has it.
+pub fn agent_name(agent: &str, computers: &[Offers]) -> Option<String> {
+    if agent == super::new_sessions::OPENCODE {
+        return Some("OpenCode".to_owned());
+    }
+    provider_name(base(agent), computers)
+}
+
 fn provider_name(provider: &str, computers: &[Offers]) -> Option<String> {
     computers.iter().find_map(|each| {
         let row = list(each.offered, "providers").find(|row| is(&row["id"], provider))?;
@@ -213,18 +221,33 @@ pub fn older(names: &[&str], theirs: &str) -> Option<Value> {
     Some(json!({ "words": words, "tone": "quiet" }))
 }
 
+/// A choice a computer had of its own: what it's for ("branch prefix"), what it was ("“lab/”", none
+/// where that can't be read any more), and whether those words say what it's for by themselves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Had {
+    pub what: &'static str,
+    pub value: Option<String>,
+    pub says_it_all: bool,
+}
+
 /// Said once on a computer's page: what was chosen there before the setup's choices counted there
-/// too (`had`, each in words), and the file it's kept in.
-pub fn before(title: &str, had: &[&str], file: &str) -> Value {
-    let had = match had {
-        [_] | [_, _] => format!("its own {}", and(had)),
-        many => format!("{} choices of its own", many.len()),
-    };
-    apart("before", vec![json!({
-        "id": "before", "title": format!("{title} had {had}"), "kind": "actions",
-        "line": format!("Every computer uses the same now. What was here is in {file}."),
-        "actions": [{ "id": "seen", "title": "OK" }],
-    })])
+/// too, with a way to use it on every computer instead.
+pub fn before(title: &str, had: &[Had]) -> Value {
+    let few = had.len() <= 2;
+    let whats: Vec<_> = had.iter().map(|each| each.what).collect();
+    let own = if few { format!("its own {}", and(&whats)) } else { format!("{} choices of its own", had.len()) };
+    // (The title names one or two.)
+    let values: Option<Vec<_>> = had.iter().map(|each| {
+        let value = each.value.clone()?;
+        Some(if few || each.says_it_all { value } else { format!("{value} as {}", each.what) })
+    }).collect();
+    let mut actions = vec![json!({ "id": "seen", "title": "OK" })];
+    let mut line = "Every computer uses the same now.".to_owned();
+    if let Some(values) = values {
+        line = format!("It had {}. {line}", and(&values.iter().map(String::as_str).collect::<Vec<_>>()));
+        actions.insert(0, json!({ "id": "use", "title": if had.len() == 1 { "Use It Everywhere" } else { "Use Them Everywhere" } }));
+    }
+    apart("before", vec![json!({ "id": "before", "title": format!("{title} had {own}"), "kind": "actions", "line": line, "actions": actions })])
 }
 
 #[cfg(test)]
@@ -268,6 +291,25 @@ mod tests {
         assert_eq!(cant_use_agent("codex-cli", &[at("mini", false), at("devbox", false)]).unwrap(), "mini and devbox can’t use it, so Kuvo picks the agent there.");
         assert_eq!(cant_use_agent("opencode", &[at("This Mac", true)]).unwrap(), "This Mac can’t use OpenCode, so Kuvo picks the agent here.");
         assert_eq!(cant_use_model("mistral/large", &[at("This Mac", true)], Instead::SubagentsUseTheirs).unwrap(), "This Mac can’t use it, so subagents here use the conversation’s model.");
+    }
+
+    #[test]
+    fn what_a_computer_had_is_said_in_words_and_can_be_used_everywhere() {
+        let had = |what, value: Option<&str>, says_it_all| Had { what, value: value.map(str::to_owned), says_it_all };
+        let row = |had: &[Had]| before("Lab", had)["rows"][0].clone();
+        let actions = |row: &Value| row["actions"].as_array().unwrap().iter().map(|each| each["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let (model, prefix, rules) = (had("default model", Some("Sonnet"), false), had("branch prefix", Some("“lab/”"), false), had("permissions", Some("2 rules for agents"), true));
+        let one = row(std::slice::from_ref(&prefix));
+        assert_eq!((&one["title"], &one["line"]), (&json!("Lab had its own branch prefix"), &json!("It had “lab/”. Every computer uses the same now.")));
+        assert_eq!(actions(&one), ["Use It Everywhere", "OK"]);
+        let two = row(&[model.clone(), prefix.clone()]);
+        assert_eq!((&two["title"], &two["line"]), (&json!("Lab had its own default model and branch prefix"), &json!("It had Sonnet and “lab/”. Every computer uses the same now.")));
+        let three = row(&[model.clone(), prefix, rules]);
+        assert_eq!((&three["title"], &three["line"]), (&json!("Lab had 3 choices of its own"), &json!("It had Sonnet as default model, “lab/” as branch prefix and 2 rules for agents. Every computer uses the same now.")));
+        assert_eq!(actions(&three), ["Use Them Everywhere", "OK"]);
+        // What can't be read any more is neither said nor offered.
+        let lost = row(&[model, had("branch prefix", None, false)]);
+        assert_eq!((&lost["line"], actions(&lost)), (&json!("Every computer uses the same now."), vec!["OK".to_owned()]));
     }
 
     #[test]

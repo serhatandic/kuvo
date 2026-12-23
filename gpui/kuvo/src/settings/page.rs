@@ -145,12 +145,13 @@ impl SettingsView {
             cx.emit(Pick { place: yours_key("add"), record: true });
         }));
         rows.push(div().debug_selector(|| "settings-add-machine".into()).pb(space::S0_5).child(add).into_any_element());
-        if let Some(why) = self.sections_problem().filter(|_| unchecked.is_none()) {
+        // Said at the sidebar's foot, below what scrolls, only where the page beside it doesn't say it.
+        let problem = self.sections_problem().filter(|_| unchecked.is_none() && !self.page_says_unread()).map(|why| {
             let name = self.computer_name();
-            rows.push(CouldntLoad::new("settings-sections-problem", format!("{name}’s settings couldn’t be read."))
+            div().flex_none().px(space::S2).pb(space::S3).child(CouldntLoad::new("settings-sections-problem", format!("{name}’s settings couldn’t be read."))
                 .then(why.to_owned()).dense()
-                .on_retry(cx.listener(|this, _, _, cx| this.read_sections(cx))).retrying(self.reading_sections).into_any_element());
-        }
+                .on_retry(cx.listener(|this, _, _, cx| this.read_sections(cx))).retrying(self.reading_sections))
+        });
         div()
             .id("settings-sidebar")
             .relative()
@@ -165,6 +166,7 @@ impl SettingsView {
                     ),
             )
             .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
+            .children(problem)
             .into_any_element()
     }
 

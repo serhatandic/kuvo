@@ -393,10 +393,17 @@ fn sections_that_couldnt_be_read_say_so_and_are_asked_for_again(cx: &mut TestApp
     stand_in.settings_readable(false);
     let (workspace, cx) = open(cx, stand_in.clone());
     side(&workspace, cx, Side::Computer);
-    assert!(shown(cx, "note-sections") && shown(cx, "settings-sections-problem"));
+    assert!(shown(cx, "note-sections") && !shown(cx, "settings-sections-problem"), "said once, by the page");
+    // Where the page has nothing of it to say, the sidebar's foot does, whole in any window.
+    cx.simulate_resize(size(px(1280.), px(600.)));
+    click(cx, "setting-shortcuts");
+    let foot = bounds(cx, "settings-sections-problem").expect("said at the sidebar's foot");
+    assert!(foot.bottom() <= px(600.), "{foot:?}");
     stand_in.settings_readable(true);
     click(cx, "settings-sections-problem-retry");
-    assert!(shown(cx, "settings-tab-permissions") && !shown(cx, "settings-sections-problem"));
+    assert!(!shown(cx, "settings-sections-problem"));
+    side(&workspace, cx, Side::Computer);
+    assert!(shown(cx, "settings-tab-permissions") && !shown(cx, "note-sections"));
 }
 
 #[gpui::test]

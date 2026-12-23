@@ -1351,6 +1351,15 @@ impl SettingsView {
         }
     }
 
+    /// Whether the page says itself that the computer's settings couldn't be read.
+    pub(crate) fn page_says_unread(&self) -> bool {
+        self.items.iter().any(|item| match item {
+            Item::Note { key, warning, .. } => *warning && matches!(key.as_ref(), "note-shared" | "note-sections"),
+            Item::Unreached(_) => true,
+            _ => false,
+        })
+    }
+
     /// The computer's box said its sections: one open that it hasn't goes to its Clock (or its
     /// first), as after switching from a computer that had it.
     fn settle(&mut self, cx: &mut Context<Self>) {

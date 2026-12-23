@@ -115,6 +115,48 @@ pub fn said(home: &Path, now: i64) -> Said {
     }
 }
 
+/// What was chosen here before the first day, for each of `named` that can still be read.
+pub fn before_of(home: &Path, named: &[String]) -> Map<String, Value> {
+    let Ok(Some(kept)) = BEFORE_FORMAT.read(&home.join(BEFORE)) else { return Map::new() };
+    named.iter().filter_map(|key| Some((key.clone(), choices::checked(key, kept.fields.get("choices")?.get(key)?)?))).collect()
+}
+
+/// Chooses what was here before the first day again: written where it's kept here, it goes to every
+/// computer as any choice made here does. The pages no longer name it.
+pub fn use_before(paths: &ConfigPaths, named: &[String]) -> Result<(), String> {
+    let words = |error: io::Error| error.to_string();
+    let had = before_of(&paths.home, named);
+    if had.len() != named.len() {
+        return Err("what was chosen here before can’t be read any more".into());
+    }
+    let kept = Kept { paths: paths.clone(), own: Arc::new(Nothing), key: String::new() };
+    let now = kept.read();
+    kept.write(&had, &now)?;
+    // (One changed at that very moment stays as it was changed.)
+    let now = kept.read();
+    if had.iter().any(|(key, value)| now.get(key) != Some(value)) {
+        return Err("it was changed just now. Try again".into());
+    }
+    before_seen(&paths.home, named).map_err(words)?;
+    look();
+    Ok(())
+}
+
+/// No choice of the computer's own.
+struct Nothing;
+
+impl Own for Nothing {
+    fn read(&self) -> Map<String, Value> {
+        Map::new()
+    }
+    fn write(&self, _: &str, _: &Value) -> Result<(), String> {
+        Ok(())
+    }
+    fn files(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+}
+
 /// The person saw what was chosen here before: the pages no longer name it. (Its file stays.)
 pub fn before_seen(home: &Path, seen: &[String]) -> io::Result<()> {
     change(home, |common| common.before.retain(|key| !seen.contains(key)))
@@ -655,6 +697,7 @@ mod tests {
         change(home.path(), |common| common.before = vec!["model".into(), "agent".into()]).unwrap();
         before_seen(home.path(), &["model".into()]).unwrap();
         assert_eq!(said(home.path(), 0).before, ["agent"]);
+        assert_eq!(before_of(home.path(), &["model".into(), "thinking".into()]), map(json!({ "model": "a" })), "one that was never here isn't made up");
     }
 
     #[test]

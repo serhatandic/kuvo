@@ -146,7 +146,7 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
 }
 pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
     if at["id"] == "before" {
-        return everywhere::seen(ctx).await;
+        return if action["id"] == "use" { everywhere::use_before(ctx).await } else { everywhere::seen(ctx).await };
     }
     if let (Some(row), Some(asked)) = (at["id"].as_str(), action["id"].as_str())
         && let Some(id) = asked.strip_prefix("open-")

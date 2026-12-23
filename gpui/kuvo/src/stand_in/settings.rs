@@ -114,8 +114,8 @@ pub struct Everywhere {
     pub cant: BTreeMap<String, String>,
     /// Computers on an older Kuvo, that keep their own.
     pub older: Vec<String>,
-    /// What this computer had different before, in words, until it's seen.
-    pub before: Vec<String>,
+    /// What this computer had different before, until it's seen.
+    pub before: Vec<kuvo_protocol::settings_pages::everywhere::Had>,
     /// What the computers that are away keep for themselves.
     pub aways: Vec<Away>,
 }

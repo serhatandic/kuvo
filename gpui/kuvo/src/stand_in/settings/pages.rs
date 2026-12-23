@@ -220,8 +220,7 @@ impl Settings {
             idle: at.idle,
         });
         if !self.everywhere.before.is_empty() {
-            let had: Vec<&str> = self.everywhere.before.iter().map(String::as_str).collect();
-            let said = everywhere::before(if here { "This Mac" } else { name }, &had, "~/.kuvo-code/box/choices-before.json");
+            let said = everywhere::before(if here { "This Mac" } else { name }, &self.everywhere.before);
             page["groups"].as_array_mut().expect("a list").insert(0, said);
         }
         stamped(page)
@@ -476,7 +475,7 @@ impl Settings {
     }
 
     fn act(&mut self, id: &str, action: &str) {
-        if (id, action) == ("before", "seen") {
+        if id == "before" && matches!(action, "seen" | "use") {
             self.everywhere.before.clear();
         }
         if let (Some(host), "offer-again") = (id.strip_prefix("never-"), action)
