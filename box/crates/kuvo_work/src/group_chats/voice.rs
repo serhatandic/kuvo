@@ -444,10 +444,9 @@ mod tests {
                 let page = self
                     .store
                     .message_page(id, Some(msg.into()), limit, MessageOrder::OldestFirst)
-                    .await?
-                    .unwrap();
+                    .await?;
                 self.page_read.notify_one();
-                Ok(page.messages)
+                Ok(page.map(|page| page.messages).unwrap_or_default())
             })
         }
         fn has_message<'a>(&'a self, id: &'a str, msg: &'a str) -> AgentCall<'a, bool> {
