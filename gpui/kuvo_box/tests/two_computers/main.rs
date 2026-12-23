@@ -485,9 +485,10 @@ fn a_bots_job_on_b_saved_from_a_never_replaces_what_changed_there_since() {
     // Elsewhere in it: both. The same line: asked, and what B has stays.
     assert!(matches!(save(&there, "Ship on Friday.\n\nAsk first.\n\nTell Lena.", base), JobSaved::Done(_)));
     let both = "Ship on Monday.\n\nAsk first.\n\nTell Lena.";
-    assert!(matches!(save(&remote, "Ship on Monday.\n\nAsk first.\n\nTell Sam.", base), JobSaved::Done(_)));
+    let mine = "Ship on Monday.\n\nAsk first.\n\nTell Sam.";
+    assert!(matches!(save(&remote, mine, base), JobSaved::Done(_)));
     assert_eq!(job(), both);
-    let JobSaved::Changed(changed) = save(&remote, "Ship on Friday.\n\nAsk first.\n\nTell Kim.", base) else { panic!("B's words were replaced") };
+    let JobSaved::Changed(changed) = save(&remote, "Ship on Monday.\n\nAsk first.\n\nTell Kim.", mine) else { panic!("B's words were replaced") };
     assert_eq!((changed.text.as_str(), changed.theirs.contains("Tell Lena."), changed.yours.contains("Tell Kim.")), (both, true, true));
     assert_eq!(job(), both);
     assert!(matches!(save(&remote, "Tell Kim.", &changed.text), JobSaved::Done(_)));

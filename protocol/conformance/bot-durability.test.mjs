@@ -86,20 +86,19 @@ test("a job's save keeps what else changed in it meanwhile, and asks where the s
   const kept=await save(mine);
   assert.deepEqual([kept.status,kept.json.bot?.jobDetails],[200,both],kept.text);
   assert.deepEqual(job(),{line:"Ships",details:both});
-  // Sent again, its answer lost: it's there already.
-  assert.equal((await save(mine)).status,200);
-  assert.equal(job().details,both);
   // The same lines: nothing is saved, and the answer has both.
-  const asked=await save({jobDetails:"Ship on Friday.\n\nAsk first.\n\nTell Kim.",jobBase:base});
+  const asked=await save({jobDetails:"Ship on Monday.\n\nAsk first.\n\nTell Kim.",jobBase:mine.jobDetails});
   assert.equal(asked.status,409,asked.text);
   assert.deepEqual([asked.json.text,asked.json.by],[both,undefined],asked.text);
   assert.ok(asked.json.theirs.includes("Tell Lena.") && asked.json.yours.includes("Tell Kim."),asked.text);
-  assert.equal(offShape("PATCH kuvo/bots/:id",409,asked.json),undefined);
+  assert.equal(offShape("PATCH",`kuvo/bots/${id}`,asked),null);
   assert.equal((await list()).jobDetails,both);
   // Over that one, once it's been seen. Written in the bot's own file since: asked again.
   write(path.join(folder,"job.json"),JSON.stringify({line:"Ships",details:"Rest."}));
   const over={jobDetails:"Tell Kim.",jobBase:both};
   assert.equal((await save(over)).status,409);
+  assert.equal((await save({...over,jobBase:"Rest."})).status,200);
+  // Sent again, its answer lost: it's there already.
   assert.equal((await save({...over,jobBase:"Rest."})).status,200);
   assert.equal(job().details,"Tell Kim.");
   assert.equal((await save({jobBase:"Rest."})).status,400);
