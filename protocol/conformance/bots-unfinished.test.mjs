@@ -110,7 +110,7 @@ test("a bot folder its making left without a description is listed as unfinished
     assert.ok(!fs.existsSync(path.join(home, "bots", id, "bot.json")) && !fs.existsSync(path.join(home, "bots", id, "job.json")));
     assert.equal((await ask("GET", `kuvo/agents/api/session/${session}`)).status, 200);
 
-    const deleted = await ask("DELETE", `kuvo/bots/${id}`);
+    const deleted = await ask("DELETE", `kuvo/bots/${id}`, undefined, headers);
     assert.equal(deleted.status, 200, deleted.text);
     assert.ok(!fs.existsSync(path.join(home, "bots", id)), "Its folder stayed.");
     const trashed = fs.readdirSync(path.join(home, "trash")).some((when) => fs.existsSync(path.join(home, "trash", when, id, "MEMORY.md")));

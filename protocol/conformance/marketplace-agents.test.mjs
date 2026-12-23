@@ -314,8 +314,7 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   assert.equal(options.json.blocked, undefined);
 
   const body = { computer: here, version: fixtureAgent.version, request: "stable-marketplace-request", model };
-  // The compatibility route cannot be used to install shared skills by a caller
-  // that lacks the Add Agent route's authority.
+  // Making a bot, and with it installing shared skills, is the person's own: never an agent's.
   const denied = await request(ready, "POST", "kuvo/bots", {
     template: fixtureAgent.id, name: fixtureAgent.title, request: "not-a-desktop-request-id", model,
   });

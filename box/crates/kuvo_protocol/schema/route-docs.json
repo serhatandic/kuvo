@@ -188,7 +188,7 @@
     },
     "PATCH kuvo/bots/:id": {
       "area": "bots",
-      "description": "Changes a bot. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409."
+      "description": "Changes a bot, for the person’s app or a paired device; an agent uses bot_change, which keeps an Undo. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409."
     },
     "DELETE kuvo/bots/:id": {
       "area": "bots",
@@ -1404,7 +1404,7 @@
     },
     "GET kuvo/sessions/:session/open": {
       "area": "sessions",
-      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs and in which turn (`turn`, what Stop names), its newest page (`limit`, newest first), and the parts of your messages on it (`parts`, by message id and text). If the lists have no location yet, optional `computer` names the setup member to ask by key. Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. `activity` is what the turn is doing now, for the line under it (PROTOCOL.md, “What a turn is doing”); none from an older box. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
+      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs and in which turn (`turn`, what Stop names), its newest page (`limit`, newest first; with `since`, only what changed since the `page` an answer named: PROTOCOL.md, “Reading its page again”), and the parts of your messages on it (`parts`, by message id and text). If the lists have no location yet, optional `computer` names the setup member to ask by key. Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. `activity` is what the turn is doing now, for the line under it (PROTOCOL.md, “What a turn is doing”); none from an older box. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
     },
     "GET kuvo/peer-session/:computer/:session/location": {
       "area": "sessions",
@@ -1547,14 +1547,14 @@
     },
     "GET kuvo/sessions/:id/asks": {
       "area": "sessions",
-      "description": "The cards over a conversation’s composer, oldest first. A question with `posted` true leaves the agent free to work. The answer goes to it as a message. Each card says the answers Return and Escape give (`keys`) and where it is among the asks (`of`; a question's questions too); none from a box before #5617. An `other` card with `proposal` is something an agent proposes (a skill, a setting) for the person to approve: what changes, as things are now."
+      "description": "The cards over a conversation’s composer, oldest first. A question with `posted` true leaves the agent free to work. The answer goes to it as a message. Each card says the answers Return and Escape give (`keys`) and where it is among the asks (`of`; a question's questions too); none from a box before #5617. An `other` card with `proposal` is something an agent proposes (a skill, a setting, a bot) for the person to approve: what changes, as things are now."
     },
     "GET kuvo/sessions/:id/asks/events": {
       "area": "sessions"
     },
     "POST kuvo/sessions/:id/asks/:ask": {
       "area": "sessions",
-      "description": "Answer one ask live where the session runs. For an integration, send `answer` (accept, decline or cancel) and, when accepting a form, typed `answers` by field key. For a proposal, send `answer` (once or reject) with the `version` its card said, and texts the person changed as `edited` by key; `field` on a refusal is the text it's about. `answer: again` opens one that was turned down."
+      "description": "Answer one ask live where the session runs. For an integration, send `answer` (accept, decline or cancel) and, when accepting a form, typed `answers` by field key. For a proposal, send `answer` (once or reject) with the `version` its card said, and texts the person changed as `edited` by key; `field` on a refusal is the text it's about. `answer: again` opens one that was turned down; `answer: undo` takes back what an agent did at once, by the ID its step carries (`changed`)."
     },
     "GET kuvo/sessions/:id/mentions": {
       "area": "sessions",

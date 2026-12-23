@@ -547,6 +547,10 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
     ("make_project", "Made a project", "Making a project"),
     ("skill_read", "Read the skills", "Reading the skills"),
     ("skill_propose", "Proposed a skill", "Proposing a skill"),
+    ("bot_read", "Read the bots", "Reading the bots"),
+    ("bot_propose", "Proposed a bot", "Proposing a bot"),
+    ("bot_change", "Changed a bot", "Changing a bot"),
+    ("bot_delete", "Asked to delete a bot", "Asking to delete a bot"),
     (
         "list_projects",
         "Listed the projects",

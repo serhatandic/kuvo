@@ -43,6 +43,7 @@ function repository(env, project, file = "file") {
 
 // Pause a real checkout before the native conversation exists. The hook is external Git's
 // actual post-checkout hook, released by the scenario (and bounded if the test process dies).
+// Check the release file directly. A busy Mac can deliver directory events after the hook expires.
 function checkoutGate(home, project) {
   const gate = path.join(home, "checkout-gate");
   const marker = path.join(gate, "ready");
@@ -53,7 +54,7 @@ function checkoutGate(home, project) {
 const marker = ${JSON.stringify(marker)}, release = ${JSON.stringify(release)};
 const check = () => { if (fs.existsSync(release)) process.exit(0); };
 setTimeout(() => process.exit(1), 20000);
-fs.watch(${JSON.stringify(gate)}, check);
+setInterval(check, 15);
 fs.writeFileSync(marker, "");
 check();
 `);

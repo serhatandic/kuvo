@@ -1,6 +1,7 @@
 //! This box's bots (PROTOCOL.md, "Per area"): listed with what each is doing now, and followed.
 
 mod added;
+mod by_agents;
 mod edit;
 pub(crate) use edit::{deleting, deleting_sessions};
 pub mod elsewhere;

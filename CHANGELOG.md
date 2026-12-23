@@ -38,6 +38,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Open or close the steps under a reply and the line you pressed stays under the pointer. It used to jump out of view when you had scrolled up.
 - Any agent can write a skill for you, or change one, from any chat: just ask. You get a card with its name, when it’s used and its text, or only what changes. Edit it right there, then choose **Add Skill** or **Save**. Nothing is saved before that. **Not Now** leaves a line in the chat with **Show Again**.
+- Ask Chief, or any agent, for a bot and it proposes one: its name, its job, when it works, and which model and computer it uses. **Create** makes it, and it starts on its job right away. No agent makes or deletes a bot without your yes. Ask for another name, job, personality or model, or to pause a bot, and it’s done at once, with an **Undo**.
 - Cursor answers again on plans that run its models only with fixed settings, like Plus. Kuvo now sends every setting Cursor asks for, with the effort you picked, and offers only the efforts your plan runs. If your plan stops running an effort you picked, the conversation goes on at the model’s default and says so.
 - When Cursor turns a model down, the conversation says so and asks you to pick another. It used to be taken for a used-up limit, and waited for a reset that never came.
 - Cursor no longer repeats a finished answer again and again when its connection drops at the end of a turn.
@@ -123,6 +124,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Bots have larger, more colourful faces. Their last reply appears under their name unless they’re offline or need your attention.
 
 - When a computer joins, the others send it their usage history in about a tenth of the data. A long history used to take megabytes a minute for hours.
+- Following a chat on another computer uses a small fraction of the data it did: only what’s new is sent, not the last 100 messages again after each step.
 - Agents get background command results while they work. When an agent is idle, commands that finish together share one wake-up and leave your message queue clear.
 - Bots and sessions can start a review or send follow-up instructions when one of their sessions finishes or asks a question.
 - When a computer restarts, conversations and bot chats keep the model name and effort while Kuvo checks which models are available again.

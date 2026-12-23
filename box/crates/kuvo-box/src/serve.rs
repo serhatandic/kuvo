@@ -997,6 +997,7 @@ pub async fn run(
     .with_proposals(proposals.clone(), resident_marketplace.service.clone())
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
+    work.propose_bots();
     let agent_settings = archives.for_agents();
     agent_settings.register(&proposals);
     work.attach_agent_settings(agent_settings.clone());

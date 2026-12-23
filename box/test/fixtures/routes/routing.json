@@ -44,7 +44,7 @@
         { "send": "GET kuvo/skill-library?from=phone", "expect": { "status": 200, "json": { "repositories": "<array>" } } },
         { "send": "GET kuvo/integrations?from=phone", "expect": { "status": 200, "json": { "integrations": "<array>" } } },
         { "send": "GET kuvo/worktrees?from=phone", "expect": { "status": 200, "json": { "worktrees": [] } } },
-        { "send": "PATCH kuvo/bots/bot_ada?from=phone", "body": { "name": "Ada Lovelace" }, "expect": { "status": 200, "json": { "bot": { "name": "Ada Lovelace" } } } },
+        { "send": "PATCH kuvo/bots/bot_ada?from=phone", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Ada Lovelace" }, "expect": { "status": 200, "json": { "bot": { "name": "Ada Lovelace" } } } },
         { "send": "POST kuvo/wakes/ses_ada/pause?from=phone", "body": { "paused": true }, "expect": { "status": 200, "json": { "paused": true } } }
       ]
     },
