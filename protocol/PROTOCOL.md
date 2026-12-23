@@ -774,7 +774,7 @@ the answer is told to the conversation, for the identical call to use once. The 
 A permission with `folder: {label, path}` takes a folder with its answer: show a field filled in with
 `path` and send it as `folder`. Without one the box uses `path`. A 400 leaves the card open.
 An `other` card with `proposal` (`sessions.asks.proposals`) is something an agent proposes (a skill, a
-setting) for the person to approve: nothing is done until they say yes. It's an offer: no work depends
+setting, a bot) for the person to approve: nothing is done until they say yes. It's an offer: no work depends
 on it, so it isn't in `needsYou`, its notice has `quiet`, and after three days without an answer it ends
 by itself. The conversation then keeps the card in a `synthetic` row, as below, and its agent isn't woken. With `edit`, show its texts to read first, and as fields once that's pressed. Draw `changes` in order, each by its `style`, and `note` and `warning` where given.
 (`reason` is the agent's why, for a client that shows the card away from the conversation, where the
@@ -784,7 +784,10 @@ words what stopped it and the card stays: what it's about changed (the card says
 `field` names the text to put right. Without `accept` only not now is offered. The answer's message in
 the conversation carries the answered card as `metadata.kuvo.proposal` (`{id, kind, title, line?,
 changes, words, open?, again?}`): draw it where that message is. `again` offers to open it again with
-`{answer:"again"}`. A client that doesn't know `proposal` shows the card's title and message, and
+`{answer:"again"}`. A `bot` proposal has the bot's `look` (`{color, shape, face}`). For a new one,
+`wakes` says when it works and each `wake:<n>` has in `now` what it's told then (its `title` says when): show them
+all before Create. Create may be pressed again after a lost answer: it's the same bot, as it was accepted the
+first time, so nothing on that card is `editable`. A client that doesn't know `proposal` shows the card's title and message, and
 dismissing it means not now.
 A project, a limit reset, a Vault request answered after its agent went on and a question that was
 skipped leave the same record, with no `changes`: draw one as a line with its title and `words`. `open`
@@ -798,6 +801,12 @@ for clients from before it, says the same as a card). `change` is the question a
 as a new message and wakes the agent, and the old one stays without `change`. A 404 or 409 says why it
 can't be changed. The message that asked carries `metadata.kuvo.asked: [{line, answer}]`: a line that
 shows the message `answer`.
+
+What an agent may do at once (changing or pausing a bot: `bots.by-agents`) asks nothing. Its step
+carries `changed`: `{id, kind, title, line?, changes, words, open?, undo}`, drawn like an answered
+card. `undo` offers `{answer:"undo"}` on that `id`, by the same route, for a month. A 409 says why it
+can't be undone (it was changed since) and a 404 that it's undone or gone. The conversation then
+carries an answered card with the same `id`: a step with one offers no Undo.
 If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
 Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys

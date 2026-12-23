@@ -406,13 +406,14 @@ const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","why?":"stri
     "from?":{"object":{"name":"string","provider?":"string","bot?":"string"}},"in?":{"object":{"session":"string","title":"string"}},"note?":"string","until?":"number","yes?":"string","no?":"string"}}"#;
 
 /// A proposal's card: what changes, as things are now, and the answers it takes. `accept` is
-/// absent where it can't be carried out now (`note` says why). `edit` opens the whole text of a
+/// absent where it can't be carried out now (`note` says why). `look` is a bot's face. `edit` opens the whole text of a
 /// card that shows only what differs. With `byHand` it shows how things are: `accept` is offered,
 /// and these words said, once the person changes a text. `style` is `title` (the card's own, as a
 /// field), `line`, `text`, `markdown` or `diff` (the lines of `patch`); a client shows one it
 /// doesn't know as text. One that's `same` doesn't change: it's shown only with the whole text.
 /// One that's a `bot`'s is drawn with its face, `title` its name, and `small` under its words.
 const PROPOSAL: &str = r#"{"object":{"kind":"string","version":"string","line?":"string","reason?":"string",
+    "look?":{"object":{"color":"string","shape":"string","face":"string"}},
     "accept?":"string","reject?":"string","edit?":"string","byHand?":"string","destructive":"bool","warning?":"string","note?":"string",
     "changes":{"list":{"object":{"key":"string","title":"string","style":"string","was?":"string","now?":"string",
         "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool","bot?":"string","small?":"string"}}}}}"#;

@@ -247,6 +247,7 @@ pub(super) fn advertised(
     features.extend([
         "agent-tools",
         "agent-tools.own",
+        kuvo_peers::calls::BOTS_FEATURE,
         "letters-read",
         "messages.session-news",
         "messages.wake-cards",

@@ -32,6 +32,7 @@ asks
 attention
 auto.lists
 bots
+bots.by-agents
 bots.deletes
 bots.edit
 bots.effort
