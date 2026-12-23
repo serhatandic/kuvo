@@ -14,7 +14,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use kuvo_store::{files, home::Home, moving};
+use kuvo_store::{files, home::Home, moving, starting::{MOVING_MS, STEP_MS}};
 use tokio::task::JoinHandle;
 
 use crate::{
@@ -25,13 +25,10 @@ use crate::{
 
 /// How often a box that answers is asked.
 const EVERY_MS: i64 = 30_000;
-/// How long a box that answered may leave the same request without any answer.
+/// How long a box may give no answer, or not say how far its start is.
 const SILENT_MS: i64 = 120_000;
-/// How long a start may stay at one step. (Three such starts fit in the time that agents wait for a
-/// next box.)
-const STEP_MS: i64 = 180_000;
-/// How long it may take where it says that it brings data over, or can't say how far it is.
-const MOVING_MS: i64 = 30 * 60 * 1000;
+/// How long before it would be silent it's asked once more, beside the request that still waits.
+const AGAIN_MS: i64 = 60_000;
 /// The most that counts between two looks: a keeper that stood still itself heard nothing meanwhile.
 const LOOK_MS: i64 = 30_000;
 /// How often it's started again: past this, starting it again doesn't help.
@@ -73,8 +70,7 @@ impl Hearing {
             _ if signs.moving => MOVING_MS,
             _ if self.answers => SILENT_MS,
             Start::At { .. } => STEP_MS,
-            Start::Over => SILENT_MS,
-            Start::Unsaid => MOVING_MS,
+            Start::Over | Start::Unsaid => SILENT_MS,
         }
     }
 
@@ -91,6 +87,11 @@ impl Hearing {
         let silent = self.quiet >= self.may_take(&signs);
         self.last = Some(signs);
         silent
+    }
+
+    /// Whether it will be soon.
+    fn soon(&self) -> bool {
+        self.last.as_ref().is_some_and(|signs| self.quiet + AGAIN_MS >= self.may_take(signs))
     }
 }
 
@@ -172,10 +173,12 @@ impl Listening {
     }
 }
 
-/// One request at a time, kept waiting: a late answer is an answer.
+/// One request at a time, kept waiting: a late answer is an answer. That one alone may be what's stuck, so
+/// before the box counts as silent another, on a connection of its own, has had a minute too.
 async fn until_silent(heard: impl Heard) {
     let mut hearing = Hearing::default();
     let mut asking = tokio::task::JoinSet::new();
+    let mut again = tokio::task::JoinSet::new();
     let mut next = i64::MIN;
     let mut looked: Option<(i64, SystemTime)> = None;
     loop {
@@ -184,14 +187,11 @@ async fn until_silent(heard: impl Heard) {
         let slept = looked
             .replace((now, SystemTime::now()))
             .is_some_and(|(before, at)| slept(now - before, at.elapsed().unwrap_or_default()));
-        let answered = match asking.try_join_next() {
-            Some(answer) => {
-                let answered = answer.unwrap_or(false);
-                next = if answered { now + EVERY_MS } else { now };
-                answered
-            }
-            None => false,
-        };
+        let answered = [&mut asking, &mut again].into_iter().filter_map(|request| request.try_join_next()).filter(|answer| matches!(answer, Ok(true))).count() > 0;
+        if answered {
+            asking = tokio::task::JoinSet::new();
+            next = now + EVERY_MS;
+        }
         // (Whether it still starts is seen by its steps. Nothing is asked of it for the time between two
         // requests either: that isn't silence.)
         let resting = asking.is_empty() && now < next;
@@ -200,6 +200,11 @@ async fn until_silent(heard: impl Heard) {
         }
         if asking.is_empty() && now >= next {
             asking.spawn(heard.answers());
+        }
+        if !hearing.soon() {
+            again = tokio::task::JoinSet::new();
+        } else if again.is_empty() {
+            again.spawn(heard.answers());
         }
     }
 }
@@ -296,7 +301,7 @@ pub async fn restart(home: &Home) -> io::Result<Restarted> {
     let begun = match readiness::start(&run, pid)? {
         Start::Over => None,
         Start::At { reached, .. } => Some((reached, STEP_MS)),
-        Start::Unsaid => readiness::started_at(&run, pid)?.map(|at| (at, MOVING_MS)),
+        Start::Unsaid => readiness::started_at(&run, pid)?.map(|at| (at, SILENT_MS)),
     };
     // (One that brings data over may well answer, and one that doesn't isn't waited for.)
     let moving = bringing_data_over(home);
@@ -425,6 +430,8 @@ mod tests {
         takes: Arc<Mutex<Option<Duration>>>,
         signs: Arc<Mutex<Signs>>,
         asked: Arc<AtomicU32>,
+        /// Whether this request, by its number, is never answered.
+        stuck: fn(u32) -> bool,
     }
 
     impl Told {
@@ -434,6 +441,7 @@ mod tests {
                 takes: Arc::new(Mutex::new(takes.map(Duration::from_secs))),
                 signs: Arc::new(Mutex::new(Signs { start, moving: false, paused: false })),
                 asked: Arc::default(),
+                stuck: |_| false,
             }
         }
 
@@ -455,8 +463,8 @@ mod tests {
         }
 
         fn answers(&self) -> impl Future<Output = bool> + Send + 'static {
-            self.asked.fetch_add(1, Ordering::Relaxed);
-            let takes = *self.takes.lock().unwrap();
+            let nth = self.asked.fetch_add(1, Ordering::Relaxed);
+            let takes = self.takes.lock().unwrap().filter(|_| !(self.stuck)(nth));
             async move {
                 match takes {
                     Some(takes) => tokio::time::sleep(takes).await,
@@ -485,7 +493,7 @@ mod tests {
         let hung = Told::new(Start::Over, None);
         let after = hung.silent_within(600).await.expect("it's silent");
         assert!((120..=150).contains(&after), "{after}");
-        assert_eq!(hung.asked.load(Ordering::Relaxed), 1, "one request was kept waiting");
+        assert_eq!(hung.asked.load(Ordering::Relaxed), 2, "one request was kept waiting, and one more was asked");
 
         // It hangs after it answered.
         let hangs = Told::new(Start::Over, Some(1));
@@ -496,6 +504,45 @@ mod tests {
         });
         let after = hangs.silent_within(900).await.expect("it's silent");
         assert!((420..=460).contains(&after), "{after}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_request_that_is_stuck_says_nothing_of_a_box_that_answers_others() {
+        let mut stuck = Told::new(Start::Over, Some(1));
+        stuck.stuck = |nth| nth == 0;
+        assert_eq!(stuck.silent_within(3600).await, None);
+        // Every second one is, time and again.
+        stuck.stuck = |nth| nth % 2 == 0;
+        assert_eq!(stuck.silent_within(3600).await, None);
+    }
+
+    /// On a real port: the first request is taken and never answered, and the next one is.
+    #[tokio::test]
+    async fn each_request_has_a_connection_of_its_own() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let home = tempfile::tempdir().unwrap();
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let run = home.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let pid = std::process::id();
+        let record = serde_json::json!({"formatVersion":1,"pid":pid,"port":port.local_addr().unwrap().port(),"password":"none","kept":false,"startedAt":0,"generation":uuid::Uuid::new_v4()});
+        std::fs::write(run.join("serve.json"), record.to_string()).unwrap();
+        let box_ = Resident { client: readiness::client(Duration::from_secs(60)).unwrap(), home: Home::new(home.path().to_owned()).unwrap(), pid };
+        let first = tokio::spawn(box_.answers());
+        let (_held, _) = port.accept().await.unwrap();
+        let answers = async {
+            for _ in 0..2 {
+                let (mut other, _) = port.accept().await.unwrap();
+                let _ = other.read(&mut [0; 4096]).await.unwrap();
+                other.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").await.unwrap();
+                tokio::spawn(async move { let _ = other.read(&mut [0; 4096]).await; std::future::pending::<()>().await });
+            }
+        };
+        let asked = async { (box_.answers().await, box_.answers().await) };
+        let ((), others) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(answers, asked) }).await.unwrap();
+        assert_eq!(others, (true, true));
+        assert!(!first.is_finished());
+        first.abort();
     }
 
     #[tokio::test(start_paused = true)]
@@ -516,10 +563,15 @@ mod tests {
         assert_eq!(slow.silent_within(1500).await, None);
         moves.abort();
 
-        // One that brings data over has far longer, and not forever; so has one that can't say.
-        for (start, moving) in [(at("Tidying saved projects"), true), (Start::Over, true), (Start::Unsaid, false)] {
+        // One that says nothing of its start has no longer than one that runs.
+        let mute = Told::new(Start::Unsaid, None);
+        let after = mute.silent_within(3600).await.expect("it's silent");
+        assert!((120..=135).contains(&after), "{after}");
+
+        // One that brings data over has far longer, and not forever.
+        for start in [at("Tidying saved projects"), Start::Over] {
             let moves = Told::new(start, None);
-            moves.signs.lock().unwrap().moving = moving;
+            moves.signs.lock().unwrap().moving = true;
             let after = moves.silent_within(3600).await.expect("it's silent");
             assert!((1800..=1815).contains(&after), "{after}");
         }
