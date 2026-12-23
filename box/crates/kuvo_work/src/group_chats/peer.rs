@@ -473,7 +473,7 @@ impl GroupChats {
         b.sent
             .iter()
             .filter_map(|((peer, id), j)| {
-                let MailKind::Client { command } = &j.mail.body else {
+                let MailKind::Client { command, .. } = &j.mail.body else {
                     return None;
                 };
                 let (_, op, target) = service::target(command).ok()?;
@@ -509,6 +509,42 @@ impl GroupChats {
             })
             .collect()
     }
+    /// What the person did in that chat from here and its computer hasn't answered, as they press
+    /// Stop. The same stop sent again names the same.
+    pub(super) fn unanswered(&self, host: &str, stop: &str, group_chat: &GroupChatRef) -> Vec<String> {
+        let b = self.0.network.book.lock().unwrap();
+        if let Some(MailKind::Client { before, .. }) = b.sent.get(&(host.into(), stop.into())).map(|j| &j.mail.body) {
+            return before.clone();
+        }
+        let mut before: Vec<_> = b.sent.values()
+            .filter(|j| !j.acknowledged && j.peer == host && matches!(&j.mail.body, MailKind::Client { command, .. }
+                if !matches!(command, ClientCommand::Stop(_) | ClientCommand::Viewed(_))
+                    && service::target(command).is_ok_and(|(_, _, chat)| chat.as_ref() == Some(group_chat))))
+            .map(|j| j.mail.delivery.clone())
+            .collect();
+        before.sort();
+        before
+    }
+
+    /// Whether the person stopped the chat after `delivery`, which only arrives now.
+    fn stopped_since(&self, sender: &str, delivery: &String) -> bool {
+        self.0.network.book.lock().unwrap().received.values().any(|j| {
+            j.peer == sender && matches!(&j.mail.body, MailKind::Client { before, .. } if before.contains(delivery))
+        })
+    }
+
+    /// Whatever of `deliveries` already arrived is applied first.
+    async fn done_with(&self, sender: &str, deliveries: &[String]) -> Reply<()> {
+        let mut changed = self.0.network.changed.subscribe();
+        while {
+            let b = self.0.network.book.lock().unwrap();
+            deliveries.iter().any(|d| b.processing.contains(&(sender.to_owned(), d.clone())))
+        } {
+            changed.changed().await.map_err(|_| GroupChatError::Missing)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn delivery_changes(&self) -> watch::Receiver<()> {
         self.0.network.changed.subscribe()
     }
@@ -698,6 +734,7 @@ impl GroupChats {
         let reply = {
             let mut b = self.0.network.book.lock().unwrap();
             b.processing.remove(&key);
+            self.0.network.changed.send_replace(());
             let reply = GroupChatMail {
                 kuvo: 1,
                 delivery: response.1.clone(),
@@ -806,7 +843,7 @@ impl GroupChats {
         };
         use MailKind::*;
         match (&request, &reply.body) {
-            (Client { command }, ClientReceipt { request, receipt })
+            (Client { command, .. }, ClientReceipt { request, receipt })
                 if request == id
                     && receipt.operation == service::target(command)?.1
                     && receipt.group_chat.as_ref().is_none_or(|r| {
@@ -903,10 +940,14 @@ impl GroupChats {
             delivery: request.clone(),
         };
         match &mail.body {
-            Client { command } => Ok(ClientReceipt {
-                request,
-                receipt: self.hosted_client(sender.into(), command.clone()).await?,
-            }),
+            Client { command, before } => {
+                rules::require(!self.stopped_since(sender, &request), "You stopped the chat before this was sent.")?;
+                self.done_with(sender, before).await?;
+                Ok(ClientReceipt {
+                    request,
+                    receipt: self.hosted_client(sender.into(), command.clone()).await?,
+                })
+            }
             Action { call } => Ok(Receipt {
                 request,
                 receipt: self.hosted_tool(sender, call.clone()).await?,
@@ -1078,7 +1119,8 @@ fn priority(body: &MailKind) -> bool {
         body,
         MailKind::Cancel { .. }
             | MailKind::Client {
-                command: ClientCommand::Stop(_)
+                command: ClientCommand::Stop(_),
+                ..
             }
     )
 }

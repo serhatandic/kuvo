@@ -193,6 +193,8 @@ A `kuvo:1` journal in `group_chats/peer/` has the same name and still counts, so
 
 A start in the outgoing journal is its recipient’s to settle: the host never declines that task
 itself, nor sends it to another computer. A computer that’s away or not yet known makes work wait.
+A stop goes before what the same computer still has to send, and names it in `before`. The host
+never applies one of those once it has the stop.
 
 A `q_` delivery ID opts a grant, task check, start or report into two receipts.
 The destination seals the incoming request before sending an ephemeral

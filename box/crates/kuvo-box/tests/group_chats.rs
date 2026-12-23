@@ -1225,7 +1225,8 @@ async fn reopening_both_stores_recovers_the_question_and_the_original_send_recei
                     && matches!(
                         &j.mail.body,
                         MailKind::Client {
-                            command: ClientCommand::Send(_)
+                            command: ClientCommand::Send(_),
+                            ..
                         }
                     )
             })

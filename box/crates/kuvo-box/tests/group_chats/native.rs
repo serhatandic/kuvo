@@ -1675,6 +1675,49 @@ fn a_start_already_on_its_way_is_never_said_to_be_declined() {
     });
 }
 
+// Written, then stopped, on a computer that couldn't reach the chat's.
+#[tokio::test]
+async fn a_message_from_before_you_stopped_the_chat_never_starts_it_again() {
+    timeout(LONG, async {
+        let link = watch::channel(true).0;
+        let (mut a, b, relay) = machines_on(link.subscribe()).await;
+        let r = a.open("Is it ready?", json!([{"session":BUILD}])).await;
+        a.take(LEAD).await;
+        let mut chat = b.group_chats.detail(r.clone(), 0).await.unwrap();
+        link.send_replace(false);
+        for (what, mut body) in [("send", json!({"operation":"words","text":"And the date?"})), ("stop", json!({"operation":"stop"}))] {
+            body["groupChat"] = json!(r);
+            let said = request(b.group_chats.clone(), b.here(), &format!("kuvo/group_chats/{}/{what}", r.id), Some(body), 200).await;
+            assert_eq!(said["status"], "pending");
+        }
+        link.send_replace(true);
+        let of = |chat: &GroupChatDetail, operation: &str| {
+            chat.deliveries.iter().find(|d| d.operation == operation).map(|d| (d.status, d.words.clone()))
+        };
+        for operation in ["stop", "words"] {
+            loop {
+                if of(&chat.borrow_and_update(), operation).is_some_and(|d| d.0 != DeliveryStatus::Pending) {
+                    break;
+                }
+                pass(20).await;
+                let _ = timeout(Duration::from_millis(100), chat.changed()).await;
+            }
+        }
+        let saved = a.saved(&r);
+        assert_eq!(saved.rest.as_ref().map(|r| r.reason), Some(RestReason::Stopped));
+        assert!(saved.grant.is_none());
+        assert_eq!(of(&chat.borrow(), "words"), Some((DeliveryStatus::Failed, Some("You stopped the chat before this was sent.".into()))));
+        assert!(a.messages.try_recv().is_err());
+        // What you write now is new.
+        let body = json!({"operation":"more","text":"Go on.","groupChat":r});
+        request(b.group_chats.clone(), b.here(), &format!("kuvo/group_chats/{}/send", r.id), Some(body), 200).await;
+        a.take(LEAD).await;
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
 // It moved after the result, so the computer it's on now has never heard of that result.
 #[tokio::test]
 async fn work_goes_to_a_member_where_it_is_now() {
