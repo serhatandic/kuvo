@@ -354,7 +354,7 @@ fn another_computers_notes_are_saved_there_and_only_read_while_its_away(cx: &mut
     edit(cx, "memory/releases.md", "Ship on Tuesday.");
     local.bot_computer_away("bot_docs", Some(NOW - 60_000.));
     say_again(cx, &local, &page);
-    assert!(shown(cx, "bot-offline-line") && shown(cx, "bot-memory-field"));
+    assert!(shown(cx, "bot-standing-Read only until devbox is back") && shown(cx, "bot-memory-field"));
     click(cx, "bot-memory-save");
     assert_eq!(bodies(&owner, "PUT", route).len(), 1);
     // The other note is there to read, and can't be edited now.

@@ -15,6 +15,17 @@ pub(super) enum Tab {
     Settings,
 }
 
+impl Tab {
+    pub fn word(self) -> &'static str {
+        match self {
+            Tab::Work => "work",
+            Tab::Job => "job",
+            Tab::Memory => "memory",
+            Tab::Settings => "settings",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Overview {
     pub tab: Tab,
@@ -23,8 +34,12 @@ pub(super) struct Overview {
     pub reading: bool,
     /// Nobody answered: the read is taking too long, or its computer couldn't be reached.
     pub unanswered: bool,
+    /// The first read is taking longer than usual.
+    pub slow: bool,
     /// Try Again was pressed, and its answer isn't here yet.
     pub retrying: bool,
+    /// Its computer sleeps and nothing of the page was ever read here, so it was woken for it.
+    pub woken: bool,
     pub expanded: Vec<String>,
     pub confirm: Option<Cancel>,
     /// Each bot's notes, as last read.
@@ -33,8 +48,26 @@ pub(super) struct Overview {
     pub job: job::JobView,
 }
 
-/// How long a page that was never read may take before it says so. (One is read in under a second.)
-const UNANSWERED_AFTER: Duration = Duration::from_secs(15);
+/// How the computer a bot lives on stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Reach {
+    There,
+    /// A rented one on standby: a change wakes it.
+    Asleep,
+    Waking,
+    Updating,
+    Away,
+}
+
+/// A change on its way to a computer that's being woken for it.
+pub(super) type Waiting = Box<dyn FnOnce(&mut BotsView, &mut Context<BotsView>)>;
+
+/// How long a page that was never read may take before its computer is called slow, and how much
+/// longer before it's said not to answer. (One is read in under a second.)
+const SLOW_AFTER: Duration = Duration::from_secs(5);
+const UNANSWERED_AFTER: Duration = Duration::from_secs(10);
+/// How long a computer may take to wake. Its box gives up after as long.
+const WAKES_WITHIN: Duration = Duration::from_secs(120);
 /// How soon a computer that isn't reached yet (the app just opened, the Mac just woke) is asked
 /// again, while the page still says it's being read.
 const CONNECTING_AGAIN: Duration = Duration::from_secs(2);
@@ -48,6 +81,9 @@ impl BotsView {
         let changed = self.owner().is_some_and(|owner| self.sandbox_bots.get(&owner.id) != statuses.get(&owner.id));
         self.sandbox_bots = statuses;
         if changed {
+            if self.snapshot().is_none() {
+                self.read_overview(cx);
+            }
             self.rebuild(cx);
         }
     }
@@ -82,24 +118,135 @@ impl BotsView {
         section.partial.clone().or_else(|| section.note.clone()).filter(|_| section.failed.is_none())
     }
 
+    /// Whether it takes no change now.
     pub(super) fn read_only(&self) -> bool {
         matches!(self.shown, Shown::Elsewhere(_))
-            && self.owner().is_none_or(|o| o.away || o.updating || (!o.unfinished && self.snapshot().is_none()))
+            && self.owner().is_none_or(|owner| matches!(self.reach(), Reach::Away | Reach::Updating) || (!owner.unfinished && self.snapshot().is_none()))
     }
 
-    /// The one quiet line while its computer is away or updating. A slow or failed read while
-    /// connected says nothing here: only the box's own word that the computer is away counts.
-    pub(super) fn offline_line(&self) -> Option<String> {
-        let owner = self.owner().filter(|o| o.away || o.updating)?;
-        let name = computer_name(&owner.computer);
-        Some(if owner.updating {
-            format!("{name} is updating · changes wait until it’s back")
-        } else if let Some(seen) = owner.last_seen {
-            format!("{name} is offline since {} · changes wait until it’s back", crate::time::clock(seen))
-        } else {
-            format!("{name} is offline · changes wait until it’s back")
-        })
+    /// How the shown bot's computer stands. A slow or failed read while connected changes nothing
+    /// here: only the box's own word that the computer is away counts.
+    pub(super) fn reach(&self) -> Reach {
+        self.owner().map_or(Reach::There, |owner| self.reach_of(owner))
     }
+
+    fn reach_of(&self, owner: &Elsewhere) -> Reach {
+        if owner.updating {
+            return Reach::Updating;
+        }
+        if !owner.away {
+            return Reach::There;
+        }
+        match self.sandbox_bots.get(&owner.id) {
+            None => Reach::Away,
+            Some(status) if status.asleep && !self.waking.contains_key(&owner.computer_key) => Reach::Asleep,
+            Some(_) => Reach::Waking,
+        }
+    }
+
+    /// Whether nothing can be read from its computer now.
+    pub(super) fn unreached(&self) -> bool {
+        self.reach() != Reach::There
+    }
+
+    /// The computer it lives on, as it's named where a sentence starts.
+    fn its_computer(&self) -> String {
+        // (A computer's own name stays as it's written.)
+        match self.owner().map(|owner| owner.computer.as_str()) {
+            Some(name) if !name.trim().is_empty() => name.to_owned(),
+            Some(name) => capitalized(computer_name(name)),
+            None => capitalized(&self.this_box),
+        }
+    }
+
+    /// Its computer beside its name, with why it can't be asked now.
+    fn lives(&self, computer: &str) -> String {
+        let why = match (self.reach(), self.owner().and_then(|owner| owner.last_seen)) {
+            (Reach::There, _) => return computer.to_owned(),
+            (Reach::Asleep, _) => "asleep".to_owned(),
+            (Reach::Waking, _) => "waking up".to_owned(),
+            (Reach::Updating, _) => "updating".to_owned(),
+            (Reach::Away, Some(seen)) => format!("offline since {}", crate::time::when(seen, self.now())),
+            (Reach::Away, None) => "offline".to_owned(),
+        };
+        format!("{computer}, {why}")
+    }
+
+    /// What that means for the page, at the end of its tab line.
+    pub(super) fn standing(&self) -> Option<String> {
+        let here = self.snapshot().is_some() || self.kept_notes().is_some();
+        match self.reach() {
+            Reach::There => self.overview.slow.then(|| format!("{} is taking longer than usual", self.its_computer())),
+            Reach::Waking => Some(format!("Waking {}…", computer_name(&self.owner()?.computer))),
+            Reach::Asleep if here => Some(format!("Saving a change wakes {}", computer_name(&self.owner()?.computer))),
+            Reach::Updating | Reach::Away if here => Some(format!("Read only until {} is back", computer_name(&self.owner()?.computer))),
+            _ => None,
+        }
+    }
+
+    // MARK: Waking
+
+    /// Runs a change on the computer `bot` lives on, once that's awake. One that doesn't wake is
+    /// asked all the same: it fails as with any computer that's away, and what was written stays.
+    pub(super) fn run_awake<T: Send + 'static>(
+        &mut self,
+        bot: &str,
+        client: BoxClient,
+        name: String,
+        work: impl FnOnce(&BoxClient) -> T + Send + 'static,
+        then: impl FnOnce(&mut BotsView, T, &mut Context<BotsView>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let sleeps = |owner: &&Elsewhere| matches!(self.reach_of(owner), Reach::Asleep | Reach::Waking);
+        let Some(computer) = self.listed_there(bot).filter(sleeps).map(|owner| owner.computer_key.clone()) else {
+            return self.run_on(client, name, work, then, cx);
+        };
+        self.wake(&computer, cx);
+        if let Some(waiting) = self.waking.get_mut(&computer) {
+            waiting.push(Box::new(move |this, cx| this.run_on(client, name, work, then, cx)));
+        }
+    }
+
+    /// Asks for a sleeping computer to be woken. The bots' list says once it's back.
+    fn wake(&mut self, computer: &str, cx: &mut Context<Self>) {
+        if self.waking.contains_key(computer) {
+            return;
+        }
+        self.waking.insert(computer.to_owned(), Vec::new());
+        let (client, key) = (self.client.clone(), computer.to_owned());
+        let task = cx.spawn(async move |this, cx| {
+            let asked = key.clone();
+            let accepted = cx.background_executor().spawn(async move { client.connect_computer(&asked) }).await;
+            if accepted.is_ok() {
+                cx.background_executor().timer(WAKES_WITHIN).await;
+            }
+            this.update(cx, |this, cx| {
+                this.woke(&key, cx);
+                this.rebuild(cx);
+            })
+            .ok();
+        });
+        self.tasks.insert(format!("wake/{computer}"), task);
+    }
+
+    /// It's back, or it didn't wake: what waited for it goes.
+    fn woke(&mut self, computer: &str, cx: &mut Context<Self>) {
+        self.tasks.remove(&format!("wake/{computer}"));
+        for send in self.waking.remove(computer).unwrap_or_default() {
+            send(self, cx);
+        }
+    }
+
+    /// The bots' list changed: sends what waited for a computer that's back.
+    pub(super) fn send_to_woken(&mut self, cx: &mut Context<Self>) {
+        let back = |computer: &&String| self.bots().is_some_and(|said| said.elsewhere.iter().any(|bot| &&bot.computer_key == computer && !bot.away && !bot.updating));
+        let woken: Vec<String> = self.waking.keys().filter(back).cloned().collect();
+        for computer in woken {
+            self.woke(&computer, cx);
+        }
+    }
+
+    // MARK: Reading
 
     pub(super) fn computer(&self, bot: &Bot) -> String {
         self.owner()
@@ -124,7 +271,7 @@ impl BotsView {
     /// The first answer can arrive after the reconnect event, or without a
     /// change in reachability. Only a visible partial heading renews this timer.
     pub(super) fn follow_partial(&mut self, cx: &mut Context<Self>) {
-        if !self.live || self.overview.reading || self.tasks.contains_key("partial-page") || self.offline_line().is_some() {
+        if !self.live || self.overview.reading || self.tasks.contains_key("partial-page") || self.unreached() {
             return;
         }
         let key = self.page_key();
@@ -132,7 +279,7 @@ impl BotsView {
             cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
             this.update(cx, |this, cx| {
                 this.tasks.remove("partial-page");
-                if key == this.page_key() && this.partial_page() && this.offline_line().is_none() {
+                if key == this.page_key() && this.partial_page() && !this.unreached() {
                     this.read_overview(cx);
                 }
             }).ok();
@@ -140,25 +287,32 @@ impl BotsView {
         self.tasks.insert("partial-page".into(), task);
     }
 
-    /// Why the page can't be shown, where it was never read. What's known of the bot stays over it.
-    pub(super) fn page_trouble(&self) -> Option<Item> {
+    /// Why the page can't be shown, where it was never read.
+    pub(super) fn page_trouble(&self) -> Option<String> {
         if self.snapshot().is_some() {
             return None;
         }
-        // (A computer's own name stays as it's written.)
-        let computer = match self.owner().map(|owner| owner.computer.as_str()) {
-            Some(name) if !name.trim().is_empty() => name.to_owned(),
-            Some(name) => capitalized(computer_name(name)),
-            None => capitalized(&self.this_box),
-        };
-        let words = if self.overview.unanswered {
-            format!("{computer} isn’t answering. Kuvo keeps trying.")
+        let computer = self.its_computer();
+        if self.reach() == Reach::Asleep && self.overview.woken {
+            Some(format!("{computer} didn’t wake up."))
+        } else if self.overview.unanswered {
+            Some(format!("{computer} isn’t answering. Kuvo keeps trying."))
         } else if self.overview.failed {
-            format!("{computer} couldn’t open this page. Kuvo keeps trying.")
+            Some(format!("{computer} couldn’t open this page. Kuvo keeps trying."))
         } else {
-            return None;
-        };
-        Some(Item::Failed { key: "page-failed".into(), words })
+            None
+        }
+    }
+
+    /// A tab whose words aren't here: why, or their shape while they come.
+    pub(super) fn unread(&self, tab: Tab) -> Item {
+        if matches!(self.reach(), Reach::Away | Reach::Updating) {
+            return Item::OutOfReach(tab);
+        }
+        match self.page_trouble() {
+            Some(words) => Item::NotRead { tab, words, retrying: self.overview.retrying },
+            None => Item::Loading(tab),
+        }
     }
 
     /// Forgets how the last read went, for a page that was never read: it's read anew.
@@ -170,19 +324,27 @@ impl BotsView {
     pub(super) fn stop_waiting(&mut self) {
         self.tasks.remove("page-wait");
         self.tasks.remove("page-again");
+        self.overview.slow = false;
     }
 
-    /// Says when nobody answers for a page that was never read. It's still waited for, and reads
-    /// made meanwhile (the bot's row changed) don't start the wait over.
+    /// Says when a page that was never read is slow to come, and when nobody answers for it. It's
+    /// still waited for, and reads made meanwhile (the bot's row changed) don't start the wait over.
     fn wait_for_page(&mut self, cx: &mut Context<Self>) {
-        if self.tasks.contains_key("page-wait") || self.snapshot().is_some() || self.offline_line().is_some() {
+        if self.tasks.contains_key("page-wait") || self.snapshot().is_some() {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SLOW_AFTER).await;
+            this.update(cx, |this, cx| {
+                this.overview.slow = !this.overview.unanswered;
+                this.rebuild(cx);
+            })
+            .ok();
             cx.background_executor().timer(UNANSWERED_AFTER).await;
             this.update(cx, |this, cx| {
                 this.tasks.remove("page-wait");
                 this.overview.unanswered = true;
+                this.overview.slow = false;
                 this.overview.retrying = false;
                 this.rebuild(cx);
             })
@@ -205,7 +367,7 @@ impl BotsView {
             cx.background_executor().timer(wait).await;
             this.update(cx, |this, cx| {
                 this.tasks.remove("page-again");
-                if this.snapshot().is_none() && this.offline_line().is_none() {
+                if this.snapshot().is_none() && !this.unreached() {
                     this.read_overview(cx);
                 }
             })
@@ -216,11 +378,27 @@ impl BotsView {
 
     pub(super) fn read_overview(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.page_key() else { return };
-        if self.offline_line().is_some() {
-            self.editor = None;
-        }
         self.tasks.remove("partial-page");
         self.tasks.remove("page-again");
+        if self.unreached() {
+            if self.read_only() {
+                self.editor = None;
+            }
+            // It's read once its computer is back. One that sleeps is woken only for a page that
+            // was never read here.
+            self.tasks.remove("read-page");
+            self.stop_waiting();
+            self.overview.reading = false;
+            self.overview.retrying = false;
+            if self.reach() == Reach::Asleep
+                && self.snapshot().is_none()
+                && !std::mem::replace(&mut self.overview.woken, true)
+                && let Some(computer) = self.owner().map(|owner| owner.computer_key.clone())
+            {
+                self.wake(&computer, cx);
+            }
+            return;
+        }
         self.overview.reading = true;
         self.wait_for_page(cx);
         cx.notify();
@@ -277,8 +455,9 @@ impl BotsView {
     }
 
     #[cfg(feature = "shots")]
-    pub fn show_bot_text(&mut self, memory: bool, cx: &mut Context<Self>) {
-        self.pick_tab(if memory { Tab::Memory } else { Tab::Job }, cx);
+    pub fn show_tab(&mut self, word: &str, cx: &mut Context<Self>) {
+        let tab = [Tab::Work, Tab::Job, Tab::Memory, Tab::Settings].into_iter().find(|tab| tab.word() == word).expect("one of its tabs");
+        self.pick_tab(tab, cx);
     }
 
     pub(super) fn pick_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -312,6 +491,7 @@ impl BotsView {
             _ => return,
         }
         if self.read_only()
+            || self.unreached()
             || !self
                 .snapshot()
                 .is_some_and(|page| page.sections.iter().any(|section| section.rows.contains(&row)))
@@ -358,13 +538,32 @@ impl BotsView {
         self.rebuild(cx);
     }
 
-    pub(super) fn overview_items(&self, bot: &Bot, cx: &App) -> Vec<Item> {
-        let mut items = vec![];
-        if let Some(line) = self.offline_line().filter(|_| !self.sandbox_bots.contains_key(&bot.id)) {
-            items.push(Item::Away(line));
+    /// What's over the page's tabs, for a bot as it's known here.
+    fn headed(&self, id: &str, name: &str, look: Option<Look>, job: &str, computer: &str) -> Item {
+        Item::Head(Box::new(Headed {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            look,
+            job: job.to_owned(),
+            lives: self.lives(computer),
+        }))
+    }
+
+    /// The page of a bot that nothing was read of yet but its row.
+    pub(super) fn unread_items(&self, there: &There, cx: &App) -> Vec<Item> {
+        let computer = computer_name(&there.computer);
+        let mut items = vec![self.headed(&there.id, &there.name, there.look.clone(), &there.job, computer), Item::Tabs];
+        items.extend(self.notices(&there.id));
+        match self.overview.tab {
+            Tab::Memory => items.extend(self.memory_items(cx)),
+            tab => items.push(self.unread(tab)),
         }
-        items.push(Item::Head(Box::new(bot.clone())));
-        items.push(Item::Tabs);
+        items.push(Item::End);
+        items
+    }
+
+    pub(super) fn overview_items(&self, bot: &Bot, cx: &App) -> Vec<Item> {
+        let mut items = vec![self.headed(&bot.id, &bot.name, Some(bot.look.clone()), &bot.job, &self.computer(bot)), Item::Tabs];
         items.extend(self.notices(&bot.id));
         match self.overview.tab {
             Tab::Settings => {
@@ -449,16 +648,10 @@ impl BotsView {
                             items.push(Item::Expand(section.id.clone(), label))
                         }
                     }
-                } else if self.overview.failed {
+                } else if self.overview.failed && self.owner().is_none() {
                     items.extend(self.legacy_sessions());
-                } else if let Some(trouble) = self.page_trouble() {
-                    items.push(trouble);
                 } else {
-                    items.push(Item::Note {
-                        key: "page-pending".into(),
-                        words: "Loading…".into(),
-                        busy: true,
-                    });
+                    items.push(self.unread(Tab::Work));
                 }
             }
         }

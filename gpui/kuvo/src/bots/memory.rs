@@ -295,7 +295,7 @@ impl BotsView {
     pub(super) fn read_notes(&mut self, cx: &mut Context<Self>) {
         self.tasks.remove("notes-again");
         let (Some(key), Some(session)) = (self.page_key(), self.shown_session()) else { return };
-        if self.offline_line().is_some() {
+        if self.unreached() {
             self.tasks.remove("read-notes");
             self.overview.memory.reading = false;
             return;
@@ -459,11 +459,21 @@ impl BotsView {
 
     /// What the tab shows, under its line.
     pub(super) fn memory_items(&self, cx: &App) -> Vec<Item> {
-        let (memory, away) = (&self.overview.memory, self.offline_line().is_some());
+        let (memory, away) = (&self.overview.memory, self.unreached());
         let Some(kept) = self.kept_notes() else {
+            let tab = overview::Tab::Memory;
             // (An older computer turns the first read down, and says them with the page beside it.)
-            let failed = memory.failed && (self.snapshot().is_some() || self.overview.failed);
-            return vec![if away { Item::NoNotes { away } } else if failed { Item::NotesFailed } else { Item::NotesLoading }];
+            return vec![if !away && memory.failed && self.snapshot().is_some() {
+                let words = match self.owner() {
+                    Some(owner) => format!("{} is connected but didn’t answer. Kuvo keeps trying.", computer_name(&owner.computer)),
+                    None => "Kuvo keeps trying.".to_owned(),
+                };
+                Item::NotRead { tab, words, retrying: memory.reading }
+            } else if !away && memory.reading && !self.overview.unanswered {
+                Item::Loading(tab)
+            } else {
+                self.unread(tab)
+            }];
         };
         let mut items = Vec::new();
         if !away && if kept.older { self.overview.failed } else { memory.failed } {
@@ -474,7 +484,7 @@ impl BotsView {
         }
         if kept.notes.is_empty() {
             if kept.failed.is_none() {
-                items.push(Item::NoNotes { away: false });
+                items.push(Item::NoNotes);
             }
             return items;
         }
@@ -584,9 +594,10 @@ impl BotsView {
         if let Some(text) = kept.texts.get(file) {
             return NoteBody::Read(text.revision.clone());
         }
-        if self.offline_line().is_some() {
+        if self.unreached() {
             let computer = self.owner().map(|owner| computer_name(&owner.computer).to_owned()).unwrap_or_default();
-            return NoteBody::Away(format!("The rest of this note is on {computer}. It shows when that’s back."));
+            let back = if self.reach() == overview::Reach::Away { "back" } else { "awake" };
+            return NoteBody::Away(format!("The rest of this note is on {computer}. It shows when that’s {back}."));
         }
         let failed = if kept.older { self.overview.failed } else { self.overview.memory.failed };
         if failed { NoteBody::Away("Couldn’t read the rest of this note. Kuvo tries again by itself.".into()) } else { NoteBody::Coming }
@@ -769,7 +780,9 @@ impl BotsView {
         draft.lock(true, cx);
         let busy = format!("{bot}/memory");
         self.set_busy(&busy, "Saving…");
-        self.run_on(
+        let there = bot.clone();
+        self.run_awake(
+            &there,
             self.owner_client(),
             busy.clone(),
             move |client| {

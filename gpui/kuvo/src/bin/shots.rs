@@ -1162,6 +1162,41 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-describe-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
     Screen { slug: "bot-new-refused", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_refused) },
     Screen { slug: "bot-rename", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_rename) },
+    // A bot's page while its computer is slow, silent, away, or asleep and woken (`bot_on_devbox_states`).
+    Screen { slug: "bot-on-devbox-work-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox_held) },
+    Screen { slug: "bot-on-devbox-work-slow", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox_held) },
+    Screen { slug: "bot-on-devbox-work-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-work-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-work-away-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-work-asleep", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-work-waking-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-work-unwoken-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-job-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox_held) },
+    Screen { slug: "bot-on-devbox-job-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-job-away-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-job-asleep", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-job-waking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-job-unwoken", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-memory-slow", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox_held) },
+    Screen { slug: "bot-on-devbox-memory-asleep", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-memory-waking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-memory-unwoken", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-memory-away-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-settings-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox_held) },
+    Screen { slug: "bot-on-devbox-settings-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-settings-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-settings-away-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-settings-asleep", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-work-loading-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox_held) },
+    Screen { slug: "bot-on-devbox-work-slow-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox_held) },
+    Screen { slug: "bot-on-devbox-work-failed-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-work-away-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-work-away-none-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-job-asleep-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-job-waking-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-memory-asleep-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-memory-waking-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-settings-away-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
     // Job: read, written on, and what can become of a change (`bot_job_states`).
     Screen { slug: "bot-job", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-scrolled", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
@@ -2788,7 +2823,7 @@ fn bot_memory_states(page: &gpui::Entity<BotsView>, stand_in: &StandIn, state: &
         if state == "away-none" {
             away(page, cx);
         }
-        page.show_bot_text(true, cx);
+        page.show_tab("memory", cx);
         match state {
             "open" | "scrolled" | "away" | "stale" | "text-coming" | "older" => {
                 page.toggle_note(if state == "scrolled" { "MEMORY.md" } else { PHONE }, cx);
@@ -2797,14 +2832,14 @@ fn bot_memory_states(page: &gpui::Entity<BotsView>, stand_in: &StandIn, state: &
                 }
                 if state == "stale" {
                     stand_in.bot_notes_readable(false);
-                    page.show_bot_text(true, cx);
+                    page.show_tab("memory", cx);
                 }
             }
             "edit" | "draft" | "conflict" | "removed" | "discarded" | "lost" => {
                 page.edit_note(PHONE, cx);
                 page.write_note(MINE, cx);
                 match state {
-                    "draft" => page.show_bot_text(true, cx),
+                    "draft" => page.show_tab("memory", cx),
                     "conflict" => {
                         stand_in.write_bot_note("bot_mira", PHONE, THEIRS, 0.);
                         page.save_note(cx);
@@ -2834,7 +2869,7 @@ fn job_state(slug: &str) -> &str {
 }
 fn bot_job(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_memory(workspace, window, cx);
-    bots_page(workspace, cx).update(cx, |page, cx| page.show_bot_text(false, cx));
+    bots_page(workspace, cx).update(cx, |page, cx| page.show_tab("job", cx));
 }
 /// The bots' stand-in for each of Job's screens, before the window opens.
 fn bot_job_setup(stand_in: &StandIn, state: &str) {
@@ -2862,7 +2897,7 @@ fn bot_job_states(page: &gpui::Entity<BotsView>, stand_in: &StandIn, state: &str
         }
         match state {
             "scrolled" | "edit-scrolled" => page.scroll_page(px(420.)),
-            "draft" => page.show_bot_text(false, cx),
+            "draft" => page.show_tab("job", cx),
             "saving" => {
                 std::mem::forget(page.hold_read("bot_mira/profile"));
                 page.save_job(cx);
@@ -2876,6 +2911,80 @@ fn bot_job_states(page: &gpui::Entity<BotsView>, stand_in: &StandIn, state: &str
         }
         cx.notify();
     });
+}
+/// The tab, and how its computer stands.
+fn on_devbox(slug: &str) -> (&str, &str) {
+    slug.trim_start_matches("bot-on-devbox-").trim_end_matches("-narrow").split_once('-').expect("a tab and a state")
+}
+fn bot_on_devbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_memory(workspace, window, cx);
+}
+/// The same, its page still on its way.
+fn bot_on_devbox_held(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bots_page(workspace, cx).update(cx, |page, _| {
+        std::mem::forget(page.hold_read("read-page"));
+        std::mem::forget(page.hold_read("read-notes"));
+    });
+    bot_memory(workspace, window, cx);
+}
+fn devbox_away(stand_in: &StandIn, asleep: bool) {
+    use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+    if asleep {
+        let mut sandbox = Sandbox::new("devbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z").saying(
+            serde_json::json!({ "standby": { "words": "Standby · wakes automatically" }, "botStatus": { "asleep": true, "words": "Asleep on devbox" } }),
+            serde_json::json!({ "reach": "away", "title": "Available" }),
+        );
+        sandbox.key = Some("key_devbox".into());
+        stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+    }
+    stand_in.peer_box("key_devbox").expect("devbox").set_down(true);
+    stand_in.bot_computer_away("bot_mira", Some(NOW - 3. * 3_600_000.));
+}
+fn bot_on_devbox_setup(stand_in: &StandIn, state: &str) {
+    let owner = mira_on_devbox(stand_in);
+    owner.shop_job("bot_mira");
+    owner.shop_notes("bot_mira");
+    let session = |id: &str, title: &str, state: &str, ago: f64| serde_json::json!({ "session": id, "title": title, "folder": "/home/sam/website", "project": "website", "state": state, "started": NOW - ago * 60_000. });
+    owner.set_bot_work("bot_mira", vec![
+        session("ses_shop_1", "Which hero photo for the winter sale?", "asking", 24.),
+        session("ses_shop_2", "Move posts 15 to 22 to the new editor", "working", 65.),
+        session("ses_shop_3", "Check the site on a phone and a wide window", "finished", 480.),
+        session("ses_shop_4", "Shorter words on the class page", "finished", 1500.),
+    ]);
+    match state {
+        "failed" => owner.bots_readable(false),
+        "away-none" => devbox_away(stand_in, false),
+        "waking-none" | "unwoken-none" => devbox_away(stand_in, true),
+        _ => {}
+    }
+}
+/// The page once its computer went, and what was saved to it then.
+fn bot_on_devbox_states(workspace: &mut Workspace, stand_in: &StandIn, slug: &str, cx: &mut Context<Workspace>) {
+    let (tab, state) = on_devbox(slug);
+    let page = bots_page(workspace, cx);
+    page.update(cx, |page, cx| page.show_tab(tab, cx));
+    if matches!(state, "away" | "asleep" | "waking" | "unwoken") {
+        devbox_away(stand_in, state != "away");
+        workspace.read_bots_at_once(cx);
+        workspace.read_at_once(cx);
+    }
+}
+/// What's saved to it once the page heard that it sleeps.
+fn bot_on_devbox_saves(workspace: &Workspace, slug: &str, cx: &mut Context<Workspace>) {
+    let (tab, state) = on_devbox(slug);
+    if matches!(state, "waking" | "unwoken") {
+        bots_page(workspace, cx).update(cx, |page, cx| {
+            if tab == "job" {
+                page.edit_job(cx);
+                page.job_fields().1.clone().update(cx, |field, cx| field.set_text("Look after the website of the shop: keep it working, keep it quick, and make it a little better every week. Sam decides what goes live.\n\n## What to ask first\n- Anything that goes live.\n- Anything that costs money, even a trial.", cx));
+                page.save_job(cx);
+            } else {
+                page.edit_note("memory/phone-first.md", cx);
+                page.write_note("Every picture of a change starts with the phone, then the wide window.\n\n**Why:** 78% of visits came from a phone in December.", cx);
+                page.save_note(cx);
+            }
+        });
+    }
 }
 fn bot_look(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bots(workspace, window, cx);
@@ -6344,6 +6453,7 @@ fn main() -> anyhow::Result<()> {
             },
             "thinking-replies" => thinking_replies(&stand_in),
             _ if screen.slug.starts_with("chief-") => chief_setup(&stand_in, screen.slug),
+            _ if screen.slug.starts_with("bot-on-devbox-") => bot_on_devbox_setup(&stand_in, on_devbox(screen.slug).1),
             _ if screen.slug.starts_with("bot-job") => bot_job_setup(&stand_in, job_state(screen.slug)),
             _ if screen.slug.starts_with("bot-memory") => bot_memory_setup(&stand_in, memory_state(screen.slug)),
             "tooltip-rail-dot" => stand_in.set_bot_now("bot_inbox", serde_json::json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. })),
@@ -8446,6 +8556,26 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
                 // (Loading shapes come late, so that a quick read never shows them.)
                 cx.advance_clock(std::time::Duration::from_millis(250));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
+            if screen.slug.starts_with("bot-on-devbox-") {
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| bot_on_devbox_states(workspace, &stand_in, screen.slug, cx));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| bot_on_devbox_saves(workspace, screen.slug, cx));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                cx.advance_clock(match on_devbox(screen.slug).1 {
+                    "slow" => std::time::Duration::from_secs(6),
+                    "unwoken" | "unwoken-none" => std::time::Duration::from_secs(121),
+                    _ => std::time::Duration::from_millis(250),
+                });
+                cx.run_until_parked();
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
             }

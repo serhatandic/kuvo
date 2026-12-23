@@ -1,24 +1,15 @@
 use super::*;
 use crate::dots::Dot;
-use crate::bots::overview::Tab;
+use crate::bots::{Headed, computer_name, overview::Tab};
+use kuvo_ui::{CouldntLoad, LoadingRows, LoadingText, RowShape};
 use kuvo_box::bots::PageRow;
 use kuvo_box::wakes::Cancel;
 
 impl BotsView {
-    pub(super) fn head(&mut self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn head(&mut self, bot: &Headed, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let offline = self.read_only();
-        let sandbox = self.sandbox_bots.get(&bot.id);
-        let last_seen = offline && sandbox.is_none();
-        let status = self.snapshot().and_then(|p| {
-            if let Some(status) = sandbox {
-                Some(status.words.clone())
-            } else if offline {
-                p.old_status.as_deref().map(|status| format!("Last seen: {}", status.replace(" previously", "")))
-            } else {
-                p.status.clone()
-            }
-        });
+        let there = !self.unreached();
+        let lives = format!("bot-lives-{}", bot.lives);
         let face = space::S8 + space::S6;
         let selector = if self.owner().is_some() {
             format!("elsewhere-head-{}", bot.id)
@@ -37,7 +28,7 @@ impl BotsView {
                     .flex_wrap()
                     .items_center()
                     .gap(space::S4)
-                    .child(self.avatar(&bot.id, Some(&bot.look), !offline, face, cx))
+                    .child(self.avatar(&bot.id, bot.look.as_ref(), there, face, cx))
                     .child(
                         div()
                             .flex_1()
@@ -61,10 +52,11 @@ impl BotsView {
                                     .child(Icon::new(IconName::Computer).size(IconSize::Nav).color(c.icon))
                                     .child(
                                         div()
+                                            .debug_selector(move || lives)
                                             .truncate()
                                             .text_ui(TypeSize::Small)
                                             .text_color(c.text_muted)
-                                            .child(self.computer(bot)),
+                                            .child(bot.lives.clone()),
                                     ),
                             )
                             .child(
@@ -73,19 +65,7 @@ impl BotsView {
                                     .text_ui(TypeSize::Body)
                                     .text_color(c.text_muted)
                                     .child(bot.job.clone()),
-                            )
-                            .children(status.map(|s| {
-                                div()
-                                    .debug_selector(|| if last_seen { "bot-header-last-seen".into() } else { "bot-header-status".into() })
-                                    .flex()
-                                    .items_center()
-                                    .flex_wrap()
-                                    .gap(space::S2)
-                                    .child(div().debug_selector({
-                                        let line = format!("bot-line-{s}");
-                                        move || line
-                                    }).text_ui(TypeSize::Small).text_color(c.text_muted).child(s))
-                            })),
+                            ),
                     )
                     .child(
                         div()
@@ -108,7 +88,7 @@ impl BotsView {
     pub(super) fn tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
         let end = match self.overview.tab {
             Tab::Job => self.job_end(cx),
-            _ => None,
+            _ => self.standing().map(|words| self.standing_words(words, cx)),
         };
         let tabs = [
             (Tab::Work, "bot-tab-work", "Work"),
@@ -128,10 +108,70 @@ impl BotsView {
             .flex()
             .items_end()
             .justify_between()
+            .gap(space::S4)
             .border_b_1()
             .border_color(cx.theme().colors.border)
-            .child(kuvo_ui::UnderlineTabs::new("bot-tabs").on_rule().tabs(tabs))
-            .children(end.map(|end| div().h_full().flex().items_center().child(end)))
+            .child(div().flex_none().child(kuvo_ui::UnderlineTabs::new("bot-tabs").on_rule().tabs(tabs)))
+            .children(end.map(|end| div().h_full().min_w_0().flex().items_center().child(end)))
+    }
+
+    /// Quiet words at the tab line's end.
+    pub(super) fn standing_words(&self, words: String, cx: &App) -> AnyElement {
+        let selector = format!("bot-standing-{words}");
+        // (On the tabs' own line of words, which stands a little lower than the middle.)
+        div().debug_selector(move || selector).pt(space::S1_5).min_w_0().truncate().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_faint).child(words).into_any_element()
+    }
+
+    // MARK: A tab that isn't here
+
+    /// The shape of what comes, under the headings it comes under.
+    pub(super) fn loading(&self, tab: Tab) -> AnyElement {
+        let rows = |id: &'static str, side, count| {
+            LoadingRows::new(id, "Loading", RowShape::new(side).spacing(RowSpacing::Dense).ruled().end(space::S8)).count(count)
+        };
+        let page = div().debug_selector(|| "page-loading".into());
+        match tab {
+            Tab::Memory => return self.notes_loading(),
+            Tab::Work => page
+                .child(ListHeader::new("work-loading-sessions", "Sessions"))
+                .child(rows("work-loading", space::S5, 4)),
+            Tab::Job => page
+                .pt(space::S5)
+                .max_w(READING_WIDTH)
+                .flex()
+                .flex_col()
+                .gap(space::S6)
+                .children(["job-loading-1", "job-loading-2", "job-loading-3"].map(|id| LoadingText::new(id, "Loading"))),
+            Tab::Settings => page.pt(space::S2).child(rows("settings-loading", px(0.), 5)),
+        }
+        .into_any_element()
+    }
+
+    /// It couldn't be read: why, and Try Again. It's also asked for again by itself.
+    pub(super) fn not_read(&mut self, tab: Tab, words: String, retrying: bool, cx: &mut Context<Self>) -> AnyElement {
+        let page = self.snapshot().is_none();
+        if page && !self.unreached() {
+            self.ask_again_later(cx);
+        }
+        let name = self.subject().map(|(_, name, _)| name).unwrap_or_default();
+        div()
+            .pt(space::S3)
+            .child(
+                CouldntLoad::new(if page { "page-failed" } else { "memory-failed" }, format!("Couldn’t read {name}’s {}", tab.word()))
+                    .then(words)
+                    .on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx)))
+                    .retrying(retrying)
+                    .like_rows(super::memory::shape()),
+            )
+            .into_any_element()
+    }
+
+    /// It's on a computer that can't be asked now, and was never read here.
+    pub(super) fn out_of_reach(&self, tab: Tab) -> AnyElement {
+        let name = self.subject().map(|(_, name, _)| name).unwrap_or_default();
+        let computer = self.owner().map(|owner| computer_name(&owner.computer).to_owned()).unwrap_or_default();
+        let (is, then) = if tab == Tab::Settings { ("are", "They show when that’s back.") } else { ("is", "It shows when that’s back.") };
+        Empty::new("page-away", format!("{name}’s {} {is} on {computer}", tab.word())).then(then).page().into_any_element()
     }
 
     /// Whether the tab line reached the page's top, and stays there over what's read.
@@ -171,7 +211,7 @@ impl BotsView {
             let trigger = Button::new("bot-add-source", picker.title.clone())
                 .icon(IconName::Plus)
                 .size(ButtonSize::Small)
-                .disabled(self.read_only() || picker.rows.is_empty());
+                .disabled(self.read_only() || self.unreached() || picker.rows.is_empty());
             if let Some(note) = &picker.note {
                 header = header.meta(note.clone());
             }
@@ -185,7 +225,7 @@ impl BotsView {
 
     pub(super) fn work_row(&self, row: PageRow, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let offline = self.read_only();
+        let offline = self.read_only() || self.unreached();
         let id = format!("work-{}", row.id);
         let mark_id = format!("work-{}-{}", row.kind, row.id);
         let mark = match row.kind.as_str() {

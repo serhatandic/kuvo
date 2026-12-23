@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
     prelude::FluentBuilder as _, px,
 };
-use kuvo_box::areas::{Bot, Look};
+use kuvo_box::areas::Look;
 use kuvo_box::bots::{WorkSession, WorkState};
 use kuvo_ui::{
     ActiveTheme, Empty, Icon, IconName, IconSize, ListHeader, ListRow, Notice, RowSpacing, StyledType, Tone as NoticeTone, TypeSize,
@@ -80,17 +80,13 @@ impl BotsView {
             Item::Title(title) => div().pt(space::S8).pb(space::S2).text_ui(TypeSize::Title).medium().text_color(c.text).child(title).into_any_element(),
             Item::Profile => div().pt(space::S5).child(self.profile_fields(None, cx)).into_any_element(),
             Item::Job(body) => self.job(body, cx),
-            Item::Away(line) => div()
-                .debug_selector(|| "bot-offline-line".into())
-                .pt(space::S4)
-                .child(crate::computers::joining::status_line("bots-offline", line, true, cx))
-                .into_any_element(),
             Item::NotesHeading { always, count } => self.notes_heading(always, count),
             Item::MemoryNote { note, open, draft, .. } => self.note_row(&note, open, draft, cx),
             Item::NoteBody { file, body } => self.note_text(&file, body, cx),
-            Item::NotesLoading => self.notes_loading(),
-            Item::NotesFailed => self.notes_failed(cx),
-            Item::NoNotes { away } => self.no_notes(away, cx),
+            Item::NoNotes => self.no_notes(cx),
+            Item::Loading(tab) => self.loading(tab),
+            Item::NotRead { tab, words, retrying } => self.not_read(tab, words, retrying, cx),
+            Item::OutOfReach(tab) => self.out_of_reach(tab),
             Item::Tabs => div().pt(OVER_TABS).child(self.tabs(cx)).into_any_element(),
             Item::Heading(id,title,note)=>self.heading(id,title,note,cx),
             Item::WorkRow(row,first,last)=>self.work_row(row,first,last,cx),
@@ -158,10 +154,6 @@ impl BotsView {
                     })))
                 .into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
-            Item::Failed { key, words } if key == "page-failed" => {
-                self.ask_again_later(cx);
-                kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx))).retrying(self.overview.retrying).into_any_element()
-            }
             Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx))).into_any_element(),
             Item::Empty { none } => self.empty(none, cx),
             Item::End => div().h(space::S10).into_any_element(),
@@ -309,7 +301,7 @@ impl BotsView {
         let Row { key, title, detail, control } = row;
         match control {
             Control::Delete => {
-                let ready = self.can_open_editor();
+                let ready = self.can_delete();
                 self.navigation_row(&key, "bot-delete-button", title, detail, None, false, (first, last), cx)
                     .when(ready, |row| row.tab_stop().opens(cx.listener(|this, _, _, cx| this.act(Act::Delete, cx))))
                     .into_any_element()
@@ -361,7 +353,7 @@ impl BotsView {
         let c = cx.theme().colors.clone();
         match control {
             Control::Delete => Button::new("bot-delete-button", "Delete…")
-                .disabled(!self.can_open_editor())
+                .disabled(!self.can_delete())
                 .on_click(cx.listener(|this, _, _, cx| this.act(Act::Delete, cx)))
                 .into_any_element(),
             Control::Text(words) => {

@@ -61,12 +61,13 @@ impl BotsView {
 
     /// The tab line's end: how the job stands, and what can be done with it.
     pub(super) fn job_end(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let end = div().flex().items_center().gap(space::S2);
+        let end = div().min_w_0().flex().items_center().gap(space::S2);
+        let standing = self.standing().map(|words| self.standing_words(words, cx));
         if self.overview.job.editing {
             let saving = self.job_saving();
             let held = self.read_only() || !self.job_changed() || self.bot().is_none_or(|bot| self.change_pending(&bot.id));
             return Some(
-                end.child(Button::new("bot-job-cancel", "Cancel").ghost().size(ButtonSize::Small).disabled(saving).on_click(cx.listener(|this, _, _, cx| this.cancel_job(cx))))
+                end.children(standing).child(Button::new("bot-job-cancel", "Cancel").ghost().size(ButtonSize::Small).disabled(saving).on_click(cx.listener(|this, _, _, cx| this.cancel_job(cx))))
                     .child(
                         Button::new("bot-job-save", "Save")
                             .primary()
@@ -78,13 +79,13 @@ impl BotsView {
                     .into_any_element(),
             );
         }
-        if self.job_body() == JobBody::None || !self.can_edit_job() {
-            return None;
+        if self.bot().is_none() || self.job_body() == JobBody::None || !self.can_edit_job() {
+            return standing.map(|words| end.child(words).into_any_element());
         }
         let draft = self.job_changed();
-        let said = if draft { Some("Unsaved changes".to_owned()) } else { self.job_since() }.map(|said| {
-            let selector = format!("bot-job-said-{said}");
-            div().debug_selector(move || selector).text_ui(TypeSize::Small).text_color(cx.theme().colors.text_faint).child(said)
+        let said = standing.or_else(|| {
+            let said = if draft { "Unsaved changes".to_owned() } else { self.job_since()? };
+            Some(self.standing_words(said, cx))
         });
         let edit = Button::new("bot-job-edit", if draft { "Continue" } else { "Edit" }).outlined().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.edit_job(cx)));
         Some(end.children(said).child(edit).into_any_element())

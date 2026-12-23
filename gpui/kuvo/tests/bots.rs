@@ -18,6 +18,9 @@ mod job;
 #[path = "bots/notes.rs"]
 mod notes;
 
+#[path = "bots/standing.rs"]
+mod standing;
+
 const NOW: f64 = 1_794_650_000_000.0;
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -1089,9 +1092,8 @@ fn the_page_reads_its_owner_and_keeps_the_last_read_without_editing_offline(cx:&
     let said=BoxClient::new(local.clone()).bots_said().unwrap();
     view.update(cx,|view,cx|view.set_said(kuvo::areas::Reading::Ready(said),cx));
     cx.run_until_parked();
-    assert!(shown(cx,"bot-offline-line") && !shown(cx,"bot-stale"));
+    assert!(shown(cx,"bot-standing-Read only until devbox is back"));
     assert!(shown(cx,"bot-job-line") && !shown(cx,"bot-model-menu"));
-    assert!(shown(cx,"bot-header-last-seen") && !shown(cx,"bot-header-status"));
     assert!(view.read_with(cx, |view, cx| {
         view.name_field().read(cx).is_read_only()
             && view.job_fields().0.read(cx).is_read_only()
@@ -1132,13 +1134,13 @@ fn a_slow_or_failed_read_while_connected_keeps_the_page_normal_and_editable(cx: 
     click(cx, "bot-tab-settings");
     let view = page(&workspace, cx);
     assert!(shown(cx, "bot-name-field") && shown(cx, "bot-model-menu"));
-    assert!(!shown(cx, "bot-offline-line") && !shown(cx, "bot-stale"));
+    assert!(!shown(cx, "bot-standing-Read only until devbox is back"));
 
     // Its computer is still connected to this box, but stops answering a read for now.
     owner.set_down(true);
     view.update(cx, |view, cx| view.read(cx));
     cx.run_until_parked();
-    assert!(!shown(cx, "bot-offline-line") && !shown(cx, "bot-stale"));
+    assert!(!shown(cx, "bot-standing-Read only until devbox is back"));
     assert!(shown(cx, "bot-name-field") && shown(cx, "bot-model-menu"));
     assert!(view.read_with(cx, |view, cx| {
         !view.name_field().read(cx).is_read_only()
@@ -1174,7 +1176,7 @@ fn an_offline_bot_page_keeps_its_last_copy_read_only_with_a_quiet_line_and_offli
     click(cx, "bot-chat-settings");
     click(cx, "bot-tab-settings");
     let view = page(&workspace, cx);
-    assert!(shown(cx, "bot-name-field") && !shown(cx, "bot-offline-line"));
+    assert!(shown(cx, "bot-name-field") && !shown(cx, "bot-standing-Read only until devbox is back"));
     assert!(!shown(cx, "bot-avatar-offline"));
 
     owner.set_down(true);
@@ -1183,8 +1185,7 @@ fn an_offline_bot_page_keeps_its_last_copy_read_only_with_a_quiet_line_and_offli
     area.update(cx, |area, cx| area.shown(cx));
     cx.run_until_parked();
 
-    assert!(shown(cx, "bot-offline-line") && !shown(cx, "bot-stale"));
-    assert!(shown(cx, "bot-header-last-seen") && !shown(cx, "bot-header-status"));
+    assert!(shown(cx, "bot-standing-Read only until devbox is back"));
     assert!(shown(cx, "bot-name-field") && shown(cx, "bot-job-line") && !shown(cx, "bot-job-details"));
     assert!(view.read_with(cx, |view, cx| {
         view.name_field().read(cx).is_read_only()
@@ -1555,14 +1556,14 @@ mod live {
     #[gpui::test]
     fn a_page_its_computer_cant_open_says_so_and_opens_by_itself_once_it_can(cx: &mut TestAppContext) {
         let (_local, owner, _page, _, cx) = docs_on_devbox(cx, false, |owner| owner.bots_readable(false));
-        assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "page-failed") && !shown(cx, "elsewhere-loading"));
+        assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "page-failed") && !shown(cx, "page-loading"));
         // Pressed while it still can't: the same line, with its button back.
         click(cx, "page-failed-retry");
         cx.run_until_parked();
         assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "page-failed-retry"));
         owner.bots_readable(true);
         pass(cx, 10);
-        assert!(shown(cx, "bot-tab-memory") && !shown(cx, "page-failed"));
+        assert!(shown(cx, "bot-section-sessions") && !shown(cx, "page-failed"));
         let reads = owner.seen_at("GET", DOCS_PAGE).len();
         pass(cx, 120);
         assert_eq!(owner.seen_at("GET", DOCS_PAGE).len(), reads, "a page that's there isn't asked for again");
@@ -1571,7 +1572,7 @@ mod live {
     #[gpui::test]
     fn a_page_nobody_answers_for_says_so_and_a_late_answer_still_opens_it(cx: &mut TestAppContext) {
         let (local, owner, page, release, cx) = docs_on_devbox(cx, true, |_| {});
-        assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "elsewhere-loading"));
+        assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "page-loading"));
         // A bot at work changes its row all the time: neither the read nor the wait starts over.
         let mut said = BoxClient::new(local.clone()).bots_said().unwrap();
         for step in 0..4 {
@@ -1581,27 +1582,36 @@ mod live {
             cx.run_until_parked();
         }
         assert_eq!(owner.seen_at("GET", DOCS_PAGE).len(), 1);
-        assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "page-failed-retry") && !shown(cx, "elsewhere-loading"));
+        assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "page-failed-retry") && !shown(cx, "page-loading"));
         drop(release);
         cx.run_until_parked();
-        assert!(shown(cx, "bot-tab-memory") && !shown(cx, "page-failed"));
+        assert!(shown(cx, "bot-section-sessions") && !shown(cx, "page-failed"));
     }
 
     #[gpui::test]
     fn a_page_that_never_comes_is_asked_for_again(cx: &mut TestAppContext) {
         let (_local, owner, page, release, cx) = docs_on_devbox(cx, true, |_| {});
-        pass(cx, 15);
-        assert!(shown(cx, "page-failed-retry"));
+        // It's called slow first, on every tab, with nothing else changed.
+        pass(cx, 5);
+        for tab in ["bot-tab-job", "bot-tab-settings", "bot-tab-memory", "bot-tab-work"] {
+            click(cx, tab);
+            assert!(shown(cx, "bot-standing-devbox is taking longer than usual") && !shown(cx, "page-failed"), "{tab}");
+        }
+        pass(cx, 10);
+        assert!(shown(cx, "page-failed-retry") && !shown(cx, "bot-standing-devbox is taking longer than usual"));
         // Try Again says it's at it, in place, until it's too long again.
         let again = page.update(cx, |page, _| page.hold_page_read());
         click(cx, "page-failed-retry");
         cx.run_until_parked();
-        assert!(shown(cx, "page-failed") && !shown(cx, "page-failed-retry"));
+        assert!(shown(cx, "page-failed"));
+        // (It turns where it was, and another press asks nothing more.)
+        click(cx, "page-failed-retry");
+        cx.run_until_parked();
         assert_eq!(owner.seen_at("GET", DOCS_PAGE).len(), 2);
         pass(cx, 15);
         assert!(shown(cx, "page-failed-retry"));
         pass(cx, 60);
-        assert!(shown(cx, "bot-tab-memory") && !shown(cx, "page-failed"));
+        assert!(shown(cx, "bot-section-sessions") && !shown(cx, "page-failed"));
         drop((release, again));
     }
 
@@ -1609,10 +1619,10 @@ mod live {
     fn a_computer_still_being_reached_isnt_called_silent_yet(cx: &mut TestAppContext) {
         let (_local, owner, page, _, cx) = docs_on_devbox(cx, false, |owner| owner.set_down(true));
         pass(cx, 4);
-        assert!(shown(cx, "elsewhere-loading") && !shown(cx, "page-failed"));
+        assert!(shown(cx, "page-loading") && !shown(cx, "page-failed") && !shown(cx, "bot-standing-devbox is taking longer than usual"));
         owner.set_down(false);
         pass(cx, 2);
-        assert!(shown(cx, "bot-tab-memory"));
+        assert!(shown(cx, "bot-section-sessions"));
         // One that stays silent is, and a bot opened after it starts afresh.
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
@@ -1628,7 +1638,7 @@ mod live {
         assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "page-failed-retry"));
         owner.set_down(false);
         pass(cx, 10);
-        assert!(shown(cx, "bot-tab-memory") && !shown(cx, "page-failed"));
+        assert!(shown(cx, "bot-section-sessions") && !shown(cx, "page-failed"));
     }
 
     #[gpui::test]
@@ -1638,7 +1648,7 @@ mod live {
                 "session":format!("ses_{n}"),"title":format!("Task {n}"),"folder":"/home/sam/docs","project":"/home/sam/docs","state":"finished","started":NOW - 60_000. * n as f64,
             })).collect());
         });
-        assert!(shown(cx, "bot-tab-memory") && shown(cx, "bot-section-sessions") && !shown(cx, "page-failed"));
+        assert!(shown(cx, "bot-section-sessions") && !shown(cx, "page-failed"));
     }
 
     #[gpui::test]
@@ -2118,7 +2128,7 @@ mod live {
             page.set_said(Reading::Ready(said), cx);
         });
         cx.run_until_parked();
-        assert!(shown(cx, "bot-offline-line"));
+        assert!(shown(cx, "bot-standing-Read only until devbox is back"));
         assert!(shown(cx, "bot-job-line"));
         assert!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).is_read_only()));
         assert!(shown(cx, "bot-edit-error"));
@@ -2170,7 +2180,7 @@ mod live {
             page.set_said(Reading::Ready(said), cx);
         });
         cx.run_until_parked();
-        assert!(shown(cx, "bot-offline-line"));
+        assert!(shown(cx, "bot-standing-Read only until devbox is back"));
         assert!(shown(cx, "bot-job-line"));
         assert!(page.read_with(cx, |page, cx| page.job_fields().0.read(cx).is_read_only()));
         local.bot_computer_away("bot_docs", None);
@@ -2179,7 +2189,7 @@ mod live {
             page.set_said(Reading::Ready(said), cx);
         });
         cx.run_until_parked();
-        assert!(!shown(cx, "bot-offline-line"));
+        assert!(!shown(cx, "bot-standing-Read only until devbox is back"));
         assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), vec![json!({"name":"Docs Two"})]);
         assert!(local.seen_at("PATCH", "kuvo/bots/bot_docs").is_empty());
         assert!(shown(cx, "bot-job-line"));

@@ -976,8 +976,6 @@ mod tests {
 pub struct BotPage {
     pub bot: Bot,
     pub sections: Vec<PageSection>,
-    pub status: Option<String>,
-    pub old_status: Option<String>,
     /// When its job was last changed (ms), where its computer still knows.
     pub job_changed: Option<f64>,
     /// Who wrote its job, where that's Kuvo ("kuvo") and nobody changed it since.

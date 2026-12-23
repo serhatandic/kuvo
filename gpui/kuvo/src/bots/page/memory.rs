@@ -1,13 +1,13 @@
 //! Memory: a bot's notes as rows that open in place, each to read, and one to edit.
 use super::*;
-use crate::bots::{computer_name, memory::{MemoryDraft, NoteBody, Toasted}};
+use crate::bots::{computer_name, overview::Reach, memory::{MemoryDraft, NoteBody, Toasted}};
 use kuvo_box::bot_memory::Note;
-use kuvo_ui::{CouldntLoad, LoadingRows, LoadingText, RowShape, Toast, markdown::{Markdown, Selectable}};
+use kuvo_ui::{LoadingRows, LoadingText, RowShape, Toast, markdown::{Markdown, Selectable}};
 
 /// The most lines a note's row says of it.
 const GIST_LINES: usize = 2;
 
-fn shape() -> RowShape {
+pub(super) fn shape() -> RowShape {
     RowShape::new(px(0.)).spacing(RowSpacing::Dense).ruled().end(space::S8)
 }
 
@@ -33,30 +33,9 @@ impl BotsView {
             .into_any_element()
     }
 
-    pub(super) fn notes_failed(&self, cx: &mut Context<Self>) -> AnyElement {
-        let name = self.bot().map(|bot| bot.name.clone()).unwrap_or_default();
-        let then = match self.owner() {
-            Some(owner) => format!("{} is connected but didn’t answer. Kuvo tries again by itself.", computer_name(&owner.computer)),
-            None => "Kuvo tries again by itself.".to_owned(),
-        };
-        div()
-            .pt(space::S3)
-            .child(
-                CouldntLoad::new("memory-failed", format!("Couldn’t read {name}’s memory"))
-                    .then(then)
-                    .on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx)))
-                    .retrying(self.overview.memory.reading)
-                    .like_rows(shape()),
-            )
-            .into_any_element()
-    }
-
-    /// No notes: none written yet, or (`away`) none here to show while its computer is away.
-    pub(super) fn no_notes(&self, away: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// None written yet.
+    pub(super) fn no_notes(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(bot) = self.bot() else { return div().into_any_element() };
-        if away {
-            return Empty::new("memory-away", format!("{}’s memory is on {}", bot.name, computer_name(&self.computer(bot)))).then("It shows when that’s back.").page().into_any_element();
-        }
         let (id, session) = (bot.id.clone(), bot.session.clone());
         Empty::new("memory-empty", "Nothing yet")
             .then(format!("{} writes down here what it should still know next time: how you like things done, how something is set up, where work stands. You can change or remove any of it.", bot.name))
@@ -303,10 +282,15 @@ impl BotsView {
         }
         if draft.lost {
             let computer = computer_name(&self.computer(bot)).to_owned();
+            let (title, then) = if self.reach() == Reach::Asleep {
+                (format!("{computer} didn’t wake up, so this isn’t saved"), "Save to try again.")
+            } else {
+                (format!("{computer} went offline before this was saved"), "Save them when it’s back.")
+            };
             return Some(
-                Notice::inline("bot-memory-lost", NoticeTone::Info, format!("{computer} went offline before this was saved"))
+                Notice::inline("bot-memory-lost", NoticeTone::Info, title)
                     .leading(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.icon))
-                    .detail(format!("Your words are kept on {}. Save them when it’s back.", crate::launch::HERE_IN_WORDS))
+                    .detail(format!("Your words are kept on {}. {then}", crate::launch::HERE_IN_WORDS))
                     .callout()
                     .into_any_element(),
             );

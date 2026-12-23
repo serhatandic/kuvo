@@ -176,27 +176,38 @@ pub(crate) fn session_line(project: &str, state: WorkState) -> (String, Option<s
     (line, (state == WorkState::Asking).then(|| start..start + words.len()))
 }
 
+/// Who a page is about, over its tabs.
+#[derive(Clone, Debug, PartialEq)]
+struct Headed {
+    id: String,
+    name: String,
+    look: Option<Look>,
+    /// What it does, in a few words.
+    job: String,
+    /// Its computer, and why that can't be asked now.
+    lives: String,
+}
+
 /// One of the page list's items.
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
     Profile,
-    /// One quiet clock line near the top while its computer is away, with the last copy shown.
-    Away(String),
     Heading(String, String, Option<String>),
     Job(job::JobBody),
     NotesHeading { always: bool, count: usize },
     MemoryNote { note: Box<kuvo_box::bot_memory::Note>, open: bool, editing: bool, draft: bool },
     /// What's under an open note's title.
     NoteBody { file: String, body: memory::NoteBody },
-    NotesLoading,
-    NotesFailed,
-    /// `away`: they're on a computer that can't be asked now.
-    NoNotes { away: bool },
+    NoNotes,
+    /// A tab that isn't here: on its way, not to be had (why, and Try Again), or on a computer that
+    /// can't be asked now.
+    Loading(overview::Tab),
+    NotRead { tab: overview::Tab, words: String, retrying: bool },
+    OutOfReach(overview::Tab),
     WorkRow(kuvo_box::bots::PageRow, bool, bool),
     Expand(String,String),
     Title(String),
-    /// The bot’s avatar and profile fields.
-    Head(Box<Bot>),
+    Head(Box<Headed>),
     Tabs,
     /// A bot that lives elsewhere: what's known of it here.
     ElsewhereHead { key: String, name: String, look: Option<Look>, line: String, editable: bool },
@@ -383,6 +394,8 @@ pub struct BotsView {
     shown: Shown,
     overview: overview::Overview,
     sandbox_bots: crate::bot_face::SandboxBots,
+    /// The computers being woken, by their keys, and what's sent once each is back.
+    waking: HashMap<String, Vec<overview::Waiting>>,
     /// Sessions from a computer that predates the full page.
     work: Reading<Work>,
     all_sessions: bool,
@@ -519,6 +532,7 @@ impl BotsView {
             shown: Shown::Nothing,
             overview: overview::Overview::default(),
             sandbox_bots: Default::default(),
+            waking: Default::default(),
             work: Reading::NotYet,
             all_sessions: false,
             templates: Reading::NotYet,
@@ -681,7 +695,7 @@ impl BotsView {
     /// The box's bots, as the sidebar read them.
     pub fn set_said(&mut self, said: Reading<BotsSaid>, cx: &mut Context<Self>) {
         if self.said != said {
-            let (before, session, away) = (self.owner().cloned(), self.shown_session(), self.offline_line().is_some());
+            let (before, session, away) = (self.owner().cloned(), self.shown_session(), self.unreached());
             self.said = said;
             if matches!(self.shown, Shown::Elsewhere(_)) && before.as_ref() != self.owner() {
                 // Its computer went or came back: what an earlier read came to says nothing now.
@@ -705,9 +719,10 @@ impl BotsView {
             } else if matches!(self.shown, Shown::Bot(_)) && !self.overview.reading && self.job_elsewhere() {
                 self.read_overview(cx);
             }
-            if away && self.offline_line().is_none() {
+            if away && !self.unreached() {
                 self.notes_back();
             }
+            self.send_to_woken(cx);
             // A bot that disappeared from the list can no longer be edited.
             if matches!(self.shown, Shown::Bot(_) | Shown::Elsewhere(_)) && self.subject().is_none() && self.editor.is_some() && !self.saving {
                 self.editor = None;
@@ -788,7 +803,7 @@ impl BotsView {
     /// A bot's page needs what's offered only in its Settings, and once.
     fn need_offers(&mut self, cx: &mut Context<Self>) {
         let here = matches!((&self.templates, &self.offered), (Reading::Ready(_), Reading::Ready(_)));
-        if self.overview.tab == overview::Tab::Settings && !here {
+        if self.overview.tab == overview::Tab::Settings && !here && !self.unreached() {
             self.read_offers(cx);
         }
     }
@@ -1181,8 +1196,7 @@ impl BotsView {
     /// What's held for `bot` on another computer, and what one refused of it, as the box says them.
     fn notices(&self, bot: &str) -> Vec<Item> {
         let mut items = Vec::new();
-        let offline = self.offline_line().is_some();
-        if offline && self.profiles.get(bot).is_some_and(|fields| fields.iter().any(|field| {
+        if matches!(self.reach(), overview::Reach::Away | overview::Reach::Updating) && self.profiles.get(bot).is_some_and(|fields| fields.iter().any(|field| {
             field.generation != field.clean_generation
                 && field.pending.as_ref().is_none_or(|save| save.generation != field.generation)
         })) {
@@ -1232,6 +1246,7 @@ impl BotsView {
     fn personality_row(&self, bot: &Bot) -> Row {
         let (name, description) = match (&self.templates, &bot.personality) {
             (_, None) => (OWN_WAY.into(), OWN_WAY_DESCRIPTION.into()),
+            (Reading::NotYet, Some(_)) if self.unreached() => (String::new(), format!("Its name shows when {} is back.", computer_name(&self.computer(bot)))),
             (Reading::NotYet, Some(_)) => ("Loading personality…".into(), String::new()),
             (Reading::Failed(_), Some(_)) => ("Personality unavailable".into(), String::new()),
             (Reading::Ready(templates), Some(id)) => templates.personalities.iter()
@@ -1266,7 +1281,7 @@ impl BotsView {
             Some(words) => Control::Busy(words.to_owned()),
             None => control,
         };
-        let locked = self.read_only() || self.editor.is_some() || self.change_pending(&bot.id);
+        let locked = self.read_only() || self.unreached() || self.editor.is_some() || self.change_pending(&bot.id);
         // (In its box's words, once that has read its provider's models.)
         let model_label = bot.model_words.clone().unwrap_or_else(|| match &bot.model {
             // COMPAT(2027-03-11): a box from before `modelWords` leaves it out. Goes with the app's other old-box fallbacks.
@@ -1279,6 +1294,7 @@ impl BotsView {
         });
         // Its model, among those the box offers.
         let model = match (&self.offered, &bot.model) {
+            (Reading::NotYet, _) if self.unreached() => Control::Text(model_label),
             (Reading::NotYet, _) => Control::Busy("Loading…".into()),
             (Reading::Ready(_), _) if locked => Control::Text(model_label),
             (Reading::Ready(_), model) => Control::Model { shown: model_label, current: model.clone(), new: None },
@@ -1308,31 +1324,18 @@ impl BotsView {
         if there.unfinished && there.listed {
             return self.unfinished_items(id, &there.name, there.look.clone(), &computer);
         }
-        let offline = self.offline_line();
-        let sandbox = self.sandbox_bots.get(id);
-        let mut items = Vec::new();
-        if let Some(words) = &offline && sandbox.is_none() {
-            items.push(Item::Away(words.clone()));
+        if there.listed {
+            return self.unread_items(&there, cx);
         }
-        items.push(Item::ElsewhereHead {
+        let mut items = vec![Item::ElsewhereHead {
             key: id.to_owned(),
             name: there.name.clone(),
             look: there.look.clone(),
             editable: false,
-            line: match sandbox {
-                Some(status) => status.words.clone(),
-                None if there.job.is_empty() => format!("Lives on {computer}"),
-                None => format!("{} · Lives on {computer}", there.job),
-            },
-        });
+            line: if there.job.is_empty() { format!("Lives on {computer}") } else { format!("{} · Lives on {computer}", there.job) },
+        }];
         items.extend(self.notices(id));
-        if there.listed {
-            if offline.is_none() {
-                items.push(self.page_trouble().unwrap_or_else(|| Item::Note { key: "elsewhere-loading".into(), words: format!("Reading from {computer}…"), busy: true }));
-            }
-        } else {
-            items.push(Item::Note { key: "elsewhere-note".into(), words: format!("{computer} hasn’t told {} about this bot.", self.this_box), busy: false });
-        }
+        items.push(Item::Note { key: "elsewhere-note".into(), words: format!("{computer} hasn’t told {} about this bot.", self.this_box), busy: false });
         items.push(Item::End);
         items
     }
@@ -1529,9 +1532,7 @@ impl BotsView {
         if self.client.gate().is_held() && matches!(act, Act::New | Act::Create) {
             return;
         }
-        if matches!(act, Act::EditLook | Act::EditPersonality | Act::Delete)
-            && !self.can_open_editor()
-        {
+        if matches!(act, Act::EditLook | Act::EditPersonality) && !self.can_open_editor() || act == Act::Delete && !self.can_delete() {
             return;
         }
         // Replies carry the whole bot. Let one settings change finish before sending another.
@@ -1540,7 +1541,9 @@ impl BotsView {
                 return;
             }
         }
-        if self.read_only() && matches!(act, Act::SetModel(_) | Act::SetPersonality(_) | Act::SetEffort(_) | Act::Rename){return}
+        if self.unreached() && matches!(act, Act::SetModel(_) | Act::SetPersonality(_) | Act::SetEffort(_)) || self.read_only() && act == Act::Rename {
+            return;
+        }
         match act {
             Act::Source(row)=>self.page_action(row,cx),
             Act::Chat => {
@@ -1616,6 +1619,7 @@ impl BotsView {
             // (Its area reads the list and this page again.)
             Act::TryAgain => {
                 self.overview.retrying = self.page_trouble().is_some();
+                self.overview.woken = false;
                 self.stop_waiting();
                 self.read(cx);
                 cx.emit(BotsEvent::Changed);
@@ -1630,7 +1634,12 @@ impl BotsView {
         self.templates()?.personalities.iter().find(|choice| choice.custom && &choice.id == id)
     }
 
+    /// Whether its look or personality can be picked now, from what its computer offers.
     fn can_open_editor(&self) -> bool {
+        !self.unreached() && self.can_delete()
+    }
+
+    fn can_delete(&self) -> bool {
         !self.read_only() && self.editor.is_none() && self.subject().is_some_and(|(id, ..)| !self.change_pending(&id))
     }
 
@@ -1733,7 +1742,7 @@ impl BotsView {
             [Some(name), None, None]
         };
         let known = self.bots().is_some_and(|list| !list.held_unsaid);
-        let confirmed = known && self.bot().is_some() && !self.read_only()
+        let confirmed = known && self.bot().is_some() && !self.read_only() && !self.unreached()
             && (self.owner().is_none() || (!self.overview.reading && !self.overview.failed));
         // What the box holds for the bot's computer, field by field; none while its list isn't
         // known, so nothing is concluded from a list that hasn't come.
@@ -1915,13 +1924,13 @@ impl BotsView {
         if matches!(self.said, Reading::NotYet) {
             return;
         }
-        let offline_line = self.offline_line();
+        let asleep = self.sandbox_bots.clone();
         for (id, fields) in &mut self.profiles {
             for (field, state) in ProfileField::ALL.into_iter().zip(fields) {
                 let Some(owner) = state.queued.as_ref().and_then(|save| save.owner.as_ref()) else { continue };
-                let offline = self.profile_shown.as_ref() == Some(id) && offline_line.is_some();
-                if !offline && matches!(&self.said, Reading::Ready(list) if list.elsewhere.iter().any(|bot|
-                    &bot.id == id && &bot.computer_key == owner && !bot.unlisted && !bot.away && !bot.updating))
+                // (One that sleeps is woken for it.)
+                if matches!(&self.said, Reading::Ready(list) if list.elsewhere.iter().any(|bot|
+                    &bot.id == id && &bot.computer_key == owner && !bot.unlisted && (!bot.away || asleep.contains_key(id)) && !bot.updating))
                 {
                     continue;
                 }
@@ -1967,7 +1976,7 @@ impl BotsView {
             Some(owner) => (self.client.peer_for_owner(&owner.computer_key, &owner.computer), owner.computer_key.clone()),
             None => (self.client.clone(), String::new()),
         };
-        self.run_on(client,key.clone(), move |client| client.change_bot(&target, &change), move |this, outcome, cx| {
+        self.run_awake(&id.clone(), client, key.clone(), move |client| client.change_bot(&target, &change), move |this, outcome, cx| {
             this.done(&key);
             this.capture_profile(cx);
             if let Some(state) = this.profiles.get_mut(&id).map(|draft| &mut draft[field as usize])
@@ -2094,7 +2103,7 @@ impl BotsView {
         let (id, deleting, page) = (bot.clone(), change.is_none(), self.shown.clone());
         // An unfinished bot has no page on the owner. Its deletion still uses the local route.
         let client = if self.owner().is_some_and(|bot| bot.unfinished) { self.client.clone() } else { self.owner_client() };
-        self.run_on(client,
+        self.run_awake(&bot.clone(), client,
             key.clone(),
             move |client| match &change {
                 Some(change) => client.change_bot(&id, change),
