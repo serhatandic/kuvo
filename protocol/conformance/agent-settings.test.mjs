@@ -181,13 +181,14 @@ const serversOf = async ask => (await ask("GET", "kuvo/config", undefined, app))
 const cards = async (ask, session) => ((await ask("GET", `kuvo/sessions/${session}/asks`, undefined, app)).json?.asks ?? []).filter(each => each.proposal);
 
 /** Studio, the main computer, and Lab in its setup, each with a conversation in Full Access. */
-async function two(t, before = () => {}) {
+async function two(t, before = () => {}, asking = "Lab") {
   const { computer, leases, relay } = await bench(t, { agents: true });
   const main = await computer("Studio"), lab = await computer("Lab");
   for (const box of [main, lab]) {
     const directory = path.join(box.home, "..", "work");
     fs.mkdirSync(directory, { recursive: true });
-    box.agents.seed("ses_full", { title: "Full Access", directory, permissions: everything });
+    // (Only the one whose agent asks: no two computers have a conversation of the same id.)
+    box.agents.seed(box === (asking === "Lab" ? lab : main) ? "ses_full" : "ses_theirs", { title: "Full Access", directory, permissions: everything });
   }
   before({ main, lab });
   let studio = main.start();
@@ -463,7 +464,7 @@ test("taking the instructions away shows that they'll be empty, not the example 
 
 /** An archived session of Lab's as Studio lists it, asked for by an agent on Studio. */
 async function askedOfLab(t, id) {
-  const both = await two(t, ({ lab }) => lab.agents.seed(id, { title: "Lab plans", metadata: { "kuvo.archived": true } }));
+  const both = await two(t, ({ lab }) => lab.agents.seed(id, { title: "Lab plans", metadata: { "kuvo.archived": true } }), "Studio");
   const far = await both.startLab();
   const peer = (await far("GET", "kuvo/setup")).json.you.key;
   const { ask, page, read, change } = toolsOf(both.primary);
