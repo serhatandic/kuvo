@@ -709,7 +709,9 @@ contract. Ask
 `GET kuvo/agents/api/session/<id>/revert/status/<messageID>` before confirming Undo.
 Its `data` contains `canRestoreFiles` and `canRestoreConversation` (booleans), and
 `warning` when there is something to explain. When files can be restored, `paths` lists
-the affected repository-relative paths for confirmation. If the files are no longer kept, it says:
+the affected repository-relative paths for confirmation: those only the agent changed. Files that
+changed meanwhile or since in another way stay as they are: `left` lists them, and `warning` names
+them in words. A box from before this puts them back too, and says no `left`. If the files are no longer kept, it says:
 "Files from before this message are no longer kept (Undo keeps 7 days). You can still take the conversation back to here; your files stay as they are now."
 
 `POST kuvo/agents/api/session/<id>/revert/stage` with `{messageID}` rechecks these facts;

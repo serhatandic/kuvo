@@ -39,6 +39,7 @@ mod replied;
 mod rewrites;
 mod snapshot_notes;
 pub(crate) mod titles;
+mod whose_files;
 pub(crate) use snapshot_notes::TurnSnapshots;
 
 pub use line::Line;

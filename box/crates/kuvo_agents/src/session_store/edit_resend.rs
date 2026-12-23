@@ -235,11 +235,7 @@ impl SessionStore {
                 let marks = notes(&self.snapshot_agent(id).await?);
                 let mark = marks.get(message).ok_or(ErrorKind::NotFound)?;
                 let before = mark.before.clone().ok_or(ErrorKind::NotFound)?;
-                let now = self
-                    .snapshots
-                    .take(&directory)
-                    .await?
-                    .ok_or_else(|| io::Error::other("Couldn't keep the current files."))?;
+                let now = self.files_now(&directory).await?;
                 self.snapshots
                     .check_edit_paths(&directory, &now, &paths)
                     .await?;
@@ -305,6 +301,7 @@ impl SessionStore {
                 let _rewriting = super::rewrites::begin(folder);
                 tx.execute("DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?1)", [&cut]).map_err(io::Error::other)?;
                 let mut marks = notes(&agent);
+                super::whose_files::ends_at(&mut marks, &cut);
                 marks.retain(|id, _| !removed.contains(id));
                 agent.insert("snapshots".into(), json!(marks));
                 for key in super::LEGACY { agent.remove(key); }

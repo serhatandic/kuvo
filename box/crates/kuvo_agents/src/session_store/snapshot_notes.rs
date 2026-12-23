@@ -1,7 +1,7 @@
 //! Snapshot marks live in agent.json beside native conversation slots; the
 //! trees and ignored paths live in the shared repository's own object store.
 
-use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, write_messages};
+use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, whose_files, write_messages};
 use kuvo_store::{files, message_origin::has_automated_opening, sqlite};
 use futures_util::{FutureExt, future::{BoxFuture, Shared}};
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,15 @@ pub(crate) struct Note {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    files: Option<Vec<String>>,
+    pub(super) files: Option<Vec<String>>,
+    /// What changed meanwhile that wasn't the agent's doing: it stays.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) others: Vec<String>,
+    /// The files as its turn ended, and when: what's different later, someone else changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) until: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     failed: bool,
     /// The files here may not be the ones there were as its agent read the message: it can't be
@@ -34,12 +42,12 @@ pub(crate) struct Note {
 }
 
 impl Note {
-    /// It says all that changed since, so what's before it can be undone past it.
+    /// It says all its agent changed since, so what's before it can be undone past it.
     fn whole(&self) -> bool {
         !self.failed && self.files.is_some() && (self.before.is_some() || self.unsure)
     }
     /// Its turn still goes on, or was cut short.
-    fn is_open(&self) -> bool {
+    pub(super) fn is_open(&self) -> bool {
         !self.failed && self.files.is_none() && (self.before.is_some() || self.unsure)
     }
 }
@@ -303,6 +311,7 @@ impl SessionStore {
         self.snapshot_edit(id, move |agent| {
             let mut all = notes(agent);
             all.insert(message, note);
+            SessionStore::forget_waits(agent);
             agent.insert("snapshots".into(), json!(all));
         })
         .await
@@ -403,25 +412,46 @@ impl SessionStore {
             .await?
             .and_then(|header| header.directory().map(PathBuf::from))
             .ok_or(ErrorKind::NotFound)?;
-        let after = self.snapshots.take(&directory).await.and_then(|after| {
-            after.ok_or_else(|| io::Error::other("The repository is no longer here."))
-        });
+        let gone = || io::Error::other("The repository is no longer here.");
+        let until = crate::turn_projection::now();
+        let messages = open.iter().map(|(message, _)| message.clone()).collect();
+        let ended = async {
+            let after = self.snapshots.take(&directory).await?.ok_or_else(gone)?;
+            let top = self.snapshots.top(&directory).await?.ok_or_else(gone)?;
+            Ok::<_, io::Error>((after, top, self.at_work(id, messages).await?))
+        }
+        .await;
         for (_, note) in &mut open {
-            let changed = match (&after, note.before.as_deref()) {
-                (Ok(after), Some(before)) => {
-                    self.snapshots.changed(&directory, before, after).await
+            let changed = match (&ended, note.before.as_deref()) {
+                (Ok((after, top, spans)), Some(before)) => {
+                    match self.snapshots.changed(&directory, before, after).await {
+                        Ok(paths) => whose_files::split(top.clone(), paths, note.at.unwrap_or(0), spans.clone()).await,
+                        Err(error) => Err(error),
+                    }
                 }
-                _ => Err(io::Error::other("The repository is no longer here.")),
+                (Err(error), _) => Err(io::Error::new(error.kind(), error.to_string())),
+                _ => Err(gone()),
             };
             match changed {
-                Ok(files) => note.files = Some(files),
+                Ok(split) => {
+                    note.files = Some(split.agents);
+                    note.others = split.others;
+                    note.after = ended.as_ref().ok().map(|(after, ..)| after.clone());
+                    note.until = Some(until);
+                }
                 Err(error) => {
                     eprintln!("Kuvo could not keep repository files after a message: {error}");
                     note.failed = true;
                 }
             }
         }
-        self.save_notes(id, open).await
+        self.snapshot_edit(id, move |agent| {
+            let mut all = notes(agent);
+            all.extend(open);
+            SessionStore::forget_waits(agent);
+            agent.insert("snapshots".into(), json!(all));
+        })
+        .await
     }
     async fn save_notes(&self, id: &str, open: Vec<(String, Note)>) -> io::Result<()> {
         self.snapshot_edit(id, move |agent| {
@@ -661,11 +691,45 @@ impl SessionStore {
         let notes = notes(&agent);
         let mut answer = self.undo_availability(&directory, message, &after, at, &notes).await?;
         if answer["canRestoreFiles"] == true {
-            let paths: BTreeSet<_> = after.iter().filter_map(|id| notes.get(id))
-                .filter_map(|note| note.files.as_ref()).flatten().cloned().collect();
-            answer["paths"] = json!(paths);
+            let now = self.files_now(&directory).await?;
+            let split = self.going_back(id, &directory, &after, &notes, &now).await?;
+            if let Some(staying) = whose_files::staying(&split.others) {
+                answer["warning"] = json!(staying);
+                answer["left"] = json!(split.others);
+            }
+            answer["paths"] = json!(split.agents);
         }
         Ok(answer)
+    }
+
+    pub(super) async fn files_now(&self, directory: &Path) -> io::Result<String> {
+        self.snapshots.take(directory).await?
+            .ok_or_else(|| io::Error::other("Kuvo couldn't keep the files as they are now."))
+    }
+
+    /// Which files go back with the rows `after`, and which stay, the files being `now`.
+    async fn going_back(
+        &self,
+        id: &str,
+        directory: &Path,
+        after: &[String],
+        notes: &BTreeMap<String, Note>,
+        now: &str,
+    ) -> io::Result<whose_files::Split> {
+        let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?.into_fields();
+        let agent = self.snapshot_agent(id).await?;
+        let staged = header.get("revert")
+            .and_then(|revert| notes.get(revert["messageID"].as_str()?)?.before.clone())
+            .zip(agent.get("revertNow").and_then(Value::as_str))
+            .map(|(before, now)| whose_files::Staged {
+                before,
+                now: now.to_owned(),
+                files: agent.get("revertFiles")
+                    .and_then(|files| serde_json::from_value(files.clone()).ok())
+                    .unwrap_or_default(),
+            });
+        let turns: Vec<_> = after.iter().filter_map(|row| notes.get(row)).collect();
+        self.apart(directory, &turns, now, staged).await
     }
 
     async fn undo_availability(
@@ -728,29 +792,26 @@ impl SessionStore {
         }
         let notes = notes(&agent);
         let _pin = self.snapshots.pin(&directory).await?;
-        let availability = self
+        let mut availability = self
             .undo_availability(&directory, message, &after, message_at, &notes)
             .await?;
         let can_restore = availability["canRestoreFiles"] == true;
-        let mut paths = BTreeSet::new();
-        for row in after {
-            let Some(note) = notes.get(&row) else {
-                continue;
-            };
-            if can_restore && let Some(files) = &note.files {
-                paths.extend(files.iter().cloned());
+        let at = crate::turn_projection::now();
+        let mut now = None;
+        let mut paths = Vec::new();
+        if can_restore {
+            let files = self.files_now(&directory).await?;
+            let split = self.going_back(id, &directory, &after, &notes, &files).await?;
+            if let Some(staying) = whose_files::staying(&split.others) {
+                availability["warning"] = json!(staying);
             }
+            paths = split.agents;
+            now = Some(files);
         }
         let before = notes.get(message).filter(|note| note.before.is_some());
-        let paths: Vec<_> = paths.into_iter().collect();
         let mut diffs = vec![];
-        if let Some(before) = before.filter(|_| can_restore && !paths.is_empty()) {
+        if let Some((before, now)) = before.zip(now).filter(|_| !paths.is_empty()) {
             let tree = before.before.as_deref().expect("known tree");
-            let at = crate::turn_projection::now();
-            let now =
-                self.snapshots.take(&directory).await?.ok_or_else(|| {
-                    io::Error::other("Kuvo couldn't keep the files as they are now.")
-                })?;
             let prior_revert = header.get("revert").is_some_and(|value| !value.is_null());
             let saved = now.clone();
             let union = paths.clone();
@@ -929,6 +990,7 @@ impl SessionStore {
                     .filter_map(|row| row["id"].as_str())
                     .collect::<BTreeSet<_>>();
                 let mut notes = notes(&agent);
+                whose_files::ends_at(&mut notes, &cut_row);
                 notes.retain(|id, _| !removed.contains(id.as_str()));
                 agent.insert("snapshots".into(), json!(notes));
                 for key in ["revertNow", "revertAt", "revertFiles"] {
@@ -1375,6 +1437,11 @@ mod tests {
                 .unwrap()
                 .with_snapshots(TurnSnapshots::new(project.clone(), vec![input.id.clone()]));
         // What the turn did, and its agent's end.
+        writer.apply(&EventEnvelope {
+            position: None,
+            delivery: Delivery::Live,
+            event: TurnEvent::Tool { id: "make".into(), name: "shell".into(), state: crate::session::ToolState::Running { input: json!({}) }, metadata: Default::default() },
+        }).await.unwrap();
         std::fs::write(project.join("notes.txt"), "after\n").unwrap();
         let held = store.snapshots.hold(&project).await;
         let end = tokio::spawn(async move {

@@ -557,6 +557,11 @@ async fn editing_one_takes_back_only_what_came_after_it_was_read() {
         assert_eq!(std::fs::read_to_string(&notes).unwrap(), "above", "{says:?}");
         assert!(!project.join("new.txt").exists());
         assert_eq!(case.shape(&id).await[..3], ["> first", "working [shell]", "> other words"]);
+        // What that put back isn't taken for a change of yours: the one before still goes back.
+        case.offers(&id, &["first", "other words"]).await;
+        case.edits(&id, "msg_test00000001").await;
+        case.settled(&id, 1).await;
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "start", "{says:?}");
     }
 }
 
@@ -617,4 +622,87 @@ async fn one_left_unconfirmed_can_be_removed() {
     line_until(&case, &id, "it's listed", |line| line.first().is_some_and(|input| input.listed(&id)["unconfirmed"] == true)).await;
     assert_eq!(case.runs.cancel_input(id.clone(), "msg_left".into(), true).await.unwrap(), Cancelled::Removed);
     assert!(case.inbox(&id).await.is_empty() && case.runs().is_empty());
+}
+
+/// `file` saved with `words`, `after` seconds from now: apart from every tool's time.
+fn saves(file: &Path, words: &str, after: u64) {
+    std::fs::write(file, words).unwrap();
+    let at = std::time::SystemTime::now() + Duration::from_secs(after);
+    std::fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+}
+
+// Only what the agent changed goes back: a file you saved yourself while it worked, one you changed
+// since, and one you made stay as they are, and what's asked before says which.
+#[tokio::test]
+async fn editing_one_leaves_the_files_you_changed_yourself() {
+    let mut case = Case::new().await;
+    let (id, project) = case.in_project("ses_yours", None).await;
+    let file = |name: &str| project.join(name);
+    case.says([tool("one", false)]).await;
+    std::fs::write(file("notes.txt"), "the agent's").unwrap();
+    std::fs::write(file("made.txt"), "the agent's").unwrap();
+    std::fs::write(file("both.txt"), "the agent's").unwrap();
+    case.says([tool("one", true)]).await;
+    saves(&file("yours.txt"), "yours", 30);
+    // (One that only reads changes nothing itself.)
+    let reads = |done| match tool("two", done) {
+        TurnEvent::Tool { id, state, metadata, .. } => TurnEvent::Tool { id, name: "read".into(), state, metadata },
+        _ => unreachable!(),
+    };
+    case.says([reads(false)]).await;
+    case.says([reads(true)]).await;
+    case.says([text("Done.")]).await;
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    case.offers(&id, &["first"]).await;
+    saves(&file("both.txt"), "yours since", 60);
+
+    let status = case.runs.revert_status(&id, "msg_test00000001").await.unwrap();
+    assert_eq!((&status["paths"], &status["left"]), (&json!(["made.txt", "notes.txt"]), &json!(["both.txt", "yours.txt"])), "{status}");
+    assert_eq!(status["warning"], "both.txt and yours.txt stay as they are now: they have changes the agent didn’t make.");
+    case.edits(&id, "msg_test00000001").await;
+    turn_idle(&mut case.events, &id).await;
+    let now = |name: &str| std::fs::read_to_string(file(name)).ok();
+    assert_eq!(now("notes.txt").as_deref(), Some("start"));
+    assert_eq!(now("made.txt"), None);
+    assert_eq!(now("yours.txt").as_deref(), Some("yours"));
+    assert_eq!(now("both.txt").as_deref(), Some("yours since"));
+}
+
+// A tool that waits for you to allow it changes nothing yet, however long you take: what you save
+// meanwhile is yours.
+#[tokio::test]
+async fn editing_one_leaves_what_you_saved_while_a_tool_waited_for_you() {
+    let mut case = Case::new().await;
+    let (id, project) = case.in_project("ses_asked", None).await;
+    case.says([tool("one", false)]).await;
+    let sink = case.with(|script| script.sink.as_ref().and_then(std::sync::Weak::upgrade)).unwrap();
+    let asked = tokio::spawn(async move {
+        sink.permission(kuvo_agents::session::PermissionAsk {
+            id: "ask".into(),
+            tool_call_id: Some("one".into()),
+            action: "kuvo_watch_for_change".into(),
+            resources: vec!["*".into()],
+            save: Vec::new(),
+            message: None,
+            metadata: Default::default(),
+            // (Its agent asks: that always reaches you.)
+            already_weighed: true,
+            unclassified: false,
+        }).await
+    });
+    let pending = case.runs.asks().pending();
+    until("the ask", || !pending.borrow().is_empty()).await;
+    std::fs::write(project.join("yours.txt"), "yours").unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let key = pending.borrow().keys().next().unwrap().clone();
+    case.runs.reply_permission(key, kuvo_agents::session::Decision::Once, || false).await.unwrap();
+    asked.await.unwrap().unwrap();
+    std::fs::write(project.join("notes.txt"), "the agent's").unwrap();
+    case.says([tool("one", true), text("Done.")]).await;
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    case.offers(&id, &["first"]).await;
+    let status = case.runs.revert_status(&id, "msg_test00000001").await.unwrap();
+    assert_eq!((&status["paths"], &status["left"]), (&json!(["notes.txt"]), &json!(["yours.txt"])), "{status}");
 }

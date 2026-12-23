@@ -196,6 +196,11 @@ impl Snapshots {
         }))
     }
 
+    /// Where the paths of `directory`'s trees start.
+    pub(crate) async fn top(&self, directory: &Path) -> io::Result<Option<PathBuf>> {
+        Ok(self.repository(directory).await?.map(|repo| repo.top))
+    }
+
     async fn lock(&self, store: &Path) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut stores = self.stores.lock().unwrap_or_else(|e| e.into_inner());

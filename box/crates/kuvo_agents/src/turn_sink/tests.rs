@@ -181,6 +181,7 @@ impl Case {
         let port = AskPort {
             asks: asks.for_turn(session.into(), turn.into()),
             policy: held.clone(),
+            store: self.store.clone(),
         };
         let ask = PermissionAsk {
             id: id.into(),

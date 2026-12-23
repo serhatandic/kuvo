@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { request, until } from "./adapter.mjs";
-import { headers, result, scriptedClaude, steps, stopFixtureHolders, streams, texts } from "./claude.mjs";
+import { changesFiles, headers, result, scriptedClaude, steps, stopFixtureHolders, streams, texts } from "./claude.mjs";
 
 function gitOnFixture(claude) {
   if (process.platform === "win32") {
@@ -37,12 +37,7 @@ test("Undo and Redo restore the turn's repository files without changing the Git
     git("add", "a.txt", "other.txt", ".gitignore");
     const index = git("ls-files", "--stage");
     claude.seed(id, { directory: folder, model: "default" });
-    claude.script("Change files", [
-      ...streams("$UUID", [{ type: "text", text: "Working." }]),
-      { until: "finish-files" },
-      ...streams("$UUID", [{ type: "text", text: "Done." }]),
-      result(["$UUID"]),
-    ]);
+    claude.script("Change files", changesFiles("Working.", "finish-files", streams("$UUID", [{ type: "text", text: "Done." }])));
     await claude.start();
     await claude.prompt(id, "Change files");
     await until(async () => texts(await claude.rows(id)).join("").includes("Working."), "The turn did not start.");
@@ -132,11 +127,7 @@ test("Undo in a repository subfolder leaves ignored files, the rest of the repos
     write("sub/change.txt", "old\n");
     write("outside.txt", "outside\n");
     claude.seed(id, { directory: folder, model: "default" });
-    claude.script("Change locally", [
-      ...streams("$UUID", [{ type: "text", text: "Working." }]),
-      { until: "subfolder-finish" },
-      result(["$UUID"]),
-    ]);
+    claude.script("Change locally", changesFiles("Working.", "subfolder-finish"));
     await claude.start();
     await claude.prompt(id, "Change locally");
     await until(async () => texts(await claude.rows(id)).join("").includes("Working."), "The turn did not start.");
@@ -178,7 +169,8 @@ test("Undo from a steered message restores the repository as it was before that 
     const read=name=>fs.readFileSync(path.join(folder,name),"utf8");
     git("init","-q");write("a.txt","before\n");write("other.txt","unrelated\n");git("add","a.txt","other.txt");const index=git("ls-files","--stage");
     codex.seed(id,{directory:folder});
-    codex.script("First edits",[{names:true},["item/completed",{item:{type:"agentMessage",id:"first",text:"Working."}}],{until:"read-steer"},{reads:true},{until:"finish-edits"},["item/completed",{item:{type:"agentMessage",id:"final",text:"Done."}}]]);
+    const runs=(id,until)=>[["item/started",{item:{type:"commandExecution",id,command:id}}],{until},["item/completed",{item:{type:"commandExecution",id,command:id,status:"completed",exitCode:0,aggregatedOutput:""}}]];
+    codex.script("First edits",[{names:true},["item/completed",{item:{type:"agentMessage",id:"first",text:"Working."}}],...runs("make","read-steer"),{reads:true},...runs("again","finish-edits"),["item/completed",{item:{type:"agentMessage",id:"final",text:"Done."}}]]);
     await codex.start();
     const ask=(method,route,body)=>request(codex.listener,method,codex.route(id)+route,body,headers,45000);
     assert.equal((await ask("POST","/prompt",{id:first,text:"First edits"})).status,200);
@@ -209,8 +201,8 @@ test("a recent interrupted snapshot can be undone, but an old one leaves later e
       item.folder=path.join(claude.home,"projects",item.id);fs.mkdirSync(item.folder,{recursive:true});
       execFileSync("git",["-C",item.folder,"init","-q"],{env:claude.env});
       fs.writeFileSync(path.join(item.folder,"a.txt"),"before\n");claude.seed(item.id,{directory:item.folder,model:"default"});
-      claude.script("First "+item.message,[...streams("$UUID",[{type:"text",text:"First change."}]),{until:item.id+"-first"},result(["$UUID"])]);
-      claude.script(item.message,[...streams("$UUID",[{type:"text",text:"Working."}]),{until:item.id+"-finish"},result(["$UUID"])]);
+      claude.script("First "+item.message,changesFiles("First change.",item.id+"-first"));
+      claude.script(item.message,changesFiles("Working.",item.id+"-finish"));
     }
     await claude.start();
     for(const item of cases){
@@ -269,7 +261,7 @@ test("Undo shows the file's own lines, and literal Git pathspec-looking names ar
     fs.writeFileSync(path.join(folder,".gitattributes"),"*.txt diff=shout\n");
     fs.writeFileSync(path.join(folder,"a.txt"),"one\n\ntwo\n");
     claude.seed(id,{directory:folder,model:"opus"});
-    claude.script("Change the file",[...streams("$UUID",[{type:"text",text:"Editing."}]),{until:"lines-changed"},result(["$UUID"])]);
+    claude.script("Change the file",changesFiles("Editing.","lines-changed"));
     await claude.start();await claude.prompt(id,"Change the file");
     await until(async()=>texts(await claude.rows(id)).includes("Editing."),()=>claude.log());
     fs.writeFileSync(path.join(folder,"a.txt"),"one\n\nthree\n");
@@ -298,7 +290,7 @@ test("Undo keeps a held queue stopped until Resume, so it is not made final imme
   try{
     fs.mkdirSync(folder,{recursive:true});execFileSync("git",["-C",folder,"init","-q"],{env:claude.env});
     fs.writeFileSync(file,"one\n");claude.seed(id,{directory:folder,model:"opus"});
-    claude.script("Change it",[...streams("$UUID",[{type:"text",text:"Changing."}]),{until:"first-changed"},result(["$UUID"])]);
+    claude.script("Change it",changesFiles("Changing.","first-changed"));
     claude.script("Work again",[...streams("$UUID",[{type:"text",text:"Working."}]),{until:"never-finish"}]);
     claude.script("Waits here",[...streams("$UUID",[{type:"text",text:"Resumed."}]),result(["$UUID"])]);
     await claude.start();await claude.prompt(id,"Change it");
@@ -388,7 +380,7 @@ test("Undo restores a replaced file and link without deleting through that link"
     fs.writeFileSync(config,"plain\n");fs.writeFileSync(path.join(outside,"lib.js"),"keep me\n");
     if(process.platform!=="win32")fs.symlinkSync(outside,lib);
     claude.seed(id,{directory:folder,model:"opus"});
-    claude.script("Vendor the files",[...streams("$UUID",[{type:"text",text:"Working."}]),{until:"vendor-made"},result(["$UUID"])]);
+    claude.script("Vendor the files",changesFiles("Working.","vendor-made"));
     await claude.start();await claude.prompt(id,"Vendor the files");
     await until(async()=>texts(await claude.rows(id)).includes("Working."),()=>claude.log());
     fs.unlinkSync(config);fs.mkdirSync(config);fs.writeFileSync(path.join(config,"main.json"),"{}\n");
@@ -433,7 +425,8 @@ exec "$KUVO_TEST_GIT_REAL" "$@"
     acp.env.PATH=bin+path.delimiter+acp.env.PATH;acp.env.KUVO_TEST_GIT_GATE=gate;acp.env.KUVO_TEST_GIT_REAL=real;
     acp.seed(id,providers.grok,{directory:folder});
     const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
-    acp.script("Change my file",[words("Working."),{until:"finish"},words("Done."),{own:{until:"own-go",steps:[words("A background task carried on."),{ext:["_x.ai/session/prompt_complete",{promptId:"own-undo",stopReason:"end_turn"}]}]}}]);
+    const runs=status=>({update:{sessionUpdate:status==="in_progress"?"tool_call":"tool_call_update",toolCallId:"make",kind:"execute",title:"Run make",status}});
+    acp.script("Change my file",[words("Working."),runs("in_progress"),{until:"finish"},runs("completed"),words("Done."),{own:{until:"own-go",steps:[words("A background task carried on."),{ext:["_x.ai/session/prompt_complete",{promptId:"own-undo",stopReason:"end_turn"}]}]}}]);
     await acp.start();await acp.prompt(id,"Change my file");
     await until(async()=>texts(await acp.rows(id)).join("").includes("Working."),()=>acp.log(),30000);
     fs.writeFileSync(path.join(folder,"a.txt"),"after\n");acp.go("finish");
@@ -481,7 +474,8 @@ exec "$KUVO_TEST_GIT_REAL" "$@"
     acp.env.PATH=bin+path.delimiter+acp.env.PATH;acp.env.KUVO_TEST_GIT_GATE=gate;acp.env.KUVO_TEST_GIT_REAL=real;
     acp.seed(id,providers.grok,{directory:folder});
     const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
-    acp.script("Change my file",[words("Working."),{until:"finish"},words("Done."),{own:{until:"own-go",steps:[words("A background task carried on."),{ext:["_x.ai/session/prompt_complete",{promptId:"own-undo",stopReason:"end_turn"}]}]}}]);
+    const runs=status=>({update:{sessionUpdate:status==="in_progress"?"tool_call":"tool_call_update",toolCallId:"make",kind:"execute",title:"Run make",status}});
+    acp.script("Change my file",[words("Working."),runs("in_progress"),{until:"finish"},runs("completed"),words("Done."),{own:{until:"own-go",steps:[words("A background task carried on."),{ext:["_x.ai/session/prompt_complete",{promptId:"own-undo",stopReason:"end_turn"}]}]}}]);
     await acp.start();await acp.prompt(id,"Change my file");
     await until(async()=>texts(await acp.rows(id)).join("").includes("Working."),()=>acp.log(),30000);
     fs.writeFileSync(path.join(folder,"a.txt"),"after\n");acp.go("finish");
@@ -517,7 +511,7 @@ for (const scenario of ["expired", "missing", "redo"]) {
       execFileSync("git", ["-C", folder, "init", "-q"], { env: claude.env });
       fs.writeFileSync(file, "before\n");
       claude.seed(id, { directory: folder, model: "default" });
-      claude.script("Change files", [...streams("$UUID", [{ type: "text", text: "Working." }]), { until: "changed" }, result(["$UUID"])]);
+      claude.script("Change files", changesFiles("Working.", "changed"));
       await claude.start();
       await claude.prompt(id, "Change files");
       await until(async () => texts(await claude.rows(id)).includes("Working."), () => claude.log());
@@ -607,8 +601,10 @@ exec "$EDIT_REAL_GIT" "$@"
         Object.assign(claude.env, { PATH: bin + path.delimiter + claude.env.PATH, EDIT_FAIL_GATE: failGate, EDIT_REAL_GIT: git });
       }
       claude.seed(id, { directory: folder, model: "default" });
-      claude.script("Original", [...streams("$UUID", [{ type: "text", text: "Working." }]), { until: "finish-edit" }, result(["$UUID"])]);
-      claude.script("Later", [...streams("$UUID", [{ type: "text", text: "Later work." }]), { until: "finish-later" }, result(["$UUID"])]);
+      claude.script("Original", scenario === "running-expired"
+        ? [...streams("$UUID", [{ type: "text", text: "Working." }]), { until: "finish-edit" }, result(["$UUID"])]
+        : changesFiles("Working.", "finish-edit"));
+      claude.script("Later", changesFiles("Later work.", "finish-later"));
       claude.script("Replacement", [...streams("$UUID", [{ type: "text", text: "Replaced." }]), result(["$UUID"])]);
       await claude.start();
       await claude.prompt(id, "Original");
@@ -719,7 +715,7 @@ test("Edit and resend: new words alone keep the message's files, pasted part and
     execFileSync("git", ["-C", folder, "init", "-q"], { env: claude.env });
     fs.writeFileSync(path.join(folder, "a.txt"), "before\n");
     claude.seed(id, { directory: folder, model: "default" });
-    claude.script("Original", [...streams("$UUID", [{ type: "text", text: "Working." }]), { until: "finish-edit" }, result(["$UUID"])]);
+    claude.script("Original", changesFiles("Working.", "finish-edit"));
     claude.script("Replacement", [...streams("$UUID", [{ type: "text", text: "Replaced." }]), result(["$UUID"])]);
     await claude.start();
     const words = "Original\n" + pasted;
@@ -781,7 +777,7 @@ for (const scenario of ["names", "named block in review", "widget closing tag in
       fs.writeFileSync(path.join(claude.home, "run/agents.json"), JSON.stringify({
         machine: "Here", agents: [{ session: "ses_mira", name: "Mira", kind: "bot", machine: "Here" }]
       }));
-      claude.script("Original", [...streams("$UUID", [{ type: "text", text: "Working." }]), { until: "finish-edit" }, result(["$UUID"])]);
+      claude.script("Original", changesFiles("Working.", "finish-edit"));
       await claude.start();
       const hasPicture = ["only a picture", "original file type"].includes(scenario);
       const isReview = scenario.endsWith("in review");
@@ -903,7 +899,8 @@ exec "$EDIT_REAL_GIT" "$@"
     Object.assign(codex.env, { PATH: bin + path.delimiter + codex.env.PATH, EDIT_GATE: gate, EDIT_REAL_GIT: git });
     const reply = text => ["item/completed", { item: { type: "agentMessage", id: text, text } }];
     codex.seed(id, { directory: folder });
-    codex.script("Original", [reply("Working."), { until: "finish-edit" }, reply("Done.")]);
+    const make = (event, more) => [event, { item: { type: "commandExecution", id: "make", command: "make", ...more } }];
+    codex.script("Original", [reply("Working."), make("item/started"), { until: "finish-edit" }, make("item/completed", { status: "completed", exitCode: 0, aggregatedOutput: "" }), reply("Done.")]);
     codex.script("Replacement", [reply("Replaced.")]);
     await codex.start();
     await codex.prompt(id, "Original", { id: "msg_original" });

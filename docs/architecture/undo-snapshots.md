@@ -1,7 +1,8 @@
 # A week's Undo history
 
 A coding-agent message has a before-tree, its capture time in milliseconds and,
-when the turn finishes, the paths changed by it in the conversation's `agent.json`.
+when the turn finishes, the paths its agent changed, those someone else changed meanwhile
+(`others`), and the after-tree with its time (`after`, `until`) in the conversation's `agent.json`.
 A separately saved before-Undo tree allows Redo until the next prompt commits the
 staged cut. The repository's worktrees use one bare object store in
 `agents/snapshots`, with separate indexes. The real repository's index and refs
@@ -19,6 +20,22 @@ if one still ran as the agent read the message, or if the read was only heard
 later (a turn taken up after a restart), the note is `unsure`. Such a message
 isn't offered for Edit, and Undo takes back only the conversation and says why.
 Messages before it still can be: their notes cover what changed after them.
+
+Only what the agent changed goes back (`session_store/whose_files.rs`). No agent says which
+files it changed, a command's least of all, so one rule serves every agent:
+
+- During a turn, a file is the agent's when it was changed last while one of its tools ran, or one
+  of its subagents' tools: not a tool that only reads, not the step that waits for a subagent, and
+  not the time a tool waited for the person to allow it (`askWaits` in `agent.json`, until the turn
+  ends). A file moved or copied with an older time counts from when it came there; one gone, from
+  its folder's last change. Anything else, also what can't be told, is someone else's and stays.
+- A file that differs between one turn's after-tree and the next one's before-tree, or now, was
+  changed by someone else since: it stays too. What an Edit or an Undo itself put back isn't
+  counted (`ends_at`, `Staged`).
+
+What stays is named before the Undo (`left`, `warning`). Two limits: a file the person saves
+while a command of the agent's runs can't be told from the command's own, so it goes back; and
+notes from before `after` was kept say nothing of what changed since, for the week they last.
 
 The store's `kuvo-snapshot-roots.json` records the latest time each distinct tree
 was captured, including before/after and Redo trees; a reused tree need only be
