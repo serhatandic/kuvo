@@ -56,7 +56,6 @@ impl Writer {
             let current = self.strict_items(kuvo_store::now_ms())?;
             if !Arc::ptr_eq(&all, &current)
                 || self.store.own_ids_unique() != Some(true)
-                || !batch.untouched(&self.store).map_err(storage_refusal)?
             {
                 continue;
             }
@@ -66,8 +65,11 @@ impl Writer {
             if let Some(owner) = batch.patches.keys().next() {
                 self.admit(owner)?;
             }
-            batch.commit(&self.store).map_err(storage_refusal)?;
-            return Ok(answer);
+            match batch.commit(&self.store) {
+                Ok(()) => return Ok(answer),
+                Err(Error::Busy) => {}
+                Err(error) => return Err(storage_refusal(error)),
+            }
         }
     }
 }

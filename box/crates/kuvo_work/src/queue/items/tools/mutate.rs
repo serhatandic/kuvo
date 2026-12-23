@@ -412,12 +412,12 @@ impl Writer {
             let mut destination = writer.read_owner(&owner, now)?;
             destination.items.retain(|row| row["id"] != item.id);
             destination.items.push(row);
-            destination.save(&writer.store).map_err(storage_refusal)?;
             let mut source = writer.read_owner(&item.owner, now)?;
             source.items.retain(|row| row["id"] != item.id);
             // An emptied queue is saved like any other (#5562): deleting only its
             // owner file left the handed item's own file behind, without an owner.
-            source.save(&writer.store).map_err(storage_refusal)?;
+            // (In both queues or in neither, and never over an edit of it made outside meanwhile.)
+            Document::save_all(&writer.store, [destination, source]).map_err(storage_refusal)?;
             compaction.finish(&writer, now)?;
             Ok(answer)
         })
@@ -547,7 +547,7 @@ impl Writer {
                 row["toolReplies"] = json!({operation:answer});
             }
             published.commit();
-            writer.insert_item(&owner, row, now)?;
+            writer.insert_item(&owner, row)?;
             compaction.finish(&writer, now)?;
             Ok::<_, Refusal>((answer, item.id))
         }).await.map_err(internal)??;

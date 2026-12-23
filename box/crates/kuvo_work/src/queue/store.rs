@@ -70,6 +70,7 @@ impl QueueLock {
     }
 
     pub(super) fn take_by(root: &Path, wait: std::time::Duration, by: &'static std::panic::Location<'static>) -> io::Result<Self> {
+        memory::catch_up(root);
         let file = kuvo_store::locks::LineLock::acquire(&root.join(".lock"), wait).map_err(|error| {
             if error.kind() == io::ErrorKind::WouldBlock {
                 return io::Error::new(io::ErrorKind::WouldBlock, "Kuvo Code is updating its link. Try again in a moment.");
@@ -367,7 +368,7 @@ impl Store {
 
     /// As committed, without the overlay of the member's own unmerged work.
     /// The caller holds the writer lock and has recovered any journal.
-    pub(super) fn copy_view(&self) -> Result<Arc<memory::View>, Error> {
+    pub(super) fn copy_view(&self) -> Result<memory::View, Error> {
         memory::view(&super::copies::files::copy_queues(self))
     }
 

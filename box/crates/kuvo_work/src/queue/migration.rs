@@ -358,7 +358,7 @@ fn migrate_locked(root: &Path) -> Result<(), Error> {
         }
         if changed && split {
             let owner = file.file_stem().and_then(|name| name.to_str()).expect("owner file name");
-            super::storage::save_owner(&file, owner, fields, true)?;
+            super::storage::save_owner(&file, owner, fields)?;
         } else if changed {
             store::write(&file, QUEUE, fields)?;
         }

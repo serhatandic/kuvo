@@ -10,9 +10,11 @@
 //! - An edit in place or a changed permission leaves the folder's stamp as it was. The folder's
 //!   watcher says which file it was, and a slow look at every file covers a notice that never came
 //!   (`follow`).
-//! - A file about to be written over or removed is looked up first (`untouched`), so an outside edit
-//!   nothing has told of yet is never lost. One found by any reader since the queue's lock was taken
-//!   counts too: what's to be saved may have been planned before it.
+//! - Whatever moves, replaces or removes files looks those up first (`untouched`, or `all_untouched`
+//!   where it's about a whole folder), so an outside edit nothing has told of yet is never lost. One
+//!   found by any reader since the queue's lock was taken counts too: what's to be saved may have
+//!   been planned before it. Every change of this computer's own items goes through one place that
+//!   asks (`copies::files::save_own`), and so does each change of main (`begin_transition`).
 //!
 //! Locks, always in this order: the queue's own `.lock` (`store::QueueLock`), the journal's turn
 //! (`store::journal_turn`), then one folder here. `FOLDERS` and `HOLDS` are held for a lookup only,
@@ -35,7 +37,7 @@ use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     sync::{
-        Arc, LazyLock, Mutex, MutexGuard, OnceLock,
+        Arc, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime},
@@ -48,13 +50,26 @@ const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
 thread_local! {
     pub(super) static DIRECTORY_CLOCK: std::cell::Cell<Option<i128>> = const { std::cell::Cell::new(None) };
     pub(super) static STAMPS_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Folders looked through whole, and how many of those with the queue's lock held.
+    static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SCANS_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Files and folders looked up on disk: stamped, listed or read.
     static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Views made from every file rather than from the changed ones.
+    static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn looked_up(_files: usize) {
     #[cfg(test)]
     LOOKUPS.set(LOOKUPS.get() + _files);
+}
+
+/// How many files and folders `work` looks up, in this thread.
+#[cfg(test)]
+pub(super) fn lookups(work: impl FnOnce()) -> usize {
+    LOOKUPS.set(0);
+    work();
+    LOOKUPS.get()
 }
 
 fn scan_start() -> SystemTime {
@@ -88,28 +103,48 @@ fn item_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
     files::file_stamp(path)
 }
 
-/// A folder's items as its files say, for every reader: never changed, only replaced by the next.
+/// A folder's items as its files say, for every reader. What a reader holds never changes: a change
+/// is put into a copy of the lists then, and into the lists themselves where no one holds them.
 /// An item that didn't change is the same `Arc` in both.
+#[derive(Clone)]
 pub(super) struct View {
     pub all: Arc<Vec<Arc<Item>>>,
+    /// Whose queue each ID is in. (A member resolves handoffs and deletions by ID before it applies
+    /// a delta.)
+    pub owners: Arc<HashMap<String, Arc<str>>>,
     /// No ID is in two of its rows.
     pub unique: bool,
     /// Every item file's owner has its header.
     pub headers_complete: bool,
-    /// The rows `all` was made of, by owner, in order.
-    rows: Vec<(Arc<str>, Arc<Row>)>,
-    owners: OnceLock<HashMap<String, Arc<str>>>,
+    /// No owner's rows are in its own file, as before each had a file of its own.
+    split: bool,
 }
 
 impl View {
-    /// Whose queue each ID is in. (A member resolves handoffs and deletions by ID before it applies
-    /// a delta.)
-    pub fn owners(&self) -> &HashMap<String, Arc<str>> {
-        self.owners.get_or_init(|| {
-            self.rows.iter()
-                .filter_map(|(owner, row)| Some((row.value["id"].as_str()?.to_owned(), owner.clone())))
-                .collect()
-        })
+    /// Where an item is in `all`, or belongs: the order of their files' names.
+    fn place(&self, owner: &str, id: &str) -> Result<usize, usize> {
+        self.all.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(owner, id)))
+    }
+
+    fn take(&mut self, owner: &str, id: &str) {
+        if self.owners.get(id).is_some_and(|kept| &**kept == owner) {
+            Arc::make_mut(&mut self.owners).remove(id);
+            if let Ok(at) = self.place(owner, id) {
+                Arc::make_mut(&mut self.all).remove(at);
+            }
+        }
+    }
+
+    fn put(&mut self, owner: &str, id: &str, row: &Row) {
+        match (self.place(owner, id), row.item(owner).cloned()) {
+            (Ok(at), Some(item)) => Arc::make_mut(&mut self.all)[at] = item,
+            (Err(at), Some(item)) => Arc::make_mut(&mut self.all).insert(at, item),
+            (Ok(at), None) => drop(Arc::make_mut(&mut self.all).remove(at)),
+            (Err(_), None) => {}
+        }
+        if !self.owners.contains_key(id) {
+            Arc::make_mut(&mut self.owners).insert(id.to_owned(), owner.into());
+        }
     }
 }
 
@@ -139,9 +174,22 @@ struct Folder {
     noticed: BTreeSet<OsString>,
     /// Something other than a write named here changed it, and what follows the queue isn't told yet.
     outside: bool,
-    /// The files found changed that way since the queue's lock was last taken here.
+    /// The files found changed that way since the queue's lock was last taken here, or since
+    /// what's planned from them began (`plan_from`, `plan_whole`).
     found: BTreeSet<OsString>,
-    view: Option<Arc<View>>,
+    view: Option<View>,
+    /// The files changed since `view` was made: only these are put into it.
+    changed: BTreeSet<OsString>,
+    /// Another for each change of its files.
+    version: u64,
+}
+
+impl Folder {
+    fn file_changed(&mut self, name: &OsStr) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.version = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.changed.insert(name.to_owned());
+    }
 }
 
 static FOLDERS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<Folder>>>>> = LazyLock::new(Default::default);
@@ -202,6 +250,8 @@ fn folder(path: &Path) -> Arc<Mutex<Folder>> {
         outside: false,
         found: BTreeSet::new(),
         view: None,
+        changed: BTreeSet::new(),
+        version: 0,
     }))).clone()
 }
 
@@ -209,6 +259,17 @@ fn folder(path: &Path) -> Arc<Mutex<Folder>> {
 fn folders(root: &Path) -> Vec<(PathBuf, Arc<Mutex<Folder>>)> {
     guard(&FOLDERS).iter().filter(|(path, _)| path.starts_with(root))
         .map(|(path, kept)| (path.clone(), kept.clone())).collect()
+}
+
+/// Before the queue's lock at `root` is waited for: what another program changed is found without
+/// holding up the other writers. (`hold` looks again, at each folder's own stamp.)
+pub(super) fn catch_up(root: &Path) {
+    for (path, kept) in folders(root) {
+        let mut folder = enter(&kept);
+        if folder.known {
+            let _ = look(&path, &mut folder);
+        }
+    }
 }
 
 /// This program took the queue's lock at `root`: until `release`, nothing else that takes turns
@@ -221,8 +282,12 @@ pub(super) fn hold(root: &Path) -> u64 {
     for (path, kept) in folders(root) {
         let mut folder = enter(&kept);
         if folder.known {
+            #[cfg(test)]
+            let before = SCANS.get();
             // (What can't be looked up just now is said by the read that needs it.)
             let _ = look(&path, &mut folder);
+            #[cfg(test)]
+            SCANS_HELD.set(SCANS_HELD.get() + SCANS.get() - before);
         }
         folder.found.clear();
     }
@@ -268,8 +333,8 @@ pub(super) fn written<'a>(paths: impl IntoIterator<Item = &'a Path>) {
         if !folder.looked {
             continue;
         }
-        folder.view = None;
         for name in names {
+            folder.file_changed(name);
             // (Its stamp alone can repeat, in an inode just freed within one clock tick.)
             folder.files.remove(name);
             folder.found.remove(name);
@@ -288,8 +353,7 @@ pub(super) fn written<'a>(paths: impl IntoIterator<Item = &'a Path>) {
     }
 }
 
-/// The folders under `root` were changed without naming files, or are to be read as they are this
-/// moment (where the queue changes hands): every file is looked up again.
+/// The folders under `root` were moved away here: every file is looked up again.
 pub(super) fn look_again(root: &Path) {
     for (_, kept) in folders(root) {
         enter(&kept).looked = false;
@@ -318,15 +382,74 @@ pub(super) fn untouched<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Result
     Ok(same)
 }
 
-/// Every item of a folder, as its files are now.
-pub(super) fn view(path: &Path) -> Result<Arc<View>, Error> {
+/// `untouched` for every file of a folder, one that's new included.
+pub(super) fn all_untouched(path: &Path) -> Result<bool, Error> {
+    let kept = folder(path);
+    let mut folder = enter(&kept);
+    look_at_all(path, &mut folder)?;
+    Ok(folder.found.is_empty())
+}
+
+/// Under the queue's lock, before anything is planned from these files: looked up now, so the plan
+/// is made from what's there, and `untouched` says from then on what changed after.
+pub(super) fn plan_from<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Result<(), Error> {
+    for path in paths {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { continue };
+        let kept = folder(parent);
+        let mut folder = enter(&kept);
+        look(parent, &mut folder)?;
+        look_at(parent, &mut folder, name)?;
+        folder.found.remove(name);
+    }
+    Ok(())
+}
+
+/// `plan_from` for every file of a folder: where a whole queue moves or is replaced.
+pub(super) fn plan_whole(path: &Path) -> Result<(), Error> {
+    let kept = folder(path);
+    let mut folder = enter(&kept);
+    look_at_all(path, &mut folder)?;
+    folder.found.clear();
+    Ok(())
+}
+
+/// Which version of a folder's files is kept here: another after each change of one.
+pub(super) fn version(path: &Path) -> Result<u64, Error> {
     let kept = folder(path);
     let mut folder = enter(&kept);
     look(path, &mut folder)?;
-    if let Some(view) = &folder.view {
-        return Ok(view.clone());
-    }
-    let view = Arc::new(make(path, &mut folder)?);
+    Ok(folder.version)
+}
+
+/// `version` once every file was looked up now. (What it finds stays found for a change being made
+/// under the queue's lock meanwhile: this may be asked without it.)
+pub(super) fn look_over(path: &Path) -> Result<u64, Error> {
+    let kept = folder(path);
+    let mut folder = enter(&kept);
+    look_at_all(path, &mut folder)?;
+    Ok(folder.version)
+}
+
+/// Every item of a folder, as its files are now.
+pub(super) fn view(path: &Path) -> Result<View, Error> {
+    let kept = folder(path);
+    let mut folder = enter(&kept);
+    look(path, &mut folder)?;
+    let changed = std::mem::take(&mut folder.changed);
+    let view = match folder.view.take() {
+        Some(view) if changed.is_empty() => view,
+        Some(mut view) => match put_in(path, &mut folder, &mut view, &changed) {
+            Ok(true) => view,
+            Ok(false) => make(path, &mut folder)?,
+            Err(error) => {
+                // (Put in once they can be read: the same files again, which changes nothing twice.)
+                folder.changed = changed;
+                folder.view = Some(view);
+                return Err(error);
+            }
+        },
+        None => make(path, &mut folder)?,
+    };
     folder.view = Some(view.clone());
     Ok(view)
 }
@@ -428,7 +551,7 @@ fn look_at(path: &Path, folder: &mut Folder, name: &OsStr) -> Result<(), Error> 
     if folder.files.get(name).map(|file| &file.stamp) == stamp.is_some().then_some(&stamp) {
         return Ok(());
     }
-    folder.view = None;
+    folder.file_changed(name);
     folder.outside = true;
     folder.found.insert(name.to_owned());
     if stamp.is_some() {
@@ -440,6 +563,11 @@ fn look_at(path: &Path, folder: &mut Folder, name: &OsStr) -> Result<(), Error> 
 }
 
 fn look_at_all(path: &Path, folder: &mut Folder) -> Result<(), Error> {
+    #[cfg(test)]
+    {
+        SCANS.set(SCANS.get() + 1);
+        SCANS_HELD.set(SCANS_HELD.get() + usize::from(held(path)));
+    }
     let first = !folder.known;
     let start = scan_start();
     let directory = directory_stamp(path)?;
@@ -536,28 +664,72 @@ fn owner_rows(path: &Path, folder: &mut Folder, owner: &str, skip: &HashSet<OsSt
     Ok(Some(rows.into_iter().flatten().collect()))
 }
 
-/// The view of the folder's files: only those that changed are read.
+/// Puts the `changed` files into `view`, one by one. False where they change more than single items
+/// (a queue gone or not split into files, an ID in two queues): it's made anew then.
+fn put_in(path: &Path, folder: &mut Folder, view: &mut View, changed: &BTreeSet<OsString>) -> Result<bool, Error> {
+    if !(view.unique && view.headers_complete && view.split) {
+        return Ok(false);
+    }
+    let mut here = Vec::new();
+    for name in changed {
+        let Some(stem) = stem(name) else { continue };
+        let (owner, id) = stem.split_once('~').map_or((stem, None), |(owner, id)| (owner, Some(id)));
+        if !store::owner_id(owner) {
+            continue;
+        }
+        let Some(id) = id else {
+            // (Every item file had its owner's header: the items of a new one changed too.)
+            if read_header(path, folder, owner)?.is_none_or(|header| header.record.version != 2) {
+                return Ok(false);
+            }
+            continue;
+        };
+        let Some(id) = hex::decode(id).ok().and_then(|id| String::from_utf8(id).ok()) else { return Ok(false) };
+        if folder.files.contains_key(name) {
+            here.push((owner, id, name));
+        } else {
+            view.take(owner, &id);
+        }
+    }
+    for (owner, id, name) in here {
+        if read_header(path, folder, owner)?.is_none_or(|header| header.record.version != 2) {
+            return Ok(false);
+        }
+        let row = read_row(path, folder, owner, name)?;
+        if view.owners.get(&id).is_some_and(|other| &**other != owner) {
+            return Ok(false);
+        }
+        view.put(owner, &id, &row);
+    }
+    Ok(true)
+}
+
+/// The view of the folder's files, from each of them: only those not kept here are read.
 fn make(path: &Path, folder: &mut Folder) -> Result<View, Error> {
-    let owners: Vec<Arc<str>> = folder.files.keys()
+    #[cfg(test)]
+    MADE.set(MADE.get() + 1);
+    let queues: Vec<Arc<str>> = folder.files.keys()
         .filter_map(|name| stem(name).filter(|stem| store::owner_id(stem)).map(Into::into)).collect();
-    let mut rows = Vec::with_capacity(folder.files.len());
+    let mut items = Vec::with_capacity(folder.files.len());
+    let mut owners = HashMap::with_capacity(folder.files.len());
     let none = HashSet::new();
-    let mut headed = 0;
-    for owner in owners {
+    let (mut headed, mut unique, mut split) = (0, true, true);
+    for owner in queues {
         let Some(owned) = owner_rows(path, folder, &owner, &none)? else { continue };
         headed += item_names(folder, &owner).count();
-        rows.extend(owned.into_iter().map(|row| (owner.clone(), row)));
+        split &= read_header(path, folder, &owner)?.is_some_and(|header| header.record.version == 2);
+        for row in owned {
+            if let Some(id) = row.value["id"].as_str() {
+                unique &= owners.insert(id.to_owned(), owner.clone()).is_none();
+            }
+            items.extend(row.item(&owner).cloned());
+        }
     }
     let item_files = folder.files.keys()
         .filter(|name| stem(name).and_then(|stem| stem.split_once('~')).is_some_and(|(owner, _)| store::owner_id(owner)))
         .count();
-    let unique = {
-        let mut ids = HashSet::with_capacity(rows.len());
-        rows.iter().all(|(_, row)| row.value["id"].as_str().is_none_or(|id| ids.insert(id)))
-    };
-    let items = rows.iter().filter_map(|(owner, row)| row.item(owner).cloned());
-    let all = if unique { items.collect() } else { store::winners(items) };
-    Ok(View { all: Arc::new(all), unique, headers_complete: headed == item_files, rows, owners: OnceLock::new() })
+    let all = if unique { items } else { store::winners(items) };
+    Ok(View { all: Arc::new(all), owners: Arc::new(owners), unique, headers_complete: headed == item_files, split })
 }
 
 /// Notices what other programs change in the queue's folders, for as long as this runs, and wakes
@@ -692,7 +864,7 @@ mod tests {
     fn fill(folder: &Path, count: usize) {
         let put = (0..count).map(|n| row(n, "Before")).collect();
         let patch = storage::OwnerPatch { put, remove: Vec::new() };
-        storage::apply_patches(folder, &BTreeMap::from([("usr_you".to_owned(), patch)])).unwrap();
+        storage::apply_patches(folder, &BTreeMap::from([("usr_you".to_owned(), patch)]), None).unwrap();
     }
 
     /// What follows each change here reads: the lists and pages, the publisher and the counts.
@@ -809,6 +981,144 @@ mod tests {
         assert!(store.items().is_err());
     }
 
+    /// Changes the queue's rows as `change` does one of them.
+    fn change_rows(store: &Store, change: impl FnOnce(&mut Vec<Value>)) -> Result<(), Error> {
+        let _lock = items::lock_queue_wait(store, Duration::from_secs(3)).unwrap();
+        let rows = storage::owner_rows(&store.root.join("queues/usr_you.json"), "usr_you")?.unwrap();
+        let before: Vec<_> = rows.iter().map(|row| row.value.clone()).collect();
+        let mut after = before.clone();
+        change(&mut after);
+        copies::save_local_owner(store, "usr_you", &before, &after)
+    }
+
+    /// An edit in place leaves no trace in the folder's stamp, so each file is looked up once more
+    /// after the change's own drafts are written, right before it's replaced.
+    #[test]
+    fn an_edit_made_while_a_change_is_written_is_kept() {
+        // One item's change is one file; one of two items has a journal.
+        for (items, point) in [(1, "drafted"), (2, "planned"), (2, "journal"), (2, "drafted")] {
+            let (_home, store) = queue();
+            fill(&store.root.join("queues"), 5);
+            assert_eq!(title(&store, 1), "Before");
+            let file = item_file(&store, 1);
+            storage::kill::once(&store.root, point, 1, move || edit_outside(&file, "Before", "Outside"));
+            let journaled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen = journaled.clone();
+            storage::kill::at(&store.root, move |reached| seen.store(seen.load(Ordering::SeqCst) || reached == "journal", Ordering::SeqCst));
+            let mine = || change_rows(&store, |rows| for row in &mut rows[1..=items] {
+                row["title"] = "Mine".into();
+            });
+            let result = mine();
+            assert!(matches!(result, Err(Error::Busy)), "{items} items, edited at {point}: {result:?}");
+            assert_eq!((title(&store, 1), title(&store, 2)), ("Outside".into(), "Before".into()), "{items} items, edited at {point}");
+            assert!(!copies::transition_pending(&store).unwrap());
+            // (After a crash, a journal is finished over whatever is there: none is written for a
+            // change planned without the edit.)
+            if point == "planned" {
+                assert!(!journaled.load(Ordering::SeqCst), "journaled over the edit");
+            }
+            // Planned again from what's there, it's made.
+            mine().unwrap();
+            assert_eq!(title(&store, 1), "Mine");
+        }
+    }
+
+    /// A change refused half way takes back what it wrote, and only that.
+    #[test]
+    fn taking_a_refused_change_back_keeps_what_was_edited_after_it_wrote() {
+        let (_home, store) = queue();
+        fill(&store.root.join("queues"), 5);
+        assert_eq!(title(&store, 1), "Before");
+        // (Items 1 and 2 are written by the time item 3 is about to be removed.)
+        let files = [item_file(&store, 1), item_file(&store, 3)];
+        storage::kill::once(&store.root, "drafted", 2, move || {
+            edit_outside(&files[0], "Mine", "After it");
+            edit_outside(&files[1], "Before", "Outside");
+        });
+        let result = change_rows(&store, |rows| {
+            rows[1]["title"] = "Mine".into();
+            rows[2]["title"] = "Mine".into();
+            rows.remove(3);
+        });
+        assert!(matches!(result, Err(Error::Busy)), "{result:?}");
+        assert!(!copies::transition_pending(&store).unwrap());
+        look_again(&store.root);
+        assert_eq!([1, 2, 3].map(|n| title(&store, n)), ["After it", "Before", "Outside"].map(String::from));
+    }
+
+    /// The writers' lock is for writing: finding what another program changed in a large queue
+    /// happens before it's taken.
+    #[test]
+    fn a_whole_look_at_the_queue_does_not_hold_up_its_writers() {
+        let (_home, store) = queue();
+        fill(&store.root.join("queues"), 50);
+        let settled = || {
+            // (Past a coarse clock's tick, as a queue at rest is.)
+            std::thread::sleep(Duration::from_millis(50));
+            title(&store, 1)
+        };
+        assert_eq!(settled(), "Before");
+        let text = std::fs::read_to_string(item_file(&store, 1)).unwrap().replace("Before", "Outside");
+        files::write_atomic(&item_file(&store, 1), text.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        SCANS.set(0);
+        SCANS_HELD.set(0);
+        // (Taken as the labels and a handover take it, with nothing read first.)
+        drop(store::QueueLock::take(&store.root, Duration::from_secs(3)).unwrap());
+        assert!(SCANS.get() > 0, "the replaced file was looked for");
+        change(&store, 2, "Mine", || {}).unwrap();
+        assert_eq!((title(&store, 1), title(&store, 2)), ("Outside".into(), "Mine".into()));
+        assert_eq!(SCANS_HELD.get(), 0, "none with the lock held");
+    }
+
+    /// What's kept is brought up to date from the changed files alone, and is then what a reader
+    /// starting from nothing makes of all of them.
+    #[test]
+    fn a_view_kept_up_to_date_is_the_one_made_anew() {
+        let (_home, store) = queue();
+        let folder = store.root.join("queues");
+        fill(&folder, 20);
+        let shown = |view: &View| {
+            let items: Vec<_> = view.all.iter().map(|item| (item.owner.clone(), item.id.clone(), item.title.clone())).collect();
+            let owners: BTreeMap<_, _> = view.owners.iter().map(|(id, owner)| (id.clone(), owner.to_string())).collect();
+            (items, owners, view.unique, view.headers_complete, view.split)
+        };
+        let patch = |put: Vec<Value>, remove: &[usize]| storage::OwnerPatch {
+            put, remove: remove.iter().map(|n| format!("wqi_{n:020}")).collect(),
+        };
+        let owned = |owner: &str, patch| BTreeMap::from([(owner.to_owned(), patch)]);
+        let handed = |from: &str, to: &str, n: usize| BTreeMap::from([
+            (from.to_owned(), patch(vec![], &[n])), (to.to_owned(), patch(vec![row(n, "Handed")], &[])),
+        ]);
+        let steps = [
+            ("edited", owned("usr_you", patch(vec![row(3, "Edited")], &[]))),
+            ("added", owned("usr_you", patch(vec![row(30, "Added"), row(25, "Added")], &[]))),
+            ("removed", owned("usr_you", patch(vec![], &[0, 19]))),
+            ("handed to a new queue", handed("usr_you", "ses_other", 7)),
+            ("handed to a queue before it", handed("usr_you", "grp_team", 8)),
+            ("handed back", handed("ses_other", "usr_you", 7)),
+            ("all at once", BTreeMap::from([
+                ("grp_team".to_owned(), patch(vec![row(40, "New")], &[8])),
+                ("usr_you".to_owned(), patch(vec![row(8, "Back"), row(3, "Again")], &[25])),
+            ])),
+        ];
+        for (what, patches) in steps {
+            let before = view(&folder).unwrap();
+            {
+                let _lock = items::lock_queue_wait(&store, Duration::from_secs(3)).unwrap();
+                copies::save_own(&store, patches).unwrap();
+            }
+            MADE.set(0);
+            let kept = view(&folder).unwrap();
+            assert_eq!(MADE.get(), 0, "{what}: only the changed files are put in");
+            let same = |id: &str| [&before, &kept].map(|view| view.all.iter().find(|item| item.id == id).unwrap().clone());
+            let [was, is] = same("wqi_00000000000000000005");
+            assert!(Arc::ptr_eq(&was, &is), "{what}: an item that didn't change is the same");
+            forget(&store.root);
+            assert_eq!(shown(&kept), shown(&view(&folder).unwrap()), "{what}");
+        }
+    }
+
     /// Waiting for a lock this thread already has would never end.
     #[test]
     fn entering_a_folder_from_inside_one_is_an_error_not_a_wait() {
@@ -878,5 +1188,25 @@ mod tests {
         edit_outside(&item_file(&store, 4), "\"number\":5", "\"number\":70");
         look_again(&store.root);
         assert_eq!(highest_number(home.path()).unwrap(), 70);
+    }
+
+    /// An older record keeps the highest number given out for its queue beside its items, which may
+    /// be gone by now: given out again, it would name two items.
+    #[test]
+    fn the_highest_number_counts_the_ones_an_older_record_keeps() {
+        let (home, store) = queue();
+        let folder = store.root.join("queues");
+        fill(&folder, 5);
+        let older = |fields: Value| {
+            files::write_atomic(&folder.join("ses_older.json"), &serde_json::to_vec(&fields).unwrap()).unwrap();
+            look_again(&store.root);
+            highest_number(home.path()).unwrap()
+        };
+        let mut record = json!({"formatVersion":1, "owner":"ses_older", "items":[row(10, "Kept")], "number":70});
+        assert_eq!(older(record.clone()), 70);
+        record["top"] = 80.into();
+        assert_eq!(older(record), 80);
+        assert_eq!(older(json!({"formatVersion":2, "owner":"ses_older", "top":90})), 90);
+        assert_eq!(older(json!({"formatVersion":9, "number":100})), 100, "one this version can't read");
     }
 }

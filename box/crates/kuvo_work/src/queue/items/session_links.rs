@@ -273,7 +273,7 @@ impl StartLink {
                 );
                 row["updated"] = json!({"at":now,"by":starter});
                 let updated = Item::read(&item.owner, &row).expect("linked queue item");
-                writer.replace_item(&item, updated, now)?;
+                writer.replace_item(&item, updated)?;
             }
             compaction.finish(&writer, now)
         })

@@ -217,10 +217,7 @@ impl Book {
                 document.items.push(value);
             }
         }
-        for document in documents.into_values() {
-            document.save(&writer.store).map_err(storage_refusal)?;
-        }
-        Ok(())
+        Document::save_all(&writer.store, documents.into_values()).map_err(storage_refusal)
     }
 }
 

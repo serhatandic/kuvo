@@ -1238,12 +1238,6 @@ impl Copies {
                 }
                 match delivery {
                     Delivery::Whole(rows) => {
-                        // Retain newer work under the earlier main until a
-                        // durable copy from the new one proves it has those rows.
-                        if kept.as_ref().is_some_and(|kept| kept.term < at.0) {
-                            let later = files::newer_than(files::copy_rows(store)?, &rows);
-                            files::keep_merges(store, &mark.setup, later)?;
-                        }
                         files::replace_marked(store, mark, rows)?;
                     }
                     Delivery::Delta(rows, gone) => {

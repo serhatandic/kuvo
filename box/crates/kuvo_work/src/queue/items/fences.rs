@@ -148,8 +148,15 @@ impl Writer {
             return Ok(());
         }
         let guard = lock_queue(&self.store).map_err(storage_refusal)?;
+        // (What's due is looked up now: one brought back meanwhile is kept, with no receipt that
+        // would shut it out.)
+        let folder = self.store.root.join("queues");
+        let files: Vec<_> = self.strict_items(now)?.iter().filter(|item| due(item))
+            .flat_map(|item| storage::files_of(&folder, &item.owner, [item.id.as_str()])).collect();
+        crate::queue::memory::plan_from(files.iter().map(PathBuf::as_path)).map_err(storage_refusal)?;
         let items = self.strict_items(now)?;
         let mut gone = HashSet::new();
+        let mut receipts = Vec::new();
         for item in items.iter().filter(|item| due(item)) {
             let path = Fence::Deleted.path(&self.store, &item.id);
             let mut record = Fields::from_iter([
@@ -165,7 +172,9 @@ impl Writer {
                 record.insert("toolReplies".into(), replies.clone());
             }
             // Validate any existing fence before replacing it. Retain the fence even if the mutation is refused.
-            self.fence(Fence::Deleted, &item.id)?;
+            if self.fence(Fence::Deleted, &item.id)?.is_none() {
+                receipts.push(path.clone());
+            }
             let bytes = serde_json::to_vec(&RECEIPT.encode(record)).map_err(internal)?;
             let run = self.store.root.parent().expect("Work Queue under run");
             files::write_atomic_through(&path, &bytes, run)
@@ -179,13 +188,25 @@ impl Writer {
         if gone.is_empty() { return Ok(()); }
         let owners = items.iter().filter(|item| gone.contains(&item.id) || pruned(&item.saved, &gone))
             .map(|item| item.owner.as_str()).collect::<std::collections::BTreeSet<_>>();
+        let mut documents = Vec::new();
         for owner in owners {
             let mut document = self.read_owner(owner, now)?;
             document.items.retain(|row| !expired(&gone, &row["id"]));
             for row in document.items.iter_mut().filter_map(Value::as_object_mut) {
                 prune(row, &gone);
             }
-            document.save(&self.store).map_err(storage_refusal)?;
+            documents.push(document);
+        }
+        if let Err(error) = Document::save_all(&self.store, documents) {
+            // (None went, so none keeps a receipt that would shut it out once it's brought back,
+            // unless their going is still to be finished.)
+            if !crate::queue::copies::files::transition_pending(&self.store).map_err(storage_refusal)? {
+                for path in receipts {
+                    files::remove_file_synced(&path).map_err(Error::from).map_err(storage_refusal)?;
+                }
+            }
+            // (Another program changed one of them just now: the next write looks again.)
+            return if matches!(error, Error::Busy) { Ok(()) } else { Err(storage_refusal(error)) };
         }
         drop(guard);
         let parent = self.store.root.join("files");
@@ -235,10 +256,7 @@ impl Writer {
                 row.remove("mentionLinks");
             }
         }
-        for document in documents.into_values() {
-            document.save(&self.store).map_err(storage_refusal)?;
-        }
-        Ok(())
+        Document::save_all(&self.store, documents.into_values()).map_err(storage_refusal)
     }
 }
 

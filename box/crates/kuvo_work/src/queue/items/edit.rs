@@ -479,7 +479,7 @@ impl Writer {
         }
         if destination == item.owner && documents.is_empty() {
             published.commit();
-            self.replace_item(item, parsed, now)?;
+            self.replace_item(item, parsed)?;
         } else if destination == item.owner {
             let source = self.document(&mut documents, &item.owner, now)?;
             *source
@@ -493,15 +493,10 @@ impl Writer {
             let target = self.document(&mut documents, destination, now)?;
             target.items.retain(|saved| saved["id"] != item.id);
             target.items.push(row);
-            // Publish the new keeper first. If the source write fails, the
-            // newer copy wins the store's ordinary duplicate reconciliation.
-            let target = documents.remove(destination).expect("edited queue");
             published.commit();
-            target.save(&self.store).map_err(storage_refusal)?;
         }
-        for document in documents.into_values() {
-            document.save(&self.store).map_err(storage_refusal)?;
-        }
+        // (An item handed on leaves one queue as it's put in the other, or neither changes.)
+        Document::save_all(&self.store, documents.into_values()).map_err(storage_refusal)?;
         // Publish every owner document before reclaiming old blobs. On an
         // uncertain commit the old and new documents may both refer to them.
         if let Err(error) = super::super::attachments::remove(&self.store, &item.id, &removed) {
@@ -511,17 +506,8 @@ impl Writer {
     }
 
     /// A single edit needs neither a copy nor a diff of its owner's other items.
-    pub(super) fn replace_item(&self, item: &Item, updated: Item, now: i64) -> Result<(), Refusal> {
-        let row = updated.normalized();
-        if storage::save_one(&self.store, &item.owner, &row).map_err(storage_refusal)? {
-            return Ok(());
-        }
-        let mut document = self.read_owner(&item.owner, now)?;
-        *document
-            .items
-            .find_mut(|saved| saved["id"] == item.id)
-            .expect("changed queue item") = row;
-        document.save(&self.store).map_err(storage_refusal)
+    pub(super) fn replace_item(&self, item: &Item, updated: Item) -> Result<(), Refusal> {
+        self.save_row(&item.owner, updated.normalized())
     }
 
     pub(super) fn document<'a>(
