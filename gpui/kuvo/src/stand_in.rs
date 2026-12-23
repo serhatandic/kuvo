@@ -326,6 +326,10 @@ struct State {
     /// its lines go.
     groups: groups::Groups,
     live_group_chat: Option<Value>,
+    /// More of them in the list: each a summary.
+    group_chat_rows: Vec<Value>,
+    /// What a member did for one of its messages, newest first; none: it isn't found.
+    group_steps: Option<Vec<Value>>,
     group_followers: HashMap<u64, (String, Sender<String>)>,
     /// Those following the chats' list (`kuvo/groups/events`).
     groups_followers: HashMap<u64, Sender<String>>,
@@ -2240,6 +2244,7 @@ impl StandIn {
         let leader = &mut detail["members"][0]["person"];
         leader["member"] = json!({"bot":"bot_mira"});
         leader["name"] = "Mira".into();
+        leader["conversation"] = "ses_mira".into();
         leader["look"] = json!({"color":"sky","shape":"round","face":"calm"});
         detail["members"][1]["person"]["provider"] = "codex".into();
         detail["speaker"] = json!({"session":"ses_neon"});
@@ -2254,6 +2259,25 @@ impl StandIn {
         ]});
         detail["summary"]["activity"] = "Mira: Neon, can we search both without a connection?".into();
         self.state().live_group_chat = Some(detail);
+    }
+
+    /// Group chats as its list says them: each by its id and name, and what of its summary is said.
+    pub fn list_group_chats(&self, chats: &[(&str, &str, Value)]) {
+        self.live_group_chat();
+        let mut state = self.state();
+        let first = state.live_group_chat.as_ref().unwrap()["summary"].clone();
+        state.group_chat_rows = chats.iter().map(|(id, name, said)| {
+            let mut row = first.clone();
+            row["groupChat"]["id"] = (*id).into();
+            row["name"] = (*name).into();
+            for (field, value) in said.as_object().unwrap() { row[field] = value.clone(); }
+            row
+        }).collect();
+    }
+
+    /// What its members did for each of their messages, newest first.
+    pub fn set_group_steps(&self, steps: Option<Vec<Value>>) {
+        self.state().group_steps = steps;
     }
 
     /// The same chat, waiting.
@@ -5125,8 +5149,13 @@ impl StandIn {
                     { "group": "Work Queue", "title": "Items like an issue tracker's", "body": "Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments." },
                 ] },
             })),
+            ("GET", ["kuvo", "sessions", _, "group-steps"] | ["kuvo", "peer-session", _, _, "group-steps"]) => match &state.group_steps {
+                Some(steps) => answer(200, json!({ "data": steps })),
+                None => answer(404, json!({ "message": "Its steps aren’t there any more." })),
+            },
             ("GET", ["kuvo", "group_chats"]) if let Some(chat) = &state.live_group_chat => {
-                answer(200, json!({"sequence":1,"computers":[chat["members"][0]["person"]["computer"]],"groupChats":[chat["summary"]]}))
+                let rows = [&[chat["summary"].clone()], state.group_chat_rows.as_slice()].concat();
+                answer(200, json!({"sequence":1,"computers":[chat["members"][0]["person"]["computer"]],"groupChats":rows}))
             }
             ("GET", ["kuvo", "group_chats", "group_chat_search"]) if let Some(chat) = &state.live_group_chat => answer(200, chat.clone()),
             ("GET", ["kuvo", "info"]) => {

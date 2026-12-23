@@ -76,6 +76,7 @@ impl Engine {
         let around = self.around(session, &page["data"], false).await;
         turn_words::fill_within(&mut page, around);
         self.limit_words(session, &mut page).await;
+        self.bot_turns(session, &mut page).await;
         rows_of(page)
     }
 
@@ -217,7 +218,8 @@ impl Engine {
 
     /// Rows (a page's `data`) with their summaries titled and each step in words: what their
     /// groups are told by.
-    pub(super) async fn worded(&self, session: &str, rows: Vec<Value>) -> Value {
+    pub(super) async fn worded(&self, session: &str, mut rows: Vec<Value>) -> Value {
+        self.read_notes(session, &mut rows).await;
         let mut page = json!({ "data": rows });
         super::compaction_page(&mut page);
         self.tool_words.fill_page(self, Some(session), &mut page).await;

@@ -216,16 +216,46 @@ impl UserMessage {
     pub fn is_letter(&self) -> bool {
         // (Its news is for apps that don't draw your answers as yours.)
         if self.your_answer().is_some() { return false; }
-        !self.news().is_empty() || self.unread_news().is_some() || self.parts().mail.is_some() || self.wake().is_some() || self.is_passed_on()
+        !self.news().is_empty() || self.unread_news().is_some() || self.parts().mail.is_some() || self.wake().is_some() || self.group_result().is_some() || self.is_passed_on()
     }
 
     /// Not yours, says its box (`kuvo.person`), and nothing else of it says whose. One from before
     /// the mark isn't told apart here.
     pub fn is_passed_on(&self) -> bool {
         let Some(kuvo) = self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")) else { return false };
-        // (A group chat's card is drawn as that.)
-        kuvo["person"] == false && kuvo["groupChat"].is_null() && !self.is_box_note()
+        kuvo["person"] == false && !self.is_box_note()
     }
+
+    /// The group chat it gives this bot a turn in (`kuvo.groupTurn`).
+    pub fn group_turn(&self) -> Option<GroupTurn> {
+        group_turn(self.metadata.as_ref())
+    }
+
+    /// The group chat that has the result the person asked for here (`kuvo.groupResult`).
+    pub fn group_result(&self) -> Option<GroupTurn> {
+        let kuvo = self.metadata.as_ref()?.get("kuvo")?;
+        let group_chat = serde_json::from_value(kuvo.pointer("/groupResult/groupChat")?.clone()).ok()?;
+        Some(GroupTurn { group_chat, name: kuvo.pointer("/note/line").and_then(Value::as_str).unwrap_or("Group Chat").to_owned() })
+    }
+
+    /// Your answer to what a group chat's turn asked: a part of that turn.
+    pub fn answers_group(&self) -> bool {
+        let Some(kuvo) = self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")) else { return false };
+        kuvo["groupCard"].is_string() || kuvo["questionAnswer"]["turn"].is_string()
+    }
+}
+
+/// A group chat a bot's turn is for, and its name then.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupTurn {
+    pub group_chat: crate::group_chats::Reference,
+    #[serde(default)]
+    pub name: String,
+}
+
+fn group_turn(metadata: Option<&Value>) -> Option<GroupTurn> {
+    serde_json::from_value(metadata?.get("kuvo")?.get("groupTurn")?.clone()).ok()
 }
 
 /// What you answered a question, as its box words it.
@@ -293,6 +323,8 @@ pub struct TurnEnd {
     pub tone: Option<String>,
     /// Ended at its agent's usage limit, as its box marks it (`kuvo.limit`, #5631); none otherwise.
     pub limit: Option<LimitEnd>,
+    /// Quiet work of a bot's, as its box decided it (`kuvo.quiet`): the one line it is in its chat.
+    pub quiet: Option<String>,
 }
 
 /// A turn that ended at its agent's usage limit: whose limit (`plan`, or one `model`'s), its reset
@@ -373,7 +405,23 @@ impl Step {
     /// Its parts whose words only say its agent reached its usage limit (`kuvo.limitWords`, #5631):
     /// the limit's state says them instead.
     pub fn limit_words(&self) -> Vec<usize> {
-        self.metadata.as_ref().and_then(|metadata| metadata.pointer("/kuvo/limitWords")).and_then(|parts| serde_json::from_value(parts.clone()).ok()).unwrap_or_default()
+        self.parts_marked("limitWords")
+    }
+
+    /// The group chat whose turn a page begins in the middle of with it, as its box says
+    /// (`kuvo.groupTurn`).
+    pub fn group_turn(&self) -> Option<GroupTurn> {
+        group_turn(self.metadata.as_ref())
+    }
+
+    /// Its parts whose words go with the steps around them, as its box says of a bot's own chat
+    /// (`kuvo.folded`).
+    pub fn folded(&self) -> Vec<usize> {
+        self.parts_marked("folded")
+    }
+
+    fn parts_marked(&self, mark: &str) -> Vec<usize> {
+        self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")?.get(mark)).and_then(|parts| serde_json::from_value(parts.clone()).ok()).unwrap_or_default()
     }
 }
 
@@ -585,6 +633,7 @@ impl<'de> Deserialize<'de> for Message {
                         line: line.as_str().filter(|line| !line.trim().is_empty()).map(str::to_owned),
                         tone: raw.get("tone").and_then(Value::as_str).map(str::to_owned),
                         limit: raw.pointer("/metadata/kuvo/limit").and_then(|limit| serde_json::from_value(limit.clone()).ok()),
+                        quiet: raw.pointer("/metadata/kuvo/quiet/line").and_then(Value::as_str).map(str::to_owned),
                     }),
                 },
                 _ => Message::Other {
@@ -1032,6 +1081,15 @@ impl Conversation {
             }
             "session.text.started" | "session.reasoning.started" => {
                 let text = kind == "session.text.started";
+                // (What a bot said before its next message goes in with its steps as that starts.)
+                for (row, parts) in data.get("folded").and_then(Value::as_object).into_iter().flatten() {
+                    let Some(said) = self.step(row) else { continue };
+                    let metadata = said.metadata.get_or_insert_with(|| serde_json::json!({}));
+                    if metadata.pointer("/kuvo/folded") != Some(parts) {
+                        metadata["kuvo"]["folded"] = parts.clone();
+                        self.changed(row);
+                    }
+                }
                 match self.step(&step) {
                     Some(found) => {
                         let count = found.content.iter().filter(|c| if text { c.is_text() } else { c.is_reasoning() }).count();
