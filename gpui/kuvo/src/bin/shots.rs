@@ -6779,8 +6779,8 @@ fn main() -> anyhow::Result<()> {
                     ]
                 }));
                 stand_in.set_asks("ses_limits", vec![ask]);
-            }
-            _ if screen.slug.starts_with("asking-vault-run") => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(screen.slug.ends_with("-long"), !screen.slug.ends_with("-mode"))]),
+            },
+            _ if screen.slug.starts_with("asking-vault-run") && !screen.slug.contains("run-on") => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(screen.slug.ends_with("-long"), !screen.slug.ends_with("-mode"))]),
             // One computer turned down a change held for it, in its words.
             // A queue with many more labels than a menu shows at once.
             _ if screen.slug.starts_with("wq1128-") => {
