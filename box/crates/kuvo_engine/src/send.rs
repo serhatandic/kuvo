@@ -12,6 +12,7 @@ use kuvo_protocol::routes::{
 use kuvo_server::{
     Access, Caller, LocalOrigin, Refusal, Registry, RouteCall, RouteReply, Transport,
 };
+use kuvo_store::message_origin;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -165,6 +166,8 @@ struct Arrival {
     id: String,
     given: Map<String, Value>,
     phone: bool,
+    /// Sent by one of the person's own apps.
+    person: bool,
     form: Form,
 }
 
@@ -200,6 +203,7 @@ fn arrive(
         id,
         given,
         phone,
+        person: crate::typed::from_persons_app(caller),
         form,
     })
 }
@@ -230,6 +234,7 @@ async fn compose(
         id,
         given,
         phone,
+        person,
         form,
     } = arrival;
     let files = given
@@ -320,16 +325,25 @@ async fn compose(
                     .all(|c| c.is_ascii_alphanumeric() || c == b'_')
         })
         .map(str::to_owned);
+    // Words are the person's as they come from their app. A whole message sent again, or put back in
+    // the queue, can be anyone's: it's theirs by its own mark, or as it reads.
+    let person = person && from.is_none() && match given.get("text").and_then(Value::as_str) {
+        None => true,
+        Some(_) if message_origin::persons_mark(given.get("metadata")) == Some(false) => false,
+        Some(_) => message_origin::from_person(&composed.text, metadata.as_ref()),
+    };
+    let mut prompt = Prompt {
+        id,
+        text: composed.text,
+        delivery,
+        send_now: choice == Some("now") && !legacy_queue,
+        files: kept.files,
+        metadata,
+    };
+    prompt.mark_person(person);
     Ok(Send {
         form,
-        prompt: Prompt {
-            id,
-            text: composed.text,
-            delivery,
-            send_now: choice == Some("now") && !legacy_queue,
-            files: kept.files,
-            metadata,
-        },
+        prompt,
         words: composed.words,
         from,
         before,
@@ -354,6 +368,7 @@ pub(crate) async fn recompose(
     id: &str,
     words: &str,
     files: Vec<Value>,
+    person: bool,
 ) -> Result<Recomposed, Refusal> {
     let mut given = Map::new();
     given.insert("id".into(), json!(id));
@@ -361,7 +376,7 @@ pub(crate) async fn recompose(
     if !files.is_empty() {
         given.insert("files".into(), Value::Array(files));
     }
-    let arrival = Arrival { id: id.to_owned(), given, phone: false, form: Form::Send };
+    let arrival = Arrival { id: id.to_owned(), given, phone: false, person, form: Form::Send };
     let Send { prompt, words: shown, .. } = compose(engine, list, session, arrival).await?;
     Ok(Recomposed {
         words: shown.unwrap_or_else(|| words.to_owned()),

@@ -315,3 +315,51 @@ fn the_arrow_opens_the_other_party_session_group_or_started_session(cx: &mut Tes
     cx.run_until_parked();
     assert!(bounds(cx, "open-u_wake-0").is_none());
 }
+
+/// Your bubble holds only what its box says is yours: anything else is a line from whoever sent it,
+/// a kind this app doesn't know too, on its way, read, and once the conversation is opened again.
+#[gpui::test]
+fn only_what_you_wrote_is_drawn_as_yours(cx: &mut TestAppContext) {
+    // Each by who its queue says it's from, and what its box keeps with it.
+    let kinds = [
+        ("u_mine", None, json!({ "person": true })),
+        ("u_answer", None, json!({ "person": true, "note": "askAnswer", "yourAnswer": { "title": "Which cache?", "words": "Redis" } })),
+        ("u_wake", Some("Wake-up"), json!({ "person": false, "wake": { "summary": "Look at the build", "note": "Look at the build." } })),
+        ("u_report", Some("Its sessions"), json!({ "person": false, "news": [{ "session": "ses_cms", "title": "CMS move", "status": "finished", "said": "Moved." }] })),
+        ("u_ask", Some("Its sessions"), json!({ "person": false, "news": [{ "session": "ses_cms", "title": "CMS move", "status": "asks", "said": "Now?" }] })),
+        ("u_mail", Some("Mira"), json!({ "person": false, "parts": { "words": "Hello", "mail": { "name": "Mira", "session": "ses_mira" } } })),
+        ("u_turn", Some("Kuvo"), json!({ "person": false, "groupChatGrant": { "prompt": "msg_cpu" } })),
+        ("u_later", Some("Kuvo"), json!({ "person": false, "hologram": { "words": "Hello" } })),
+    ];
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_facts("ses_dark", |facts| facts["title"] = json!("Mira"));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    let drawn = |cx: &mut VisualTestContext, when: &str| {
+        for (id, from, _) in &kinds {
+            assert!(bounds(cx, &format!("entry-{id}")).is_some(), "{id} isn't shown, {when}");
+            assert_eq!(bounds(cx, &format!("letter-{id}-0-line")).is_some(), from.is_some(), "{id}, {when}");
+        }
+    };
+
+    let items: Vec<_> = kinds.iter().map(|(id, from, _)| json!({ "id": id, "words": "Hello", "from": from, "delivery": "steer", "on": "engine", "shownIn": "conversation", "held": false })).collect();
+    let queue = serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "items": items })).unwrap();
+    view.update(cx, |view, cx| view.take_queue(queue, cx));
+    cx.run_until_parked();
+    drawn(cx, "on its way");
+
+    for (n, (id, _, kuvo)) in kinds.iter().enumerate() {
+        stand_in.add_message("ses_dark", json!({ "type": "user", "id": id, "time": { "created": NOW - 9_000.0 + n as f64 }, "text": "Hello", "metadata": { "kuvo": kuvo } }));
+    }
+    let conversation = kuvo::conversation::read_now(&BoxClient::new(stand_in.clone()), "ses_dark").expect("the conversation");
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+    cx.run_until_parked();
+    drawn(cx, "read");
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_read_at_once("ses_cms", window, cx);
+        workspace.open_read_at_once("ses_dark", window, cx);
+    });
+    cx.run_until_parked();
+    drawn(cx, "opened again");
+}

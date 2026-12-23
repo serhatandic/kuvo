@@ -133,6 +133,7 @@ pub use start_session::{
     ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, asks_with_its_tool,
     letter_hint, work_source, reports_to, session_note, started_by,
 };
+pub use typed::from_persons_app;
 pub use transcript::{TranscriptError, TranscriptScope, folded};
 pub use waiting::{PeerWaiting, QueueItems, queue_count_from_files, queue_item_waits};
 pub use bot_port::BotEngine;
