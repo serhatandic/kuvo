@@ -183,9 +183,13 @@ impl ToolWords {
                     step["title"] = Value::String(said.into_owned());
                     step["doing"] = Value::String(doing.into_owned());
                 }
-                if let Some(said) = step["id"].as_str().and_then(|id| you_answered(asks[id].as_str()?)) {
+                let answer = step["id"].as_str().and_then(|id| asks[id].as_str()).map(str::to_owned);
+                if let Some(said) = answer.as_deref().and_then(you_answered) {
                     step["youAnswered"] = Value::String(said.to_owned());
                 }
+                // (It never ran: said so, whatever its agent made of the refusal.)
+                let refused = matches!(answer.as_deref(), Some("reject" | "instead"));
+                let failure = failure.filter(|_| !refused);
                 if let Some(started) = started {
                     step["startedSession"] = started;
                 }
@@ -223,6 +227,9 @@ impl ToolWords {
                 if let Some(failure) = failure {
                     step["failure"] =
                         serde_json::to_value(failure).expect("a tool failure serializes");
+                }
+                if refused && !is_send {
+                    never_ran(step);
                 }
             }
         }
@@ -548,6 +555,72 @@ fn you_answered(answer: &str) -> Option<&'static str> {
     })
 }
 
+/// A step you didn't allow: `notDone` says what it didn't do, and what its agent wrote for a
+/// result goes, since there is none. (Clients from before `notDone` draw a failed one by its
+/// `failure`, and any other by its title.)
+fn never_ran(step: &mut Value) {
+    let words = not_done(step["name"].as_str().unwrap_or_default(), &step["state"]["input"], step["title"].as_str());
+    if let Some(state) = step["state"].as_object_mut() {
+        state.insert("content".into(), serde_json::json!([]));
+        let failed = matches!(state.get("status").and_then(Value::as_str), Some("error" | "failed"));
+        if state.remove("error").is_some() || failed {
+            state.insert("error".into(), Value::String("You didn’t allow it.".into()));
+        }
+        if let Some(metadata) = state.get_mut("metadata").and_then(Value::as_object_mut) {
+            for printed in ["output", "diff", "filediff", "files"] {
+                metadata.remove(printed);
+            }
+        }
+        if failed {
+            step["failure"] = serde_json::json!({ "line": words, "reason": "declined", "error": "You didn’t allow it." });
+        }
+    }
+    if step["title"].is_string() {
+        step["title"] = Value::String(words.clone());
+        step["doing"] = Value::String(words.clone());
+    }
+    step["notDone"] = Value::String(words);
+}
+
+/// What a step you didn't allow didn't do. (A client puts what it was for after it, for the tools
+/// whose title it makes itself: "Didn’t run" and the command.)
+fn not_done(name: &str, input: &Value, title: Option<&str>) -> String {
+    let has = |field: &str| input[field].as_str().is_some_and(|text| !text.trim().is_empty());
+    let file = has("filePath") || has("path");
+    let own = match name {
+        "shell" | "bash" if has("command") => "Didn’t run",
+        "shell" | "bash" => "Didn’t run a command",
+        "read" if file => "Didn’t read",
+        "read" => "Didn’t read a file",
+        "edit" | "multiedit" | "patch" | "apply_patch" if file => "Didn’t edit",
+        "edit" | "multiedit" | "patch" | "apply_patch" => "Didn’t edit a file",
+        "write" if file => "Didn’t write",
+        "write" => "Didn’t write a file",
+        "webfetch" if has("url") => "Didn’t read",
+        "webfetch" => "Didn’t read a web page",
+        "websearch" if has("query") => "Didn’t search the web for",
+        "websearch" => "Didn’t search the web",
+        "grep" if has("pattern") => "Didn’t search for",
+        "grep" => "Didn’t search",
+        "glob" | "list" | "ls" if has("pattern") || has("path") => "Didn’t list",
+        "glob" | "list" | "ls" => "Didn’t list files",
+        "task" | "subagent" => "Didn’t ask a subagent",
+        "execute" => "Didn’t run code",
+        _ => {
+            let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) else {
+                return "Didn’t use a tool".to_owned();
+            };
+            let (first, rest) = title.split_once(' ').unwrap_or((title, ""));
+            return match catalog::did_not(first) {
+                Some(verb) => format!("Didn’t {verb} {rest}").trim_end().to_owned(),
+                // (A service's own words, "Linear · Create issue".)
+                None => format!("Not done: {title}"),
+            };
+        }
+    };
+    own.to_owned()
+}
+
 /// What a tool that asks you and goes on is called once it asked, as it says so itself.
 fn asked_words(name: &str, state: &Value) -> Option<String> {
     if state["status"] != "completed" || !printed(state).starts_with("Asked the user") {
@@ -787,6 +860,38 @@ mod tests {
     tool_words!(tool_search, "toolsearch", "Looked up tools");
     tool_words!(find_tools_alone, "kuvo_find_tools", "Looked up Kuvo's tools");
     tool_words!(call_tool_unnamed, "kuvo_call_tool", "Used Kuvo's tools");
+
+    #[test]
+    fn a_step_you_didnt_allow_never_says_it_ran() {
+        let said = |name: &str, input: Value, title: Option<&str>| not_done(name, &input, title);
+        assert_eq!(said("shell", json!({"command":"rm -rf build"}), None), "Didn’t run");
+        assert_eq!(said("shell", json!({}), None), "Didn’t run a command");
+        assert_eq!(said("write", json!({"path":"a.txt"}), None), "Didn’t write");
+        assert_eq!(said("kuvo_vault_run", json!({}), Some("Ran a command with vault values")), "Didn’t run a command with vault values");
+        assert_eq!(said("linear_create", json!({}), Some("Linear · Create issue")), "Not done: Linear · Create issue");
+        assert_eq!(said("strange", json!({}), None), "Didn’t use a tool");
+        // Failed or finished, by its agent's own account: neither's result is shown.
+        for (status, extra) in [("completed", json!({})), ("error", json!({"error":{"message":"The user rejected it"}}))] {
+            let mut step = json!({"type":"tool","id":"t","name":"shell","state":{"status":status,"input":{"command":"rm -rf build"},
+                "content":[{"type":"text","text":"ok"}],"metadata":{"output":"ok"}}});
+            if let Some(error) = extra.get("error") { step["state"]["error"] = error.clone(); }
+            never_ran(&mut step);
+            assert_eq!(step["notDone"], "Didn’t run");
+            assert_eq!(printed(&step["state"]), "");
+            assert!(step["state"]["metadata"].get("output").is_none());
+            assert!(!step.to_string().contains("rejected"));
+            assert_eq!(step["failure"].is_object(), status == "error");
+        }
+    }
+
+    /// Every word a step's title starts with has its "Didn’t", or is a service's name.
+    #[test]
+    fn every_verb_a_step_starts_with_can_be_said_undone() {
+        for (tool, said, _) in catalog::BRIDGE {
+            let first = said.split(' ').next().unwrap();
+            assert!(catalog::did_not(first).is_some(), "{tool}: {said}");
+        }
+    }
 
     /// Kuvo's find_tools is worded as a lookup; a tool run through call_tool as a direct call to it.
     #[test]
@@ -1133,7 +1238,7 @@ mod send_result_tests {
                 step("call_2", "mcp__kuvo__make_project", "Made Tidepool at ~/Projects/tidepool."),
                 step("call_3", "kuvo_use_limit_reset", "Asked the user to use one of Codex's resets."),
                 step("call_4", "kuvo_vault_run", "Asked the user, who hasn't answered yet: nothing was done."),
-                step("call_5", "browser_sign_in", "Asked the user, who hasn't answered yet: nothing was done."),
+                step("call_5", "kuvo_browser_sign_in", "Asked the user, who hasn't answered yet: nothing was done."),
             ]
         })]).await;
         let titles: Vec<_> = rows[0]["content"].as_array().unwrap().iter().map(|step| step["title"].as_str().unwrap()).collect();

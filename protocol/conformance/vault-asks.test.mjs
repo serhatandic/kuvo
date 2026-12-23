@@ -354,6 +354,10 @@ test("a session goes on after a minute without an answer, and the late yes wakes
   const [left] = await cards();
   assert.deepEqual([left.id, left.posted, left.shown.waits], [card.id, true, false]);
   await box.agents.finishTurn(session.id);
+  // Its agent had nothing else to do: now the person is what it waits for.
+  await until(async () => (await cards())[0].shown.waits, "The card never said that work waits for it.");
+  const needs = async () => (await ask("GET", "kuvo/sessions/list", undefined, header)).json.needsYou.map(each => each.session);
+  await until(async () => (await needs()).includes(session.id), "The session isn't among what needs the person.");
 
   assert.equal((await ask("POST", `kuvo/sessions/${session.id}/asks/${card.id}`, { answer: "once" }, header)).status, 200);
   await until(() => box.agents.prompts().some(prompt => prompt.includes(card.id) && prompt.includes("Repeat the identical invocation")), "The yes didn't wake the session.", 20000);

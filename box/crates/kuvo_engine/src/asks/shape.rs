@@ -69,8 +69,8 @@ fn reason(why: &str, card: &Value) -> Option<String> {
     Some(if letters.next().is_some() { format!("{}…", short.trim_end()) } else { short })
 }
 
-/// `card` with its whole `shown`.
-pub(super) fn complete(card: &mut Value, at: u64, asker: &Asker) {
+/// `card` with its whole `shown`. `waits`: whether work stands still until it's answered.
+pub(super) fn complete(card: &mut Value, at: u64, asker: &Asker, waits: bool) {
     let mut shown = match card.get_mut("shown").map(Value::take) {
         Some(Value::Object(shown)) => shown,
         _ => plain(card),
@@ -88,7 +88,7 @@ pub(super) fn complete(card: &mut Value, at: u64, asker: &Asker) {
     if let Some((session, title)) = &asker.place {
         shown.insert("in".into(), json!({ "session": session, "title": title }));
     }
-    shown.entry("waits").or_insert_with(|| json!(card["posted"] != true));
+    shown.insert("waits".into(), json!(waits));
     shown.insert("at".into(), json!(at));
     let mut from = json!({ "name": asker.name });
     if let Some(provider) = &asker.provider { from["provider"] = json!(provider); }
@@ -142,12 +142,12 @@ mod tests {
     fn an_ask_of_a_session_it_started_says_where_it_was_asked() {
         let mut card = json!({ "kind": "permission", "command": "git push", "resources": [],
             "shown": { "title": "Run this command?", "about": "command", "why": "The fix is ready." } });
-        complete(&mut card, 7, &asker("Claude Code").asking_in("ses_fix", "Fix the upload tests"));
+        complete(&mut card, 7, &asker("Claude Code").asking_in("ses_fix", "Fix the upload tests"), true);
         assert_eq!(card["shown"]["line"], "In Fix the upload tests: Claude Code says: “The fix is ready.”");
         assert_eq!(card["shown"]["in"], json!({ "session": "ses_fix", "title": "Fix the upload tests" }));
         // Here, nothing says so.
         let mut card = json!({ "kind": "question", "questions": [{ "question": "Ship it?", "options": [] }] });
-        complete(&mut card, 7, &asker("Claude Code"));
+        complete(&mut card, 7, &asker("Claude Code"), true);
         assert!(card["shown"].get("in").is_none());
     }
 
@@ -156,7 +156,7 @@ mod tests {
         let said = |why: Value| {
             let mut card = json!({ "kind": "permission", "command": "npm test", "resources": [],
                 "shown": { "title": "Run this command?", "about": "command", "why": why } });
-            complete(&mut card, 7, &asker("Claude Code"));
+            complete(&mut card, 7, &asker("Claude Code"), true);
             card["shown"].clone()
         };
         let shown = said(json!("“Check the\n limits”"));
@@ -181,13 +181,12 @@ mod tests {
             json!({ "kind": "elicitation", "title": "Question", "server": "tickets", "mode": "url", "message": "Sign in to go on." }),
             json!({ "kind": "other", "title": "GitHub", "message": "Needs your answer." }),
         ];
-        let shown = cards.map(|mut card| { complete(&mut card, 1, &asker("Codex")); card["shown"].clone() });
+        let shown = cards.map(|mut card| { complete(&mut card, 1, &asker("Codex"), true); card["shown"].clone() });
         let of = |field: &str| shown.iter().map(|shown| shown[field].clone()).collect::<Vec<_>>();
         assert_eq!(of("title"), ["Keep the old links?", "Where?", "2 questions", "Which project?", "Sign in to go on.", "GitHub"]);
         assert_eq!(of("line"), ["Codex asks", "Codex asks", "Codex asks", "Tickets, an integration you connected, asks",
             "tickets, an integration you connected, asks", "Needs your answer."]);
         assert_eq!(of("note")[..3], [Value::Null, json!("Press one to answer."), Value::Null]);
-        assert_eq!(of("waits"), [false, true, true, true, true, true]);
         assert_eq!(of("no"), ["Skip", "Skip", "Skip", "Don’t Send", "Don’t Open", "Don’t Answer"]);
     }
 }

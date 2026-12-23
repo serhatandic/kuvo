@@ -182,3 +182,26 @@ fn a_step_you_were_asked_about_says_what_you_answered(cx: &mut TestAppContext) {
     assert_eq!(row.size.height, drawn(cx, "tool-plain:0").size.height, "still one line");
     assert!(bounds(cx, "tool-answered-plain:0").is_none(), "nobody was asked");
 }
+
+/// A command you didn't allow never ran: its row says so, quietly, and there's nothing to open,
+/// whether its agent took the refusal for an error or for an end.
+#[gpui::test]
+fn a_command_you_didnt_allow_never_says_it_ran(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let refused = |id: &str, status: &str| json!({ "type": "tool", "id": format!("call_{id}"), "name": "shell", "youAnswered": "You didn’t allow it", "notDone": "Didn’t run",
+        "failure": { "line": "Didn’t run", "reason": "declined", "error": "You didn’t allow it." },
+        "state": { "status": status, "input": { "command": "rm -rf build" }, "content": [{ "type": "text", "text": "ok" }] } });
+    stand_in.add_message("ses_dark", user("u1", NOW - 60_000.0, "Clean up."));
+    stand_in.add_message("ses_dark", assistant("ended", NOW - 50_000.0, refused("ended", "completed")));
+    stand_in.add_message("ses_dark", assistant("errored", NOW - 40_000.0, refused("errored", "error")));
+    then(&stand_in, json!({ "type": "assistant", "id": "said", "time": { "created": NOW - 30_000.0, "completed": NOW - 29_000.0 }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": "I left it." }] }));
+    let (_workspace, cx) = open(cx, stand_in);
+    click(cx, "steps-ended");
+    for id in ["ended", "errored"] {
+        let key: &'static str = if id == "ended" { "tool-ended:0" } else { "tool-errored:0" };
+        drawn(cx, key);
+        click(cx, key);
+        assert!(bounds(cx, "step-error").is_none(), "{id}: nothing to open");
+    }
+    assert_eq!(drawn(cx, "tool-ended:0").size, drawn(cx, "tool-errored:0").size, "the same row either way");
+}

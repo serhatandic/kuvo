@@ -47,6 +47,7 @@ timers! {
     AgentTranscriptSave => "agents.transcript-save",
     WorkQueueRecovery => "work.queue-recovery",
     WorkLateAnswer => "work.late-answer",
+    WorkOfferEnd => "work.offer-end",
     AgentHolderOutput => "agents.holder-output",
     AgentHolderLiveness => "agents.holder-liveness",
     AgentBackground => "agents.background",

@@ -215,6 +215,7 @@ pub(super) fn advertised(
         "sessions.archived-groups",
         "sessions.asks",
         "sessions.asks.box",
+        "sessions.asks.proposals",
         "sessions.chat",
         "sessions.list",
         "sessions.list.pages",

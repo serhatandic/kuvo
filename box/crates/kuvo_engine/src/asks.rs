@@ -888,7 +888,10 @@ async fn found_on(
     }
     for ask in &mut found {
         let who = started.iter().find(|each| each.session == ask.session).map_or(&who, |each| &each.who);
-        shape::complete(&mut ask.card, ask.at, who);
+        // (An agent that went on has other work until its turn ends: then what's left waits.)
+        let waits = ask.card["posted"] != true
+            || !matches!(ask.answer, Answer::External(ExternalAskKind::Proposal)) && !engine.session_running(&ask.session);
+        shape::complete(&mut ask.card, ask.at, who, waits);
     }
     // (What can be answered, then what something stands still for, each oldest first.)
     found.sort_by_key(|ask| {
@@ -1364,6 +1367,9 @@ pub(crate) struct Pending {
     pub session: String,
     pub at: u64,
     pub posted: bool,
+    /// An offer: no work depends on it, so it never counts as needing the person.
+    #[serde(default)]
+    pub offer: bool,
     pub asks: Words,
 }
 
@@ -1391,6 +1397,7 @@ pub(crate) fn include_agents(book: &mut Book, asks: &[crate::AgentWaiting]) {
                 session: ask.session.clone(),
                 at: ask.at,
                 posted: matches!(ask.ask, crate::AgentAsk::PostedQuestion),
+                offer: false,
                 asks: Words {
                     kind: kind.into(),
                     summary,
@@ -1415,6 +1422,7 @@ pub(crate) fn include_external(book: &mut Book, asks: &[crate::ExternalWaiting])
                 session: ask.session.clone(),
                 at: ask.at,
                 posted: ask.posted,
+                offer: ask.kind == ExternalAskKind::Proposal,
                 asks: Words {
                     kind: kind.into(),
                     summary: summary.into(),

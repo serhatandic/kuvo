@@ -536,7 +536,8 @@ impl News<'_> {
         }
         extra.insert("request".to_owned(), ask["id"].clone());
         extra.insert("always".to_owned(), json!("0"));
-        let body = format!("{}.", masked(title));
+        let title = masked(title);
+        let body = if title.ends_with('?') { title } else { format!("{title}.") };
         let notice = self.about(&shown, "permission", body, extra, false, "Kuvo Code");
         Some(asked_in(notice, ask["group"].as_str(), ask["groupName"].as_str()))
     }

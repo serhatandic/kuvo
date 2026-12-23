@@ -369,8 +369,8 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     // One opened again has a later answer: only the last is its record.
     let mut answered: HashMap<String, String> = HashMap::new();
     for message in &conversation.messages {
-        if let Message::User(user) = message && let Some(record) = user.proposal() {
-            answered.insert(record.id, user.id.clone());
+        if let Some(record) = message.proposal() {
+            answered.insert(record.id, message.id().to_owned());
         }
     }
     for message in std::mem::take(&mut conversation.messages) {
@@ -417,8 +417,9 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             turn.close(false, &mut rows, &mut revisions);
         }
         let row = match &message {
-            Message::User(user) if let Some(record) = user.proposal() => {
-                (answered.get(&record.id) == Some(&user.id)).then(|| Entry::Proposed { id: user.id.clone(), record: Box::new(record) })
+            // (Answered, or left until it ended by itself.)
+            Message::User(_) | Message::Synthetic(_) if let Some(record) = message.proposal() => {
+                (answered.get(&record.id).map(String::as_str) == Some(message.id())).then(|| Entry::Proposed { id: message.id().to_owned(), record: Box::new(record) })
             }
             // Your answer is a message of yours, in the words you know it by.
             Message::User(user) if let Some(answer) = user.your_answer() => {
@@ -693,6 +694,8 @@ fn refused(content: &Content) -> Option<&kuvo_box::messages::SendResult> {
 pub(crate) fn step_failed(content: &Content) -> bool {
     match content {
         Content::Tool { sent: Some(sent), .. } => sent.outcome == kuvo_box::messages::SendOutcome::Failed,
+        // (One you didn't allow never ran.)
+        Content::Tool { not_done: Some(_), .. } => false,
         Content::Tool { state, .. } => call_status(state).1,
         _ => false,
     }
@@ -1968,9 +1971,11 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                 blocks.push(Opened::new(key, thought, looks.list.clone()).into_any_element());
             }
         }
-        Content::Tool { name, state, title, doing, failure, .. } => {
+        Content::Tool { name, state, title, doing, failure, not_done, .. } => {
             let refused = refused(&step.content[n]);
             let (busy, failed) = call_status(state);
+            // (One you didn't allow is over at once, before its agent says so.)
+            let busy = busy && not_done.is_none();
             // (A message refused before anything was sent is no failure: one quiet line, who it
             // was for and the box's words, and nothing to open, never the tool's own reply.)
             let failed = failed && step_failed(&step.content[n]);
@@ -1978,6 +1983,11 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             if let Some(refused) = refused {
                 pres.label = format!("To {} · {}", refused.target, refused.words).into();
                 pres.target = None;
+            }
+            // What you didn't allow never ran: its box's words for that, and nothing to open.
+            if let Some(not_done) = not_done {
+                pres.label = not_done.clone().into();
+                pres.target = pres.target.filter(|_| crate::tool_step::is_engine_tool(name));
             }
             let failure = failure.as_ref().filter(|_| failed);
             // A failed step's row is its box's one short line; all it said shows once it's opened
@@ -1991,7 +2001,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                     command: state.pointer("/input/command").and_then(Value::as_str).map(|command| command.trim().to_owned()),
                     text: failure.error.clone(),
                 }),
-                _ if refused.is_some() => None,
+                _ if refused.is_some() || not_done.is_some() => None,
                 _ => details(name, state),
             };
             let error = match failure {
@@ -2001,13 +2011,13 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             };
             let fold = Fold::Step(step.id.clone(), n);
             // (What it brought back for itself shows once it's opened, and so does why it failed.)
-            let opens = shown.is_some() || error.is_some() || pictures::has_own(name, state);
+            let opens = shown.is_some() || error.is_some() || not_done.is_none() && pictures::has_own(name, state);
             let opened = opens && open.contains(&fold);
             // A file it read or changed opens in its own tab in the side panel, by its name.
             let file = looks.file_actions.preview_file.clone().and_then(|preview| step_file(name, state).map(|path| (path, preview)));
             let target = if file.is_some() { None } else { pres.target.clone() };
             // A Work Queue step's item, as its chip in its row ("Updated [○ #954 Remove slash…]").
-            let item = (failure.is_none()).then(|| crate::tool_step::queue_item(name, state, crate::tool_step::Told::of(&step.content[n]))).flatten()
+            let item = (failure.is_none() && not_done.is_none()).then(|| crate::tool_step::queue_item(name, state, crate::tool_step::Told::of(&step.content[n]))).flatten()
                 .and_then(|number| looks.items.as_ref().and_then(|items| Some((items.row_chip(number, &key, cx)?, number))));
             let mut said = [Some(&pres.label), pres.target.as_ref()].into_iter().flatten().map(|words| words.as_ref()).collect::<Vec<_>>().join(" ");
             // What you answered when it asked, in the box's words.
@@ -3647,6 +3657,22 @@ mod tests {
         ));
         assert_eq!(keys(&rows), ["u1", "a1", "a2", "a3"]);
         assert_eq!(reply_ends(&rows), [None, Some(2), Some(2), Some(3)]);
+    }
+
+    /// An offer that ended by itself leaves its line where it ended, until it's answered after all.
+    #[test]
+    fn an_offer_nobody_answered_leaves_a_line_until_its_answered() {
+        let record = |words: &str| json!({ "kuvo": { "notice": true, "proposal": { "id": "prp_1", "kind": "skill", "title": "Release checklist", "words": words, "again": "Show Again" } } });
+        let mut messages = json!([
+            { "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Ship it" },
+            step("a1", 2.0, json!([{ "type": "text", "text": "Done." }])),
+            { "type": "synthetic", "id": "s1", "time": { "created": 3 }, "text": "Release checklist: not added, no answer in 3 days.", "metadata": record("Not added: no answer in 3 days") },
+        ]);
+        let (rows, _) = entries(conversation(messages.clone(), false, None));
+        assert_eq!(keys(&rows), ["u1", "a1", "s1"]);
+        assert!(matches!(&rows[2], Entry::Proposed { record, .. } if record.words == "Not added: no answer in 3 days" && record.again.is_some()));
+        messages.as_array_mut().unwrap().push(json!({ "type": "user", "id": "u2", "time": { "created": 4 }, "text": "Added.", "metadata": record("Added.") }));
+        assert_eq!(keys(&entries(conversation(messages, false, None)).0), ["u1", "a1", "u2"]);
     }
 
     #[test]

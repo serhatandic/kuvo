@@ -15,6 +15,12 @@ const ROWS: usize = 60;
 /// The most of a text a page says of one row; asked for that row, it's all said.
 const SHORT: usize = 200;
 
+/// What an action asks before it's done, as its page asks it: on its confirmation, or over its form.
+pub(super) fn what_it_asks(action: &Value) -> Option<&str> {
+    let form = action["form"]["title"].as_str().filter(|title| title.ends_with('?'));
+    action["confirm"]["title"].as_str().filter(|asks| !asks.is_empty()).or(form)
+}
+
 /// What came of a change an agent asked for.
 pub enum Asked {
     /// Done: what it was, and what it is now.
@@ -468,7 +474,7 @@ impl AgentSettings {
                     value: given.value.clone(),
                     values: given_values,
                     title,
-                    asked: action.and_then(|action| action["confirm"]["title"].as_str()).filter(|asks| !asks.is_empty()).map(str::to_owned),
+                    asked: action.and_then(what_it_asks).map(str::to_owned),
                 })))
             }
         }

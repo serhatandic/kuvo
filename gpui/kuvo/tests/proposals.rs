@@ -199,6 +199,20 @@ fn put_away_it_comes_back_and_by_hand_save_waits_for_a_change(cx: &mut TestAppCo
 }
 
 /// What was written stays through closing the app, until the agent proposes something else.
+/// Left until it ended by itself: its line is where the chat was then, and opens it again.
+#[gpui::test]
+fn one_nobody_answered_leaves_a_line_that_opens_it_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.proposing(CHAT, Proposal::New, NOW);
+    stand_in.offer_left(CHAT, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    assert!(!desk.shows("proposal-accept"));
+    desk.click("proposed-prp_release-again");
+    assert_eq!(desk.sent().last(), Some(&json!({ "answer": "again" })));
+    desk.read();
+    assert!(desk.shows("proposal-accept") && !desk.shows("proposed-prp_release-again"));
+}
+
 #[gpui::test]
 fn what_was_written_is_there_after_the_app_starts_again(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();

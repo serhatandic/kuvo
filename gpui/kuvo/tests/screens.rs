@@ -54,6 +54,12 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
+/// The moment after an answer in which the next card takes no press (`ask_card::SETTLES`), over.
+fn settled(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(kuvo::ask_card::SETTLES);
+    cx.run_until_parked();
+}
+
 /// Opens `session` and hands it what its follow would.
 fn open_session(workspace: &Entity<Workspace>, session: &str, cx: &mut VisualTestContext) -> Entity<Composer> {
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once(session, window, cx));
@@ -709,10 +715,13 @@ fn integration_links_can_open_or_decline_and_other_requests_only_dismiss(cx: &mu
     click(cx, "integration-open");
     assert_eq!(cx.opened_url().as_deref(), Some("https://tickets.example/login"));
     assert_eq!(reply("a"), Some(json!({"answer":"accept"})));
+    settled(cx);
     click(cx, "integration-decline");
     assert_eq!(reply("b"), Some(json!({"answer":"decline"})));
+    settled(cx);
     click(cx, "integration-decline");
     assert_eq!(reply("c"), Some(json!({"answer":"decline"})));
+    settled(cx);
     for id in ["integration-url","integration-open","integration-decline","integration-send"] {
         assert!(bounds(cx, id).is_none());
     }
@@ -1095,6 +1104,7 @@ fn asks_of_a_computer_from_before_the_one_shape_show_and_are_answered(cx: &mut T
         assert_eq!(card.read_with(cx, |card, _| card.place().shown().map(str::to_owned)).as_deref(), Some(*id));
         click(cx, press);
         assert_eq!(stand_in.seen_at("POST", &format!("kuvo/sessions/ses_limits/asks/{id}")).len(), 1, "{id}");
+        settled(cx);
     }
 }
 
@@ -1538,6 +1548,7 @@ fn vault_requests_share_one_line_and_no_key_answers_them(cx: &mut TestAppContext
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "reject" })));
     assert_eq!(card.read_with(cx, |card, _| card.place().shown().map(str::to_owned)), Some("q_again".to_owned()));
+    settled(cx);
     click(cx, "ask-choice-reject");
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_again");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "reject" })));
@@ -1615,6 +1626,7 @@ fn a_project_asked_for_leaves_the_composer_and_sends_the_folder_picked(cx: &mut 
     view.update(cx, |view, cx| view.take_asks(asks, cx));
     cx.run_until_parked();
     assert!(bounds(cx, "ask-folder").is_none());
+    settled(cx);
     click(cx, "ask-choice-reject");
     cx.run_until_parked();
     assert_eq!(sent(&stand_in), Some(json!({ "answer": "reject" })));
@@ -2642,6 +2654,7 @@ fn followed_live_an_ask_comes_over_the_message_box_and_the_queue_shows_as_it_cha
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_push").is_empty());
+    settled(cx);
     click(cx, "ask-choice-reject");
     until(cx, &view, |cx| !card.read_with(cx, |card, _| card.is_asking()));
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_push");
@@ -2924,6 +2937,10 @@ fn a_passkey_request_uses_the_conversations_card_and_only_its_offered_answers(cx
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/browser_first");
     assert_eq!(answered[0].body, Some(json!({"answer":"once"})));
     assert!(bounds(cx, "ask-choice-once").is_none());
+    // The second press of a double click isn't the next request's; one after it is.
+    click(cx, "ask-choice-reject");
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/browser_second").is_empty());
+    settled(cx);
     click(cx, "ask-choice-reject");
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/browser_second");
     assert_eq!(answered[0].body, Some(json!({"answer":"reject"})));
@@ -3199,6 +3216,7 @@ fn integration_open_uses_the_validated_address_even_with_a_link_in_the_label(cx:
     for _ in 0..4 {
         assert!(bounds(cx, "integration-open").is_none());
         click(cx, "ask-dismiss");
+        settled(cx);
     }
     click(cx, "integration-open");
     assert_eq!(cx.opened_url().as_deref(), Some("https://xn--80a.example.test/login"));

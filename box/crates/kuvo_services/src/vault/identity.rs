@@ -501,24 +501,11 @@ fn json_equal(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// What marks an answered request's message as the person's answer, with its `card`.
-fn answered_marks(ask: &super::asks::Question, card: serde_json::Value) -> serde_json::Value {
-    let mut kuvo = serde_json::json!({
-        "note": {"from": "Your answer", "line": format!("{}: {}", card["title"].as_str().unwrap_or_default(), card["words"].as_str().unwrap_or_default())},
-        "proposal": card,
-    });
-    if let Some(group) = &ask.group {
-        kuvo["groupCard"] = serde_json::json!(group);
-    }
-    serde_json::json!({ "kuvo": kuvo })
-}
-
 impl super::Resident {
     pub fn attach_engine(&self, engine: kuvo_engine::Engine) {
         self.broker.reader.attach_engine(engine.clone());
         let resident = self.me.clone();
         let mut changes = self.broker.asks.events();
-        let mut sessions = engine.agent_events();
         // No task holds the resident alive between rounds. A late answer survives
         // another restart as an informational message, until the engine accepts it.
         tokio::spawn(async move {
@@ -528,24 +515,9 @@ impl super::Resident {
                 here.deliver_vault_answers(&engine).await;
                 let pending = !here.broker.asks.deliveries().is_empty();
                 drop(here);
-                let mut again = std::pin::pin!(tokio::time::sleep(Duration::from_secs(2)));
-                loop {
-                    tokio::select! {
-                        changed = changes.changed() => if changed.is_err() { return; } else { break; },
-                        event = async {
-                            match &mut sessions { Some(events) => events.recv().await, None => std::future::pending().await }
-                        } => match event {
-                            Ok(event) if event.kind == "session.deleted" => {
-                                let Some(here) = resident.upgrade() else { return; };
-                                if let Err(error) = here.withdraw_session(&event.session) {
-                                    eprintln!("Kuvo could not take back a deleted conversation's Vault requests: {error}");
-                                }
-                            }
-                            Ok(_) | Err(kuvo_engine::NotHeard::Missed) => {}
-                            Err(kuvo_engine::NotHeard::Closed) => sessions = None,
-                        },
-                        () = &mut again, if pending => break,
-                    }
+                tokio::select! {
+                    changed = changes.changed() => if changed.is_err() { return; },
+                    _ = tokio::time::sleep(Duration::from_secs(2)), if pending => {},
                 }
             }
         });
@@ -556,13 +528,17 @@ impl super::Resident {
         let Some(wake) = engine.agents_wake_engine() else { return; };
         for (ask, text) in book.deliveries() {
             let Some(session) = ask.session.as_deref() else { continue; };
-            if wake.tell(session, kuvo_engine::BoxMessage {
-                id: format!("msg_vault{}", ask.id.trim_start_matches("q_")),
-                text: text.clone(),
-                metadata: Some(answered_marks(&ask, book.landed(&ask))),
-                from: "Vault",
-                words: &text,
-                steer: true,
+            let card = book.landed(&ask);
+            let line = format!("{}: {}", card["title"].as_str().unwrap_or_default(), card["words"].as_str().unwrap_or_default());
+            if wake.tell_answer(kuvo_engine::LateAnswer {
+                session,
+                ask: &ask.id,
+                again: "",
+                asked: serde_json::json!(ask.at),
+                told: &text,
+                line: &line,
+                card: Some(&card),
+                group: ask.group.as_deref(),
             }).await.is_ok() {
                 let _ = book.remove(&ask.id, None);
             }

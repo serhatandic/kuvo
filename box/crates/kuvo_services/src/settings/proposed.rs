@@ -85,7 +85,8 @@ impl AgentSettings {
         let ctx = self.context(None)?;
         let here = pages::computer_title(&ctx).await;
         let Some(Control { section, row, action, .. }) = self.control(&ctx, &wanted).await? else {
-            return Ok(View { stale: Some(GONE.into()), ..View::default() });
+            let section = Section::parse(&wanted.section).ok();
+            return Ok(View { stale: Some(section.map_or(GONE, gone).into()), ..View::default() });
         };
         let where_ = owner_of(&row).unwrap_or(&here);
         let base = kit::revision(&row, action.as_ref()).as_str().unwrap_or_default().to_owned();
@@ -111,6 +112,7 @@ impl AgentSettings {
                 view.warning = below["confirm"]["body"].as_str().map(str::to_owned);
                 view.destructive = true;
             }
+            view.notice = Some(format!("Change {}?", wanted.title));
             return Ok(view);
         };
         let title = action["title"].as_str().unwrap_or_default().trim_end_matches('…');
@@ -118,13 +120,13 @@ impl AgentSettings {
         view.warning = action["confirm"]["body"].as_str().filter(|body| !body.is_empty()).map(str::to_owned);
         match why_not(&action).or_else(|| action["id"].as_str().and_then(|id| kit::why_not_its_menu(&row, id))) {
             Some(why) => {
-                view.stale = Some(none_left(&wanted, why).map_or_else(|| not_now(why), str::to_owned));
+                view.stale = Some(not_now(why));
                 view.line = Some(format!("On {where_}"));
             }
             None => view.verb = Some(action["confirm"]["button"].as_str().or(action["form"]["submit"].as_str()).unwrap_or(title).into()),
         }
         // (What its page asks says what it's about, and often how many and where.)
-        if let Some(asks) = action["confirm"]["title"].as_str().filter(|asks| !asks.is_empty() && view.stale.is_none()) {
+        if let Some(asks) = what_it_asks(&action).filter(|_| view.stale.is_none()) {
             // (Its own title may have a computer's name in it, which says nothing of where it is.)
             view.asks = Some((asks.to_owned(), format!("On {where_}")));
             let around = asks.replace(row["title"].as_str().filter(|title| !title.is_empty()).unwrap_or("\0"), "");
@@ -191,47 +193,17 @@ impl AgentSettings {
     }
 }
 
-/// Why an action that ran out of what it was about can't be done: what happened, in a sentence.
-/// (Its page's own note is a word or two, for its button. Any other reason is said as it is.)
-fn none_left(wanted: &Wanted, why: &str) -> Option<&'static str> {
-    if !matches!(why, "None now." | "None kept.") {
-        return None;
+/// Why a control that's gone from its page can't be used: Storage lists only what there is to clear,
+/// and a page still measuring may not list it yet.
+fn gone(section: Section) -> &'static str {
+    match section {
+        Section::Storage => "Storage doesn’t offer this now. There may be nothing left to clear.",
+        _ => GONE,
     }
-    Some(match (wanted.row.as_str(), wanted.action.as_deref()?) {
-        ("archived-sessions", "delete-archived") => "There are no archived sessions left to delete.",
-        ("worktrees-safe", "remove-safe") => "There are no worktrees left that are safe to remove.",
-        ("unused-worktrees", "remove-unused") => "There are no unused worktrees left to remove.",
-        ("older-copies", "clear") => "There are no older versions left to clear.",
-        ("logs", "delete") => "There are no logs left to delete.",
-        _ => return None,
-    })
 }
 
 fn not_now(why: &str) -> String {
     format!("This can’t be done now. {why}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every action whose page only notes "None now." says on its card what there's none of, and
-    /// one that's stopped by anything else keeps its own reason.
-    #[test]
-    fn an_action_with_nothing_left_says_what_ran_out() {
-        let wanted = |row: &str, action: &str| Wanted {
-            section: "storage".into(), row: row.into(), action: Some(action.into()),
-            value: Value::Null, values: Value::Null, title: String::new(), asked: None,
-        };
-        for (row, action, note) in [
-            ("archived-sessions", "delete-archived", "None now."), ("worktrees-safe", "remove-safe", "None now."),
-            ("unused-worktrees", "remove-unused", "None now."), ("logs", "delete", "None now."), ("older-copies", "clear", "None kept."),
-        ] {
-            let said = none_left(&wanted(row, action), note).unwrap_or_else(|| panic!("{row} only says {note}"));
-            assert!(said.starts_with("There are no ") && said.contains(" left"), "{said}");
-        }
-        assert_eq!(none_left(&wanted("unused-worktrees", "remove-unused"), "The coding agents aren't ready."), None);
-    }
 }
 
 fn style(field: &Value, values: [&Value; 2]) -> Style {
