@@ -1,6 +1,7 @@
 //! A computer's relay connection, paired sessions, peer mail and durable delivery.
 
 pub mod activity;
+pub mod at_computer;
 mod attention;
 pub mod calls;
 mod computer_words;

@@ -103,11 +103,19 @@ pub fn age_in_words(at: f64, now: f64) -> Option<String> {
     Some(format!("{count} {unit}{} ago", if count == "1" { "" } else { "s" }))
 }
 
+/// When a wake-up that waits for the person is due (Unix seconds): never, so a list that knows
+/// nothing of them keeps it last and sends nothing.
+pub const WHEN_BACK: i64 = 9_999_999_999;
+pub const WHEN_BACK_WORDS: &str = "when you’re back";
+
 /// A scheduled timestamp, both arguments in Unix ms. Use the same units as an age;
 /// round the final minute up so an upcoming wake is never called due early.
 pub fn until(at: f64, now: f64) -> Option<TimeWords> {
     if !valid(at, now) {
         return None;
+    }
+    if at == WHEN_BACK as f64 * 1000. {
+        return Some(TimeWords { short: WHEN_BACK_WORDS.into(), words: WHEN_BACK_WORDS.into(), changes_at: None });
     }
     let ahead = at - now;
     if ahead <= 0. {
