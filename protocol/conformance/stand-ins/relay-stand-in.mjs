@@ -76,6 +76,7 @@ export async function relayStandIn({ addressOf }, { changed: told = () => {}, re
   const paused = new Set();
   const route = (from, to) => `${from?.toString("hex") ?? "*"}:${to.toString("hex")}`;
   const interceptors = new Map();
+  const carried = new Map();
   const forward = ({ from, to, payload }) => {
     const device = devices.get(to.toString("hex"));
     if (!device) return devices.get(from.toString("hex"))?.(Buffer.concat([Buffer.from([3]), to]));
@@ -90,6 +91,8 @@ export async function relayStandIn({ addressOf }, { changed: told = () => {}, re
   };
   const deliver = (from, to, payload) => {
     const key = route(from, to);
+    const sent = carried.get(from.toString("hex")) ?? { frames: 0, bytes: 0 };
+    carried.set(from.toString("hex"), { frames: sent.frames + 1, bytes: sent.bytes + payload.length });
     if (paused.has(key)) return;
     const intercept = interceptors.get(key) ?? interceptors.get(route(null, to));
     if (intercept?.({ from: Buffer.from(from), to: Buffer.from(to), payload: Buffer.from(payload) })) return;
@@ -184,6 +187,8 @@ export async function relayStandIn({ addressOf }, { changed: told = () => {}, re
       return () => interceptors.delete(key);
     },
     replay: forward,
+    // What `from` has sent the others so far: how many frames, and their bytes.
+    carried: from => carried.get(from.toString("hex")) ?? { frames: 0, bytes: 0 },
     // Take one box off the relay and hold it there until it can connect again.
     disconnect(address) {
       const key = address.toString("hex");

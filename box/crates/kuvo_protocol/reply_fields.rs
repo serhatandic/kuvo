@@ -248,6 +248,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &[], "turn", r#""string""#)?;
                 // What it's doing, for the line under it.
                 add(answer, &[], "activity", ACTIVITY)?;
+                // Its page's name, and the one it goes on from.
+                add(answer, &[], "page", r#""string""#)?;
+                add(answer, &[], "since", r#""string""#)?;
             }
             "GET kuvo/peer-session/:computer/:session/location" => {
                 add(answer, &[], "turn", r#""string""#)?;
