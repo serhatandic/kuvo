@@ -2,7 +2,7 @@
 //! and dark.
 
 use gpui::HeadlessAppContext;
-use kuvo::stand_in::settings::permissions::{CLAUDE, CODEX, CURSOR, GROK, Its, Permissions, rule};
+use kuvo::stand_in::settings::permissions::{CLAUDE, CODEX, GROK_BUILD, ANTIGRAVITY, Its, Permissions, rule};
 use kuvo::stand_in::{Replies, StandIn};
 use serde_json::json;
 
@@ -31,7 +31,6 @@ const SHOTS: &[Shot] = &[
     shot("waits"),
     shot("before"),
     shot("many"),
-    shot("by-hand"),
     shot("unread"),
     shot("reading"),
     shot("cant-be-read"),
@@ -53,7 +52,7 @@ fn stands(state: &str) -> (Permissions, &'static str) {
     };
     match state {
         "held" => {
-            page.agents = vec![CLAUDE, CODEX, CURSOR, GROK];
+            page.agents = vec![CLAUDE, CODEX, GROK_BUILD, ANTIGRAVITY];
             page.rules = json!([rule("shell", "git push *", "ask"), rule("read", "*.pem", "deny"), rule("shell", "npm test *", "allow")]);
         }
         "alone" => page.computers.clear(),
@@ -79,8 +78,7 @@ fn stands(state: &str) -> (Permissions, &'static str) {
             ]);
         }
         "not-saved" => page.unsaved = Some("The disk is full on this Mac.".into()),
-        "by-hand" => page.rules = json!({ "shell": "ask" }),
-        "unread" => page.unread = Some("The disk is full on this Mac.".into()),
+        "unread" => page.unread = Some("Couldn't read settings at /Users/sam/.kuvo-code/box/kuvo-settings-v1.json: invalid type: map, expected a sequence".into()),
         _ => {}
     }
     (page, if state == "changed-elsewhere" { "acceptEdits" } else { "askFirst" })

@@ -2699,9 +2699,9 @@ test("Permissions changes, adds and removes a rule, keeps the others, refuses a 
   assert.equal((await change(row(before,ruleRow("shell","npm test *")),"remove")).status,200);
   assert.deepEqual(rules(),[push,{action:"read",resource:"*.pem",effect:"deny"}]);
   rules({shell:"ask"});
-  const byHand=await page();
-  assert.equal(row(byHand,"rules-by-hand")?.kind,"status",JSON.stringify(byHand));
-  assert.equal(row(byHand,"add"),undefined);
+  const unread=await page();
+  assert.match(row(unread,"rules-unread").line,/^Couldn't read settings/);
+  assert.equal(row(unread,"add"),undefined);
   assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["permissions"],value:[]}]})).status,409);
   assert.deepEqual(rules(),{shell:"ask"});
 });

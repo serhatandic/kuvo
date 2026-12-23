@@ -49,9 +49,10 @@ pub async fn read(ctx: &Context) -> Value {
         None => Default::default(),
     };
     let runs = view.runs_on(now);
+    let alone = accepted.is_none() || told.len() < 2;
     let mode = kept.map(|kept| {
         // (Alone, it's all one: what sessions start in here.)
-        if accepted.is_none() { Start { everywhere: Some(kept.here().to_owned()), here: None } } else { Start { everywhere: kept.everywhere, here: kept.own } }
+        if alone { Start { everywhere: Some(kept.here().to_owned()), here: None } } else { Start { everywhere: kept.everywhere, here: kept.own } }
     });
     let own: Vec<Option<String>> = told.iter().map(|each| {
         if each.origin.here {
@@ -77,7 +78,7 @@ pub async fn read(ctx: &Context) -> Value {
         }
     }).collect();
     // (Of one computer alone, or before the setup is heard, only what's here is certain.)
-    let computers = if accepted.is_none() { &computers[..0] } else { &computers[..] };
+    let computers = if alone { &computers[..0] } else { &computers[..] };
     let accounts: Vec<Option<&[Value]>> = told.iter().map(|each| if each.origin.here { own_accounts.as_deref() } else { each.accounts.as_ref().map(|accounts| &accounts.rows[..]) }).collect();
     let agents = own_accounts.is_some().then(|| agents(&accounts));
     let config = match config {
@@ -85,11 +86,8 @@ pub async fn read(ctx: &Context) -> Value {
         Err(error) => Err(said(error, "This computer’s settings didn’t answer.").await),
     };
     let rules = match &config {
-        Ok(config) => match &config["permissions"] {
-            Value::Null => Rules::Are(&[]),
-            Value::Array(rules) => Rules::Are(rules),
-            _ => Rules::NotAList,
-        },
+        // (A file whose rules are no list isn't read at all.)
+        Ok(config) => Rules::Are(config["permissions"].as_array().map(Vec::as_slice).unwrap_or_default()),
         Err(why) => Rules::Unread(why),
     };
     let mode = mode.as_ref().map(|mode| mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST));
@@ -126,9 +124,6 @@ async fn keep(ctx: &Context, mode: Option<String>, change: impl FnOnce(&mut new_
 async fn change_rule(ctx: &Context, action: &str, resource: &str, effect: Option<&str>, was: Option<&Value>) -> Result<(), Refusal> {
     let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
     let before = &config["permissions"];
-    if !before.is_null() && !before.is_array() {
-        return Err(refused(StatusCode::FORBIDDEN, "The permissions in this computer’s settings file aren’t a list. Change them there."));
-    }
     let rules = before.as_array().map(Vec::as_slice).unwrap_or_default();
     if was.is_some_and(|was| page::effect(rules, action, resource) != was.as_str()) {
         return Err(stale(read(ctx).await));
@@ -151,7 +146,8 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
     let picked = value.as_str().filter(|picked| at["choices"].as_array().is_some_and(|choices| choices.iter().any(|choice| choice["id"] == *picked)))
         .ok_or_else(|| bad("Pick one of its choices."))?;
     if id == page::START {
-        let alone = ctx.settings.setup.choices().is_none();
+        let peers = &ctx.settings.peers;
+        let alone = ctx.settings.setup.choices().is_none() || peers.view().accounts(peers.now()).len() < 2;
         return keep(ctx, Some(picked.to_owned()), move |start, mode| {
             start.everywhere = mode;
             if alone {

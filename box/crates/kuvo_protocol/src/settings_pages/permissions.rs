@@ -21,7 +21,6 @@ pub const ADD: &str = "add";
 /// A rule's value that takes it away.
 pub const REMOVE: &str = "remove";
 
-const NOT_A_LIST: &str = "The permissions in this computer’s settings file aren’t a list. Change them there.";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Computer<'a> {
@@ -48,8 +47,6 @@ pub struct Agent<'a> {
 #[derive(Clone, Copy, Debug)]
 pub enum Rules<'a> {
     Are(&'a [Value]),
-    /// Something else than a list, written by hand.
-    NotAList,
     /// Why they couldn't be read.
     Unread(&'a str),
 }
@@ -284,7 +281,6 @@ fn add() -> Value {
 
 fn rules(rules: Rules, agents: Option<&[Agent]>) -> Value {
     let rows = match rules {
-        Rules::NotAList => vec![json!({ "id": "rules-by-hand", "title": NOT_A_LIST, "kind": "status" })],
         Rules::Unread(why) => vec![json!({ "id": "rules-unread", "title": "What’s always the same couldn’t be read", "line": why, "kind": "status", "tone": "warning" })],
         Rules::Are(all) => {
             let mut rows: Vec<Value> = Vec::new();
@@ -324,8 +320,8 @@ mod tests {
 
     const CLAUDE: Agent = Agent { name: "Claude Code", asks: Asks::EVERYTHING };
     const CODEX: Agent = Agent { name: "Codex", asks: Asks { before: &["shell", "edit"], looks: false } };
-    const CURSOR: Agent = Agent { name: "Cursor", asks: Asks::NOTHING };
-    const GROK: Agent = Agent { name: "Grok", asks: Asks { before: &["shell", "edit", "webfetch"], looks: false } };
+    const GROK_BUILD: Agent = Agent { name: "Grok Build", asks: Asks::NOTHING };
+    const ANTIGRAVITY: Agent = Agent { name: "Antigravity", asks: Asks { before: &["shell", "edit", "webfetch"], looks: false } };
 
     fn of(action: &str, resource: &str, effect: &str) -> Value {
         json!({ "action": action, "resource": resource, "effect": effect })
@@ -379,9 +375,9 @@ mod tests {
     #[test]
     fn a_rule_says_which_of_your_agents_it_cant_hold_by_what_each_asks() {
         let rules = [of("shell", "git push *", "ask"), of("read", "*.pem", "deny"), of("shell", "npm test *", "allow"), of("shell", "git status *", "ask"), of("shell", "git *", "ask"), of("shell", "*", "ask"), of("webfetch", "example.com", "deny"), of("external_directory", "~/Documents", "deny")];
-        assert_eq!(lines(&rules[..3], &[CLAUDE, CODEX, CURSOR, GROK]), [
-            says("git push", "When an agent runs it. Doesn’t hold for Cursor, which runs it without asking Kuvo."),
-            says("*.pem", "When an agent reads it. Doesn’t hold for Codex, Cursor and Grok, which read it without asking Kuvo."),
+        assert_eq!(lines(&rules[..3], &[CLAUDE, CODEX, GROK_BUILD, ANTIGRAVITY]), [
+            says("git push", "When an agent runs it. Doesn’t hold for Grok Build, which runs it without asking Kuvo."),
+            says("*.pem", "When an agent reads it. Doesn’t hold for Codex, Grok Build and Antigravity, which read it without asking Kuvo."),
             says("npm test", "When an agent runs it"),
         ]);
         assert_eq!(lines(&rules[3..], &[CLAUDE, CODEX]), [
@@ -391,9 +387,9 @@ mod tests {
             says("example.com", "When an agent opens it. Doesn’t hold for Codex, which opens it without asking Kuvo."),
             says("~/Documents", "When an agent works there. Codex doesn’t ask before it reads there."),
         ]);
-        assert_eq!(lines(&rules[6..], &[CODEX, CURSOR, GROK]), [
-            says("example.com", "When an agent opens it. Doesn’t hold for Codex and Cursor, which open it without asking Kuvo."),
-            says("~/Documents", "When an agent works there. Doesn’t hold for Cursor, which works there without asking Kuvo. Codex and Grok don’t ask before they read there."),
+        assert_eq!(lines(&rules[6..], &[CODEX, GROK_BUILD, ANTIGRAVITY]), [
+            says("example.com", "When an agent opens it. Doesn’t hold for Codex and Grok Build, which open it without asking Kuvo."),
+            says("~/Documents", "When an agent works there. Doesn’t hold for Grok Build, which works there without asking Kuvo. Codex and Antigravity don’t ask before they read there."),
         ]);
         assert!(lines(&rules, &[CLAUDE]).iter().all(|(_, line)| !line.contains("Kuvo")), "one that asks everything is held to each");
         let unread = page(&[], None, Rules::Are(&[of("read", "*.pem", "deny"), of("shell", "make *", "allow")]), None);
@@ -429,7 +425,6 @@ mod tests {
         let page = page(&[], None, Rules::Unread("It didn’t answer."), None);
         assert_eq!((rows(&page, 0).len(), rows(&page, 1).len()), (1, 1));
         assert!(!page.to_string().contains(ADD_BUTTON) && !page.to_string().contains("choices"));
-        assert_eq!(rows(&super::page(&[], Some("askFirst"), Rules::NotAList, None), 1)[0]["kind"], "status");
     }
 
     const ADD_BUTTON: &str = "Add a Command";

@@ -49,9 +49,10 @@ pub(super) async fn said(error: Refusal, fallback: &str) -> String {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes.to_bytes()).ok())
         .and_then(|v| {
-            v["message"]
-                .as_str()
-                .filter(|s| !s.is_empty())
+            // (What's wrong with the file itself says more than what couldn't be done for it.)
+            ["problem", "message"]
+                .iter()
+                .find_map(|at| v[*at].as_str().filter(|s| !s.is_empty()))
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| fallback.into())

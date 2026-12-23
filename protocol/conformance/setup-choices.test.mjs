@@ -29,9 +29,9 @@ const site = address => "rule-" + Buffer.from("webfetch " + address).toString("b
 
 /** Never lets an agent open the website `address`, as the sheet on Permissions sends it. */
 async function never(ask, address) {
-  const { revision } = await rowOf(ask, "permissions", "add");
+  const { form } = (await rowOf(ask, "permissions", "add")).actions[0];
   const values = { does: "webfetch", "which-webfetch": address, effect: "deny" };
-  const added = await ask("POST", "kuvo/settings/permissions/add/add", { was: revision, values }, app);
+  const added = await ask("POST", "kuvo/settings/permissions/add/add", { was: form.revision, values }, app);
   assert.equal(added.status, 200, added.text);
 }
 

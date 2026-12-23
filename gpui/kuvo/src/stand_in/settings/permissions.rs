@@ -42,8 +42,8 @@ pub struct Permissions {
 
 pub const CLAUDE: Agent = Agent { name: "Claude Code", asks: Asks::EVERYTHING };
 pub const CODEX: Agent = Agent { name: "Codex", asks: Asks { before: &["shell", "edit"], looks: false } };
-pub const CURSOR: Agent = Agent { name: "Cursor", asks: Asks::NOTHING };
-pub const GROK: Agent = Agent { name: "Grok", asks: Asks { before: &["shell", "edit", "webfetch"], looks: false } };
+pub const GROK_BUILD: Agent = Agent { name: "Grok Build", asks: Asks::NOTHING };
+pub const ANTIGRAVITY: Agent = Agent { name: "Antigravity", asks: Asks { before: &["shell", "edit", "webfetch"], looks: false } };
 
 /// A rule as the settings keep it.
 pub fn rule(action: &str, resource: &str, effect: &str) -> Value {
@@ -61,8 +61,7 @@ impl Permissions {
         let computers: Vec<Computer> = self.computers.iter().enumerate().map(|(ix, its)| Computer { id: &its.id, name: &its.name, here: ix == 0, own: its.own.as_deref(), older: its.older, waits: its.waits }).collect();
         let rules = match (&self.unread, &self.rules) {
             (Some(why), _) => Rules::Unread(why),
-            (None, Value::Array(rules)) => Rules::Are(rules),
-            _ => Rules::NotAList,
+            (None, rules) => Rules::Are(rules.as_array().map(Vec::as_slice).unwrap_or_default()),
         };
         page::page(&computers, self.unread.is_none().then_some(start.default.as_str()), rules, Some(&self.agents))
     }
