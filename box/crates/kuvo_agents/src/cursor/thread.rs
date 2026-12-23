@@ -942,13 +942,12 @@ impl Actor {
         if sent != Some(instructions)
             && (!instructions.is_empty() || sent.is_some_and(|s| !s.is_empty()))
         {
-            if !instructions.is_empty() {
-                let prefix = if sent.is_some_and(|s| !s.is_empty()) {
-                    format!("{}\n\n", crate::told::CHANGED)
-                } else {
-                    String::new()
-                };
-                text = format!("{prefix}{instructions}\n\n{text}");
+            let said = match sent.filter(|sent| !sent.is_empty()) {
+                Some(sent) => crate::told::whole_note(sent, instructions),
+                None => Some(instructions.to_owned()),
+            };
+            if let Some(said) = said {
+                text = format!("{said}\n\n{text}");
             }
             pending = Some(instructions.to_owned());
         }

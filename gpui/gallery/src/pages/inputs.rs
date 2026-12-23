@@ -27,6 +27,8 @@ pub struct Fields {
     pub search_empty: Entity<TextField>,
     pub search_typed: Entity<TextField>,
     pub search_filled: Entity<TextField>,
+    pub search_page: Entity<TextField>,
+    pub search_link: Entity<TextField>,
     pub search_bare: Entity<TextField>,
     pub search_dense: Entity<TextField>,
     pub picker: Entity<TextField>,
@@ -83,6 +85,8 @@ impl Fields {
             search_empty: field(cx, "Search all settings…", "", |_, _| {}),
             search_typed: field(cx, "Search all settings…", "theme", |_, _| {}),
             search_filled: field(cx, "Search", "", |_, _| {}),
+            search_page: field(cx, "Search, or paste a link", "", |_, _| {}),
+            search_link: field(cx, "Search, or paste a link", "https://github.com/acme/agent-skills/tree/main/skills/pr-checklist", |_, _| {}),
             search_bare: field(cx, "Search models…", "opus", |_, _| {}),
             search_dense: field(cx, "Filter files…", "", |_, _| {}),
             picker: field(cx, "", "bu", |_, _| {}),
@@ -189,6 +193,11 @@ fn searches(f: &Fields, cx: &App) -> impl IntoElement {
                 div().rounded(kuvo_ui::theme::radius::NAV).bg(c.elevated).border_1().border_color(c.border).child(SearchField::new("in-search-header", &f.search_bare).bare().header()),
                 cx,
             ),
+        ]))
+        .child(row(vec![
+            labelled("A page’s field: searches, or takes a link", SearchField::new("in-search-page", &f.search_page).page(), cx),
+            labelled("With a link: both its ends", SearchField::new("in-search-link", &f.search_link).page().mark(IconName::Link).on_clear(|_, _, _| {}), cx),
+            labelled("Looking there", SearchField::new("in-search-looking", &f.search_link).page().busy(true).on_clear(|_, _, _| {}), cx),
         ]))
 }
 

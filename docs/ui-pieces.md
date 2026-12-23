@@ -24,7 +24,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `TextInput` puts a frame around a `TextField`; `.line(AnswerLine)` keeps a line under it for its hint, its wait and what went wrong. `TextField::grouped(4)` holds a code in capitals and groups (XXXX-XXXX-XXXX) as it's typed or pasted.
 - Use `TextField::multi_line(min, max).markdown()` for Markdown prose. Preview and Write keep the same draft, selection and undo history. Use `.markdown_source()` where the words are read in the same place before and after (a bot's notes), so it needs no Preview. Set `submits_on_enter(false)` where Return adds a line. Keep commands, secrets and other literal values plain.
 - `TextField::inline()`: a text that's changed where it's read, with no frame: it washes under the pointer and the keyboard. Its owner says what's wrong with it in words beside it.
-- `SearchField`: a field that searches, with its glass and clear button.
+- `SearchField`: a field that searches, with its glass and clear button. `.page()` is a page's one field that also takes a pasted link: taller, `.mark()` says what the words turned out to be, and a long link shows both its ends.
 - `UnderlineTabs`, `Tab`: a page's tabs on a rule.
 - `tabs::tab_preview` frames a browser tab preview or the action to open another tab.
 

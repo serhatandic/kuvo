@@ -463,6 +463,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     }]));
     // Valid computer IDs are kept as they are, and a check made just now isn't due again today.
     write(path.join(home, "run/analytics/identity.json"), JSON.stringify({ install: "0".repeat(31) + "1", setup: "0".repeat(31) + "2" }));
+    write(path.join(home, "run/marketplace-waits.json"), JSON.stringify({ v: 1, waits: [{ text: "https://github.com/fixture/skills", title: "skills", until: 4102444800000, since: Date.now() }] }));
     write(path.join(home, "run/skill-updates.json"), JSON.stringify({ checked: Math.floor(Date.now() / 1000), told: { sample: "1.0.0" } }));
     const families = currentChecks(root);
     const durable = [

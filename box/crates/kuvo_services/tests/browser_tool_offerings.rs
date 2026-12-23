@@ -82,6 +82,10 @@ async fn a_plain_session_is_offered_no_bot_only_tools_and_a_bot_is_offered_them_
     assert!(plain_words.contains("suggest a bot") && !plain_words.contains("schedule_wake_up"), "{plain_words}");
     assert!(plain_words.contains("find_tools describes it, call_tool runs it"), "{plain_words}");
     let (bot, bot_words, _) = offered(Some("ses_bot")).await;
+    // Every agent is told to keep a command's output out of its context.
+    for words in [&plain_words, &bot_words] {
+        assert!(words.contains("print only what you need, long output to a file"), "{words}");
+    }
     for tool in kuvo_store::own_tools::LISTED.iter().chain(kuvo_store::own_tools::LISTED_BOT).filter(|tool| !tool.starts_with("queue_")) {
         assert!(bot.iter().any(|name| name == tool), "{tool} not listed for a bot");
     }
@@ -103,6 +107,7 @@ async fn a_plain_session_is_offered_no_bot_only_tools_and_a_bot_is_offered_them_
     wanted.sort();
     shared_sorted.sort();
     assert_eq!(shared_sorted, wanted);
+    assert!(shared_words.contains("print only what you need, long output to a file"), "{shared_words}");
     assert!(!shared_words.contains("schedule_wake_up") && !shared_words.contains("suggest a bot"), "{shared_words}");
 }
 

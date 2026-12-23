@@ -13,6 +13,8 @@ pub mod blobs;
 // Inline catalog and compatibility copies keep their original limits.
 pub const SKILL_FILE_LIMIT: usize = 64 * 1024;
 pub const SKILL_MAX_FILES: usize = 100;
+/// What versions before 0.8.0 take for a skill marked as one from GitHub. They refuse a whole list
+/// that has a larger one, so a larger one is written another way (see `InstalledSkill`).
 pub const GITHUB_BYTES: usize = 3 * 1024 * 1024;
 pub const GITHUB_FILES: usize = 160;
 // Stored folder discovery and Recently Deleted read instructions up to this size.
@@ -205,9 +207,7 @@ fn exceeds_inline_limits(files: &Value, large_github: bool) -> bool {
                 .iter()
                 .map(|file| {
                     blobs::size(file).unwrap_or_else(|| {
-                        let data = file["data"].as_str().unwrap_or_default();
-                        let padding = data.len() - data.trim_end_matches('=').len();
-                        (data.len() / 4 * 3).saturating_sub(padding)
+                        decoded_size(file["data"].as_str().unwrap_or_default())
                     })
                 })
                 .sum::<usize>()
@@ -355,15 +355,82 @@ pub fn valid_headers(headers: &BTreeMap<String, String>) -> bool {
             == headers.len()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "WrittenSkill")]
 pub struct InstalledSkill {
     pub name: String,
     pub files: Vec<SkillFile>,
     pub origin: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<SkillSource>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+}
+
+/// A skill as it's kept and sent. One from GitHub that is larger than earlier versions take from
+/// there is written as one from a folder, which they take at this size, with its source in a field
+/// they skip: they keep and use the skill, and only its updates need a newer version.
+#[derive(Deserialize)]
+struct WrittenSkill {
+    name: String,
+    files: Vec<SkillFile>,
+    origin: String,
+    #[serde(default)]
+    source: Option<SkillSource>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default, rename = "githubSource")]
+    github_source: Option<SkillSource>,
+}
+
+impl From<WrittenSkill> for InstalledSkill {
+    fn from(w: WrittenSkill) -> Self {
+        let (origin, source) = match w.github_source {
+            Some(source) if w.origin == "folder" && w.source.is_none() => ("github".into(), Some(source)),
+            _ => (w.origin, w.source),
+        };
+        Self { name: w.name, files: w.files, origin, source, version: w.version }
+    }
+}
+
+impl InstalledSkill {
+    fn larger_than_older_versions_take(&self) -> bool {
+        let size = |f: &SkillFile| match f.data.strip_prefix('@') {
+            Some(size) => size.parse().unwrap_or(usize::MAX),
+            None => decoded_size(&f.data),
+        };
+        self.origin == "github"
+            && (self.files.len() > GITHUB_FILES
+                || self.files.iter().map(size).fold(0, usize::saturating_add) > GITHUB_BYTES)
+    }
+
+    fn write<S: serde::Serializer>(&self, to: S, with_source: bool) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let apart = self.larger_than_older_versions_take();
+        let mut out = to.serialize_struct("InstalledSkill", 5)?;
+        out.serialize_field("name", &self.name)?;
+        out.serialize_field("files", &self.files)?;
+        out.serialize_field("origin", if apart { "folder" } else { &self.origin })?;
+        if let Some(source) = self.source.as_ref().filter(|_| !apart) {
+            out.serialize_field("source", source)?;
+        }
+        if let Some(version) = &self.version {
+            out.serialize_field("version", version)?;
+        }
+        if let Some(source) = self.source.as_ref().filter(|_| apart && with_source) {
+            out.serialize_field("githubSource", source)?;
+        }
+        out.end()
+    }
+}
+
+impl Serialize for InstalledSkill {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        self.write(to, true)
+    }
+}
+
+fn decoded_size(data: &str) -> usize {
+    let padding = data.len() - data.trim_end_matches('=').len();
+    (data.len() / 4 * 3).saturating_sub(padding)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -422,8 +489,11 @@ pub fn removal_for<'a>(state: &'a Installations, name: &str) -> Option<&'a Remov
         .iter()
         .find(|r| r.name == name && r.restored != Some(true))
 }
+/// The same on every version: an earlier one never sees `githubSource`.
 pub fn skill_revision(skill: &InstalledSkill) -> String {
-    sha256_hex(serde_json::to_string(skill).unwrap_or_default().as_bytes())
+    let mut text = Vec::new();
+    let _ = skill.write(&mut serde_json::Serializer::new(&mut text), false);
+    sha256_hex(&text)
 }
 fn non_empty(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.len() <= max
@@ -467,7 +537,6 @@ pub fn valid_installed_app(a: &InstalledApp) -> bool {
 
 pub fn valid_installed_skill(s: &InstalledSkill) -> bool {
     let valid = match s.origin.as_str() {
-        "github" => valid_files(&s.files, GITHUB_FILES, GITHUB_BYTES),
         "catalog" => valid_catalog_skill_files(&s.files),
         _ => valid_files(&s.files, kuvo_store::skills::SKILL_FILES, kuvo_store::skills::SKILL_BYTES),
     };
@@ -529,3 +598,7 @@ pub fn parse_installations(val: Option<&Value>) -> Result<Installations, String>
         Err(CORRUPT.into())
     }
 }
+
+#[cfg(test)]
+#[path = "marketplace_data/older_versions_tests.rs"]
+mod older_versions_tests;

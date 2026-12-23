@@ -424,6 +424,25 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_and_its_first_memory_file_say_the_same_of_what_to_keep() {
+        let kit = kit(false, false);
+        let told = kit.instructions_for("Ada", "/bots/bot_a", None, None, None);
+        let file = kit.memory_for("Ada");
+        for (told_as, filed_as) in [
+            ("what you'd get wrong without it", "What Ada would get wrong without it"),
+            ("know-how that's hard to find again", "know-how that's hard to find again"),
+            ("what the user prefers and why", "what the user prefers and why"),
+        ] {
+            assert!(told.contains(told_as) && file.contains(filed_as), "{told_as}: {told}\n{file}");
+        }
+        // Where ongoing work stands is the Work Queue's to say.
+        for words in [&told, &file] {
+            assert!(!words.contains("where ongoing work stands"), "{words}");
+        }
+        assert!(told.contains("\"/bots/bot_a/MEMORY.md\"") && told.contains("one file per subject, each named in one line"), "{told}");
+    }
+
+    #[test]
     fn a_macs_bot_goes_by_its_clock_until_you_set_a_zone() {
         let told = kit(true, false).instructions_for("Ada", "/bots/bot_a", None, None, None);
         assert!(told.contains("You run on this Mac."), "{told}");

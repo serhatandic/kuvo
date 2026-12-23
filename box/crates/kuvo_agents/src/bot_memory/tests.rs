@@ -379,3 +379,100 @@ fn a_first_turn_keeps_an_edit_made_while_adding_the_memory_link() {
     assert!(text(&main).starts_with(edit));
     assert_eq!(text(&main).matches("memory/claude-code.md").count(), 1);
 }
+
+/// A bot whose memory has grown past its limit.
+fn grown() -> (Fixture, PathBuf) {
+    let fixture = fixture();
+    let bot = fixture.home.join("bots/bot_ada");
+    fs::remove_dir_all(bot.join("memory")).unwrap();
+    write(&bot.join("memory/deploys.md"), "Deploys go out on Fridays.\n");
+    write(&bot.join("MEMORY.md"), &"- a fact kept for next time\n".repeat(400));
+    (fixture, bot)
+}
+
+/// What the bot is asked at `now` (ms), and the copies there after it.
+fn asked(fixture: &Fixture, bot: &Path, now: u64) -> (Option<String>, Vec<String>) {
+    let said = tidy::ask(bot, &Words::read(&fixture.home).unwrap(), &mut Map::new(), now);
+    let mut copies: Vec<String> = kuvo_store::files::list_of(&bot.join(tidy::COPIES)).into_iter().map(|name| name.into_string().unwrap()).collect();
+    copies.sort();
+    (said, copies)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_that_leads_back_to_the_memory_itself_is_never_taken_for_one() {
+    // The copy's folder is a link to the bot's own, one of its files is, or its files are the same
+    // ones by another name: tidying would change them too.
+    let links: [(&str, &dyn Fn(&Path, &Path)); 3] = [
+        ("its folder", &|bot, copy| std::os::unix::fs::symlink(bot, copy).unwrap()),
+        ("a file", &|bot, copy| {
+            fs::create_dir_all(copy.join("memory")).unwrap();
+            fs::copy(bot.join("memory/deploys.md"), copy.join("memory/deploys.md")).unwrap();
+            std::os::unix::fs::symlink(bot.join("MEMORY.md"), copy.join("MEMORY.md")).unwrap();
+        }),
+        ("the same files", &|bot, copy| {
+            fs::create_dir_all(copy.join("memory")).unwrap();
+            for file in ["MEMORY.md", "memory/deploys.md"] {
+                fs::hard_link(bot.join(file), copy.join(file)).unwrap();
+            }
+        }),
+    ];
+    for (what, link) in links {
+        let (fixture, bot) = grown();
+        let before = text(&bot.join("MEMORY.md"));
+        fs::create_dir(bot.join(tidy::COPIES)).unwrap();
+        link(&bot, &bot.join(tidy::COPIES).join("5"));
+        let (said, _) = asked(&fixture, &bot, 1_000);
+        // Tidied where it stands, as an agent's edit in place does.
+        fs::write(bot.join("MEMORY.md"), "- one\n").unwrap();
+        fs::write(bot.join("memory/deploys.md"), "").unwrap();
+        if let Some(said) = said {
+            let copy = PathBuf::from(said.split("as it is now, in ").nth(1).unwrap().split(": leave").next().unwrap());
+            assert_eq!(text(&copy.join("MEMORY.md")), before, "{what}");
+            assert_eq!(text(&copy.join("memory/deploys.md")), "Deploys go out on Fridays.\n", "{what}");
+        }
+    }
+}
+
+#[test]
+fn old_copies_go_once_they_hold_too_much_together_and_the_newest_stays() {
+    let (fixture, bot) = grown();
+    let copies = bot.join(tidy::COPIES);
+    for at in 1..=6 {
+        let file = copies.join(format!("{at}/MEMORY.md"));
+        write(&file, "");
+        fs::File::options().write(true).open(&file).unwrap().set_len(15 << 20).unwrap();
+    }
+    let (said, left) = asked(&fixture, &bot, 7);
+    assert!(said.is_some());
+    assert_eq!(left, ["3", "4", "5", "6", "7"], "the oldest go, down to 64 MB");
+    assert_eq!(tree(&copies.join("7/memory")), tree(&bot.join("memory")));
+    assert_eq!(text(&copies.join("7/MEMORY.md")), text(&bot.join("MEMORY.md")));
+}
+
+/// The most memory this process has had, in bytes, since the last look.
+#[cfg(target_os = "linux")]
+fn peak() -> u64 {
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|line| line.starts_with("VmHWM")).unwrap();
+    let kb: u64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+    fs::write("/proc/self/clear_refs", "5").unwrap();
+    kb * 1024
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_huge_file_in_a_memory_or_in_a_copy_is_never_read_in() {
+    for (what, file) in [("Claude Code's list", "memory/claude-code.md"), ("a copy", "memory-copies/5/MEMORY.md")] {
+        let (fixture, bot) = grown();
+        let words = Words::read(&fixture.home).unwrap();
+        write(&bot.join(file), "");
+        fs::File::options().write(true).open(bot.join(file)).unwrap().set_len(600 << 20).unwrap();
+        peak();
+        let before = peak();
+        let said = tidy::ask(&bot, &words, &mut Map::new(), 1_000);
+        let after = peak();
+        assert!(after < before + (200 << 20), "{what}: {} MB", (after - before) >> 20);
+        assert_eq!(said.is_some(), what == "a copy", "{what}");
+    }
+}

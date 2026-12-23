@@ -438,10 +438,10 @@ mod tests {
 
     #[test]
     fn a_guide_path_is_read_as_written() {
-        let read = guide_paths("Open **Settings**, pick the computer, then **MCP Servers**. Or **Marketplace › Skills**, or **Settings** › **Vault**.");
+        let read = guide_paths("Open **Settings**, pick the computer, then **MCP Servers**. Or **Marketplace › Yours**, or **Settings** › **Vault**.");
         assert_eq!(read, vec![
             vec!["Settings".to_owned(), "{computer}".into(), "MCP Servers".into()],
-            vec!["Marketplace".into(), "Skills".into()],
+            vec!["Marketplace".into(), "Yours".into()],
             vec!["Settings".into(), "Vault".into()],
         ]);
         let map = vec![vec!["Sidebar".to_owned(), "Settings".into(), "{computer}".into(), "Vault".into()]];

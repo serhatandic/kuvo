@@ -4,7 +4,8 @@
 //!   unit, a spinner, a button) and its error under it. One line (32 px) or many.
 //! - [`SearchField`]: a text input that looks for something, with the search mark before it and
 //!   a clear button once there's something in it. Framed (a page's or a sheet's search), or
-//!   [`SearchField::bare`] at the top of a popover or a picker, with a line under it.
+//!   [`SearchField::bare`] at the top of a popover or a picker, with a line under it, or
+//!   [`SearchField::page`], a page's one field that also takes a pasted link.
 //!
 //! Their states, read from the field: empty (its placeholder, faint), typed in, focused (the
 //! accent edge and ring), off (`set_disabled`: sunk, its words faint, no caret), read-only
@@ -313,6 +314,24 @@ pub enum SearchStyle {
     Bare,
     /// Filled with the element's tint, a quiet edge: atop a sidebar's or a page's list (32 px).
     Filled,
+    /// A page's one field, which searches and takes a link: sunk and taller (40 px).
+    Page,
+}
+
+/// A link this long shows both its ends in a page's field while the caret isn't in it.
+const BOTH_ENDS_FROM: usize = 40;
+/// How much of its end always shows: what the link is for is mostly there.
+const LINK_END: usize = 26;
+
+/// A link's words in two, the end one always shown whole: none where it's short, or isn't one.
+fn both_ends(text: &str) -> Option<(SharedString, SharedString)> {
+    let text = text.trim();
+    let count = text.chars().count();
+    if count < BOTH_ENDS_FROM || text.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let (at, _) = text.char_indices().nth(count - LINK_END)?;
+    Some((text[..at].to_owned().into(), text[at..].to_owned().into()))
 }
 
 /// A field that looks for something: the search mark, the field, and a clear button once
@@ -329,12 +348,13 @@ pub struct SearchField {
     dense: bool,
     accented: bool,
     header: bool,
+    mark: IconName,
 }
 
 impl SearchField {
     /// A search found by tests as `id` (its clear button as `{id}-clear`).
     pub fn new(id: impl Into<SharedString>, field: &Entity<TextField>) -> Self {
-        Self { id: id.into(), field: field.clone(), style: SearchStyle::Framed, on_clear: None, trailing: Vec::new(), busy: false, width: None, dense: false, accented: false, header: false }
+        Self { id: id.into(), field: field.clone(), style: SearchStyle::Framed, on_clear: None, trailing: Vec::new(), busy: false, width: None, dense: false, accented: false, header: false, mark: IconName::Search }
     }
 
     /// At the top of a popover, a picker or a panel: no frame, a line under it.
@@ -346,6 +366,20 @@ impl SearchField {
     /// Atop a sidebar's or a page's list: filled, a quiet edge.
     pub fn filled(mut self) -> Self {
         self.style = SearchStyle::Filled;
+        self
+    }
+
+    /// A page's one field, at its top: it searches, and takes a pasted link or a folder. A long
+    /// link shows both its ends while the caret isn't in it, and a search on its way turns in
+    /// place of its mark, so it can still be cleared.
+    pub fn page(mut self) -> Self {
+        self.style = SearchStyle::Page;
+        self
+    }
+
+    /// Before the words, in place of the glass: what they turned out to be (a page's field).
+    pub fn mark(mut self, mark: IconName) -> Self {
+        self.mark = mark;
         self
     }
 
@@ -403,7 +437,8 @@ impl RenderOnce for SearchField {
         let c = cx.theme().colors.clone();
         let id = self.id;
         let typed = !self.field.read(cx).text().is_empty();
-        let end: Option<AnyElement> = if self.busy {
+        let page = self.style == SearchStyle::Page;
+        let end: Option<AnyElement> = if self.busy && !page {
             Some(div().flex_none().child(spinner(SharedString::from(format!("{id}-busy")), IconSize::Nav, c.text_muted)).into_any_element())
         } else {
             self.on_clear.filter(|_| typed).map(|clear| {
@@ -433,6 +468,52 @@ impl RenderOnce for SearchField {
                     input = input.trailing(trailing);
                 }
                 input.into_any_element()
+            }
+            SearchStyle::Page => {
+                let focus = self.field.focus_handle(cx);
+                let state = FrameState::of(&self.field, window, cx);
+                let ends = both_ends(self.field.read(cx).text()).filter(|_| !state.focused && !focus.is_focused(window));
+                let selector = id.to_string();
+                let mark = if self.busy {
+                    spinner(SharedString::from(format!("{id}-busy")), IconSize::Nav, c.text_muted).into_any_element()
+                } else {
+                    Icon::new(self.mark).size(IconSize::Nav).color(c.text_faint).into_any_element()
+                };
+                let words = match ends {
+                    Some((start, tail)) => {
+                        let ends = format!("{id}-ends");
+                        div()
+                            .debug_selector(move || ends)
+                            .flex()
+                            .text_ui(TypeSize::Body)
+                            .text_color(c.text)
+                            .child(div().min_w_0().truncate().child(start))
+                            .child(div().flex_none().child(tail))
+                            .into_any_element()
+                    }
+                    None => self.field.into_any_element(),
+                };
+                frame_look(div(), state, cx)
+                    .when(!state.focused, |d| d.border_color(c.border))
+                    .bg(c.sunken)
+                    .id(gpui::ElementId::Name(id))
+                    .debug_selector(move || selector)
+                    .map(|d| match self.width {
+                        Some(width) => d.w(width).flex_none(),
+                        None => d.w_full(),
+                    })
+                    .h(scaled(px(40.)))
+                    .pr(space::S1_5)
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .cursor_text()
+                    .on_click(move |_, window, cx| window.focus(&focus, cx))
+                    .child(div().flex_none().child(mark))
+                    .child(div().flex_1().min_w_0().child(words))
+                    .children(end)
+                    .children(self.trailing)
+                    .into_any_element()
             }
             SearchStyle::Bare | SearchStyle::Filled => {
                 let focus = self.field.focus_handle(cx);
@@ -472,5 +553,19 @@ impl RenderOnce for SearchField {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::both_ends;
+
+    #[test]
+    fn a_long_link_keeps_its_end_and_other_words_stay_whole() {
+        let (start, end) = both_ends("https://github.com/acme/agent-skills/tree/main/skills/pr-checklist").expect("both ends");
+        assert_eq!(end.as_ref(), "e/main/skills/pr-checklist");
+        assert_eq!(format!("{start}{end}"), "https://github.com/acme/agent-skills/tree/main/skills/pr-checklist");
+        assert!(both_ends("github.com/acme/skills").is_none());
+        assert!(both_ends("something that helps me write better release notes").is_none());
     }
 }

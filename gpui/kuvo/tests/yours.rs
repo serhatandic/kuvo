@@ -731,7 +731,21 @@ fn a_skill_updates_notice_opens_marketplace_skills(cx: &mut TestAppContext) {
     click(cx, "notice-open-ntc_skills");
     let workspace = home.read_with(cx, |home, _| home.workspace().clone());
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
-    assert_eq!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).section()), kuvo::marketplace::Section::Skills);
+    assert_eq!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).half()), kuvo::marketplace::Half::Yours);
+    // One that looked again at a pasted link opens on what it leads to.
+    let link = kuvo::stand_in::marketplace::looks::SKILL;
+    stand_in.list_bell(vec![json!({
+        "id": "ntc_found", "at": 2.0, "atWords": "now", "atShort": "now", "computer": "here",
+        "title": "Quiet UI is ready to add", "detail": "Kuvo found it. Nothing is added yet.",
+        "open": format!("look:{link}"), "seen": false, "action": { "id": "open", "title": "Open" }
+    })]);
+    hear(&stand_in, &notifier, cx);
+    if !shown(cx, "notifications-card") {
+        click(cx, "notifications");
+    }
+    click(cx, "notice-open-ntc_found");
+    assert!(shown(cx, "market-found"));
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/look").iter().any(|seen| seen.body.as_ref().is_some_and(|body| body["text"] == link)));
 }
 
 /// The bell holds notices, not messages (#5307): a conversation's news, which the box marks

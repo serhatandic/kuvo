@@ -136,7 +136,7 @@ test("what's never an agent's is refused with where the person does it, in full 
     ["computer", "state", "stop", /Only the person stops Kuvo/], ["computer", "devices", undefined, /Settings › Add a Computer…/],
     ["computer", "remove-kuvo", "remove-kuvo", /Remove… in the … menu beside its name/], ["advanced", "logs-folder", "show", /Advanced › Show Logs/],
     ["computer", "cancel-sandbox", "cancel-sandbox", /pay/], ["accounts", "account-agents-grok-cli", "signIn", /Only the person signs in/],
-    ["accounts", "account-agents-grok-cli", "addAnother", /Only the person signs in/], ["mcp", "server-notes", "sign-in", /MCP Servers/],
+    ["accounts", "account-agents-grok-cli", "addAnother", /Only the person signs in/], ["mcp", "server-notes", "sign-in", /Marketplace › Yours/],
     ["vault", "items", "add", /Settings › Vault/], ["vault", "pause", undefined, /Settings › Vault/],
   ];
   const before = fs.readdirSync(path.join(box.home, "run")).filter(name => ["stopped", "off"].includes(name));
@@ -346,7 +346,7 @@ test("a server's hidden headers, variables and sign-in never go to an address or
   ]) {
     const refused = await change({ page: "mcp", row: `server-${row}`, action: "edit", values });
     assert.equal(refused.isError, true, `${row} ${JSON.stringify(values)}: ${refused.text}`);
-    assert.match(refused.text, /enters them again there: Marketplace › MCP Servers/);
+    assert.match(refused.text, /enters them again there: Marketplace › Yours/);
     assert.ok(!refused.text.includes("blue-door"), refused.text);
   }
   assert.deepEqual(await cards(ask, "ses_full"), [], "There's nothing to say yes to.");
@@ -379,7 +379,7 @@ test("a key in a server's own command or address keeps it where it is, however i
   ]) {
     const refused = await change({ page: "mcp", row: `server-${row}`, action: "edit", values });
     assert.equal(refused.isError, true, `${row} ${JSON.stringify(values)}: ${refused.text}`);
-    assert.match(refused.text, /enters them again there: Marketplace › MCP Servers/);
+    assert.match(refused.text, /enters them again there: Marketplace › Yours/);
     assert.ok(!refused.text.includes("blue-door"), refused.text);
   }
   assert.deepEqual(await cards(ask, "ses_full"), [], "There's nothing to say yes to.");
@@ -414,7 +414,7 @@ test("an agent gives a server nothing that's filled in with a variable or a file
   ]) {
     const refused = await change({ page: "mcp", row, action, values });
     assert.equal(refused.isError, true, `${JSON.stringify(values)}: ${refused.text}`);
-    assert.match(refused.text, /Only the person adds those, in the app: Marketplace › MCP Servers/, JSON.stringify(values));
+    assert.match(refused.text, /Only the person adds those, in the app: Marketplace › Yours/, JSON.stringify(values));
   }
   assert.deepEqual(await cards(ask, "ses_full"), [], "There's nothing to say yes to.");
   assert.deepEqual(await serversOf(ask), before);

@@ -733,7 +733,7 @@ test("marketplace and programs list what the computer holds; the old MCP catalog
     const det2 = await appAsk("GET", "kuvo/marketplace/skills/release-notes");
     assert.equal((await appAsk("DELETE", "kuvo/marketplace/skills/release-notes", { was: det2.json.revision })).status, 200);
     const afterDel = await appAsk("GET", "kuvo/marketplace");
-    const delItem = afterDel.json.areas[2].here.deleted.items.find(i => i.title === "release-notes");
+    const delItem = afterDel.json.areas[2].here.deleted.items.find(i => i.title === "Release notes");
     assert.ok(delItem, "deleted skill appears in Recently Deleted");
     assert.equal((await appAsk("POST", "kuvo/marketplace/skills/restore", { id: delItem.id })).status, 200);
     assert.equal((await appAsk("GET", "kuvo/marketplace/skills/release-notes")).json.installed, true);

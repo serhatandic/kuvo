@@ -1,5 +1,5 @@
 //! The one model picker, wherever a model is picked (the composer, a side chat, a bot's settings
-//! and New Bot, Marketplace › Add Agent, Settings › Models), laid out in four parts (#975):
+//! and New Bot, Settings › Models), laid out in four parts (#975):
 //! - down the left, ★ your favourites, then each provider's mark, the one shown marked in blue;
 //! - in the middle, "Search models…" over every provider's, the provider's models with ⌘1… on the
 //!   first rows, ✓ on the current one, ☆ on a row under the pointer, and "Show more" for the rest;
