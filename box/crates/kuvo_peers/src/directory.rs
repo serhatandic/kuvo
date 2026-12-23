@@ -356,6 +356,9 @@ pub struct UpdateFacts {
     /// What its own updater says of itself; none from an older computer, which doesn't say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updater: Option<UpdaterFacts>,
+    /// Whether it gets betas too; none from an older computer, which gets the kind it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub betas: Option<bool>,
 }
 
 impl UpdateFacts {
@@ -440,6 +443,10 @@ pub struct CannotUpdate {
     pub release: PreparedRelease,
     pub reason: String,
     pub fixable: bool,
+    /// The release ran there and didn't work: it's never tried again. (A computer from before
+    /// doesn't tell this from one it couldn't get ready.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
 }
 
 impl CannotUpdate {
@@ -564,6 +571,7 @@ impl ComputerFacts {
                 .extra
                 .get("updater")
                 .and_then(|value| serde_json::from_value(value.clone()).ok()),
+            betas: self.extra.get("betas").and_then(Value::as_bool),
         }
     }
 }
@@ -1143,6 +1151,7 @@ mod tests {
             },
             reason: "There isn’t room.".into(),
             fixable,
+            refused: false,
         };
         let line = |row: FleetRow| match row {
             FleetRow::Cannot(row) => row.line.expect("its line"),

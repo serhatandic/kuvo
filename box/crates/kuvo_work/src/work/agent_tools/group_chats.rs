@@ -250,10 +250,14 @@ impl Work {
         let conversation = call.conversation.clone();
         let prompt = call.prompt.clone();
         let receipt = service.tool(call).await?;
-        if let ToolOutcome::Said { sequence } = receipt.outcome
+        let posted = match &receipt.outcome {
+            ToolOutcome::Said { sequence } => Some(json!({"groupChat":receipt.group_chat,"sequence":sequence})),
+            ToolOutcome::Finished { result } => Some(json!({"groupChat":receipt.group_chat,"result":result.id})),
+            _ => None,
+        };
+        if let Some(post) = posted
             && let Some(source) = self.list.engine().agent_source()
         {
-            let post = json!({"groupChat":receipt.group_chat,"sequence":sequence});
             let rows = self.list.engine().turn_prompts(&conversation).await.unwrap_or_default();
             let mut posts = rows
                 .iter()

@@ -225,8 +225,6 @@ pub(crate) fn register(
         async move {
             let provider = provider(Some(&call.body.provider))?;
             match call.body.field_do.as_str() {
-                "on" => rows.set_early_versions(&provider, true),
-                "off" => rows.set_early_versions(&provider, false),
                 "get" => rows.move_to(&provider, Target::Early).map(drop),
                 "back" => rows.move_to(&provider, Target::Normal).map(drop),
                 _ => return Err(Refusal::new(http::StatusCode::BAD_REQUEST, "This version of Kuvo can’t do that.")),
@@ -297,7 +295,7 @@ pub(crate) fn register(
                             event = feed.recv() => match event {
                                 // (A subagent's turn is told here.)
                                 Ok(FeedEvent { kind, mut data, directory }) => {
-                                    mark_step_groups(&engine, &kind, &mut data).await;
+                                    mark_live(&engine, &kind, &mut data).await;
                                     Some(said(&kind, data, directory))
                                 }
                                 Err(_) => break,
@@ -306,7 +304,7 @@ pub(crate) fn register(
                                 match event {
                                     Some(event) => {
                                         let (session, kind, mut data) = event.engine_words();
-                                        mark_step_groups(&engine, kind, &mut data).await;
+                                        mark_live(&engine, kind, &mut data).await;
                                         let folder = folder_of(&store, &mut folders, session).await;
                                         Some(said(kind, data, folder))
                                     }
@@ -341,9 +339,16 @@ async fn folder_of(store: &SessionStore, folders: &mut Folders, session: &str) -
 }
 
 /// The groups a step's row is in as it starts, is called or ends (`stepGroups`, as its page says
-/// them): a client draws it in its group before the page is read again.
-async fn mark_step_groups(engine: &kuvo_engine::Engine, kind: &str, data: &mut Value) {
+/// them): a client draws it in its group before the page is read again. As a bot's next message
+/// starts, the words before it that now go with its steps (`folded`, by row).
+async fn mark_live(engine: &kuvo_engine::Engine, kind: &str, data: &mut Value) {
     let Some(session) = data["sessionID"].as_str() else { return };
+    if kind == "session.text.started" && let Some(row) = data["assistantMessageID"].as_str() {
+        if let Some(folded) = engine.live_folded(session, row).await {
+            data["folded"] = folded;
+        }
+        return;
+    }
     if !matches!(kind, "session.reasoning.started" | "session.tool.input.started" | "session.tool.called" | "session.tool.success" | "session.tool.failed") {
         return;
     }

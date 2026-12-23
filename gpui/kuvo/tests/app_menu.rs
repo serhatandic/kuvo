@@ -388,7 +388,7 @@ fn title_menu_checks_the_installed_app_and_shows_update_progress(cx: &mut TestAp
     cx.simulate_click(check.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     assert_eq!(updater.asked.borrow().iter().filter(|a| a.as_str() == "check").count(), 1);
-    assert!(cx.debug_bounds("row-version").is_some());
+    assert!(cx.debug_bounds("row-kuvo").is_some());
 }
 
 #[gpui::test]

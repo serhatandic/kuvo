@@ -31,7 +31,9 @@ fn patience() -> Duration {
 /// The journal while it holds only bots' requests, which every version before read.
 const BOTS_ONLY: u32 = 1;
 /// One that holds a conversation's own too: `bot` can be missing.
-const VERSION: u32 = 2;
+const SESSIONS: u32 = 2;
+/// One with a request to save, which a version before that must never take for one to use an item.
+const VERSION: u32 = 3;
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -97,6 +99,7 @@ pub(super) enum AskKind {
     #[default]
     Use,
     Item,
+    Save,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -115,6 +118,7 @@ pub(super) struct Answer {
     pub by: Option<String>,
     pub receipt: Option<Receipt>,
     pub saved: Option<super::items::ItemVersion>,
+    pub saved_name: Option<String>,
 }
 
 /// A request's card once it's answered: what it was for, by name, and `words`.
@@ -201,7 +205,9 @@ fn decode(bytes: &[u8]) -> Result<(Vec<Kept>, Revision)> {
     }
     let mut ids = BTreeSet::new();
     for entry in &disk.entries {
-        if !entry.question.valid_record() || !ids.insert(&entry.question.id) {
+        if (disk.version < VERSION && entry.question.kind == AskKind::Save)
+            || !entry.question.valid_record() || !ids.insert(&entry.question.id)
+        {
             return Err(damaged());
         }
     }
@@ -209,6 +215,8 @@ fn decode(bytes: &[u8]) -> Result<(Vec<Kept>, Revision)> {
 }
 
 pub(super) struct Book {
+    /// Saves whose receipt was taken: the request and its ticket. (Its reply can be lost, and it's sent again.)
+    receipts: Mutex<Vec<(String, String)>>,
     open: Mutex<BTreeMap<String, Open>>,
     file: Option<PathBuf>,
     /// Digest of the exact bytes loaded or last saved. Locked under open.
@@ -237,7 +245,15 @@ struct Open {
 /// In memory only. A receipt for an item already here cannot stand in for a new save.
 struct Reservation {
     ticket: String,
-    existing: BTreeSet<String>,
+    target: SaveTarget,
+}
+
+/// What the answer may bring back.
+pub(super) enum SaveTarget {
+    /// A new item, given once: never one of these, which were there before.
+    GiveOnce(BTreeSet<String>),
+    /// An item under this name that nobody's given: a new one, or a newer version of `previous`.
+    Private { name: String, previous: Option<super::items::ItemVersion> },
 }
 
 pub(super) enum Reply {
@@ -297,6 +313,7 @@ impl Drop for Waiting {
 impl Default for Book {
     fn default() -> Self {
         Self {
+            receipts: Mutex::default(),
             open: Mutex::default(),
             file: None,
             revision: Mutex::default(),
@@ -361,7 +378,7 @@ impl Question {
         if one.words.is_some() && other.words.is_some() {
             one.need = other.need.clone();
             one.why = other.why.clone();
-            if one.kind == AskKind::Item {
+            if matches!(one.kind, AskKind::Item | AskKind::Save) {
                 // The mark covers the original name and site, including any hidden parts.
                 one.want_name = other.want_name.clone();
                 one.site = other.site.clone();
@@ -444,13 +461,14 @@ impl Book {
                 words: entry.question.words.clone(),
                 // Across restart an interrupted save is informational only.
                 // Never restore a ticket as permission, or reopen a possibly committed save.
-                told: entry.told.clone().or_else(|| entry.saving.as_ref().map(|_| interrupted_key())),
+                told: entry.told.clone().or_else(|| entry.saving.as_ref().map(|_| interrupted_key(entry.question.kind))),
                 context: entry.question.context.clone(),
                 group_name: entry.question.group_name.clone(),
             })
             .collect();
         let bytes = serde_json::to_vec(&Disk {
-            version: if entries.iter().all(|entry| entry.question.bot.is_some()) { BOTS_ONLY } else { VERSION },
+            version: if entries.iter().any(|entry| entry.question.kind == AskKind::Save) { VERSION }
+                else if entries.iter().all(|entry| entry.question.bot.is_some()) { BOTS_ONLY } else { SESSIONS },
             entries,
         })
         .expect("vault asks serialize");
@@ -485,7 +503,7 @@ impl Book {
     /// Publish directly into the durable, detached reply path. The agent gets
     /// the request ID now and the existing Vault delivery when answered.
     pub(super) fn post_item(&self, question: Question, cancel: &CancellationToken) -> Result<String> {
-        if cancel.is_cancelled() || !question.durable() || question.kind != AskKind::Item {
+        if cancel.is_cancelled() || !question.durable() || !matches!(question.kind, AskKind::Item | AskKind::Save) {
             return Err(unanswered());
         }
         self.open_request(Self::prepare(question)?, None)
@@ -590,11 +608,11 @@ impl Book {
 
     /// Serialize the user's choice against both reply paths, withdrawal and a
     /// second resident. The client must receive success before it can send a key.
-    pub fn reserve_key(self: &Arc<Self>, id: &str, ticket: String, existing: BTreeSet<String>, runtime: tokio::runtime::Handle) -> Result<()> {
+    pub fn reserve_key(self: &Arc<Self>, id: &str, ticket: String, target: SaveTarget, runtime: tokio::runtime::Handle) -> Result<()> {
         let mut open = self.open.lock().map_err(|_| stopped())?;
         let entry = open.get_mut(id).filter(|e| !e.answering && e.told.is_none()).ok_or_else(gone)?;
         entry.answering = true;
-        entry.saving = Some(Reservation { ticket: ticket.clone(), existing });
+        entry.saving = Some(Reservation { ticket: ticket.clone(), target });
         let question = entry.question.clone();
         if let Err(error) = self.save(&open, &question) {
             if let Some(entry) = open.get_mut(id) {
@@ -618,7 +636,7 @@ impl Book {
         let Ok(mut open) = self.open.lock() else { return };
         let Some(entry) = open.get_mut(id).filter(|e| e.saving.as_ref().map(|save| save.ticket.as_str()) == Some(ticket)) else { return };
         entry.saving = None;
-        entry.told = Some(interrupted_key());
+        entry.told = Some(interrupted_key(entry.question.kind));
         entry.sender.take();
         if !entry.question.durable() {
             open.remove(id);
@@ -671,12 +689,26 @@ impl Book {
                         .is_none_or(|session| entry.question.session.as_deref() == Some(session))
             })
             .ok_or_else(gone)?;
-        if let Some(save) = &entry.saving
-            && answer.item.as_ref().is_none_or(|id| save.existing.contains(id))
-        {
-            return Err(Error::refused(409, "Choose the saved item on the request to give it access."));
+        match (entry.question.kind, entry.saving.as_ref().map(|save| &save.target)) {
+            (AskKind::Save, target) => {
+                let private = match (target, &answer.saved, &answer.saved_name) {
+                    (None, None, None) => true, // Decline.
+                    (Some(SaveTarget::Private { name, previous }), Some(saved), Some(actual)) => {
+                        actual == name && previous.as_ref().is_none_or(|old| old.id == saved.id && old != saved)
+                    }
+                    _ => false,
+                };
+                if !private || answer.decision != Decision::No || answer.item.is_some() {
+                    return Err(Error::refused(400, "This request can only save an item or be declined."));
+                }
+            }
+            (_, Some(SaveTarget::GiveOnce(existing))) if answer.item.as_ref().is_none_or(|id| existing.contains(id)) => {
+                return Err(Error::refused(409, "Choose the saved item on the request to give it access."));
+            }
+            _ => {}
         }
-        entry.saving = None;
+        // (What's saved can't be taken back: its reservation stays until that's noted, in `finish`.)
+        if answer.saved.is_none() || answer.decision != Decision::No { entry.saving = None; }
         if let Some(sender) = entry.sender.take() {
             entry.answering = true;
             entry.live_receipt = true;
@@ -708,18 +740,28 @@ impl Book {
     pub fn finish(&self, id: &str, text: String, after_save: impl FnOnce()) -> Result<()> {
         let mut open = self.open.lock().map_err(|_| stopped())?;
         let entry = open.get_mut(id).ok_or_else(gone)?;
-        entry.told = Some(text);
+        let earlier = entry.told.replace(text);
+        let saving = entry.saving.take();
         let question = entry.question.clone();
         if let Err(error) = self.save(&open, &question) {
             if let Some(entry) = open.get_mut(id) {
-                entry.told = None;
+                entry.told = earlier;
+                entry.saving = saving;
             }
             return Err(error);
+        }
+        if let (Some(saving), Ok(mut receipts)) = (saving, self.receipts.lock()) {
+            receipts.push((id.to_owned(), saving.ticket));
         }
         // No worker can read the delivery before its transient consent is installed.
         after_save();
         self.publish(&open);
         Ok(())
+    }
+
+    /// Whether this save's receipt was taken before.
+    pub fn received(&self, id: &str, ticket: &str) -> bool {
+        self.receipts.lock().is_ok_and(|receipts| receipts.iter().any(|(ask, own)| ask == id && own == ticket))
     }
 
     // Consents for a later, identical invocation are deliberately only in memory.
@@ -737,6 +779,7 @@ impl Book {
     pub fn release(&self, id: &str) {
         if let Ok(mut open) = self.open.lock()
             && let Some(entry) = open.get_mut(id)
+            && entry.saving.is_none()
         {
             entry.answering = false;
         }
@@ -867,7 +910,7 @@ impl Book {
                         posted: ask.posted(),
                         need: match ask.kind {
                             AskKind::Use => VaultNeed::Use,
-                            AskKind::Item => VaultNeed::Item,
+                            AskKind::Item | AskKind::Save => VaultNeed::Item,
                         },
                         title: super::session_asks::title(ask),
                         why: ask.why.clone(),
@@ -898,8 +941,12 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-fn interrupted_key() -> String {
-    "Kuvo couldn't confirm the Vault save. No access was given. Ask again if you still need the item.".into()
+fn interrupted_key(kind: AskKind) -> String {
+    if kind == AskKind::Save {
+        "The user was saving it in the Vault, and Kuvo couldn't confirm that it's there. It may well be: ask the user before you ask for it to be saved again."
+    } else {
+        "Kuvo couldn't confirm the Vault save. No access was given. Ask again if you still need the item."
+    }.into()
 }
 
 fn stopped() -> Error {
@@ -1035,9 +1082,9 @@ mod tests {
         }
     }
 
-    /// The journal keeps the version older boxes read for as long as only bots have asked.
+    /// Keep each journal readable by the oldest resident that supports every open request.
     #[tokio::test(start_paused = true)]
-    async fn the_journal_is_a_newer_version_only_while_a_conversations_own_request_is_in_it() {
+    async fn the_journal_uses_the_oldest_version_that_can_hold_its_open_requests() {
         let home = tempfile::tempdir().unwrap();
         let version = || {
             let bytes = std::fs::read(home.path().join("run/vault-asks.json")).unwrap();
@@ -1053,6 +1100,12 @@ mod tests {
         let own = post(None, "ses_root");
         assert_eq!(version(), 2);
         assert_eq!(Book::new(home.path()).list().len(), 2);
+        let private = Question { kind: AskKind::Save, session: Some("ses_root".into()), ..Question::default() };
+        let saved = book.post_item(private, &CancellationToken::new()).unwrap();
+        assert_eq!(version(), 3);
+        assert!(Book::new(home.path()).list().iter().any(|q| q.id == saved && q.kind == AskKind::Save));
+        assert!(book.cancel_for("ses_root", &saved));
+        assert_eq!(version(), 2);
         assert!(book.cancel_for("ses_root", &own));
         assert_eq!(version(), 1);
     }
@@ -1192,11 +1245,12 @@ mod tests {
             (r#"{"version":3,"version":1,"entries":[]}"#.to_owned(), DAMAGED),
             (journal(&whole.replace(r#""at":1"#, r#""at":2,"at":1"#)), DAMAGED),
             (journal(&whole.replace("ses_root", "")), DAMAGED),
+            (journal(&whole.replace("item", "save")), DAMAGED),
             (journal(&whole.replace("bot_scout", " ")), DAMAGED),
             (journal(&whole.replace(r#""at":1"#, r#""at":1,"unknown":true"#)), DAMAGED),
             (journal(&whole.replacen('{', r#"{"words":"a1","words":"b2","#, 1)), DAMAGED),
             (journal(&format!("{whole},{}", whole.replace("ses_root", "ses_other"))), DAMAGED),
-            (r#"{"version":3,"entries":{"newer":"shape"}}"#.to_owned(), "The vault's requests belong to a newer version."),
+            (r#"{"version":4,"entries":{"newer":"shape"}}"#.to_owned(), "The vault's requests belong to a newer version."),
         ] {
             std::fs::write(&file, &bytes).unwrap();
             let book = Arc::new(Book::new(home.path()));

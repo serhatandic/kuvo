@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { openLine, request, until, write } from "./adapter.mjs";
+import { openLine, request, until, withoutPersonLine, write } from "./adapter.mjs";
 import { offShape } from "./match.mjs";
 import { askFirst, canUse, provider, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
 
@@ -42,7 +42,7 @@ function botHarness(env = {}, routineVerdict) {
     return (content ?? []).filter(part => part.type === "text").map(part => part.text);
   });
   /** What the bot was woken with of `session`, a line each (news that came together is one message). */
-  const wakes = session => said().flatMap(text => text.split(/\n\n(?=\[Session )/))
+  const wakes = session => said().flatMap(text => withoutPersonLine(text).split(/\n\n(?=\[Session )/))
     .filter(text => text.startsWith("[Session ") && text.includes(`(address ${session})`));
   /** A session the bot starts, its task `task` (scripted as `steps`). */
   const start = async (task, steps, more = {}) => {
@@ -541,7 +541,7 @@ describe("a bot and the sessions it starts", () => {
     const told = read.filter(text => text.includes(`(address ${session})`));
     assert.ok(user >= 0 && user < read.indexOf(told[0]), `The bot read its news before the user:\n${read.slice(-4).join("\n---\n")}`);
     assert.equal(told.length, 1, `told in more than one message:\n${told.join("\n---\n")}`);
-    assert.match(told[0], /First report: the parser is done\.[\s\S]*\[Session finished\][\s\S]*Second report: the tests pass\.$/);
+    assert.match(withoutPersonLine(told[0]), /First report: the parser is done\.[\s\S]*\[Session finished\][\s\S]*Second report: the tests pass\.$/);
     await heardSoFar();
     assert.equal(said().filter(text => text.includes(`(address ${session})`)).length, 1, "told again");
   });
@@ -733,7 +733,8 @@ describe("a message that arrives in the middle of the user's turn", () => {
   test("an information-only message in the middle of the user's turn doesn't stop the bot from passing their go on", async () => {
     const session = await start("Prepare the change", [say("Ready when you are."), result(["$UUID"])], { wake: "none" });
     await claude.idles(session, 1);
-    claude.script("Go for it", [say("Passing it on."), { until: "go-passed-on" }, { wait: "user" }, say("Passed on."), result(["$UUID", "$UUID2"])]);
+    claude.script("Go for it", [say("Passing it on."), { wait: "user" },
+      { type: "command_lifecycle", command_uuid: "$UUID2", state: "started", session_id: "$SESSION" }, say("Read the note."), { until: "go-passed-on" }, say("Passed on."), result(["$UUID", "$UUID2"])]);
     const asked = await ask("POST", `kuvo/agents/api/session/${bot.session}/prompt`, { id: "msg_usersgo01", text: "Go for it" });
     assert.equal(asked.status, 200, asked.text);
     const turn = async () => {

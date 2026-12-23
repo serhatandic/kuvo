@@ -105,9 +105,6 @@ impl Updater for Installed {
                 can: Can::Update,
                 can_check: said.kuvo.is_some() && said.trouble.is_none() && !busy,
                 busy,
-                checks: true,
-                downloads: None,
-                betas: super::is_beta(super::version()),
                 checked: update.and_then(|update| update.checked),
                 automatic: true,
                 ready: update.and_then(|update| Some(update.waiting.as_ref()?.version.clone())),
@@ -126,9 +123,6 @@ impl Updater for Installed {
         self.ask(|_| (), false);
     }
 
-    fn set_checks(&self, _: bool) {}
-    fn set_downloads(&self, _: bool) {}
-    fn set_betas(&self, _: bool) {}
 
     fn woke(&self) {
         let client = self.with(|said| {

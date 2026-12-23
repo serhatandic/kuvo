@@ -6,6 +6,7 @@
 //! alone: so it can be read and changed while that computer is away, and counts once it's back.
 use std::collections::BTreeMap;
 
+use kuvo_protocol::settings_pages::updates::AgentUpdates;
 use serde_json::{Map, Value, json};
 
 pub const MODEL: &str = "model";
@@ -24,6 +25,10 @@ pub const SEARCH_ENGINE: &str = "searchEngine";
 pub const OFFERS_TO_SAVE: &str = "offersToSave";
 /// The sites Kuvo never offers to save a sign-in for.
 pub const NEVER_OFFERED: &str = "neverOffered";
+/// Whether Kuvo's betas are installed too. Null: each computer goes on with the kind it runs.
+pub const BETAS: &str = "betas";
+/// How the coding agents get new versions (`AgentUpdates`, by its id).
+pub const AGENT_UPDATES: &str = "agentUpdates";
 /// One computer's own: how it's kept awake (`keepsAwake`, and `awakeOnBattery` where it has one).
 pub const KEEP_AWAKE: &str = "keepAwake";
 /// One computer's own: whether the others may start work there.
@@ -43,6 +48,13 @@ pub fn of_computer(name: &str, key: &str) -> String {
 pub fn whose(choice: &str) -> Option<&str> {
     let (name, key) = choice.split_once(':')?;
     ([KEEP_AWAKE, OTHER_COMPUTERS].contains(&name) && kuvo_wire::keys::decode_exact::<32>(key).is_some()).then_some(key)
+}
+
+/// A standalone computer reports these from its own files each time it joins.
+pub(crate) fn only_own(fields: &Map<String, Value>, own: &str) -> bool {
+    !fields.is_empty() && fields.iter().all(|(key, value)| {
+        whose(key) == Some(own) && value["by"] == own && accepted(key, value).as_ref() == Some(value)
+    })
 }
 
 /// Who made a choice (a computer, by its key), and when (Unix ms, by its clock).
@@ -132,7 +144,8 @@ pub fn checked(key: &str, value: &Value) -> Option<Value> {
         AGENT | THINKING => value.is_null() || text(value, 200) && value != "",
         COMMIT_INSTRUCTIONS | PULL_REQUEST_INSTRUCTIONS => value.is_null() || written(value),
         SEARCH_ENGINE => value.is_null() || text(value, 40) && value != "",
-        OFFERS_TO_SAVE => value.is_null() || value.is_boolean(),
+        OFFERS_TO_SAVE | BETAS => value.is_null() || value.is_boolean(),
+        AGENT_UPDATES => value.as_str().is_some_and(|id| AgentUpdates::parse(id).is_some()),
         PERMISSIONS => value.is_null() || value.as_array().is_some_and(|rules| {
             rules.len() <= MOST_RULES && rules.iter().all(Value::is_object) && small(value)
         }),
@@ -151,6 +164,25 @@ mod tests {
     const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
     #[test]
+    fn only_local_settings_reported_by_their_owner_are_bootstrap_data() {
+        let other = kuvo_wire::keys::encode(&[1; 32]);
+        let setting = of_computer(OTHER_COMPUTERS, KEY);
+        let mut fields = Map::from_iter([
+            (setting.clone(), made(json!(true), KEY, 1)),
+            (of_computer(KEEP_AWAKE, KEY), made(json!({"keepsAwake": false}), KEY, 1)),
+        ]);
+        assert!(only_own(&fields, KEY));
+        assert!(!only_own(&fields, &other));
+        fields.insert(setting.clone(), made(json!(true), &other, 2));
+        assert!(!only_own(&fields, KEY));
+        fields.insert(setting.clone(), made(Value::Null, KEY, 3));
+        assert!(!only_own(&fields, KEY));
+        fields.insert(setting, made(json!(false), KEY, 4));
+        fields.insert(BRANCH_PREFIX.into(), made(json!("dev/"), KEY, 5));
+        assert!(!only_own(&fields, KEY));
+    }
+
+    #[test]
     fn a_choice_is_only_what_its_page_can_offer() {
         for (key, good, bad) in [
             (MODEL, json!("anthropic/claude"), json!("")),
@@ -163,6 +195,8 @@ mod tests {
             (NEVER_OFFERED, json!(["example.com"]), json!([""])),
             (AGENT, json!("codex-cli"), json!("")),
             (THINKING, json!("high"), json!(3)),
+            (BETAS, json!(true), json!("betas")),
+            (AGENT_UPDATES, json!("early"), Value::Null),
             (COMMIT_INSTRUCTIONS, json!("Short.\nNo prefixes."), json!("")),
             (&of_computer(KEEP_AWAKE, KEY), json!({ "keepsAwake": true, "awakeOnBattery": null }), json!(true)),
             (&of_computer(OTHER_COMPUTERS, KEY), json!(false), Value::Null),

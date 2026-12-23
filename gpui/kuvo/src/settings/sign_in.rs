@@ -100,6 +100,8 @@ pub struct SignIn {
     account: String,
     name: String,
     sheet_title: String,
+    /// Whom to sign in as, over the ways in (an account your other computers have).
+    note: Option<String>,
     ways: Ways,
     step: Step,
     /// "Other ways to sign in" opened.
@@ -187,6 +189,7 @@ impl SignIn {
             account: account.to_owned(),
             name: name.to_owned(),
             sheet_title: String::new(),
+            note: None,
             ways: Ways::default(),
             step: Step::Loading,
             others: false,
@@ -216,6 +219,12 @@ impl SignIn {
     /// The title supplied for the selected account action.
     pub fn sheet_title(mut self, title: String) -> Self {
         self.sheet_title = title;
+        self
+    }
+
+    /// Whom to sign in as, said until it's done.
+    pub fn note(mut self, note: Option<String>) -> Self {
+        self.note = note;
         self
     }
 
@@ -839,6 +848,7 @@ impl Render for SignIn {
                 .occlude()
                 .width(kuvo_ui::ModalWidth::Medium)
                 .when_some(mark, |d, mark| d.title_mark(mark))
+                .when_some(self.note.clone().filter(|_| self.step != Step::Done), |d, note| d.description_element(div().debug_selector(|| "sign-in-note".into()).child(note)))
                 .children(body)
                 .when_some(foot.back, |d, back| d.footer_start(back))
                 .when_some(close, |d, close| d.button(close))

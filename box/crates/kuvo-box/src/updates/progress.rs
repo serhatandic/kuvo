@@ -96,6 +96,7 @@ pub(super) fn row(
                     },
                     reason: kuvo_protocol::update_menu::DIFFERENT_BUILD.into(),
                     fixable: false,
+                    refused: false,
                 }.row(facts.kuvo.clone(), facts.installed_sha256.clone(), false);
             } else {
                 updater.is_some_and(UpdaterFacts::under_way).then_some(Phase::GettingReady)

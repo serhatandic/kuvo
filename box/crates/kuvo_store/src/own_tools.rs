@@ -16,13 +16,17 @@ pub const BOT_ONLY: &[&str] = &[
     "set_job",
     "group_pass",
     "group_hand_out",
-    "notify_user",
     "schedule_wake_up",
     "watch_for_change",
     "stop_session",
     "compact_session",
     "make_project",
 ];
+
+/// What to do instead of a tool Kuvo had: a bot's memory may still name it.
+pub fn gone(tool: &str) -> Option<&'static str> {
+    (tool == "notify_user").then_some("Kuvo has no notify_user anymore: write it as your message, which notifies the user by itself.")
+}
 
 /// Kept apart from the live catalog until the resident enables Group chats.
 pub const GROUP_CHAT_CATALOG: &str = include_str!("../../../resources/browser/group_chats.json");

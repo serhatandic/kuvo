@@ -205,7 +205,7 @@ impl SettingsView {
                 match block {
                     Block::Group(_, _, rows) => found.extend(rows.into_iter().filter(|row| !row.title.is_empty() && words.iter().all(|word| row.matches(word))).map(|row| result(format!("found-{}", row.key), &row.title, &row.detail, &place, Some(row.key.clone())))),
                     Block::Keys(groups) => found.extend(groups.into_iter().flat_map(|group| group.rows.into_iter().map(move |row| (group.title.clone(), row))).filter(|(_, row)| words.iter().all(|word| row.matches(word))).map(|(group, row)| result(format!("found-{}", row.key), &row.title, row.place.as_deref().unwrap_or(&group), &place, Some(row.key.clone())))),
-                    Block::Note { .. } => {}
+                    Block::Note { .. } | Block::Asking { .. } | Block::Title(_) => {}
                 }
             }
             let shared = home.into_iter().flat_map(|searched| &searched.found).filter(|each| layout::shared_on(&entry.id).any(|section| section == each.section));
@@ -226,7 +226,7 @@ impl SettingsView {
                 }
             }
         }
-        let mut items = vec![Item::Title("Search".into())];
+        let mut items = vec![Item::Title("Search".into(), None)];
         let asking = self.searches.asked.iter().any(|each| matches!(each.answer, Answer::Asking));
         if groups.is_empty() && !asking {
             items.push(Item::Nothing(self.query.clone()));
@@ -257,11 +257,12 @@ impl SettingsView {
         }).collect()
     }
 
-    pub(crate) fn reveal_account(&mut self, account: &str, cx: &mut Context<Self>) {
+    /// Accounts at the row of `account` (`account-agents-codex-cli`) on `computer` (its key; empty:
+    /// the window's), once it's read.
+    pub(crate) fn reveal_account(&mut self, account: &str, computer: &str, cx: &mut Context<Self>) {
         self.leave_search(cx);
-        self.reveal = Some((self.place(), described::key(account)));
-        self.reveal_found();
-        cx.notify();
+        self.asked_of_accounts = Some(super::AskedOfAccounts::Show { account: account.to_owned(), computer: computer.to_owned() });
+        self.do_asked_of_accounts(cx);
     }
 
     /// A result picked: the search goes, and its page opens at its row once it's drawn.

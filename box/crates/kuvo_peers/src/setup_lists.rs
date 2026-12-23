@@ -725,6 +725,7 @@ impl Resident {
             queue_waiting: None,
             reach: Arc::new(Reach::load(&run)),
             lists,
+            earlier_accounts: BTreeMap::new(),
             notice_copies,
             local_archives: None,
             rental_plans: None,
@@ -1262,6 +1263,7 @@ impl Resident {
                     self.view.announced = Arc::new(all);
                 }
                 let before = self.view.lists.get(&key).map(|copy| copy.at);
+                let accounts = self.view.lists.get(&key).and_then(|copy| copy.value.accounts.clone());
                 let received = take_copy(
                     &self.run,
                     key,
@@ -1280,6 +1282,11 @@ impl Resident {
                 let mut list_reply = if supports { received } else { None };
                 if let Some(value) = payload.remove("setupListsDelta") {
                     list_reply = delta::take(&self.run, key, value, now, &mut self.list_parts, &mut self.view.lists, &mut self.list_journals)?;
+                }
+                if self.view.lists.get(&key).is_some_and(|copy| copy.value.accounts.is_some()) {
+                    self.view.earlier_accounts.remove(&key);
+                } else if let Some(accounts) = accounts {
+                    self.view.earlier_accounts.insert(key, accounts);
                 }
                 // Activity confirms only the exact acknowledged list. A restored
                 // receiver can have an older checkpoint or no copy at all.
@@ -1968,6 +1975,60 @@ mod announced_tests {
         assert_eq!(away.away_since(&encode(&[7; 32])), Some(1_000));
         resident.receive(relay::Event::Unreachable([8; 16]), 2_000).unwrap();
         assert!(Arc::ptr_eq(&away, &resident.view.reach), "the same reach");
+    }
+
+    /// A computer's accounts come with its lists and their changes. Just restarted, it hasn't read
+    /// them yet: how they were stays, said to be checked. One from before accounts were told is
+    /// said to be that, and isn't sent this one's.
+    #[test]
+    fn a_computers_accounts_are_kept_while_it_reads_them_again() {
+        let run = tempfile::tempdir().unwrap();
+        let mut resident = Resident::load(run.path().to_owned(), other_computer(), None);
+        let mail = |value| relay::Event::Mail { from: [8; 16], key: [7; 32], envelope: envelope(value) };
+        let there = |resident: &Resident, now| resident.view.accounts(now).pop().unwrap();
+        let signed_in = |who: &str| Some(Arc::new(lists::accounts::Accounts {
+            rows: vec![json!({"id": "codex-cli", "name": "Codex", "state": "signedIn", "metadata": {"accountShortName": who}})],
+            ..Default::default()
+        }));
+        let list = lists::LocalList { epoch: "e".into(), seq: 1, needs_you: Some(vec![]), ..Default::default() };
+        let told = |accounts| Local { list: Some(list.clone()), bots: Some(Default::default()), accounts, ..Default::default() }.publication().unwrap();
+        let full = |lists: &Lists, at: Millis| {
+            let mut value = serde_json::to_value(lists).unwrap();
+            value["at"] = json!(at);
+            json!({"setupLists": value})
+        };
+
+        // (Of the two, this one is first. Its own aren't read yet either.)
+        let here = resident.view.accounts(1);
+        assert_eq!(here.iter().map(|each| each.origin.here).collect::<Vec<_>>(), [true, false]);
+        assert!(here[0].checking);
+
+        let features = resident.view.features();
+        assert!(features.contains(&lists::accounts::FEATURE));
+        resident.receive(mail(json!({"agents": {"at": 10, "list": [], "features": features}})), 10).unwrap();
+        assert_eq!((there(&resident, 10).accounts, there(&resident, 10).checking), (None, true), "not heard of yet");
+        let first = told(signed_in("sam@example.test"));
+        resident.receive(mail(full(&first, 11)), 11).unwrap();
+        assert_eq!((there(&resident, 11).accounts, there(&resident, 11).checking), (signed_in("sam@example.test"), false));
+        let second = told(signed_in("kim@example.test"));
+        resident.receive(mail(json!({"setupListsDelta": delta::Delta::between(&first, &second, 11, 12)})), 12).unwrap();
+        assert_eq!(there(&resident, 12).accounts, signed_in("kim@example.test"));
+
+        // It starts again.
+        resident.receive(mail(full(&told(None), 20)), 20).unwrap();
+        assert_eq!((there(&resident, 20).accounts, there(&resident, 20).checking), (signed_in("kim@example.test"), true));
+        resident.receive(mail(json!({"setupListsDelta": delta::Delta::between(&told(None), &second, 20, 21)})), 21).unwrap();
+        assert!(!there(&resident, 21).checking);
+
+        let older: Vec<_> = features.iter().filter(|name| **name != lists::accounts::FEATURE).collect();
+        let mut before = Resident::load(tempfile::tempdir().unwrap().path().to_owned(), other_computer(), None);
+        before.receive(mail(json!({"agents": {"at": 10, "list": [], "features": older}})), 10).unwrap();
+        let said = there(&before, 10);
+        assert!(said.older && !said.checking && said.accounts.is_none());
+        let lists = Arc::new(second);
+        let sent = |known: &Announcement| publish::lists_for(known, &lists, &mut Default::default()).accounts.is_some();
+        assert!(!sent(&before.view.announced[&encode(&[7; 32])]));
+        assert!(sent(&resident.view.announced[&encode(&[7; 32])]));
     }
 
     #[test]

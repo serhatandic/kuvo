@@ -405,19 +405,19 @@ fn settings_opens_again_where_it_was(cx: &mut TestAppContext) {
         let here = workspace(&home, cx);
         here.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/shortcuts", window, cx));
         cx.run_until_parked();
-        here.update_in(cx, |workspace, window, cx| workspace.show_setting("box//accounts", window, cx));
+        here.update_in(cx, |workspace, window, cx| workspace.show_setting("box//permissions", window, cx));
         cx.run_until_parked();
     }
     let (home, cx) = open(cx, &path);
     let here = workspace(&home, cx);
     assert_eq!(here.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     let place = |area: Area, cx: &mut VisualTestContext| here.read_with(cx, |workspace, cx| workspace.area_view(area).and_then(|view| view.read(cx).selected().map(str::to_owned)));
-    assert_eq!(place(Area::Settings, cx).as_deref(), Some("box//accounts"), "the computer's settings, at Accounts");
+    assert_eq!(place(Area::Settings, cx).as_deref(), Some("box//permissions"), "the computer's settings, at Permissions");
     here.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Sessions, window, cx));
     here.update_in(cx, |workspace, window, cx| workspace.open_settings(window, cx));
     cx.run_until_parked();
     assert_eq!(here.read_with(cx, |workspace, _| workspace.area()), Area::Settings, "the Settings button opens them again");
-    assert_eq!(place(Area::Settings, cx).as_deref(), Some("box//accounts"));
+    assert_eq!(place(Area::Settings, cx).as_deref(), Some("box//permissions"));
 }
 
 #[gpui::test]

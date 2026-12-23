@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
-    ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, EndKept, IconName, IconSize, Meter, PathLine, ScrollFade,
-    LineWords, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, Worker, WorkingLine,
+    ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, EndKept, Icon, IconName, IconSize, Meter, PathLine, ScrollFade,
+    LineWords, MessageActions, MessageFace, PlaceLine, QuietLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, Worker, WorkingLine, bot_message_inset,
     bot::{Look, Manner, Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, check_mark, count_badge, spinner, words_action},
@@ -37,6 +37,8 @@ pub fn page(settings: &Settings, _window: &mut Window, cx: &mut Context<Gallery>
             section("Status dots", dots(cx), cx),
             section("Avatars and faces", avatars(cx), cx),
             section("The line of an agent at work", working(), cx),
+            section("A bot’s message", bot_message(cx), cx),
+            section("A bot’s quiet work", quiet_work(cx), cx),
             section("Meters, chevrons and spinners", meters(cx), cx),
             section("Tabs, fades and path lines", tabs(cx), cx),
             section("The opens mark and breadcrumbs, a solid chip, key caps, and steps", opens(cx), cx),
@@ -224,6 +226,50 @@ fn face_in(state: State, id: &'static str, color: &'static str, shape: &'static 
     let pose = Motion::settled_in(seed_of(id), "calm", state, Manner::at(side)).pose(side);
     let shape = Shape::of(shape);
     canvas(|_, _, _| (), move |bounds, _, window, cx| paint_bot(bounds, shape, color, &pose, &cx.theme().colors.art.bot, window)).size(size)
+}
+
+/// A bot's message: its face where it starts, its words beside it, and its actions under it, which
+/// show while it's pointed at or the keyboard is in them.
+fn bot_message(cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let worker = || Worker::Bot { shape: Shape::Round, color: "violet".into() };
+    let message = |group: &'static str, says: &'static str, shown: bool| {
+        div().group(group).relative().w(px(320.)).pl(bot_message_inset()).pb(px(22.)).text_ui(TypeSize::Body)
+            .child(div().absolute().top_0().left_0().child(MessageFace::new(worker())))
+            .child(says)
+            .child(div().absolute().left(bot_message_inset()).bottom_0().h(px(20.))
+                .child(MessageActions::new(group, group, shown, div().flex().items_center().gap(space::S3).text_ui(TypeSize::Caption).text_color(c.text_faint)
+                    .child("14:32").child(StepCount::new((group, 0usize), None, false).small().on_click(|_, _, _| {})).into_any_element())))
+    };
+    div().flex().gap(space::S8).items_start()
+        .child(message("bot-said", "Point at this one, or tab into it.", false))
+        .child(message("bot-said-shown", "Its steps are open: its actions stay.", true))
+        .child(MessageFace::new(worker()).large())
+        .into_any_element()
+}
+
+/// What a bot did that needs nobody: one line, and one for several in a row, closed and open.
+fn quiet_work(cx: &App) -> AnyElement {
+    let line = |id: &'static str, words: &'static str, time: &'static str, open| QuietLine::new(id, words, time, open, |_, _| {});
+    let place = |id: &'static str, asks: bool, name: &'static str, says: Option<&'static str>| {
+        let mark = if asks { StatusDot::new(cx.theme().colors.warning).into_any_element() } else { Icon::new(IconName::Bots).size(IconSize::XSmall).color(cx.theme().colors.text_faint).into_any_element() };
+        PlaceLine::new(id, mark, name, says.map(Into::into), |_, _| {})
+    };
+    let column = || div().w(px(360.)).flex().flex_col().gap(space::S1);
+    div().flex().gap(space::S8).items_start()
+        .child(column()
+            .child(line("quiet-one", "The picker's fix is on main and builds cleanly.", "14:02", false).count("1 update").uncounted())
+            .child(line("quiet-one-open", "The picker's fix is on main and builds cleanly.", "14:02", true).count("1 update").uncounted())
+            .child(line("quiet-several", "The hourly check found nothing to do, so every session goes on.", "14:31", false).count("4 updates")))
+        .child(column()
+            .child(line("quiet-several-open", "", "", true).count("4 updates"))
+            .child(line("quiet-listed", "The picker's fix is on main.", "14:02", false).listed())
+            .child(line("quiet-listed-open", "The full tests pass.", "14:20", true).listed()))
+        .child(column()
+            .child(place("place-works", false, "The next beta", Some("Foreman is answering")))
+            .child(place("place-asks", true, "Pricing", Some("Needs your answer")))
+            .child(place("place-unknown", false, "Launch posts", None)))
+        .into_any_element()
 }
 
 /// The one line under a conversation while its agent works, in every state: a bot's face, or its

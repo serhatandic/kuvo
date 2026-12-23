@@ -199,7 +199,7 @@ test("the bell's update follows the owner's progress and settles in place", { ti
     assert.equal(failed.id, offered.id);
     assert.equal(failed.notice.data.action, "update");
     assert.equal(failed.notice.data.updateLabel, "Try Again");
-    assert.equal(failed.notice.data.updateError, "The update could not be installed. See Accounts for details.");
+    assert.equal(failed.notice.data.updateError, "The update could not be installed. Look in Settings › Updates.");
     assert.match((await box.settled()).programUpdate.message, /no network/);
   }));
 
@@ -683,9 +683,11 @@ test("update notices, off: a newer version is available with Update, once, also 
       "An update that arrived was still in the bell.");
   }));
 
-test("update notices, on: nothing is raised for what's out; once it updated itself, it says so, once", { timeout: 90000 }, () =>
+test("update notices, on: nothing is raised for what's out: it's updated by itself, and that's said once", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => {
     write(path.join(codex.home, "box", "agents-update-themselves.json"), "true");
+    codex.go("codex-update-waits");
+    write(path.join(codex.root, "codex-update-to"), "2.0.0");
     // In older stores seen also meant suppressed by the automatic-update setting.
     write(path.join(codex.home, "agents", "update-notices.json"), JSON.stringify({
       versions: { codex: "1.0.0" },
@@ -697,9 +699,9 @@ test("update notices, on: nothing is raised for what's out; once it updated itse
     assert.ok(!(await box.ask("kuvo/notices", "GET")).value.notices.some(entry => entry.notice.category === "update"),
       "A notice suppressed by the automatic-update setting must not return at startup.");
     await box.known();
+    await until(() => box.updatesRun() === 1, "It never updated by itself.");
     assert.deepEqual(await box.notices(), []);
-    terminalUpdate(box.codex, "2.0.0");
-    await box.rows(true);
+    box.codex.go("codex-update-go");
     const notices = await until(async () => {
       const notices = await box.notices();
       return notices.length && notices;
@@ -712,10 +714,10 @@ test("update notices, on: nothing is raised for what's out; once it updated itse
   }));
 
 test("an agent that updated itself is news for the bell, but not a system notification", { timeout: 90000 }, () =>
-  withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => write(path.join(codex.home, "box", "agents-update-themselves.json"), "true") }, async (box) => {
-    await box.known();
-    terminalUpdate(box.codex, "2.0.0");
-    await box.rows(true);
+  withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => {
+    write(path.join(codex.home, "box", "agents-update-themselves.json"), "true");
+    write(path.join(codex.root, "codex-update-to"), "2.0.0");
+  } }, async (box) => {
     const told = await until(async () => {
       const answer = await request(box.listener, "GET", "kuvo/notices", undefined, headers, 30000);
       return answer.json?.notices?.find((entry) => entry.notice.category === "update");
@@ -1276,7 +1278,7 @@ import(script);
   }
   const refused = await start("openai", "oauth", false);
   assert.equal(refused.status, 503, refused.text);
-  assert.match(refused.json.message, /OpenCode.*Accounts/);
+  assert.match(refused.json.message, /OpenCode.*Updates/);
 });
 
 test("sandbox sign-ins offer a device code when Codex refuses browser login", {
@@ -1397,7 +1399,7 @@ INSTALL
     const recovering = good("2.4.7").replace("--version) ", '--version) [ -f "$HOME/probe-ready" ] || exit 1; ');
     write(program,recovering,{mode:0o700});
     await row(true);
-    await until(async () => /didn’t report a version.*Accounts/.test((await row()).message ?? ""), "The failed version probe was not reported.");
+    await until(async () => /didn’t report a version.*Updates/.test((await row()).message ?? ""), "The failed version probe was not reported.");
     write(path.join(box.root,"probe-ready"),"");
     await row(true);
     await until(async () => (await row()).version === "2.4.7", "An unchanged executable stayed unchecked after recovery.");

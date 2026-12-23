@@ -19,9 +19,8 @@ use crate::conversation::ConversationView;
 pub enum SideChatEvent {
     /// Its first message started its session: the tab is that session's from now on.
     Started(String),
-    /// Its model's Sign In (or Install, Add Key): the accounts of the computer it runs on
-    /// (`computer`, by its key, where it's another of yours; none: this one).
-    Accounts { session: String, computer: Option<String> },
+    /// Its model's Sign In (or Install, Add Key): your accounts.
+    Accounts,
     Integration { id: String, computer: String },
 }
 
@@ -130,8 +129,8 @@ impl SideChatView {
         });
         // Its model's Sign In, Install and Add Key: as in a session's composer.
         let subscription = cx.subscribe(&composer, |_: &mut SideChatView, _, event: &ComposerEvent, cx| {
-            if let ComposerEvent::Accounts { session, computer } = event {
-                cx.emit(SideChatEvent::Accounts { session: session.clone(), computer: computer.clone() });
+            if matches!(event, ComposerEvent::Accounts) {
+                cx.emit(SideChatEvent::Accounts);
             }
         });
         self._composer = Some(subscription);

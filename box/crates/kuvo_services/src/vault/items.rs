@@ -75,6 +75,35 @@ impl Item {
         ItemVersion { id: self.id.clone(), changed: self.changed, revision: self.revision.clone() }
     }
 
+    /// Whether a save request may replace it: never an integration's own token, nor what only one
+    /// computer keeps.
+    pub(super) fn can_replace(&self) -> bool {
+        self.for_agents() && self.only_on_computer.is_none()
+    }
+
+    /// Names this very version, so Replace never reaches one changed since the person saw it.
+    pub(super) fn replacement_id(&self) -> String {
+        format!("{}:{}:{}", self.id, self.changed, self.revision.as_deref().unwrap_or_default())
+    }
+
+    /// An add, or with `replaceSaved` (`replacement_id`) the item that takes that one's place: its
+    /// id and origin stay, everything else is new, and its grants go with the old value.
+    pub(super) fn from_card(given: &Map<String, Value>, existing: &[Self], now: u64) -> Result<Self> {
+        let Some(expected) = given.get("replaceSaved") else { return Self::new(given, existing, now) };
+        let old = existing.iter().find(|item| item.can_replace() && expected.as_str() == Some(&item.replacement_id()))
+            .ok_or_else(|| Error::refused(409, crate::config::CHANGED_SINCE))?;
+        let mut item = Self::new(given, &[], now)?;
+        if item.kind != old.kind || item.name.to_lowercase() != old.name.to_lowercase() || !item.can_replace() {
+            return Err(Error::refused(409, crate::config::CHANGED_SINCE));
+        }
+        item.id.clone_from(&old.id);
+        item.origin.clone_from(&old.origin);
+        item.created = old.created;
+        item.changed = now.max(old.changed.saturating_add(1));
+        item.revision.clone_from(&old.revision);
+        Ok(item)
+    }
+
     pub(super) fn new(given: &Map<String, Value>, existing: &[Self], now: u64) -> Result<Self> {
         let kind = given
             .get("kind")
@@ -272,6 +301,20 @@ impl Item {
                         .is_some_and(|prefix| prefix.ends_with('.')))
         })
     }
+}
+
+/// Whether `name` gives away one of the `values` it's saved with: the key pasted in the wrong
+/// field. Who asked for the item is told its name.
+pub(super) fn names_its_value(name: &str, values: &Value) -> bool {
+    /// Shorter values turn up in ordinary names ("test").
+    const TELLING: usize = 8;
+    let name = name.trim();
+    values.as_object().into_iter().flatten().any(|(field, value)| {
+        let Some(value) = value.as_str() else { return false };
+        let file = (field == "file").then(|| zeroize::Zeroizing::new(crypto::decode_base64(value)));
+        let value = file.as_ref().map_or(Some(value), |bytes| std::str::from_utf8(bytes).ok()).unwrap_or_default().trim();
+        !value.is_empty() && (name == value || value.chars().count() >= TELLING && name.contains(value))
+    })
 }
 
 fn nonempty(given: &Value, limit: usize) -> Option<String> {

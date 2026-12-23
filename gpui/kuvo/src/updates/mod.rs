@@ -26,7 +26,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 /// bundle ID, so the choice made there carries over.
 pub const BETAS_KEY: &str = "updates.betas";
 
-/// How this build stands with updating itself, as the Updates page draws it.
+/// How this build stands with updating itself. It always does by itself, as Settings › Updates says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Facts {
     /// The app's version ("0.8.0", "0.8.0-beta.2").
@@ -37,13 +37,6 @@ pub struct Facts {
     pub can_check: bool,
     /// A check, a download or an install is under way.
     pub busy: bool,
-    /// It looks for updates once a day by itself.
-    pub checks: bool,
-    /// What it finds downloads by itself, and installs as the app quits; none where this build
-    /// doesn't offer that.
-    pub downloads: Option<bool>,
-    /// Betas too.
-    pub betas: bool,
     /// When it last looked (ms since 1970).
     pub checked: Option<f64>,
     /// Its updates come by themselves with its computer's Kuvo: nothing about them is chosen here.
@@ -65,7 +58,7 @@ pub enum Can {
 impl Facts {
     /// A build that doesn't update itself, and why.
     pub fn without(version: impl Into<String>, why: impl Into<String>) -> Facts {
-        Facts { version: version.into(), can: Can::Not(why.into()), can_check: false, busy: false, checks: false, downloads: None, betas: false, checked: None, automatic: false, ready: None, notice: None, back: None }
+        Facts { version: version.into(), can: Can::Not(why.into()), can_check: false, busy: false, checked: None, automatic: false, ready: None, notice: None, back: None }
     }
 
     pub fn updates(&self) -> bool {
@@ -101,11 +94,11 @@ pub trait Updater {
     /// Looks for an update now, showing what it finds (or that there's none) in its own window.
     fn check(&self);
     /// Looks for an update now in the background, as its daily check does: what it finds is
-    /// downloaded and installed as you set it (by itself as the app quits, or its own window).
+    /// downloaded, and installed as the app quits.
     fn check_quietly(&self);
-    fn set_checks(&self, on: bool);
-    fn set_downloads(&self, on: bool);
-    fn set_betas(&self, on: bool);
+    /// Whether it gets betas, as chosen for every computer. (Where its computer's Kuvo updates
+    /// the app, that knows it itself.)
+    fn set_betas(&self, _on: bool) {}
     /// The app's window is drawn and reaches its computer's own Kuvo.
     fn opened(&self, _kuvo: kuvo_box::BoxClient) {}
     fn woke(&self) {}
@@ -122,9 +115,6 @@ impl Updater for Without {
     }
     fn check(&self) {}
     fn check_quietly(&self) {}
-    fn set_checks(&self, _: bool) {}
-    fn set_downloads(&self, _: bool) {}
-    fn set_betas(&self, _: bool) {}
 }
 
 /// The words for a build that doesn't update itself.
@@ -134,7 +124,10 @@ pub const NOT_THIS_BUILD: &str = "This build doesn’t update itself.";
 pub struct Updates {
     updater: Rc<dyn Updater>,
     facts: Facts,
+    /// This computer's own Kuvo, once the app reached it.
+    kuvo: Option<kuvo_box::BoxClient>,
     _changes: Option<Task<()>>,
+    _betas: Option<Task<()>>,
 }
 
 struct Held(Entity<Updates>);
@@ -154,7 +147,7 @@ impl Updates {
                     }
                 })
             });
-            Updates { facts: updater.facts(), updater, _changes: task }
+            Updates { facts: updater.facts(), updater, kuvo: None, _changes: task, _betas: None }
         });
         cx.set_global(Held(entity.clone()));
         entity
@@ -187,11 +180,11 @@ impl Updates {
     }
 
     /// Looks in the background (Kuvo on this Mac runs a newer version than this app), as its own
-    /// daily check would: only where you let it check by itself, and not while a check or an update
-    /// is under way, or its window is open. Whether it began one.
+    /// daily check would: not while a check or an update is under way, or its window is open.
+    /// Whether it began one.
     pub fn check_quietly(&mut self, cx: &mut Context<Self>) -> bool {
         self.refresh(cx);
-        let began = self.facts.updates() && self.facts.checks && self.facts.can_check && !self.facts.busy;
+        let began = self.facts.updates() && self.facts.can_check && !self.facts.busy;
         if began {
             self.updater.check_quietly();
             self.refresh(cx);
@@ -201,12 +194,15 @@ impl Updates {
 
     /// The app is open, and reaches `kuvo`, its computer's own.
     pub fn opened(&mut self, kuvo: kuvo_box::BoxClient, cx: &mut Context<Self>) {
-        self.updater.opened(kuvo);
+        self.updater.opened(kuvo.clone());
+        self.kuvo = Some(kuvo);
+        self.ask_betas(cx);
         self.refresh(cx);
     }
 
     pub fn woke(&mut self, cx: &mut Context<Self>) {
         self.updater.woke();
+        self.ask_betas(cx);
         self.refresh(cx);
     }
 
@@ -219,23 +215,23 @@ impl Updates {
         self.refresh(cx);
     }
 
-    pub fn set_checks(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.facts.updates() {
-            self.updater.set_checks(on);
-        }
-        self.refresh(cx);
+    /// Asks this computer's Kuvo whether betas are wanted, where the app updates itself: one
+    /// choice for every computer (Settings › Updates), and the app goes by it.
+    fn ask_betas(&mut self, cx: &mut Context<Self>) {
+        let Some(kuvo) = self.kuvo.clone().filter(|_| self.facts.updates() && !self.facts.automatic) else { return };
+        self._betas = Some(cx.spawn(async move |this, cx| {
+            // (One that doesn't answer, or is from before this choice: it stays as it is.)
+            if let Ok(page) = cx.background_executor().spawn(async move { kuvo.settings_page("updates") }).await {
+                this.update(cx, |this, cx| this.chosen(&page, cx)).ok();
+            }
+        }));
     }
 
-    pub fn set_downloads(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.facts.updates() && self.facts.checks {
-            self.updater.set_downloads(on);
-        }
-        self.refresh(cx);
-    }
-
-    pub fn set_betas(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.facts.updates() {
-            self.updater.set_betas(on);
+    /// Takes what's chosen on Settings › Updates, as its page says it.
+    pub fn chosen(&mut self, page: &kuvo_box::settings_pages::Page, cx: &mut Context<Self>) {
+        let betas = page.row("kuvo-versions").and_then(|row| row.words()).map(|chosen| chosen == "betas");
+        if let Some(betas) = betas.filter(|_| self.facts.updates() && !self.facts.automatic) {
+            self.updater.set_betas(betas);
         }
         self.refresh(cx);
     }
@@ -291,32 +287,29 @@ pub fn start(cx: &mut App) -> Entity<Updates> {
 /// An updater that does what it's told and remembers it, for the stand-in box's app and the tests.
 #[cfg(feature = "stand-in")]
 pub mod stand_in {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     use super::{Can, Facts, Updater};
 
     pub struct StandIn {
         pub facts: RefCell<Facts>,
-        /// What it was asked, in order: "check", "checks on", "downloads off", "betas on"…
+        /// What it was asked, in order: "check", "check quietly", "betas on".
         pub asked: RefCell<Vec<String>>,
+        betas: Cell<bool>,
     }
 
     impl StandIn {
         /// One that updates itself, at `version`, last checked at `checked`.
         pub fn new(version: &str, checked: Option<f64>) -> StandIn {
-            let facts = Facts { version: version.into(), can: Can::Update, can_check: true, busy: false, checks: true, downloads: Some(false), betas: super::is_beta(version), checked, automatic: false, ready: None, notice: None, back: None };
-            StandIn { facts: RefCell::new(facts), asked: RefCell::new(Vec::new()) }
+            let facts = Facts { version: version.into(), can: Can::Update, can_check: true, busy: false, checked, automatic: false, ready: None, notice: None, back: None };
+            StandIn { facts: RefCell::new(facts), asked: RefCell::new(Vec::new()), betas: Cell::new(super::is_beta(version)) }
         }
 
         /// One of Windows' or Linux's, whose updates its computer's Kuvo does.
         pub fn installed(version: &str, checked: Option<f64>) -> StandIn {
             let this = StandIn::new(version, checked);
-            this.facts.replace_with(|facts| Facts { downloads: None, automatic: true, ..facts.clone() });
+            this.facts.replace_with(|facts| Facts { automatic: true, ..facts.clone() });
             this
-        }
-
-        fn said(&self, what: &str, on: bool) {
-            self.asked.borrow_mut().push(format!("{what} {}", if on { "on" } else { "off" }));
         }
     }
 
@@ -334,17 +327,10 @@ pub mod stand_in {
         fn check_quietly(&self) {
             self.asked.borrow_mut().push("check quietly".into());
         }
-        fn set_checks(&self, on: bool) {
-            self.said("checks", on);
-            self.facts.borrow_mut().checks = on;
-        }
-        fn set_downloads(&self, on: bool) {
-            self.said("downloads", on);
-            self.facts.borrow_mut().downloads = Some(on);
-        }
         fn set_betas(&self, on: bool) {
-            self.said("betas", on);
-            self.facts.borrow_mut().betas = on;
+            if self.betas.replace(on) != on {
+                self.asked.borrow_mut().push(format!("betas {}", if on { "on" } else { "off" }));
+            }
         }
     }
 

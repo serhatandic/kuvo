@@ -144,7 +144,7 @@ pub struct ToldNotice {
     #[serde(default)]
     pub at: f64,
     pub notice: Notice,
-    /// `"agent"`: an agent sent it on purpose (`notify_user`).
+    /// `"agent"`: a bot said it of its own accord.
     #[serde(default)]
     pub by: Option<String>,
 }
@@ -158,7 +158,7 @@ pub enum NoticeKind {
     NeedsYou,
     /// A bot's report, or news in a group chat.
     Bots,
-    /// Your accounts' limits (set on each computer's Accounts tab).
+    /// Your accounts' limits.
     Usage,
     /// Newer versions of your skills found by the daily check.
     SkillUpdates,

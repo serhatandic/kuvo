@@ -129,7 +129,13 @@ impl Engine {
         let rows = source.transcript(session).await.map_err(|error| {
             TranscriptError::Unavailable(format!("Its coding agents couldn't return the messages: {error}"))
         })?;
-        Ok(rows.map(|rows| (Value::Object(header), rows)))
+        let header = Value::Object(header);
+        Ok(rows.map(|mut rows| {
+            if kuvo_store::bot_note::is_bot(&header) {
+                kuvo_store::bot_note::read(&mut rows);
+            }
+            (header, rows)
+        }))
     }
 
     /// The owner's unrendered message page for another computer's snapshot: 40 messages, newest
@@ -161,6 +167,7 @@ impl Engine {
                     .then(|| rows[PAGE - 1]["id"].as_str().map(str::to_owned))
                     .flatten();
                 rows.truncate(PAGE);
+                self.read_notes(session, &mut rows).await;
                 let mut result = serde_json::json!({"messages": rows});
                 if let Some(next) = older {
                     result["cursor"] = serde_json::json!({"next": next});

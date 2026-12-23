@@ -4,7 +4,7 @@
 //! usual (`tags`), words at its end (`aside`), and, in a list, which filter it's under (`filter`).
 //! A list may offer its `filters`, say how many it holds (`count`), be folded to one line
 //! (`folded`), and offer first steps while it's empty (`emptyActions`). An action may be drawn
-//! with an `icon`, set apart in a menu by a line (`divider`), offer a `menu` of actions of its own
+//! with an `icon`, set apart in a menu by a line (`divider`) or words over it (`heading`), offer a `menu` of actions of its own
 //! (Add…'s kinds) and be styled `primary` or `quiet`. A form may have a `line` under its title and
 //! say who asked for what it adds (`from`); a choice field may offer picks of several under one of
 //! its choices (`many`), each choice drawn by a bot's `face`; a file field may say what its button
@@ -78,6 +78,28 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let mut found = (0, 0, 0, 0);
     for route in answers.routes.iter_mut().filter(|route| route.route.contains("kuvo/settings")) {
         for answer in route.answers.values_mut() {
+            // A sign-in sheet that signs in on another computer, and as whom; its agent's mark.
+            let mut sheet = None;
+            objects(answer, &mut |fields| {
+                if has(fields, "sheetTitle") && has(fields, "side") {
+                    push(fields, optional("computer", Shape::Primitive(super::shape::Primitive::String)));
+                    push(fields, optional("note", Shape::Primitive(super::shape::Primitive::String)));
+                    push(fields, optional("mark", Shape::Primitive(super::shape::Primitive::String)));
+                    sheet.get_or_insert_with(|| Shape::Compound(Compound::Object(fields.clone())));
+                }
+            });
+            objects(answer, &mut |fields| {
+                // A page that needs the person, in words beside its name.
+                if has(fields, "pendingComputers") && has(fields, "groups") {
+                    push(fields, optional("needs", Shape::Primitive(super::shape::Primitive::String)));
+                }
+                // What an action leads on to, where no row offers it yet; and a form's choice that
+                // opens a sheet instead of being sent.
+                let next = fields.0.len() == 2 && has(fields, "row") && has(fields, "action");
+                if let Some(sheet) = &sheet && (next || has(fields, "verified") && has(fields, "model")) {
+                    push(fields, optional("accountAction", sheet.clone()));
+                }
+            });
             // Actions: their icon, their line in a menu, their styles; then the action as it is
             // now, as each of a menu's.
             let mut action = None;
@@ -87,6 +109,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 }
                 push(fields, optional("icon", Shape::Primitive(super::shape::Primitive::String)));
                 push(fields, optional("divider", Shape::Primitive(super::shape::Primitive::Bool)));
+                push(fields, optional("heading", Shape::Primitive(super::shape::Primitive::String)));
                 if let Some(field) = fields.0.to_mut().iter_mut().find(|field| field.name == "style") {
                     field.shape = Child::Owned(Box::new(style.clone()));
                 }
@@ -133,6 +156,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 if has(fields, "submit") && has(fields, "fields") {
                     push(fields, optional("line", Shape::Primitive(super::shape::Primitive::String)));
                     push(fields, optional("accessTitle", Shape::Primitive(super::shape::Primitive::String)));
+                    // (Sent, it closes: its row says how it goes.)
+                    push(fields, optional("behind", Shape::Primitive(super::shape::Primitive::Bool)));
                     let mut from = from.clone();
                     if let Shape::Compound(Compound::Object(said)) = &mut from {
                         push(said, optional("face", face.clone()));

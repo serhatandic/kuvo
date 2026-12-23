@@ -1,6 +1,7 @@
 //! Bots, their conversations, Chief and bringing bots over.
 
 use super::*;
+use crate::conversation::Whose;
 
 impl Workspace {
     // MARK: A bot's conversation
@@ -35,7 +36,7 @@ impl Workspace {
             let live = self.live;
             let view = cx.new(|cx| ConversationView::new(client, &self.client, computer.as_deref(), session.to_owned(), composer.clone(), live, cx));
             self.wire_bars(&view, Some(bot.to_owned()), cx);
-            self.wire_worker(&view, session, cx);
+            self.wire_worker(&view, session, true, cx);
             self.wire_conversation(&view, window, cx);
             self._bot_reading = Some(self.follow_reading(&view, session, cx));
             #[cfg(feature = "stand-in")]
@@ -334,17 +335,16 @@ impl Workspace {
     /// What's asked from around Chief's conversation.
     pub fn chief_act(&mut self, act: crate::chief::Act, window: &mut Window, cx: &mut Context<Self>) {
         use crate::chief::Act;
-        // (A sign-in is for Chief's own computer: its Accounts, where it lives elsewhere.)
-        let chiefs = self.primary_bot(cx).and_then(|primary| primary.guide.sign_in.and_then(|said| said.computer));
-        let chiefs_accounts = crate::settings::box_key(chiefs.as_deref().unwrap_or(""), "accounts");
         match act {
             Act::SignIn { account, .. } => {
-                self.show_setting(&chiefs_accounts, window, cx);
+                // (On Chief's own computer, where it lives elsewhere.)
+                let chiefs = self.primary_bot(cx).and_then(|primary| primary.guide.sign_in.and_then(|said| said.computer));
+                self.show_setting(crate::settings::ACCOUNTS, window, cx);
                 if let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings().cloned()) {
-                    settings.update(cx, |settings, cx| settings.sign_in_to(&account, cx));
+                    settings.update(cx, |settings, cx| settings.sign_in_to(&account, chiefs.as_deref(), cx));
                 }
             }
-            Act::MoreAgents => self.show_setting(&chiefs_accounts, window, cx),
+            Act::MoreAgents => self.show_setting(crate::settings::ACCOUNTS, window, cx),
             Act::Starter(words) => {
                 let Some(composer) = self.bot_chat().map(|(_, view)| view.read(cx).composer().clone()) else { return };
                 composer.update(cx, |composer, cx| {
@@ -353,7 +353,7 @@ impl Workspace {
                 });
             }
             Act::Open(opens) => match opens.as_str() {
-                "accounts" => self.show_setting(&crate::settings::box_key("", "accounts"), window, cx),
+                "accounts" => self.show_setting(crate::settings::ACCOUNTS, window, cx),
                 "session" => self.new_session(None, window, cx),
                 "computer" => self.show_in_computers("add", window, cx),
                 "bot" => {
@@ -462,13 +462,18 @@ impl Workspace {
         }
     }
 
-    /// Whose conversation it is, and where it runs, for its working line.
-    pub(super) fn wire_worker(&self, view: &Entity<ConversationView>, session: &str, cx: &mut Context<Self>) {
-        let look = self.area_view(Area::Bots).and_then(|area| match area.read(cx).bots() {
-            Reading::Ready(bots) => bots.bots.iter().find(|bot| bot.session == session).map(|bot| bot.look.clone())
-                .or_else(|| bots.elsewhere.iter().find(|bot| bot.session == session).and_then(|bot| bot.look.clone())),
-            _ => None,
-        });
+    /// Whose conversation it is, and where it runs. One opened as a bot's own (`bots`) is one
+    /// before the bots are read too, and stays the one it was while they can't be.
+    pub(super) fn wire_worker(&self, view: &Entity<ConversationView>, session: &str, bots: bool, cx: &mut Context<Self>) {
+        let (listed, read) = match self.area_view(Area::Bots).map(|area| area.read(cx).bots()) {
+            Some(Reading::Ready(bots)) => {
+                let here = bots.bots.iter().find(|bot| bot.session == session).map(|bot| Whose { look: Some(bot.look.clone()), name: bot.name.clone(), job: bot.job.clone() });
+                let there = || bots.elsewhere.iter().find(|bot| bot.session == session).map(|bot| Whose { look: bot.look.clone(), name: bot.name.clone().unwrap_or_default(), job: bot.job.clone() });
+                (here.or_else(there), true)
+            }
+            _ => (None, false),
+        };
+        let bot = listed.or_else(|| (bots || !read).then(|| view.read(cx).whose().cloned()).flatten()).or_else(|| bots.then(Whose::default));
         let computer = self.info.as_ref().map(|info| info.name.clone()).unwrap_or_else(|| self.box_name().into());
         let place = self.computer_named(session, view.read(cx).computer(), cx).unwrap_or(computer);
         let made = self.area_view(Area::Bots).and_then(|area| match area.read(cx).bots() {
@@ -477,7 +482,7 @@ impl Workspace {
             _ => None,
         });
         view.update(cx, |view, cx| {
-            view.set_worker(look, Some(place), cx);
+            view.set_worker(bot, Some(place), cx);
             if let Some(made) = made { view.set_made_bots(made, cx); }
         });
     }
@@ -485,10 +490,10 @@ impl Workspace {
     /// Whose the conversations in view are, as the bots were last read.
     fn wire_open_workers(&self, cx: &mut Context<Self>) {
         if let Open::Conversation { view, session } = &self.open {
-            self.wire_worker(view, session, cx);
+            self.wire_worker(view, session, false, cx);
         }
         if let Some(chat) = &self.bot_chat {
-            self.wire_worker(&chat.view, &chat.session, cx);
+            self.wire_worker(&chat.view, &chat.session, true, cx);
         }
     }
 

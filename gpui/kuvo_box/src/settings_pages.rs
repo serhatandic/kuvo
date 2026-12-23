@@ -60,6 +60,9 @@ pub struct Page {
     /// What an action that was just done leads on to (an install's sign-in), by row and action.
     #[serde(default, rename = "nextAction")]
     pub next_action: Option<NextAction>,
+    /// It needs the person, in a word or two for beside its name in a sidebar ("Signed out").
+    #[serde(default)]
+    pub needs: Option<String>,
 }
 
 /// What an action leads on to, on the page it answered with.
@@ -67,6 +70,9 @@ pub struct Page {
 pub struct NextAction {
     pub row: String,
     pub action: String,
+    /// The sheet it opens, where no row offers it (yet).
+    #[serde(default, rename = "accountAction")]
+    pub account_action: Option<AccountAction>,
 }
 
 /// One of a computer's Settings tabs, whole (`kuvo/settings/tabs/:tab`): its sections' pages in
@@ -93,6 +99,15 @@ pub struct AccountAction {
     pub label: Option<String>,
     #[serde(default, rename = "sheetTitle")]
     pub sheet_title: Option<String>,
+    /// The computer it signs in on, by its key; absent: the one whose page it's on.
+    #[serde(default)]
+    pub computer: Option<String>,
+    /// A line on the sheet, on whom to sign in as.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Its agent, by service id, for the mark beside the sheet's title.
+    #[serde(default)]
+    pub mark: Option<String>,
 }
 
 /// How something stands, quietly beside its name: its words, and an icon's name before them.
@@ -236,6 +251,9 @@ pub struct Action {
     /// In a menu: a line drawn above it, setting it apart.
     #[serde(default)]
     pub divider: bool,
+    /// In a menu: words over it, on what it and those after it are ("Sign in on").
+    #[serde(default)]
+    pub heading: Option<String>,
     /// In a menu: a quiet line under its words.
     #[serde(default)]
     pub detail: Option<String>,
@@ -318,6 +336,9 @@ pub struct Form {
     /// `destructive`: it takes something away for good, so it's asked as a confirmation is.
     #[serde(default)]
     pub style: Option<String>,
+    /// Sent, its sheet closes: its row says how it goes (something that takes its time).
+    #[serde(default)]
+    pub behind: bool,
 }
 
 impl Form {
@@ -680,6 +701,10 @@ pub struct Choice {
     pub submit: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
+    /// (A form's.) The form's button opens this client's sign-in sheet while this one is picked,
+    /// instead of being sent.
+    #[serde(default, rename = "accountAction")]
+    pub account_action: Option<AccountAction>,
 }
 
 impl Choice {
@@ -688,12 +713,13 @@ impl Choice {
     }
 }
 
-/// How what a row tells of stands: still going on, or done.
+/// How what a row tells of stands: still going on, done, or it couldn't.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum State {
     Going,
     Done,
+    Failed,
     /// (One a newer box says that this client doesn't know: nothing is drawn for it.)
     #[serde(other)]
     Other,
@@ -1041,7 +1067,7 @@ impl Row {
         fn with_menu(action: &Action) -> impl Iterator<Item = &Action> {
             std::iter::once(action).chain(&action.menu)
         }
-        self.actions.iter()
+        self.actions.iter().flat_map(with_menu)
             .chain(self.add.iter().flat_map(with_menu))
             .chain(self.flow.iter().flat_map(|flow| &flow.actions))
             .chain(self.empty_actions.iter().flat_map(with_menu))

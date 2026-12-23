@@ -65,12 +65,16 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   const card = await until(() => rowOf(lab.ask, "computer", "before"), "Nothing says what Lab had.", slow);
   assert.match(card.title, /branch prefix/);
   assert.doesNotMatch(card.title, /permissions/, "it had chosen no rule");
-  assert.match(card.line, /choices-before\.json/);
+  assert.equal(card.line, "It had “lab/”. Every computer uses the same now.");
   assert.equal(readJSON(path.join(b.home, "box", "choices-before.json")).choices.branchPrefix, "lab/");
   assert.equal(await rowOf(studio, "computer", "before"), undefined);
-  const seen = await lab.ask("POST", "kuvo/settings/computer/before/seen", { was: card.revision }, app);
-  assert.equal(seen.status, 200, seen.text);
+  // What it had can count on every computer instead, and Studio says who chose that.
+  const used = await lab.ask("POST", "kuvo/settings/computer/before/use", { was: card.revision }, app);
+  assert.equal(used.status, 200, used.text);
   assert.equal(await rowOf(lab.ask, "computer", "before"), undefined);
+  const taken = await has(studio, "git", "branch-prefix", "lab/", "What Lab had never came to Studio.");
+  assert.equal(taken.said.words, "Lab changed this just now. It was “sam/”.");
+  assert.equal((await rowOf(lab.ask, "git", "branch-prefix")).value, "lab/");
 
   // Changed twice in a row, the last one counts, on both.
   for (const value of ["first/", "sam/", "last/", "sam/"]) await choose(lab.ask, "git", "branch-prefix", value);
@@ -106,7 +110,9 @@ test("three computers keep every choice while the main one is away, and agree on
   await choose(lab.ask, "browser", "search-engine", "duckDuckGo");
   await choose(attic.ask, "rules", "when-webfetch", "deny");
   // (Both change the same one too: one of them counts, on all three.)
-  await choose(lab.ask, "git", "branch-prefix", "lab/");
+  const local = await choose(lab.ask, "git", "branch-prefix", "lab/");
+  assert.equal(local.value, "lab/");
+  assert.equal(local.said?.undo, undefined, "Lab's own edit cannot undo Studio's earlier change");
   await choose(attic.ask, "git", "branch-prefix", "attic/");
   const waits = await until(async () => {
     const row = await rowOf(lab.ask, "git", "branch-prefix");

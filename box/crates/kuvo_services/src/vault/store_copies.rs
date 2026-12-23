@@ -10,6 +10,7 @@ const PENDING: &str = "box/vault/copy-intents-v1";
 const AAD: &str = "kuvo-vault-copy-intent-v1";
 const CATALOGUES_SEEN: &str = "box/vault/catalogues-seen-v1.json";
 const GRANT_PENDING: &str = "box/vault/grant-intents-v1";
+const STILL_WAITING: &str = "A preceding change to this item is still waiting for the main computer.";
 
 struct Listed {
     name: String,
@@ -198,26 +199,24 @@ impl Vault {
         }
         let _: Option<Vec<Grant>> = self.read_for_change(File::Grants)?;
         Activity::new(&self.home).check(&[])?;
-        // The requesting computer sends once. There must be no intent
-        // for reconnect to replay after a refusal or missing reply.
-        if proposal.inline_key && proposal.before.is_none() {
-            return Ok(());
-        }
         let key = self.require_file_key()?;
         let path = self.home.join(PENDING).join(&proposal.id);
-        if let Some(raw) = files::read(&path)
-            .map_err(|error| Error::disk("Couldn't read the preceding vault change.", error))?
-        {
+        let preceding = files::read(&path)
+            .map_err(|error| Error::disk("Couldn't read the preceding vault change.", error))?;
+        // The requesting computer sends once. There must be no intent
+        // for reconnect to replay after a refusal or missing reply.
+        // (One that replaces an item waits for its earlier change, whose only copy may be that intent.)
+        if proposal.inline_key && proposal.before.as_ref() != Some(&proposal.revision) {
+            return if preceding.is_some() { Err(Error::refused(409, STILL_WAITING)) } else { Ok(()) };
+        }
+        if let Some(raw) = preceding {
             let prior = std::str::from_utf8(&raw)
                 .ok()
                 .and_then(|text| crypto::open(&key, text, &format!("{AAD}:{}", proposal.id)))
                 .and_then(|plain| serde_json::from_slice::<Proposal>(&plain).ok())
                 .ok_or_else(bad_intent)?;
             if prior.revision != proposal.revision || prior.sender != proposal.sender {
-                return Err(Error::refused(
-                    409,
-                    "A preceding change to this item is still waiting for the main computer.",
-                ));
+                return Err(Error::refused(409, STILL_WAITING));
             }
         }
         let mut plain = Zeroizing::new(Vec::new());
@@ -478,13 +477,15 @@ impl Vault {
                 if inline_key && (given.get("onlyHere") == Some(&Value::Bool(true)) || !chosen.as_ref().is_some_and(Vec::is_empty)) {
                     return Err(bad_intent());
                 }
-                let mut item = Item::new(&given, &catalogue.items, now)?;
+                if given.contains_key("replaceSaved") && !inline_key { return Err(bad_intent()); }
+                let mut item = Item::from_card(&given, &catalogue.items, now)?;
                 let mut values = Values::new();
                 if given.contains_key("generate") && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
                 items::merge(&mut values, items::changes(given.remove("values"), false)?);
                 item.finish_values(&mut values, &given)?;
                 let id = item.id.clone();
-                (Some(item), Some(values), id, None)
+                let before = item.revision.clone();
+                (Some(item), Some(values), id, before)
             }
             Edit::Change(id, mut given) => {
                 check_id(&id)?;
@@ -1045,6 +1046,19 @@ mod scenarios {
             Edit::Add(given.as_object().unwrap().clone(), Some(vec![]))).unwrap();
         vault.keep_fleet_pending(&proposal).unwrap();
         assert!(vault.fleet_pending().unwrap().is_empty());
+
+        // One that replaces an item never takes an earlier change to it that still waits.
+        let mut earlier = json!({"kind":"key","name":"Nightly","values":{"value":"fixture-edit"}});
+        let waiting = vault.prepare_fleet_edit("setup-a", "here", &Catalogue::default(), "mac".into(),
+            Edit::Add(earlier.as_object_mut().unwrap().clone(), Some(vec![]))).unwrap();
+        vault.keep_fleet_pending(&waiting).unwrap();
+        let mut replacing = vault.prepare_fleet_edit("setup-a", "here", &Catalogue::default(), "mac".into(),
+            Edit::Add(given.as_object().unwrap().clone(), Some(vec![]))).unwrap();
+        replacing.id.clone_from(&waiting.id);
+        replacing.before = Some("r1".into());
+        assert_eq!(vault.keep_fleet_pending(&replacing).unwrap_err().status, 409);
+        assert_eq!(vault.fleet_pending().unwrap().pop().unwrap().revision, waiting.revision);
+        vault.drop_fleet_pending(&waiting.id).unwrap();
 
         // Even the main's crash recovery can only finish an accepted copy.
         let publication = proposal.for_publication();

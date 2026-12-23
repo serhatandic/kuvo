@@ -177,6 +177,9 @@ pub struct Lists {
     /// A confirmed account on this computer, independent of whether its model catalog is ready.
     #[serde(default, rename = "agentSignedIn", skip_serializing_if = "Option::is_none")]
     pub agent_signed_in: Option<bool>,
+    /// Its coding agents and their accounts. None until they're read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<std::sync::Arc<accounts::Accounts>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bots: Option<BTreeMap<String, BotActivity>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -404,6 +407,7 @@ pub struct Local {
     pub catalog: Catalog,
     pub catalog_pending: bool,
     pub agent_signed_in: Option<bool>,
+    pub accounts: Option<std::sync::Arc<accounts::Accounts>>,
     pub queues: Vec<Queued>,
     pub bots: Option<BTreeMap<String, BotActivity>>,
     pub ownership: Ownership,
@@ -576,6 +580,7 @@ impl Local {
             queues,
             catalog: self.catalog.clone(),
             agent_signed_in: self.agent_signed_in,
+            accounts: self.accounts.clone(),
             bots: self.bots.clone(),
             pull_reason: list.pull_reason.clone(),
         })
@@ -860,6 +865,28 @@ impl View {
     /// have a model catalog; a free model alone is not a sign-in.
     pub fn agent_signed_in(&self, now: Millis) -> bool {
         self.all_origins(now, &self.local_lists).any(|(lists, _)| signed_in(lists))
+    }
+
+    /// Every computer's coding agents and their accounts, this one's first, then the others by
+    /// name; one not heard of yet is among them, with none.
+    pub fn accounts(&self, now: Millis) -> Vec<accounts::Told> {
+        let here = accounts::Told {
+            origin: Origin { computer: self.roster.local(), standing: Standing::Live, here: true, rental: false },
+            accounts: self.local.accounts.clone(),
+            checking: self.local.accounts.is_none(),
+            older: false,
+        };
+        std::iter::once(here).chain(self.roster.members_by_name().into_iter().map(|member| {
+            let accounts = self.lists.get(&member.key).and_then(|copy| copy.value.accounts.clone());
+            let standing = self.standing(member.key, now);
+            let older = accounts.is_none() && self.lacks(&member.key, accounts::FEATURE);
+            accounts::Told {
+                checking: accounts.is_none() && !older && standing == Standing::Live,
+                accounts: accounts.or_else(|| self.earlier_accounts.get(&member.key).cloned()),
+                origin: Origin { computer: member.computer(), standing, here: false, rental: self.wakes_by_itself(&member.key) },
+                older,
+            }
+        })).collect()
     }
 
     /// The same fact for one computer, by its key (`None`: this one): whether a bot that lives
@@ -1726,6 +1753,7 @@ fn peer_projects(
         .collect()
 }
 
+pub mod accounts;
 mod merged;
 pub use merged::{MergedList, Next};
 

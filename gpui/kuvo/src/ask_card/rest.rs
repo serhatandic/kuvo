@@ -37,7 +37,11 @@ impl AskCard {
     }
 
     pub(super) fn is_taken_back(&self) -> bool {
-        self.taken_back.is_some() && self.taken_back.as_deref() == self.place.shown()
+        self.taken_back.is_some() && self.taken_back.as_deref() == self.place.shown() || self.untold().is_some()
+    }
+
+    fn untold(&self) -> Option<&Untold> {
+        self.untold.iter().find(|untold| Some(untold.ask.as_str()) == self.place.shown())
     }
 
     /// Why an answer didn't go. A computer that wasn't reached can't say so itself.
@@ -78,7 +82,11 @@ impl AskCard {
     }
 
     pub(super) fn close_taken_back(&mut self, cx: &mut Context<Self>) {
-        if let Some(ask) = self.taken_back.take() {
+        let untold = self.place.shown().map(str::to_owned).filter(|ask| self.untold.iter_mut().any(|untold| {
+            untold.closed |= untold.ask == *ask;
+            untold.ask == *ask
+        }));
+        if let Some(ask) = untold.or_else(|| self.taken_back.take()) {
             self.drop_ask(&ask, cx);
             cx.notify();
         }
@@ -87,7 +95,9 @@ impl AskCard {
     /// What its foot says before anything else: why the last answer didn't go, or why none can now.
     /// Whether it said anything.
     pub(super) fn with_trouble(&self, frame: AskFrame) -> (AskFrame, bool) {
-        if self.is_taken_back() {
+        if let Some(untold) = self.untold() {
+            (frame.failed(untold.words.clone(), None::<String>), true)
+        } else if self.is_taken_back() {
             (frame.said(None, "It was answered elsewhere or taken back."), true)
         } else if let Some(why) = &self.away {
             (frame.said(Some(kuvo_ui::Tone::Warning), why.clone()), true)

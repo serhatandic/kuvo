@@ -145,9 +145,11 @@ export function appFiles(version, opens = "stays") {
 export async function releases(t) {
   const files = new Map(), asked = [];
   const faults = new Map();
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     const bytes = files.get(req.url);
     asked.push({ url: req.url, range: req.headers.range });
+    // (`until`: what it answers with, it does once that's settled.)
+    await faults.get(req.url)?.until;
     if (!bytes) return res.writeHead(404).end();
     const from = Number(/^bytes=(\d+)-$/.exec(req.headers.range ?? "")?.[1] ?? 0);
     const fault = faults.get(req.url);

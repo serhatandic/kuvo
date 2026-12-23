@@ -73,7 +73,7 @@ test ! -e "$SPARKLE/Versions/B/XPCServices" || fail "Sparkle still has its XPC s
 # A feed only where the build named one (a private feed or a test copy's own): then its key
 # too, updates checked before they're unpacked, and Kuvo Code's own for Kuvo Code, never for a copy.
 # (A release's own feed is the newest release's; a beta's, the beta tag's: as the keeper's
-# CHANNELS, box/crates/kuvo_keeper/src/updater.rs.)
+# public_feed, box/crates/kuvo_keeper/src/updater.rs.)
 # (From 0.8.0 on, the live one beside it too, appcast-current.xml as KuvoCurrentFeedURL, which Sparkle
 # reads only once Kuvo on its Mac says it runs 0.8.0: docs/releases.md, "Two feeds".)
 STABLE_FEED=$(sed -n 's/^REAL_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)

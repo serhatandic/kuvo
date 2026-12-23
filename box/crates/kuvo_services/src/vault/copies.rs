@@ -976,6 +976,9 @@ impl Fleet {
                         .filter(|grant| grant.item == item.id)
                         .cloned(),
                 );
+            } else if proposal.inline_key && proposal.before.is_some() {
+                if !proposal.chosen.as_ref().is_some_and(Vec::is_empty) { return Err(invalid()); }
+                catalogue.grants.retain(|grant| grant.item != item.id);
             } else if proposal.before.is_none() {
                 catalogue.grants.extend(Grant::chosen_for(item, proposal.chosen.as_deref(), item.created, Some(from)));
             }
@@ -1215,7 +1218,10 @@ impl Fleet {
         };
         if inline_key && !setup.main_here {
             let main = decode_exact::<32>(&setup.primary).ok_or_else(offline)?;
-            if !self.peers.view().advertises(&main, "vault.request-key") {
+            let feature = if matches!(&edit, Edit::Add(given, _) if given.contains_key("replaceSaved")) {
+                "vault.request-save"
+            } else { "vault.request-key" };
+            if !self.peers.view().advertises(&main, feature) {
                 return Err(Error::refused(409, "Try again after the main computer updates."));
             }
         }
@@ -1304,6 +1310,27 @@ impl Fleet {
         })
         .await
         .map_err(|_| offline())?
+    }
+
+    // A member can hear our announcement and start importing before we hear
+    // theirs. Wait in the bounded request worker, never in the relay reader.
+    async fn announced(&self, key: &ComputerKey) -> bool {
+        let mut peers = self.peers.clone();
+        tokio::time::timeout(WAIT, async {
+            loop {
+                let view = peers.view();
+                if view.roster.member(key).is_none() {
+                    return false;
+                }
+                if view.advertises(key, FEATURE) {
+                    return true;
+                }
+                // A cached list may predate the member's update.
+                if view.confirmed_announcement(&encode(key)).is_some() || peers.changed().await.is_err() {
+                    return false;
+                }
+            }
+        }).await.unwrap_or(false)
     }
 
     async fn receive(&self, resident: &Arc<Resident>, key: ComputerKey, message: Message) {
@@ -1837,15 +1864,24 @@ impl Fleet {
                             _ => {}
                         }
                         if let RelayEvent::Mail { key, envelope, .. } = event.as_ref()
-                            && self.host(key).is_some()
-                            && let Some(part) = envelope.0.get(FIELD).and_then(|value| serde_json::from_value::<Part>(value.clone()).ok())
+                            && let Some(value) = envelope.0.get(FIELD)
+                            && self.peers.view().roster.member(key).is_some()
+                            && let Ok(part) = serde_json::from_value::<Part>(value.clone())
                             && let Some(message) = assemblies.receive(*key, part)
                         {
                             let Some(resident) = resident.upgrade() else { break };
                             let service = self.clone();
                             let key = *key;
-                            if matches!(message, Message::Answer { .. } | Message::ActivityReply { .. }) { service.receive(&resident, key, message).await; }
-                            else if let Ok(permit) = workers.clone().try_acquire_owned() { tokio::spawn(async move { let _permit = permit; service.receive(&resident, key, message).await; }); }
+                            if matches!(message, Message::Answer { .. } | Message::ActivityReply { .. }) {
+                                service.receive(&resident, key, message).await;
+                            } else if let Ok(permit) = workers.clone().try_acquire_owned() {
+                                tokio::spawn(async move {
+                                    let _permit = permit;
+                                    if service.announced(&key).await {
+                                        service.receive(&resident, key, message).await;
+                                    }
+                                });
+                            }
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {

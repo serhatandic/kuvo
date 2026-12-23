@@ -345,6 +345,32 @@ describe("OpenCode conversations", { skip }, () => {
     console.log("OpenCode, a call to a tool it wasn't given:", refused.slice(0, 300));
   });
 
+  test("OpenCode asks for something to be saved in the Vault, and hears the answer after its turn", {
+    timeout: 90000, skip: (process.platform === "win32") && "The Rust box, as a Unix release starts it.",
+  }, async () => {
+    const args = { kind: "note", name: "Runbook", need: "the staging runbook", why: "Whoever is on call needs it." };
+    script.push({ tools: [{ name: "kuvo_call_tool", args: { name: "vault_ask_to_save", arguments: args } }] }, { text: "Asked for it." }, { text: "Good, it's saved." });
+    const id = await begin();
+    await send(id, "Have the runbook saved.");
+    const asks = async () => (await call("GET", `kuvo/sessions/${id}/asks`)).json?.asks ?? [];
+    const allowing = setInterval(async () => {
+      for (const ask of (await asks()).filter(each => each.kind === "permission")) await call("POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(ask.id)}`, { answer: "once" });
+    }, 250);
+    try { await answered(id, "Asked for it."); } finally { clearInterval(allowing); }
+    const card = (await asks()).find(each => each.kind === "vault");
+    assert.equal(card?.saveItem?.form.name, "Runbook");
+    const receipt = body => call("POST", `kuvo/vault/asks/${card.id}`, { session: id, ticket: "fixture", ...body });
+    assert.equal((await receipt({ answer: "reserveSave", name: "Runbook" })).status, 200);
+    const text = "fixture-runbook-text";
+    const saved = await call("POST", "kuvo/vault/items", { kind: "note", name: "Runbook", values: { text }, who: [], inlineKey: true });
+    assert.equal(saved.status, 200, saved.text);
+    const { item, revision } = saved.json;
+    assert.equal((await receipt({ answer: "saved", item: item.id, changed: item.changed, revision })).status, 200);
+    await answered(id, "Good, it's saved.");
+    const asked = JSON.stringify(model.requests);
+    assert.ok(asked.includes("saved it in the Vault as “Runbook”") && !asked.includes(text));
+  });
+
   test("OpenCode weighs call_tool as the tool it runs in Ask First", { timeout: 90000 }, async () => {
     const id = await begin({ approval: "askFirst" });
     const header = path.join(home, "agents/sessions", id, "session.json");

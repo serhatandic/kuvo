@@ -1477,8 +1477,10 @@ use std::{env, io::{Read, Write}, net::TcpStream, path::Path};
 }
 #[test] fn unselected() { panic!("filtered out") }
 ''')
+                    # One names its test file and the other doesn't: neither may keep the slot.
+                    target = ["--test", "slot"] if name == "a" else []
                     return dict(args=[project.parent / "scripts" / wrapper, "test", "--offline",
-                                      "-p", "probe", "--test", "slot", "selected", "--", "--exact"],
+                                      "-p", "probe", *target, "selected", "--", "--exact"],
                                 cwd=project, env=dict(env, KUVO_HEAVY_TIGHT="101", KUVO_WAKES="private",
                                 TMPDIR=str(root / ".kuvo-code/tmp"), KUVO_TEST_LISTENER=f"127.0.0.1:{listener.getsockname()[1]}"),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

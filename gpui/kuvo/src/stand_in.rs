@@ -155,8 +155,11 @@ struct State {
     /// Its main computer is older than `vault.run`: a Vault Add that says who may use it is
     /// refused, as the box refuses it then.
     vault_main_older: bool,
+    /// The receipts of a request to save that came, where none is ever taken: it waits for the copy,
+    /// then says the request ran out.
+    vault_untold: Option<usize>,
     /// Its Vault refuses every Add, saying this (a 409: it changed, or its files were tampered with).
-    vault_refuses: Option<String>,
+    vault_refuses: Option<(u16, String)>,
     /// Why Remove Project can't delete a project's folder now, where it can't (`deleteFolder.can`).
     folders_kept: Option<String>,
     /// Why it can't mark conversations read now, where it can't (Mark All as Read refused).
@@ -326,6 +329,10 @@ struct State {
     /// its lines go.
     groups: groups::Groups,
     live_group_chat: Option<Value>,
+    /// More of them in the list: each a summary.
+    group_chat_rows: Vec<Value>,
+    /// What a member did for one of its messages, newest first; none: it isn't found.
+    group_steps: Option<Vec<Value>>,
     group_followers: HashMap<u64, (String, Sender<String>)>,
     /// Those following the chats' list (`kuvo/groups/events`).
     groups_followers: HashMap<u64, Sender<String>>,
@@ -874,9 +881,19 @@ impl StandIn {
         self.state().vault_main_older = older;
     }
 
+    /// What's saved for a request to save never reaches whoever asked (see `vault_untold`).
+    pub fn vault_untold(&self) {
+        self.state().vault_untold = Some(0);
+    }
+
     /// Its Vault refuses every Add with `why` (see `vault_refuses`), or takes them again (`None`).
     pub fn vault_refuses(&self, why: Option<&str>) {
-        self.state().vault_refuses = why.map(str::to_owned);
+        self.state().vault_refuses = why.map(|why| (409, why.to_owned()));
+    }
+
+    /// Its Vault can't say whether an Add arrived: the main computer didn't answer.
+    pub fn vault_unsure(&self) {
+        self.state().vault_refuses = Some((503, "Your main computer can’t be reached.".to_owned()));
     }
 
     pub fn leave_job_edits_unanswered(&self, unanswered: bool) {
@@ -2240,6 +2257,7 @@ impl StandIn {
         let leader = &mut detail["members"][0]["person"];
         leader["member"] = json!({"bot":"bot_mira"});
         leader["name"] = "Mira".into();
+        leader["conversation"] = "ses_mira".into();
         leader["look"] = json!({"color":"sky","shape":"round","face":"calm"});
         detail["members"][1]["person"]["provider"] = "codex".into();
         detail["speaker"] = json!({"session":"ses_neon"});
@@ -2254,6 +2272,25 @@ impl StandIn {
         ]});
         detail["summary"]["activity"] = "Mira: Neon, can we search both without a connection?".into();
         self.state().live_group_chat = Some(detail);
+    }
+
+    /// Group chats as its list says them: each by its id and name, and what of its summary is said.
+    pub fn list_group_chats(&self, chats: &[(&str, &str, Value)]) {
+        self.live_group_chat();
+        let mut state = self.state();
+        let first = state.live_group_chat.as_ref().unwrap()["summary"].clone();
+        state.group_chat_rows = chats.iter().map(|(id, name, said)| {
+            let mut row = first.clone();
+            row["groupChat"]["id"] = (*id).into();
+            row["name"] = (*name).into();
+            for (field, value) in said.as_object().unwrap() { row[field] = value.clone(); }
+            row
+        }).collect();
+    }
+
+    /// What its members did for each of their messages, newest first.
+    pub fn set_group_steps(&self, steps: Option<Vec<Value>>) {
+        self.state().group_steps = steps;
     }
 
     /// The same chat, waiting.
@@ -3498,6 +3535,31 @@ pub fn vault_ask_for_key(has_key: bool) -> Value {
     card
 }
 
+/// A private entry, with no choice to give the item to the agent.
+pub fn vault_ask_to_save(taken: bool) -> Value {
+    let mut card = vault_ask_for_key(false);
+    let mut form = card.as_object_mut().unwrap().remove("addApiKey").unwrap();
+    form["title"] = json!("Save the staging server’s API key in your Vault?");
+    form["name"] = json!("STAGING_API_KEY");
+    form["save"] = json!("Save");
+    form["storage"] = json!("Goes into your Vault, never into the chat, and Scout can’t use it.");
+    form["answerFailed"] = json!("It’s saved in your Vault. Kuvo couldn’t let Scout know, so it may ask again.");
+    card["shown"]["no"] = json!("Don’t Save");
+    card["shown"]["title"] = form["title"].clone();
+    card["posted"] = json!(true);
+    card["title"] = json!("Scout asks you to save the staging server’s API key");
+    card["message"] = json!("The release bot deploys with it from tomorrow.");
+    card["note"] = json!("This app can’t save it yet. Save it in the Kuvo app on a computer with the latest version.");
+    card["choices"][0]["title"] = json!("Don’t Save");
+    card["saveItem"] = json!({"form":form,"kind":"api-key"});
+    if taken {
+        card["saveConflict"] = json!({"name":"STAGING_API_KEY","copy":"STAGING_API_KEY (2)",
+            "notice":"“STAGING_API_KEY” is taken. Keep Both saves this as “STAGING_API_KEY (2)”. Replace deletes the old one, and nobody may use the new one yet.",
+            "keepBoth":"Keep Both","replaceTitle":"Replace","replace":"v_stage:1:r1"});
+    }
+    card
+}
+
 /// A command a bot runs with vault items (`vault_run`, #5655): one card for the command and every
 /// item it gets, the command drawn whole (`long`: one long enough to fold). With `asks`, an item
 /// asks first, so Always Allow is offered for it; without, only the conversation's mode asks.
@@ -4570,8 +4632,8 @@ impl StandIn {
             if name.is_empty() {
                 return answer(400, json!({ "message": "Give it a name." }));
             }
-            if let Some(why) = &state.vault_refuses {
-                return answer(409, json!({ "message": why }));
+            if let Some((status, why)) = &state.vault_refuses {
+                return answer(*status, json!({ "message": why }));
             }
             if state.vault_main_older && body.get("who").is_some() {
                 return answer(409, json!({ "message": "Desk can take who may use it as it’s added once Kuvo updates, which it does by itself. Add it now without choosing, then choose who may use it." }));
@@ -5125,8 +5187,13 @@ impl StandIn {
                     { "group": "Work Queue", "title": "Items like an issue tracker's", "body": "Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments." },
                 ] },
             })),
+            ("GET", ["kuvo", "sessions", _, "group-steps"] | ["kuvo", "peer-session", _, _, "group-steps"]) => match &state.group_steps {
+                Some(steps) => answer(200, json!({ "data": steps })),
+                None => answer(404, json!({ "message": "Its steps aren’t there any more." })),
+            },
             ("GET", ["kuvo", "group_chats"]) if let Some(chat) = &state.live_group_chat => {
-                answer(200, json!({"sequence":1,"computers":[chat["members"][0]["person"]["computer"]],"groupChats":[chat["summary"]]}))
+                let rows = [&[chat["summary"].clone()], state.group_chat_rows.as_slice()].concat();
+                answer(200, json!({"sequence":1,"computers":[chat["members"][0]["person"]["computer"]],"groupChats":rows}))
             }
             ("GET", ["kuvo", "group_chats", "group_chat_search"]) if let Some(chat) = &state.live_group_chat => answer(200, chat.clone()),
             ("GET", ["kuvo", "info"]) => {
@@ -5166,6 +5233,7 @@ impl StandIn {
                 features.push(kuvo_box::bots::JOB_BASE);
                 features.push(kuvo_box::vault::RUN);
                 features.push(kuvo_box::vault::REQUEST_KEY);
+                features.push(kuvo_box::vault::REQUEST_SAVE);
                 if !state.startable.is_empty() { features.push(kuvo_box::project_place::STARTABLE); }
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
                 features.push(kuvo_box::plan_caps::FEATURE);
@@ -5944,12 +6012,23 @@ impl StandIn {
             ("POST", ["kuvo", "vault", "asks", ask]) => {
                 let body = request.body.as_ref().unwrap();
                 let session = body["session"].as_str().unwrap();
+                if body["answer"] == "saved" && let Some(came) = &mut state.vault_untold {
+                    *came += 1;
+                    return answer(if *came == 1 { 425 } else { 404 }, json!({}));
+                }
                 let Some(asks) = state.asks.get_mut(session) else { return answer(404, json!({})) };
                 let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({})) };
                 if body["answer"] == "reserveKey" && !asks[at]["addApiKey"].is_object() && !asks[at]["addItem"].is_object() {
                     return answer(409, json!({"message":"Entry unavailable."}));
                 }
-                if body["answer"] == "allowKey" {
+                if body["answer"] == "reserveSave" {
+                    if !asks[at]["saveItem"].is_object() { return answer(409, json!({"message":"Entry unavailable."})); }
+                    let conflict = &asks[at]["saveConflict"];
+                    if conflict.is_object() && conflict["name"] == body["name"] && body["replaceSaved"] != conflict["replace"] {
+                        return answer(409, json!({"message":"That name is taken.", "saveConflict":conflict}));
+                    }
+                }
+                if body["answer"] == "allowKey" || body["answer"] == "saved" {
                     asks.remove(at);
                 }
                 answer(200, json!({}))

@@ -3,6 +3,7 @@
 pub mod at_computer;
 pub mod attachment_changes;
 pub mod background;
+pub mod bot_note;
 #[cfg(all(unix, debug_assertions))]
 pub mod debug_timer_report;
 pub mod declarations;
@@ -26,6 +27,7 @@ pub use kuvo_protocol::release_version;
 pub mod sqlite;
 pub mod session_seed;
 pub mod time_labels;
+pub mod kuvo_updates;
 pub mod new_sessions;
 pub mod your_instructions;
 pub mod own_tools;

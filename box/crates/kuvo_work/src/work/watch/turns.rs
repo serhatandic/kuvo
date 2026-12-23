@@ -405,13 +405,7 @@ pub fn reply_line(text: &str) -> String {
         .join(" ")
 }
 
-/// Text cut to `count` characters, with an ellipsis where it was cut.
-pub fn cut(text: &str, count: usize) -> String {
-    if text.chars().count() <= count {
-        return text.to_owned();
-    }
-    text.chars().take(count - 1).chain(['…']).collect()
-}
+pub use kuvo_engine::preview::cut;
 
 /// The first lines of what the latest of `messages` (newest first) to say something said.
 pub fn reply_in(messages: &[Value]) -> Option<String> {
