@@ -3,10 +3,14 @@
 //! agent's own description of its command is a bonus. No model is asked, and nothing is added to
 //! what agents are told.
 //!
-//! - Nothing untrue: the past says only that the step ended ("Worked on", never "Fixed"), and what
-//!   isn't sure is said vaguely.
-//! - No secrets: never a command itself, a value in it, or anything that reads like a key
-//!   ([`names`]). What can't be named safely isn't named.
+//! The line never claims more than Kuvo knows:
+//!
+//! - What a command does is said only where its program, its form and the place of the name in it
+//!   are known ([`shell`]'s list), and an agent's description only where it's plain words. Anything
+//!   else is "Running a command". A value after an option is never said, and a path only by its file.
+//! - Words for something done come only from a step that ended well ([`End`]). One still running in
+//!   the background was started, and one that failed keeps the words it had under way.
+//! - Of several commands in one, only what holds for the whole is said.
 
 mod described;
 mod names;
@@ -17,30 +21,88 @@ mod tests;
 use serde_json::Value;
 
 use super::tool_words;
-use names::{file, host, list, plain, searched, secret};
+use names::{file, host, list, only_words, plain, searched};
+
+/// How a step ended, as far as that's known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum End {
+    /// It did what it's for.
+    Did,
+    /// It ended, and what came of it isn't known: another command's end stands for it. Whether
+    /// that hides nothing anyone would miss: it only looked.
+    Ended(bool),
+    /// All of it ended well, but which parts of it ran isn't known.
+    Over,
+    /// Not even whether it ended well is known.
+    Unsure,
+    /// It goes on in the background.
+    Left,
+    Failed,
+    /// It never ran, or was stopped: "not allowed", "stopped".
+    Not(&'static str),
+}
+
+impl End {
+    /// Whether the step ended well: what a nod says.
+    pub(super) fn well(self) -> bool {
+        matches!(self, Self::Did | Self::Ended(true))
+    }
+
+    pub(super) fn note(self) -> Option<&'static str> {
+        match self {
+            Self::Failed => Some("failed"),
+            Self::Not(why) => Some(why),
+            _ => None,
+        }
+    }
+}
+
+/// What a command's exit code says of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Exits {
+    zero: End,
+    /// Exit code 1, where that's an answer and no failure.
+    one: Option<End>,
+    /// Whether any other is the end of what its words name.
+    named: bool,
+}
+
+impl Exits {
+    /// Of a command that wasn't understood.
+    fn unread() -> Self {
+        Self { zero: End::Ended(false), one: None, named: true }
+    }
+}
 
 /// A step's words: what it's doing, or did, and to what.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Words {
-    /// "Running", "Looking for": none where the agent's own words are said as they are.
+    /// "Running", "Looking for".
     pub(super) doing: String,
+    /// Said only of what ended well.
     pub(super) did: String,
     pub(super) object: String,
-    /// The object once it's done, where its own words turn too ("log it and look at both").
-    pub(super) object_did: Option<String>,
+    /// Its verb and object where it ended and nobody knows how that went: none where that can't be
+    /// said of it.
+    ended: Option<(String, String)>,
     /// The files it reads or changes, for counting several such steps as one. Never shown.
-    pub(super) files: Vec<String>,
+    files: Vec<String>,
     /// What several of these are called: "files", "images".
-    pub(super) many: Option<&'static str>,
-    /// A shell command: one that ends badly may only have found nothing.
-    pub(super) command: bool,
+    many: Option<&'static str>,
+    /// A command's.
+    exits: Option<Exits>,
     /// It gives a subagent its work: whether that was done as the call ended is known only then.
     pub(super) subagent: bool,
 }
 
 impl Words {
-    fn new(doing: impl Into<String>, did: impl Into<String>, object: impl Into<String>) -> Self {
+    pub(super) fn new(doing: impl Into<String>, did: impl Into<String>, object: impl Into<String>) -> Self {
         Self { doing: doing.into(), did: did.into(), object: object.into(), ..Self::default() }
+    }
+
+    /// A command nothing more is known of.
+    fn command() -> Self {
+        Self { ended: Some(("Ran".into(), "a command".into())), ..Self::new("Running", "Ran", "a command") }
     }
 
     fn of(mut self, files: Vec<String>) -> Self {
@@ -51,23 +113,70 @@ impl Words {
         self
     }
 
-    /// Its verb and what follows it, under way or `done`.
-    pub(super) fn parts(&self, done: bool) -> (&str, &str) {
-        match done {
-            false => (&self.doing, &self.object),
-            true => (&self.did, self.object_did.as_deref().unwrap_or(&self.object)),
+    /// Its verb and what follows it, under way or as it ended.
+    pub(super) fn parts(&self, end: Option<End>) -> (&str, &str) {
+        match end {
+            Some(End::Did | End::Left) => (&self.did, &self.object),
+            Some(End::Ended(_)) if let Some((verb, object)) = &self.ended => (verb, object),
+            Some(End::Ended(_) | End::Over | End::Unsure) => ("Ran", "a command"),
+            None | Some(End::Failed | End::Not(_)) => (&self.doing, &self.object),
         }
     }
 
-    /// Whether its failing says something: a check, a build or a change that didn't work. A search
-    /// that found nothing, or a comparison that differs, ended as well as any.
-    pub(super) fn can_fail(&self) -> bool {
-        !self.command
-            || matches!(
-                self.doing.as_str(),
-                "Testing" | "Building" | "Running" | "Installing" | "Deploying" | "Publishing" | "Pushing" | "Committing" | "Merging" | "Editing" | "Applying"
-            )
-            || self.doing == "Checking" && self.object == "the code"
+    /// How a step with these words ended, as its call's end says (`state`: its `error` and
+    /// `metadata`), and its words as they're true then.
+    pub(super) fn ends(&mut self, failed: bool, state: &Value) -> End {
+        if failed && let Some(why) = tool_words::never_ran(&state["error"]) {
+            return End::Not(why);
+        }
+        let told = || {
+            let said = state["error"].as_str().or_else(|| state["error"]["message"].as_str())?.trim_start().to_ascii_lowercase();
+            said.strip_prefix("exit code ")?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+        };
+        let exit = ["exit", "exitCode"].iter().find_map(|key| state["metadata"][*key].as_i64()).or_else(|| told().filter(|_| failed));
+        let failed = failed || exit.is_some_and(|exit| exit != 0);
+        let left = state["metadata"]["status"] == "running";
+        let Some(exits) = self.exits else {
+            return match (failed, left) {
+                (true, _) => End::Failed,
+                (_, true) => {
+                    self.starts();
+                    End::Left
+                }
+                _ if self.starts_only() => End::Left,
+                _ => End::Did,
+            };
+        };
+        match exit {
+            _ if !failed && left => {
+                self.starts();
+                End::Left
+            }
+            _ if !failed => exits.zero,
+            Some(1) if let Some(end) = exits.one => end,
+            // (Timed out or killed: all of it was.)
+            None => End::Failed,
+            Some(_) => {
+                if !exits.named {
+                    *self = Self::command();
+                }
+                End::Failed
+            }
+        }
+    }
+
+    /// Its words, once it's known to go on in the background.
+    pub(super) fn starts(&mut self) {
+        if self.subagent {
+            self.did = self.did.replace("A subagent finished", "Started a subagent");
+        } else if self.exits.is_some() {
+            *self = Self { exits: self.exits, ..Self::new("Starting", "Started", "a command in the background") };
+        }
+    }
+
+    /// Whether its call only starts something, which goes on after it.
+    fn starts_only(&self) -> bool {
+        self.did.starts_with("Started a subagent")
     }
 
     /// Several steps of one kind as one: "Read 4 files".
@@ -77,7 +186,8 @@ impl Words {
         let mut files: Vec<String> = steps.iter().filter(|step| step.many == last.many && step.doing == last.doing).flat_map(|step| step.files.clone()).collect();
         files.sort_unstable();
         files.dedup();
-        (files.len() > 1).then(|| Words { object: format!("{} {many}", files.len()), object_did: None, files, ..last.clone() })
+        let object = format!("{} {many}", files.len());
+        (files.len() > 1).then(|| Words { ended: last.ended.as_ref().map(|(verb, _)| (verb.clone(), object.clone())), object, files, ..last.clone() })
     }
 }
 
@@ -86,12 +196,24 @@ pub(super) fn waits_for_you(name: &str, input: &Value) -> bool {
     matches!(tool_words::bare_tool(name, input).as_str(), "browser_ask_code" | "browser_ask_user")
 }
 
-/// A step in words, under way or `done` ("Reading pace.rs", "Read pace.rs"): for a group chat's line,
-/// which says only the last step of who speaks.
-pub fn step_words(name: &str, input: &Value, done: bool) -> String {
-    let words = words(name, input);
-    let (verb, object) = words.parts(done);
-    format!("{verb} {object}").trim().to_owned()
+/// Whether a tool's call stays open for as long as its turn runs, and each time it's told is all
+/// there is to it: an agent's plan.
+pub(super) fn is_plan(name: &str, input: &Value) -> bool {
+    matches!(tool_words::bare_tool(name, input).as_str(), "todowrite" | "update_plan")
+}
+
+/// A step in words, as its row says it is now (`state`): "Reading pace.rs", "Read pace.rs",
+/// "Editing pace.rs · failed". For a group chat's line, where the whole line isn't known.
+pub fn step_words(name: &str, state: &Value) -> String {
+    let mut words = words(name, &state["input"]);
+    let end = match state["status"].as_str() {
+        Some("completed") => Some(words.ends(false, state)),
+        Some("error") => Some(words.ends(true, state)),
+        _ => None,
+    };
+    let (verb, object) = words.parts(end);
+    let said = format!("{verb} {object}").trim().to_owned();
+    end.and_then(End::note).map_or(said.clone(), |note| format!("{said} · {note}"))
 }
 
 /// The words of a step of the tool `name` with `input`.
@@ -108,13 +230,25 @@ pub(super) fn words(name: &str, input: &Value) -> Words {
     let path = text(&["filePath", "file_path", "path", "notebook_path"]);
     let named = |fallback: &str| path.and_then(file).unwrap_or_else(|| fallback.to_owned());
     let paths = || path.map(str::to_owned).into_iter().collect::<Vec<_>>();
-    let quoted = |keys: &[&str]| text(keys).filter(|text| plain_words(text)).map(|text| format!("“{text}”"));
+    let quoted = |keys: &[&str]| text(keys).filter(|text| text.chars().count() <= 48 && only_words(text)).map(|text| format!("“{text}”"));
     let new = |doing: &str, did: &str, object: &str| Words::new(doing, did, object);
     match tool {
         "shell" | "bash" | "exec_command" | "shell_command" | "powershell" => {
             let command = command(&input["command"]).or_else(|| command(&input["cmd"])).unwrap_or_default();
-            let own = text(&["description"]).and_then(|said| described::words(said, &command));
-            Words { command: true, ..own.unwrap_or_else(|| shell::words(&command)) }
+            let mut words = match text(&["description"]).and_then(described::words) {
+                Some(own) => {
+                    // (It's about all of the command. That a part of it is hidden, nobody can say then.)
+                    let exits = shell::exits(&command);
+                    let zero = if exits.zero == End::Over { End::Ended(false) } else { exits.zero };
+                    Words { exits: Some(Exits { zero, named: true, ..exits }), ..own }
+                }
+                None => shell::words(&command),
+            };
+            if input["background"] == true || input["run_in_background"] == true || words.exits.is_some_and(|exits| exits.zero == End::Left) {
+                words.exits = Some(Exits { zero: End::Left, one: None, named: true });
+                words.starts();
+            }
+            words
         }
         "read" | "read_file" | "view_image" | "open_image" if tool != "read" && tool != "read_file" || path.is_some_and(is_image) => {
             Words { many: Some("images"), ..Words::new("Looking at", "Looked at", named("an image")).of(paths()) }
@@ -217,7 +351,7 @@ fn edited(input: &Value) -> Vec<String> {
 }
 
 fn subagent(input: &Value, task: Option<&str>) -> Words {
-    let task = task.map(|task| task.lines().next().unwrap_or_default().trim_end_matches(['.', ':', '…'])).filter(|task| task.chars().count() <= 80 && described::safe(task));
+    let task = task.map(|task| task.lines().next().unwrap_or_default().trim_end_matches(['.', ':', '…'])).filter(|task| task.chars().count() <= 80 && only_words(task));
     let away = input["background"] == true || input["run_in_background"] == true;
     let (doing, did) = if away { ("Starting a subagent", "Started a subagent") } else { ("Waiting for a subagent", "A subagent finished") };
     let words = match task {
@@ -227,20 +361,7 @@ fn subagent(input: &Value, task: Option<&str>) -> Words {
     Words { subagent: !away, ..words }
 }
 
-impl Words {
-    /// A subagent's call that came back at once only started it.
-    pub(super) fn only_started(mut self) -> Self {
-        self.did = self.did.replace("A subagent finished", "Started a subagent");
-        self
-    }
-}
-
 fn item(given: &Value) -> Option<String> {
     let number = given.as_u64().or_else(|| given.as_str()?.trim().trim_start_matches('#').parse().ok())?;
     Some(format!("#{number}"))
-}
-
-/// Words a person or an agent typed as words, short enough to show whole.
-fn plain_words(text: &str) -> bool {
-    text.chars().count() <= 48 && !text.contains(['\n', '\\', '`', '=']) && !text.contains("://") && !secret(text)
 }

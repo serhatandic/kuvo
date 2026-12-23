@@ -188,7 +188,7 @@ async fn each_finished_step_nods_once_and_one_that_failed_doesnt() {
     // And a file that couldn't be read wasn't.
     heard.runs(26_000, "e", "read", json!({ "filePath": "/w/gone.rs" })).await;
     heard.then(26_050, "session.tool.failed", json!({ "id": "e", "error": { "message": "File not found" } })).await;
-    assert_eq!((words(heard.last()).as_str(), heard.line()["note"].as_str(), nods(&heard)), ("Read gone.rs", Some("failed"), 2));
+    assert_eq!((words(heard.last()).as_str(), heard.line()["note"].as_str(), nods(&heard)), ("Reading gone.rs", Some("failed"), 2));
 }
 
 #[tokio::test(start_paused = true)]
@@ -346,4 +346,111 @@ async fn an_older_app_reads_the_same_line_as_one_sentence() {
     assert_eq!(old(&heard), ("Read pace.rs".into(), "think".into(), None));
     let orders: Vec<u64> = heard.seen.iter().map(|(_, said)| said["order"].as_u64().unwrap()).collect();
     assert!(orders.windows(2).all(|pair| pair[1] > pair[0]), "{orders:?}");
+}
+
+/// A build that goes on in the background isn't built, and nothing nods at it.
+#[tokio::test(start_paused = true)]
+async fn a_command_left_running_was_only_started_and_doesnt_nod() {
+    let mut heard = Heard::new();
+    // OpenCode says so as the call ends, Claude Code as it begins.
+    heard.runs(1_000, "a", "shell", json!({ "command": "npm run build" })).await;
+    heard.then(3_000, "session.tool.success", json!({ "id": "a", "metadata": { "status": "running", "shellID": "sh_1" } })).await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["nods"].as_u64()), ("Started a command in the background", Some(0)));
+    heard.runs(6_000, "b", "shell", json!({ "command": "npm run build", "background": true })).await;
+    heard.until(7_000).await;
+    assert_eq!(words(heard.last()), "Starting a command in the background");
+    heard.ends(8_000, "b").await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["nods"].as_u64(), heard.last()["steps"].as_u64()), ("Started a command in the background", Some(0), Some(2)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_beside_newer_steps_is_never_hidden() {
+    let failed = json!({ "metadata": { "exit": 1 } });
+    let end = |id: &str| { let mut end = failed.clone(); end["id"] = id.into(); end };
+    let notes = |heard: &Heard| heard.seen.iter().map(|(_, said)| (words(said), said["line"]["note"].as_str().unwrap_or_default().to_owned())).filter(|(_, note)| !note.is_empty()).map(|(said, _)| said).collect::<Vec<_>>();
+    // The build was said as it ran; then a file is read, and as that's said, the build fails.
+    let mut heard = Heard::new();
+    heard.runs(1_000, "build", "shell", json!({ "command": "npm run build" })).await;
+    heard.command(3_000, 3_100, "look", "cat a.rs").await;
+    heard.then(3_200, "session.tool.success", end("build")).await;
+    heard.until(20_000).await;
+    assert_eq!(heard.said(), ["Starting", "Building the project", "Read a.rs", "Building the project"]);
+    assert_eq!((heard.line()["note"].as_str(), heard.line()["nods"].as_u64()), (Some("failed"), Some(1)));
+    // Both end while the line can't change yet, the build first, and another step begins.
+    let mut heard = Heard::new();
+    heard.command(1_000, 1_100, "first", "cat a.rs").await;
+    heard.runs(1_150, "build", "shell", json!({ "command": "npm run build" })).await;
+    heard.then(1_200, "session.tool.success", end("build")).await;
+    heard.command(1_250, 1_300, "look", "cat b.rs").await;
+    heard.runs(1_400, "tests", "shell", json!({ "command": "npm test" })).await;
+    heard.until(20_000).await;
+    assert_eq!(notes(&heard), ["Building the project"]);
+    assert_eq!((words(heard.last()).as_str(), heard.line()["running"].as_bool()), ("Running the tests", Some(true)), "what runs is said after it");
+    // Several at once are one.
+    let mut heard = Heard::new();
+    for id in ["a", "b", "c"] {
+        heard.runs(1_000, id, "shell", json!({ "command": "npm test" })).await;
+    }
+    heard.until(1_500).await;
+    for id in ["a", "b", "c"] {
+        heard.now("session.tool.success", end(id));
+    }
+    heard.until(20_000).await;
+    assert_eq!((notes(&heard).last().unwrap().as_str(), heard.line()["nods"].as_u64()), ("2 steps", Some(0)));
+}
+
+/// Some agents' plan is one call that stays open until the turn ends.
+#[tokio::test(start_paused = true)]
+async fn a_plan_that_stays_open_is_never_what_it_does_now() {
+    let mut heard = Heard::new();
+    let plan = json!({ "todos": [{ "content": "Look", "status": "pending" }] });
+    heard.runs(1_000, "plan", "todowrite", plan.clone()).await;
+    heard.until(2_500).await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["running"].as_bool()), ("Updated its plan", Some(false)));
+    heard.command(3_000, 5_000, "a", "npm test").await;
+    heard.until(20_000).await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["timed"].as_str()), ("Ran the tests", Some("{} ago")), "it isn't gone back to");
+    // Told again as it changes: the same step.
+    heard.then(21_000, "session.tool.called", json!({ "id": "plan", "name": "todowrite", "input": plan })).await;
+    heard.until(23_000).await;
+    assert_eq!((words(heard.last()).as_str(), heard.last()["steps"].as_u64()), ("Updated its plan", Some(2)));
+    // Nor does it hide that its agent is silent.
+    heard.until(150_000).await;
+    assert_eq!(heard.line()["look"], "shut");
+    let told = heard.seen.len();
+    heard.ends(151_000, "plan").await;
+    heard.until(155_000).await;
+    assert_eq!((words(heard.last()).as_str(), heard.last()["steps"].as_u64(), heard.line()["nods"].as_u64()), ("Updated its plan", Some(2), Some(3)));
+    assert_eq!(heard.seen.len(), told + 1, "only that it's heard again");
+}
+
+/// Kuvo's call_tool is told first as itself, then as the tool its input names.
+#[tokio::test(start_paused = true)]
+async fn a_call_named_anew_as_its_input_comes_is_the_tool_it_runs() {
+    let mut heard = Heard::new();
+    heard.then(1_000, "session.tool.input.started", json!({ "id": "c", "name": "kuvo_call_tool" })).await;
+    heard.then(1_100, "session.tool.input.started", json!({ "id": "c", "name": "kuvo_browser_ask_code" })).await;
+    heard.then(1_200, "session.tool.called", json!({ "id": "c", "input": {} })).await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["look"].as_str()), ("Needs your answer", Some("you")));
+    // More of its input, with no name: still that tool.
+    heard.then(2_000, "session.tool.called", json!({ "id": "c", "input": { "site": "example.com" } })).await;
+    assert_eq!(words(heard.last()), "Needs your answer");
+}
+
+#[tokio::test(start_paused = true)]
+async fn many_steps_that_end_together_are_told_once() {
+    let mut heard = Heard::new();
+    for n in 0..30 {
+        heard.runs(1_000, &format!("t{n}"), "shell", json!({ "command": "npm test" })).await;
+    }
+    heard.until(3_000).await;
+    let told = heard.seen.len();
+    for n in 0..30 {
+        heard.ends(3_000 + n * 5, &format!("t{n}")).await;
+    }
+    heard.until(10_000).await;
+    let after = &heard.seen[told..];
+    assert!(after.len() <= 4, "{} told: {after:?}", after.len());
+    assert_eq!((words(heard.last()).as_str(), heard.last()["steps"].as_u64()), ("Ran the tests", Some(30)));
+    assert!(heard.line()["nods"].as_u64().unwrap() <= 2, "{}", heard.line());
 }

@@ -60,49 +60,57 @@ pub(super) fn plain(name: &str) -> bool {
         && !secret(name)
 }
 
-static GENERIC: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r"(?i)^(mod|lib|main|index|page|layout|types|utils|tests?|README|SKILL|AGENTS|package|Cargo|report|styles?|config|settings|run)\.\w+$")
-});
-/// What a version is called before a file's path (`HEAD:src/a.rs`).
-static VERSION: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[\w.^~-]+:(.*[./].*)$"));
+/// What a version is called before a file's path (`HEAD:src/a.rs`). (One letter is a Windows disk.)
+static VERSION: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[\w.^~-]{2,}:(.*[./].*)$"));
 
-/// A file's name as a line says it: "pace.rs", and with its folder where its own says little
-/// ("pace/mod.rs").
+/// A file's own name, and nothing of where it is: "pace.rs".
 pub(super) fn file(path: &str) -> Option<String> {
     let path = VERSION.captures(path).and_then(|found| found.get(1)).map_or(path, |rest| rest.as_str());
-    let mut parts: Vec<&str> = path.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
-    let name = parts.pop()?;
-    if matches!(name, "." | ".." | "~") || !plain(name) {
-        return None;
-    }
-    let folder = parts.pop().filter(|folder| plain(folder) && !matches!(*folder, "." | ".."));
-    match folder {
-        Some(folder) if GENERIC.is_match(name) => {
-            let above = parts.pop().filter(|above| folder == "src" && plain(above) && !matches!(*above, "." | ".."));
-            Some(format!("{}/{name}", above.unwrap_or(folder)))
-        }
-        _ => Some(name.to_owned()),
-    }
+    let name = path.rsplit(['/', '\\']).find(|part| !part.is_empty())?;
+    (plain(name) && !matches!(name, "." | "..") && !name.starts_with('-')).then(|| name.to_owned())
 }
 
-/// Whether an argument is a file's path: its last part ends in an extension.
-pub(super) fn is_file(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    !path.starts_with('-')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || "_@.+-".contains(c))
-        && name.rsplit_once('.').is_some_and(|(_, extension)| {
-            extension.len() <= 10 && extension.starts_with(|c: char| c.is_ascii_alphabetic()) && extension.chars().all(|c| c.is_ascii_alphanumeric())
-        })
+static SCRIPT: LazyLock<Regex> = LazyLock::new(|| pattern(r"\w\.(sh|zsh|bash|command|[cm]?[jt]s|tsx|py|rb|pl|ps1)$"));
+
+/// The name of a script, where its path ends as one's does.
+pub(super) fn script_file(path: &str) -> Option<String> {
+    file(path).filter(|name| SCRIPT.is_match(name))
 }
 
-/// Whether a name is a file's even with no path: an extension, or one like "Makefile".
-pub(super) fn reads_as_file(name: &str) -> bool {
-    let extension = name.rsplit_once('.').is_some_and(|(_, e)| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-    extension
-        || name.len() > 1
-            && name.starts_with(|c: char| c.is_ascii_uppercase())
-            && name.chars().all(|c| c.is_ascii_alphabetic() || "_-".contains(c))
+static PACKAGE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(@[a-z][\w.-]*/)?[a-z][\w.-]*(@[\w.^~-]+)?$"));
+
+pub(super) fn package(name: &str) -> bool {
+    PACKAGE.is_match(name) && plain(&name.replace('/', "-"))
 }
+
+static WORD: LazyLock<Regex> = LazyLock::new(|| pattern(r"^([A-Z]{1,8}|[A-Z]?[a-z]{1,20}([A-Z][a-z]{2,20}|[A-Z]{2,4}){0,4})('s|’s|s)?$"));
+
+/// A word as people write one, or several joined ("re-run", "docs:build").
+pub(super) fn word(text: &str) -> bool {
+    text.split(['-', ':']).all(|part| WORD.is_match(part))
+}
+
+/// What's said beside a password, or in its place: anything else there may be the one.
+const GUARDED: &[&str] = &["password", "passwd", "passphrase", "passcode", "secret", "token", "credential", "pin", "cvv", "otp"];
+
+/// Words and nothing else, so nothing in them can be a path, a value, an option or a secret.
+pub(super) fn only_words(text: &str) -> bool {
+    let words = |each: &str| {
+        let each = each.trim_start_matches(['(', '“', '"', '‘']).trim_end_matches([')', '”', '"', ',', '.', '!', '?']);
+        each == "–" || each == "—" || each.len() <= 3 && !each.is_empty() && each.chars().all(|c| c.is_ascii_digit()) || word(each)
+    };
+    let said: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase).collect();
+    let guarded = said.iter().any(|word| GUARDED.contains(&word.trim_end_matches('s')))
+        // ("The key abc", "code 123".)
+        || said.windows(2).any(|pair| matches!(pair[0].as_str(), "key" | "pass") && !pair[1].is_empty() || pair[0] == "code" && pair[1].starts_with(|c: char| c.is_ascii_digit()));
+    !text.trim().is_empty() && text.split_whitespace().all(words) && !guarded && !secret(text)
+}
+
+/// Where a text begins that a command is given (`<<EOF`), with the word it ends at.
+pub(super) static HERE: LazyLock<Regex> = LazyLock::new(|| pattern(r#"<<-?\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|\\?([A-Za-z_]\w*))"#));
+
+/// What only prints lines of a file, in sed's words.
+pub(super) static PRINTS: LazyLock<Regex> = LazyLock::new(|| pattern(r"^((\d+|\$)(,(\d+|\$|\+\d+))?p;?\s*)+$|^/[^/;]*/(,(/[^/;]*/|\d+|\$))?p$"));
 
 /// "a.rs", "a.rs and b.rs", "a.rs and 3 more", "4 files": the names known of `whole` files.
 pub(super) fn list(names: impl IntoIterator<Item = String>, whole: usize) -> String {
@@ -137,11 +145,9 @@ pub(super) fn searched(given: &str) -> Option<String> {
     let words = KEYWORDS.replace(&words, "");
     let words = ESCAPED.replace_all(&words, "$1");
     let letters = words.split(|c: char| !c.is_alphabetic()).any(|run| run.chars().count() >= 3);
-    // (A short word with a digit in it may be a password somebody looks for.)
-    let guarded = words.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
-        word.len() >= 7 && word.chars().any(|c| c.is_ascii_digit()) && !word.chars().any(|c| c.is_ascii_uppercase())
-    });
-    let shown = (3..=32).contains(&words.chars().count()) && !words.contains(['(', ')']) && letters && !guarded && plain(&words);
+    // (A word with a digit in it may be a password somebody looks for.)
+    let guarded = words.contains(|c: char| c.is_ascii_digit() || "()@".contains(c));
+    let shown = (3..=32).contains(&words.chars().count()) && letters && !guarded && plain(&words);
     shown.then(|| format!("“{words}”"))
 }
 

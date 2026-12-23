@@ -40,7 +40,7 @@ fn states() -> Vec<(&'static str, Option<Value>)> {
         ("after", Some(timed(line("t5", "Ran", "the settings tests", false, "think", 5), "thinking {}", 24))),
         ("subagent", Some(timed(line("t6", "Waiting for a subagent:", "Look for what still reads the old settings", true, "work", 5), "{}", 190))),
         ("you", Some(line("ask", "", "Needs your answer", false, "you", 5))),
-        ("failed", Some(noted(line("t5", "Ran", "the settings tests", false, "work", 4), "failed"))),
+        ("failed", Some(noted(line("t5", "Running", "the settings tests", false, "work", 4), "failed"))),
         ("quiet", Some(noted(line("t5", "Ran", "the settings tests", false, "shut", 5), "no word for 2 min"))),
         ("writing", Some(line("text", "Writing", "", true, "work", 5))),
         ("finished", None),

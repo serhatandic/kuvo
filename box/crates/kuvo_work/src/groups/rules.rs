@@ -173,6 +173,14 @@ mod tests {
         assert_eq!(said("running")["call"]["line"], "Reading pace.rs");
         let done = said("completed");
         assert_eq!((&done["call"]["line"], &done["call"]["name"], &done["call"]["state"]["content"]), (&json!("Read pace.rs"), &json!("read"), &json!([])));
+        // One you didn't let it do was never done, nor was one that failed.
+        let ended = |why: &str| {
+            let state = json!({ "status": "error", "input": { "filePath": "/work/a.rs" }, "error": { "message": why } });
+            let rows = json!([{ "type": "assistant", "content": [{ "type": "tool", "id": "t", "name": "edit", "state": state }] }]);
+            latest_activity(rows.as_array().unwrap()).unwrap()["call"]["line"].clone()
+        };
+        assert_eq!(ended("The user rejected this."), "Editing a.rs · not allowed");
+        assert_eq!(ended("No match"), "Editing a.rs · failed");
     }
 
     #[test]
@@ -683,8 +691,7 @@ pub fn latest_activity(recent: &[serde_json::Value]) -> Option<serde_json::Value
                         state.remove("content");
                     }
                     // (In the words a conversation's own line says it.)
-                    let done = matches!(call["state"]["status"].as_str(), Some("completed" | "error"));
-                    let words = kuvo_engine::step_words(call["name"].as_str().unwrap_or_default(), &call["state"]["input"], done);
+                    let words = kuvo_engine::step_words(call["name"].as_str().unwrap_or_default(), &call["state"]);
                     call["line"] = words.into();
                     return Some(json!({"kind":"tool","call":call}));
                 }

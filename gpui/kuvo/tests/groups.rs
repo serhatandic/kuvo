@@ -340,6 +340,29 @@ fn a_bot_finishing_its_own_task_says_it_answers_after_it(cx: &mut TestAppContext
     assert!(!shown(cx, "talking"), "its turn ended");
 }
 
+/// Who speaks is drawn as its own conversation draws it: what it last did stays while it thinks,
+/// with how long, and it nods for a step that finished.
+#[gpui::test]
+fn a_bot_speaking_in_a_chat_has_its_own_conversations_line(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let chat = chat(&workspace, cx, "grp_launch");
+    let said = |cx: &mut VisualTestContext| {
+        let (words, look, nods) = chat.read_with(cx, |chat, _| chat.said()).expect("its line");
+        (format!("{} {}", words.verb, words.object), words.running, look, nods)
+    };
+    assert_eq!(said(cx), ("Reading CHANGELOG.md".into(), true, kuvo_ui::bot::Look::Work, 2));
+    assert!(shown(cx, "talking") && !shown(cx, "working-after"));
+    let before = bounds(cx, "talking").unwrap();
+    stand_in.group_line("grp_launch", &json!({ "step": "st_l6", "verb": "Read", "object": "CHANGELOG.md", "look": "think", "nods": 3, "timed": "thinking {}", "from": 10_000, "elapsed": 24_000 }));
+    let now = BoxClient::new(stand_in.clone()).group_chat("grp_launch").unwrap();
+    chat.update(cx, |chat, cx| chat.take(kuvo_box::follow::Followed::Now(now), cx));
+    cx.run_until_parked();
+    assert_eq!(said(cx), ("Read CHANGELOG.md".into(), false, kuvo_ui::bot::Look::Think, 3));
+    assert!(shown(cx, "working-after"), "how long it has been thinking");
+    assert_eq!(bounds(cx, "talking"), Some(before), "the same line, where it was");
+}
+
 #[gpui::test]
 fn old_creation_key_cannot_start_a_chat_without_a_leader(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

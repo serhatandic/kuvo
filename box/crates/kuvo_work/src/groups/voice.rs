@@ -1,7 +1,10 @@
 //! A bot speaks in a group from its own conversation: the group's words reach that conversation as
 //! a message of their own, and the answer it gives there is what the group hears. One context and
 //! one model for the bot, wherever it's asked.
-use super::rules::{self, Said};
+use super::{
+    rules::{self, Said},
+    view,
+};
 use crate::bots::here::BotHere;
 use kuvo_engine::{AgentSessionSource, BoxMessage, Engine, WakeEngine};
 use serde_json::{Value, json};
@@ -341,9 +344,10 @@ impl Voices {
             }
             if active && watch.is_some_and(|watch| watch.activity) {
                 let latest = self.activity(session, prompt).await?;
-                if latest != seen.shown {
-                    tell(Progress::Activity(latest.clone().into_iter().collect()));
-                    seen.shown = latest;
+                let shown = latest.clone().map(view::untimed);
+                if shown != seen.shown {
+                    tell(Progress::Activity(latest.into_iter().collect()));
+                    seen.shown = shown;
                 }
             }
         } else if agents.waits(session, prompt).await {
@@ -419,7 +423,8 @@ impl Voices {
             .ok_or_else(|| error("The group turn's prompt could not be read."))
     }
 
-    /// The bot's latest step, while the turn under way is the one reading `prompt`.
+    /// The bot's latest step, while the turn under way is the one reading `prompt`, with its
+    /// conversation's own line (`said`) as it's now.
     async fn activity(&self, session: &str, prompt: &str) -> io::Result<Option<Value>> {
         let recent = self.source.recent(session, 8).await?;
         let ours = recent
@@ -430,7 +435,13 @@ impl Voices {
             return Ok(None);
         }
         let shown = self.engine.shown_rows(session, recent).await;
-        Ok(rules::latest_activity(&shown))
+        let said = self.engine.activity(session);
+        Ok(rules::latest_activity(&shown).map(|mut step| {
+            if let Some(said) = said {
+                step["said"] = said;
+            }
+            step
+        }))
     }
 
     /// Message `prompt` taken back if it still waits, or the turn reading it stopped.

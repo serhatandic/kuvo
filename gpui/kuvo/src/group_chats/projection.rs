@@ -189,9 +189,20 @@ impl Projection {
         if !stale && !idle && !closed && !attention {
             // (Whose turn it is, by its own face; between turns, a plain one.)
             let speaker = d.speaker.as_ref().and_then(|speaker| person(d, speaker));
-            let look = if speaker.is_some() && d.wait.is_none() { Look::Work } else { Look::Start };
-            let words = LineWords { running: look == Look::Work, ..LineWords::plain(text) };
-            return row.child(WorkingLine::new("working-row", worker(speaker), look, words)).into_any_element();
+            // What it does, as its own conversation's line says it, once it's at something.
+            let said = speaker.filter(|_| d.wait.is_none()).and_then(|speaker| {
+                let activity: kuvo_box::messages::Activity = serde_json::from_value(d.line.clone()?).ok()?;
+                let (words, look, nods) = activity.line.is_some().then(|| crate::entries::said_line(activity, None))?;
+                (look != Look::Start).then(|| WorkingLine::new("working-row", worker(Some(speaker)), look, words).named(Some(speaker.name.clone().into())).nods(nods))
+            });
+            let line = said.unwrap_or_else(|| {
+                let look = if speaker.is_some() && d.wait.is_none() { Look::Work } else { Look::Start };
+                let words = LineWords { running: look == Look::Work, ..LineWords::plain(text) };
+                WorkingLine::new("working-row", worker(speaker), look, words)
+            });
+            // (A line for each who speaks: another's steps are no news of this one's.)
+            let whose = speaker.map_or_else(String::new, |speaker| format!("{:?}", speaker.member));
+            return row.child(div().id(SharedString::from(whose)).child(line)).into_any_element();
         }
         let tone = if stale || attention { c.warning_text } else { c.text_muted };
         let mark = if stale || idle { I::Clock } else if attention { I::Hand } else { I::Check };

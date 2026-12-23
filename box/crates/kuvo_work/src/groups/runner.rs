@@ -1310,6 +1310,7 @@ impl Runner {
             }
             Progress::Activity(shown) => {
                 self.state.activity = shown;
+                self.state.heard = Some(tokio::time::Instant::now());
                 self.publish_activity();
             }
         }

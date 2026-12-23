@@ -1,7 +1,8 @@
-//! An agent's own description of a command, its verb in both tenses.
+//! An agent's own description of a command, its verb in both tenses. It's said only where it's
+//! plain words about one thing.
 
 use super::Words;
-use super::names::secret;
+use super::names::only_words;
 
 /// Each verb a description opens with, as it's done and once it was. Never more than that it ended:
 /// "Fix" is "Worked on", for nobody knows yet whether it's fixed.
@@ -85,66 +86,40 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Write", "Writing", "Wrote"),
 ];
 
-/// What makes the word before it a verb: "log it and look at both".
-const TAKES: &[&str] = &["the", "it", "its", "a", "an", "all", "both", "each", "every", "what", "how", "whether", "why", "where", "at", "for", "if"];
+/// Those whose past says only that it ended.
+const ONLY_ENDED: &[&str] = &[
+    "Checked", "Compared", "Counted", "Inspected", "Listed", "Looked", "Looked at", "Looked for", "Looked over", "Measured", "Printed", "Ran", "Reviewed", "Scanned", "Searched", "Showed", "Tested",
+    "Traced", "Used", "Waited", "Watched", "Worked on",
+];
 
 /// The longest description said; a longer one is a note, not a line.
-const LONGEST: usize = 110;
+const LONGEST: usize = 80;
 
 fn verb(word: &str) -> Option<(&'static str, &'static str)> {
-    VERBS.iter().find(|(verb, _, _)| *verb == word).map(|(_, doing, did)| (*doing, *did))
+    VERBS.iter().find(|(verb, doing, _)| *verb == word || *doing == word).map(|(_, doing, did)| (*doing, *did))
 }
 
-/// Whether an agent's words can be shown: no address, nobody's name at a computer, no secret.
-pub(super) fn safe(said: &str) -> bool {
-    !said.contains("://")
-        && !secret(said)
-        && !said.split_whitespace().any(|word| {
-            let word = word.trim_matches(|c: char| !c.is_alphanumeric());
-            secret(word) || word.split_once('@').is_some_and(|(before, after)| !before.is_empty() && !after.is_empty())
-        })
-}
-
-/// The words of a description, where it is one and not the command over again.
-pub(super) fn words(said: &str, command: &str) -> Option<Words> {
-    let line = said.lines().next()?.trim().trim_end_matches(['.', ':', '…']);
-    let again = !command.is_empty() && (command.trim() == line || line.len() > 12 && command.trim().starts_with(line));
-    let shell = line.contains(['`', '$', '|', ';', '<', '>', '\\', '{', '}']) || line.contains("&&");
-    if line.is_empty() || line.chars().count() > LONGEST || again || shell || !safe(line) {
+/// The words of a description: one thing done, said with a verb Kuvo knows and in plain words only.
+pub(super) fn words(said: &str) -> Option<Words> {
+    let line = said.lines().next()?.trim().trim_end_matches(['.', '…']);
+    if line.chars().count() > LONGEST || !only_words(line) {
         return None;
     }
-    let (first, rest) = line.split_once(' ').unwrap_or((line, ""));
-    let Some((doing, did)) = verb(first) else {
-        return Some(Words::new("", "", line));
-    };
+    let (first, rest) = line.split_once(' ')?;
+    let (doing, did) = verb(first)?;
+    // (Two things in one: neither holds for the whole.)
+    let words: Vec<&str> = rest.split(' ').collect();
+    let more = words.windows(2).any(|pair| {
+        let mut letters = pair[1].trim_end_matches(',').chars();
+        let as_first: String = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
+        (matches!(pair[0], "and" | "then" | "or") || pair[0].ends_with(',')) && verb(&as_first).is_some()
+    });
+    if more {
+        return None;
+    }
     // ("Search for x" keeps its "for"; "Looking for" has its own.)
     let rest = if doing.ends_with(" for") { rest.strip_prefix("for ").unwrap_or(rest) } else { rest };
-    let (now, then) = turned(rest);
-    let mut words = Words::new(doing, did, now);
-    words.object_did = (then != words.object).then_some(then);
+    let mut words = Words::new(doing, did, rest);
+    words.ended = ONLY_ENDED.contains(&did).then(|| (did.to_owned(), rest.to_owned()));
     Some(words)
-}
-
-/// What follows the first verb, with the verbs after an "and" in both tenses too.
-fn turned(rest: &str) -> (String, String) {
-    let words: Vec<&str> = rest.split(' ').collect();
-    let (mut now, mut then) = (Vec::new(), Vec::new());
-    for (at, word) in words.iter().enumerate() {
-        let joined = at > 0 && (matches!(words[at - 1], "and" | "then") || words[at - 1].ends_with(','));
-        let takes = words.get(at + 1).is_some_and(|next| TAKES.contains(next));
-        let mut capital = word.chars();
-        let as_first: String = capital.next().into_iter().flat_map(char::to_uppercase).chain(capital).collect();
-        let lower = word.starts_with(|c: char| c.is_ascii_lowercase());
-        match verb(&as_first).filter(|_| joined && takes && lower) {
-            Some((doing, did)) => {
-                now.push(doing.to_lowercase());
-                then.push(did.to_lowercase());
-            }
-            None => {
-                now.push((*word).to_owned());
-                then.push((*word).to_owned());
-            }
-        }
-    }
-    (now.join(" "), then.join(" "))
 }

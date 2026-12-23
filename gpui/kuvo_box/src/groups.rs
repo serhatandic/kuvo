@@ -165,6 +165,21 @@ pub struct Groups {
     pub groups: Vec<Group>,
 }
 
+/// What the bot talking is doing now, and its conversation's own line (an older computer says none).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Doing {
+    pub step: Activity,
+    pub said: Option<crate::messages::Activity>,
+}
+
+impl<'de> Deserialize<'de> for Doing {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = Value::deserialize(deserializer)?;
+        let said = raw.get("said").and_then(|said| crate::messages::Activity::deserialize(said).ok());
+        Ok(Doing { step: serde_json::from_value(raw).map_err(serde::de::Error::custom)?, said })
+    }
+}
+
 /// What the bot talking is doing now: a tool it called (as a message's `steps` hold one, without
 /// its output, and in words, which an older box doesn't say), the line its thinking is on, or its reply being written.
 #[derive(Debug, Clone, PartialEq)]
@@ -208,7 +223,7 @@ pub struct Chat {
     #[serde(default)]
     pub paused: bool,
     #[serde(default, deserialize_with = "readable")]
-    pub activity: Vec<Activity>,
+    pub activity: Vec<Doing>,
     #[serde(default)]
     pub stopped: Vec<String>,
     /// What the chat itself asks: whether to start with the work as it's split. An older box
@@ -400,11 +415,16 @@ mod tests {
     fn a_line_without_messages_isnt_an_empty_chat() {
         let line: Chat = serde_json::from_value(json!({ "speaking": "bot_mira", "discussing": true, "paused": false, "activity": [{ "kind": "thinking", "text": "Weighing it" }, { "kind": "later" }] })).unwrap();
         assert_eq!(line.messages, None);
-        assert_eq!(line.activity, vec![Activity::Thinking("Weighing it".into()), Activity::Other]);
+        assert_eq!(line.activity.iter().map(|doing| &doing.step).collect::<Vec<_>>(), [&Activity::Thinking("Weighing it".into()), &Activity::Other]);
+        // What it last did stays while it thinks, from a box that says its line.
+        let said: Chat = serde_json::from_value(json!({ "discussing": true, "activity": [{ "kind": "thinking", "text": "Hm", "said": {
+            "title": "Read a.rs", "line": { "step": "t", "verb": "Read", "object": "a.rs", "nods": 2, "timed": "thinking {}", "from": 10_000, "elapsed": 3_000 } } }] })).unwrap();
+        let line = said.activity[0].said.as_ref().and_then(|said| said.line.as_ref()).unwrap();
+        assert_eq!((line.verb.as_str(), line.object.as_str(), line.nods, line.since.is_some()), ("Read", "a.rs", 2, true));
         // A step comes with its words, from a box that says them.
         let step = |line: Option<&str>| {
             let said: Chat = serde_json::from_value(json!({ "discussing": true, "paused": false, "activity": [{ "kind": "tool", "call": { "name": "read", "line": line } }] })).unwrap();
-            match said.activity.into_iter().next() {
+            match said.activity.into_iter().next().map(|doing| doing.step) {
                 Some(Activity::Tool { words, .. }) => words,
                 other => panic!("{other:?}"),
             }

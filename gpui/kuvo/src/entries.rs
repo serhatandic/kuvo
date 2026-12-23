@@ -488,7 +488,7 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
 }
 
 /// The line as its computer says it: its words, where its worker looks, and how often it has nodded.
-fn said_line(activity: Activity, steps: Option<usize>) -> (LineWords, Look, u32) {
+pub(crate) fn said_line(activity: Activity, steps: Option<usize>) -> (LineWords, Look, u32) {
     let timed = |words: String, since: Option<Instant>, from| since.map(|since| Timed { words: words.into(), since, from: Duration::from_millis(from) });
     if let Some(line) = activity.line {
         let words = LineWords {

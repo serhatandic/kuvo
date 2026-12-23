@@ -6,15 +6,17 @@
 //! - of several waiting their turn, one still running is said, else the last, and several of a kind
 //!   as one ("Read 4 files");
 //! - a step that ends while the line says it turns to what was done, and stays so until the next;
-//! - a step counts, and nods, once the line has had its turn to say it: several at once nod once;
+//! - one that failed is always said, before what else waits;
+//! - a step counts, and nods if it ended well, once the line has had its turn to say it: several at
+//!   once nod once, and are told once;
 //! - what needs you is said at once. (So is a turn's end: its line goes with it.)
 
 use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::evidence::{End, Evidence, Of, Step};
-use crate::conversation::live_words::Words;
+use super::evidence::{Evidence, Of, Step};
+use crate::conversation::live_words::{End, Words};
 
 pub(super) const HOLD: Duration = Duration::from_millis(1200);
 pub(super) const LATE: Duration = Duration::from_millis(250);
@@ -105,6 +107,10 @@ pub(super) struct Pace {
     looked: Option<Instant>,
     nods: u32,
     steps: u32,
+    /// The steps that ended since those were last told, whether any ended well, and when that was.
+    more: u32,
+    nod: bool,
+    told: Option<Instant>,
 }
 
 impl Pace {
@@ -112,8 +118,11 @@ impl Pace {
     pub(super) fn step(&mut self, evidence: &mut Evidence, now: Instant) {
         let mut over = false;
         if let Some(shown) = self.shown.as_mut().filter(|shown| shown.ended.is_none()) {
-            match evidence.steps.iter().find(|step| step.of == shown.of) {
-                Some(step) => *shown = Shown::of(step),
+            match evidence.steps.iter_mut().find(|step| step.of == shown.of) {
+                Some(step) => {
+                    *shown = Shown::of(step);
+                    step.seen = true;
+                }
                 // (Its turn went on in another without it.)
                 None => over = true,
             }
@@ -136,7 +145,21 @@ impl Pace {
         let next = waits.iter().copied().rev().find(open).or_else(back);
         if self.at.is_none_or(|at| now >= at + HOLD) && (next.is_some() || !waits.is_empty() || over) {
             self.at = Some(now);
-            if let Some(next) = next {
+            let bad = |at: &usize| evidence.steps[*at].ended.filter(|end| end.note().is_some());
+            let failed = waits.iter().rev().find_map(bad);
+            let mut said = waits.clone();
+            if let Some(end) = failed {
+                let alike: Vec<usize> = waits.iter().copied().filter(|at| bad(at) == Some(end)).collect();
+                let mut shown = Shown::of(&evidence.steps[alike[alike.len() - 1]]);
+                if alike.len() > 1 {
+                    shown.words = Words::new("", "", format!("{} steps", alike.len()));
+                }
+                // (What still runs, or ended otherwise, has its turn after it.)
+                said.retain(|at| !open(at) && (bad(at).is_none() || bad(at) == Some(end)));
+                self.looked = Some(now);
+                self.last = Some(shown.clone());
+                self.shown = Some(shown);
+            } else if let Some(next) = next {
                 self.shown = Some(Shown::of(&evidence.steps[next]));
             } else if let Some(last) = waits.last() {
                 let mut shown = Shown::of(&evidence.steps[*last]);
@@ -150,18 +173,29 @@ impl Pace {
             } else {
                 self.shown = self.last.clone();
             }
-            waits.into_iter().for_each(|at| evidence.steps[at].seen = true);
+            said.into_iter().for_each(|at| evidence.steps[at].seen = true);
         }
-        let mut nods = false;
         evidence.steps.retain(|step| {
-            let told = step.seen && step.ended.is_some();
-            if told {
-                self.steps += u32::from(step.counts);
-                nods |= matches!(step.of, Of::Tool(_)) && step.went_well();
+            let over = step.ended.filter(|_| step.seen);
+            if let Some(end) = over {
+                self.more += u32::from(step.counts);
+                self.nod |= matches!(step.of, Of::Tool(_)) && end.well();
             }
-            !told
+            over.is_none()
         });
-        self.nods += u32::from(nods);
+        if (self.more > 0 || self.nod) && self.owed().is_none_or(|at| now >= at) {
+            self.told = Some(now);
+            self.steps += std::mem::take(&mut self.more);
+            // (Nothing nods at a failure.)
+            let failed = self.at == Some(now) && self.shown.as_ref().is_some_and(|shown| shown.ended.is_some_and(|end| end.note().is_some()));
+            self.nods += u32::from(std::mem::take(&mut self.nod) && !failed);
+        }
+    }
+
+    /// When the steps that ended since are told: with the next words, or once the last were long
+    /// enough ago. None where there's nothing to wait for.
+    fn owed(&self) -> Option<Instant> {
+        self.told.filter(|told| self.at.is_none_or(|at| at <= *told)).map(|told| told + HOLD)
     }
 
     pub(super) fn line(&self, evidence: &Evidence, now: Instant) -> Line {
@@ -191,14 +225,8 @@ impl Pace {
                 Line { phase, look, timed: timed("{}", evidence.since, LONG), ..line(phase, word, "") }
             }
             Some(shown) => {
-                // (What was never let run wasn't done.)
-                let done = shown.ended.is_some_and(|end| !matches!(end, End::Not("not allowed")));
-                let (verb, object) = shown.words.parts(done);
-                let bad = match shown.ended {
-                    Some(End::Failed) if shown.words.can_fail() => Some("failed"),
-                    Some(End::Not(why)) => Some(why),
-                    _ => None,
-                };
+                let (verb, object) = shown.words.parts(shown.ended);
+                let bad = shown.ended.and_then(End::note);
                 let mut said = line(shown.of.key(), verb, object);
                 if running {
                     let counts_itself = verb == "Waiting" && object.starts_with(|c: char| c.is_ascii_digit());
@@ -241,6 +269,7 @@ impl Pace {
         let eyes = evidence.thinks.filter(|_| !running).map(|at| (at + THINKS).max(self.looked.map_or(now, |at| at + LOOKED)));
         let thinks = evidence.woke.filter(|_| self.shown.is_none()).map(|at| at + THINKS);
         let nearly = self.shown.is_some().then_some(evidence.since + NEARLY);
-        steps.chain(over.then_some(free)).chain(eyes.into_iter().chain(thinks).chain(nearly).filter(|at| *at > now)).min()
+        let owed = self.owed().filter(|_| self.more > 0 || self.nod);
+        steps.chain(over.then_some(free)).chain(owed).chain(eyes.into_iter().chain(thinks).chain(nearly).filter(|at| *at > now)).min()
     }
 }

@@ -420,6 +420,7 @@ fn a_session_speaks_with_its_provider_badge(cx: &mut TestAppContext) {
     assert!(message.contains(&badge.center()));
     let status = cx.debug_bounds("working-row").unwrap();
     assert_eq!(status.left(), message.left());
+    assert!(cx.debug_bounds("working-after").is_some(), "its own line: what it did, and how long it has been thinking");
     assert!(status.top() >= cx.debug_bounds("group-chat-message-3").unwrap().bottom());
 }
 

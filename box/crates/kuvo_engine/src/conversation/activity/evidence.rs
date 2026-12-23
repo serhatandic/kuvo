@@ -8,7 +8,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::{MINUTE, QUIET};
-use crate::conversation::{live_words::{self, Words}, tool_words};
+use crate::conversation::{live_words::{self, End, Words}, tool_words};
 
 /// How many steps are kept: an agent whose ends never come can't grow this without end.
 const MOST: usize = 256;
@@ -48,17 +48,11 @@ impl Of {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum End {
-    Did,
-    Failed,
-    /// It never ran: "not allowed", "stopped".
-    Not(&'static str),
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct Step {
     pub(super) of: Of,
+    /// Its tool, for when its input is told again without it.
+    name: String,
     pub(super) words: Words,
     pub(super) began: Instant,
     pub(super) ended: Option<End>,
@@ -69,22 +63,13 @@ pub(super) struct Step {
     waits_for_you: bool,
 }
 
-impl Step {
-    /// Whether it did what it was for.
-    pub(super) fn went_well(&self) -> bool {
-        match self.ended {
-            Some(End::Did) => true,
-            Some(End::Failed) => !self.words.can_fail(),
-            Some(End::Not(_)) | None => false,
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct Evidence {
     pub(super) steps: Vec<Step>,
     /// The calls whose input is still being written: their ids and tools.
     asked: Vec<(String, String)>,
+    /// The call its plan is told by, which stays open for as long as its turn.
+    plan: Option<String>,
     /// When the agent first said or did anything.
     pub(super) woke: Option<Instant>,
     /// Whether the agent's words came since its last step.
@@ -103,7 +88,7 @@ pub(super) struct Evidence {
 }
 
 fn passing(doing: &str, object: &str) -> Words {
-    Words { doing: doing.into(), did: doing.into(), object: object.into(), ..Words::default() }
+    Words::new(doing, doing, object)
 }
 
 impl Evidence {
@@ -111,6 +96,7 @@ impl Evidence {
         Self {
             steps: Vec::new(),
             asked: Vec::new(),
+            plan: None,
             woke: None,
             flows: false,
             thinks: None,
@@ -127,7 +113,7 @@ impl Evidence {
     pub(super) fn restart(&mut self, now: Instant) {
         let mut ended = std::mem::take(&mut self.steps);
         ended.retain(|step| step.ended.is_some());
-        *self = Self { steps: ended, agent: self.agent, asks: self.asks, woke: self.woke, ..Self::new(self.whole, now) };
+        *self = Self { steps: ended, plan: self.plan.take(), agent: self.agent, asks: self.asks, woke: self.woke, ..Self::new(self.whole, now) };
     }
 
     /// Whether an event only comes from a turn under way.
@@ -164,10 +150,13 @@ impl Evidence {
             "session.tool.input.started" => {
                 self.goes_on();
                 (self.flows, self.thinks) = (true, None);
+                let (id, name) = (id(), data["name"].as_str().unwrap_or_default().to_owned());
+                // (Told again as another tool, once its input names the one it runs.)
+                self.asked.retain(|(asked, _)| *asked != id);
                 if self.asked.len() >= MOST {
                     self.asked.remove(0);
                 }
-                self.asked.push((id(), data["name"].as_str().unwrap_or_default().to_owned()));
+                self.asked.push((id, name));
             }
             "session.tool.called" => {
                 self.goes_on();
@@ -175,29 +164,28 @@ impl Evidence {
                 self.called(id(), data, now);
             }
             "session.tool.success" | "session.tool.failed" => {
-                let of = Of::Tool(id());
-                if !self.steps.iter().any(|step| step.of == of && step.ended.is_none()) {
-                    // (One whose call wasn't heard.)
-                    self.called(id(), data, now);
+                let (id, failed) = (id(), kind == "session.tool.failed");
+                let of = Of::Tool(id.clone());
+                if self.plan.as_ref() != Some(&id) {
+                    if !self.steps.iter().any(|step| step.of == of && step.ended.is_none()) {
+                        // (One whose call wasn't heard.)
+                        self.called(id, data, now);
+                    }
+                } else if failed {
+                    self.begin(of.clone(), live_words::words("todowrite", &Value::Null), now);
                 }
-                let exit = [&data["metadata"]["exit"], &data["metadata"]["exitCode"]].into_iter().find_map(Value::as_i64);
-                let ended = match kind {
-                    "session.tool.failed" => tool_words::never_ran(&data["error"]).map_or(End::Failed, End::Not),
-                    _ if exit.is_some_and(|exit| exit != 0) => End::Failed,
-                    _ => End::Did,
-                };
-                if let Some(step) = self.steps.iter_mut().find(|step| step.of == of)
-                    && step.words.subagent
-                    && now.saturating_duration_since(step.began) < ONLY_STARTED
-                {
-                    step.words = std::mem::take(&mut step.words).only_started();
+                if let Some(step) = self.steps.iter_mut().find(|step| step.of == of && step.ended.is_none()) {
+                    let mut end = step.words.ends(failed, data);
+                    if step.words.subagent && end == End::Did && now.saturating_duration_since(step.began) < ONLY_STARTED {
+                        step.words.starts();
+                        end = End::Left;
+                    }
+                    self.end(&of, end);
                 }
-                self.end(&of, ended);
                 self.since = now;
             }
             "session.compaction.started" => {
-                let words = Words { did: "Summarized".into(), ..passing("Summarizing", "the conversation so far") };
-                self.begin(Of::Summary, words, now);
+                self.begin(Of::Summary, Words::new("Summarizing", "Summarized", "the conversation so far"), now);
             }
             "session.compaction.ended" => {
                 self.end(&Of::Summary, End::Did);
@@ -222,19 +210,27 @@ impl Evidence {
 
     fn called(&mut self, id: String, data: &Value, now: Instant) {
         let asked = self.asked.iter().position(|(asked, _)| *asked == id).map(|at| self.asked.remove(at).1);
-        let name = data["name"].as_str().map(str::to_owned).or(asked).unwrap_or_default();
+        let of = Of::Tool(id.clone());
+        let open = self.steps.iter().position(|step| step.of == of && step.ended.is_none());
+        let name = data["name"].as_str().map(str::to_owned).or(asked).or_else(|| open.map(|at| self.steps[at].name.clone())).unwrap_or_default();
         let input = &data["input"];
         let words = live_words::words(&name, input);
-        let of = Of::Tool(id);
         // (Told again as more of its input is known: it's the same step.)
-        if let Some(step) = self.steps.iter_mut().find(|step| step.of == of && step.ended.is_none()) {
-            step.words = words;
-            return;
+        if open.is_none() {
+            self.begin(of.clone(), words.clone(), now);
         }
-        self.begin(of, words, now);
-        if let Some(step) = self.steps.last_mut() {
-            step.counts = tool_words::counts(&name, input);
-            step.waits_for_you = live_words::waits_for_you(&name, input);
+        let Some(step) = self.steps.iter_mut().find(|step| step.of == of && step.ended.is_none()) else { return };
+        step.words = words;
+        step.counts = tool_words::counts(&name, input);
+        step.waits_for_you = live_words::waits_for_you(&name, input);
+        // (A plan is changed as it's told; one call may tell it many times, and is one step.)
+        if live_words::is_plan(&name, input) {
+            step.counts &= self.plan.as_ref() != Some(&id);
+            self.plan = Some(id);
+            self.end(&of, End::Did);
+            self.since = now;
+        } else {
+            step.name = name;
         }
     }
 
@@ -249,12 +245,14 @@ impl Evidence {
         if self.steps.len() >= MOST {
             self.steps.remove(0);
         }
-        self.steps.push(Step { of, words, began: now, ended: None, seen: false, counts: false, waits_for_you: false });
+        self.steps.push(Step { of, name: String::new(), words, began: now, ended: None, seen: false, counts: false, waits_for_you: false });
     }
 
     fn end(&mut self, of: &Of, end: End) {
         for step in self.steps.iter_mut().filter(|step| step.of == *of && step.ended.is_none()) {
             step.ended = Some(end);
+            // (That it failed is news, also where the line has gone on to another.)
+            step.seen &= end.note().is_none();
         }
         // (What only passes and was never said leaves nothing.)
         self.steps.retain(|step| step.seen || step.ended.is_none() || !step.of.passes());

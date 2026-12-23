@@ -459,6 +459,7 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
         members,
         question: group_chat.grant.as_ref().map(|g| g.question.clone()),
         speaker: group_chat.grant.as_ref().map(|g| pick(&g.key.member)),
+        line: None,
         stage,
         stage_words: stage.map(|s| {
             match s {
@@ -521,6 +522,7 @@ pub fn stale(d: &mut GroupChatDetail, c: &Computer) {
         .or_else(|| Some(format!("Checking {}…", c.name)));
     d.status = d.summary.notice.clone().unwrap_or_default();
     d.speaker = None;
+    d.line = None;
     d.actions = Actions {
         send: false,
         stop: d.summary.state != GroupChatState::Closed,

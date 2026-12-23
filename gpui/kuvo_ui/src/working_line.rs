@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, ClickEvent, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Task, Window, canvas, div, prelude::FluentBuilder as _, px, svg,
+    StatefulInteractiveElement as _, Styled, Task, Window, canvas, div, prelude::FluentBuilder as _, px, relative, svg,
 };
 
 use crate::{
@@ -333,6 +333,7 @@ impl RenderOnce for StepCount {
 pub struct WorkingLine {
     id: ElementId,
     worker: Worker,
+    name: Option<SharedString>,
     look: Look,
     words: LineWords,
     nods: u32,
@@ -341,7 +342,13 @@ pub struct WorkingLine {
 
 impl WorkingLine {
     pub fn new(id: impl Into<ElementId>, worker: Worker, look: Look, words: LineWords) -> Self {
-        Self { id: id.into(), worker, look, words, nods: 0, steps: None }
+        Self { id: id.into(), worker, name: None, look, words, nods: 0, steps: None }
+    }
+
+    /// Who it is, before the words: where several may speak. It stays as they change.
+    pub fn named(mut self, name: Option<SharedString>) -> Self {
+        self.name = name;
+        self
     }
 
     /// How many times the turn has nodded: one more, and it nods.
@@ -374,7 +381,7 @@ impl RenderOnce for WorkingLine {
 
         let c = &cx.theme().colors;
         let you = look == Look::You;
-        let mut said = words.whole();
+        let mut said = self.name.iter().map(|name| format!("{name} · ")).collect::<String>() + &words.whole();
         if let Some(note) = &words.note {
             said.push_str(", ");
             said.push_str(note);
@@ -461,6 +468,17 @@ impl RenderOnce for WorkingLine {
             .text_ui(TypeSize::Small)
             .text_color(c.text_muted)
             .child(leads)
+            .children(self.name.map(|name| {
+                div()
+                    .flex_none()
+                    .max_w(relative(0.4))
+                    .flex()
+                    // (The row's own gap is the leading mark's: here it's as wide as before the dot.)
+                    .mr(space::S1_5 - if bot { scaled(px(FACE_GAP)) } else { space::S2 })
+                    .gap(space::S1_5)
+                    .child(div().min_w_0().truncate().text_color(c.text).child(name))
+                    .child(div().flex_none().text_color(c.text_faint).child("·"))
+            }))
             .child(div().relative().flex_1().min_w_0().h_full().flex().items_center().gap(space::S1_5).child(shown).children(after).children(was))
             .children(self.steps)
     }
