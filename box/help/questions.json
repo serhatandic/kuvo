@@ -484,8 +484,8 @@
       "Sidebar",
       "Settings",
       "{computer}",
-      "Projects",
-      "Worktree folder"
+      "Storage",
+      "New worktrees go in"
     ],
     "platforms": [
       "mac",
@@ -635,7 +635,7 @@
       "Settings",
       "{computer}",
       "Storage",
-      "Older versions"
+      "Older versions of files agents changed"
     ],
     "platforms": [
       "mac",
@@ -644,13 +644,12 @@
     ]
   },
   {
-    "question": "Where is the older versions storage budget?",
+    "question": "How do I make room on a full disk?",
     "path": [
       "Sidebar",
       "Settings",
       "{computer}",
-      "Storage",
-      "Keep older versions up to"
+      "Storage"
     ],
     "platforms": [
       "mac",
@@ -875,41 +874,12 @@
     ]
   },
   {
-    "question": "How do I make another computer the main computer?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "{computer}",
-      "Make Main"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
-    "question": "How do I hand over the main computer after choosing another one?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "{computer}",
-      "Make Main",
-      "Hand Over Main Computer"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
     "question": "Where do I remove a computer from my setup?",
     "path": [
       "Sidebar",
       "Settings",
       "{computer}",
-      "Unlink…"
+      "Remove…"
     ],
     "platforms": [
       "mac",
@@ -921,26 +891,12 @@
     ]
   },
   {
-    "question": "Where is the Remove button on a computer in an older setup?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "{computer}",
-      "Remove…"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
     "question": "Where is Wipe This Computer after selecting my last computer?",
     "path": [
       "Sidebar",
       "Settings",
       "{computer}",
-      "Wipe…",
+      "Remove…",
       "Wipe This Computer"
     ],
     "platforms": [

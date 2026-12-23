@@ -208,15 +208,15 @@ impl HeadsUp {
         self.ask_for(permission, cx);
     }
 
-    /// System Settings was opened at `address` from somewhere else in the window (Settings › This
-    /// Mac, where the permissions are looked up after "Not Now"): where that's the list of a
-    /// permission this Mac's Kuvo says isn't allowed, it's helped along as the heads-up's own
+    /// Something was opened from somewhere else in the window (Settings › This Mac, where the
+    /// permissions are looked up after "Not Now"): a permission's list, by its name or its address
+    /// in System Settings. Where it's of a permission this Mac's Kuvo says isn't allowed, it's helped along as the heads-up's own
     /// button does, with the tile for one added by hand. Says whether it was one.
-    pub fn opened(&mut self, address: &str, cx: &mut Context<Self>) -> bool {
+    pub fn opened(&mut self, what: &str, cx: &mut Context<Self>) -> bool {
         if !self.reachable() {
             return false;
         }
-        let Some(permission) = self.facts.as_ref().and_then(|facts| facts.list.iter().find(|permission| permission.settings == address && permission.allowed == Some(false))).cloned() else { return false };
+        let Some(permission) = self.facts.as_ref().and_then(|facts| facts.list.iter().find(|permission| (permission.id == what || permission.settings == what) && permission.allowed == Some(false))).cloned() else { return false };
         self.ask_for(permission, cx);
         true
     }

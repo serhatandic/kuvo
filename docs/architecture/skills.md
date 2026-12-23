@@ -156,7 +156,8 @@ covers both the proposal and the skill, so an answer to anything older is refuse
 drawn again. Proposing the same skill again in that conversation replaces the open card.
 
 The store knows nothing about skills. Another kind of thing registers its own
-`ProposalKind`: `view` says what would change now, `apply` carries out a yes.
+`ProposalKind`: `view` says what would change now, `apply` carries out a yes, and `undo` takes back
+what was done at once (`Proposals::done_at_once`). Bots do both: see `bots-by-agents.md`.
 
 ## Delivery to agents
 

@@ -23,7 +23,7 @@ pub use places::ToolPlaces;
 pub use wiring::{Wired, Wiring, args_text, env_text};
 pub(crate) use places::TOOL_SERVER_NAME;
 pub use servers::{ComputerServer, ComputerServers, Launch, RelayedServer, ServerHost, ServerKind};
-pub use settings_servers::{EngineApi, SettingsServers};
+pub use settings_servers::{EngineApi, SettingsServers, refers};
 pub(crate) use integrations::permission_action as integration_action;
 
 use futures_util::{StreamExt, future::join_all};

@@ -1,5 +1,5 @@
 //! Remove Kuvo from a computer (#5111), as someone uses it against the stand-in box (nothing real
-//! is reached): the sheet each computer's own box describes, both choices with neither picked, the
+//! is reached): the sheet each computer's own box describes, both choices with keeping picked first, the
 //! uncommitted work All Data would delete and the box it asks to have ticked, the main computer's
 //! role moving first, a computer that's away (unlinked now, never wiped later), and the Advanced
 //! tab opening the same sheet; and a rented sandbox, which is cancelled, never removed. Clicks go
@@ -73,24 +73,21 @@ fn ready(page: &Entity<ComputersView>, cx: &mut VisualTestContext) -> Option<boo
     page.read_with(cx, |page, cx| page.sheet_ready(cx))
 }
 
-/// Remove… opens the sheet devbox's own box describes: both choices, neither picked, so its red
-/// button does nothing until one is; Keep Data then goes to devbox itself.
+/// Remove… opens the sheet devbox's own box describes, keeping its data picked first: deleting it is
+/// never one press away, and Keep Data goes to devbox itself.
 #[gpui::test]
-fn neither_choice_is_picked_until_one_is_and_keep_data_goes_to_that_computer(cx: &mut TestAppContext) {
+fn keeping_the_data_is_picked_first_and_goes_to_that_computer(cx: &mut TestAppContext) {
     let (stand_in, devbox) = removing(false);
     let (_, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-key_devbox");
-    click(cx, "action-remove-button");
+    click(cx, "computer-menu");
+    click(cx, "menu-item-Remove…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove-kuvo"));
     assert!(shown(cx, "remove-kuvo-keep") && shown(cx, "remove-kuvo-all"));
     assert!(shown(cx, "remove-kuvo-size"), "All Data says its size");
     assert!(!shown(cx, "remove-kuvo-uncommitted") && !shown(cx, "remove-kuvo-main"));
-    assert_eq!(ready(&page, cx), Some(false), "nothing is picked for you");
-    click(cx, "computers-sheet-go");
-    assert!(devbox.seen_at("POST", "kuvo/removal").is_empty(), "a wipe is never one press away");
-
-    click(cx, "remove-kuvo-keep");
     assert_eq!(ready(&page, cx), Some(true));
+    assert!(devbox.seen_at("POST", "kuvo/removal").is_empty());
     click(cx, "computers-sheet-go");
     assert_eq!(sent(&devbox, "POST", "kuvo/removal"), Some(json!({ "choice": "keep" })));
     assert!(stand_in.seen_at("POST", "kuvo/removal").is_empty(), "this Mac's own Kuvo stays");
@@ -105,7 +102,8 @@ fn all_data_with_uncommitted_work_waits_for_its_box_ticked(cx: &mut TestAppConte
     let (stand_in, devbox) = removing(true);
     let (_, page, cx) = open(cx, stand_in);
     click(cx, "settings-computer-key_devbox");
-    click(cx, "action-remove-button");
+    click(cx, "computer-menu");
+    click(cx, "menu-item-Remove…");
     assert!(shown(cx, "remove-kuvo-uncommitted"), "the uncommitted work is listed before any choice");
     assert!(shown(cx, "remove-kuvo-copy-0") && shown(cx, "remove-kuvo-copy-1"), "another computer's paths are copied, not opened");
     assert!(!shown(cx, "remove-kuvo-discard"), "Keep Data needs no box ticked");
@@ -126,7 +124,8 @@ fn the_main_computer_says_its_role_moves_first(cx: &mut TestAppContext) {
     let (stand_in, _) = removing(false);
     let (_, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-here");
-    click(cx, "action-remove-button");
+    click(cx, "computer-menu");
+    click(cx, "menu-item-Remove…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove-kuvo"));
     assert!(shown(cx, "remove-kuvo-main"));
     click(cx, "remove-kuvo-all");
@@ -146,7 +145,8 @@ fn an_away_computer_is_unlinked_now_and_never_wiped_later(cx: &mut TestAppContex
     let (workspace, page, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("computer:key_more_2", window, cx));
     cx.run_until_parked();
-    click(cx, "action-remove-button");
+    click(cx, "computer-menu");
+    click(cx, "menu-item-Remove…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("unlink-away"));
     assert!(shown(cx, "unlink-away-now") && shown(cx, "unlink-away-files"));
     click(cx, "computers-sheet-go");
@@ -155,7 +155,8 @@ fn an_away_computer_is_unlinked_now_and_never_wiped_later(cx: &mut TestAppContex
     assert!(stand_in.seen_at("GET", "kuvo/removal").is_empty() && stand_in.seen_at("POST", "kuvo/removal").is_empty());
 }
 
-/// The Advanced tab's Remove Kuvo opens the same sheet, on the computer's page in Computers.
+/// An older box still has Remove Kuvo on its Advanced tab: it opens the same sheet, on the
+/// computer's page.
 #[gpui::test]
 fn the_advanced_tab_opens_the_same_sheet(cx: &mut TestAppContext) {
     let (stand_in, _) = removing(false);
@@ -172,33 +173,15 @@ fn the_advanced_tab_opens_the_same_sheet(cx: &mut TestAppContext) {
     assert!(shown(cx, "remove-kuvo-main"), "this Mac's own sheet");
 }
 
-/// A rented sandbox is cancelled, never removed: its box's Advanced tab offers Cancel Sandbox…,
-/// which opens the sandbox's own Cancel Sandbox on its page in Computers (asked first; its export
-/// is on that page once it ends), and a Remove asked of it (an older box's) opens the same, never
-/// the Remove sheet.
+/// A rented sandbox is cancelled, never removed (asked first; its export is on its page once it
+/// ends), and a Remove asked of it (an older box's) opens the same, never the Remove sheet.
 #[gpui::test]
 fn a_rented_sandbox_is_cancelled_never_removed(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud::signed_in(vec![Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z")], Licence::Included));
-    // (Its Advanced tab as a sandbox's box describes it.)
-    stand_in.rented_sandbox();
     let (workspace, page, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("box//advanced", window, cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "row-cancel-sandbox") && !shown(cx, "row-remove-kuvo"), "Cancel Sandbox, never Remove Kuvo");
-    let settings = workspace
-        .read_with(cx, |workspace, cx| workspace.area_view(workspace.area()).and_then(|view| view.read(cx).settings().cloned()))
-        .expect("Settings");
-    settings.update(cx, |view, cx| view.act(kuvo::settings::Act::CancelSandbox, cx));
-    cx.run_until_parked();
-    // (The page of the computer the tab is for: here the stand-in's own, which has no plan of
-    // the account's to cancel, so its page alone.)
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), kuvo::computers::Shown::This);
-    assert_eq!(page.read_with(cx, |page, _| page.confirm_words()), None);
-
     // A sandbox's own Cancel, as its Advanced tab asks for it by its key: asked first, then
     // cancelled at the box.
     let cancel = |page: &Entity<ComputersView>, cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.confirm_words().map(|(title, _, _)| title));

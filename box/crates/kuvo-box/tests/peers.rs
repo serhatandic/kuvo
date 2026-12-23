@@ -768,6 +768,57 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
     .expect("the returning member gets the signed revocation without its main");
 }
 
+/// The item can be here before the conversation that works on it is heard of: an open list
+/// narrowed to a coding agent takes the item in as soon as the other computer says it's one of its.
+#[tokio::test]
+async fn an_open_work_queue_list_by_owner_follows_a_conversation_told_after_its_item() {
+    time::timeout(Duration::from_secs(60), async {
+        let home = tempfile::tempdir().unwrap();
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(home.path(), &url, 1, Some(2));
+        write(home.path(), "run/work-queue/model.json", json!({"formatVersion":1,"model":2}));
+        write(home.path(), "run/work-queue/queues/usr_you.json", json!({"formatVersion":1,"owner":"usr_you","items":[{
+            "id":"wqi_abcdefghijklmnopqrst","title":"Worked on far away","status":"todo",
+            "sessions":[{"session":"ses_far","title":"Far"}],
+        }]}));
+        let _relay = run_relay(listener);
+        let (_child, record) = start(home.path()).await;
+        let peer = connecting_client(&url, 2, vec![host(1)]).await;
+        let mail = |v: Value| Envelope(v.as_object().unwrap().clone());
+        let session = |id: &str| json!({"id":id,"agent":"claude-code","actions":["open"],"facts":{
+            "kind":"chat","directory":"/work","title":id,"created":1,"updated":2,
+        }});
+        let lists = |at: i64, sessions: Value| mail(json!({"at":at,"setupLists":{
+            "at":at,"sessions":sessions,"projects":[],"queues":[],"waiting":[],
+            "catalog":{"agents":[],"offered":{"known":{"engine":false,"agents":false},"models":[]}},
+        }}));
+        let at = system_clock();
+        peer.sender.mail(host(1), mail(json!({"at":at,"agents":{"at":at,"list":[],
+            "features":["line.setup-lists",kuvo_peers::WORK_QUEUE_SNAPSHOTS,kuvo_peers::WORK_QUEUE_MAIN]}}))).await.unwrap();
+        peer.sender.mail(host(1), lists(at, json!([session("ses_other")]))).await.unwrap();
+        // The other computer is known, reached and told of its lists: nothing else changes after.
+        loop {
+            let (_, location) = request(&record, "GET", "kuvo/sessions/ses_other/location", None, false).await;
+            if location["on"]["id"] == encode(&public(2)) { break }
+            time::sleep(Duration::from_millis(50)).await;
+        }
+        let route = "kuvo/work-queue/events?owner=all&counts=1&owners=claude-code";
+        get_after_loading(&record, "kuvo/work-queue?owner=all&counts=1", true, "The Work Queue is still starting.").await;
+        let (status, mut line) = request_start(&record, "GET", route, None, true).await;
+        assert_eq!(status, 200);
+        assert_eq!(next_line(&mut line).await["items"], json!([]));
+        // (Whatever its start still brings has come.)
+        while time::timeout(Duration::from_secs(3), next_line(&mut line)).await.is_ok() {}
+
+        peer.sender.mail(host(1), lists(at + 1, json!([session("ses_far"), session("ses_other")]))).await.unwrap();
+        let shown = time::timeout(Duration::from_secs(10), next_line(&mut line)).await.expect("the open list was never told");
+        assert_eq!(shown["items"][0]["title"], "Worked on far away", "{shown}");
+        assert_eq!(shown["ownerFilters"], json!([{"kind":"you","id":"usr_you","name":"Your own"},
+            {"kind":"agent","id":"claude-code","name":"Claude Code"}]));
+    }).await.expect("the open list follows whose the item is");
+}
+
 #[tokio::test]
 async fn another_computers_session_is_in_the_first_state_after_restart_and_stays_visible_away() {
     const ACTIVE: &str = "ses_active";
@@ -918,6 +969,7 @@ async fn another_computers_chats_and_pinned_are_named_and_cut_here() {
             sessions.insert(format!("ses_chat{n}"), chat(n * 10, json!({"title":format!("Chat {n}")})));
         }
         sessions.insert("ses_chat7".into(), chat(70, json!({})));
+        sessions.insert("ses_chat1".into(), chat(10, json!({"title":"Chat 1","line":["ses_chat7"]})));
         sessions.insert("ses_kept".into(), chat(1, json!({"title":"Kept at hand","pinned":true})));
         sessions.insert("ses_away".into(), chat(99, json!({"title":"Put away","archived":true})));
         sessions.insert("ses_work".into(), row(json!({
@@ -964,6 +1016,15 @@ async fn another_computers_chats_and_pinned_are_named_and_cut_here() {
         let (status, own) = request(&record, "GET", &more("s5000.0"), None, false).await;
         assert_eq!(status, 200);
         assert_eq!(own["total"], 0);
+        // For an app that draws what a session started under it, that one is only there.
+        let (status, mut under) = request_start(&record, "GET", "kuvo/setup/sessions/list/events?started=under&changes=rows", None, false).await;
+        assert_eq!(status, 200);
+        let under = next_line(&mut under).await;
+        assert_eq!(under["sessions"]["ses_chat7"]["subSessions"], json!(["ses_chat1"]));
+        assert_eq!((&under["chats"]["total"], &under["chats"]["more"]), (&json!(7), &json!({"cursor":"u5000.0","count":1})));
+        let (status, all) = request(&record, "GET", &more("u5000.0"), None, false).await;
+        assert_eq!(status, 200);
+        assert_eq!(all["sessions"], json!(["ses_kept","ses_chat7","ses_chat6","ses_chat5","ses_chat4","ses_chat3","ses_chat2"]));
 
         // One given a title there and two archived: named as it is now, and nothing more to show.
         let mut local = kuvo_peers::lists::Local::load(&b.join("run"));
@@ -2830,6 +2891,90 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
 }
 
 #[tokio::test]
+async fn an_unreadable_conversation_is_distinct_from_an_absent_one() {
+    time::timeout(Duration::from_secs(60), async {
+        let home = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        let _relay = run_relay(listener);
+        fixture(home.path(), &url, 1, Some(2));
+        fixture(other.path(), &url, 2, Some(1));
+        write(home.path(), "run/lists/sessions.json", json!({
+            "epoch":"here","seq":1,"floor":0,"gone":{},"projects":{},"sessions":{},
+        }));
+        seed_read_session(home.path(), "ses_readable", None, "/scratch", None);
+        write(home.path(), "agents/sessions/ses_unreadable/session.json", json!("broken"));
+        let path = home.path().join("data/opencode");
+        fs::create_dir_all(&path).unwrap();
+        let db = rusqlite::Connection::open(path.join("opencode.db")).unwrap();
+        db.execute_batch(include_str!("../../../test/fixtures/rehome/engine-2.2.6.sql")).unwrap();
+        db.execute_batch("INSERT INTO session_v2 (id, project_id, slug, directory, title, version, time_created, time_updated)
+            VALUES ('ses_oldbroken', '@ROOT@', 'broken', x'ff', 'Broken', '2.2.6', 10, 20)").unwrap();
+        drop(db);
+        write(other.path(), "run/lists/sessions.json", json!({
+            "epoch":"other","seq":1,"floor":0,"gone":{},"projects":{},"sessions":{},
+        }));
+        seed_read_session(other.path(), "ses_other", None, "/scratch", None);
+        let (_child, record) = start(home.path()).await;
+        let (status, mut rows) = request_start(&record, "GET", "kuvo/setup/sessions/list/events", None, false).await;
+        assert_eq!(status, 200);
+        loop {
+            let line = next_line(&mut rows).await;
+            if line["sessions"]["ses_readable"].is_object() && line.get("pending").is_none() {
+                break;
+            }
+        }
+        let key = encode(&public(1));
+        for id in ["ses_unreadable", "ses_oldbroken"] {
+            write(other.path(), &format!("run/peers/{key}/conversations/{id}.json"),
+                json!({"at":system_clock(),"data":[{"id":"msg_kept"}]}));
+        }
+        let (_second, app) = start(other.path()).await;
+        let (status, mut rows) = request_start(&app, "GET", "kuvo/setup/sessions/list/events", None, true).await;
+        assert_eq!(status, 200);
+        loop {
+            let line = next_line(&mut rows).await;
+            if line["sessions"]["ses_other"].is_object() && line["sessions"]["ses_readable"]["on"]["id"] == key
+                && line.get("pending").is_none() { break; }
+        }
+        for (id, expected) in [("ses_absent", 404), ("ses_unreadable", 503), ("ses_oldbroken", 503)] {
+            for path in [
+                format!("kuvo/sessions/{id}/location"),
+                format!("kuvo/sessions/{id}/open"),
+            ] {
+                let (code, reply) = request(&record, "GET", &path, None, true).await;
+                assert_eq!(code, expected, "{path}: {reply}");
+            }
+            for path in [
+                format!("kuvo/peer-session/{key}/{id}/location"),
+                format!("kuvo/peer-session/{key}/{id}/session"),
+                format!("kuvo/peer-session/{key}/{id}/messages?cursor=msg_before"),
+                format!("kuvo/sessions/{id}/location?computer={key}"),
+            ] {
+                let (code, reply) = request(&app, "GET", &path, None, true).await;
+                assert_eq!(code, expected, "{path}: {reply}");
+            }
+            // A 503 from the owner keeps the newest page available as a last copy.
+            // Only a confirmed 404 lets the reader discard it.
+            for path in [
+                format!("kuvo/peer-session/{key}/{id}/messages"),
+                format!("kuvo/sessions/{id}/open?computer={key}"),
+            ] {
+                let (code, reply) = request(&app, "GET", &path, None, true).await;
+                if expected == 404 {
+                    assert_eq!(code, 404, "{path}: {reply}");
+                } else {
+                    assert_eq!(code, 200, "{path}: {reply}");
+                    assert_eq!(reply["away"]["computer"]["id"], key, "{path}: {reply}");
+                    assert_eq!(reply["data"], json!([{"id":"msg_kept"}]));
+                }
+            }
+        }
+    }).await.expect("the local inventory was read");
+}
+
+#[tokio::test]
 async fn a_restarting_release_keeps_its_session_actions_and_cannot_be_chosen_for_a_start() {
     // (As a TypeScript computer says it: its setup update's state.)
     a_restarting_peer(json!({"fleetUpdate":{"state":"ready"}}), true).await;
@@ -2905,8 +3050,8 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
 
         let (status, mut rows) = request_start(&record, "GET", "kuvo/setup/sessions/list/events", None, false).await;
         assert_eq!(status, 200);
-        let first = next_line(&mut rows).await;
-        assert_eq!(first["sessions"][SESSION]["on"], json!({
+        let mut sidebar = next_line(&mut rows).await;
+        assert_eq!(sidebar["sessions"][SESSION]["on"], json!({
             "id":key,"name":"Computer 6","away":false,"updating":true,"actions":["open","manage"],
         }));
 
@@ -2938,6 +3083,11 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
         let (status, announced) = request(&record, "GET", &location("ses_onlyAnnouncement"), None, false).await;
         assert_eq!(status, 200);
         assert_eq!(announced["on"]["id"], key);
+        // The saved list can lack conversations made since the checkpoint. Wait for
+        // the title that only the live read has before checking a negative lookup.
+        while sidebar["sessions"]["ses_here"]["title"] != "Conversation" || sidebar.get("pending").is_some() {
+            sidebar = next_line(&mut rows).await;
+        }
         // The box reads the agents' store without starting a runtime. An ID
         // that neither computer owns is absent, not waiting for an engine.
         assert_eq!(request(&record, "GET", &location("ses_absent"), None, false).await, (404, json!({
@@ -3065,6 +3215,8 @@ mod work {
                     Tool::ListSessions => LIST,
                     Tool::StopSession => STOPPED,
                     Tool::CompactSession => "Summarizing Billing",
+                    Tool::SwitchModel => "Switched Billing",
+                    Tool::ResumeSession => "Resumed Billing",
                     Tool::AnswerAsk if call.request.args["decision"] == "allow" => "Allowed",
                     Tool::AnswerAsk => "Denied",
                     _ => unreachable!(),
@@ -3616,6 +3768,10 @@ mod work {
                 .text,
                 "Summarizing Billing"
             );
+            let switch = request(Tool::SwitchModel, json!({"session":BILLING, "model":"claude-code/opus"}));
+            assert_eq!(answer(&a_work, switch).await.text, "Switched Billing");
+            let resume = request(Tool::ResumeSession, json!({"session":BILLING}));
+            assert_eq!(answer(&a_work, resume).await.text, "Resumed Billing");
             let foreign = answer(
                 &a_work,
                 request(Tool::StopSession, json!({"session":OTHER})),
@@ -3690,7 +3846,7 @@ mod work {
             );
             engine_b.ask_first.store(false, Ordering::Relaxed);
             assert_eq!(answer(&a_work, allow()).await.text, "Allowed");
-            assert_eq!(fs::read_dir(&engine_b.effects).unwrap().count(), 5);
+            assert_eq!(fs::read_dir(&engine_b.effects).unwrap().count(), 7);
         })
         .await
         .unwrap();
@@ -4160,7 +4316,7 @@ fn seed_read_session(
 }
 
 #[tokio::test]
-async fn delegated_replies_are_unread_only_when_followed_or_asking_on_both_computers() {
+async fn another_agents_sessions_are_unread_only_when_they_ask_or_answer_you_on_both_computers() {
     time::timeout(Duration::from_secs(75), async {
         let root = tempfile::tempdir().unwrap();
         let a = root.path().join("a");
@@ -4170,7 +4326,7 @@ async fn delegated_replies_are_unread_only_when_followed_or_asking_on_both_compu
         let _relay = run_relay(listener);
         fixture(&a, &url, 1, Some(2));
         fixture(&b, &url, 2, Some(1));
-        let ids = ["ses_mine", "ses_by_bot", "ses_by_session", "ses_asking", "ses_opened", "ses_written", "ses_helper"];
+        let ids = ["ses_mine", "ses_by_bot", "ses_by_session", "ses_asking", "ses_opened", "ses_marked", "ses_written", "ses_helper"];
         for id in ids {
             if id == "ses_helper" {
                 seed_read_session(&b, id, Some("ses_by_bot"), "/scratch/project", None);
@@ -4185,26 +4341,35 @@ async fn delegated_replies_are_unread_only_when_followed_or_asking_on_both_compu
             } else {
                 json!({"startedBy":"ses_lead","by":{"bot":"bot_lead","name":"Lead"},"wake":["finished"]})
             };
-            if matches!(id, "ses_opened" | "ses_asking") {
+            // Marked as followed by a release before.
+            if id == "ses_marked" {
+                header["userFollows"] = json!(true);
+            }
+            if matches!(id, "ses_opened" | "ses_asking" | "ses_written") {
                 header["time"].as_object_mut().unwrap().remove("idle");
             }
             write(&b, &path, header);
         }
         let store = kuvo_agents::session_store::SessionStore::new(b.join("agents/sessions"));
-        for (id, text) in [("ses_by_bot", "[Message from Lead · ses_lead] Check"), ("ses_written", "Check")] {
+        let turn = async |id: &str, at: u64, text: &str| {
             assert!(store.write_messages(id, vec![
-                json!({"type":"user","id":"msg_task","time":{"created":12},"text":text}),
-                json!({"type":"idle","id":"msg_done","time":{"created":20},"outcome":"succeeded"}),
+                json!({"type":"user","id":format!("msg_{at}"),"time":{"created":at - 1},"text":text}),
+                json!({"type":"idle","id":format!("msg_{at}_end"),"time":{"created":at},"outcome":"succeeded"}),
             ]).await.unwrap());
-        }
-        // Open before the first turn ends. The next reply must still count after a restart.
+            let path = format!("agents/sessions/{id}/session.json");
+            let mut header = read(&b, &path);
+            header["time"]["idle"] = json!(at);
+            write(&b, &path, header);
+        };
+        turn("ses_by_bot", 20, "[Message from Lead · ses_lead] Check").await;
+        // You write in it, it answers, then its starter has another turn of it.
+        turn("ses_written", 20, "Check").await;
+        turn("ses_written", 30, "[Message from Lead · ses_lead] Carry on").await;
+        // Opened before its first turn ends, then across a restart.
         let (mut process, owner) = start(&b).await;
         assert_eq!(request(&owner, "POST", "kuvo/sessions/ses_opened/read", Some(json!({})), true).await.0, 200);
         process.kill().await.unwrap();
-        let path = "agents/sessions/ses_opened/session.json";
-        let mut opened = read(&b, path);
-        opened["time"]["idle"] = json!(20);
-        write(&b, path, opened);
+        turn("ses_opened", 20, "[Message from Lead · ses_lead] Check").await;
         write(&b, "run/vault-asks.json", json!({"version":1,"entries":[{"question":{
             "id":"q_abcdefghij","at":25,"kind":"item","session":"ses_asking","bot":"bot_lead","always":false
         }}]}));
@@ -4221,17 +4386,17 @@ async fn delegated_replies_are_unread_only_when_followed_or_asking_on_both_compu
                     rows.extend(changes.iter().map(|(id, row)| (id.clone(), row.clone())));
                 }
                 if !ids.iter().all(|id| rows.contains_key(*id)) || rows["ses_asking"]["asked"] != 25 { continue; }
-                for id in ["ses_by_bot", "ses_by_session", "ses_helper"] {
+                for id in ["ses_by_bot", "ses_by_session", "ses_helper", "ses_opened", "ses_marked"] {
                     assert!(rows[id]["unread"].is_null(), "{route} {id}");
                 }
                 assert_eq!(rows["ses_asking"]["unread"], 25, "{route}");
-                for id in ["ses_mine", "ses_opened", "ses_written"] {
+                for id in ["ses_mine", "ses_written"] {
                     assert_eq!(rows[id]["unread"], 20, "{route} {id}");
                 }
                 let mut targets = state["unreadSessions"].as_array().unwrap().iter()
                     .map(|row| row["session"].as_str().unwrap()).collect::<Vec<_>>();
                 targets.sort_unstable();
-                assert_eq!(targets, ["ses_asking", "ses_mine", "ses_opened", "ses_written"], "{route}");
+                assert_eq!(targets, ["ses_asking", "ses_mine", "ses_written"], "{route}");
                 break;
             }
         }
@@ -5649,7 +5814,9 @@ async fn a_member_left_at_a_restarted_mains_count_follows_it(restarted: Restarte
         let (_b_process, b) = start(&member).await;
         shown_on(b.clone(), "Missed changes").await;
         let (_a_process, a) = start(&main).await;
-        shown_on(b.clone(), expected).await;
+        // (Though it may have asked just before the main counted on, not only when the main says a
+        // minute later where it is.)
+        time::timeout(Duration::from_secs(40), shown_on(b.clone(), expected)).await.expect("asked again soon");
         // Past the member's position, once.
         assert_eq!(read(&main, "run/work-queue/main.json")["seq"], left_at + 1);
         assert_eq!(committed_copy_mark(&member).await["seq"], left_at + 1);
@@ -6112,68 +6279,120 @@ async fn ten_changes_at_once_to_a_large_queue_each_take_their_turn() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn projects_lists_large_worktrees_before_checking_them() {
+async fn storage_lists_every_worktree_before_it_knows_their_sizes() {
     let home = tempfile::tempdir().unwrap();
     fixture(home.path(), "", 1, None);
     write(home.path(), "box/kuvo-settings-v1.json", json!({}));
-    let first = home.path().join("trees/tree-0");
-    assert!(Command::new("git").args(["init", "-q"]).arg(&first)
-        .env("HOME", home.path()).env("GIT_CONFIG_NOSYSTEM", "1")
-        .status().await.unwrap().success());
-    fs::write(first.join("draft"), "draft").unwrap();
     let trees = (0..270).map(|n| {
         let root = home.path().join(format!("trees/tree-{n}"));
         fs::create_dir_all(root.join("target")).unwrap();
-        fs::File::create(root.join("target/build")).unwrap().set_len(256 << 20).unwrap();
+        fs::write(root.join("target/build"), vec![0; 10_000 + n]).unwrap();
         json!({"project":home.path(),"root":root,"branch":format!("kuvo/tree-{n}")})
     }).collect::<Vec<_>>();
     write(home.path(), "box/worktrees.json", json!({"formatVersion":1,"worktrees":trees}));
     let (_resident, record) = start(home.path()).await;
-    let (status, mut stream) = request_start(&record, "GET", "kuvo/settings/tabs/projects/events", None, true).await;
-    let tab = next_line(&mut stream).await;
+    let at = time::Instant::now();
+    let (status, mut stream) = request_start(&record, "GET", "kuvo/settings/tabs/storage/events", None, true).await;
     assert_eq!(status, 200);
-    let page = &tab["sections"][1];
-    assert_eq!(page["id"], "worktrees");
-    assert_ne!(page["timedOut"], true);
-    let rows = &page["groups"][1]["rows"];
-    assert_eq!(rows[0]["kind"], "status");
-    let items = rows[1]["items"].as_array().unwrap();
-    assert_eq!(items.len(), trees.len());
-    assert!(items.iter().all(|item| item["kind"] == "status"));
-    let checked = time::timeout(Duration::from_secs(120), async {
+    let row = |tab: &Value, id: &str| {
+        tab["sections"][0]["groups"].as_array().unwrap().iter()
+            .flat_map(|group| group["rows"].as_array().unwrap())
+            .find(|row| row["id"] == id).cloned().unwrap_or_default()
+    };
+    let items = |tab: &Value| row(tab, "worktrees-in-use")["pick"]["items"].as_array().unwrap().clone();
+    let first = next_line(&mut stream).await;
+    eprintln!("First Storage event with 270 worktrees in {:?}", at.elapsed());
+    assert_ne!(first["sections"][0]["timedOut"], true);
+    assert_eq!(items(&first).len(), trees.len());
+    assert_eq!(row(&first, "worktrees-done")["state"], "going");
+    // Nothing is known to have been worked on in them, so none can go from here.
+    assert!(items(&first).iter().all(|item| item["can"]["why"].is_string()));
+    let measured = time::timeout(Duration::from_secs(120), async {
         loop {
-            let page = next_line(&mut stream).await;
-            let rows = &page["sections"][1]["groups"][1]["rows"];
-            if rows[1]["items"][0]["kind"] == "actions" {
-                assert_eq!(rows[0]["kind"], "status");
-                assert_eq!(rows[0]["tone"], "warning");
-                break rows[1]["items"].clone();
+            let tab = next_line(&mut stream).await;
+            if row(&tab, "worktrees-done")["state"] == "going" { continue; }
+            let items = items(&tab);
+            if items.iter().all(|item| item["value"].as_u64().is_some_and(|bytes| bytes >= 10_000)) { break items; }
+        }
+    }).await.unwrap();
+    assert_eq!(measured.len(), trees.len());
+    assert!(measured.iter().all(|item| item["can"]["why"].is_string()));
+}
+
+#[tokio::test]
+async fn storage_accepts_a_checked_pick_while_checking_a_new_worktree() {
+    let home = tempfile::tempdir().unwrap();
+    fixture(home.path(), "", 1, None);
+    let tree = |name: &str| {
+        let root = home.path().join("trees").join(name);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("work"), b"keep").unwrap();
+        json!({"project":home.path(),"root":root,"branch":format!("kuvo/{name}")})
+    };
+    let one = tree("one");
+    write(home.path(), "box/worktrees.json", json!({"formatVersion":1,"worktrees":[one]}));
+    seed_read_session(home.path(), "ses_one", None, one["root"].as_str().unwrap(), None);
+    let path = "agents/sessions/ses_one/session.json";
+    let mut header = read(home.path(), path);
+    header["time"]["activity"] = json!(system_clock());
+    write(home.path(), path, header);
+    let (_resident, record) = start(home.path()).await;
+    let (status, mut stream) = request_start(&record, "GET", "kuvo/settings/tabs/storage/events", None, true).await;
+    assert_eq!(status, 200);
+    let picked = time::timeout(Duration::from_secs(60), async {
+        loop {
+            let tab = next_line(&mut stream).await;
+            let row = tab["sections"][0]["groups"].as_array().unwrap().iter()
+                .flat_map(|group| group["rows"].as_array().unwrap())
+                .find(|row| row["id"] == "worktrees-in-use").unwrap();
+            let item = &row["pick"]["items"][0];
+            if item["can"] == true {
+                break json!({"was":row["revision"],"values":{"trees":[item["id"]]}});
             }
         }
-    }).await.unwrap();
-    assert_eq!(checked[0]["value"]["uncommitted"], true);
-    assert_eq!(checked.as_array().unwrap().len(), trees.len());
-    for (first, checked) in items.iter().zip(checked.as_array().unwrap()) {
-        assert_eq!(first["id"], checked["id"]);
-        assert_eq!(checked["actions"][0]["id"], "remove");
-    }
+    }).await.expect("a recently used worktree can be picked");
     drop(stream);
-    // A changed list starts new checks, including when opened through Storage.
-    write(home.path(), "box/worktrees.json", json!({"formatVersion":1,"worktrees":&trees[..269]}));
-    let (_, mut storage) = request_start(&record, "GET", "kuvo/settings/tabs/storage/events", None, true).await;
-    let row = |storage: Value| storage["sections"][0]["groups"].as_array().unwrap().iter()
-        .flat_map(|group| group["rows"].as_array().unwrap())
-        .find(|row| row["id"] == "worktrees-safe").unwrap().clone();
-    let pending = row(next_line(&mut storage).await);
-    assert_eq!(pending["kind"], "status");
-    assert!(pending.get("tone").is_none());
-    time::timeout(Duration::from_secs(120), async {
+    // The action reads the page again. The new worktree needs checking then,
+    // but the first one's pick still stands and gets a fresh safety check.
+    write(home.path(), "box/worktrees.json", json!({"formatVersion":1,"worktrees":[tree("two"),one]}));
+    let (status, reply) = request(&record, "POST", "kuvo/settings/storage/worktrees-in-use/put-away", Some(picked), true).await;
+    assert_eq!(status, 200, "{reply}");
+}
+
+#[tokio::test]
+async fn storage_keeps_worktrees_when_a_session_cannot_be_read() {
+    let home = tempfile::tempdir().unwrap();
+    fixture(home.path(), "", 1, None);
+    let root = home.path().join("trees/project");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("work"), b"keep").unwrap();
+    write(home.path(), "box/worktrees.json", json!({"formatVersion":1,"worktrees":[
+        {"project":home.path(),"root":root,"branch":"kuvo/project"}
+    ]}));
+    seed_read_session(home.path(), "ses_old", None, root.to_str().unwrap(), None);
+    write(home.path(), "agents/sessions/ses_unreadable/session.json", json!("broken"));
+    let (_resident, record) = start(home.path()).await;
+    let (code, mut stream) = request_start(&record, "GET", "kuvo/settings/tabs/storage/events", None, true).await;
+    assert_eq!(code, 200);
+    time::timeout(Duration::from_secs(60), async {
         loop {
-            let checked = row(next_line(&mut storage).await);
-            assert_eq!(checked["kind"], "status");
-            if checked["tone"] == "warning" { break; }
+            let tab = next_line(&mut stream).await;
+            let rows = tab["sections"][0]["groups"].as_array().unwrap().iter()
+                .flat_map(|group| group["rows"].as_array().unwrap()).collect::<Vec<_>>();
+            let work = rows.iter().find(|row| row["id"] == "worktrees-in-use").expect("worktree stays listed");
+            let items = work["pick"]["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1);
+            assert!(items[0]["can"]["why"].is_string());
+            let done = rows.iter().find(|row| row["id"] == "worktrees-done");
+            assert!(done.is_none_or(|row| row.get("actions").is_none()));
+            if done.is_none_or(|row| row["state"] != "going") {
+                let (status, _) = request(&record, "POST", "kuvo/settings/storage/worktrees-in-use/put-away",
+                    Some(json!({"was":work["revision"],"values":{"trees":[items[0]["id"]]}})), true).await;
+                assert_eq!(status, 403);
+                break;
+            }
         }
-    }).await.unwrap();
+    }).await.expect("the check reported that the sessions could not be read");
 }
 
 #[tokio::test]

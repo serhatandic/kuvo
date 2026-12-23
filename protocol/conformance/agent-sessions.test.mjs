@@ -125,7 +125,7 @@ test("a saved agent conversation's menu, rename, pin, archive and delete",
     });
   });
 
-test("Storage's Clean Up deletes sessions not used for its age but never a pinned one, and empties the logs",
+test("Storage deletes sessions not used for the age picked, with their size, but never a pinned one",
   { timeout: 60000 }, t => {
     const now = Date.now();
     const seed = (home, id, updated, metadata = {}) => {
@@ -140,12 +140,13 @@ test("Storage's Clean Up deletes sessions not used for its age but never a pinne
       write(path.join(folder, "messages.json"), "[]");
     };
     const old = now - 200 * 86_400_000;
+    const older = now - 400 * 86_400_000;
     return withAgentFixture(t, home => {
       seed(home, "ses_cleanOld", old);
+      seed(home, "ses_cleanOldest", older);
       seed(home, "ses_cleanPinned", old, { "kuvo.pinned": true });
       seed(home, "ses_cleanRecent", now - 86_400_000);
-      write(path.join(home, "run", "test-clean.log"), "a line\n".repeat(100));
-      write(path.join(home, "run", "test-clean.log.previous"), "an older line\n");
+      write(path.join(home, "agents", "sessions", "ses_cleanOldest", "kept"), Buffer.alloc(400000, 3));
     }, async (listener, home) => {
       const app = { "x-kuvo-from": "app" };
       const ask = (method, route, body) => request(listener, method, route, body, app, 30000);
@@ -157,73 +158,24 @@ test("Storage's Clean Up deletes sessions not used for its age but never a pinne
       };
       const cleaning = await until(async () => {
         const old = row(await page(), "old-sessions");
-        return old?.value?.length && old;
-      }, "Storage didn't list the old session.");
-      assert.deepEqual(cleaning.value.map(each => each.id), ["ses_cleanOld"]);
-      assert.equal(cleaning.actions[0].confirm.button, "Delete");
-      assert.match(cleaning.actions[0].confirm.body, /Pinned sessions, bots’ sessions, ones at work and the files in your projects stay\.$/);
-      const cleaned = await ask("POST", `kuvo/settings/storage/${cleaning.id}/clean-up`, { was: cleaning.revision });
-      assert.equal(cleaned.status, 200, cleaned.text);
-      const kept = id => existsSync(path.join(home, "agents", "sessions", id));
-      assert.deepEqual(["ses_cleanOld", "ses_cleanPinned", "ses_cleanRecent"].map(kept), [false, true, true]);
-      // A longer age: nothing's that old.
-      const age = row(await page(), "older-than");
-      assert.equal((await ask("PATCH", "kuvo/settings/storage", { row: age.id, was: age.revision, value: "365" })).status, 200);
-      assert.match(row(await page(), "old-sessions").title, /^No sessions older than a year$/);
-      // Logs: emptied where they're written, an older one gone.
-      const logs = row(await page(), "logs");
-      assert.ok(logs.value > 0, JSON.stringify(logs));
-      const deleted = await ask("POST", `kuvo/settings/storage/${logs.id}/delete`, { was: logs.revision });
-      assert.equal(deleted.status, 200, deleted.text);
-      assert.equal(readFileSync(path.join(home, "run", "test-clean.log"), "utf8"), "");
-      assert.equal(existsSync(path.join(home, "run", "test-clean.log.previous")), false);
-    });
-  });
-
-test("Storage's Clean Up deletes the archived sessions with their size, and leaves the rest",
-  { timeout: 60000 }, t => {
-    const now = Date.now();
-    const seed = (home, id, metadata = {}, bytes = 0) => {
-      const folder = path.join(home, "agents", "sessions", id);
-      mkdirSync(folder, { recursive: true });
-      write(path.join(folder, "session.json"), JSON.stringify({
-        id, projectID: "golden", agent: "build", model: { providerID: "codex-cli", id: "stand-in" },
-        location: { directory: home }, time: { created: now, updated: now, activity: now, idle: now },
-        outcome: "succeeded", title: id, cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-        metadata: { kuvoAgent: "codex", kuvo: { messages: "kept", approval: "askFirst" }, ...metadata },
-      }));
-      write(path.join(folder, "messages.json"), "[]");
-      if (bytes) write(path.join(folder, "kept"), Buffer.alloc(bytes, 3));
-    };
-    return withAgentFixture(t, home => {
-      seed(home, "ses_archivedOne", { "kuvo.archived": true }, 400000);
-      seed(home, "ses_archivedTwo", { "kuvo.archived": true }, 200000);
-      seed(home, "ses_open");
-    }, async (listener, home) => {
-      const app = { "x-kuvo-from": "app" };
-      const ask = (method, route, body) => request(listener, method, route, body, app, 30000);
-      const row = (page, id) => page.groups.flatMap(group => group.rows).find(row => row.id === id);
-      const page = async () => {
-        const answer = await ask("GET", "kuvo/settings/storage");
-        assert.equal(answer.status, 200, answer.text);
-        return answer.json;
-      };
-      const archived = await until(async () => {
-        const shown = row(await page(), "archived-sessions");
-        return shown?.value?.length === 2 && /^[\d.]+ KB$/.test(shown.aside ?? "") && shown;
-      }, "Storage didn't measure the archived sessions.");
-      assert.equal(archived.title, "2 archived sessions");
-      assert.ok(Number.parseFloat(archived.aside) >= 600, archived.aside);
-      // Asked first in the words deleting them has everywhere.
-      assert.deepEqual(archived.actions[0].confirm, { title: "Delete 2 sessions?",
-        body: "Their messages and undo snapshots go too. This can’t be undone.", button: "Delete" });
-      const deleted = await ask("POST", `kuvo/settings/storage/${archived.id}/delete-archived`, { was: archived.revision });
-      assert.equal(deleted.status, 200, deleted.text);
-      const kept = id => existsSync(path.join(home, "agents", "sessions", id));
-      assert.deepEqual(["ses_archivedOne", "ses_archivedTwo", "ses_open"].map(kept), [false, false, true]);
-      const after = row(await page(), "archived-sessions");
-      assert.equal(after.title, "No archived sessions");
-      assert.equal(after.actions[0].can.why, "None now.");
+        return old?.value?.length === 2 && /^[\d.]+ KB$/.test(old.aside ?? "") && old;
+      }, "Storage didn't list and measure the old sessions.");
+      assert.equal(cleaning.title, "2 sessions not used for 30 days");
+      assert.ok(Number.parseFloat(cleaning.aside) >= 400, cleaning.aside);
+      const { form } = cleaning.actions[0];
+      assert.match(form.line, /Pinned sessions and bots’ sessions stay\.$/);
+      assert.deepEqual(form.fields[0].choices.map(each => [each.id, each.submit]), [["30", "Delete 2 Sessions"], ["90", "Delete 2 Sessions"], ["365", "Delete 1 Session"]]);
+      const remove = (row, days) => ask("POST", "kuvo/settings/storage/old-sessions/delete", { was: row.actions[0].form.revision, values: { days } });
+      const kept = () => ["ses_cleanOld", "ses_cleanOldest", "ses_cleanPinned", "ses_cleanRecent"].map(id => existsSync(path.join(home, "agents", "sessions", id)));
+      const oldest = await remove(cleaning, "365");
+      assert.equal(oldest.status, 200, oldest.text);
+      assert.deepEqual(kept(), [true, false, true, true]);
+      const rest = await until(async () => {
+        const old = row(await page(), "old-sessions");
+        return old?.value?.length === 1 && old;
+      }, "Storage still lists the deleted session.");
+      assert.equal((await remove(rest, "30")).status, 200);
+      assert.deepEqual(kept(), [false, false, true, true]);
     });
   });
 

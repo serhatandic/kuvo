@@ -417,6 +417,15 @@ async fn pending(root: &Path) -> io::Result<Vec<(Saved, Operation)>> {
 }
 
 impl Engine {
+    /// How many messages wait here for each computer, by its key.
+    pub async fn waiting_messages(&self) -> HashMap<String, usize> {
+        let mut waiting = HashMap::new();
+        for (_, operation) in pending(&self.home.join("run/owned-data")).await.unwrap_or_default() {
+            *waiting.entry(operation.owner).or_default() += 1;
+        }
+        waiting
+    }
+
     /// Unsettled delivery work must be flushed or handed to its owner before sleeping.
     pub async fn rental_delivery_pending(&self) -> bool {
         pending_with_retry(&self.home.join("run/owned-data"))

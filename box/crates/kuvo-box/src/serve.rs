@@ -74,6 +74,8 @@ pub async fn run(
         return Ok(());
     };
     owner.0 = resident.keep_lock();
+    let generation = resident.record().generation;
+    kuvo_keeper::note_startup(home, generation, "Settling what an earlier box left");
     // The resident it replaced may have been killed mid-stop: what that one left is settled now,
     // before anything here reads it.
     let home_for_recovery = home.to_owned();
@@ -86,7 +88,6 @@ pub async fn run(
     let analytics = analytics::start(home);
     stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];
-    let generation = resident.record().generation;
     stamp("Tidying saved projects");
     kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
     tidy_projects(home).await;
@@ -130,7 +131,7 @@ pub async fn run(
     stamp("Opening the setup and link");
     kuvo_keeper::note_startup(home, generation, "Opening the setup and link");
     let prepared =
-        kuvo_setup::SetupRuntime::prepare(home, name.clone(), kind == ComputerKind::Mac, relay)
+        kuvo_setup::SetupRuntime::prepare_with_queue(home, name.clone(), kind == ComputerKind::Mac, relay, kuvo_work::queue::highest_number)
             .await?;
     #[cfg(target_os = "macos")]
     let authenticated_helper = prepared.has_mac_identity();
@@ -413,6 +414,13 @@ pub async fn run(
     );
     // (Swept once the box answers: it reads every conversation, seconds with thousands of them.)
     let attachments_engine = engine.clone();
+    let messages_waiting: kuvo_peers::routes::WaitingRead = {
+        let engine = engine.clone();
+        std::sync::Arc::new(move || {
+            let engine = engine.clone();
+            Box::pin(async move { engine.waiting_messages().await })
+        })
+    };
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
@@ -453,7 +461,7 @@ pub async fn run(
         peers
             .follow_notice_asks(
                 runs.notice_requests()
-                    .with_more(super::vault_asks::live_requests(&vault, &work_asks))
+                    .with_more(super::vault_asks::live_requests(&vault, &work_asks, &proposals))
                     .with_unreadable(vault.requests_unreadable()),
             )
             .await?;
@@ -573,8 +581,8 @@ pub async fn run(
         });
     }
     let pages = peers.reader();
-    let sessions = engine.register_with_merged_pages(&mut routes, move |project, shown, step| {
-        kuvo_peers::routes::merged_project_page(&pages, project, shown, step)
+    let sessions = engine.register_with_merged_pages(&mut routes, move |project, shown, step, under| {
+        kuvo_peers::routes::merged_project_page(&pages, project, shown, step, under)
     });
     if let Some(inventory) = agent_reads {
         agents::sessions::register_reads(inventory, sessions.clone(), engine.clone(), &mut routes);
@@ -691,6 +699,7 @@ pub async fn run(
     });
     setup_routes.register_management(&mut routes, Some(work_queue.record_edits()));
     setup.handle().register_ssh(&mut routes, home);
+    let worktrees = kuvo_services::git::Worktrees::new(engine.clone(), home.to_owned());
     let archives = kuvo_services::settings::register(
         &mut routes,
         home.to_owned(),
@@ -704,6 +713,7 @@ pub async fn run(
         sessions.clone(),
         agent_settings_feed.clone(),
         work_queue.archive_forward(),
+        worktrees.clone(),
     );
     let auto_archive = tokio::spawn({
         let engine = engine.clone();
@@ -753,6 +763,7 @@ pub async fn run(
         home: account.clone(),
         box_home: home.to_owned(),
         platform: kuvo_os::platform::Platform::current(),
+        worktrees: Some(worktrees.clone()),
     };
     kuvo_services::files::register(&mut routes, places.clone(), sessions.clone());
     kuvo_work::session_mentions::register(
@@ -766,6 +777,7 @@ pub async fn run(
         account.clone(),
         peers.reader(),
         memory.clone(),
+        worktrees,
     );
     let library_reader = library_artifacts.clone();
     let marketplace_reader = Arc::new(std::sync::OnceLock::<Arc<kuvo_services::marketplace::routes::MarketplaceService>>::new());
@@ -801,7 +813,7 @@ pub async fn run(
     if memory_reads.is_some() {
         peers.advertise_conversation_search().await?;
     }
-    let terminals = kuvo_services::terminals::register(&mut routes, home);
+    let terminals = kuvo_services::terminals::register(&mut routes, home, engine.folders().clone());
     kuvo_services::programs::register(&mut routes, account.clone());
     kuvo_services::browser::register(&mut routes, home);
     let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned())?;
@@ -914,6 +926,7 @@ pub async fn run(
         Arc::new(super::bot_setup::BotSetup(setup.handle())),
     );
     bots.set_vault(vault.clone());
+    bots.set_proposals(proposals.clone());
     bots.set_signing_in(signing_in);
     bots.register(&mut routes, Some(resident_marketplace.service.clone()));
     // (Add Agent in the Marketplace makes its bots here.)
@@ -972,15 +985,22 @@ pub async fn run(
     .with_notices(skill_notices)
     .with_background(agent_background.clone())
     .with_limits(limits.clone())
-    .with_work_asks(work_asks)
+    .with_work_asks(work_asks.clone())
     .with_proposals(proposals.clone(), resident_marketplace.service.clone())
+    .with_suggestions(usage_settings.clone())
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
+    work.propose_bots();
+    let agent_settings = archives.for_agents();
+    agent_settings.register(&proposals);
+    work.attach_agent_settings(agent_settings.clone());
     bots.set_notices(work.notices.clone());
     // (A bot's Vault ask is told as the agents' asks are, and leaves the bell as they do.)
     let _vault_news = work.follow_vault_asks(vault.session_waiting());
     let _work_news = work.follow_work_asks();
+    let _offer_news = work.follow_offers();
     let _work_answers = work.answer_work_asks();
+    let _asks_end = super::vault_asks::end_with_conversations(engine.clone(), vault.clone(), work_asks.clone(), proposals.clone());
     if let Some(native) = browser_tools.as_ref() {
         native.set_bots(Arc::new(work.clone()));
         native.set_approval(Arc::new(work.clone()));
@@ -1024,7 +1044,7 @@ pub async fn run(
     }
     if let Some((open, store)) = group_chat_sessions {
         let service = open(home, &peers, &work, &work_queue, store, engine.clone()).await;
-        kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id);
+        kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id, Some(Arc::new(engine.clone())));
     }
     let groups = if let Some(source) = engine.agent_source() {
         let voices = Arc::new(kuvo_work::groups::voice::Voices::new(
@@ -1381,6 +1401,7 @@ pub async fn run(
             move || limits.computer_services()
         }, computers_changes)),
         rental_read,
+        Some(messages_waiting),
     );
     peers.register_bell(&mut routes);
     peers.register_moves(&mut routes, engine.clone());
@@ -1469,6 +1490,7 @@ pub async fn run(
             &serde_json::to_vec(&dispatcher.route_inventory())?,
         )?;
     }
+    agent_settings.attach(&dispatcher);
     if let Some(browser_tools) = browser_tools {
         browser_tools.attach(&dispatcher);
     }
@@ -1628,6 +1650,7 @@ pub async fn run(
     }
     stamp("Serving local health requests");
     kuvo_keeper::note_startup(home, generation, "Serving local health requests");
+    kuvo_keeper::note_serving(home, generation);
     let queue_stop = tokio_util::sync::CancellationToken::new();
     let queue_load = work_queue.load(queue_stop.clone());
     let attachments_swept = tokio::spawn(async move {

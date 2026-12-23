@@ -1,7 +1,7 @@
 //! Presentation of saved items. The owner supplies both the suggestion and
 //! the available decisions. Picking a row never grants access by itself.
 use super::*;
-use kuvo_ui::{PickerItem, SearchField};
+use kuvo_ui::{AskFrame, PickerItem, SearchField};
 
 #[derive(Default)]
 pub(super) enum Saved {
@@ -13,8 +13,11 @@ pub(super) enum Saved {
 }
 
 impl Saved {
-    pub(super) fn searching(&self) -> bool {
-        matches!(self, Self::Search { .. })
+    pub(super) fn search(&self) -> Option<&Entity<TextField>> {
+        match self {
+            Self::Search { search, .. } => Some(search),
+            _ => None,
+        }
     }
 
     fn selected<'a>(&'a self, vault: &'a Vault) -> Option<&'a str> {
@@ -55,39 +58,42 @@ impl AskCard {
                 this.presentation = this.presentation.wrapping_add(1);
                 this.quiet_since = Some(cx.background_executor().now());
                 this.saved = Saved::Other;
+                this.refocus = true;
             }
             cx.notify();
         });
         self.show_saved(Saved::Search { search, _changes: changes }, window, cx);
     }
 
+    /// Whether it asks for what isn't saved yet, with the fields to give it.
+    pub(super) fn entering(&self) -> bool {
+        let Some(Ask::Vault(vault)) = self.shown() else { return false };
+        self.key.is_some() && self.saved.search().is_none() && self.saved.selected(vault).is_none()
+    }
+
     /// What the agent asks of the vault: an item to use or one it needs, its words, and its
     /// answers (an item it needs, given by name).
-    pub(super) fn vault(&self, vault: &Vault, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn vault(&self, vault: &Vault, window: &Window, cx: &mut Context<Self>) -> AskFrame {
         let c = cx.theme().colors.clone();
         let offer = self.key_offer();
         let entry = self.key.as_ref().zip(offer.as_ref());
         let selected = self.saved.selected(vault).is_some();
+        let mut shown = self.says();
         let title = match &self.saved {
-            Saved::Initial if selected => vault.suggested_title.as_ref().unwrap_or(&vault.title),
+            // (With no Vault on this computer, there are no fields here to add it with.)
+            Saved::Initial if selected || entry.is_some() || offer.is_none() => &shown.title,
             Saved::Search { .. } | Saved::Picked(_) => &vault.title,
             _ => entry.map_or(&vault.title, |(_, offer)| &offer.form.title),
         };
-        let mut parts = vec![self.header(IconName::Shield, title.clone().into(), false, cx)];
-        if let Some(message) = vault.message.as_ref().filter(|message| !message.trim().is_empty()) {
-            parts.push(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(message.clone()).into_any_element());
-        }
-        if let Some(site) = &vault.site {
-            parts.push(div().flex().gap(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child("For").child(div().text_mono(TypeSize::Caption).child(site.clone())).into_any_element());
-        }
-        let mut body = Vec::new();
+        shown.title = title.clone();
+        let mut frame = self.frame(&shown, window, cx);
         // The command it would run with them, its long lines wrapped (nothing to scroll to), folded
         // to its first lines as drawn with a button that shows it whole.
         if let Some(command) = &vault.command {
             let (id, whole) = (vault.id.clone(), self.whole_command.as_deref() == Some(vault.id.as_str()));
             let card = cx.entity().downgrade();
-            body.push(
-                OutputWell::new(SharedString::from(format!("ask-command-{}", vault.id)), command.clone())
+            frame = frame.part(
+                OutputWell::new(SharedString::from(self.named(&format!("ask-command-{}", vault.id))), command.clone())
                     .wrapped(self.command_width.clone())
                     .whole(whole)
                     .on_toggle(move |_, cx| {
@@ -96,41 +102,40 @@ impl AskCard {
                             card.whole_command = (card.whole_command.as_deref() != Some(id.as_str())).then_some(id);
                             cx.notify();
                         }).ok();
-                    })
-                    .into_any_element(),
+                    }),
             );
         }
+        if let Some(site) = &vault.site {
+            frame = frame.part(Self::site(site));
+        }
         if let Saved::Search { search, .. } = &self.saved {
-            parts.push(div().flex().items_center().gap(space::S2)
-                .child(div().min_w_0().flex_1().child(SearchField::new(self.named("ask-search"), search)))
-                .child(Button::new(SharedString::from(self.named("ask-cancel")), "Cancel").size(ButtonSize::Small).ghost()
-                    .on_click(cx.listener(|this, _, window, cx| this.show_saved(Saved::Other, window, cx))))
-                .into_any_element());
-            body.push(self.saved_rows(vault, search.read(cx).text().trim().to_lowercase(), cx));
-        } else {
-            let choices = self.saved.choices(vault);
-            if !selected && let Some((fields, offer)) = entry && let Some(reject) = choices.last() {
-                body.push(fields.draw(&offer.form, &reject.title, self.answering.is_some(), cx));
-            } else {
-                if let Some(note) = &vault.note {
-                    body.push(div().debug_selector({ let note = self.named("ask-note"); move || note }).text_ui(TypeSize::Small).text_color(c.text_muted).child(note.clone()).into_any_element());
-                }
-                if !choices.is_empty() {
-                    body.push(self.choice_rows(&choices, cx));
-                }
-            }
-            if vault.choices.iter().any(|choice| choice.item.is_some()) {
-                body.push(self.saved_link(selected && entry.is_some(), cx));
-            }
+            let rows = self.saved_rows(vault, search.read(cx).text().trim().to_lowercase(), cx);
+            return frame
+                .part(SearchField::new(self.named("ask-search"), search))
+                .part(rows)
+                .action(self.button("ask-cancel", "Cancel").ghost().on_click(cx.listener(|this, _, window, cx| this.show_saved(Saved::Other, window, cx))));
         }
-        if let Some(why) = self.failure() {
-            body.push(why.into_any_element());
+        let choices = self.saved.choices(vault);
+        let entering = entry.filter(|_| !selected).zip(choices.last());
+        if entering.is_none() && let Some(note) = &vault.note {
+            let selector = self.named("ask-note");
+            frame = frame.part(div().debug_selector(move || selector).text_color(c.text_muted).child(note.clone()));
         }
-        if !body.is_empty() {
-            parts.push(div().id(("vault-body", self.presentation)).min_h_0().overflow_y_scroll()
-                .child(div().flex().flex_col().gap(space::S3).children(body)).into_any_element());
+        if let Some(((fields, offer), _)) = entering {
+            frame = frame.part(fields.draw(&offer.form, self.answering.is_some(), cx));
         }
-        parts
+        let (said, trouble) = self.with_trouble(frame);
+        frame = said;
+        if !trouble && let Some(((_, offer), _)) = entering {
+            frame = frame.said(None, offer.form.storage.clone());
+        }
+        if !self.is_taken_back() && vault.choices.iter().any(|choice| choice.item.is_some()) {
+            frame = frame.aside(self.saved_link(selected && entry.is_some(), cx));
+        }
+        match entering {
+            Some(((fields, offer), reject)) => self.save_buttons(frame, fields, &offer.form, shown.no.as_deref().unwrap_or(&reject.title), cx),
+            None => self.answers(frame, &choices, cx),
+        }
     }
 
     fn saved_rows(&self, vault: &Vault, query: String, cx: &mut Context<Self>) -> AnyElement {
@@ -158,11 +163,9 @@ impl AskCard {
 
     fn saved_link(&self, change: bool, cx: &mut Context<Self>) -> AnyElement {
         let presentation = self.presentation;
-        let c = cx.theme().colors.clone();
         let label = if change { "Use a Different Item or Add a New One…" } else { "Use a Saved Item…" };
-        div().flex().child(Button::new(SharedString::from(self.named("ask-saved")), label)
-            .size(ButtonSize::Small).ghost().label_color(c.accent_text)
-            .disabled(self.answering.is_some())
+        self.button("ask-saved", label).ghost().label_color(cx.theme().colors.text_muted)
+            .disabled(self.still())
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.presentation != presentation { return; }
                 if change {
@@ -170,6 +173,6 @@ impl AskCard {
                 } else {
                     this.search_saved(window, cx);
                 }
-            }))).into_any_element()
+            })).into_any_element()
     }
 }

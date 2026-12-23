@@ -1,27 +1,26 @@
-//! Artifact storage rows use the same store's budget and deletion guards.
+//! Storage: what's free, what can go to make room, and where new worktrees go. Reading it never
+//! waits for a disk walk, nor for what Git has to look up.
 use super::pages::{computer_title, said};
 use super::*;
 use super::sizes::Sizes;
 use crate::browser::downloads::Inventory;
-use kuvo_protocol::settings_pages::storage::{self, AGE, AGES};
-use kuvo_protocol::settings_pages::worktrees;
-use kuvo_store::files;
+use crate::git::{Stands, almost_full};
+use kuvo_protocol::settings_pages::storage::{self, AGES, WORTH_A_ROW, WORTH_NAMING};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+const DAY_MS: u64 = 86_400_000;
+const UNREAD: &str = "The sessions here couldn’t be read.";
+/// How long the page says what putting away came to.
+const JUST_NOW: Duration = Duration::from_secs(600);
+/// A worktree without a size has everything measured again, at most this often.
+const MEASURE_AGAIN_MS: i64 = 300_000;
 
 fn encoded(id: &str) -> String {
     percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC).to_string()
-}
-
-/// Where the age Clean Up's old sessions go by is kept.
-const CLEAN_UP: &str = "box/clean-up.json";
-const DAY_MS: u64 = 86_400_000;
-const UNREAD: &str = "The sessions here couldn’t be read.";
-
-fn age(ctx: &Context) -> u64 {
-    files::text_of(&ctx.settings.home.join(CLEAN_UP))
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|kept| kept["days"].as_u64())
-        .filter(|days| AGES.iter().any(|(each, _)| each == days))
-        .unwrap_or(AGE)
 }
 
 /// Whether anything of a session goes on (its turn, or what it left running): Clean Up leaves it.
@@ -65,180 +64,256 @@ fn old_sessions(list: &Value, before: u64) -> Vec<String> {
     old
 }
 
-/// The archived sessions here, from their list as read (as the sidebar's Archived groups them):
-/// never one at work, or with a side chat at work, nor a side chat by itself.
-fn archived_sessions(list: &Value) -> Vec<String> {
-    let kept = kept_by_side(list, at_work);
-    let mut archived: Vec<String> = list["archivedGroups"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|group| group["sessions"].as_array().into_iter().flatten().filter_map(Value::as_str))
-        .filter(|id| !at_work(&list["sessions"][*id]) && side_of(&list["sessions"][*id]).is_none() && !kept.contains(id))
-        .map(str::to_owned)
-        .collect();
-    archived.sort();
-    archived
+/// How long a session (`each` of `kuvo/sessions/deletes`, its side chats counted in) hasn't been
+/// used, as the longest of the page's ages. None: it isn't one to delete.
+fn unused_days(read: &Value) -> Option<u64> {
+    let used = read["used"].as_u64()?;
+    let idle = read["was"]["running"] == false && read["pinned"] == false;
+    AGES.iter().rev().map(|(days, _)| *days).find(|days| idle && used < before(*days))
 }
 
-/// Whether an archived session is still one to delete, from how it was read for that (`each` of
-/// `kuvo/sessions/deletes`, its side chats counted in).
-fn still_archived(now: &Value) -> bool {
-    now["was"]["archived"] == true && now["was"]["running"] == false
-}
-
-/// As `still_archived`, for one not used before `before`.
-fn still_old(now: &Value, before: u64) -> bool {
-    now["was"]["running"] == false && now["pinned"] == false && now["used"].as_u64().is_some_and(|at| at < before)
-}
-
-/// What deleting the sessions `ids` takes with it, read once: the question for all of them, and
-/// each as it was then, with its side chats and its own warning (`was`). Both are part of the row's
-/// revision, and `was` is sent as it's here: what's deleted is only ever what was shown. One no
-/// longer to delete once read (`still`; the list can be a moment behind) is left out, and the rest
-/// are asked about anew, so the question is never about more than goes.
-async fn deleting(ctx: &Context, mut ids: Vec<String>, still: impl Fn(&Value) -> bool) -> Result<storage::Sessions, Refusal> {
-    while !ids.is_empty() {
-        let asks = match ctx.ask(Method::POST, "kuvo/sessions/deletes", Some(json!({"sessions": ids, "each": true}))).await {
-            Ok(asks) => asks,
+/// The sessions here not used for each of the ages, with what deleting them takes, all from one
+/// reading: each as it was then, with its side chats and its own warning (`was`). It's part of the
+/// row's revision and is sent as it's here, so what's deleted is only ever what was shown.
+async fn old_ones(ctx: &Context) -> Result<Vec<storage::Old>, Refusal> {
+    let list = ctx.ask(Method::GET, "kuvo/sessions/list", None).await?;
+    let ids = old_sessions(&list, before(AGES[0].0));
+    let deletes = |ids: Vec<String>, each: bool| async move {
+        match ctx.ask(Method::POST, "kuvo/sessions/deletes", Some(json!({"sessions": ids, "each": each}))).await {
+            Ok(asks) => Ok(asks),
             // (None of them is here now.)
-            Err(refusal) if refusal.status() == StatusCode::NOT_FOUND => break,
-            Err(refusal) => return Err(refusal),
-        };
-        ids.retain(|id| asks["each"].get(id).is_some());
-        let read = ids.len();
-        ids.retain(|id| still(&asks["each"][id]));
-        if ids.len() == read {
-            let each = ids.iter().map(|id| json!({"id": id, "was": asks["each"][id]["was"]})).collect();
-            return Ok(storage::Sessions { each, asks: json!({"title": asks["title"], "message": asks["message"], "label": asks["label"]}) });
+            Err(refusal) if refusal.status() == StatusCode::NOT_FOUND => Ok(Value::Null),
+            Err(refusal) => Err(refusal),
         }
-    }
-    Ok(storage::Sessions::default())
-}
-
-/// The archived sessions, with what they keep of their own as last measured.
-async fn archived(ctx: &Context, list: &Value, sizes: Option<&Sizes>) -> Result<storage::Archived, Refusal> {
-    if list["pending"].as_array().is_some_and(|pending| !pending.is_empty()) {
-        return Err(refused(StatusCode::SERVICE_UNAVAILABLE, "Some sessions can’t be read right now. Try again in a moment."));
-    }
-    let sessions = deleting(ctx, archived_sessions(list), still_archived).await?;
-    let bytes = sessions.each.iter().try_fold(0u64, |sum, each| Some(sum + sizes?.session(&ctx.settings.home, each["id"].as_str()?)?));
-    Ok(storage::Archived { sessions, bytes })
-}
-
-/// Sessions' own worktrees as Clean Up weighs them: what's in each without measuring it again,
-/// with its size as last measured.
-async fn trees(ctx: &Context, sizes: Option<&Sizes>) -> Result<storage::Trees, Refusal> {
-    let (listed, records) = ctx.settings.checks.list(&ctx.settings.home, &ctx.settings.engine, ctx.whole_tab).await?;
-    let trees = listed["worktrees"]
-        .as_array()
+    };
+    let read = if ids.is_empty() { Value::Null } else { deletes(ids, true).await? };
+    let each: Vec<(u64, Value)> = read["each"]
+        .as_object()
         .into_iter()
         .flatten()
-        .map(|tree| storage::Tree {
-            removal: worktrees::removal(tree, &records),
-            bytes: sizes.zip(tree["path"].as_str()).and_then(|(sizes, path)| sizes.tree(std::path::Path::new(path))),
-            safe: worktrees::safe(tree),
+        .filter_map(|(id, read)| {
+            let days = unused_days(read)?;
+            Some((days, json!({"id": id, "days": days, "was": read["was"]})))
         })
         .collect();
-    Ok(storage::Trees { trees, ready: listed["checking"] != true })
+    let mut ages = Vec::new();
+    for (days, _) in AGES {
+        let each: Vec<Value> = each.iter().filter(|(unused, _)| *unused >= days).map(|(_, each)| each.clone()).collect();
+        let ids = each.iter().filter_map(|each| each["id"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+        let asks = if ids.is_empty() { Value::Null } else { deletes(ids, false).await? };
+        ages.push(storage::Old { days, each, bytes: None, message: asks["message"].as_str().unwrap_or_default().to_owned() });
+    }
+    Ok(ages)
+}
+
+type OldOnes = Result<Vec<storage::Old>, String>;
+
+/// The old sessions, looked up behind the page: Git is asked what goes with them.
+#[derive(Default)]
+pub(super) struct Lookup {
+    state: std::sync::Mutex<Looked>,
+    pub(super) changed: watch::Sender<()>,
+}
+
+#[derive(Default)]
+struct Looked {
+    looking: bool,
+    /// Something changed since it was begun.
+    again: bool,
+    last: Option<(Instant, OldOnes)>,
+}
+
+impl Lookup {
+    fn state(&self) -> std::sync::MutexGuard<'_, Looked> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The last ones found, and looks again where that's a while ago. None: not found yet.
+    fn read(&self, ctx: &Context) -> Option<OldOnes> {
+        let mut state = self.state();
+        let fresh = !state.again && state.last.as_ref().is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(9));
+        if !fresh && !state.looking {
+            state.looking = true;
+            state.again = false;
+            let mut ctx = ctx.clone();
+            (ctx.tab_read, ctx.cancel) = (false, CancellationToken::new());
+            tokio::spawn(async move {
+                let found = match old_ones(&ctx).await {
+                    Ok(old) => Ok(old),
+                    Err(refusal) => Err(said(refusal, UNREAD).await),
+                };
+                let lookup = &ctx.settings.old_sessions;
+                let mut state = lookup.state();
+                state.looking = false;
+                state.last = Some((Instant::now(), found));
+                drop(state);
+                lookup.changed.send_replace(());
+            });
+        }
+        state.last.as_ref().map(|(_, found)| found.clone())
+    }
+
+    /// These aren't here any more.
+    fn gone(&self, ids: &BTreeSet<&str>) {
+        let mut state = self.state();
+        state.again = true;
+        if let Some((_, Ok(ages))) = &mut state.last {
+            for age in ages {
+                age.each.retain(|each| !each["id"].as_str().is_some_and(|id| ids.contains(id)));
+            }
+        }
+    }
+}
+
+/// Worktrees by how they stand, with their sizes as last measured, and what putting away is at.
+fn trees(ctx: &Context, sizes: Option<&Sizes>) -> Result<(storage::Trees, Option<storage::Room>), Refusal> {
+    let worktrees = &ctx.settings.worktrees;
+    let (seen, ready) = worktrees.for_storage(&ctx.settings.sessions.catalog()).map_err(|error| refused(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
+    // (Read after them: one gone meanwhile isn't among those left.)
+    let (job, asked) = (worktrees.job(), worktrees.asked());
+    let named = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+    let title = |path: &Path| {
+        let tree = seen.iter().find(|tree| tree.root == path);
+        tree.map_or_else(|| named(path), |tree| tree.title.clone().unwrap_or_else(|| tree.branch.clone()))
+    };
+    let now = kuvo_store::now_ms().max(0) as u64;
+    let trees = seen.iter().map(|tree| storage::Tree {
+        path: tree.root.to_string_lossy().into_owned(),
+        title: tree.title.clone().unwrap_or_else(|| tree.branch.clone()),
+        project: named(&tree.project),
+        bytes: sizes.and_then(|sizes| sizes.tree(&tree.root)),
+        stands: if asked.contains(&tree.root) { storage::Stands::Going } else {
+            match &tree.stands {
+                Stands::Done => storage::Stands::Done,
+                Stands::Lately => storage::Stands::Lately(tree.used.map(|used| now.saturating_sub(used) / 60_000)),
+                Stands::AtWork => storage::Stands::AtWork,
+                Stands::Stays(why) => storage::Stands::Stays(why.clone()),
+            }
+        },
+    }).collect();
+    let shown = job.going || job.ended.is_some_and(|at| at.elapsed() < JUST_NOW);
+    let room = shown.then(|| storage::Room {
+        going: job.going,
+        of: job.of,
+        done: job.done,
+        bytes: job.bytes,
+        stayed: job.stayed.iter().map(|(path, why)| (title(path), why.clone())).collect(),
+    });
+    Ok((storage::Trees { trees, ready }, room))
+}
+
+/// (A developer's build lets the whole-program tests keep small files.)
+fn worth_a_row() -> u64 {
+    let given = cfg!(debug_assertions).then(|| std::env::var("KUVO_TEST_WORTH_A_ROW").ok()?.parse().ok());
+    given.flatten().unwrap_or(WORTH_A_ROW)
+}
+
+/// What's large and the person's own to clear, the largest first.
+fn yours(ctx: &Context, sizes: &Sizes) -> Vec<storage::Yours> {
+    let home = &ctx.settings.home;
+    // (The app on the computer itself shows each one's folder; elsewhere it's only named.)
+    let here = super::advanced::from_here(ctx);
+    let opens = |path: PathBuf| if here { super::advanced::address(&path) } else { None };
+    let bots = sizes.bots.iter().filter_map(|(id, bytes)| {
+        let folder = home.join("bots").join(id);
+        let bot: Value = kuvo_store::files::text_of(&folder.join("bot.json")).and_then(|text| serde_json::from_str(&text).ok())?;
+        Some(storage::Yours { id: format!("bot-{id}"), title: format!("{}’s files", bot["name"].as_str()?), icon: "bot", bytes: *bytes, opens: opens(folder.join(super::sizes::BOT_FILES)) })
+    });
+    let unknown = sizes.unknown.iter().map(|(name, bytes)| storage::Yours {
+        id: format!("folder-{}", encoded(name)),
+        title: format!("“{name}”, a folder Kuvo didn’t make"),
+        icon: "folder",
+        bytes: *bytes,
+        opens: opens(home.join(name)),
+    });
+    let mut yours: Vec<_> = bots.chain(unknown).filter(|yours| yours.bytes >= WORTH_NAMING).collect();
+    yours.sort_by_key(|yours| std::cmp::Reverse(yours.bytes));
+    yours
+}
+
+/// The disk Kuvo's own folder is on, now.
+pub(super) fn disk(ctx: &Context) -> Option<storage::Disk> {
+    let space = kuvo_os::files::disk_space(&ctx.settings.home).ok()?;
+    Some(storage::Disk { free: space.available, total: space.total, almost_full: space.available < almost_full(&space) })
+}
+
+/// What the worktrees you're done with take, where all of them were measured.
+pub(super) async fn done_with(ctx: &Context) -> Option<u64> {
+    let sizes = super::sizes::kept(&ctx.settings.home)?;
+    let (trees, _) = trees(ctx, Some(&sizes)).ok()?;
+    if !trees.ready { return None; }
+    trees.trees.iter().filter(|tree| tree.stands == storage::Stands::Done).map(|tree| tree.bytes).sum()
 }
 
 pub async fn read(ctx: &Context) -> Value {
-    // Snapshot measurement standing first; it never waits for a disk walk.
     // (A search reads the sizes last measured, and starts no measuring.)
-    let (sizes, measuring, problem) = if ctx.searching { (super::sizes::kept(&ctx.settings.home), false, None) } else { ctx.settings.measurement.read(&ctx.settings.home, false) };
-    // (Never measured, a search has no meter to find: it isn't measuring.)
-    let unmeasured = ctx.searching && sizes.is_none();
-    let days = age(ctx);
-    let (computer, kept, list, trees) = tokio::join!(
+    let (sizes, mut measuring, problem) = if ctx.searching { (super::sizes::kept(&ctx.settings.home), false, None) } else { ctx.settings.measurement.read(&ctx.settings.home, false) };
+    let (computer, kept, trees, place) = tokio::join!(
         computer_title(ctx),
-        ctx.ask(Method::GET, "kuvo/artifacts/storage", None),
+        async { if ctx.searching { None } else { Some(ctx.ask(Method::GET, "kuvo/artifacts/storage", None).await) } },
         // (A search doesn't read through every session, or every worktree.)
-        async { if ctx.searching { None } else { Some(ctx.ask(Method::GET, "kuvo/sessions/list", None).await) } },
-        async { if ctx.searching { None } else { Some(trees(ctx, sizes.as_ref()).await) } }
+        async { if ctx.searching { None } else { Some(trees(ctx, sizes.as_ref())) } },
+        super::worktrees::place(ctx)
     );
-    let (old, archived) = match list {
+    let (trees, room) = match trees {
         None => (None, None),
-        Some(Ok(list)) => {
-            let before = before(days);
-            let (old, archived) = tokio::join!(deleting(ctx, old_sessions(&list, before), |now| still_old(now, before)), archived(ctx, &list, sizes.as_ref()));
-            let old = match old {
-                Ok(old) => Ok(old),
-                Err(e) => Err(said(e, UNREAD).await),
-            };
-            let archived = match archived {
-                Ok(archived) => Ok(archived),
-                Err(e) => Err(said(e, UNREAD).await),
-            };
-            (Some(old), Some(archived))
-        }
-        Some(Err(e)) => {
-            let words = said(e, UNREAD).await;
-            (Some(Err(words.clone())), Some(Err(words)))
-        }
+        Some(Ok((trees, room))) => (Some(Ok(trees)), room),
+        Some(Err(refusal)) => (Some(Err(said(refusal, "The worktrees here couldn’t be read.").await)), None),
     };
-    let trees = match trees {
+    // (One came since: what's here is measured again, not guessed.)
+    if let (Some(Ok(trees)), Some(sizes)) = (&trees, &sizes)
+        && !measuring
+        && kuvo_store::now_ms() - sizes.at > MEASURE_AGAIN_MS
+        && trees.trees.iter().any(|tree| tree.bytes.is_none())
+    {
+        measuring = ctx.settings.measurement.read(&ctx.settings.home, true).1;
+    }
+    let mut old = if ctx.searching { None } else { ctx.settings.old_sessions.read(ctx) };
+    if let Some(Ok(ages)) = &mut old {
+        for age in ages {
+            age.bytes = age.each.iter().try_fold(0u64, |sum, each| Some(sum + sizes.as_ref()?.session(&ctx.settings.home, each["id"].as_str()?)?));
+        }
+    }
+    let older = match kept {
         None => None,
-        Some(Ok(trees)) => Some(Ok(trees)),
-        Some(Err(e)) => Some(Err(said(e, "The worktrees here couldn’t be read.").await)),
+        Some(Ok(kept)) => Some(Ok(kept["older"].as_u64().unwrap_or(0))),
+        Some(Err(refusal)) => Some(Err(said(refusal, "They couldn’t be read.").await)),
     };
-    // (The app on this Mac shows each folder in Finder; elsewhere it's only named.)
-    let finder = kuvo_os::platform::ON_MAC && super::advanced::from_here(ctx);
-    let folder = |path: &std::path::Path, bytes: Option<u64>| storage::Folder {
-        shown: crate::config::shown_root(path),
-        bytes,
-        opens: if finder { super::advanced::address(path) } else { None },
-    };
-    let home = folder(&ctx.settings.home, sizes.as_ref().map(|s| s.home));
-    let outside = match &sizes {
-        Some(sizes) => sizes.outside.iter().map(|each| (each.trees, folder(&each.path, Some(each.bytes)))).collect(),
-        // (Not measured yet, the folders already known are named, with no size.)
-        None if !ctx.searching => super::sizes::outside_folders(&ctx.settings.home).into_iter().map(|(path, n)| (n, folder(&path, None))).collect(),
-        None => Vec::new(),
-    };
-    let measured = sizes.map(|s| storage::Measured {
-        minutes_ago: Some((kuvo_store::now_ms().saturating_sub(s.at).max(0) / 60_000) as u64),
-        total: s.total,
-        parts: s.parts.into_iter().map(|p| storage::Part { id: p.id, title: p.title, bytes: p.bytes, folders: p.folders.into_iter().map(|f| (f.title, f.bytes)).collect() }).collect(),
-    });
-    let made = match kept {
-        Ok(kept) => Ok(storage::Made {
-            copies: kept["copies"].as_u64().unwrap_or(0),
-            budget: kept["budget"].as_u64().unwrap_or(0),
-            older: kept["older"].as_u64().unwrap_or(0),
-            low: (kept["low"] == true).then(|| kept["floor"].as_u64().unwrap_or(0)),
-        }),
-        Err(e) => Err(said(e, "Outputs couldn’t be read.").await),
-    };
-    let logs = super::sizes::log_files(&ctx.settings.home).iter().map(|(_, bytes)| bytes).sum();
+    let disk = disk(ctx);
     stamped(storage::page(&storage::Read {
         computer,
-        measured,
+        disk,
+        yours: sizes.as_ref().map(|sizes| yours(ctx, sizes)).unwrap_or_default(),
+        worth_a_row: worth_a_row(),
+        measured: sizes.map(|sizes| storage::Measured {
+            kuvo: sizes.now(),
+            minutes_ago: (kuvo_store::now_ms().saturating_sub(sizes.at).max(0) / 60_000) as u64,
+        }),
         measuring,
         problem,
-        unmeasured,
-        home,
-        outside,
-        made,
-        days,
-        old,
+        room,
         trees,
-        archived,
-        logs,
+        old,
+        older,
         downloads: (!ctx.searching).then(|| Inventory::read(&ctx.settings.home)
             .map(|files| files.summary())
             .map_err(|e| format!("Kuvo couldn’t check downloads. {e}"))),
-        library_limit: crate::library::store::IMAGE_STORE_LIMIT,
+        place: match place {
+            Ok(place) => Ok(place),
+            Err(refusal) => Err(said(refusal, "This computer’s settings couldn’t be read.").await),
+        },
     }))
 }
 
-/// Deletes each session as it was shown (`id`, and `was` with its warning as read): one used,
-/// restored, at work or with other words to say since is left, never approved anew from how it is now.
-async fn delete_sessions(ctx: &Context, states: &Value) -> Result<(), Refusal> {
-    for each in states.as_array().into_iter().flatten() {
+/// Deletes each session as it was shown (`id`, and `was` with its warning as read), and puts those
+/// gone in `gone`: one used, restored, at work or with other words to say since is left, never
+/// approved anew from how it is now.
+async fn delete_sessions<'a>(ctx: &Context, states: &[&'a Value], gone: &mut BTreeSet<&'a str>) -> Result<(), Refusal> {
+    for each in states {
         let id = each["id"].as_str().ok_or_else(no_action)?;
         match ctx.ask(Method::DELETE, &format!("kuvo/sessions/{}", encoded(id)), Some(json!({"was": each["was"]}))).await {
-            Ok(_) => {}
+            Ok(_) => { gone.insert(id); }
+            Err(refusal) if refusal.status() == StatusCode::NOT_FOUND => { gone.insert(id); }
             Err(refusal) if refusal.status() == StatusCode::CONFLICT => {}
             Err(refusal) => return Err(refusal),
         }
@@ -246,155 +321,163 @@ async fn delete_sessions(ctx: &Context, states: &Value) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// What removing a worktree safe to remove sends: as it was read, and nothing in it thrown away
-/// (`discard`), so git refuses one with anything new in it, however late that came.
-fn safe_removal(tree: &Value) -> Value {
-    json!({"path": tree["path"], "was": tree["was"], "discard": false})
-}
-
 pub async fn change(ctx: &Context, at: &Value, given: &Value) -> Result<(), Refusal> {
-    if at["id"] == "older-than" {
-        let days = given["value"].as_str().and_then(|days| days.parse::<u64>().ok()).filter(|days| AGES.iter().any(|(each, _)| each == days)).ok_or_else(|| bad("Pick one of its choices."))?;
-        return files::write_secret(&ctx.settings.home.join(CLEAN_UP), json!({"days": days}).to_string().as_bytes())
-            .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("It couldn't be saved: {e}")));
-    }
-    if at["id"] != "older-budget" {
+    if at["id"] != "worktrees-folder" {
         return Err(bad("That isn't something to change."));
     }
-    let mut body = json!({"budget":given["value"].as_f64().unwrap_or_default().floor(),"was":at["value"],"wasOlder":at["confirmBelow"]["value"]});
-    if let Some(confirmed) = given.get("confirmed") {
-        body["confirmed"] = confirmed.clone();
-    }
-    ctx.ask(Method::POST, "kuvo/artifacts/storage", Some(body))
-        .await?;
+    super::worktrees::change_place(ctx, at, &given["value"]).await
+}
+
+/// Puts away the worktrees picked, or all that are done with. What can't go stays, and the page
+/// says why: whether one may is looked at again as its turn comes.
+async fn put_away(ctx: &Context, at: &Value, values: &Value) -> Result<(), Refusal> {
+    let picked: Option<BTreeSet<PathBuf>> = if at["id"] == "worktrees-in-use" {
+        let ids = values["trees"].as_array().filter(|ids| !ids.is_empty()).ok_or_else(|| bad("Pick the worktrees to put away."))?;
+        let items = at["pick"]["items"].as_array().ok_or_else(no_action)?;
+        Some(ids.iter().map(|id| {
+            let item = items.iter().find(|item| item["id"] == *id).ok_or_else(no_action)?;
+            if let Some(why) = item["can"]["why"].as_str() {
+                return Err(refused(StatusCode::FORBIDDEN, why));
+            }
+            id.as_str().and_then(storage::tree_path).map(PathBuf::from).ok_or_else(no_action)
+        }).collect::<Result<_, _>>()?)
+    } else {
+        None
+    };
+    let worktrees = &ctx.settings.worktrees;
+    let (seen, _) = worktrees.seen(&crate::git::worktrees::auto::merged(&ctx.settings.sessions.catalog())).await.map_err(|error| refused(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
+    let asked = seen
+        .into_iter()
+        .filter(|tree| match &picked {
+            Some(picked) => picked.contains(&tree.root) && matches!(tree.stands, Stands::Done | Stands::Lately),
+            None => tree.stands == Stands::Done,
+        })
+        // (One picked goes whenever it was used: only being in use keeps it.)
+        .map(|tree| (tree.root, if picked.is_some() { None } else { tree.unused }))
+        .collect();
+    let settings = ctx.settings.clone();
+    worktrees.make_room(asked, move || {
+        settings.measurement.read(&settings.home, true);
+    });
     Ok(())
 }
-pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
-    if at["id"] == "used" && action["id"] == "refresh" {
-        ctx.settings.measurement.read(&ctx.settings.home, true);
-        return Ok(());
-    }
-    let undo = at["id"] == "deleted-downloads" && action["id"] == "undo";
-    if undo || (at["id"] == "browser-downloads" && action["id"] == "delete") {
-        let home = ctx.settings.home.clone();
-        let revision = at["value"].clone();
-        tokio::task::spawn_blocking(move || {
-            let failed = |e| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("Kuvo couldn’t clean up downloads. {e}"));
-            if undo {
-                return crate::browser::downloads::recovery::undo(&home, revision.as_str().unwrap_or_default())
-                    .map_err(|e| refused(StatusCode::CONFLICT, format!("Kuvo couldn’t restore downloads. {e}")));
-            }
-            let files = Inventory::read(&home).map_err(failed)?;
-            if revision != files.summary().revision {
-                return Err(refused(StatusCode::CONFLICT, CHANGED_SINCE));
-            }
-            files.delete(&home).map_err(failed)
-        }).await.map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "Kuvo couldn’t clean up downloads."))??;
-        ctx.settings.measurement.read(&ctx.settings.home, true);
-        return Ok(());
-    }
-    if at["id"] == "logs" && action["id"] == "delete" {
-        super::sizes::delete_logs(&ctx.settings.home).map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("They couldn't all be deleted: {e}")))?;
-        ctx.settings.measurement.read(&ctx.settings.home, true);
-        return Ok(());
-    }
-    if (at["id"] == "old-sessions" && action["id"] == "clean-up") || (at["id"] == "archived-sessions" && action["id"] == "delete-archived") {
-        // (As read: one used since, or changed meanwhile, is left.)
-        delete_sessions(ctx, &at["value"]).await?;
-        ctx.settings.measurement.read(&ctx.settings.home, true);
-        return Ok(());
-    }
-    if at["id"] == "worktrees-safe" && action["id"] == "remove-safe" {
-        // (As read: one changed since, or with a session at work again, is left; one that couldn't
-        // be removed is said once the others are.)
-        let mut failed = None;
-        for tree in at["value"].as_array().into_iter().flatten() {
-            match ctx.ask(Method::POST, "kuvo/worktrees/remove", Some(safe_removal(tree))).await {
-                Ok(_) => {}
-                Err(refusal) if refusal.status() == StatusCode::CONFLICT => {}
-                Err(refusal) => failed = failed.or(Some(refusal)),
-            }
+
+pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> Result<(), Refusal> {
+    let (row, action) = (at["id"].as_str().unwrap_or_default(), action["id"].as_str().unwrap_or_default());
+    match (row, action) {
+        ("worktrees-done" | "worktrees-in-use", "put-away") => return put_away(ctx, at, values).await,
+        ("older-copies", "clear") => {
+            ctx.ask(Method::POST, "kuvo/artifacts/storage/clear", Some(json!({"was":at["value"]}))).await?;
         }
-        ctx.settings.measurement.read(&ctx.settings.home, true);
-        return failed.map_or(Ok(()), Err);
+        ("old-sessions", "delete") => {
+            let days = values["days"].as_str().and_then(|days| days.parse::<u64>().ok()).filter(|days| AGES.iter().any(|(each, _)| each == days)).ok_or_else(|| bad("Pick one of its choices."))?;
+            let shown: Vec<&Value> = at["value"].as_array().into_iter().flatten().filter(|each| each["days"].as_u64().is_some_and(|unused| unused >= days)).collect();
+            let mut gone = BTreeSet::new();
+            let deleted = delete_sessions(ctx, &shown, &mut gone).await;
+            ctx.settings.old_sessions.gone(&gone);
+            deleted?;
+        }
+        ("deleted-downloads", "undo") | ("browser-downloads", "delete") => {
+            let undo = action == "undo";
+            let home = ctx.settings.home.clone();
+            let revision = at["value"].clone();
+            tokio::task::spawn_blocking(move || {
+                let failed = |e| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("Kuvo couldn’t delete the downloads. {e}"));
+                if undo {
+                    return crate::browser::downloads::recovery::undo(&home, revision.as_str().unwrap_or_default())
+                        .map_err(|e| refused(StatusCode::CONFLICT, format!("Kuvo couldn’t restore the downloads. {e}")));
+                }
+                let files = Inventory::read(&home).map_err(failed)?;
+                if revision != files.summary().revision {
+                    return Err(refused(StatusCode::CONFLICT, CHANGED_SINCE));
+                }
+                files.delete(&home).map_err(failed)
+            }).await.map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "Kuvo couldn’t delete the downloads."))??;
+        }
+        _ => return Err(no_action()),
     }
-    if at["id"] == "older-copies" && action["id"] == "clear" {
-        ctx.ask(
-            Method::POST,
-            "kuvo/artifacts/storage/clear",
-            Some(json!({"was":at["value"]})),
-        )
-        .await?;
-        return Ok(());
-    }
-    Err(no_action())
+    ctx.settings.measurement.read(&ctx.settings.home, true);
+    Ok(())
 }
+
 #[cfg(test)]
 mod reading_tests {
     use super::*;
 
-    /// Clean Up's sessions never have one at work among them, its turn or what it left running.
+    /// No session at work is among those not used for long, its turn or what it left running.
     #[test]
-    fn sessions_at_work_are_never_cleaned_up() {
+    fn sessions_at_work_are_never_deleted_for_their_age() {
         let list = json!({
             "sessions": {
                 "ses_idle": {"updated": 1, "archived": true},
-                "ses_turn": {"updated": 1, "archived": true, "running": true, "atWork": true},
-                "ses_helpers": {"updated": 1, "archived": true, "atWork": true},
+                "ses_turn": {"updated": 1, "running": true, "atWork": true},
+                "ses_helpers": {"updated": 1, "atWork": true},
                 "ses_pinned": {"updated": 1, "pinned": true},
+                "ses_bot": {"updated": 1, "bot": "bot_a"},
             },
-            "archivedGroups": [{"sessions": ["ses_turn", "ses_idle", "ses_helpers"]}],
         });
-        assert_eq!(archived_sessions(&list), ["ses_idle"]);
-        assert_eq!(old_sessions(&list, before(AGE)), ["ses_idle"]);
+        assert_eq!(old_sessions(&list, before(30)), ["ses_idle"]);
     }
 
     /// A side chat goes with its session, so what it did keeps that one too, and it never goes by
     /// itself.
     #[test]
-    fn a_session_whose_side_chat_was_used_is_never_cleaned_up() {
+    fn a_session_whose_side_chat_was_used_stays() {
         let side = |of: &str, updated: u64| json!({"kind": "hidden", "sideOf": of, "updated": updated});
         let mut list = json!({
             "sessions": {
-                "ses_idle": {"updated": 1, "archived": true}, "ses_idle_side": side("ses_idle", 1),
-                "ses_used": {"updated": 1, "archived": true}, "ses_used_side": side("ses_used", 10),
-                "ses_unknown": {"updated": 1, "archived": true}, "ses_unknown_side": {"sideOf": "ses_unknown"},
-                "ses_working": {"updated": 1, "archived": true}, "ses_working_side": side("ses_working", 1),
+                "ses_idle": {"updated": 1}, "ses_idle_side": side("ses_idle", 1),
+                "ses_used": {"updated": 1}, "ses_used_side": side("ses_used", 10),
+                "ses_unknown": {"updated": 1}, "ses_unknown_side": {"sideOf": "ses_unknown"},
+                "ses_working": {"updated": 1}, "ses_working_side": side("ses_working", 1),
             },
-            "archivedGroups": [{"sessions": ["ses_idle", "ses_idle_side", "ses_used", "ses_unknown", "ses_working"]}],
         });
         list["sessions"]["ses_working_side"]["running"] = json!(true);
         assert_eq!(old_sessions(&list, 10), ["ses_idle"]);
         assert_eq!(old_sessions(&list, 11), ["ses_idle", "ses_used"]);
-        // (Deleting the archived ones isn't by age.)
-        assert_eq!(archived_sessions(&list), ["ses_idle", "ses_unknown", "ses_used"]);
     }
 
-    /// The list can be a moment behind: how each was read for the question decides.
+    /// The list can be a moment behind: how each was read for the question decides, and for which
+    /// ages it goes.
     #[test]
-    fn one_no_longer_to_delete_is_left_out_of_the_question() {
-        let read = |archived: bool, running: bool, used: Option<u64>| json!({"was": {"archived": archived, "running": running}, "used": used, "pinned": false});
-        assert!(still_archived(&read(true, false, None)));
-        assert!(!still_archived(&read(false, false, Some(1))));
-        assert!(!still_archived(&read(true, true, Some(1))));
-        assert!(still_old(&read(false, false, Some(9)), 10));
-        assert!(!still_old(&read(false, false, Some(10)), 10));
-        assert!(!still_old(&read(false, false, None), 10));
-        assert!(!still_old(&read(false, true, Some(1)), 10));
-        assert!(!still_old(&json!({"was": {"running": false}, "used": 1, "pinned": true}), 10));
+    fn each_goes_by_the_longest_age_it_wasnt_used_for() {
+        let read = |days_ago: u64| json!({"was": {"running": false}, "used": before(days_ago) - 1000, "pinned": false});
+        assert_eq!([29, 30, 89, 90, 400].map(|days| unused_days(&read(days))), [None, Some(30), Some(30), Some(90), Some(365)]);
+        let with = |key: &str, value: Value| {
+            let mut read = read(40);
+            read[key] = value;
+            unused_days(&read)
+        };
+        assert_eq!(with("pinned", json!(true)), None);
+        assert_eq!(with("used", Value::Null), None);
+        assert_eq!(with("was", json!({"running": true})), None);
     }
 
+    /// Deleting them goes by the form's revision: another session in the list since it was opened
+    /// is another form, so the dialog counts again before anything goes.
     #[test]
-    fn a_safe_removal_throws_nothing_away() {
-        let was = json!({"uncommitted": false, "ahead": 0});
-        assert_eq!(safe_removal(&json!({"path": "/trees/a", "was": was})), json!({"path": "/trees/a", "was": was, "discard": false}));
-    }
-
-    #[test]
-    fn an_unmeasured_size_is_not_zero() {
-        let meter = row(storage::unmeasured_meter());
-        assert_eq!(meter["busy"], "Measuring…");
-        assert!(meter.get("value").is_none());
-        assert!(meter.get("parts").is_none());
+    fn the_dialog_is_for_the_sessions_it_counted() {
+        let revision = |ids: &[&str]| {
+            let each = ids.iter().map(|id| json!({"id": id, "days": 30, "was": {"updated": 1}})).collect();
+            let page = stamped(storage::page(&storage::Read {
+                computer: "This Mac".into(),
+                disk: None,
+                measured: None,
+                measuring: false,
+                problem: None,
+                room: None,
+                trees: None,
+                old: Some(Ok(vec![storage::Old { days: 30, each, ..Default::default() }])),
+                older: None,
+                downloads: None,
+                yours: Vec::new(),
+                worth_a_row: storage::WORTH_A_ROW,
+                place: Ok(storage::Place::default()),
+            }));
+            let row = super::super::kit::find_row(&page, "old-sessions").unwrap();
+            super::super::kit::revision(row, Some(&row["actions"][0])).clone()
+        };
+        assert_eq!(revision(&["ses_a", "ses_b"]), revision(&["ses_a", "ses_b"]));
+        assert_ne!(revision(&["ses_a", "ses_b"]), revision(&["ses_a", "ses_c"]));
     }
 }

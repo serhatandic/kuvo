@@ -149,11 +149,19 @@ impl ExternalAsks for VaultAsks {
         self.proposals.reopen(session, id)
     }
 
+    fn press<'a>(&'a self, session: &'a str, id: &'a str, action: kuvo_engine::ProposalPress) -> AskResult<'a, ()> {
+        Box::pin(self.proposals.press(session, id, action))
+    }
+
+    fn takes_back(&self, session: &str) -> Vec<serde_json::Value> {
+        self.proposals.takes_back(session)
+    }
+
     fn unreadable<'a>(
         &'a self,
-        session: &'a str,
+        _: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
-        Box::pin(self.vault.asks_unreadable(session))
+        Box::pin(std::future::ready(self.vault.requests_unreadable()))
     }
 
     fn item_refusal<'a>(
@@ -164,24 +172,47 @@ impl ExternalAsks for VaultAsks {
     }
 }
 
+/// What outlives the call that asked (the Vault's, projects and resets, proposals) ends with its
+/// conversation: a deleted one's cards leave every list, and nothing is told to it later. (An
+/// agent's questions are kept in the conversation's own folder, and go with that.)
+pub(crate) fn end_with_conversations(engine: kuvo_engine::Engine, vault: Arc<Resident>, work: WorkAsks, proposals: Proposals) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let Some(mut events) = engine.agent_events() else { return };
+        loop {
+            match events.recv().await {
+                Ok(event) if event.kind == "session.deleted" => {
+                    if let Err(error) = vault.withdraw_session(&event.session) {
+                        eprintln!("Kuvo could not take back a deleted conversation's Vault requests: {error}");
+                    }
+                    work.forget_session(&event.session);
+                    proposals.forget_session(&event.session);
+                }
+                Ok(_) | Err(kuvo_engine::NotHeard::Missed) => {}
+                Err(kuvo_engine::NotHeard::Closed) => return,
+            }
+        }
+    })
+}
+
 /// The Vault's asks and the bots' work asks waiting now, by conversation and request id: what the
 /// bell keeps their notices by, so one answered anywhere, taken back or ended leaves every
 /// computer's bell.
-pub(crate) fn live_requests(vault: &Resident, work: &WorkAsks) -> watch::Receiver<Arc<Vec<(String, String)>>> {
-    let (mut source, mut work_source) = (vault.session_waiting(), work.waiting());
-    let ids = |rows: &[VaultWaiting], asked: &[ExternalWaiting]| {
+pub(crate) fn live_requests(vault: &Resident, work: &WorkAsks, proposals: &Proposals) -> watch::Receiver<Arc<Vec<(String, String)>>> {
+    let (mut source, mut work_source, mut offers) = (vault.session_waiting(), work.waiting(), proposals.waiting());
+    let ids = |rows: &[VaultWaiting], asked: &[ExternalWaiting], offered: &[ExternalWaiting]| {
         let rows = rows.iter().map(|row| (row.session.clone(), row.id.clone()));
-        let asked = asked.iter().map(|row| (row.session.clone(), row.id.clone()));
+        let asked = asked.iter().chain(offered).map(|row| (row.session.clone(), row.id.clone()));
         Arc::new(rows.chain(asked).collect::<Vec<_>>())
     };
-    let (publish, live) = watch::channel(ids(&source.borrow_and_update(), &work_source.borrow_and_update()));
+    let (publish, live) = watch::channel(ids(&source.borrow_and_update(), &work_source.borrow_and_update(), &offers.borrow_and_update()));
     tokio::spawn(async move {
         loop {
             tokio::select! {
                 changed = source.changed() => if changed.is_err() { return; },
                 changed = work_source.changed() => if changed.is_err() { return; },
+                changed = offers.changed() => if changed.is_err() { return; },
             }
-            if publish.send(ids(&source.borrow_and_update(), &work_source.borrow_and_update())).is_err() {
+            if publish.send(ids(&source.borrow_and_update(), &work_source.borrow_and_update(), &offers.borrow_and_update())).is_err() {
                 return;
             }
         }

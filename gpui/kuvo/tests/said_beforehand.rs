@@ -165,13 +165,8 @@ fn unheard_answer(cx: &mut TestAppContext, said: Option<&str>) -> String {
 }
 
 #[gpui::test]
-fn an_answer_its_box_never_heard_says_so_in_the_boxs_words(cx: &mut TestAppContext) {
-    let said = unheard_answer(cx, Some("Still waiting for you"));
-    assert!(said.starts_with("Still waiting for you: "), "{said}");
-}
-
-#[gpui::test]
-fn an_answer_a_box_from_before_never_heard_says_so_as_it_did(cx: &mut TestAppContext) {
-    let said = unheard_answer(cx, None);
-    assert!(said.starts_with("The answer didn’t go: "), "{said}");
+fn an_answer_its_computer_never_heard_says_which_computer_in_plain_words(cx: &mut TestAppContext) {
+    for told in [Some("Still waiting for you"), None] {
+        assert_eq!(unheard_answer(&mut cx.clone(), told), "Stand-in Mac can’t be reached, so your answer didn’t go.");
+    }
 }

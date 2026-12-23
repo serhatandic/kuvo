@@ -40,7 +40,7 @@ not as the authority for the library.
   [a week's Undo history](undo-snapshots.md).
 - **Bots:** a bot lives on one computer, its home, and moves the way a conversation does (`box/crates/kuvo_work/src/bots`). Its memory, `MEMORY.md` and `memory/` in its folder, is the same whichever agent runs it: the box gives it to every agent (see [A bot's memory](bot-memory.md)).
 - **Wake-ups:** each box fires its own sessions' and bots' wake-ups, with no client connected (`box/crates/kuvo_work/src/wakes`).
-- **Work Queue:** each item belongs to its queue's owner and is kept by the main; every other computer keeps a read copy and makes its writes on the main, holding them while it's away (`box/crates/kuvo_work/src/queue/`). Numbers come from the main's ledger, and the relay lease keeps the highest one given out. Each item is a file of its own; the box keeps one in-memory copy for all readers and writers, and writers take the queue's `.lock` one after the other in the box's own line (`LineLock`), waiting with a limit only for another program's hold. A hold of a second or more is logged.
+- **Work Queue:** each item belongs to its queue's owner and is kept by the main; every other computer keeps a read copy and makes its writes on the main, holding them while it's away (`box/crates/kuvo_work/src/queue/`). Numbers come from the main's ledger, and the relay lease keeps the highest one given out. Each item is a file of its own; the box has one owner of a folder's items (`queue/memory.rs`), which keeps them in memory for every reader, the lease's highest number included, and looks up again only the files a write named, a folder notice told of, or a slow look every five minutes found changed. A file changed outside is never written over: every change of a computer's own items is saved in one place, which looks at the files it replaces, moves or removes before it writes any and again right before it replaces them, and is refused or planned again from what's there. Writers take the queue's `.lock` one after the other in the box's own line (`LineLock`), waiting with a limit only for another program's hold. A hold of a second or more is logged.
 - **Kuvo Account:** one account for a setup, held by its main computer, for rented sandboxes and the work licence. The desktop draws the account routes and the Computers list; no bearer reaches it. The flow uses a stand-in until the payment and provisioning integration is enabled. See [Account and rented computers](account-plans.md).
 - **Skills:** Kuvo's own skills are shared with every computer and delivered to its coding agents; the editor keeps unsaved work on the writing computer. See [Skills](skills.md).
 - **Coding-agent accounts:** an account is one agent pointed at one folder on one box. The first is the agent's own sign-in, and the agent renews it and reports its usage itself (`agent-accounts.md`; `box/crates/kuvo_agents`).
@@ -52,6 +52,11 @@ not as the authority for the library.
   and box drawing declarations, and the pinned website guide. Every native Kuvo MCP server
   offers `kuvo_help`; it searches these offline and returns allowlisted local setup facts.
   It doesn't open a view or make changes. See [the help corpus](../../box/help/README.md).
+- **Settings for agents:** `settings_read` and `settings_change` go through the same page and the
+  same change as a click (`box/crates/kuvo_services/src/settings/by_agents.rs`). Each row and
+  action is marked beside its page (`MARKS`): an agent does it, it asks the person on a card, or
+  it's never an agent's. One without a mark asks. The box judges the mark in every permission mode,
+  and no setting changes one. A new row that an agent may change by itself is the user's to decide.
 - **Side panel:** files, terminals, Changes and the browser. Each is a box route that the app draws (`box/crates/kuvo_services`; `gpui/kuvo`).
 
 ## Where new code goes

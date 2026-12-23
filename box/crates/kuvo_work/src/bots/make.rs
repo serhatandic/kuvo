@@ -76,7 +76,7 @@ pub fn new_id() -> String {
     format!("bot_{tail}")
 }
 
-fn pick(list: &[String]) -> Value {
+pub(super) fn pick(list: &[String]) -> Value {
     let mut bytes = [0u8; 4];
     getrandom::fill(&mut bytes).expect("randomness");
     let at = u32::from_le_bytes(bytes) as usize % list.len().max(1);
@@ -268,7 +268,7 @@ impl Bots {
     }
 
     async fn make_once(&self, given: Value, setup: Option<Setup>) -> Made {
-        let made = self.make_new(given, setup, None).await;
+        let made = self.make_new(given, setup, MadeAs::New).await;
         if made.is_ok() {
             kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
                 feature: Some(kuvo_telemetry::catalog::Feature::BotCreated),
@@ -298,7 +298,8 @@ impl Bots {
         Ok(name)
     }
 
-    pub(super) async fn make_new(&self, given: Value, setup: Option<Setup>, primary: Option<Primary<'_>>) -> Made {
+    pub(super) async fn make_new(&self, given: Value, setup: Option<Setup>, made_as: MadeAs<'_>) -> Made {
+        let primary = made_as.primary();
         let no = |status: u16, message: &str| Err((status, message.to_owned()));
         let Some(kit) = self.kit() else {
             return no(409, NO_KIT);
@@ -397,7 +398,7 @@ impl Bots {
             return no(503, AGENTS_DOWN);
         };
 
-        let id = primary.map(|primary| primary.id.to_owned()).unwrap_or_else(new_id);
+        let id = made_as.id();
         let folder = self.inner.bots.join(&id);
         let directory = project
             .clone()
@@ -423,6 +424,7 @@ impl Bots {
                     setup,
                     primary: primary.map(|primary| primary.setup),
                     ready: primary.is_some_and(|primary| primary.ready),
+                    planned: matches!(made_as, MadeAs::Planned(_)),
                 },
                 &mut session,
             )
@@ -482,6 +484,7 @@ impl Bots {
             setup,
             primary,
             ready,
+            planned,
         } = making;
         let fail = |error: std::io::Error| error.to_string();
         // (Marked before anything else is in it: never seen half-made without its marker.)
@@ -590,6 +593,9 @@ impl Bots {
         let mut described = Map::new();
         described.insert("created".into(), json!(now));
         described.insert("id".into(), json!(id));
+        if planned {
+            described.insert("firstWork".into(), json!({}));
+        }
         described.insert(
             "job".into(),
             json!(job.as_ref().map_or("", |job| job.line.as_str())),
@@ -701,6 +707,31 @@ pub(super) struct Primary<'a> {
     pub ready: bool,
 }
 
+/// Which bot is being made: one of its own id, the one a card planned, or Chief.
+#[derive(Clone, Copy)]
+pub(super) enum MadeAs<'a> {
+    New,
+    Planned(&'a str),
+    Primary(Primary<'a>),
+}
+
+impl<'a> MadeAs<'a> {
+    fn primary(self) -> Option<Primary<'a>> {
+        match self {
+            Self::Primary(primary) => Some(primary),
+            _ => None,
+        }
+    }
+
+    fn id(self) -> String {
+        match self {
+            Self::New => new_id(),
+            Self::Planned(id) => id.to_owned(),
+            Self::Primary(primary) => primary.id.to_owned(),
+        }
+    }
+}
+
 /// What a bot is made with, once it's checked.
 struct Making<'a> {
     id: &'a str,
@@ -715,11 +746,13 @@ struct Making<'a> {
     setup: Option<Setup>,
     primary: Option<&'a str>,
     ready: bool,
+    /// A card asked for it, and says how its first work goes.
+    planned: bool,
 }
 
 /// The entered job, kept as a short line plus the full details. Keep the previous composer
 /// wording for callers supplying a line; a details-only input is sent without a generated label.
-fn typed_job(given: &Value) -> Result<Option<(Job, String)>, &'static str> {
+pub(super) fn typed_job(given: &Value) -> Result<Option<(Job, String)>, &'static str> {
     let (line, details) = if let Some(details) = given.as_str() {
         ("", details)
     } else {

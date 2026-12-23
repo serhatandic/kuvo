@@ -659,7 +659,7 @@ impl Engine {
         kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::Agent);
         let place = queue::command_target(self, session).await?;
         let target = place.target();
-        let force = queue::limit::admit(self, target, session).await.map_err(fence_failure)?;
+        let force = queue::limit::admit(self, target, session, queue::Delivery::Queue).await.map_err(fence_failure)?;
         let queue = self.queues.get(session).await.map_err(fence_failure)?;
         let saved_here = queue.contains(&letter.id);
         let running = target

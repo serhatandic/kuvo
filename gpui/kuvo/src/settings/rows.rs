@@ -70,6 +70,7 @@ pub fn icon_named(name: &str) -> IconName {
         "pencil" => IconName::Pencil,
         "mic" => IconName::Mic,
         "check" => IconName::Check,
+        "hand" => IconName::Hand,
         _ => IconName::Sliders,
     }
 }
@@ -164,6 +165,10 @@ pub enum Act {
     /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
     /// Bringing Kuvo 0.7's saved sign-ins over, on the Vault of the Mac that has them.
     OldSignIns(super::old_sign_ins::OldSignIns),
+    /// What a described row offers, with values picked on its page: sent to the box at once.
+    Send { at: At, action: String, values: serde_json::Map<String, Value> },
+    /// Opens the list a described row has several picked from, by the row's id.
+    Picks(String),
     /// What a described row offers that asks for values first: its form, as a sheet.
     Form { at: At, action: String, form: Shared<Form> },
     /// A flow's pasted address, sent with the action that takes it (`code`'s).
@@ -182,6 +187,8 @@ impl Act {
                 | Act::AddAgent { .. }
                 | Act::Change { .. }
                 | Act::Do { .. }
+                | Act::Send { .. }
+                | Act::Picks(_)
                 | Act::Save { .. }
                 | Act::Folder { .. }
                 | Act::Form { .. }
@@ -212,21 +219,12 @@ pub struct At {
     pub revision: String,
     pub title: String,
     pub confirm: Option<Asks>,
-    pub confirm_below: Option<kuvo_box::settings_pages::ConfirmBelow>,
     pub unit: Option<kuvo_box::settings_pages::Unit>,
     pub original: Option<Value>,
     pub multiline: bool,
 }
 
 impl At {
-    pub fn asks_for(&self, value: &Value) -> Option<Asks> {
-        self.confirm_below.as_ref().filter(|below| value.as_f64().is_some_and(|number| number < below.value)).map(|below| below.confirm.clone()).or_else(|| self.confirm.clone())
-    }
-
-    pub fn below(&self, value: &Value) -> bool {
-        self.confirm_below.as_ref().is_some_and(|below| value.as_f64().is_some_and(|value| value < below.value))
-    }
-
     pub fn field_value(&self, text: &str, number: bool) -> Option<Value> {
         if !number { return Some(Value::String(if self.multiline { text.to_owned() } else { text.trim().to_owned() })); }
         if let (Some(unit), Some(original)) = (&self.unit, &self.original)
@@ -239,7 +237,7 @@ impl At {
     }
 
     pub fn of(section: &str, row: &Described) -> At {
-        At { section: section.to_owned(), row: row.id.clone(), revision: row.revision.clone(), title: row.title.clone(), confirm: row.confirm.clone(), confirm_below: row.confirm_below.clone(), unit: row.unit.clone(), original: row.value.clone(), multiline: row.lines.is_some() }
+        At { section: section.to_owned(), row: row.id.clone(), revision: row.revision.clone(), title: row.title.clone(), confirm: row.confirm.clone(), unit: row.unit.clone(), original: row.value.clone(), multiline: row.lines.is_some() }
     }
 }
 
@@ -273,7 +271,9 @@ impl Act {
     /// another app, Marketplace or a sign-in's page is somewhere else (↗).
     pub fn leads(&self) -> kuvo_ui::Leads {
         match self {
-            Act::Section(_) | Act::Go(_) => kuvo_ui::Leads::Opens,
+            Act::Section(_) | Act::Go(_) | Act::Picks(_) => kuvo_ui::Leads::Opens,
+            // (A folder shown in Finder: what it shows is on this computer.)
+            Act::Open(address) if address.starts_with("file:") => kuvo_ui::Leads::Here,
             Act::Open(_) | Act::OpenSignIn(_) | Act::Integration { .. } => kuvo_ui::Leads::Away,
             _ => kuvo_ui::Leads::Here,
         }
@@ -326,9 +326,9 @@ pub enum Control {
     /// A short choice of two or three, side by side: each one's words, what picking it does
     /// (none where it can't be picked from here), and whether it's it.
     Segments(Vec<(String, Option<Act>, bool)>),
-    /// A whole by its parts, as one bar with a legend: the row's actions (Refresh) over it, a
-    /// change on its way, and whether its breakdown is open (`open`, toggled by `expand`).
-    Parts { parts: Vec<Part>, actions: Vec<Push>, busy: Option<String>, open: bool, expand: Act },
+    /// A whole by its parts, as one bar with a legend, across its card: what no part takes is left
+    /// of it.
+    Parts(Vec<Part>),
     /// It opens something: a section, a page.
     Opens(Act),
     /// Buttons, some opening a menu of what they offer (Add…'s kinds), each as the box styles it.
@@ -383,14 +383,12 @@ pub struct Chip {
     pub act: Act,
 }
 
-/// One part of a whole, as drawn: its name, its words, its share of the whole (0 to 1), and what
-/// it's made of (each one's name and words).
+/// One part of a whole, as drawn: its name, its words, and its share of the whole (0 to 1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub title: String,
     pub words: String,
     pub share: f32,
-    pub parts: Vec<(String, String)>,
 }
 
 /// Where a row's control goes.
@@ -400,7 +398,7 @@ pub enum Layout {
     #[default]
     Beside,
     /// On the page itself, full width, no card: a group's one multi-line field (under the group's
-    /// title and words), or a whole by its parts.
+    /// title and words).
     Bare,
     /// The group's own heading: its title, a count beside it, its control (Add…) at the end.
     Heading,
@@ -443,6 +441,12 @@ pub enum Leading {
     Logo { route: String, name: String },
     /// What kind of thing it is, as an icon in a tile.
     Icon(IconName),
+    /// The same, the icon by itself.
+    Plain(IconName),
+    /// What the row tells of is still going on.
+    Going,
+    /// What the row tells of is done.
+    Done,
     /// A bot, by its face.
     Face { bot: String, look: kuvo_box::areas::Look },
     /// A person or key in a quiet round disc: a signed-in account's glyph.
@@ -479,17 +483,21 @@ pub struct Row {
     pub layout: Layout,
     /// Words before its control (an `actions` row's size), quieter.
     pub aside: Option<String>,
+    /// Those words aren't known yet: their shape is there instead.
+    pub measuring: bool,
     /// Quiet words before its control, each apart: only what isn't as usual.
     pub tags: Vec<String>,
     /// How a program's version stands, beside it, an icon before its words.
     pub standing: Option<(String, Option<IconName>)>,
     /// A list's filters, before its search (drawn over its card).
     pub chips: Vec<Chip>,
+    /// The first of a group with no heading that's a card of its own all the same.
+    pub apart: bool,
 }
 
 impl Row {
     pub fn new(key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, control: Control) -> Row {
-        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None, tags: Vec::new(), standing: None, chips: Vec::new() }
+        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false }
     }
 
     pub(super) fn leading(mut self, leading: Leading) -> Row {
@@ -512,6 +520,14 @@ impl Row {
 
     pub fn why(mut self, why: Option<String>) -> Row {
         self.why = why;
+        self
+    }
+
+    /// The row while its Kuvo doesn't answer: what it opens couldn't be read.
+    pub fn leading_nowhere(mut self) -> Row {
+        if matches!(self.control, Control::Opens(_) | Control::Buttons(_)) {
+            self.control = Control::None;
+        }
         self
     }
 
@@ -544,10 +560,6 @@ impl Row {
             Control::Segments(mut choices) => {
                 choices.iter_mut().for_each(|choice| off(&mut choice.1));
                 Control::Segments(choices)
-            }
-            Control::Parts { parts, mut actions, busy, open, expand } => {
-                pushes(&mut actions);
-                Control::Parts { parts, actions, busy, open, expand }
             }
             Control::Opens(act) if act.changes_computer() => Control::None,
             Control::Steps(mut steps) => {
@@ -588,7 +600,6 @@ impl Row {
             Control::Buttons(buttons) => any(buttons),
             Control::Field { save, .. } => save.changes_computer(),
             Control::Segments(choices) => choices.iter().any(|choice| on(&choice.1)),
-            Control::Parts { actions, .. } => any(actions),
             Control::Opens(act) => act.changes_computer(),
             Control::Steps(steps) => steps.iter().any(|step| on(&step.act) || step.picks.iter().any(|pick| on(&pick.act))),
             Control::Thing { buttons, menu, switch, .. } => any(buttons) || any(menu) || switch.as_ref().is_some_and(|(_, act)| on(act)),

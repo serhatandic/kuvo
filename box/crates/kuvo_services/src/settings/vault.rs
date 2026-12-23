@@ -2007,6 +2007,14 @@ pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) ->
     json!({"fields":[],"ready":true})
 }
 
+pub(super) const VAULTS: &str = "The Vault is the person’s: Settings › Vault. vault_items lists what you may use, and vault_ask asks for what’s missing.";
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub(super) const MARKS: &[Marked] = &[
+    never("*", None, VAULTS),
+    never("*", Some("*"), VAULTS),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

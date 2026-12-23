@@ -598,6 +598,21 @@ pub fn libuv_words(error: &std::io::Error) -> Option<&'static str> {
     })
 }
 
+/// Whether the disk `path` is on tells `a` and `A` apart. (Not known: as if it didn't, so what may be
+/// the same counts as the same.)
+#[cfg(target_os = "macos")]
+pub fn capitals_matter(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let there = path.ancestors().find(|at| at.exists()).unwrap_or(Path::new("/"));
+    let Ok(name) = std::ffi::CString::new(there.as_os_str().as_bytes()) else { return false };
+    // SAFETY: a path that ends in a null byte, only read.
+    unsafe { libc::pathconf(name.as_ptr(), libc::_PC_CASE_SENSITIVE) == 1 }
+}
+#[cfg(not(target_os = "macos"))]
+pub fn capitals_matter(_: &Path) -> bool {
+    true
+}
+
 pub fn disk_space(folder: &Path) -> io::Result<super::DiskSpace> {
     let stats = rustix::fs::statvfs(folder)?;
     let unit = if stats.f_frsize > 0 {
@@ -689,7 +704,7 @@ fn remove_after_check(
     anchor: &Path,
     relative: &Path,
     expected: &super::FileStamp,
-    idle: impl Fn(&Path, &super::FileStamp) -> io::Result<bool>,
+    idle: impl Fn(&Path, File) -> io::Result<bool>,
     verify: impl FnOnce(&File) -> io::Result<bool>,
     before_unlink: impl FnOnce(&std::ffi::OsStr) -> io::Result<()>,
 ) -> io::Result<bool> {
@@ -735,11 +750,12 @@ fn remove_after_check(
     let open = |leaf: &std::ffi::OsStr| -> io::Result<File> {
         Ok(rfs::openat(&parent, leaf, flags | OFlags::NONBLOCK, Mode::empty())?.into())
     };
-    let meta = open(name)?.metadata()?;
+    let original = open(name)?;
+    let meta = original.metadata()?;
     if !meta.is_file()
         || meta.nlink() != 1
         || &stamp(&meta) != expected
-        || !idle(&anchor.join(relative), expected)?
+        || !idle(&anchor.join(relative), original)?
     {
         return Ok(false);
     }
@@ -758,13 +774,14 @@ fn remove_after_check(
     }
     move_entry(name, private.as_ref())?;
     let remove = || -> io::Result<bool> {
-        let moved = open(private.as_ref())?.metadata()?;
+        let file = open(private.as_ref())?;
+        let moved = file.metadata()?;
         let mut after = stamp(&moved);
         after.changed_ns = expected.changed_ns; // rename changes ctime
         if !moved.is_file()
             || moved.nlink() != 1
             || &after != expected
-            || !idle(&anchor.join(relative).with_file_name(&private), expected)?
+            || !idle(&anchor.join(relative).with_file_name(&private), file)?
         {
             return Ok(false);
         }
@@ -800,8 +817,9 @@ fn remove_after_check(
 }
 
 #[cfg(target_os = "macos")]
-fn idle(path: &Path, _: &super::FileStamp) -> io::Result<bool> {
+fn idle(path: &Path, file: File) -> io::Result<bool> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    drop(file); // Don't count the descriptor used to check the stamp.
     unsafe extern "C" {
         fn proc_listpidspath(
             kind: u32,
@@ -829,41 +847,45 @@ fn idle(path: &Path, _: &super::FileStamp) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn idle(_: &Path, expected: &super::FileStamp) -> io::Result<bool> {
-    // Chrome runs as this account. Check by inode, including descriptors opened before a rename.
-    for process in fs::read_dir("/proc")? {
-        let process = process?;
-        if process
-            .file_name()
-            .to_string_lossy()
-            .parse::<u32>()
-            .is_err()
-        {
-            continue;
+fn idle(_: &Path, file: File) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    // Linux grants an exclusive lease only if nobody else has the file open, even
+    // programs whose descriptors we can't read in /proc. Closing releases it at once.
+    // A racing open mustn't send the default SIGIO (which terminates the process).
+    const F_SETSIG: libc::c_int = 10; // Linux fcntl.h, missing from libc.
+    let fd = file.as_raw_fd();
+    // SAFETY: both commands take an integer argument and file owns fd throughout.
+    unsafe {
+        if libc::fcntl(fd, F_SETSIG, libc::SIGURG) < 0 {
+            return Err(io::Error::last_os_error());
         }
-        let Ok(meta) = process.metadata() else {
-            continue;
-        };
-        // SAFETY: geteuid takes no arguments.
-        if meta.uid() != unsafe { libc::geteuid() } {
-            continue;
-        }
-        let descriptors = match fs::read_dir(process.path().join("fd")) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            result => result?,
-        };
-        for entry in descriptors {
-            match fs::metadata(entry?.path()) {
-                Ok(m) if m.dev() == expected.device && u128::from(m.ino()) == expected.file => {
-                    return Ok(false);
-                }
-                Ok(_) => (),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e),
-            }
+        if libc::fcntl(fd, libc::F_SETLEASE, libc::F_WRLCK) < 0 {
+            let error = io::Error::last_os_error();
+            return if error.kind() == io::ErrorKind::WouldBlock { Ok(false) } else { Err(error) };
         }
     }
     Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_download_open_here_before_a_rename_stays_until_closed() -> io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let original = home.path().join("original");
+    let name = Path::new("renamed");
+    fs::write(&original, b"download")?;
+    let held = File::open(&original)?;
+    fs::rename(original, home.path().join(name))?;
+    let expected = opened_file_stamp(&held)?;
+    assert!(!remove_idle_file(home.path(), name, &expected)?);
+    assert_eq!(fs::read(home.path().join(name))?, b"download");
+    drop(held);
+    let writer = OpenOptions::new().write(true).open(home.path().join(name))?;
+    assert!(!remove_idle_file(home.path(), name, &expected)?);
+    drop(writer);
+    assert!(remove_idle_file(home.path(), name, &expected)?);
+    assert!(!home.path().join(name).try_exists()?);
+    Ok(())
 }
 
 #[test]

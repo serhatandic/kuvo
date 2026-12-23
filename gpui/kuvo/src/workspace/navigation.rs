@@ -191,6 +191,11 @@ impl Workspace {
             Some(Line::More(directory)) if self.project_list(&directory).is_some() => self.show_more(&directory, cx),
             Some(Line::More(directory)) => self.toggle_all(&directory, cx),
             Some(Line::Fewer(directory)) => self.show_fewer(&directory, cx),
+            Some(Line::AllSubs(id)) => {
+                // (The keyboard goes on from the first one it adds, where this row was.)
+                self.walked = self.listing.sub_sessions(&id).get(sidebar::SHOWN).map(|sub| Line::Session { id: sub.clone(), section: "sub", nested: true }.key());
+                self.show_all_subs(&id, cx);
+            }
             Some(Line::Session { id, .. }) | Some(Line::Found { id, .. }) | Some(Line::Needs { id, .. }) => {
                 self.walked = None;
                 self.open_session(&id, window, cx);
@@ -202,6 +207,43 @@ impl Workspace {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// →: shows what's folded under the row the keyboard is on (a session's sub-sessions, a
+    /// project's sessions, Chats).
+    pub fn unfold_walked(&mut self, cx: &mut Context<Self>) {
+        match self.walked_line(cx) {
+            Some((Line::Session { id, section: "project" | "chat", .. }, _)) if !self.is_unfolded(&id) && !self.listing.sub_sessions(&id).is_empty() => self.toggle_subs(&id, cx),
+            Some((Line::Project(directory), _)) if self.is_collapsed(&directory) => self.toggle_project(&directory, cx),
+            Some((Line::Header("Chats"), _)) if self.is_collapsed(sidebar::CHATS) => self.toggle_project(sidebar::CHATS, cx),
+            _ => {}
+        }
+    }
+
+    /// ←: folds what → shows; on a sub-session, goes up to its session.
+    pub fn fold_walked(&mut self, cx: &mut Context<Self>) {
+        match self.walked_line(cx) {
+            Some((Line::Session { id, section: "project" | "chat", .. }, _)) if self.is_unfolded(&id) => self.toggle_subs(&id, cx),
+            Some((Line::Session { section: "sub", .. }, Some((ix, lead)))) => {
+                self.walked = Some(lead.key());
+                self.list_scroll.scroll_to_item(ix);
+                cx.notify();
+            }
+            Some((Line::AllSubs(id), _)) => self.toggle_subs(&id, cx),
+            Some((Line::Project(directory), _)) if !self.is_collapsed(&directory) => self.toggle_project(&directory, cx),
+            Some((Line::Header("Chats"), _)) if !self.is_collapsed(sidebar::CHATS) => self.toggle_project(sidebar::CHATS, cx),
+            _ => {}
+        }
+    }
+
+    /// The row the keyboard is on, with the session it's under (a sub-session's) and where that
+    /// one is in the scrolled list.
+    fn walked_line(&self, cx: &App) -> Option<(Line, Option<(usize, Line)>)> {
+        let key = self.walked.as_ref()?;
+        let lines = sidebar::lines(self, cx);
+        let at = lines.iter().position(|line| &line.key() == key)?;
+        let lead = sidebar::lead_line(&lines, at).map(|ix| (ix.saturating_sub(sidebar::pinned(&lines)), lines[ix].clone()));
+        Some((lines[at].clone(), lead))
     }
 
     /// Escape: out of the list, to the search; in the search, its words cleared, or (with none) back

@@ -129,12 +129,6 @@ pub fn keep_approvals(home: &Path, change: Map<String, Value>) -> io::Result<()>
     })?
 }
 
-/// The mode new sessions start in, back to how it starts (Ask First): the approvals forget the
-/// last one picked, and keep the rest.
-pub fn forget_mode(home: &Path) -> io::Result<()> {
-    change_approvals(home, |kept| { kept.remove("last"); })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

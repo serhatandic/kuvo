@@ -4,12 +4,12 @@
 //! [`Motion`] per bot and [`Manner`] and steps it as its copies draw, so a bot's copies in lists move
 //! as one creature.
 
+pub mod face;
 pub mod look;
-pub mod mark;
 pub mod motion;
 pub mod paint;
 
+pub use face::{Face, Look, Nod};
 pub use look::{Shape, face_fill};
-pub use mark::{Mark, MarkKind};
 pub use motion::{Glyph, Manner, Motion, Pose, State, seed_of};
 pub use paint::paint_bot;

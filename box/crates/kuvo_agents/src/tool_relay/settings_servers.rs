@@ -214,10 +214,41 @@ fn layers(home: &Path, folder: &Path) -> Result<Vec<Value>, String> {
     Ok(layers)
 }
 
-/// OpenCode's variables in its settings: `{env:NAME}` (empty when unset) and
-/// `{file:path}` (relative to the file's folder; not on a `//` line), as JSON
-/// string contents.
+/// Settings text with OpenCode's references (`fill`) filled in: a file's path is relative to `folder`.
 fn substitute(text: &str, folder: &Path) -> Result<String, String> {
+    fill(text, |reference| {
+        if let Some(name) = reference.strip_prefix("{env:") {
+            return Ok(std::env::var(&name[..name.len() - 1]).unwrap_or_default());
+        }
+        let path = &reference[6..reference.len() - 1];
+        let path = match path.strip_prefix("~/") {
+            Some(rest) => kuvo_os::platform::Account::current()
+                .and_then(|account| account.home_folder(kuvo_os::platform::Platform::current(), &std::env::vars_os().collect()))
+                .map_err(|error| error.to_string())?
+                .join(rest),
+            None => folder.join(path),
+        };
+        let contents = std::fs::read_to_string(&path)
+            .map_err(|error| format!("Couldn't read a settings file reference {}: {error}", path.display()))?;
+        Ok(contents.trim().to_owned())
+    })
+}
+
+/// Whether a value would have something filled in once it's in the settings (`substitute`), without
+/// reading what. (As the settings have it: one left open runs on to the next bracket there.)
+pub fn refers(value: &Value) -> bool {
+    let mut found = false;
+    let _ = fill(&json!({"value": value}).to_string(), |_| {
+        found = true;
+        Ok(String::new())
+    });
+    found
+}
+
+/// OpenCode's variables in its settings: `{env:NAME}` (empty when unset) and
+/// `{file:path}` (not on a `//` line), each replaced by what `with` has for it, as JSON
+/// string contents.
+fn fill(text: &str, mut with: impl FnMut(&str) -> Result<String, String>) -> Result<String, String> {
     let quoted = |value: &str| json!(value).to_string().trim_matches('"').to_owned();
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -226,31 +257,10 @@ fn substitute(text: &str, folder: &Path) -> Result<String, String> {
         let (before, reference) = (&rest[..at], &rest[at..at + length + 1]);
         out.push_str(before);
         let line = out.rsplit('\n').next().unwrap_or_default();
-        if let Some(name) = reference.strip_prefix("{env:") {
-            out.push_str(&quoted(&std::env::var(&name[..name.len() - 1]).unwrap_or_default()));
-        } else if line.trim_start().starts_with("//") {
+        if reference.starts_with("{file:") && line.trim_start().starts_with("//") {
             out.push_str(reference);
         } else {
-            let path = &reference[6..reference.len() - 1];
-            let path = match path.strip_prefix("~/") {
-                Some(rest) => kuvo_os::platform::Account::current()
-                    .and_then(|account| {
-                        account.home_folder(
-                            kuvo_os::platform::Platform::current(),
-                            &std::env::vars_os().collect(),
-                        )
-                    })
-                    .map_err(|error| error.to_string())?
-                    .join(rest),
-                None => folder.join(path),
-            };
-            let contents = std::fs::read_to_string(&path).map_err(|error| {
-                format!(
-                    "Couldn't read a settings file reference {}: {error}",
-                    path.display()
-                )
-            })?;
-            out.push_str(&quoted(contents.trim()));
+            out.push_str(&quoted(&with(reference)?));
         }
         rest = &rest[at + length + 1..];
     }
@@ -349,5 +359,29 @@ mod tests {
         let layers = [json!({"kuvo_queue": server.clone(), "Kuvo_Other": server.clone(), "kuvo": server.clone(), "other": server})];
         let names: Vec<_> = servers_in(&layers, &None, false).into_iter().map(|(server, _)| server.name).collect();
         assert_eq!(names, ["other"]);
+    }
+
+    /// What's asked of a value (`refers`) is what filling it in does, whichever way it's written.
+    #[test]
+    fn a_value_refers_to_something_exactly_when_filling_it_in_would_change_it() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("key"), "blue-door").unwrap();
+        for (value, expected) in [
+            (json!("https://notes.test/{file:key}"), true),
+            (json!("https://notes.test/{file:missing}"), true),
+            (json!("https://notes.test/?key={env:KUVO_TEST_SURELY_UNSET}"), true),
+            (json!(["notes", "--as={file:key}"]), true),
+            (json!("first\n// {file:key}"), true),
+            (json!("notes {file:key"), true),
+            (json!(["notes", "{env:A", "B}"]), true),
+            (json!("https://notes.test/{id}?file:key"), false),
+            (json!("notes {ENV:HOME} ${HOME} {env}"), false),
+            (json!(["notes", "--quiet"]), false),
+            (Value::Null, false),
+        ] {
+            let text = json!({"value": value}).to_string();
+            assert_eq!(substitute(&text, folder.path()).ok() != Some(text), expected, "filled in: {value}");
+            assert_eq!(refers(&value), expected, "asked: {value}");
+        }
     }
 }

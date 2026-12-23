@@ -64,7 +64,11 @@ pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) ->
     } else {
         None
     };
-    agents::checked(&known, id, values).answer
+    let mut checked = agents::checked(&known, id, values);
+    if ctx.for_agent {
+        checked.answer["saves"] = json!({"name":checked.changes.first().map(|change| &change["path"][1])});
+    }
+    checked.answer
 }
 async fn write(ctx: &Context, changes: Vec<Value>) -> Result<(), Refusal> {
     ctx.ask(Method::PATCH, "kuvo/config", Some(json!({"changes":changes}))).await?;

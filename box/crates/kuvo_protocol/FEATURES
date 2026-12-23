@@ -32,7 +32,10 @@ asks
 attention
 auto.lists
 bots
+bots.by-agents
+bots.delete-named
 bots.deletes
+bots.describe
 bots.edit
 bots.effort
 bots.elsewhere
@@ -276,10 +279,12 @@ sessions.read.project
 sessions.side
 sessions.start
 sessions.start.empty
+sessions.sub-sessions
 sessions.summary-limits
 sessions.unread
 settings
 settings.flows
+settings.room
 settings.tabs
 settings.vault
 setup
@@ -362,6 +367,7 @@ work.background.items
 work.background.output
 work.elsewhere
 work.elsewhere.start
+work.elsewhere.switch
 work.finished.pages
 work.projects
 work.start.skills

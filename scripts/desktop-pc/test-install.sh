@@ -177,7 +177,7 @@ run 0 new --server; said 'is running on this server'; step 'and --server where K
 
 echo 'Uninstall'
 run 1 new --uninstall; said '--keep-data'; opens "$new"; step 'with no one to ask, it says how'
-typed 0 new 'Enter to cancel: =' -- --uninstall; said 'Remove Kuvo, Keep Data'; said 'All Data'; said 'Nothing was removed.'; opens "$new"; step 'cancelled'
+typed 0 new 'Enter to cancel: =' -- --uninstall; said 'Keep what Kuvo has'; said 'Delete it too'; said 'Nothing was removed.'; opens "$new"; step 'cancelled'
 typed 0 new 'Enter to cancel: =1' -- --uninstall; said 'Kuvo was removed from'
 [[ ! -e "$app" && ! -L "$home/.local/bin/kuvo" ]] || fail 'the app is still there'
 [[ -f "$home/.kuvo-code/box/my-settings" ]] || fail 'its data went'

@@ -3,6 +3,123 @@ use super::*;
 use http::StatusCode;
 use kuvo_protocol::routes::*;
 use kuvo_server::{Access, JsonLine, Refusal, Registry, RouteCall, RouteReply};
+use futures_util::{StreamExt, stream::BoxStream};
+use kuvo_engine::GroupActivity as Doing;
+
+/// What this computer's own conversations do for a group chat.
+pub trait Lines: Send + Sync {
+    /// What `conversation` does for `prompt` now, then its changes.
+    fn doing(&self, conversation: String, prompt: String) -> BoxStream<'static, Doing>;
+}
+
+impl Lines for kuvo_engine::Engine {
+    fn doing(&self, conversation: String, prompt: String) -> BoxStream<'static, Doing> {
+        let engine = self.clone();
+        async_stream::stream! {
+            // (Heard from before it's read, so no change is missed.)
+            let mut changes = engine.activity_changes();
+            let mut last = None;
+            loop {
+                let doing = engine.group_activity(&conversation, &prompt);
+                if last.as_ref() != Some(&doing) {
+                    last = Some(doing.clone());
+                    yield doing;
+                }
+                loop {
+                    match changes.recv().await {
+                        Some((changed, _)) if changed == conversation => break,
+                        Some(_) => {}
+                        None => return,
+                    }
+                }
+            }
+        }
+        .boxed()
+    }
+}
+
+/// The speaker's name and conversation, where that runs on this computer.
+fn speaks_here(detail: &GroupChatDetail, here: &str) -> Option<(String, String)> {
+    let speaker = detail.speaker.as_ref()?;
+    let person = &detail.members.iter().find(|member| member.person.member == *speaker)?.person;
+    person.conversation.clone().filter(|_| person.computer.key == here).map(|conversation| (person.name.clone(), conversation))
+}
+
+/// A group chat's detail with what its speaker does now, which only ever changes that.
+struct Told {
+    detail: GroupChatDetail,
+    status: String,
+    name: String,
+    doing: BoxStream<'static, Doing>,
+}
+
+impl Told {
+    fn new(mut detail: GroupChatDetail, lines: Option<&dyn Lines>, here: &str) -> Self {
+        // Neither a peer's line nor the prompt id goes to the app.
+        detail.line = None;
+        let speaks = lines.zip(speaks_here(&detail, here)).zip(detail.speaker_prompt.take());
+        let (name, doing) = match speaks {
+            Some(((lines, (name, conversation)), prompt)) => (name, lines.doing(conversation, prompt)),
+            None => (String::new(), futures_util::stream::empty().boxed()),
+        };
+        Self { status: detail.status.clone(), detail, name, doing }
+    }
+
+    /// Its next change; false once there's none to come.
+    async fn next(&mut self) -> bool {
+        let Some(doing) = self.doing.next().await else { return false };
+        self.detail.status = match doing {
+            Doing::Busy => format!("{} is busy · answers after its current task", self.name),
+            _ => self.status.clone(),
+        };
+        self.detail.line = match doing {
+            Doing::Answers(line) => Some(line),
+            _ => None,
+        };
+        true
+    }
+}
+
+/// A group chat's detail for a client, each time with what its speaker does now. Where only that
+/// changed, no message is sent again. Each is numbered one after the last: a client that finds a gap
+/// takes it that it missed something, and reads the group chat anew.
+fn followed(mut rx: watch::Receiver<Arc<GroupChatDetail>>, lines: Option<Arc<dyn Lines>>, here: String) -> impl futures_util::Stream<Item = GroupChatDetail> {
+    async_stream::stream! {
+        let mut more_told = 0;
+        loop {
+            let detail = rx.borrow_and_update().as_ref().clone();
+            let sequence = detail.sequence.as_u64().unwrap_or(0);
+            let mut told = Told::new(detail, lines.as_deref(), &here);
+            let mut goes_on = told.next().await;
+            told.detail.sequence = (sequence + more_told).into();
+            yield told.detail.clone();
+            if let Some(page) = &mut told.detail.page {
+                // (The client asks for the rest of the messages first.)
+                goes_on &= !page.more;
+                page.after = page.through.clone();
+                page.messages.clear();
+            }
+            loop {
+                tokio::select! {
+                    changed = rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        break;
+                    }
+                    next = told.next(), if goes_on => {
+                        goes_on = next;
+                        if next {
+                            more_told += 1;
+                            told.detail.sequence = (sequence + more_told).into();
+                            yield told.detail.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 fn refusal(error: GroupChatError) -> Refusal {
     let status = match error {
@@ -67,7 +184,7 @@ fn reference(call: &RouteCall<()>) -> Result<(GroupChatRef, u64), Refusal> {
 }
 
 pub fn register(routes: &mut Registry, service: Arc<dyn GroupChatService>, here: String) {
-    register_resident(routes, Ok(service), here);
+    register_resident(routes, Ok(service), here, None);
 }
 
 /// A held or newer on-disk family must not take down other resident
@@ -76,6 +193,7 @@ pub fn register_resident(
     routes: &mut Registry,
     service: Reply<Arc<dyn GroupChatService>>,
     here: String,
+    lines: Option<Arc<dyn Lines>>,
 ) {
     let service = service.map_err(|error| {
         eprintln!("Couldn’t start group chats. {error}");
@@ -169,8 +287,119 @@ pub fn register_resident(
             None => svc.list().await,
         }
     );
-    read!(get_kuvo_group_chats_id, get_kuvo_group_chats_id_events, svc, call, {
-        let (group_chat, after) = reference(&call)?;
-        svc.detail(group_chat, after).await
+    let (source, said, own) = (service.clone(), lines.clone(), here.clone());
+    routes.register::<get_kuvo_group_chats_id::Spec, _, _>(Access::Any, move |call| {
+        let (source, said, own) = (source.clone(), said.clone(), own.clone());
+        async move {
+            let (group_chat, after) = reference(&call)?;
+            let rx = source.map_err(unavailable)?.detail(group_chat, after).await.map_err(refusal)?;
+            let detail = rx.borrow().as_ref().clone();
+            let mut told = Told::new(detail, said.as_deref(), &own);
+            told.next().await;
+            Ok(RouteReply::json::<200>(told.detail))
+        }
     });
+    routes.register::<get_kuvo_group_chats_id_events::Spec, _, _>(Access::Any, move |call| {
+        let (source, lines, here) = (service.clone(), lines.clone(), here.clone());
+        async move {
+            let (group_chat, after) = reference(&call)?;
+            let rx = source.map_err(unavailable)?.detail(group_chat, after).await.map_err(refusal)?;
+            Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
+                let mut told = std::pin::pin!(followed(rx, lines, here));
+                loop {
+                    tokio::select! {
+                        _ = call.cancel.cancelled() => break,
+                        next = told.next() => match next {
+                            Some(detail) => yield JsonLine::new(detail)?,
+                            None => break,
+                        },
+                    }
+                }
+            }))
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// What each conversation does, as the test says it.
+    struct Said(watch::Sender<Value>);
+
+    impl Lines for Said {
+        fn doing(&self, conversation: String, prompt: String) -> BoxStream<'static, Doing> {
+            assert_eq!(prompt, "msg_ivy");
+            let doing = move |said: Value| match &said[&conversation] {
+                Value::Null => Doing::Unknown,
+                Value::Bool(_) => Doing::Busy,
+                line => Doing::Answers(line.clone()),
+            };
+            let mut said = self.0.subscribe();
+            async_stream::stream! {
+                loop {
+                    let now = said.borrow_and_update().clone();
+                    yield doing(now);
+                    if said.changed().await.is_err() {
+                        return;
+                    }
+                }
+            }
+            .boxed()
+        }
+    }
+
+    fn talk() -> GroupChatDetail {
+        let mut detail: GroupChatDetail = serde_json::from_str(include_str!("../../../kuvo_protocol/tests/group_chats/detail.json")).unwrap();
+        detail.members[0].person.conversation = Some("ses_ivy".into());
+        detail.members[1].person.conversation = Some("ses_neon".into());
+        detail.speaker_prompt = Some("msg_ivy".into());
+        detail.speaker = Some(detail.members[0].person.member.clone());
+        detail.status = "Ivy is answering…".into();
+        detail
+    }
+
+    /// Who speaks is said by its own conversation's line, as it changes, and no message is sent
+    /// twice for it. One on another computer has no line here. A client takes none of these for a
+    /// gap: each is numbered one after the last.
+    #[tokio::test]
+    async fn a_group_chat_says_what_its_speaker_does_now() {
+        let mut detail = talk();
+        let lines = Arc::new(Said(watch::channel(json!({ "ses_ivy": "Reading files", "ses_neon": "Searching" })).0));
+        let (tell, rx) = watch::channel(Arc::new(detail.clone()));
+        let mut told = std::pin::pin!(followed(rx, Some(lines.clone()), "keyA".into()));
+        let first = told.next().await.unwrap();
+        assert!(first.speaker_prompt.is_none());
+        assert_eq!((first.sequence.as_u64(), first.line, first.page.unwrap().messages.len()), (Some(12), Some(json!("Reading files")), 1));
+        for (n, line) in ["Read files", "Editing files"].into_iter().enumerate() {
+            lines.0.send_replace(json!({ "ses_ivy": line }));
+            let next = told.next().await.unwrap();
+            let page = next.page.unwrap();
+            assert_eq!((next.sequence.as_u64(), next.line, page.messages.len()), (Some(13 + n as u64), Some(json!(line)), 0));
+            assert_eq!((page.after.as_u64(), page.through.as_u64()), (Some(3), Some(3)), "nothing after what was sent");
+        }
+        // Another speaks, from another computer.
+        detail.speaker = Some(detail.members[1].person.member.clone());
+        detail.sequence = 13.into();
+        tell.send_replace(Arc::new(detail.clone()));
+        let next = told.next().await.unwrap();
+        assert_eq!((next.sequence.as_u64(), next.line, next.page.unwrap().messages.len()), (Some(15), None, 1));
+        // One that was really missed is still a gap.
+        detail.sequence = 15.into();
+        tell.send_replace(Arc::new(detail));
+        assert_eq!(told.next().await.unwrap().sequence.as_u64(), Some(17));
+    }
+
+    #[tokio::test]
+    async fn a_speaker_busy_with_its_own_work_says_only_that() {
+        let lines = Arc::new(Said(watch::channel(json!({ "ses_ivy": true })).0));
+        let (_tell, rx) = watch::channel(Arc::new(talk()));
+        let mut told = std::pin::pin!(followed(rx, Some(lines.clone()), "keyA".into()));
+        let first = told.next().await.unwrap();
+        assert_eq!((first.status.as_str(), first.line), ("Ivy is busy · answers after its current task", None));
+        lines.0.send_replace(json!({ "ses_ivy": "Reading files" }));
+        let next = told.next().await.unwrap();
+        assert_eq!((next.status.as_str(), next.line), ("Ivy is answering…", Some(json!("Reading files"))));
+    }
 }

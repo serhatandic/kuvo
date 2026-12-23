@@ -56,7 +56,7 @@ fn website_rows(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Ve
         .iter()
         .take_while(|line| !matches!(line, Line::Project(_) | Line::Header(_)))
         .map(|line| match line {
-            Line::Session { id, section: "subagent", .. } => format!("sub:{id}"),
+            Line::Session { id, section: "sub", .. } => format!("sub:{id}"),
             Line::Session { id, .. } => id.clone(),
             Line::More(_) => "more".into(),
             Line::Fewer(_) => "fewer".into(),
@@ -129,15 +129,17 @@ fn a_subagent_sits_under_its_session_and_says_what_it_runs_with(cx: &mut TestApp
     stand_in.set_model_state("ses_sub", json!({ "model": { "providerID": "anthropic", "id": "claude-haiku-4-5" }, "name": "Haiku 4.5", "runs": true, "fixed": true }));
     let (workspace, cx) = open(cx, stand_in.clone());
 
-    // Not at work, it shows only while its session (or it) is open.
-    assert!(!website_rows(&workspace, cx).contains(&"sub:ses_sub".to_owned()));
+    // It shows once its session is unfolded, never by its session opening.
     click(cx, "session-project-ses_signup");
+    assert!(!website_rows(&workspace, cx).contains(&"sub:ses_sub".to_owned()));
+    workspace.update_in(cx, |workspace, _, cx| workspace.toggle_subs("ses_signup", cx));
+    cx.run_until_parked();
     let rows = website_rows(&workspace, cx);
     let at = rows.iter().position(|row| row == "ses_signup").unwrap();
     assert_eq!(rows[at + 1], "sub:ses_sub", "right under the session that started it");
 
     // Opened: its real model, named with no choice, and its conversation's approval.
-    click(cx, "session-subagent-ses_sub");
+    click(cx, "session-sub-ses_sub");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_sub".to_owned()));
     // (What its composer says, read now rather than as the box streams it.)
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_sub", window, cx));

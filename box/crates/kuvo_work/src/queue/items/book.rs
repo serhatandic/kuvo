@@ -5,28 +5,28 @@ use crate::queue::numbers::Grant;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(super) struct Book {
-    pub items: Vec<Item>,
+    pub items: Vec<Arc<Item>>,
     dirty: BTreeSet<usize>,
 }
 
 impl Book {
-    pub fn new(items: Vec<Item>) -> Self {
+    pub fn new(items: &[Arc<Item>]) -> Self {
         Self {
-            items,
+            items: items.to_vec(),
             dirty: BTreeSet::new(),
         }
     }
 
     pub fn push(&mut self, item: Item) -> usize {
         let place = self.items.len();
-        self.items.push(item);
+        self.items.push(Arc::new(item));
         self.dirty.insert(place);
         place
     }
 
     pub fn mark(&mut self, index: usize) -> &mut Item {
         self.dirty.insert(index);
-        &mut self.items[index]
+        Arc::make_mut(&mut self.items[index])
     }
 
     pub fn settle(
@@ -37,7 +37,7 @@ impl Book {
     ) -> (Vec<usize>, Vec<u64>) {
         let mut used = Vec::new();
         if let Some(answer) = answer {
-            let mut held: HashSet<_> = self.items.iter().filter_map(number).collect();
+            let mut held: HashSet<_> = self.items.iter().filter_map(|item| number(item)).collect();
             for index in 0..self.items.len() {
                 let item = &self.items[index];
                 let Some(wanted) = wanted(item) else { continue };
@@ -217,10 +217,7 @@ impl Book {
                 document.items.push(value);
             }
         }
-        for document in documents.into_values() {
-            document.save(&writer.store).map_err(storage_refusal)?;
-        }
-        Ok(())
+        Document::save_all(&writer.store, documents.into_values()).map_err(storage_refusal)
     }
 }
 

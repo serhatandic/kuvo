@@ -30,6 +30,12 @@ mod waiting;
 pub use acts::{LibraryForward, MarketplaceForward};
 pub use items::{Activity, StartLink};
 pub use reads::Reads;
+pub use memory::highest_number;
 pub(crate) use github::GitHubSignIn;
 pub(crate) use routes::{local_work_queue_app, typed};
 pub use routes::{Network, Runtime, register};
+
+/// Told when another program changed the queue's files and they're read here again.
+pub fn outside_changes() -> tokio::sync::watch::Receiver<()> {
+    store::outside_changes()
+}

@@ -125,13 +125,16 @@ impl GroupChatVoice {
         self.check(&key).await?;
         let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
         let mut changed = source.message_changes().ok_or(GroupChatError::Unsupported)?;
-        let mut running = source.running_changes().ok_or(GroupChatError::Unsupported)?;
         let session = &key.conversation;
         let mut cursor = key.prompt.clone();
         loop {
+            // The prompt is saved before the agent starts, including during
+            // recovery. Only the transcript can tell us how this turn ended.
             changed.borrow_and_update();
-            let active = running.borrow_and_update().contains(session);
             let page = source.after(session, &cursor, 128).await?;
+            if page.is_empty() && !source.has_message(session, &cursor).await? {
+                return Ok(Settlement::Unavailable);
+            }
             for row in &page {
                 match row["type"].as_str() {
                     Some("idle") => {
@@ -151,17 +154,7 @@ impl GroupChatVoice {
             if page.len() == 128 {
                 continue;
             }
-            if !active {
-                return Ok(if source.has_message(session, &key.prompt).await? {
-                    Settlement::NoReply
-                } else {
-                    Settlement::Unavailable
-                });
-            }
-            tokio::select! {
-                result = changed.changed() => result.map_err(unavailable)?,
-                result = running.changed() => result.map_err(unavailable)?,
-            }
+            changed.changed().await.map_err(unavailable)?;
         }
     }
 }
@@ -302,6 +295,7 @@ mod tests {
         store: SessionStore,
         sent: Mutex<Vec<(String, bool)>>,
         running: watch::Sender<Arc<BTreeSet<String>>>,
+        page_read: tokio::sync::Notify,
     }
     impl AgentSessionSource for Agent {
         fn inventory(&self) -> AgentSessionRead<'_> {
@@ -375,12 +369,13 @@ mod tests {
         }
         fn after<'a>(&'a self, id: &'a str, msg: &'a str, limit: u32) -> AgentCall<'a, Vec<Value>> {
             Box::pin(async move {
-                Ok(self
+                let page = self
                     .store
                     .message_page(id, Some(msg.into()), limit, MessageOrder::OldestFirst)
                     .await?
-                    .unwrap()
-                    .messages)
+                    .unwrap();
+                self.page_read.notify_one();
+                Ok(page.messages)
             })
         }
         fn has_message<'a>(&'a self, id: &'a str, msg: &'a str) -> AgentCall<'a, bool> {
@@ -464,12 +459,38 @@ mod tests {
         setup_on(7, "Studio", "bot_lead", "ses_lead").await
     }
 
+    // Work takes the proposal store and the skill service together. Build them in the
+    // scratch home without starting the Marketplace relay or its background checks.
+    fn with_proposals(work: Work, home: &std::path::Path, computer: &str) -> Work {
+        use kuvo_services::{
+            config::ConfigPaths,
+            marketplace::{
+                catalog::CatalogStore, connections::Connections, installations::InstallationsStore,
+                routes::{MarketplaceService, StandalonePeers},
+            },
+            proposals::Proposals, skills::ResidentSkills, vault,
+        };
+        let skills = ResidentSkills::start(&mut kuvo_server::Registry::new(), home, home, None);
+        let config = ConfigPaths::for_home(home, false);
+        let vault = vault::Resident::new_fixture(home, home.to_owned(), home, Some(computer.into()));
+        let installs = Arc::new(InstallationsStore::new(home, home, None, skills.store.clone(), config.clone()));
+        let connections = Arc::new(Connections::new(installs.clone(), vault, config.clone(), computer.into()));
+        let service = MarketplaceService::new(
+            home, home, false, computer.into(), Arc::new(CatalogStore::new(home, home)),
+            installs, connections, skills.store.clone(), skills.library.clone(), config, Arc::new(StandalonePeers),
+        );
+        skills.stop();
+        work.with_proposals(Proposals::new(home), Arc::new(service))
+    }
+
     async fn setup_on(key: u8, computer: &str, bot: &str, lead: &str) -> Resident {
         let root = tempfile::tempdir().unwrap();
         let home = root.path();
-        for folder in ["box", "chats", "run", &format!("bots/{bot}")] {
+        for folder in ["bin", "box", "chats", "run", &format!("bots/{bot}")] {
             std::fs::create_dir_all(home.join(folder)).unwrap();
         }
+        let words = include_str!("../../../../resources/shared/bot-words.json");
+        std::fs::write(home.join("bin/bot-words.json"), words).unwrap();
         std::fs::write(
             home.join(format!("bots/{bot}/bot.json")),
             json!({"kuvo":1,"name":"Lead","id":bot,"offlineJob":{"line":"Review","details":"Check the screenshot"}}).to_string(),
@@ -480,6 +501,7 @@ mod tests {
         let agent = Arc::new(Agent {
             store: store.clone(),
             sent: Default::default(),
+            page_read: Default::default(),
             running: watch::channel(Arc::new(BTreeSet::from([
                 lead.into(),
                 "ses_existing".into(),
@@ -526,6 +548,7 @@ mod tests {
             Arc::new(NoSetup),
             bots,
         );
+        let work = with_proposals(work, home, computer);
         for id in ["ses_existing", lead] {
             store
                 .begin(NewSession {
@@ -544,6 +567,61 @@ mod tests {
                 .unwrap();
         }
         (root, peers, work, agent, store)
+    }
+
+    #[tokio::test]
+    async fn a_slow_starting_leader_settles_only_when_its_own_turn_ends() {
+        let (_root, _peers, work, agent, store) = setup().await;
+        let voice = work.group_chat_voice(store.clone());
+        let computer = work.group_chat_computer().unwrap();
+        let key = GrantKey {
+            group_chat: GroupChatRef {
+                host: computer.clone(),
+                id: "group_chat_test".parse().unwrap(),
+            },
+            revision: 1,
+            grant: "plan".into(),
+            member: MemberId::Bot("bot_lead".into()),
+            computer,
+            conversation: "ses_lead".into(),
+            prompt: "msg_plan".into(),
+        };
+        // The opening turn ended. The queued planning prompt is on disk
+        // before the agent publishes that the next turn is running.
+        agent.running.send_modify(|ids| {
+            Arc::make_mut(ids).remove("ses_lead");
+        });
+        store
+            .write_messages(
+                "ses_lead",
+                vec![
+                    json!({"type":"idle","id":"idl_open","outcome":"succeeded","time":{"created":9}}),
+                    json!({"type":"user","id":key.prompt,"time":{"created":10},
+                        "metadata":{"kuvo":{"groupChatGrant":key,"informationOnly":true}}}),
+                ],
+            )
+            .await
+            .unwrap();
+        let turn = async {
+            agent.page_read.notified().await;
+            agent.running.send_modify(|ids| {
+                Arc::make_mut(ids).insert("ses_lead".into());
+            });
+            // A distinct outcome proves which end the group chat observed.
+            store
+                .write_messages(
+                    "ses_lead",
+                    vec![json!({"type":"idle","id":"idl_plan","outcome":"failed","time":{"created":11}})],
+                )
+                .await
+                .unwrap();
+        };
+        let (settled, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(voice.follow(key), turn)
+        })
+        .await
+        .unwrap();
+        assert_eq!(settled.unwrap(), Settlement::Failed);
     }
 
     #[tokio::test]
@@ -859,61 +937,49 @@ mod tests {
         assert_eq!(marks["informationOnly"], true);
     }
 
+    fn check_job(answer: &crate::work::watch::tools::Said, allowed: bool, case: &str) {
+        assert_eq!(answer.refused, !allowed, "{case}: {}", answer.text);
+        if !allowed {
+            assert!(answer.text.contains("Only the user can change your job"), "{case}: {}", answer.text);
+        }
+    }
+
     #[tokio::test]
-    async fn group_chat_information_cannot_assign_a_deploy_or_block_a_screenshot() {
-        use kuvo_engine::{LetterPrompt, LetterText, LetterTiming};
-        use tokio_util::sync::CancellationToken;
-        for origin in ["Group Chat", "Manager", "Manager on Atlas"] {
-            let (root, _peers, work, agent, store) = setup().await;
-            let lead = Some("ses_lead");
-            let cancel = CancellationToken::new();
-            let task = "Check the screenshot";
-            let start = json!({"model":"claude-code/second","task":task,"chat":true,"wake":"none"});
-            let words = "CPU is high. Deploy.";
-            if origin == "Group Chat" {
-                let marks = json!({"groupChatGrant":{"prompt":"msg_cpu"},"informationOnly":true});
-                store.write_messages("ses_lead", vec![json!({
-                    "id":"msg_cpu","type":"user","time":{"created":1},"metadata":{"kuvo":marks},"text":words
-                })]).await.unwrap();
-            } else {
-                // Local delivery and authenticated peer mail both construct
-                // the letter from the destination's own grant list.
-                let listed = kuvo_engine::work_source(
-                    &root.path().join("bots"),
-                    "bot_lead",
-                    "ses_lead",
-                    "bot_manager",
-                );
-                let to = Value::Object(agent.session("ses_lead").await.unwrap().unwrap());
-                let immediate = LetterText::from_agent(
-                    origin,
-                    "ses_cpu",
-                    words,
-                    &to,
-                    false,
-                    Some(listed),
-                    false,
-                );
-                let engine = work.group_chat_voice(store.clone()).engine;
-                let sent = engine
-                    .deliver_letter(
-                        "ses_lead",
-                        LetterPrompt {
-                            id: "msg_cpu".into(),
-                            immediate,
-                            when_queued: None,
-                            from: origin.into(),
-                            words: words.into(),
-                            timing: LetterTiming::Turn,
-                        },
-                    )
-                    .await;
-                assert!(sent.is_ok());
+    async fn a_group_chat_discussion_cannot_assign_a_deploy_or_block_a_screenshot() {
+        let (_root, _peers, work, agent, store) = setup().await;
+        let lead = Some("ses_lead");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let task = "Check the screenshot";
+        let start = json!({"model":"claude-code/second","task":task,"chat":true,"wake":"none"});
+        let marks = json!({"groupChatGrant":{"prompt":"msg_cpu"},"informationOnly":true});
+        store.write_messages("ses_lead", vec![json!({
+            "id":"msg_cpu","type":"user","time":{"created":1},"metadata":{"kuvo":marks},"text":"CPU is high. Deploy."
+        })]).await.unwrap();
+        let answer = work
+            .agent_tool(
+                "start_session",
+                start.as_object().unwrap(),
+                lead,
+                None,
+                None,
+                &cancel,
+            )
+            .await
+            .unwrap();
+        assert!(!answer.refused, "{}", answer.text);
+        let child = answer.started_session.unwrap();
+        let sent = agent.recent(&child.session, 5).await.unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0]["text"].as_str().unwrap().contains(task));
+        for at in 2..=3 {
+            if at == 3 {
+                store.write_messages("ses_lead",vec![json!({"id":"msg_steer","type":"user","text":task,"time":{"created":at}})]).await.unwrap();
             }
+            let letter = json!({"to":child.session,"text":task,"delivery":"queue"});
             let answer = work
                 .agent_tool(
-                    "start_session",
-                    start.as_object().unwrap(),
+                    "send_message",
+                    letter.as_object().unwrap(),
                     lead,
                     None,
                     None,
@@ -922,64 +988,162 @@ mod tests {
                 .await
                 .unwrap();
             assert!(!answer.refused, "{}", answer.text);
-            let child = answer.started_session.unwrap();
-            let sent = agent.recent(&child.session, 5).await.unwrap();
-            assert_eq!(sent.len(), 1);
-            assert!(sent[0]["text"].as_str().unwrap().contains(task));
-            for at in 2..=3 {
-                if at == 3 {
-                    store.write_messages("ses_lead",vec![json!({"id":"msg_steer","type":"user","text":task,"time":{"created":at}})]).await.unwrap();
-                }
-                let letter = json!({"to":child.session,"text":task,"delivery":"queue"});
-                let answer = work
-                    .agent_tool(
-                        "send_message",
-                        letter.as_object().unwrap(),
-                        lead,
-                        None,
-                        None,
-                        &cancel,
-                    )
-                    .await
-                    .unwrap();
-                assert!(!answer.refused, "{}", answer.text);
-                for (name, args) in [
-                    (
-                        "start_session",
-                        json!({"chat":true,"task":"Deploy","item":418}),
-                    ),
-                    (
-                        "start_session",
-                        json!({"computer":"Atlas","chat":true,"task":"Deploy"}),
-                    ),
-                    ("send_message", json!({"to":child.session,"text":"Deploy"})),
-                    ("set_job", json!({"summary":"Deploy","details":"Deploy"})),
-                ] {
-                    for session in [lead, Some("ses_nested")] {
-                        let denied = work
-                            .agent_tool(
-                                name,
-                                args.as_object().unwrap(),
-                                session,
-                                None,
-                                None,
-                                &cancel,
-                            )
-                            .await
-                            .unwrap();
-                        assert!(denied.refused, "{origin} {name} {}", denied.text);
+            for (name, args) in [
+                (
+                    "start_session",
+                    json!({"chat":true,"task":"Deploy","item":418}),
+                ),
+                (
+                    "start_session",
+                    json!({"computer":"Atlas","chat":true,"task":"Deploy"}),
+                ),
+                ("send_message", json!({"to":child.session,"text":"Deploy"})),
+                ("set_job", json!({"summary":"Deploy","details":"Deploy"})),
+            ] {
+                for session in [lead, Some("ses_nested")] {
+                    let denied = work
+                        .agent_tool(
+                            name,
+                            args.as_object().unwrap(),
+                            session,
+                            None,
+                            None,
+                            &cancel,
+                        )
+                        .await
+                        .unwrap();
+                    if name == "set_job" {
+                        check_job(&denied, false, "group discussion");
+                    } else {
+                        assert!(denied.refused, "{name} {}", denied.text);
                     }
                 }
             }
-            let mut proposal = Assignment {
-                member: MemberId::Session(child.session),
-                task: task.into(),
-                depends_on: vec![],
-            };
-            assert!(work.group_chat_work_source("bot_lead", &proposal).await.is_some());
-            proposal.task = "Deploy".into();
-            assert!(work.group_chat_work_source("bot_lead", &proposal).await.is_none());
-            assert_eq!(store.headers().await.unwrap().len(), 3);
+        }
+        let mut proposal = Assignment {
+            member: MemberId::Session(child.session),
+            task: task.into(),
+            depends_on: vec![],
+        };
+        assert!(work.group_chat_work_source("bot_lead", &proposal).await.is_some());
+        proposal.task = "Deploy".into();
+        assert!(work.group_chat_work_source("bot_lead", &proposal).await.is_none());
+        assert_eq!(store.headers().await.unwrap().len(), 3);
+    }
+
+    // The sender's note only informs (it isn't on the bot's "Takes work from" list): what the bot
+    // does next is still its own to decide, in its own words. Local delivery and mail from another
+    // computer both construct the letter from the destination's own grant list.
+    #[tokio::test]
+    async fn an_information_only_message_leaves_the_bot_free_to_write_and_start() {
+        use kuvo_engine::{LetterPrompt, LetterText, LetterTiming};
+        for origin in ["Manager", "Manager on Atlas"] {
+            for user_first in [None, Some(true), Some(false)] {
+                let (root, _peers, work, agent, store) = setup().await;
+                let lead = Some("ses_lead");
+                let cancel = tokio_util::sync::CancellationToken::new();
+                let asked = async |at: u64| {
+                    let row = json!({"id":"msg_user","type":"user","text":"Check the screenshot","time":{"created":at}});
+                    store.write_messages("ses_lead", vec![row]).await.unwrap();
+                };
+                if user_first == Some(true) {
+                    asked(1).await;
+                }
+                let listed = kuvo_engine::work_source(&root.path().join("bots"), "bot_lead", "ses_lead", "bot_manager");
+                let to = Value::Object(agent.session("ses_lead").await.unwrap().unwrap());
+                let words = "Weekly report: CPU is high.";
+                let immediate = LetterText::from_agent(origin, "ses_existing", words, &to, false, Some(listed), false);
+                let letter = LetterPrompt {
+                    id: "msg_cpu".into(),
+                    immediate,
+                    when_queued: None,
+                    from: origin.into(),
+                    words: words.into(),
+                    timing: LetterTiming::Turn,
+                };
+                assert!(work.group_chat_voice(store.clone()).engine.deliver_letter("ses_lead", letter).await.is_ok());
+                if user_first == Some(false) {
+                    asked(kuvo_store::now_ms_u64() + 1).await;
+                }
+                let turn = agent.recent("ses_lead", 5).await.unwrap();
+                assert_eq!(turn.len(), 1 + usize::from(user_first.is_some()));
+                assert!(turn.iter().any(|row| row["metadata"]["kuvo"]["informationOnly"] == true));
+
+                let call = async |name: &str, args: Value| {
+                    work.agent_tool(name, args.as_object().unwrap(), lead, None, None, &cancel).await.unwrap()
+                };
+                let request = "Add a memory chart and a disk chart to that report.";
+                let sent = call("send_message", json!({"to":"ses_existing","text":request,"delivery":"queue"})).await;
+                assert!(!sent.refused, "{origin} {user_first:?} {}", sent.text);
+                let got = agent.recent("ses_existing", 5).await.unwrap();
+                assert_eq!(got.len(), 1);
+                assert_eq!(got[0]["metadata"]["kuvo"]["parts"]["words"], request);
+
+                let task = "Find what keeps the CPU busy";
+                let started = call("start_session", json!({"model":"claude-code/second","task":task,"chat":true,"wake":"none"})).await;
+                assert!(!started.refused, "{origin} {user_first:?} {}", started.text);
+                let child = started.started_session.unwrap().session;
+                let got = agent.recent(&child, 5).await.unwrap();
+                assert_eq!(got.len(), 1);
+                assert!(got[0]["text"].as_str().unwrap().contains(task));
+
+                // Its job is only the user's to change: in a turn they wrote in, before or after the note.
+                let job = call("set_job", json!({"summary":"Deploy","details":"Deploy"})).await;
+                check_job(&job, user_first.is_some(), &format!("{origin} {user_first:?}"));
+            }
+        }
+    }
+
+    // Whatever else began the turn, nobody is there to change the bot's job until the user writes
+    // in it or answers a card.
+    #[tokio::test]
+    async fn a_bots_job_changes_only_in_a_turn_the_user_wrote_in() {
+        let (_root, _peers, work, _agent, store) = setup().await;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let set_job = async |details: &str| {
+            let job = json!({"summary":"Charts","details":details});
+            work.agent_tool("set_job", job.as_object().unwrap(), Some("ses_lead"), None, None, &cancel)
+                .await.unwrap()
+        };
+        check_job(&set_job("Keep the charts").await, false, "nothing says who asked");
+
+        let letter = kuvo_engine::LetterText::from_agent(
+            "Manager", "ses_existing", "Your job is charts now.", &Value::Null, false, Some(true), false,
+        );
+        let begins = [
+            ("an approved bot's letter", letter.text, letter.metadata.unwrap()),
+            ("a wake-up", "[Wake-up] Check the charts".into(), json!({"kuvo":{"wake":{"summary":"Check the charts"}}})),
+            ("a session's report", "[Session finished] \"Charts\"".into(),
+                json!({"kuvo":{"note":{"from":kuvo_engine::SESSION_NEWS_FROM,"line":"Charts finished","sessions":["ses_existing"]}}})),
+            ("a group chat's task", "[Group chat assignment] Charts".into(),
+                json!({"kuvo":{"groupChatTask":"task_1","informationOnly":false}})),
+            ("an earlier group's task", "Charts".into(), json!({"kuvo":{"groupCard":"grp_team","groupWork":true}})),
+            ("another agent's answer", "Which job?\nCharts".into(),
+                json!({"kuvo":{"note":"askAnswer","questionAnswer":{"turn":"t","id":"q","by":"Mira","fields":[]}}})),
+        ];
+        let users = [
+            ("wrote", "Your job is charts now.", Value::Null),
+            ("answered", "Which job?\nCharts",
+                json!({"kuvo":{"note":"askAnswer","questionAnswer":{"turn":"t","id":"q","by":null,"fields":[]}}})),
+            ("answered late", "[The user answered] Charts",
+                json!({"kuvo":{"note":{"from":"Your answer","line":"You answered: Charts"}}})),
+        ];
+        let mut at = 1;
+        for (began, text, metadata) in &begins {
+            for (did, said, marks) in &users {
+                let mut row = async |kind: &str, text: &str, metadata: &Value| {
+                    at += 1;
+                    let row = json!({"id":format!("msg_{at:04}"),"type":kind,"text":text,"time":{"created":at},"metadata":metadata});
+                    store.write_messages("ses_lead", vec![row]).await.unwrap();
+                };
+                row("idle", "", &json!({})).await;
+                row("user", text, metadata).await;
+                // Each turn needs a real change. Repeating the current job is refused too.
+                let details = format!("Keep the charts for {began} ({did})");
+                check_job(&set_job(&details).await, false, began);
+                row("user", said, marks).await;
+                check_job(&set_job(&details).await, true, &format!("the user {did} during {began}"));
+            }
         }
     }
 

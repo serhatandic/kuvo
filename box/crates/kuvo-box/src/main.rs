@@ -170,6 +170,7 @@ fn run() -> Outcome {
         Command::Rehome { root, action } => rehome(root, action),
         Command::Here { root } => here(root),
         Command::InstallStatus { root, app, media } => install_status(root, app, media),
+        Command::Restart { root } => restart(root),
         #[cfg(target_os = "macos")]
         Command::InstallMedia {
             source,
@@ -975,10 +976,35 @@ fn install_wipe_offer(
     }
 }
 
-/// A release being put in place or tried: the server is down for a moment, not stopped.
+/// Ends the resident that doesn't answer, for its keeper to start again.
+fn restart(root: &std::ffi::OsString) -> Outcome {
+    let folder = Account::current()?.home_folder(Platform::current(), &env::vars_os().collect())?;
+    let home = Home::new(folder.join(root))?;
+    let restarted = tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(kuvo_keeper::silence::restart(&home));
+    use kuvo_keeper::silence::Restarted;
+    let failed = |message: String| (serde_json::json!({"result":"failed","message":message}), ExitCode::FAILURE);
+    let (reply, code) = match restarted {
+        Ok(Restarted::Done) => (serde_json::json!({"result":"done"}), ExitCode::SUCCESS),
+        Ok(Restarted::Nothing) => (serde_json::json!({"result":"nothing"}), ExitCode::SUCCESS),
+        Ok(Restarted::Moving) => (serde_json::json!({"result":"nothing","moving":true}), ExitCode::SUCCESS),
+        Ok(Restarted::NoRoom(error)) => {
+            eprintln!("Kuvo wasn't restarted: {error}");
+            failed("Kuvo can’t write its files on this computer. Free up some space on its disk first.".into())
+        }
+        Err(error) => failed(format!("Kuvo couldn't be stopped: {error}.")),
+    };
+    println!("{reply}");
+    Ok(code)
+}
+
+/// A release being put in place or tried: the server is down for a moment, not stopped. And whether the
+/// one that runs is bringing data over, which it doesn't answer during.
 fn say_switching(reply: &mut serde_json::Value, home: &Home) {
     if kuvo_keeper::updater::switching(home) {
         reply["switching"] = true.into();
+    }
+    if kuvo_keeper::silence::bringing_data_over(home) {
+        reply["moving"] = true.into();
     }
 }
 

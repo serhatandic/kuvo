@@ -13,6 +13,7 @@ pub mod native_logs;
 pub mod plan_facts;
 mod plan_tool_words;
 mod price_feed;
+mod repricing;
 pub mod pricing;
 pub mod readings;
 pub mod resets;

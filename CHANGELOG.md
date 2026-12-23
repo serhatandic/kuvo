@@ -6,20 +6,67 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On Linux, quitting Kuvo now stops the remaining agents even when one exits just as Kuvo asks it to stop.
+- On Linux, background services with extra permissions no longer prevent Kuvo from deleting browser downloads or clearing expired recovery copies.
+- On Linux, a background service with extra permissions no longer prevents Kuvo from putting away or removing unused worktrees.
+- A session that has sub-sessions shows an arrow when you point at it in the sessions list. Press it, or use → and ←, to see its subagents, side chats, and the sessions and reviews it started, whichever of your computers they’re on. A session it started in the same project no longer has a row of its own beside it, unless you pin it. While it’s folded, its own dot tells you when one of them is working, waiting on you or has a new reply. Chats have it too.
+- If Kuvo can’t read a saved conversation, opening it no longer says it’s gone. Other conversations can still be found or confirmed missing.
+- A group chat now waits for a bot or session to start answering. It could close or skip a member while their turn was still starting.
+- Storage lists your worktrees while Kuvo checks which ones can be put away. If it can’t check their sessions, every worktree stays in place.
+- While an agent works, the line under its chat now says what it’s doing in plain words, like “Running the tests”, “Reading Settings.tsx” or “Waiting for a subagent: Check the relay”, for every agent. Once a step is done, it says what was done (“Ran the tests”) and stays there while the agent thinks. A step that failed says so. A time shows from 10 seconds on.
+- The bot’s face, or the agent’s logo, now nods once each time a step finishes. It no longer moves all the time. The face looks at the words while something runs, up while it thinks, and at you when it needs your answer. With Reduce Motion, only the words change.
+- A bot’s chat no longer counts its steps while it works. Group chats show only the kind of work on their own turn, such as “Reading files”. Names, commands and descriptions stay in the speaker’s chat, where the line also hides anything that looks like a credential.
+- On a computer with many sessions, Kuvo no longer reads all of them again and again for Usage Insights. That kept one to two cores busy all day and slowed the whole computer. Each session is now read once after it changes. After this update, many of them are read one more time.
+- Kuvo connects sooner after it starts on a Mac whose disk is busy. It used to wait for macOS to start watching each of its folders, 20 seconds and more at times.
+- A new list of model prices no longer makes Kuvo work out the cost of your whole usage history again. With a long history that kept a core busy for up to a minute, twice an hour. Now only the usage of models whose price changed is priced again.
+- The steps of a reply, like “12 steps”, now open right above the line you press, and that line stays where it is. They used to open further up, between the paragraphs, and push the line out of view. A quiet line says what the agent wrote before each run of steps. A long turn shows its latest 20 steps first, with **Show 39 earlier steps** above them. You can open them with the keyboard too.
+- Kuvo makes room by itself. A session’s worktree that nobody used for 14 days is put away, or sooner when your disk is almost full. Your commits, changes, new files and settings files like `.env` are kept, and it all comes back as it was when the session goes on. Only installed packages and build output don’t come back. One that’s in use is never touched.
+- **Storage** in Settings is one page now: how much is free, what Kuvo takes, the worktrees you’re done with and those still in use, old sessions and downloads, each with what it frees. Worktrees moved here from Projects. If one can’t be put away, it says why.
+- A computer’s page in Settings shows what matters first: what macOS still blocks and how to allow it, how much is free, whether it stays awake while agents work, and whether your other computers can start work on it. Under its name it says what’s running there, and **Rename…** and **Remove…** are in the **…** menu beside it. When a computer is away, its page says since when. **Reset to Defaults**, **Restart** and **Stop Kuvo** are gone.
+- On a Mac with a battery, **Keep awake while agents work** is one choice: Off, When plugged in or Always.
+- If Kuvo stops responding on a computer, it’s started again by itself after two minutes, and your agents go on where they were. One that’s only slow is left alone, and so is one that’s bringing your data over to a new version: the app says so. If starting again doesn’t help on this Mac, the app says so and offers **Restart Kuvo**.
+- Deleting a session whose worktree was put away says if that also deletes changes or commits that are nowhere else. It also names files that only that worktree has because Git ignores them, like `.env` or your notes. A branch is never deleted.
+- Signing in to GitHub Copilot, and to OpenCode’s other providers that use a browser page, works again. It used to stop with “The sign-in’s status couldn’t be read.”, taking the code away, or not start at all when OpenCode had just been opened. The code now stays until you’re signed in, and the sign-in finishes even if you quit the app meanwhile.
+- Everything that asks you something now uses one card: commands to allow, questions, Vault items, sign-in codes, integration forms and new skills. The message box always stays under it, so you can keep writing. A card opens once when it arrives and never takes the keyboard. Writing, Esc or its arrow folds it to one line, and several share that line. A yellow dot says when an agent can’t go on without you. **Shift+Tab** goes from the message box to the card.
+- A card now shows who asks, with the bot’s face or the agent’s logo, and quotes the agent’s reason if it gave one. If your answer doesn’t get through, the card says why in plain words and offers **Try Again**. While a computer is away, its card says so, and you can answer once it’s back. If something is answered elsewhere while you’re on its card, the card stays until you close it.
+- When a website sends you a code, or needs a step only you can do, the agent’s request now shows as a card in its chat. It used to go unseen in most cases, and the agent waited up to 15 minutes for nothing.
+- In a group chat, everything the bots ask you is one card with “1 of 2” instead of a pile. What a bot is waiting for comes first.
+- What you answer now lands at the end of the chat. Your answer to a question is a message of yours, and **Change** lets you pick another choice later: the old answer stays, and the agent goes on from the new one. Where it was asked keeps a line that shows your answer.
+- A step you were asked about says what you answered, like “You allowed it once”. A project, a limit reset or a Vault request leaves a line, and **Open** starts a session in a project you said yes to.
+- When an agent wants to use something from your Vault and you’re not there, it now waits a minute and then goes on with other work. The card stays until you answer, also after a restart, and your answer wakes the agent. Before, a bot waited up to 15 minutes, and in other chats the card was gone once the agent stopped.
+- If a session your agent started waits on you for a minute, its question also shows in the chat that started it, with where it comes from and a way there.
+- In a group chat, how the work is split is asked on the card over the message box too. **Start** hands it out, and the split stays in the chat with how each part goes.
+- After an answer, the next card takes no click for a moment, so a double click can’t answer both.
+- **Needs You** and the yellow mark are now only for chats where work depends on your answer. A skill or a setting an agent suggests shows in its chat and in the bell, and its notification makes no sound.
+- A suggestion you leave ends after three days with a line in the chat, and **Show Again** brings it back. It doesn’t wake the agent.
+- Deleting a chat or a bot now also takes away the cards it left open.
+- A new skill’s card shows its text with headings and lists, the first lines at first. **Edit Text** lets you change it.
+- An agent’s questions show together on one card instead of one page at a time. A question with one answer to pick is answered with one press. What you picked is kept until you answer, also after a restart.
+
 - Open or close the steps under a reply and the line you pressed stays under the pointer. It used to jump out of view when you had scrolled up.
 - Any agent can write a skill for you, or change one, from any chat: just ask. You get a card with its name, when it’s used and its text, or only what changes. Edit it right there, then choose **Add Skill** or **Save**. Nothing is saved before that. **Not Now** leaves a line in the chat with **Show Again**.
+- Ask Chief, or any agent, for a bot and it proposes one on a card: its face and name, the start of its job, when it works, and which account it uses. Click the name or the job to change it, or say in the chat what should be different: the same card comes back with the changes marked. **Create** makes the bot and it starts on its job right away. The card stays in the chat, follows its first work and shows the start of the result. No agent makes or deletes a bot without your yes. Ask for another name, job, personality or model, or to pause a bot, and it’s done at once: a line says each change, with its own **Undo**. If something changed it again since, the line says so.
+- A bot’s Delete card waits for the computer it runs on. If the bot was renamed, you see its new name before deciding again.
+- Ask for a team, and its bots come on one card with a line each. Untick the ones you don’t want, or click one to read and change all of it, then create the rest together. If one can’t be made, the card says which and **Try Again** makes only those.
+- When you ask for something a bot could do by itself, a line under the answer may offer one: **Show Me** opens its card, and after **No, Thanks** it isn’t suggested again. That’s once a week at most, with no notification. **Suggest bots** in a computer’s Settings › Agents › Conversations turns it off and hides open suggestions.
+- In **New Bot**, start typing what the bot should do as soon as the page opens. Chief puts it on a card for you to read, change and create. If Chief’s computer is offline, its account is at its limit or you have no Chief, a session on this computer does it, and the line under the field says why. You can still fill in the form yourself.
 - Cursor answers again on plans that run its models only with fixed settings, like Plus. Kuvo now sends every setting Cursor asks for, with the effort you picked, and offers only the efforts your plan runs. If your plan stops running an effort you picked, the conversation goes on at the model’s default and says so.
 - When Cursor turns a model down, the conversation says so and asks you to pick another. It used to be taken for a used-up limit, and waited for a reset that never came.
 - Cursor no longer repeats a finished answer again and again when its connection drops at the end of a turn.
 - Marketplace now has four skills: **Fix a bug at its cause**, **First principles**, **Every interaction** and **Export bots to Kuvo**. The other eight ready-made skills are no longer listed; any you already installed keep working.
+- A bot, or a session that started another one, now always gets that session’s final report. If a session reported while a build or a server it started was still running, everything it said later was lost to the one who started it. Now that comes once nothing is running any more, with all it said since the first report, also when you wrote to the session yourself in between or Kuvo restarted. If the session goes quiet for half an hour with something still running, what it said so far is sent then. A session that failed and went on later reports its result too. Reports also reach a bot or session on another of your computers.
 
 - On a Mac you added to your setup with an earlier beta, agents and their commands could run two to four times slower after a restart, because macOS kept them on its slowest cores. They use all cores again, usually as soon as the Mac has updated, and otherwise the next time Kuvo starts there. An agent that’s already running speeds up the next time it starts.
 - If Kuvo on your Mac stops and doesn’t come back by itself, the app says so and offers **Start Kuvo**. If it can’t start, you’ll see why and can try again.
+- Once a bot had sent a reply, its page stayed on “Reading from …” if it lives on another computer, and lacked most of its sections if it lives on this one. Both open fully again once the bot’s computer has updated. If a page can’t be read, it now says why, offers **Try Again** and opens by itself as soon as it can.
 - While Kuvo on your Mac isn’t running, Settings lists your other computers by name and says when it last checked them, instead of showing old states as current.
 - The update menu shows a spinner only while a computer is downloading or installing an update. If a computer stays on an older version, you’ll see when it last checked and what it found. Choose **Check Now** to make it look again.
 - When a computer whose Chief you’ve used joins your setup, that Chief is now named after its computer, like “Chief (Office PC)”, so there’s only one plain Chief. One kept earlier is renamed too. A name you gave it stays.
 - Settings says the same as the update menu about each computer’s update. It shows a computer as updating only while that computer is downloading, preparing or switching.
 - In the update menu, each computer stays on one line. A long name is shortened with “…”, and you can point at it to read all of it.
+- A large Work Queue is much lighter on your computers: changing one item no longer looks through every item’s file. An open list also takes far less work for each change, on every computer it’s open on. An item file you edit by hand or with a script shows up within moments, and Kuvo never saves over such an edit.
+- The Work Queue’s Owner filter shows an item as soon as Kuvo knows which agent works on it on another computer. An open list could leave it out until something else changed.
+- A computer that connects just as your main computer starts gets the Work Queue’s latest changes within seconds. Sometimes that took a minute.
 - The model picker has a refresh button at the end of its search field. It asks that agent for its models and whether a newer version is out, and you can update it there. Point at it to see when the list was last checked, or press ⌘R (Ctrl+R on Windows and Linux). A line under the list shows only when there’s something to know or do. New models are marked **New**. It works for a session on another computer too.
 - In the model picker, Antigravity’s own list no longer repeats “(Antigravity)” after every model.
 - Accounts in Settings has **Check for Updates** for all your coding agents, and **Update All** when more than one has an update. An agent is only called up to date after it was really asked.
@@ -27,6 +74,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - An agent you update outside Kuvo, in Terminal for example, is noticed right away, along with its new models.
 - The message box shows a model’s thinking level only when you picked one or Kuvo knows which one it uses, instead of “Default”.
 
+- Ask an agent to see or change a setting, check your coding agents for updates, or say what fills your disk. It does what’s easy to put back, like your default model, time zone or branch prefix, and tells you what it was. It asks you on a card before anything that deletes, interrupts work or gives agents more power. Your passwords, signing in, and stopping or removing Kuvo stay yours alone, in Full Access too.
 - On Windows, clock times are your PC’s own, summer time included. They used to be in UTC.
 - On Windows, Alt+Tab, Alt+Esc and clicks with Alt held no longer open the app menu. Alt pressed alone and F10 still do.
 - In Welcome, you can install and sign in to several accounts at once, each with its own **Cancel**. If one doesn’t work out, its row says why. On Windows, Kuvo finds a Codex that came with its desktop app instead of installing it again.
@@ -41,6 +89,15 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When a skill’s folder is too large and its author offers a smaller ZIP, Kuvo takes the ZIP and says so.
 - Marketplace takes larger skills from GitHub: up to 2,000 files and 20 MB, the same as one from a folder. A computer that hasn’t updated yet keeps and uses them too.
 
+- A session its bot stopped while it waited at a usage limit stays stopped when the limit resets, and its row says it’s stopped. **Stop All** stops the sessions waiting at a limit too. A message, or Resume, starts one again. A bot’s own schedule isn’t touched.
+- An agent can move a session it started to another model, effort or account, also to another coding agent, and the session keeps its conversation, folder and queue. The conversation says who switched it.
+- After Stop, choosing Steer on one of several waiting messages sends that one and then the others, in order. If the stopped answer was still ending, the others could stay stuck.
+- With a usage cap set in Settings, a message sent or steered right after Stop starts the conversation again, as it does without a cap.
+- What you hold while a conversation waits at a usage limit stays held after the reset and on another model, until you let it go.
+- An agent can let a session go on that it stopped or whose turn failed, with what waited there in order. What you stopped, paused or held stays until you resume it.
+- When you switch a conversation’s model while it works and the old model then hits its usage limit, it goes on at once on the new one. Before, it could wait for the old one’s reset.
+- A bot that gets an information-only message from another bot can write back with a request or start a session in the same turn. Before, Kuvo refused nearly everything it tried to hand on, even your own go-ahead if such a message arrived meanwhile. “Takes work from” still decides whose messages a bot takes as work.
+- Only you can change a bot’s job: it changes in a turn you wrote something in, never because of another bot’s message, a wake-up, a session’s report or a group chat’s task.
 - When a session finishes, the bot that started it now reads the report right away. Before, the report sat in the chat for up to 45 seconds first. Scheduled wake-ups and watches still share a turn.
 - When a bot wants to make a project or use a limit reset, its question now shows in the conversation and in your notifications. The bot keeps working and answering while you decide, also after a restart. If you haven’t picked a folder for new projects yet, you can choose it right there.
 - A bot’s reply in a group chat no longer goes missing when you answer it, or give it a Vault item, while it’s still working.
@@ -87,6 +144,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Bots have larger, more colourful faces. Their last reply appears under their name unless they’re offline or need your attention.
 
 - When a computer joins, the others send it their usage history in about a tenth of the data. A long history used to take megabytes a minute for hours.
+- Following a chat on another computer uses a small fraction of the data it did: only what’s new is sent, not the last 100 messages again after each step.
 - Agents get background command results while they work. When an agent is idle, commands that finish together share one wake-up and leave your message queue clear.
 - Bots and sessions can start a review or send follow-up instructions when one of their sessions finishes or asks a question.
 - When a computer restarts, conversations and bot chats keep the model name and effort while Kuvo checks which models are available again.
@@ -259,7 +317,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When paid rentals are off, Plans still shows the sizes you can rent with a grant and offers to notify you about the others. Computers you already rent keep working.
 - Send Feedback in Help now opens a private form and keeps your draft until you send it. Report an Issue on GitHub opens a public issue separately.
-- Sessions a bot or another session starts stay quiet unless they need your answer. Once you open one or write in it, new replies get the usual unread dot.
+- Sessions a bot or another session starts stay quiet, even after you open them: no unread dot and no notification. They get your attention only when they need your answer, or when they reply to a message you wrote in them.
 - On Windows and Linux, open the menu above the sidebar with Alt or F10. It leaves the conversation visible and includes Settings, Check for Updates, Help and Quit. Linux window buttons follow your desktop’s layout.
 - On Windows and Linux, open a waiting session from Kuvo’s tray icon even with the window closed. Settings › General shows or hides the icon on this computer, including in the Mac menu bar.
 

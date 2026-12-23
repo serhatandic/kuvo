@@ -112,7 +112,7 @@ impl Bots {
                 given["model"] = model;
             }
             let primary = super::make::Primary { id, setup: setup_id, ready };
-            if let Err((_, reason)) = self.make_new(given, None, Some(primary)).await {
+            if let Err((_, reason)) = self.make_new(given, None, super::make::MadeAs::Primary(primary)).await {
                 eprintln!("Kuvo could not make its welcome bot: {reason}");
                 return Ok(()); // the intent survives to retry at next startup
             }

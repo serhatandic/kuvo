@@ -1,0 +1,81 @@
+# Bots through agents
+
+Any agent can read the person's bots (`bot_read`), propose a new one (`bot_propose`), change or pause
+one (`bot_change`) and ask to delete one (`bot_delete`). The tools are in
+`kuvo_work::work::agent_tools::bots`, what they do to a bot in `kuvo_work::bots::by_agents`.
+
+**Making and deleting are the person's.** Both tools only write a proposal (`skills.md`, "Proposed in
+a chat"). What makes or deletes is `BotProposals::apply`, reached only from the person's answer to
+the card, and that route refuses agents in every approval mode. `POST kuvo/bots` and
+`DELETE kuvo/bots/:id` take only the person's app and paired devices, so a command an agent runs
+can't go around the card. `PATCH kuvo/bots/:id` and `POST kuvo/wakes/:session/pause` take only them
+too: an agent changes or pauses a bot with `bot_change`, so there's always an Undo. (That tells callers apart by what they say they are. A program that says
+it's the app isn't stopped by it, here or on the other routes that ask the same.)
+
+**One Create, one bot.** A new bot's id and look are picked when it's proposed and stay with the
+card. Create makes the bot with that id, or finds it there, and its first message has an id of its
+own that's taken once. So an answer that was lost, or a stop halfway, is put right by pressing
+Create again, however late. That it was made is kept on its computer (`run/bots-made/<id>`) before
+Create is answered, so one that moved away or was deleted since isn't made a second time. Proposing
+it again in the same conversation keeps the card and the id, unless the person answered the card
+while the new plan was being made (`Proposals::propose_instead`).
+What the person said yes to, with what they changed on the card, is kept before anything is made
+(`Answer::keep`, `accepted` in the payload). Cut short, the card is that plan, no text on it can be
+changed, and only it is finished. Where it's certain that no bot was made, the card is open again.
+
+**The card shows all the bot will be told:** the start of its job, and for each wake-up its instruction
+(`wake:<n>`), each with the rest a press away. When it starts and works and whose model it uses are a
+line each, and the rest is behind Details. While its agent reads something the person wrote since, the
+card `holds`: there's no Create for what may be about to change (`Engine::reads_since`). Proposed again,
+it marks what's different. There's no Create either while the computer it would run on is away. A bot renamed while its deletion is asked about is named anew on the card,
+and a yes given to the older name isn't taken.
+
+**Its work starts by itself,** or once a usage limit this computer knows of ends, and the card says
+which. The first message is its job. Its wake-ups are written as it's made,
+and the message says so. Its line under Bots is the start of the real job, not the agent's summary.
+
+**The card then follows its first work.** `bot.json` marks a bot made from a card (`firstWork`). Its row
+says how that goes (`first`, `bots::first_work`), on the person's other computers too, and the start of
+its first answer is kept in `firstWork.result`, so the card doesn't change with what it says later.
+
+**New Bot takes a sentence too.** It's sent to Chief as a message of the person's own ("Make a bot: …"),
+and Chief's agent proposes the bot on a card, as anywhere else. The box says who takes it and why
+(`GET kuvo/bots/describe`, `bots::describe`): a session on the computer in use while Chief's computer is
+offline, updating or older, while nobody is signed in there, or while its account is used up and
+another account has room. With no Chief it's a session too. What isn't known yet is `looking`, never a guess.
+
+**A team is one card.** `bot_propose` takes several `bots`, kept as `members` of one proposal, each with
+its own plan, id and look, and shown as a row each. A rename reserves its old row before new names
+are matched. The team keeps its own creation key, separate from a deletion of any member.
+The person may leave some out (`out`). Create makes
+them one after another and keeps after each what came of it (`made`, or why it `failed`), so a stop
+halfway or a computer that didn't answer leaves a card that says which are there, and Try Again makes
+only the others. Each row stays pending until made or left out, even after a restart while its
+computer is away. One of them proposed again alone changes its row and leaves the rest. A team of one
+is an ordinary card.
+
+**A suggestion is one line.** `bot_propose` with `suggest` puts no card up: its step carries an offer
+(`AtOnce::show`) with Show Me and No, Thanks, and Show Me proposes the bot as it was planned. The
+box decides whether it's shown: once in seven days, never while it's switched off (a computer's Settings › Agents ›
+Conversations), and never for what the person said no to, which the agent is told before it may ask about
+something new. The computer checks each job’s first line against saved refusals even when the agent
+reports a new subject. Switching suggestions off withdraws open offers. The preference and refusals
+are kept with the setup’s display settings (`botSuggestions`,
+`kuvo_setup::bot_suggestions`), so all their computers count together, and with the main computer away
+nothing is shown.
+
+**Changes happen at once, with Undo.** A bot keeping or clearing its own job with `set_job`
+uses the same change and Undo as `bot_change`. What it was is kept in `run/proposals/und_*.json`, and the
+agent's step offers Undo, a line and an Undo for each field, so one goes back without the others. A line
+says itself when something changed that field since (`ProposalKind::past`). What it was, the change, and what it is now are read and written in the bot's
+one turn (`one_at_a_time`), and only the fields the agent named are kept, so nobody else's edit is
+taken for the agent's. Undo checks and writes in that same turn: a field something else has changed
+since is never undone. A change whose Undo can't be kept is taken back.
+
+**On another computer** all of it goes through one peer call (`Tool::Bots`, feature
+`bots.by-agents`) to the computer the bot is on, which checks models, projects and wake-ups by its
+own clock. That computer trusts the one with the card for the person's yes. An older computer can't
+take the call. The agent points to New Bot. Delete on a card waits for the owner to advertise
+`bots.delete-named`. Once available, a press sends the approved name to the owner, which checks it
+under the bot’s edit lock. A rename leaves the card open for another answer. Delete in Bot Settings
+can still queue a deletion while that computer is away.

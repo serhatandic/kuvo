@@ -472,9 +472,8 @@ async fn secrets_git_policy_budget_restore_and_format_refusal() {
     assert_eq!(fs::read_to_string(&draft).unwrap(), "draft two\n");
     assert_eq!(restored["versions"].as_array().unwrap().last().unwrap()["restored"], 2);
 
-    // Settings format preservation and future formatVersion refusal
-    let budget_path = tmp.path().join("artifacts/settings.json");
-    fs::write(&budget_path, r#"{"budget":123,"extra":"preserved"}"#).unwrap();
+    // A limit chosen for older versions with an earlier Kuvo still counts.
+    fs::write(tmp.path().join("artifacts/settings.json"), r#"{"budget":123,"extra":"preserved"}"#).unwrap();
     let store2 = ArtifactStore::open(
         tmp.path().join("artifacts"),
         StoreOptions {
@@ -485,14 +484,6 @@ async fn secrets_git_policy_budget_restore_and_format_refusal() {
     )
     .unwrap();
     assert_eq!(store2.storage().unwrap().budget, 123);
-    assert_eq!(store2.set_budget(456, true).unwrap(), None);
-    let saved_settings: Value = serde_json::from_str(&fs::read_to_string(&budget_path).unwrap()).unwrap();
-    assert_eq!(saved_settings, json!({ "budget": 456, "extra": "preserved", "formatVersion": 1 }));
-    let future_budget = r#"{"formatVersion":2,"budget":42}"#;
-    fs::write(&budget_path, future_budget).unwrap();
-    let err = store2.set_budget(777, true).unwrap_err();
-    assert!(matches!(err, StoreError::UnsupportedFormat(_)));
-    assert_eq!(fs::read_to_string(&budget_path).unwrap(), future_budget);
 
     // Future artifact index log refuses before rewriting or compacting
     let future_dir = tmp.path().join("future-artifacts");

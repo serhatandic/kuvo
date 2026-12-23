@@ -21,6 +21,7 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     path::PathBuf,
+    sync::Arc,
     time::Duration,
 };
 
@@ -479,7 +480,7 @@ pub(super) struct Elsewhere {
 /// has deleted since comes back from it.
 pub(super) fn items_elsewhere(
     store: &Store,
-    local: &[store::Item],
+    local: &[Arc<store::Item>],
     view: &View,
     owner_id: &str,
     sessions: &super::sessions::Sessions,

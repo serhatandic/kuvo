@@ -111,8 +111,9 @@ fn action(action: &mut Value) -> Value {
     for each in action.get_mut("menu").and_then(Value::as_array_mut).into_iter().flatten() {
         self::action(each);
     }
-    // Only the revision leaves here. A Vault edit includes the item's change
-    // stamp because its stored values never enter the form.
+    // Only the revision leaves here. It includes the stamp of what the form is for, where its
+    // fields don't say it: a Vault item's change (its stored values never enter the form), or the
+    // sessions a deletion counted.
     let changed = action.as_object_mut().and_then(|a| a.shift_remove("itemChanged")).and_then(|v| v.as_u64());
     if let Some(fields) = action
         .get_mut("form")
@@ -138,7 +139,6 @@ fn row_at(mut row: Value, now: f64) -> Value {
     let mut governs = fields_of(
         &row,
         &[
-            "confirmBelow",
             "min",
             "max",
             "kind",
@@ -366,6 +366,7 @@ enum Kind {
     Number,
     Folder,
     Text,
+    Lines,
     Switch,
     Choice,
     #[serde(other)]
@@ -377,6 +378,7 @@ struct Choice {
     id: String,
 }
 
+/// What a row, or a form's field, takes as its value.
 #[derive(Deserialize)]
 pub struct Rule {
     kind: Kind,
@@ -395,7 +397,7 @@ impl Rule {
                 }),
                 "Send a number within its limits.",
             ),
-            Kind::Folder | Kind::Text => (value.is_string(), "Send text."),
+            Kind::Folder | Kind::Text | Kind::Lines => (value.is_string(), "Send text."),
             Kind::Switch => (value.is_boolean(), "Send true or false."),
             Kind::Choice => (
                 self.choices.iter().any(|c| value == &c.id),

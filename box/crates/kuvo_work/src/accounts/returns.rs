@@ -21,6 +21,9 @@ use super::providers::{Asker, Side};
 
 /// How long a started sign-in's return is kept.
 const KEPT: Duration = Duration::from_secs(30 * 60);
+/// What OpenCode's sign-ins say only in their start answer, never in a status one. (A coding
+/// agent's says them in each.)
+const SAID_ONCE: [&str; 3] = ["url", "instructions", "mode"];
 const PASTE: &str = "Finish signing in in your browser. If the last page can’t load, copy its address and paste it here.";
 
 pub(super) struct Returns {
@@ -46,6 +49,9 @@ struct Pending {
     original: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     page: Option<String>,
+    /// What OpenCode says of its page only as it starts (`SAID_ONCE`).
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    said: Map<String, Value>,
     until: u64,
 }
 
@@ -73,9 +79,9 @@ impl Returns {
         }
     }
 
-    /// A client elsewhere (`owner`) started a sign-in: kept, once, with those past their time
-    /// cleared away.
-    pub(super) fn started(&self, owner: &str, integration: &str, attempt: &str, agents: bool, browser_return: bool) {
+    /// A client elsewhere (`owner`) started a sign-in, answered with `said`: kept, once, with
+    /// those past their time cleared away.
+    pub(super) fn started(&self, owner: &str, integration: &str, attempt: &str, agents: bool, browser_return: bool, said: &Map<String, Value>) {
         let now = now();
         for entry in std::fs::read_dir(&self.folder).into_iter().flatten().flatten() {
             let name = entry.file_name();
@@ -97,6 +103,7 @@ impl Returns {
                 state: None,
                 original: None,
                 page: None,
+                said: if agents { Map::new() } else { SAID_ONCE.iter().filter_map(|name| Some(((*name).to_owned(), said.get(*name)?.clone()))).collect() },
                 until: now + KEPT.as_millis() as u64,
             };
             self.keep(&file, &pending);
@@ -115,6 +122,15 @@ impl Returns {
     /// The page on the web a sign-in's page on this computer (`url`) led to, where it was opened so.
     pub(super) fn page_on_the_web(&self, integration: &str, attempt: &str, agents: bool, url: &str) -> Option<String> {
         Self::read(&self.file(agents, integration, attempt)).filter(|started| started.original.as_deref() == Some(url)).and_then(|started| started.page)
+    }
+
+    /// Adds to `status`, a pending answer of OpenCode's, what it said of its page as it started.
+    pub(super) fn with_page(&self, status: &mut Map<String, Value>, owner: &str, integration: &str, attempt: &str) {
+        if let Some(started) = Self::read(&self.file(false, integration, attempt)).filter(|started| started.owner == owner) {
+            for (name, value) in started.said {
+                status.entry(name).or_insert(value);
+            }
+        }
     }
 
     /// The sign-in ended: its return isn't waited for.
@@ -189,13 +205,12 @@ impl Returns {
         if expected.owner != owner || loopback(url).is_none() || !is_return(url, &callback, state) {
             return Err(refused());
         }
-        let route = format!(
-            "api/integration/{}/connect/oauth/{}",
-            super::providers::segment(&expected.integration),
-            super::providers::segment(&expected.attempt)
-        );
+        let route = super::providers::attempt_route(&expected.integration, &expected.attempt);
         let side = if expected.agents { agents_side } else { opencode };
-        let current = side.call(Method::GET, &route, None, Duration::from_secs(5)).await.ok();
+        let mut current = side.call(Method::GET, &route, None, Duration::from_secs(5)).await.ok();
+        if !expected.agents && let Some(data) = current.as_mut().and_then(|current| current["data"].as_object_mut()) {
+            self.with_page(data, owner, &expected.integration, &expected.attempt);
+        }
         let latest = Self::read(&file);
         let going = current.as_ref().is_some_and(|current| {
             let data = &current["data"];
@@ -223,7 +238,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let returns = Returns::new(folder.path());
         let asker = Asker { local: false, owner: Some("client:ab".into()), computer: "Studio".into() };
-        returns.started("client:ab", "anthropic", "att_1", false, false);
+        returns.started("client:ab", "anthropic", "att_1", false, false, &Map::new());
         let attempt = json!({ "url": "https://claude.example.test/oauth?redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=s1" });
         let back = returns.coming_back(attempt.as_object().unwrap(), &asker, "anthropic", "att_1", false);
         assert_eq!(back["pasteAddress"], true);
@@ -238,7 +253,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let returns = Returns::new(folder.path());
         let asker = Asker { local: false, owner: Some("client:ab".into()), computer: "Studio".into() };
-        returns.started("client:ab", "codex", "att_2", true, true);
+        returns.started("client:ab", "codex", "att_2", true, true, &Map::new());
         let attempt = json!({ "url": "https://auth.example.test/oauth?redirect_uri=http%3A%2F%2F127.0.0.1%3A54545%2Fcallback&state=s2", "mode": "auto" });
         let back = returns.coming_back(attempt.as_object().unwrap(), &asker, "codex", "att_2", true);
         assert_eq!(back["returnToBox"], "http://127.0.0.1:54545/callback");

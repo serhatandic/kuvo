@@ -1657,7 +1657,8 @@
           "asks"
          ]
         }
-       }
+       },
+       "updated": 12
       }
      }
     },
@@ -1682,12 +1683,18 @@
            "type": "text",
            "text": "All done."
           }
-         ]
+         ],
+         "time": {
+          "created": 11
+         }
         },
         {
          "id": "msg_3",
          "type": "idle",
-         "outcome": "succeeded"
+         "outcome": "succeeded",
+         "time": {
+          "created": 12
+         }
         }
        ]
       }
@@ -1718,6 +1725,17 @@
       "json": {
        "text": {
         "<contains>": "[Session finished] \"Done meanwhile\" in app (address ses_done)"
+       }
+      }
+     }
+    },
+    {
+     "engineGot": {
+      "method": "POST",
+      "path": "/api/session/ses_lead/prompt",
+      "json": {
+       "text": {
+        "<contains>": "All done."
        }
       }
      }
@@ -1913,17 +1931,10 @@
      }
     },
     {
-     "send": "POST kuvo/bots/bot_nobody/stop-all",
-     "expect": {
-      "status": 404
-     }
-    },
-    {
      "given": {
       "session": {
        "id": "ses_one",
        "title": "One",
-       "running": true,
        "metadata": {
         "kuvo": {
          "startedBy": "ses_ada",
@@ -1967,6 +1978,17 @@
        "letters": "abc",
        "note": "Look again."
       }
+     }
+    },
+    {
+     "send": "POST kuvo/bots/bot_nobody/stop-all",
+     "expect": {
+      "status": 404
+     }
+    },
+    {
+     "given": {
+      "userTurn": "ses_one"
      }
     },
     {

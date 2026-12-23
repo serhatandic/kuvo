@@ -22,8 +22,8 @@ use kuvo_box::groups::{Activity, Chat, Group, GroupMessage, GroupTask};
 use kuvo_box::messages::{Content, Message, Step, Time, UserMessage};
 use kuvo_box::parts::Parts;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, ListRow, RowSpacing, StyledType, TypeSize, Worker, WorkingLine,
-    bot::{MarkKind, Shape},
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, LineWords, ListRow, RowSpacing, StyledType, TypeSize, Worker, WorkingLine,
+    bot::{Look as Gaze, Shape},
     chat_list::{ChatListState, chat_list},
     row::{CardCorners as _, card_piece},
     menu::{Menu, MenuEntry},
@@ -124,6 +124,11 @@ pub struct GroupChatView {
     act_failed: Option<String>,
     follow: Option<Rc<Follow<Followed<Chat>>>>,
     follow_task: Option<Task<()>>,
+    beside: crate::ask_card::Beside,
+    /// What the chat itself asks: its split of the work.
+    split: Entity<AskCard>,
+    /// Which of its own and its bots' asks shows.
+    several: crate::ask_card::Several,
     tasks: Vec<Task<()>>,
     _composer: Subscription,
 }
@@ -157,6 +162,7 @@ impl GroupChatView {
                 this.refresh(cx);
             }
         });
+        let split = cx.new(|cx| AskCard::new(client.clone(), id.clone(), None, cx).beside("group-ask-split").of_chat(id.clone()));
         let mut view = GroupChatView {
             client: client.clone(),
             asking: Vec::new(),
@@ -182,6 +188,9 @@ impl GroupChatView {
             act_failed: None,
             follow: None,
             follow_task: None,
+            beside: Default::default(),
+            split,
+            several: Default::default(),
             tasks: Vec::new(),
             _composer: subscription,
         };
@@ -236,6 +245,8 @@ impl GroupChatView {
                 None => self.client.clone(),
             };
             let card = cx.new(|cx| AskCard::new(answers.clone(), member.session.clone(), owner, cx).beside(format!("group-ask-{}", member.id)));
+            let computer = member.computer.clone();
+            card.update(cx, |card, cx| card.on_computer(computer, None, cx));
             let (follow, task) = if self.live {
                 let follow = match owner {
                     Some(key) => self.client.follow_peer_asks(&member.session, key),
@@ -273,37 +284,49 @@ impl GroupChatView {
         self.asking.iter().filter(|asking| asking.card.read(cx).is_asking()).map(|asking| (asking.bot.clone(), asking.card.clone())).collect()
     }
 
-    /// Each bot asking you, over the composer: its face and name, then its card.
-    fn asks_over(&self, cx: &App) -> Vec<AnyElement> {
-        let c = &cx.theme().colors;
-        self.asking_cards(cx)
-            .into_iter()
-            .map(|(bot, card)| {
-                let (name, look) = match self.author(&bot) {
-                    Author::Member { name, look, .. } => (name, look),
-                    Author::Left { name, look } => (name, Some(look)),
-                    Author::Gone => ("A bot".into(), None),
-                };
-                let selector = format!("group-ask-{bot}");
-                div()
-                    .debug_selector(move || selector)
-                    .pb(space::S2)
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .child(face(&bot, look.as_ref(), px(20.)))
-                            .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(format!("{name} asks"))),
-                    )
-                    .child(card)
-                    .into_any_element()
-            })
-            .collect()
+    fn cards(&self) -> Vec<Entity<AskCard>> {
+        self.asking.iter().map(|asking| asking.card.clone()).chain([self.split.clone()]).collect()
+    }
+
+    fn look_of(&self, bot: &str) -> Option<Look> {
+        match self.author(bot) {
+            Author::Member { look, .. } => look,
+            Author::Left { look, .. } => Some(look),
+            Author::Gone => None,
+        }
+    }
+
+    /// What it and its bots ask you, over the composer: one card, with the face and name of whoever asks
+    /// and the way to the others.
+    fn asks_over(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cards = self.cards();
+        let view = cx.entity().downgrade();
+        let shown = self.several.current(&cards, move |index, cx| {
+            view.update(cx, |this, cx| {
+                this.several.show(index);
+                cx.notify();
+            }).ok();
+        }, cx)?;
+        let bot = match self.asking.iter().find(|asking| asking.card == shown) {
+            Some(asking) => asking.bot.clone(),
+            None => {
+                let looks: std::collections::HashMap<_, _> = self.chat.messages.iter().flatten().chain(&self.messages).flat_map(|said| &said.tasks).map(|task| task.bot.clone()).map(|bot| {
+                    let look = self.look_of(&bot);
+                    (bot, look)
+                }).collect();
+                shown.update(cx, |card, _| card.set_faces(move |bot, size| face(bot, looks.get(bot).and_then(Option::as_ref), size).into_any_element()));
+                // (Its box says who leads.)
+                self.split.read(cx).shown()?.shown().from?.bot?
+            }
+        };
+        let (name, look) = match self.author(&bot) {
+            Author::Member { name, look, .. } => (name, look),
+            Author::Left { name, look } => (name, Some(look)),
+            Author::Gone => ("A bot".into(), None),
+        };
+        let selector = format!("group-ask-{bot}");
+        shown.update(cx, |card, _| card.set_asker(Some(crate::ask_card::Asker { name: Some(name.into()), face: std::rc::Rc::new(move |size| face(&bot, look.as_ref(), size).into_any_element()) })));
+        Some(div().debug_selector(move || selector).min_h_0().flex().flex_col().child(crate::ask_card::over(&shown, cx)?).into_any_element())
     }
 
     /// Lets it go, off screen: it's followed again as it comes back.
@@ -402,7 +425,7 @@ impl GroupChatView {
     }
 
     /// Reads it again at once (tests and shots; the app follows it).
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.live {
             // (Its follow says what changed in it; the list of chats is read again.)
             cx.emit(ChatEvent::Changed);
@@ -427,6 +450,8 @@ impl GroupChatView {
                     self.messages = messages.clone();
                 }
                 self.chat = chat;
+                let asks = Asks { asks: self.chat.asks.clone(), unreadable: None, undos: Vec::new() };
+                self.split.update(cx, |card, cx| card.take(asks, cx));
                 self.composer.update(cx, |composer, cx| composer.set_running(self.chat.discussing, cx));
                 self.show_rows();
                 self.mark_viewed(cx);
@@ -516,14 +541,23 @@ impl GroupChatView {
     /// Opens or closes a bot's step.
     pub fn toggle(&mut self, fold: Fold, cx: &mut Context<Self>) {
         let step = fold.step().to_owned();
-        let turn = matches!(fold, Fold::Turn(_));
+        let above = matches!(fold, Fold::Turn(_) | Fold::Earlier(_));
+        match &fold {
+            Fold::Step(step, n) | Fold::Thinking(step, n) | Fold::Whole(step, n, _) if !self.open.contains(&fold) => self.list.open_under(format!("{step}:{n}")),
+            Fold::Step(..) | Fold::Thinking(..) | Fold::Whole(..) => self.list.hold_above(),
+            _ => {}
+        }
+        if matches!(fold, Fold::Turn(_)) {
+            // (Opened again, it's to the latest of them.)
+            self.open.remove(&Fold::Earlier(step.clone()));
+        }
         if !self.open.remove(&fold) {
             self.open.insert(fold);
         }
         // (A message line in a bot's message is keyed by that message's id and where it is.)
         if let Some(ix) = self.rows.iter().position(|row| row.key() == step || step.strip_prefix(row.key()).is_some_and(|rest| rest.starts_with(':'))) {
-            // (Its steps open above their count, at its end.)
-            if turn {
+            // (Its steps open above their line, at its end.)
+            if above {
                 self.list.hold(ix);
             }
             self.list.changed(ix);
@@ -557,9 +591,15 @@ impl GroupChatView {
         self.rows.iter().map(|row| (SharedString::from(row.key().to_owned()), row_units(row, &self.open, items.as_deref()))).collect()
     }
 
+    /// Brings what the keyboard reaches in its rows into view.
+    fn reach(&self) -> kuvo_ui::chat_list::OnReach {
+        let list = self.list.clone();
+        Rc::new(move |bounds, _| list.show(bounds))
+    }
+
     /// How its rows draw what they show: the Work Queue items they name, as chips.
     fn looks(&self) -> crate::pictures::Looks<'static> {
-        crate::pictures::Looks { items: self.chat_references.items(), ..crate::pictures::Looks::none() }
+        crate::pictures::Looks { items: self.chat_references.items(), reach: Some(self.reach()), list: Some(self.list.clone()), ..crate::pictures::Looks::none() }
     }
 
     /// What's selected, as it's copied.
@@ -756,7 +796,8 @@ impl GroupChatView {
             .gap(space::S1_5)
             .child(head)
             .child(div().pl(px(INDENT)).child(body))
-            .when(!said.tasks.is_empty(), |d| d.child(div().pl(px(INDENT)).pt(space::S1).child(self.tasks_card(said, view, cx))))
+            // (Asked over the message box, it lands here once it's answered.)
+            .when(!said.tasks.is_empty() && !self.chat.asks_split(&said.id), |d| d.child(div().pl(px(INDENT)).pt(space::S1).child(self.tasks_card(said, view, cx))))
             .into_any_element()
     }
 
@@ -837,25 +878,38 @@ impl GroupChatView {
 
     /// What the bot talking now (`name`) is doing: waiting on its own conversation you stopped,
     /// still finishing something of its own (it answers after that), writing its reply, or
-    /// working on it.
+    /// working on it, by its last step. Where its computer says its conversation's own line, that's
+    /// drawn instead ([`Self::said`]).
     pub fn talking_line(&self, name: &str) -> String {
-        match self.talking_mark() {
-            MarkKind::You => format!("Waiting: {name}’s conversation is stopped"),
-            MarkKind::Other => format!("{name} is busy · answers after its current task"),
-            MarkKind::Make => format!("{name} is writing"),
+        if self.talker_stopped() {
+            return format!("Waiting: {name}’s conversation is stopped");
+        }
+        match self.chat.activity.last().map(|doing| &doing.step) {
+            _ if self.chat.busy => format!("{name} is busy · answers after its current task"),
+            Some(Activity::Writing) => format!("{name} is writing"),
+            Some(Activity::Tool { words: Some(words), .. }) => format!("{name} · {words}"),
             _ => format!("{name} is working"),
         }
     }
 
-    fn talking_mark(&self) -> MarkKind {
-        if self.chat.speaking.as_ref().is_some_and(|bot| self.chat.stopped.contains(bot)) {
-            MarkKind::You
-        } else if self.chat.busy {
-            MarkKind::Other
-        } else if matches!(self.chat.activity.last(), Some(Activity::Writing)) {
-            MarkKind::Make
-        } else {
-            MarkKind::Think
+    /// Its own conversation's line, once it's answering: the same one that conversation shows.
+    pub fn said(&self) -> Option<(LineWords, Gaze, u32)> {
+        let said = self.chat.activity.last()?.said.clone().filter(|said| said.line.is_some())?;
+        (!self.chat.busy && !self.talker_stopped()).then(|| crate::entries::said_line(said, None))
+    }
+
+    fn talker_stopped(&self) -> bool {
+        self.chat.speaking.as_ref().is_some_and(|bot| self.chat.stopped.contains(bot))
+    }
+
+    /// Where its face looks as it does.
+    fn talking_look(&self) -> Gaze {
+        match self.chat.activity.last().map(|doing| &doing.step) {
+            _ if self.talker_stopped() => Gaze::You,
+            Some(Activity::Thinking(_)) => Gaze::Think,
+            Some(Activity::Tool { .. } | Activity::Writing) => Gaze::Work,
+            _ if self.chat.busy => Gaze::Work,
+            _ => Gaze::Start,
         }
     }
 
@@ -868,7 +922,15 @@ impl GroupChatView {
             Author::Gone => (None, "A bot".into()),
         };
         let worker = look.map_or(Worker::Agent("".into()), |look| Worker::Bot { shape: Shape::of(&look.shape), color: look.color.into() });
-        div().debug_selector(|| "talking".into()).child(WorkingLine::new("working-row", worker, self.talking_mark(), self.talking_line(&name))).into_any_element()
+        let line = match self.said() {
+            Some((words, look, nods)) => WorkingLine::new("working-row", worker, look, words).named(Some(name.into())).nods(nods),
+            None => {
+                let words = LineWords { running: !self.talker_stopped(), ..LineWords::plain(self.talking_line(&name)) };
+                WorkingLine::new("working-row", worker, self.talking_look(), words)
+            }
+        };
+        // (A line for each who speaks: another's steps are no news of this one's.)
+        div().id(SharedString::from(format!("talking-{bot}"))).debug_selector(|| "talking".into()).child(line).into_any_element()
     }
 
     /// Before anything's been said: who's here, and how it goes.
@@ -938,6 +1000,8 @@ pub fn faces(group: &Group, size: gpui::Pixels, cx: &App) -> AnyElement {
 impl Render for GroupChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.chat_references.refresh(self.rows.iter().rev().flat_map(Row::reference_text).map(std::borrow::Cow::Borrowed), &self.id, &self.client, self.live, self.list.clone(), cx);
+        let cards = self.cards();
+        self.beside.keep(&cards, &self.composer, window, cx);
         let view = cx.entity();
         let body: AnyElement = if !self.read {
             match &self.problem {
@@ -963,6 +1027,10 @@ impl Render for GroupChatView {
         div()
             .debug_selector(|| "group-chat".into())
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let cards: Vec<_> = this.asking.iter().map(|asking| asking.card.clone()).collect();
+                crate::composer::dock::tab(&this.composer, &cards, event, window, cx);
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -971,8 +1039,8 @@ impl Render for GroupChatView {
             .child(div().relative().flex_1().min_h_0().child(div().size_full().when(!listed, |d| d.pb(inset)).child(body)).child({
                 // The chat's notices with its composer's, in the one slot; its pause over the box.
                 let notices: Vec<kuvo_ui::Said> = banner.map(|why| kuvo_ui::Said::new("group-problem", kuvo_ui::Tone::Warning, why)).into_iter().chain(self.composer.read(cx).notices()).collect();
-                let mut over: Vec<AnyElement> = self.asks_over(cx);
-                over.extend(self.paused_bar(cx).into_iter().map(IntoElement::into_any_element));
+                let mut over: Vec<AnyElement> = self.paused_bar(cx).into_iter().map(IntoElement::into_any_element).collect();
+                over.extend(self.asks_over(cx));
                 let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));
                 crate::composer::dock::dock("group-composer-stack", &self.list, over, crate::composer::dock::with_row(self.composer.clone(), row), cx)
             }))
