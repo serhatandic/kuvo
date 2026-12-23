@@ -319,3 +319,38 @@ fn a_created_bots_card_follows_its_first_work(cx: &mut TestAppContext) {
     desk.click("proposed-prp_release-open");
     assert_eq!(desk.workspace.read_with(desk.cx, |workspace, _| workspace.area()), kuvo::area::Area::Bots);
 }
+
+/// What an agent changed at once is a line each, with its own way back: that one goes, the rest stay,
+/// and its line says how it is again.
+#[gpui::test]
+fn each_change_to_a_bot_goes_back_by_itself(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.changed_bots(CHAT, false, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    for id in ["prp_model", "prp_job", "prp_pause"] {
+        assert!(desk.shows(&format!("changed-{id}-undo")), "{id}");
+    }
+    let tall = desk.at("changed-prp_job").unwrap().size.height;
+    assert!(tall > desk.at("changed-prp_model").unwrap().size.height, "with the lines that differ");
+    desk.click("changed-prp_model-undo");
+    let sent: Vec<Value> = desk.stand_in.seen_at("POST", &format!("kuvo/sessions/{CHAT}/asks/prp_model")).into_iter().map(|seen| seen.body.unwrap()).collect();
+    assert_eq!(sent, vec![json!({ "answer": "undo" })]);
+    desk.read();
+    assert!(desk.shows("changed-prp_model") && !desk.shows("changed-prp_model-undo"), "its line stays, and can't go back twice");
+    assert!(desk.shows("changed-prp_job-undo") && desk.shows("changed-prp_pause-undo"));
+    assert!(!desk.shows("proposed-prp_model"), "said once, where the change stands");
+}
+
+/// Changed again since, it can't go back: the line says so and opens the bot.
+#[gpui::test]
+fn a_change_that_was_changed_since_offers_no_undo(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.changed_bots(CHAT, true, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    assert!(!desk.shows("changed-prp_job-undo") && desk.shows("changed-prp_job-open"));
+    assert!(desk.shows("changed-prp_model-undo"));
+    desk.workspace.update_in(desk.cx, |workspace, _, cx| workspace.read_bots_at_once(cx));
+    desk.cx.run_until_parked();
+    desk.click("changed-prp_job-open");
+    assert_eq!(desk.workspace.read_with(desk.cx, |workspace, _| workspace.area()), kuvo::area::Area::Bots);
+}

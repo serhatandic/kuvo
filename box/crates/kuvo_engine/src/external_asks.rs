@@ -116,6 +116,10 @@ pub trait ExternalAsks: Send + Sync {
     fn undo<'a>(&'a self, _session: &'a str, _id: &'a str) -> AskResult<'a, ()> {
         Box::pin(async { Err(Refusal::new(http::StatusCode::NOT_FOUND, "It isn’t here any more.")) })
     }
+    /// What an agent did at once in `session` that can be taken back (`Proposals::takes_back`).
+    fn takes_back(&self, _session: &str) -> Vec<serde_json::Value> {
+        Vec::new()
+    }
     /// Why some of what `session` asks here couldn't be read, so `list` isn't all there is; none
     /// where it is.
     fn unreadable<'a>(

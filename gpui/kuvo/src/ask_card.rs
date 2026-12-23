@@ -1058,7 +1058,7 @@ mod tests {
                 let refused = kuvo_box::Refusal::from_answer(503, br#"{"message":"The engine isn't answering."}"#);
                 card.answered("frm_cms", Err(kuvo_box::Error::Refused(refused)), cx);
                 assert!(card.is_asking());
-                let incomplete = Asks { asks: vec![], unreadable: Some("Couldn't read the vault's requests.".into()) };
+                let incomplete = Asks { asks: vec![], unreadable: Some("Couldn't read the vault's requests.".into()), undos: vec![] };
                 card.take_for(incomplete, group, cx);
                 assert!(!card.is_asking());
             });

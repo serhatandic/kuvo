@@ -150,14 +150,16 @@ impl Work {
                     let asking: std::collections::BTreeSet<String> = proposals.waiting().borrow().iter().map(|ask| ask.session.clone()).collect();
                     asking.iter().flat_map(|session| proposals.open_with(session, KIND)).map(|open| open.payload).collect()
                 };
+                let undos = proposals.undo_payloads(KIND);
                 let mut limit = None;
-                if !open.is_empty() {
+                if !open.is_empty() || !undos.is_empty() {
                     let mut now: Vec<Value> = work.all_bots().iter().map(|row| json!([row["id"], row["name"]])).collect();
                     for payload in &open {
                         let ends = work.limit_of(payload);
                         limit = limit.into_iter().chain(ends).min();
                         now.push(json!([work.holds(payload).await, work.offline(payload), ends]));
                     }
+                    now.extend(undos.iter().map(|payload| json!(work.change_past(payload))));
                     if seen.as_ref() != Some(&now) { proposals.changed(); }
                     seen = Some(now);
                 } else {
@@ -404,43 +406,61 @@ impl Work {
                 None => why,
             }),
         };
+        // (A new name: its line says whose it was.)
         let name = done["name"].as_str().unwrap_or(&found.name).to_owned();
-        let changes: Vec<Change> = done["changes"].as_array().into_iter().flatten().map(|each| {
-            let field = |key: &str| each[key].as_str().map(str::to_owned);
-            Change {
-                key: field("key").unwrap_or_default(),
-                title: field("title").unwrap_or_default(),
+        let named = done["was"]["name"].as_str().unwrap_or(&name).to_owned();
+        let look = found.row.get("look").cloned();
+        let short = |value: &Value| kuvo_peers::calls::plain(value.as_str().unwrap_or_default(), 80);
+        let (mut steps, mut told, mut lost) = (Vec::new(), Vec::new(), Map::new());
+        let mut why_lost = None;
+        // (One field a line, so that each goes back by itself.)
+        for each in done["changes"].as_array().into_iter().flatten() {
+            let key = each["key"].as_str().unwrap_or_default();
+            let (words, undo) = changed_line(key, &each["now"], &done["now"][key]);
+            let only = |of: &str| json!({ (key): done[of][key] });
+            let payload = json!({ "bot": found.id, "name": named, "was": only("was"), "now": only("now"), "wasWords": each["was"], "session": caller.session });
+            let change = Change {
+                key: key.to_owned(),
+                title: each["title"].as_str().unwrap_or_default().to_owned(),
                 style: if each["style"] == "markdown" { Style::Markdown } else { Style::Line },
-                was: field("was"),
-                now: field("now"),
+                was: each["was"].as_str().map(str::to_owned),
+                now: each["now"].as_str().map(str::to_owned),
                 ..Change::default()
+            };
+            // (A job shows the lines that differ; the rest is said by the line itself.)
+            let changes = if key == "job" { vec![kuvo_services::proposals::changed(change, each["was"].as_str())] } else { Vec::new() };
+            let kept = if why_lost.is_some() { Err(String::new()) } else {
+                proposals.done_at_once(asker(caller), AtOnce {
+                    kind: KIND, title: named.clone(), words, look: look.clone(), undo, changes,
+                    open: Some(format!("bot:{}", found.id)), payload,
+                })
+            };
+            match kept {
+                Ok(step) => {
+                    steps.push(step);
+                    told.push(match key { "job" => "its job".to_owned(), _ => format!("{} “{}”, was “{}”", each["title"].as_str().unwrap_or_default().to_lowercase(), short(&each["now"]), short(&each["was"])) });
+                }
+                Err(why) => {
+                    why_lost.get_or_insert(why);
+                    lost.insert(key.to_owned(), json!(null));
+                }
             }
-        }).collect();
-        let short = |value: &Option<String>| kuvo_peers::calls::plain(value.as_deref().unwrap_or_default(), 80);
-        let told: Vec<String> = changes.iter().map(|change| match change.key.as_str() {
-            "job" => "its job".to_owned(),
-            _ => format!("{} “{}”, was “{}”", change.title.to_lowercase(), short(&change.now), short(&change.was)),
-        }).collect();
-        let payload = json!({ "bot": found.id, "name": name, "was": done["was"], "now": done["now"], "session": caller.session });
-        let kept = proposals.done_at_once(asker(caller), AtOnce {
-            kind: KIND,
-            title: name.clone(),
-            words: "Changed.".into(),
-            changes,
-            open: Some(format!("bot:{}", found.id)),
-            payload: payload.clone(),
-        });
-        let step = match kept {
-            Ok(step) => step,
-            // (Without its Undo a change doesn't stay.)
-            Err(why) => return refused(match self.take_back(found.there.as_ref(), Some(caller), &payload).await {
-                Ok(_) => format!("{name} wasn't changed. {why}"),
-                Err(failed) => format!("{why} {name} is changed, and couldn't be changed back: {} Tell the user what changed: {}.", failed.why, told.join("; ")),
-            }),
-        };
-        let stopped = done["stopped"].as_str().map(|why| format!(" The rest wasn't changed: {why}")).unwrap_or_default();
-        let mut answer = said(format!("Changed {name}: {}. The user can undo it here.{stopped}", told.join("; ")));
-        answer.wake.changed = Some(step);
+        }
+        // (Without its Undo a change doesn't stay.)
+        let mut stopped = done["stopped"].as_str().map(|why| format!(" The rest wasn't changed: {why}")).unwrap_or_default();
+        if let Some(why) = why_lost {
+            let of = |of: &str| Value::Object(lost.keys().map(|key| (key.clone(), done[of][key].clone())).collect());
+            let fields = lost.keys().cloned().collect::<Vec<_>>().join(", ");
+            let back = self.take_back(found.there.as_ref(), Some(caller), &json!({ "bot": found.id, "was": of("was"), "now": of("now") })).await;
+            let said = match back {
+                Ok(_) => format!("{why} So this wasn't changed: {fields}."),
+                Err(failed) => format!("{why} This is changed, and couldn't be changed back: {fields}. {} Tell the user.", failed.why),
+            };
+            if steps.is_empty() { return refused(said); }
+            stopped.push_str(&format!(" {said}"));
+        }
+        let mut answer = said(format!("Changed {name}: {}. The user sees that here and can undo it.{stopped}", told.join("; ")));
+        answer.wake.changed = Some(json!(steps));
         answer
     }
 
@@ -544,8 +564,10 @@ impl Work {
         let mut changes = vec![Change { style: Style::Text, ..line("deletes", "What goes", &takes.join("\n")) }];
         if let Some(on) = found.row["computer"].as_str() { changes.insert(0, line("computer", "Runs on", on)); }
         View {
+            asks: Some((format!("Delete {}?", found.name), "This can’t be undone.".into())),
             look: found.row.get("look").cloned(),
-            verb: Some("Delete Bot".into()),
+            verb: Some("Delete".into()),
+            reject: Some("Keep".into()),
             named: Some(not_deleted(&found.name)),
             base: found.name,
             changes,
@@ -602,6 +624,7 @@ impl Work {
             line: format!("You created the bot {name}."),
             words: "Created. It’s starting on its job.".into(),
             title: Some(name.to_owned()),
+            look: None,
             open: Some(format!("bot:{id}")),
             brief: Some(match (when, runs) {
                 (Some(when), Some(on)) => format!("{when}, on {on}"),
@@ -630,10 +653,31 @@ impl Work {
             line: format!("You deleted the bot {name}."),
             words: words.into(),
             title: None,
+            look: None,
             open: None,
             brief: None,
             told: format!("The user deleted the bot {name}."),
         })
+    }
+
+    /// Why a change by an agent can't be taken back any more, as far as this computer knows: of a
+    /// bot on another one, its name and whether it's paused; the rest is checked there once asked.
+    fn change_past(&self, payload: &Value) -> Option<String> {
+        let id = payload["bot"].as_str()?;
+        let Some(row) = self.all_bots().into_iter().find(|row| row["id"] == id) else {
+            return Some("Isn’t there any more".into());
+        };
+        let (key, now) = payload["now"].as_object()?.iter().next()?;
+        let is = if row["box"].is_null() { self.list.field_for_agent(id, key)? } else { row.get(key.as_str()).filter(|_| matches!(key.as_str(), "name" | "paused"))?.clone() };
+        if &is == now { return None; }
+        Some(match key.as_str() {
+            "job" => "Job was changed again since",
+            "model" => "Model was changed again since",
+            "personality" => "Personality was changed again since",
+            "name" => "Name was changed again since",
+            _ if is == true => "Paused again since",
+            _ => "Resumed since",
+        }.into())
     }
 
     async fn undo_change(&self, payload: &Value) -> Result<Done, Refusal> {
@@ -645,13 +689,48 @@ impl Work {
         let name = done["name"].as_str().unwrap_or(&found.name).to_owned();
         Ok(Done {
             line: format!("You undid the change to {name}."),
-            words: "Undone.".into(),
+            words: undone_line(payload),
+            title: Some(name.clone()),
+            look: found.row.get("look").cloned(),
             open: Some(format!("bot:{id}")),
             brief: None,
             told: format!("The user undid your change to the bot {name}: it's as it was. Don't change it again unless they ask."),
-            title: Some(name),
         })
     }
+}
+
+/// What a change's line says under the bot's name, and what its way back is called.
+fn changed_line(key: &str, words: &Value, value: &Value) -> (String, &'static str) {
+    let words = words.as_str().unwrap_or_default();
+    match key {
+        "job" => ("Job changed".into(), "Undo"),
+        "name" => (format!("Now called {words}"), "Undo"),
+        "model" => (format!("Now uses {}", usual(words)), "Undo"),
+        "personality" if value.is_null() => ("Has no personality now".into(), "Undo"),
+        "personality" => (format!("Now has the personality {words}"), "Undo"),
+        _ if value == true => ("Paused. It won’t start by itself.".into(), "Resume"),
+        _ => ("No longer paused".into(), "Undo"),
+    }
+}
+
+/// The line once it's taken back.
+fn undone_line(payload: &Value) -> String {
+    let words = payload["wasWords"].as_str().unwrap_or_default();
+    let Some((key, was)) = payload["was"].as_object().and_then(|was| was.iter().next()) else { return "As it was".into() };
+    match key.as_str() {
+        "job" => "Job is as it was".into(),
+        "name" => "Has its name back".into(),
+        "model" => format!("Uses {} again", usual(words)),
+        "personality" if was.is_null() => "Has no personality again".into(),
+        "personality" => format!("Has the personality {words} again"),
+        _ if was == true => "Paused again".into(),
+        _ => "No longer paused".into(),
+    }
+}
+
+/// A model's words, without an effort that's only the usual one.
+fn usual(words: &str) -> &str {
+    words.strip_suffix(" · Default").unwrap_or(words)
 }
 
 /// The bots' kind of proposal.
@@ -680,6 +759,10 @@ impl ProposalKind for BotProposals {
 
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(self.0.undo_change(payload))
+    }
+
+    fn past(&self, payload: &Value) -> Option<String> {
+        self.0.change_past(payload)
     }
 }
 

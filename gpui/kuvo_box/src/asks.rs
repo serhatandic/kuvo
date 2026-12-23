@@ -18,6 +18,17 @@ pub struct Asks {
     pub asks: Vec<Ask>,
     /// Why some of them couldn't be read, in the box's words: `asks` isn't all there is.
     pub unreadable: Option<String>,
+    /// What its agents did at once that can be taken back.
+    pub undos: Vec<TakesBack>,
+}
+
+/// Something an agent did at once that can be taken back (`Answer::undo` on its id).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TakesBack {
+    pub id: String,
+    /// It can't any more: what its line says instead ("Job was changed again since").
+    #[serde(default)]
+    pub past: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Asks {
@@ -27,9 +38,11 @@ impl<'de> Deserialize<'de> for Asks {
             asks: Vec<Value>,
             #[serde(default)]
             unreadable: Option<String>,
+            #[serde(default)]
+            undos: Vec<TakesBack>,
         }
         let raw = Raw::deserialize(deserializer)?;
-        Ok(Asks { asks: raw.asks.into_iter().map(|ask| serde_json::from_value(ask).unwrap_or(Ask::Unknown)).collect(), unreadable: raw.unreadable })
+        Ok(Asks { asks: raw.asks.into_iter().map(|ask| serde_json::from_value(ask).unwrap_or(Ask::Unknown)).collect(), unreadable: raw.unreadable, undos: raw.undos })
     }
 }
 
@@ -244,6 +257,12 @@ pub struct ProposalRecord {
     /// Turned down: the button that opens it again.
     #[serde(default)]
     pub again: Option<String>,
+    /// Done at once: the button that takes it back.
+    #[serde(default)]
+    pub undo: Option<String>,
+    /// It was taken back: what its line says from then on.
+    #[serde(default)]
+    pub undone: bool,
     /// The face of the bot it's about.
     #[serde(default, deserialize_with = "look_read")]
     pub look: Option<crate::areas::Look>,
@@ -652,7 +671,7 @@ pub enum Answer {
         #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
         edited: serde_json::Map<String, Value>,
     },
-    /// One turned down, opened again.
+    /// One turned down, opened again; or one done at once, taken back.
     Again { answer: &'static str },
 }
 
@@ -693,6 +712,11 @@ impl Answer {
 
     pub fn again() -> Answer {
         Answer::Again { answer: "again" }
+    }
+
+    /// Takes back what was done at once.
+    pub fn undo() -> Answer {
+        Answer::Again { answer: "undo" }
     }
 
     pub fn dismiss() -> Answer {

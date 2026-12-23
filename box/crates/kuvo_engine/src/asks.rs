@@ -1042,6 +1042,10 @@ async fn reading(
     {
         read["unreadable"] = json!(why);
     }
+    if let Some(source) = &engine.external_asks {
+        let undos = source.takes_back(session);
+        if !undos.is_empty() { read["undos"] = json!(undos); }
+    }
     Ok(read)
 }
 

@@ -42,7 +42,7 @@ impl ProposalKind for Shelf {
                 return Err(Refusal::new(StatusCode::CONFLICT, why));
             }
             *self.note.lock().unwrap() = text.to_owned();
-            Ok(Done { line: "You saved the note.".into(), words: "Saved.".into(), title: None, open: None, brief: None, told: "Saved.".into() })
+            Ok(Done { line: "You saved the note.".into(), words: "Saved.".into(), title: None, look: None, open: None, brief: None, told: "Saved.".into() })
         })
     }
 
@@ -52,7 +52,7 @@ impl ProposalKind for Shelf {
                 return Err(Refusal::new(StatusCode::CONFLICT, why));
             }
             *self.note.lock().unwrap() = payload["was"].as_str().unwrap().to_owned();
-            Ok(Done { line: "You undid the note.".into(), words: "Undone.".into(), title: None, open: None, brief: None, told: "Undone.".into() })
+            Ok(Done { line: "You undid the note.".into(), words: "Undone.".into(), title: None, look: None, open: None, brief: None, told: "Undone.".into() })
         })
     }
 }
@@ -328,6 +328,8 @@ async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
         kind: "note",
         title: "The note".into(),
         words: "Changed.".into(),
+        look: None,
+        undo: "Undo",
         changes: Vec::new(),
         open: None,
         payload: json!({ "was": "old" }),
@@ -347,7 +349,7 @@ async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
 
     // It goes with its conversation.
     desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
-        kind: "note", title: "The note".into(), words: "Changed.".into(), changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
+        kind: "note", title: "The note".into(), words: "Changed.".into(), look: None, undo: "Undo", changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
     }).unwrap();
     assert_eq!(desk.proposals.undos().len(), 1);
     desk.proposals.forget_session("ses_a");

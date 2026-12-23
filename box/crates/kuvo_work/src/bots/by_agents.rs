@@ -69,6 +69,11 @@ impl Bots {
         Ok(State { here, fields })
     }
 
+    /// One of a bot's fields as an agent's change to it is kept, for whether its Undo still holds.
+    pub(crate) fn field_for_agent(&self, id: &str, field: &str) -> Option<Value> {
+        self.state_of(id).ok()?.fields.remove(field)
+    }
+
     /// The personalities by id and name.
     fn personality_names(&self) -> Vec<(String, String)> {
         let library = self.inner.setup.personalities().unwrap_or_default();

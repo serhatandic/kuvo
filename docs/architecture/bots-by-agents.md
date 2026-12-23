@@ -45,7 +45,8 @@ offline, updating or older, while nobody is signed in there, or while its accoun
 another account has room. With no Chief it's a session too. What isn't known yet is `looking`, never a guess.
 
 **Changes happen at once, with Undo.** What it was is kept in `run/proposals/und_*.json`, and the
-agent's step offers Undo. What it was, the change, and what it is now are read and written in the bot's
+agent's step offers Undo, a line and an Undo for each field, so one goes back without the others. A line
+says itself when something changed that field since (`ProposalKind::past`). What it was, the change, and what it is now are read and written in the bot's
 one turn (`one_at_a_time`), and only the fields the agent named are kept, so nobody else's edit is
 taken for the agent's. Undo checks and writes in that same turn: a field something else has changed
 since is never undone. A change whose Undo can't be kept is taken back.

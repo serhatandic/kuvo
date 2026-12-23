@@ -819,10 +819,13 @@ can't be changed. The message that asked carries `metadata.kuvo.asked: [{line, a
 shows the message `answer`.
 
 What an agent may do at once (changing or pausing a bot: `bots.by-agents`) asks nothing. Its step
-carries `changed`: `{id, kind, title, line?, changes, words, open?, undo}`, drawn like an answered
-card. `undo` offers `{answer:"undo"}` on that `id`, by the same route, for a month. A 409 says why it
-can't be undone (it was changed since) and a 404 that it's undone or gone. The conversation then
-carries an answered card with the same `id`: a step with one offers no Undo.
+carries `changed`, one `{id, kind, title, line?, look?, changes, words, open?, undo}` for each thing it
+changed: draw each as a line with its title and `words`, and its `changes` under it. The conversation's
+asks say in `undos` (`{id, past?}`) which can still be taken back, for a month: only those offer `undo`,
+`{answer:"undo"}` on that `id` by the same route. With `past`, something changed it since: say that in place
+of `words`, without the button. A 409 says why it can't be undone and a 404 that it's undone or gone.
+Once undone, the conversation carries an answered card with the same `id` and `undone`: its `words` then
+stand where the change was said, and it isn't drawn a second time.
 If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
 Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys

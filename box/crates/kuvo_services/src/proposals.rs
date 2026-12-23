@@ -19,6 +19,7 @@ use std::{
 };
 
 use http::StatusCode;
+use kuvo_agents::file_change::file_change;
 use kuvo_engine::{Engine, ExternalAsk, ExternalAskKind, ExternalCard, ExternalDecision, ExternalWaiting, LateAnswer};
 use kuvo_server::{DispatchRequest, Refusal};
 use kuvo_store::now_ms;
@@ -62,6 +63,11 @@ pub trait ProposalKind: Send + Sync {
     fn undo<'a>(&'a self, _payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async { Err(Refusal::new(StatusCode::NOT_FOUND, NO_UNDO)) })
     }
+    /// Why what was done at once can't be taken back now, where that's known: something else
+    /// changed it since.
+    fn past(&self, _payload: &Value) -> Option<String> {
+        None
+    }
 }
 
 /// A proposal's title, and what's said once it's turned down (as in `Draft`).
@@ -84,6 +90,8 @@ pub struct View {
     /// The button that carries it out ("Add", "Save"). None: it can't be carried out any more, and
     /// `stale` says why.
     pub verb: Option<String>,
+    /// The button that turns it down, where "Not Now" doesn't say it ("Keep").
+    pub reject: Option<String>,
     /// What's shown is how things are: there's nothing to say yes or no to until the person
     /// changes a text by hand.
     pub by_hand: bool,
@@ -191,6 +199,8 @@ pub struct Done {
     pub words: String,
     /// Its title now, where the person changed it.
     pub title: Option<String>,
+    /// The face of the bot it's about, for what was taken back.
+    pub look: Option<Value>,
     /// What the answered card opens ("skill:release-notes"), where a client knows how.
     pub open: Option<String>,
     /// The line under its title from then on, where that and `words` say it all: what was set is
@@ -237,9 +247,12 @@ pub struct Draft {
 /// What was done at once, which the person can take back for a month.
 pub struct AtOnce {
     pub kind: &'static str,
+    /// Whose line it is, and what it says under that ("Mira", "Now uses Sonnet 5.6").
     pub title: String,
-    /// What the step says ("Changed.").
     pub words: String,
+    pub look: Option<Value>,
+    /// What its way back is called ("Undo", "Resume").
+    pub undo: &'static str,
     pub changes: Vec<Change>,
     pub open: Option<String>,
     /// The kind's own, for `ProposalKind::undo`.
@@ -465,8 +478,8 @@ impl Proposals {
             payload: done.payload,
             answered: None,
         };
-        let view = View { changes: done.changes, ..View::default() };
-        let mut shown = json!({ "words": done.words, "undo": "Undo" });
+        let view = View { changes: done.changes, look: done.look, ..View::default() };
+        let mut shown = json!({ "words": done.words, "undo": done.undo });
         if let Some(open) = done.open { shown["open"] = json!(open); }
         let _writing = self.0.writing.lock().expect("proposals");
         let old = u64::try_from(now_ms() - REOPEN_FOR).unwrap_or_default();
@@ -495,20 +508,35 @@ impl Proposals {
             let kind = proposals.kind(&record.kind).ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, UNREAD))?;
             let done = kind.undo(&record.payload).await?;
             if let Some(title) = done.title { record.title = title; }
-            let mut shown = json!({ "words": done.words });
+            let mut shown = json!({ "words": done.words, "undone": true });
             if let Some(open) = done.open { shown["open"] = json!(open); }
             record.answered = Some(Answered {
                 accepted: true, line: done.line, told: done.told, at: now_ms(),
-                card: kept_card(&record, &View::default(), shown), delivered: false, left: false,
+                card: kept_card(&record, &View { look: done.look, ..View::default() }, shown), delivered: false, left: false,
             });
             {
                 let _writing = proposals.0.writing.lock().expect("proposals");
                 proposals.write(&record).map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("It's undone, but that couldn't be kept: {error}")))?;
                 let _ = std::fs::remove_file(&file);
             }
+            proposals.changed();
             proposals.0.answered.notify_one();
             Ok(())
         }).await.unwrap_or_else(|_| Err(Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "That couldn't be finished. Try again.")))
+    }
+
+    /// What was done at once in `session` and can still be taken back, by its id; and, of what
+    /// can't any more, what its line says instead.
+    pub fn takes_back(&self, session: &str) -> Vec<Value> {
+        self.undos().into_iter().filter(|(_, record)| record.session == session).map(|(_, record)| {
+            let past = self.kind(&record.kind).and_then(|kind| kind.past(&record.payload));
+            filled(json!({ "id": record.id, "past": past }))
+        }).collect()
+    }
+
+    /// Whether anything of this kind can still be taken back in some conversation.
+    pub fn undo_payloads(&self, kind: &str) -> Vec<Value> {
+        self.undos().into_iter().filter(|(_, record)| record.kind == kind).map(|(_, record)| record.payload).collect()
     }
 
     /// The open proposals of `sessions`, as their cards.
@@ -859,6 +887,22 @@ fn edited(view: &View, given: &Value) -> Result<BTreeMap<String, String>, Refusa
     Ok(edited)
 }
 
+/// `field`, as the lines that differ from `was`; as it is, for under Edit Text, where none do.
+pub fn changed(mut field: Change, was: Option<&str>) -> Change {
+    let now = field.now.as_deref();
+    if was.map(str::trim_end) == now.map(str::trim_end) {
+        field.same = true;
+        return field;
+    }
+    let diff = file_change("text", was, now);
+    field.style = Style::Diff;
+    field.patch = diff["patch"].as_str().map(str::to_owned);
+    field.additions = diff["additions"].as_u64();
+    field.deletions = diff["deletions"].as_u64();
+    field.was = was.map(str::to_owned);
+    field
+}
+
 fn shown(changes: &[Change]) -> Vec<Value> {
     changes.iter().map(|change| filled(json!({
         "key": change.key, "title": change.title, "editable": change.editable,
@@ -917,7 +961,7 @@ fn card(record: &Record, view: Result<View, String>) -> Value {
             "kind": record.kind,
             "version": token(record, &view.base),
             "line": view.line, "look": view.look, "reason": record.reason,
-            "accept": view.verb, "reject": (!view.by_hand).then_some("Not Now"),
+            "accept": view.verb, "reject": (!view.by_hand).then(|| view.reject.clone().unwrap_or_else(|| "Not Now".into())),
             "byHand": view.by_hand.then_some("Changed by you"),
             "edit": (!view.by_hand && !view.in_place && view.verb.is_some() && view.changes.iter().any(|change| change.editable)).then_some("Edit Text"),
             "destructive": view.destructive, "warning": view.warning,

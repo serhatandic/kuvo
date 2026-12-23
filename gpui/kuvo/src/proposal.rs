@@ -6,7 +6,7 @@ use std::{collections::HashMap, collections::HashSet, rc::Rc};
 use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 use kuvo_box::{asks::{ProposalRecord, Proposed, ProposedStyle}, bots::First};
 use kuvo_ui::{
-    ActiveTheme as _, AskFrame, AskLead, Button, ButtonSize, FactIcon, IconName, Tone,
+    ask::LEAD, ActiveTheme as _, AskFrame, AskLead, Button, ButtonSize, FactIcon, IconName, Tone,
     output::{DiffView, FOLDED, parse_patch},
     theme::space,
 };
@@ -107,6 +107,9 @@ pub struct Records {
     /// Why one couldn't be.
     pub failed: Rc<HashMap<String, String>>,
     pub again: Rc<dyn Fn(&str, &mut App)>,
+    /// What was done at once and can be taken back; or what its line says since it can't.
+    pub undos: Rc<HashMap<String, Option<String>>>,
+    pub undo: Rc<dyn Fn(&str, &mut App)>,
     /// Opens what one made ("skill:release-checklist").
     pub show: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     /// Asks again what you answered in a message, to answer it differently.
@@ -115,6 +118,46 @@ pub struct Records {
     pub bots: Rc<HashMap<String, Option<First>>>,
     /// Shows a message.
     pub reveal: Rc<dyn Fn(&str, &mut App)>,
+}
+
+/// What an agent changed at once: whose it is, what it is now, and its way back for as long as
+/// that would undo just this.
+pub(crate) fn changed(record: &ProposalRecord, records: Option<&Records>, whole: bool, toggle: Press, cx: &App) -> AnyElement {
+    let id = SharedString::from(format!("changed-{}", record.id));
+    let lead = record.look.as_ref().map_or_else(|| AskLead::from(icon(&record.kind)), |look| AskLead::face(crate::areas::bot_face(&record.id, look, LEAD)));
+    let undo = records.and_then(|records| records.undos.get(&record.id)).filter(|_| !record.undone);
+    let past = undo.and_then(Option::as_ref);
+    let mut card = AskFrame::new(id.clone(), lead, record.title.clone()).line(Some(past.unwrap_or(&record.words).clone()));
+    let placed = |part: &str, button: Button| {
+        let selector = format!("{id}-{part}");
+        div().debug_selector(move || selector).child(button)
+    };
+    // (Lines that aren't so any more aren't shown as what it is now.)
+    if past.is_none() && !record.undone {
+        for change in &record.changes {
+            card = part(card, change, Lines { id: format!("{id}-{}", change.key).into(), titled: record.changes.len() > 1, whole, toggle: toggle.clone() }, cx);
+        }
+    }
+    let Some(records) = records else { return card.into_any_element() };
+    match (undo, &record.undo) {
+        (Some(None), Some(words)) => {
+            let (take_back, which) = (records.undo.clone(), record.id.clone());
+            card = card.end(placed("undo", Button::new(SharedString::from(format!("{id}-undo")), words.clone()).outlined().size(ButtonSize::Small)
+                .loading(records.opening.as_deref() == Some(record.id.as_str()))
+                .in_place()
+                .on_click(move |_, _, cx| take_back(&which, cx))));
+        }
+        (Some(Some(_)), _) => if let Some(open) = record.open.clone().filter(|open| opens(open).is_some()) {
+            let show = records.show.clone();
+            card = card.end(placed("open", Button::new(SharedString::from(format!("{id}-open")), "Open").ghost().size(ButtonSize::Small)
+                .on_click(move |_, window, cx| show(&open, window, cx))));
+        },
+        _ => {}
+    }
+    if let Some(why) = records.failed.get(&record.id) {
+        card = card.said(Some(Tone::Error), why.clone());
+    }
+    card.into_any_element()
 }
 
 /// What a record's Open opens.

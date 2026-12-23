@@ -33,6 +33,8 @@ pub enum Proposal {
     BotHeld,
     /// Said yes to, and cut short.
     BotCutShort,
+    /// A bot to delete.
+    BotDelete,
 }
 
 pub const DIGEST: &str = "Read what was merged in storefront, api and mobile-app since the last summary, and sum it up in ten lines or fewer. What changed for customers comes first.\nThen fixes, then everything else in one line.\nName who to ask about each change.\nSay so in one line when nothing changed.\nNever comment on or change anything in the repositories.";
@@ -139,6 +141,17 @@ pub fn ask(which: Proposal, session: &str) -> Value {
             card["proposal"]["reason"] = json!("You asked to stop being asked about every edit.");
             card
         }
+        Proposal::BotDelete => {
+            let mut card = base("Scout", "Delete bot", "Delete", vec![
+                json!({ "key": "deletes", "title": "What goes", "style": "text", "now": "Its conversation is deleted.\nIts folder, with its memory and what it made there, goes to the Trash on this Mac.\nIts 2 wake-ups are cancelled.\nThe sessions it started stay.", "editable": false }),
+            ]);
+            card["proposal"]["kind"] = json!("bot");
+            card["proposal"]["look"] = json!({ "color": "amber", "shape": "gem", "face": "calm" });
+            card["proposal"]["destructive"] = json!(true);
+            card["proposal"]["reject"] = json!("Keep");
+            card["shown"] = json!({ "title": "Delete Scout?", "line": "This can’t be undone." });
+            card
+        }
         Proposal::SettingDelete | Proposal::SettingGone => {
             let mut card = base("Storage › 14 archived sessions › Delete", "Delete 14 archived sessions? · Studio", "Delete Sessions", vec![]);
             card["proposal"]["kind"] = json!("setting");
@@ -181,7 +194,7 @@ pub fn record(ask: &Value, added: bool, edited: &Value) -> Value {
         kept["words"] = json!(format!("{}. Every agent uses it from its next message.", if new { "Added" } else { "Saved" }));
         kept["open"] = json!("skill:release-checklist");
     } else {
-        kept["words"] = json!(if proposal["kind"] == "bot" { "Not created" } else if new { "Not added" } else { "Not saved" });
+        kept["words"] = json!(if proposal["destructive"] == true { "Not deleted" } else if proposal["kind"] == "bot" { "Not created" } else if new { "Not added" } else { "Not saved" });
         kept["again"] = json!("Show Again");
     }
     kept
@@ -196,6 +209,9 @@ impl State {
             self.asks.entry(session.to_owned()).or_default().push(card);
             self.told(session, Followed::Asks);
             return Some((200, json!({})));
+        }
+        if body["answer"] == "undo" {
+            return Some(self.taken_back(session, ask));
         }
         let at = open?;
         if let Some((status, words, field)) = self.proposal_refused.take() {
@@ -213,6 +229,43 @@ impl State {
         self.told(session, Followed::Asks);
         Some((200, json!({})))
     }
+
+    /// An agent's change taken back: it's as it was, and its conversation says so.
+    fn taken_back(&mut self, session: &str, ask: &str) -> (u16, Value) {
+        let undos = self.undos.entry(session.to_owned()).or_default();
+        let Some(at) = undos.iter().position(|undo| undo["id"] == ask) else {
+            return (404, json!({ "message": "This was undone already, or it’s too long ago." }));
+        };
+        if undos[at].get("past").is_some() {
+            return (409, json!({ "message": "It was changed again since, so it can’t be undone here." }));
+        }
+        undos.remove(at);
+        let line = change_lines().into_iter().find(|line| line["id"] == ask).expect("its line");
+        let words = match ask { "prp_model" => "Uses Opus 5.6 again", "prp_job" => "Job is as it was", _ => "No longer paused" };
+        let kept = json!({ "id": ask, "kind": "bot", "title": line["title"], "look": line["look"], "words": words, "undone": true, "open": line["open"], "changes": [] });
+        let id = self.id("msg");
+        let mut message = user(&id, super::now_ms(), "[The user answered]");
+        message["metadata"]["kuvo"] = json!({ "note": { "from": "Your answer", "line": words }, "answer": { "ask": ask, "asked": 0 }, "proposal": kept });
+        self.messages.entry(session.to_owned()).or_default().push(message);
+        self.told(session, Followed::Asks);
+        (200, json!({}))
+    }
+}
+
+/// What an agent changed at once about two bots, as its steps carry it.
+pub fn change_lines() -> Vec<Value> {
+    let mira = json!({ "color": "sky", "shape": "round", "face": "calm" });
+    let scout = json!({ "color": "amber", "shape": "gem", "face": "calm" });
+    let line = |id: &str, title: &str, look: &Value, words: &str, undo: &str, changes: Value| json!({
+        "id": id, "kind": "bot", "title": title, "look": look, "words": words, "undo": undo, "open": format!("bot:bot_{}", title.to_lowercase()), "changes": changes,
+    });
+    let patch = "@@ -1,2 +1,2 @@\n Go through the new messages every morning.\n-Sum up each one in a paragraph.\n+Sum up each one in a line.\n";
+    let job = changed("job", "Job", "Go through the new messages every morning.\nSum up each one in a paragraph.", "Go through the new messages every morning.\nSum up each one in a line.", patch);
+    vec![
+        line("prp_model", "Mira", &mira, "Now uses Sonnet 5.6", "Undo", json!([])),
+        line("prp_job", "Mira", &mira, "Job changed", "Undo", json!([job])),
+        line("prp_pause", "Scout", &scout, "Paused. It won’t start by itself.", "Resume", json!([])),
+    ]
 }
 
 impl StandIn {
@@ -251,6 +304,7 @@ impl StandIn {
             Proposal::Bot | Proposal::BotCutShort => ("Every Monday morning, tell me what changed in our repositories", "None of your bots does this yet, so I'd make a new one."),
             Proposal::BotHeld => ("Make it Fridays at 16:00, and shorter", "None of your bots does this yet, so I'd make a new one."),
             Proposal::BotChanged => ("Make it Fridays at 16:00, and shorter", "Fridays at 16:00, five lines at most."),
+            Proposal::BotDelete => ("Delete Scout", "You can also pause it, and it stays."),
             Proposal::SettingDelete | Proposal::SettingGone => ("The disk is almost full. What can go?", "Your archived sessions take 4.2 GB."),
         };
         let mut state = self.state();
@@ -260,6 +314,29 @@ impl StandIn {
             json!({ "type": "idle", "id": "msg_skill_i", "time": { "created": now - 30_000. }, "outcome": "succeeded" }),
         ]);
         state.asks.insert(session.to_owned(), vec![super::shown::complete(session, 0, ask(which, session))]);
+        state.told(session, Followed::Asks);
+    }
+
+    /// `session` as a chat whose agent changed two of the bots at once, a line each. `past`: the job
+    /// was changed again since.
+    pub fn changed_bots(&self, session: &str, past: bool, now: f64) {
+        let lines = change_lines();
+        let step = |id: &str, lines: &[Value]| json!({ "type": "tool", "id": id, "name": "kuvo_bot_change", "state": { "status": "completed", "input": {}, "content": [] }, "changed": lines });
+        let mut state = self.state();
+        state.undos.insert(session.to_owned(), lines.iter().map(|line| {
+            let mut undo = json!({ "id": line["id"] });
+            if past && line["id"] == "prp_job" { undo["past"] = json!("Job was changed again since"); }
+            undo
+        }).collect());
+        state.messages.insert(session.to_owned(), vec![
+            user("msg_change_u", now - 90_000., "Mira can use Sonnet, and a line per message is enough. Scout can rest until January."),
+            json!({ "type": "assistant", "id": "msg_change_a", "time": { "created": now - 88_000., "completed": now - 30_000. }, "agent": "build", "finish": "stop", "content": [
+                step("call_mira", &lines[..2]), step("call_scout", &lines[2..]),
+                { "type": "text", "text": "Both are done. Scout’s Monday wake-up waits until you resume it." },
+            ] }),
+            json!({ "type": "idle", "id": "msg_change_i", "time": { "created": now - 30_000. }, "outcome": "succeeded" }),
+        ]);
+        state.asks.remove(session);
         state.told(session, Followed::Asks);
     }
 

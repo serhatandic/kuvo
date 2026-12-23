@@ -16,6 +16,10 @@ For a ready-made bot, pick a suggestion or click **Browse Marketplace** beside *
 
 Choose the model, personality and computer, then click **Create Bot**.
 
+## Change or delete a bot
+
+Ask Chief, or any other agent, for another name, job, personality or model, or to pause a bot. It's done at once, and a line in the chat says each change, with its own **Undo**. Deleting a bot always asks you first, on a card. You can do all of it on the bot's page too: click **Bot Settings** in its chat.
+
 ## Memory
 
 A bot keeps what it learns in a memory, in its own folder on its computer, so it remembers from one session to the next. To change what it remembers, tell it.

@@ -920,6 +920,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "proposal-bot-first-done", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-bot-first-done-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-bot-first-stopped", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-delete", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bots-changed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bots-changed-narrow", width: 620., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bots-changed-past", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bots-changed-undone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-bot-not-created", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-new", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-new-edited", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -6517,7 +6522,7 @@ fn main() -> anyhow::Result<()> {
                     "none" => { let mut said = session("Describe it in a session. You see the bot before it’s made."); let fields = said.as_object_mut().unwrap(); fields.remove("bot"); fields.remove("session"); Some(said) }
                     _ => Some(serde_json::json!({ "to": "chief", "words": "Describe it to Chief. You see the bot before it’s made.", "button": "Ask Chief", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" })),
                 });
-            }
+            },
             "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker" => stand_in.catalog_bots(vec![StandIn::catalog_bot()]),
             _ if screen.slug.starts_with("settings-agents") => stand_in.show_agents(),
             _ if screen.slug.starts_with("settings-vault") => {
@@ -6691,6 +6696,13 @@ fn main() -> anyhow::Result<()> {
             },
             "feedback-unread" => stand_in.feedback_unread(true),
             "asking-project" | "asking-project-folder" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::project_ask(screen.slug == "asking-project-folder")]),
+            _ if screen.slug.starts_with("bots-changed") => {
+                stand_in.changed_bots("ses_dark", screen.slug.ends_with("-past"), NOW);
+                if screen.slug.ends_with("-undone") {
+                    let client = BoxClient::new(stand_in.clone());
+                    for id in ["prp_model", "prp_pause"] { client.answer_ask("ses_dark", id, &kuvo_box::asks::Answer::undo()).expect("undone"); }
+                }
+            },
             _ if screen.slug.starts_with("proposal-") => {
                 use kuvo::stand_in::proposals::Proposal;
                 stand_in.proposing("ses_dark", match screen.slug.trim_start_matches("proposal-") {
@@ -6698,6 +6710,7 @@ fn main() -> anyhow::Result<()> {
                     "bot-held" => Proposal::BotHeld,
                     "bot-changed" => Proposal::BotChanged,
                     "bot-cut-short" => Proposal::BotCutShort,
+                    "bot-delete" | "bot-kept" => Proposal::BotDelete,
                     bot if bot.starts_with("bot") => Proposal::Bot,
                     "since" => Proposal::Since,
                     "theirs" => Proposal::Theirs,

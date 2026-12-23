@@ -273,6 +273,7 @@ impl RenderOnce for AskFrame {
                 d.child(div().flex_none().min_h(px(24.)).flex().items_center().gap(space::S1).children(waits).children(self.end))
             });
         let bands = self.parts.iter().any(|part| matches!(part, Part::Band(_)));
+        let ends = self.said.is_empty() && self.working.is_none() && self.aside.is_none() && self.actions.is_empty();
         let count = self.parts.len();
         let parts = self.parts.into_iter().enumerate().map(|(at, part)| match part {
             Part::Plain(part) => div().px(SIDE).pb(space::S3).text_ui(TypeSize::Small).text_color(c.text).child(part).into_any_element(),
@@ -297,7 +298,8 @@ impl RenderOnce for AskFrame {
                 .into_any_element(),
             Part::Band(band) => div()
                 .child(Divider::horizontal())
-                .child(div().bg(c.sunken).child(band))
+                // (Last on the card, it has the card's own corners.)
+                .child(div().bg(c.sunken).when(ends && at + 1 == count, |d| d.pb(space::S1_5).rounded_b(radius::POPOVER - px(1.))).child(band))
                 .when(at + 1 < count, |d| d.child(Divider::horizontal()))
                 .into_any_element(),
             Part::Row(row) => div().child(Divider::horizontal()).child(row).into_any_element(),

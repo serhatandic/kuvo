@@ -159,6 +159,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 | "GET kuvo/peer-session/:computer/:session/asks/events"
         ) {
             ask_marks(answer)?;
+            // What its agents did at once that can be taken back, by the `id` their step carries; and,
+            // where one can't any more, what its line says instead (`past`).
+            add(answer, &[], "undos", r#"{"list":{"object":{"id":"string","past?":"string"}}}"#)?;
         }
         match route.route.as_str() {
             "GET kuvo/groups/:id" | "GET kuvo/groups/:id/events" => {

@@ -23,6 +23,7 @@ const prepared = box => {
   write(path.join(box.home, "bin", "bot-words.json"), fs.readFileSync(kit));
   write(path.join(box.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
 };
+const byId = (a, b) => (a.id < b.id ? -1 : 1);
 const by = (changes, key) => changes.find(change => change.key === key);
 const pause = ms => new Promise(done => setTimeout(done, ms));
 /** What changes this bot waits from here until it's let go: the box takes one change at a time by this claim. */
@@ -96,6 +97,10 @@ async function desk(t, { ready = () => {} } = {}) {
       assert.equal(said.status, 200, said.text);
       return said.json.asks;
     },
+    /** What an agent did at once here that can still be taken back, or why it can't: by id, as they come in no order. */
+    async undos() {
+      return ((await call("GET", `kuvo/sessions/${SESSION}/asks`, undefined, app)).json.undos ?? []).sort(byId);
+    },
     async card(session) {
       const cards = await d.cards(session);
       assert.equal(cards.length, 1, JSON.stringify(cards));
@@ -110,7 +115,7 @@ async function desk(t, { ready = () => {} } = {}) {
       const rows = (await d.rows(bot.session)).filter(row => row.type === "user");
       return rows.length && rows;
     }, "The bot never began.", 30000),
-    /** What the last change's step carries. */
+    /** What the last change's step carries: a line for each thing it changed. */
     step: () => until(async () => (await d.rows()).flatMap(row => row.content ?? []).filter(step => step.changed).at(-1)?.changed, "No step carried the change.", 20000),
   };
   await d.start();
@@ -203,12 +208,13 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { name: "Harbor" }, app, 30000)).status, 200);
   assert.equal((await d.yes(before)).status, 409);
   const deletion = await d.card();
-  assert.deepEqual([deletion.title, deletion.shown.title], ["Harbor", "Harbor"]);
-  assert.deepEqual([deletion.proposal.destructive, deletion.proposal.accept], [true, "Delete Bot"]);
+  assert.deepEqual([deletion.title, deletion.shown.title], ["Harbor", "Delete Harbor?"]);
+  assert.deepEqual([deletion.proposal.destructive, deletion.proposal.accept, deletion.proposal.reject], [true, "Delete", "Keep"]);
+  assert.deepEqual(deletion.shown.line, "This can’t be undone.");
   assert.match(by(deletion.proposal.changes, "deletes").now, /conversation is deleted/);
   assert.equal((await d.answer(deletion, { answer: "reject", version: deletion.proposal.version })).status, 200);
   const kept = await d.record("Not deleted");
-  assert.equal(kept.title, "Harbor");
+  assert.equal(kept.title, "Delete Harbor?");
   assert.deepEqual(d.bots(), [id]);
   assert.equal((await d.answer(kept, { answer: "again" })).status, 200);
   const deleted = await d.yes(await d.card());
@@ -377,17 +383,27 @@ test("a bot is changed and paused at once, and the person can undo it until some
 
   const [changed] = await d.agent(["bot_change", { bot: "Scout", name: "Ranger", job: "Only read the board.", personality: "Mentor", paused: true }]);
   assert.equal(changed.isError, false, changed.text);
-  assert.match(changed.text, /can undo it here/);
+  assert.match(changed.text, /can undo it\./);
   assert.deepEqual(await d.cards(), [], "nothing to answer");
   let bot = await d.bot(id);
   assert.deepEqual([bot.name, bot.jobDetails, bot.personality, bot.paused], ["Ranger", "Only read the board.", "preset.mentor", true]);
-  const step = await d.step();
-  assert.deepEqual([step.kind, step.title, step.undo, step.open], ["bot", "Ranger", "Undo", `bot:${id}`]);
-  assert.deepEqual([by(step.changes, "name").was, by(step.changes, "job").was, by(step.changes, "paused").now], ["Scout", JOB, "Paused"]);
+  // A line for each, so that each goes back by itself; a job with the lines that differ.
+  const lines = await d.step();
+  assert.deepEqual(lines.map(line => [line.kind, line.title, line.words, line.undo, line.open]), [
+    ["bot", "Scout", "Now called Ranger", "Undo", `bot:${id}`],
+    ["bot", "Scout", "Job changed", "Undo", `bot:${id}`],
+    ["bot", "Scout", "Now has the personality Mentor", "Undo", `bot:${id}`],
+    ["bot", "Scout", "Paused. It won’t start by itself.", "Resume", `bot:${id}`],
+  ]);
+  const [name, job, personality, held] = lines;
+  assert.ok(lines.every(line => line.look.face), "with its face");
+  assert.match(by(job.changes, "job").patch, /^\+Only read the board\.$/m);
+  assert.deepEqual([name, personality, held].flatMap(line => line.changes), [], "the line itself says it");
+  assert.deepEqual(await d.undos(), lines.map(line => ({ id: line.id })).sort(byId));
   const [read] = await d.agent(["bot_read", { bot: "ranger" }]);
   assert.match(read.text, /personality: Mentor\n[^]*paused[^]*wake-up: Every day at [^]*job: Only read the board\./);
 
-  assert.equal((await d.answer(step, { answer: "undo" }, {})).status, 403, "the person's, not an agent's");
+  assert.equal((await d.answer(name, { answer: "undo" }, {})).status, 403, "the person's, not an agent's");
   // The route keeps no Undo, so it isn't an agent's.
   for (const headers of [{}, { "x-kuvo-from": "agent" }]) {
     const around = await d.call("PATCH", `kuvo/bots/${id}`, { name: "Around" }, headers, 30000);
@@ -397,17 +413,28 @@ test("a bot is changed and paused at once, and the person can undo it until some
   }
   assert.deepEqual([(await d.bot(id)).name, (await d.bot(id)).paused], ["Ranger", true]);
   await d.restart();
-  const undone = await d.answer(step, { answer: "undo" });
-  assert.equal(undone.status, 200, undone.text);
+  const resumed = await d.answer(held, { answer: "undo" });
+  assert.equal(resumed.status, 200, resumed.text);
+  bot = await d.bot(id);
+  assert.deepEqual([bot.name, bot.jobDetails, bot.personality, bot.paused], ["Ranger", "Only read the board.", "preset.mentor", false], "only that one went back");
+  const record = await d.record("No longer paused");
+  assert.deepEqual([record.id, record.undone, record.title], [held.id, true, "Ranger"]);
+  assert.deepEqual(await d.undos(), [name, job, personality].map(line => ({ id: line.id })).sort(byId));
+  assert.equal((await d.answer(held, { answer: "undo" })).status, 404);
+  for (const [line, words] of [[job, "Job is as it was"], [personality, "Has no personality again"], [name, "Has its name back"]]) {
+    const undone = await d.answer(line, { answer: "undo" });
+    assert.equal(undone.status, 200, undone.text);
+    assert.equal((await d.record(words)).id, line.id);
+  }
   bot = await d.bot(id);
   assert.deepEqual([bot.name, bot.jobDetails, bot.personality, bot.paused], ["Scout", JOB, undefined, false]);
-  assert.equal((await d.record("Undone.")).id, step.id);
-  assert.equal((await d.answer(step, { answer: "undo" })).status, 404);
+  assert.deepEqual(await d.undos(), []);
 
-  // Changed by the person since: their name isn't undone.
+  // Changed by the person since: their name isn't undone, and the line stops offering it.
   await d.agent(["bot_change", { bot: "Scout", name: "Ranger" }]);
-  const second = await d.step();
+  const [second] = await d.step();
   assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { name: "Mine" }, app, 30000)).status, 200);
+  await until(async () => (await d.undos())[0]?.past === "Name was changed again since", async () => `It still offers Undo: ${JSON.stringify(await d.undos())}`, 20000);
   const late = await d.answer(second, { answer: "undo" });
   assert.equal(late.status, 409, late.text);
   assert.equal((await d.bot(id)).name, "Mine");
@@ -433,15 +460,15 @@ test("Undo takes back only what the agent changed, whatever the person changes a
   assert.equal((await mine).status, 200);
   const [changed] = await agents;
   assert.equal(changed.isError, false, changed.text);
-  const step = await d.step();
-  assert.deepEqual(step.changes.map(change => change.key), ["job"]);
+  const [step, ...others] = await d.step();
+  assert.deepEqual([step.words, others], ["Job changed", []]);
   assert.equal((await d.answer(step, { answer: "undo" })).status, 200);
   let bot = await d.bot(id);
   assert.deepEqual([bot.name, bot.jobDetails], ["Mine", JOB]);
 
   // And when the person takes back the agent's name.
   await d.agent(["bot_change", { bot: id, name: "Ranger" }]);
-  const second = await d.step();
+  const [second] = await d.step();
   letGo = holdChanges(d.box, id);
   const theirs = rename("Harbor");
   await pause(500);
@@ -486,7 +513,7 @@ test("a bot is made and changed on another computer, and undone there", { timeou
   let changed;
   await until(async () => ([changed] = await d.agent(["bot_change", { bot: "Scout", name: "Ranger" }]), !changed.isError), () => `Never changed: ${changed?.text}`, 60000, 500);
   assert.equal((await there()).name, "Ranger");
-  const step = await d.step();
+  const [step] = await d.step();
   await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.some(bot => bot.id === id), "Lab's bot never showed.", 30000);
   const undone = await d.answer(step, { answer: "undo" });
   assert.equal(undone.status, 200, undone.text);
