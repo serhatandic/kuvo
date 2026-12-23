@@ -404,7 +404,7 @@ impl Bots {
                 }
                 (200, json!({}))
             }
-            ("GET" | "PUT", ["kuvo", "bots", id, "memory"]) => self.notes_answer(method, id, query, body, now),
+            ("GET" | "PUT" | "DELETE", ["kuvo", "bots", id, "memory"]) | ("POST", ["kuvo", "bots", id, "memory", "restore"]) => self.notes_answer(method, id, query, body, now),
             // (None: a box from before.)
             ("GET", ["kuvo", "bots", "describe"]) => match &self.describe {
                 Some(said) => (200, said.clone()),

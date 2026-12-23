@@ -77,9 +77,10 @@ impl BotsView {
             Item::Profile => div().pt(space::S2).child(self.profile_fields(cx)).into_any_element(),
             Item::Job(body) => self.job(body, cx),
             Item::NotesHeading { always, count } => self.notes_heading(always, count),
-            Item::MemoryNote { note, open, draft, .. } => self.note_row(&note, open, draft, cx),
+            Item::MemoryNote { note, open, draft, found, .. } => self.note_row(&note, open, draft, found, cx),
             Item::NoteBody { file, body } => self.note_text(&file, body, cx),
             Item::NoNotes => self.no_notes(cx),
+            Item::NothingFound { looked_for, words } => self.nothing_found(&looked_for, words, cx),
             Item::Loading(tab) => self.loading(tab),
             Item::NotRead { tab, words, retrying } => self.not_read(tab, words, retrying, cx),
             Item::OutOfReach(tab) => self.out_of_reach(tab),
@@ -245,6 +246,11 @@ impl BotsView {
     #[cfg(feature = "shots")]
     pub fn work_row_bounds(&self, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
         self.list.bounds_for_item(self.items.iter().position(|item| matches!(item, Item::WorkRow(row) if row.id == id))?)
+    }
+
+    #[cfg(feature = "stand-in")]
+    pub fn note_row_bounds(&self, file: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.list.bounds_for_item(self.items.iter().position(|item| matches!(item, Item::MemoryNote { note, .. } if note.file == file))?)
     }
 
     #[cfg(feature = "stand-in")]
@@ -713,9 +719,13 @@ impl Render for BotsView {
             .id("bots-page")
             .debug_selector(|| if matches!(self.shown, Shown::New) { "new-bot-page".into() } else { "bots-page".into() })
             .track_focus(&self.focus)
+            .when(self.overview.tab == super::overview::Tab::Memory && self.can_find(cx), |d| {
+                d.key_context("BotNotes").on_action(cx.listener(|this, _: &super::FindNote, _, cx| this.start_finding(cx)))
+            })
             .relative()
             .size_full()
             .bg(if self.page_key().is_some() { c.surface } else { c.sidebar })
+            .when(self.overview.tab == super::overview::Tab::Memory, |d| d.child(self.measure()))
             .child(page)
             .children(stuck)
             .children(toast)

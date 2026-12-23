@@ -126,6 +126,7 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "sidebar::WalkLeave" => ("Sidebar & sessions", "Leave the list"),
         "sidebar::FocusSearch" => ("Sidebar & sessions", "Search the sidebar"),
         "conversation::Find" => ("Sidebar & sessions", "Find in conversation"),
+        "bots::FindNote" => ("Sidebar & sessions", "Find a bot’s note"),
         "session_menu::RenameSession" => ("Sidebar & sessions", "Rename session"),
         "session_menu::ArchiveSession" => ("Sidebar & sessions", "Archive session"),
         "session_menu::DeleteSession" => ("Sidebar & sessions", "Delete session"),

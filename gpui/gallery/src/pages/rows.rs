@@ -145,6 +145,7 @@ fn ruled(cx: &App) -> impl IntoElement {
         .child(ListHeader::new("ruled-head", "Looked up when needed").count("3").ruled(false))
         .child(row("ruled-rest", "How the blog moves", "Posts move five at a time, oldest first, and each old address keeps working. 14 of 32 are over, and the pictures of the first ten still have to be made again for a wide window.").toggle(false).ruled(true))
         .child(row("ruled-hover", "Show it on a phone first", "Every picture of a change starts with the phone.").toggle(false).ruled(true).shown(RowState::Hovered))
+        .child(ListRow::new("ruled-found", "Opening hours").description_found("Tuesday to Saturday, 10 to 18. In December also on Sundays.", 40..48).description_lines(2).spacing(kuvo_ui::RowSpacing::Dense).end_slot(time("3d ago", cx)).toggle(false).ruled(true).on_click(|_, _, _| {}))
         .child(row("ruled-open", "Spring is a secret until March 2", "No draft addresses, no picture names, no titles.").toggle(true).ruled(false))
         .child(div().pb(space::S5).border_b_1().border_color(cx.theme().colors.border).child(kuvo_ui::markdown::Markdown::new("ruled-text", "Nothing about the spring collection may be public before **March 2**.")))
 }

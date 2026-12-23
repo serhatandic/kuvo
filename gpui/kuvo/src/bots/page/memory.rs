@@ -1,9 +1,13 @@
 //! Memory: a bot's notes as rows that open in place, each to read, and one to edit.
 use super::*;
-use crate::bots::{computer_name, overview::Reach, memory::{MemoryDraft, NoteBody, Toasted}};
+use crate::bots::{computer_name, overview::Reach, memory::{MemoryDraft, NoteBody}};
 use kuvo_box::bot_memory::Note;
 use kuvo_ui::{LoadingRows, LoadingText, RowShape, Toast, markdown::{Markdown, Selectable}};
 
+/// The find field at the tab line's end.
+const FIND_WIDTH: gpui::Pixels = px(176.);
+/// A page less wide than this has no room there for the field beside words.
+const ROOM_FOR_BOTH: gpui::Pixels = px(704.);
 /// The most lines a note's row says of it.
 const GIST_LINES: usize = 2;
 
@@ -33,6 +37,33 @@ impl BotsView {
             .into_any_element()
     }
 
+    /// The tab line's end: a field to look through many notes with, and how its computer stands.
+    /// Where there's room for one of them, the words, and a button that opens the field.
+    pub(super) fn memory_end(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let words = self.standing().map(|words| self.standing_words(words, cx));
+        if !self.can_find(cx) {
+            return words;
+        }
+        let width = self.page_width.get();
+        let tight = words.is_some() && width > px(0.) && width < kuvo_ui::theme::scaled(ROOM_FOR_BOTH);
+        if tight && !self.overview.memory.finding && self.find.read(cx).text().is_empty() {
+            let open = Button::icon_only("bot-memory-find-open", IconName::Search, "Find a Note").ghost().size(ButtonSize::Small);
+            return Some(
+                div().flex().items_center().gap(space::S2).min_w_0().children(words).child(open.on_click(cx.listener(|this, _, _, cx| this.start_finding(cx)))).into_any_element(),
+            );
+        }
+        let field = kuvo_ui::SearchField::new("bot-memory-find", &self.find).filled().dense().width(FIND_WIDTH).on_clear(cx.listener(|this, _, _, cx| this.find_nothing(cx)));
+        Some(div().flex().items_center().gap(space::S4).min_w_0().children(words.filter(|_| !tight)).child(div().flex_none().child(field)).into_any_element())
+    }
+
+    pub(super) fn nothing_found(&self, looked_for: &str, words: String, cx: &mut Context<Self>) -> AnyElement {
+        Empty::new("memory-nothing-found", format!("No note has “{looked_for}”"))
+            .then(words)
+            .action(Button::new("bot-memory-find-all", "Show All Notes").on_click(cx.listener(|this, _, _, cx| this.find_nothing(cx))))
+            .page()
+            .into_any_element()
+    }
+
     /// None written yet.
     pub(super) fn no_notes(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(bot) = self.bot() else { return div().into_any_element() };
@@ -48,7 +79,7 @@ impl BotsView {
 
     /// A note's row: what it's called and about, when it changed, and, once it's open, what can be
     /// done with it. `stuck`: the one that stays in view over its text.
-    pub(super) fn note_row(&self, note: &Note, open: bool, draft: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn note_row(&self, note: &Note, open: bool, draft: bool, found: Option<(String, std::ops::Range<usize>)>, cx: &mut Context<Self>) -> AnyElement {
         let c = &cx.theme().colors;
         let file = note.file.clone();
         let editing = self.overview.memory.editing.as_ref() == Some(&file);
@@ -56,7 +87,9 @@ impl BotsView {
         let mut row = ListRow::new(SharedString::from(id.clone()), note.title.clone()).selector(id).spacing(RowSpacing::Dense).ruled(!open);
         if !open {
             let gist = note.failed.clone().unwrap_or_else(|| note.says().to_owned());
-            if !gist.is_empty() {
+            if let Some((words, found)) = found {
+                row = row.description_found(words, found).description_lines(GIST_LINES);
+            } else if !gist.is_empty() {
                 row = row.description(gist).description_lines(GIST_LINES);
             }
             if let Some(line) = note.line.clone() {
@@ -91,7 +124,7 @@ impl BotsView {
     /// Edit, and the rest of what can be done with an open note.
     fn note_controls(&self, file: &str, draft: bool, cx: &mut Context<Self>) -> gpui::Div {
         let (edited, menu, named) = (file.to_owned(), file.to_owned(), file.trim_start_matches("memory/").to_owned());
-        let path = self.note_path(file);
+        let (path, removes, removed) = (self.note_path(file), self.can_remove_note(file), file.to_owned());
         let this = cx.entity();
         div()
             .flex()
@@ -108,12 +141,18 @@ impl BotsView {
             .child(
                 PopoverMenu::button("bot-note-menu", Button::icon_only("bot-note-more", IconName::More, "More").ghost().size(ButtonSize::Small), move |_, cx| {
                     let (copied, opened, file, path) = (this.clone(), this.clone(), menu.clone(), path.clone());
-                    let named = named.clone();
+                    let (named, remove) = (named.clone(), removes.then(|| (this.clone(), removed.clone())));
                     cx.new(|cx| {
                         let menu = Menu::new(cx).entry(MenuEntry::new("Copy Text").icon(IconName::Copy).on_select(move |_, cx| copied.update(cx, |this, cx| this.copy_note(&file, cx))));
-                        match path {
+                        let menu = match path {
                             Some(path) => menu.entry(MenuEntry::new(format!("Open {named}")).icon(IconName::File).on_select(move |_, cx| {
                                 opened.update(cx, |this, cx| this.open_note_file(path.clone(), cx));
+                            })),
+                            None => menu,
+                        };
+                        match remove {
+                            Some((this, file)) => menu.separator().entry(MenuEntry::new("Remove Note").icon(IconName::Trash).destructive().on_select(move |_, cx| {
+                                this.update(cx, |this, cx| this.remove_note(&file, cx));
                             })),
                             None => menu,
                         }
@@ -298,6 +337,21 @@ impl BotsView {
         draft.error.clone().map(|error| Notice::said("bot-memory-error", NoticeTone::Error, error).callout().into_any_element())
     }
 
+    /// Measures the page as it's drawn, and draws it again where its width changed.
+    pub(super) fn measure(&self) -> impl IntoElement {
+        let width = self.page_width.clone();
+        gpui::canvas(
+            move |bounds, window, cx| {
+                if width.replace(bounds.size.width) != bounds.size.width {
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
     // MARK: What stays in view
 
     /// The open note whose text is under the tab line, and how far down its head is drawn there.
@@ -325,17 +379,15 @@ impl BotsView {
     /// The head of the note being read, over its text.
     pub(super) fn stuck_head(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (ix, top) = self.stuck_note()?;
-        let Item::MemoryNote { note, open, draft, .. } = self.items.get(ix)?.clone() else { return None };
+        let Item::MemoryNote { note, open, draft, found, .. } = self.items.get(ix)?.clone() else { return None };
         let surface = cx.theme().colors.surface;
-        Some(div().absolute().top(top).left_0().right_0().child(column(div().occlude().bg(surface).child(self.note_row(&note, open, draft, cx)))).into_any_element())
+        Some(div().absolute().top(top).left_0().right_0().child(column(div().occlude().bg(surface).child(self.note_row(&note, open, draft, found, cx)))).into_any_element())
     }
 
     pub(super) fn toast_shown(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Toasted { id, words, .. } = self.toasted.as_ref()?;
-        Some(
-            Toast::new(format!("bot-toast-{id}"), words.clone())
-                .action(Button::new("bot-undo", "Undo").on_click(cx.listener(|this, _, _, cx| this.undo(cx))))
-                .into_any_element(),
-        )
+        let toasted = self.toasted.as_ref()?;
+        let toast = Toast::new(format!("bot-toast-{}", toasted.id), toasted.words.clone());
+        let undo = toasted.has_undo().then(|| Button::new("bot-undo", "Undo").on_click(cx.listener(|this, _, _, cx| this.undo(cx))));
+        Some(if let Some(undo) = undo { toast.action(undo) } else { toast }.into_any_element())
     }
 }

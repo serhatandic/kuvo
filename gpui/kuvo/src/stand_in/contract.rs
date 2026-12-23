@@ -106,6 +106,9 @@ const KNOWN: &[(&str, &str, &str)] = &[
     // reads from one. The Rust box never says it, so these two routes' contract has only `message`.
     ("GET kuvo/agents/api/event", "body.reason is an unexpected field", "a pre-Rust box's coding agents restarting or down, which the app still reads"),
     ("GET kuvo/agents/api/session/:id/message", "body.reason is an unexpected field", "a pre-Rust box's coding agents restarting or down, which the app still reads"),
+    // COMPAT(2027-06-22): goes with the stand-in's box from before `bots.memory.remove`, which
+    // doesn't know the route, and says so without words.
+    ("DELETE kuvo/bots/:id/memory", "answered 404 as the box wouldn't: body.message is missing", "a box from before the route, as the app meets one"),
 ];
 
 /// A followed route's reader, handing on each line or event (or a refusal's whole body) as it's

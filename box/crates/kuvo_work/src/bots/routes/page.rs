@@ -6,8 +6,8 @@ use crate::bots::{edit, primary};
 use http_body_util::BodyExt;
 use kuvo_protocol::bot_page;
 use kuvo_protocol::routes::{
-    get_kuvo_bots_id_memory as notes, get_kuvo_bots_id_page as page, post_kuvo_bots_id_sources as sources,
-    put_kuvo_bots_id_memory as save_note,
+    delete_kuvo_bots_id_memory as remove_note, get_kuvo_bots_id_memory as notes, get_kuvo_bots_id_page as page,
+    post_kuvo_bots_id_memory_restore as restore_note, post_kuvo_bots_id_sources as sources, put_kuvo_bots_id_memory as save_note,
 };
 use kuvo_server::{DispatchRequest, RouteCall};
 use serde_json::json;
@@ -37,6 +37,10 @@ async fn read<T>(call: &RouteCall<T>, path: String) -> Value {
         .ok()
         .and_then(|body| serde_json::from_slice(&body.to_bytes()).ok())
         .unwrap_or_default()
+}
+
+fn refusal((status, said): (u16, Value)) -> Refusal {
+    Refusal::new(StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), said["message"].as_str().unwrap_or_default())
 }
 
 fn candidates(list: &Value, id: &str) -> Vec<Value> {
@@ -212,10 +216,38 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                 Ok(saved) => Ok(RouteReply::json::<200>(typed(saved)?)),
                 // (With both versions, where there are two.)
                 Err((409, changed)) => Ok(RouteReply::json::<409>(typed(changed)?)),
-                Err((status, said)) => Err(Refusal::new(
-                    StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
-                    said["message"].as_str().unwrap_or_default(),
-                )),
+                Err(refused) => Err(refusal(refused)),
+            }
+        }
+    });
+    let here = bots.clone();
+    routes.register::<remove_note::Spec, _, _>(Access::Desktop, move |call| {
+        let bots = here.clone();
+        async move {
+            let id = bot_of(&call)?;
+            if bots.lives_elsewhere(&id) {
+                return Ok(RouteReply::json::<409>(typed(json!({ "message": "Open the bot on its current computer to edit memory." }))?));
+            }
+            let (given, home) = (body_of(&call), bots.inner.home.clone());
+            match bots.change_notes(&id, move |here| memory::remove(here, &home, given)).await {
+                Ok(removed) => Ok(RouteReply::json::<200>(typed(removed)?)),
+                Err((409, changed)) => Ok(RouteReply::json::<409>(typed(changed)?)),
+                Err(refused) => Err(refusal(refused)),
+            }
+        }
+    });
+    let here = bots.clone();
+    routes.register::<restore_note::Spec, _, _>(Access::Desktop, move |call| {
+        let bots = here.clone();
+        async move {
+            let id = bot_of(&call)?;
+            if bots.lives_elsewhere(&id) {
+                return Err(Refusal::new(StatusCode::CONFLICT, "Open the bot on its current computer to edit memory."));
+            }
+            let (given, home) = (body_of(&call), bots.inner.home.clone());
+            match bots.change_notes(&id, move |here| memory::restore(here, &home, given["id"].as_str().unwrap_or_default())).await {
+                Ok(back) => Ok(RouteReply::json::<200>(typed(back)?)),
+                Err(refused) => Err(refusal(refused)),
             }
         }
     });

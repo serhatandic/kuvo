@@ -419,6 +419,69 @@ test("a note's save keeps what the bot wrote meanwhile, and asks where both chan
   }
 });
 
+test("a removed note waits in the trash, and restoring puts back its file and its line in the main notes",opts,async t=>{
+  const {here,id,folder}=await bot(t,"memory-remove");
+  const file="memory/releases.md", target=path.join(folder,file), main=path.join(folder,"MEMORY.md");
+  const words=NOTE_HEAD+"Ship on **Friday**.\r\n  Never later.", index="# Scout\n\n- [How we ship](memory/releases.md): on which day\n  and by whom\n- [Other](memory/other.md)\n\nRead memory/releases.md first.";
+  write(target,words); write(main,index); write(path.join(folder,"memory/other.md"),"Other");
+  fs.chmodSync(target,0o640);
+  const record=await here.start().ready(), route=`kuvo/bots/${id}/memory`;
+  const on=f=>fs.existsSync(f)?fs.readFileSync(f,"utf8"):undefined;
+  const revision=async f=>(await request(record,"GET",route,undefined,headers)).json.notes.find(n=>n.file===f)?.revision;
+  const remove=(body,h=headers)=>request(record,"DELETE",route,body,h);
+  const restore=(body,h=headers)=>request(record,"POST",route+"/restore",{id:body},h);
+  const first={file,revision:await revision(file),id:"removal-0001"}, trash=path.join(here.home,"trash","notes");
+  assert.equal((await remove(first,{})).status,403);
+  assert.equal((await restore(first.id,{})).status,403);
+  // What can't be removed, or isn't a note.
+  assert.equal((await remove({...first,file:"MEMORY.md",revision:await revision("MEMORY.md")})).status,400);
+  for(const bad of ["bot.json","memory/../MEMORY.md","memory/..\\MEMORY.md","/MEMORY.md","memory/deep/other.md"]) assert.equal((await remove({...first,file:bad})).status,400,bad);
+  for(const bad of ["","short","../../../bots","removal/0001","a".repeat(65)]) assert.equal((await remove({...first,id:bad})).status,400,bad);
+  // One the bot changed since it was read stays, and comes back as it is now.
+  const changed=await remove({...first,revision:"older"});
+  assert.equal(changed.status,409,changed.text);
+  assert.ok(changed.json.message&&changed.json.note.revision===first.revision&&changed.json.text.startsWith("Ship on"));
+  assert.deepEqual([on(target),on(main),fs.existsSync(path.join(trash,first.id))],[words,index,false]);
+
+  for(let time=0;time<2;time++){
+    // Asked again, its answer lost: once is enough.
+    const gone=await remove(first);
+    assert.deepEqual([gone.status,gone.json],[200,{}],gone.text);
+    assert.equal(on(target),undefined);
+    assert.equal(on(main),"# Scout\n\n- [Other](memory/other.md)\n\nRead memory/releases.md first.");
+    assert.equal(on(path.join(trash,first.id,"releases.md")),words);
+  }
+  assert.deepEqual((await remove({...first,id:"removal-0002"})).json,{gone:true});
+  assert.equal(await revision(file),undefined);
+  // The main notes changed since: its line comes back into them as they are.
+  write(main,on(main).replace("# Scout\n","# Scout\n\nNew.\n"));
+  for(let time=0;time<2;time++){
+    const back=await restore(first.id);
+    assert.equal(back.status,200,back.text);
+    assert.deepEqual([back.json.note.file,back.json.note.revision,back.json.text],[file,first.revision,"Ship on **Friday**.\n  Never later."]);
+    assert.equal(on(target),words);
+    assert.equal(on(main),index.replace("# Scout\n","# Scout\n\nNew.\n"));
+  }
+  assert.equal(fs.statSync(target).mode&0o777,0o640);
+  assert.equal((await restore("removal-none")).status,404);
+
+  // The bot wrote one by the same name since: neither is lost.
+  assert.equal((await remove({...first,id:"removal-0003"})).status,200);
+  write(target,"Written again.\n");
+  assert.equal((await restore("removal-0003")).status,409);
+  assert.deepEqual([on(target),on(path.join(trash,"removal-0003","releases.md"))],["Written again.\n",words]);
+  // Its folder and main notes gone altogether: a removed note still comes back.
+  fs.rmSync(path.join(folder,"memory"),{recursive:true}); fs.rmSync(main);
+  assert.equal((await restore("removal-0003")).status,200);
+  assert.equal(on(target),words);
+  assert.equal(on(main),"- [How we ship](memory/releases.md): on which day\n  and by whom\n");
+  // Two asking at once for the same one: one of them removes it, and it's there to put back.
+  const both=await Promise.all(["removal-0004","removal-0005"].map(async each=>({each,reply:await remove({...first,id:each})})));
+  assert.deepEqual(both.map(({reply})=>JSON.stringify(reply.json)).sort(),['{"gone":true}',"{}"]);
+  assert.equal((await restore(both.find(({reply})=>!reply.json.gone).each)).status,200);
+  assert.equal(on(target),words);
+});
+
 test("a bot's page opens once it has replied, and with thousands of sessions",{timeout:120000},async t=>{
   const {here,id,session,folder}=await bot(t,"page-after-reply");
   for(let n=0;n<2500;n++) here.agents.seed("ses_done"+n,{directory:folder,title:"Done "+n,created:n+1,updated:n+1,

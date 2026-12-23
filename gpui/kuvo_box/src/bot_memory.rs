@@ -122,6 +122,20 @@ pub struct NoteChanged {
     pub gone: bool,
 }
 
+/// What came of removing one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NoteRemoved {
+    /// It's in its computer's trash.
+    Done,
+    /// It wasn't there any more.
+    Gone,
+    /// The bot changed it meanwhile, so it's still there.
+    Changed(Box<NoteChanged>),
+}
+
+/// A computer whose bots' notes can be removed, and put back, says this.
+const REMOVE: &str = "bots.memory.remove";
+
 impl BoxClient {
     /// A bot's notes. `known`: the list's revision last read.
     pub fn bot_notes(&self, bot: &str, known: Option<&str>, texts: Texts) -> Result<Notes> {
@@ -165,6 +179,45 @@ impl BoxClient {
             return Ok(NoteSaved::Changed(Box::new(changed)));
         }
         Err(Error::Refused(Refusal::from_answer(response.status, &response.body)))
+    }
+
+    /// Puts a note in its computer's trash. `id` is this removal's own: asked again with it,
+    /// nothing more happens, and [`Self::restore_note`] puts the note back by it.
+    pub fn remove_note(&self, bot: &str, file: &str, revision: &str, id: &str) -> Result<NoteRemoved> {
+        let response = self.send(&Request {
+            method: "DELETE".into(),
+            path: format!("kuvo/bots/{}/memory", paths::segment(bot)),
+            headers: Vec::new(),
+            body: Some(serde_json::json!({ "file": file, "revision": revision, "id": id })),
+        })?;
+        if response.is_success() {
+            #[derive(Deserialize)]
+            struct Removed {
+                #[serde(default)]
+                gone: bool,
+            }
+            let removed: Removed = serde_json::from_slice(&response.body).map_err(|error| Error::BadAnswer(error.to_string()))?;
+            return Ok(if removed.gone { NoteRemoved::Gone } else { NoteRemoved::Done });
+        }
+        if response.status == 409
+            && let Ok(changed) = serde_json::from_slice::<NoteChanged>(&response.body)
+            && changed.note.is_some()
+        {
+            return Ok(NoteRemoved::Changed(Box::new(changed)));
+        }
+        let refusal = Refusal::from_answer(response.status, &response.body);
+        Err(if refusal.older_box { Error::NeedsUpdating { missing: vec![REMOVE.to_owned()] } } else { Error::Refused(refusal) })
+    }
+
+    /// Puts a removed note back, with what its main notes said of it.
+    pub fn restore_note(&self, bot: &str, id: &str) -> Result<(Note, String)> {
+        #[derive(Deserialize)]
+        struct Back {
+            note: Note,
+            text: String,
+        }
+        let back: Back = self.value(&Request::post(format!("kuvo/bots/{}/memory/restore", paths::segment(bot)), serde_json::json!({ "id": id })))?;
+        Ok((back.note, back.text))
     }
 
     // COMPAT(2027-06-22): a computer from before `bots.memory`. Goes, with `Notes::of_page` and

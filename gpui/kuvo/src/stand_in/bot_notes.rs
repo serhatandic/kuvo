@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use kuvo_protocol::bot_memory::{Edit, INDEX, Notes, Now, Outcome, Texts};
+use kuvo_protocol::bot_memory::{Edit, INDEX, Named, Notes, Now, Outcome, Removal, Texts, with, without};
 use serde_json::{Value, json};
 
 use super::{HOME, HOUR, StandIn, bots::Bots, now_ms};
@@ -22,8 +22,29 @@ pub struct BotNotes {
     partly: Option<String>,
     /// Their list comes, and their words are still on their way.
     wordless: bool,
-    /// The connection closes as one is saved.
-    pub(super) cut: bool,
+    /// The connection closes as one is changed.
+    pub(super) cut: Cut,
+    /// The removed ones, by their removals' IDs.
+    trash: HashMap<String, Trashed>,
+    /// A box from before `bots.memory.remove`.
+    pub(super) keeps_all: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Cut {
+    #[default]
+    No,
+    /// Before the change got there.
+    Before,
+    /// After: it's made, and nobody hears so.
+    After,
+}
+
+struct Trashed {
+    bot: String,
+    file: String,
+    note: Now,
+    named: Vec<Named>,
 }
 
 fn revision(text: &str) -> String {
@@ -100,6 +121,56 @@ impl BotNotes {
         (200, notes.saved(&edit.file, &note, index.as_deref(), merged))
     }
 
+    fn remove(&mut self, bot: &str, name: &str, body: &Value, now: f64) -> (u16, Value) {
+        let Ok(asked) = serde_json::from_value::<Removal>(body.clone()) else {
+            return (400, json!({ "message": "Choose a memory file from the list." }));
+        };
+        if self.trash.contains_key(&asked.id) {
+            return (200, json!({}));
+        }
+        let files = self.of(bot, now);
+        let index = files.get(INDEX).cloned().flatten();
+        let Some(note) = files.get(&asked.file).cloned().flatten() else {
+            return (200, json!({ "gone": true }));
+        };
+        if revision(&note.text) != asked.revision {
+            let mut changed = Notes { bot: name, read_each_time: 24_000, revision }.saved(&asked.file, &note, index.as_ref().map(|index| index.text.as_str()), false);
+            changed["message"] = json!(format!("{name} just changed this note, so it’s still here."));
+            return (409, changed);
+        }
+        files.remove(&asked.file);
+        let mut named = Vec::new();
+        if let Some(index) = index {
+            let (text, taken) = without(&index.text, &asked.file);
+            if !taken.is_empty() {
+                files.insert(INDEX.into(), Some(Now { text, changed: Some(now) }));
+                named = taken;
+            }
+        }
+        self.trash.insert(asked.id, Trashed { bot: bot.to_owned(), file: asked.file, note, named });
+        (200, json!({}))
+    }
+
+    fn restore(&mut self, bot: &str, name: &str, body: &Value, now: f64) -> (u16, Value) {
+        let id = body["id"].as_str().unwrap_or_default();
+        let Some(Trashed { file, note, named, .. }) = self.trash.remove(id).filter(|trashed| trashed.bot == bot) else {
+            return (404, json!({ "message": "This note isn’t in the trash any more." }));
+        };
+        let files = self.of(bot, now);
+        if files.contains_key(&file) {
+            self.trash.insert(id.to_owned(), Trashed { bot: bot.to_owned(), file, note, named });
+            return (409, json!({ "message": "The bot wrote this note again meanwhile, so the one you removed stays in the trash." }));
+        }
+        files.insert(file.clone(), Some(note.clone()));
+        if !named.is_empty() {
+            let index = files.get(INDEX).cloned().flatten().map(|index| index.text).unwrap_or_default();
+            let text = named.iter().rev().fold(index, |text, named| with(&text, named).unwrap_or(text));
+            files.insert(INDEX.into(), Some(Now { text, changed: Some(now) }));
+        }
+        let index = files.get(INDEX).cloned().flatten().map(|index| index.text);
+        (200, Notes { bot: name, read_each_time: 24_000, revision }.saved(&file, &note, index.as_deref(), false))
+    }
+
     /// The same through the bot's own route, as an older app or for an older box.
     pub(super) fn save_on_page(&mut self, bot: &str, edit: &Value, now: f64) -> Result<(), (u16, Value)> {
         let Some(Some(note)) = self.of(bot, now).get_mut(edit["file"].as_str().unwrap_or_default()) else {
@@ -123,6 +194,12 @@ impl Bots {
         };
         if method == "PUT" {
             return self.notes.save(bot, &name, body, now);
+        }
+        if method == "DELETE" {
+            return self.notes.remove(bot, &name, body, now);
+        }
+        if method == "POST" {
+            return self.notes.restore(bot, &name, body, now);
         }
         // (More than one `text`: a line each.)
         let texts = if query("texts").is_some() { Texts::All } else { Texts::Of(query("text").iter().flat_map(|files| files.lines()).map(str::to_owned).collect()) };
@@ -198,7 +275,17 @@ impl StandIn {
 
     /// A save doesn't get there: its computer goes away on the way.
     pub fn bot_notes_cut(&self, cut: bool) {
-        self.change_notes(|notes, _| notes.cut = cut);
+        self.change_notes(|notes, _| notes.cut = if cut { Cut::Before } else { Cut::No });
+    }
+
+    /// A change gets there, and the connection closes before anyone hears so.
+    pub fn bot_notes_cut_after(&self) {
+        self.change_notes(|notes, _| notes.cut = Cut::After);
+    }
+
+    /// A box from before a note could be removed.
+    pub fn bot_notes_stay(&self) {
+        self.change_notes(|notes, _| notes.keeps_all = true);
     }
 
     /// Their list comes, and their words don't.

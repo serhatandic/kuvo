@@ -3,7 +3,7 @@
 //! them when the bot changed the same note meanwhile.
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// What a bot reads every time; its other notes are in `memory/`.
@@ -45,6 +45,30 @@ pub struct Edit {
 pub struct Base {
     pub text: String,
     pub summary: Option<String>,
+}
+
+/// A note to put in the trash, as `DELETE kuvo/bots/<id>/memory` gives it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removal {
+    pub file: String,
+    /// The file it was read from.
+    pub revision: String,
+    /// What it goes by in the trash, chosen by who asks: asking again does nothing more.
+    pub id: String,
+}
+
+/// An item of the main notes' list that's about one note, and where it was.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Named {
+    /// Whole, with its line ends.
+    pub item: String,
+    /// The line over it (none: it was the first).
+    pub under: Option<String>,
+    /// The line below it (none: it was the last).
+    pub before: Option<String>,
+    /// How many lines were over it.
+    pub at: usize,
 }
 
 /// What a change to a note comes to.
@@ -511,6 +535,91 @@ pub fn differing(theirs: &Words, mine: &Words) -> (String, String) {
     (gist(&a[at.old].join("\n")), gist(&b[at.new].join("\n")))
 }
 
+/// The main notes without the items that are only about `file`, and those. A sentence that
+/// mentions it, or an item about another note too, stays: it says more than where the note is.
+pub fn without(index: &str, file: &str) -> (String, Vec<Named>) {
+    let mut lines: Vec<&str> = index.split_inclusive('\n').collect();
+    let mut taken = Vec::new();
+    let (mut at, mut fenced) = (0, false);
+    while at < lines.len() {
+        fenced ^= lines[at].trim_start().starts_with("```");
+        let item = if fenced { 0 } else { item_about(&lines[at..], file) };
+        if item == 0 {
+            at += 1;
+            continue;
+        }
+        let own = lines.drain(at..at + item).collect();
+        let line = |at: usize| lines.get(at).map(|line| (*line).to_owned());
+        taken.push(Named { item: own, under: at.checked_sub(1).and_then(line), before: line(at), at });
+    }
+    (lines.concat(), taken)
+}
+
+/// The main notes with an item back where it was, or as near as that can be told now (none: it's
+/// there).
+pub fn with(index: &str, named: &Named) -> Option<String> {
+    let mut lines: Vec<String> = index.split_inclusive('\n').map(str::to_owned).collect();
+    let first = named.item.lines().next().unwrap_or_default();
+    if lines.iter().any(|line| line.trim_end() == first.trim_end()) {
+        return None;
+    }
+    let is = |line: Option<&String>, was: Option<&String>| line.map(|line| line.trim_end()) == was.map(|was| was.trim_end());
+    let (under, before) = (named.under.as_ref(), named.before.as_ref());
+    let as_it_was = named.at <= lines.len() && is(named.at.checked_sub(1).and_then(|over| lines.get(over)), under) && is(lines.get(named.at), before);
+    // An empty line is no neighbor to go by: there are many.
+    let says = |line: &&String| !line.trim().is_empty();
+    let at = if as_it_was {
+        named.at
+    } else if let Some(over) = under.filter(says).and_then(|_| lines.iter().rposition(|line| is(Some(line), under))) {
+        over + 1
+    } else if let Some(below) = before.filter(says).and_then(|_| lines.iter().position(|line| is(Some(line), before))) {
+        below
+    } else {
+        named.at.min(lines.len())
+    };
+    let end = if index.contains("\r\n") || named.item.contains("\r\n") { "\r\n" } else { "\n" };
+    if let Some(over) = at.checked_sub(1).map(|over| &mut lines[over])
+        && !over.ends_with('\n')
+    {
+        over.push_str(end);
+    }
+    let mut item = named.item.clone();
+    if at < lines.len() && !item.ends_with('\n') {
+        item.push_str(end);
+    }
+    lines.insert(at, item);
+    Some(lines.concat())
+}
+
+/// How many of `lines`, from the first, are a list item that's about `file` alone.
+fn item_about(lines: &[&str], file: &str) -> usize {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let own = lines[0].trim_start();
+    let words = ["- ", "* ", "+ "].iter().find_map(|mark| own.strip_prefix(mark)).or_else(|| {
+        let (number, words) = own.split_once(". ")?;
+        (!number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())).then_some(words)
+    });
+    let Some(words) = words.map(|words| words.trim_start_matches(['*', '_', '`', ' '])) else { return 0 };
+    // It starts with the note: a link to it, or its file's name.
+    let about = match words.strip_prefix('[') {
+        Some(link) => link.split_once("](").and_then(|(_, rest)| rest.split_once(')')).is_some_and(|(target, _)| topic(target).as_deref() == Some(file)),
+        None => words.split(['`', '*', ' ', ':', '\r', '\n']).next().and_then(topic).as_deref() == Some(file),
+    };
+    if !about {
+        return 0;
+    }
+    let more = lines[1..].iter().take_while(|line| !line.trim().is_empty() && indent(line) > indent(lines[0])).count();
+    let item = lines[..=more].concat();
+    let others = item.split(|c: char| c.is_whitespace() || "()[]`*,;:\"'<>".contains(c)).filter_map(topic).any(|named| named != file);
+    if others { 0 } else { more + 1 }
+}
+
+/// The note a link in the main notes, or a name in them, leads to.
+fn topic(target: &str) -> Option<String> {
+    let name = target.trim_start_matches("./").trim_start_matches("memory/");
+    (name.ends_with(".md") && name != INDEX && name.len() > 3 && !name.contains(['/', '\\', ':'])).then(|| format!("memory/{name}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,5 +816,54 @@ mod tests {
         assert_eq!(NOTES.change(&edit("", "mine", None), None, None), Outcome::Create("mine".into()));
         // It came back meanwhile: that one isn't written over.
         assert!(matches!(NOTES.change(&edit("", "mine", None), Some(&there), None), Outcome::Ask(_)));
+    }
+
+    #[test]
+    fn an_item_about_a_note_goes_and_comes_back_word_for_word() {
+        let named = |text: &str, file: &str| {
+            let (left, taken) = without(text, file);
+            let back = taken.iter().rev().fold(left.clone(), |text, named| with(&text, named).unwrap_or(text));
+            assert_eq!(back, text, "put back as it was");
+            (left, taken.len())
+        };
+        let index = "# Shop\n\n- [How we ship](memory/ship.md): on Friday\n  and never later\n- [Photos](memory/photos.md)\n\nSee memory/ship.md before a release.\n";
+        assert_eq!(named(index, "memory/ship.md"), ("# Shop\n\n- [Photos](memory/photos.md)\n\nSee memory/ship.md before a release.\n".into(), 1));
+        // However it's written: a bare name, another mark, a number, Windows' line ends, no last one.
+        for item in ["- memory/ship.md: on Friday", "* `ship.md` on Friday", "1. **[Ship](./ship.md)**", "+ [Ship](ship.md) on Friday"] {
+            for (before, after, end) in [("", "\n- other\n", ""), ("- one\r\n", "\r\n- two\r\n", ""), ("- one\n", "", "")] {
+                let text = format!("{before}{item}{after}{end}");
+                assert_eq!(named(&text, "memory/ship.md").1, 1, "{text:?}");
+            }
+        }
+        // Twice named, both go and both come back.
+        assert_eq!(named("- [Ship](memory/ship.md)\n- x\n- [Ship again](memory/ship.md)", "memory/ship.md"), ("- x\n".into(), 2));
+        // What says more than where the note is stays.
+        for text in [
+            "Ship on Friday ([more](memory/ship.md)).\n",
+            "- Sam likes mornings, see [ship](memory/ship.md)\n",
+            "- [Ship](memory/ship.md) and [photos](memory/photos.md)\n",
+            "- [Ship](memory/ship.md)\n  - [Photos](memory/photos.md)\n",
+            "- [Ship later](memory/ship-later.md)\n",
+            "```\n- [Ship](memory/ship.md)\n```\n",
+        ] {
+            assert_eq!(without(text, "memory/ship.md"), (text.to_owned(), Vec::new()), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_item_comes_back_beside_what_was_over_it_though_the_main_notes_changed() {
+        let (_, taken) = without("- a\n- b\n- [Ship](memory/ship.md)\n- c\n", "memory/ship.md");
+        let back = |now: &str| with(now, &taken[0]);
+        assert_eq!(back("- new\n- a\n- b\n- c\n").as_deref(), Some("- new\n- a\n- b\n- [Ship](memory/ship.md)\n- c\n"));
+        assert_eq!(back("- a\n- c").as_deref(), Some("- a\n- [Ship](memory/ship.md)\n- c"), "what was over it is gone: over what was below it");
+        assert_eq!(back("- a").as_deref(), Some("- a\n- [Ship](memory/ship.md)\n"), "neither is there: where it was, or the end");
+        assert_eq!(back("").as_deref(), Some("- [Ship](memory/ship.md)\n"));
+        assert_eq!(back("- [Ship](memory/ship.md)\n"), None, "it's there already");
+        // The first of its list, under an empty line: that one is no neighbor to go by.
+        let (_, taken) = without("# Shop\n\n- [Ship](memory/ship.md)\n- c\n", "memory/ship.md");
+        assert_eq!(with("# Shop\n\nNew.\n\n- c\n", &taken[0]).as_deref(), Some("# Shop\n\nNew.\n\n- [Ship](memory/ship.md)\n- c\n"));
+        // The only one there was: under its heading again.
+        let (_, taken) = without("# Shop\n- [Ship](memory/ship.md)", "memory/ship.md");
+        assert_eq!(with("Hi\n# Shop\n", &taken[0]).as_deref(), Some("Hi\n# Shop\n- [Ship](memory/ship.md)"));
     }
 }

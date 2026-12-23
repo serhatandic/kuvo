@@ -28,6 +28,8 @@ Ask Chief, or any other agent, for another name, job, personality or model, or t
 
 A bot keeps what it learns in a memory, in its own folder on its computer, so it remembers from one session to the next. To change what it remembers, tell it.
 
+To read its notes, click **Bot Settings** in its chat, then **Memory**. Click a note to open it, and **Edit** to change it. **Remove Note**, in an open note’s **⋯** menu, takes it away, and **Undo** brings it back. When there are many, **Find a note** looks through all of them, their text too.
+
 ## Wake-ups and watches
 
 Tell a bot when to work, like "every weekday at 9", and it schedules its own wake-ups. A watch is a check it runs, like a page or a command, that wakes it only when what it sees changes.

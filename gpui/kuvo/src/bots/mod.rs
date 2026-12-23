@@ -172,6 +172,12 @@ struct Headed {
     lives: String,
 }
 
+gpui::actions!(bots, [FindNote]);
+
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([gpui::KeyBinding::new("cmd-f", FindNote, Some("BotNotes"))]);
+}
+
 /// One of the page list's items.
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
@@ -179,10 +185,13 @@ enum Item {
     Heading(String, String, Option<String>),
     Job(job::JobBody),
     NotesHeading { always: bool, count: usize },
-    MemoryNote { note: Box<kuvo_box::bot_memory::Note>, open: bool, editing: bool, draft: bool },
+    /// `found`: what its row says instead, and where what's looked for is in that.
+    MemoryNote { note: Box<kuvo_box::bot_memory::Note>, open: bool, editing: bool, draft: bool, found: Option<(String, std::ops::Range<usize>)> },
     /// What's under an open note's title.
     NoteBody { file: String, body: memory::NoteBody },
     NoNotes,
+    /// None has what's looked for; `words`: what was looked through.
+    NothingFound { looked_for: String, words: String },
     /// A tab that isn't here: on its way, not to be had (why, and Try Again), or on a computer that
     /// can't be asked now.
     Loading(overview::Tab),
@@ -397,6 +406,12 @@ pub struct BotsView {
     profiles: HashMap<String, ProfileDraft>,
     memory_drafts: HashMap<memory::FileKey, memory::MemoryDraft>,
     toasted: Option<memory::Toasted>,
+    /// Notes on their way to the trash or back, by their removals' IDs.
+    removals: HashMap<String, memory::Removal>,
+    /// Looks through a bot's notes.
+    find: Entity<TextField>,
+    /// As wide as the page was last drawn.
+    page_width: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     /// What's selected in the open notes.
     selection: kuvo_ui::selection::SelectionState,
     text_focus: FocusHandle,
@@ -466,6 +481,7 @@ impl BotsView {
                 .submits_on_enter(false)
                 .placeholder("What to do, when to do it, and what to report")
         });
+        let find = cx.new(|cx| TextField::new(cx).in_frame().tab_stop().placeholder("Find a note"));
         let personality_name = cx.new(|cx| TextField::new(cx).tab_stop().placeholder("Name"));
         let personality_description = cx.new(|cx| TextField::new(cx).tab_stop().multi_line(4, 10).placeholder("Description"));
         let new_name = cx.new(|cx| TextField::new(cx).within("New Bot").in_frame().tab_stop().placeholder("Give your bot a name"));
@@ -492,6 +508,7 @@ impl BotsView {
             cx.subscribe(&name, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.profile_key(ProfileField::Name, event, cx)),
             cx.subscribe(&line, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.profile_key(ProfileField::Job, event, cx)),
             cx.subscribe(&details, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.job_key(event, cx)),
+            cx.subscribe(&find, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.find_key(event, cx)),
             cx.subscribe(&personality_name, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.editor_key(event, cx)),
             cx.subscribe(&personality_description, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.editor_key(event, cx)),
             cx.subscribe(&new_name, |this: &mut BotsView, _, event: &TextFieldEvent, cx| match event {
@@ -526,6 +543,9 @@ impl BotsView {
             profiles: HashMap::new(),
             memory_drafts: HashMap::new(),
             toasted: None,
+            removals: HashMap::new(),
+            find,
+            page_width: Default::default(),
             selection: Default::default(),
             text_focus: cx.focus_handle(),
             profile_shown: None,
@@ -727,7 +747,8 @@ impl BotsView {
         if self.shown != shown {
             self.queue_profile(&ProfileField::INLINE, false, cx);
             self.leave_note(cx);
-            self.toasted = None;
+            self.toasted = self.toasted.take().filter(memory::Toasted::stays);
+            self.find.update(cx, |field, cx| field.set_text("", cx));
             self.selection.clear();
             self.profile_shown = None;
             if let Some(editor) = &self.editor {
@@ -920,7 +941,7 @@ impl BotsView {
     fn run_on<T: Send + 'static>(&mut self, client: BoxClient, name: impl Into<String>, work: impl FnOnce(&BoxClient) -> T + Send + 'static, then: impl FnOnce(&mut BotsView, T, &mut Context<BotsView>) + 'static, cx: &mut Context<Self>) {
         let name = name.into();
         #[cfg(feature = "stand-in")]
-        let wait = self.held_reads.remove(&name);
+        let wait = self.held_reads.remove(name.split_once('/').filter(|(what, _)| matches!(*what, "remove" | "restore")).map_or(name.as_str(), |(what, _)| what));
         #[cfg(not(feature = "stand-in"))]
         let wait: Option<async_channel::Receiver<()>> = None;
         if let Some(wait) = wait {

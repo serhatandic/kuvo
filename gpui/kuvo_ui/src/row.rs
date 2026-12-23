@@ -737,7 +737,12 @@ impl ListRow {
         if words.is_empty() {
             return self;
         }
-        self.description_element(Description(words))
+        self.description_element(Description { words, found: None })
+    }
+
+    /// The same, with what was looked for in it (a byte range of `words`) standing out.
+    pub fn description_found(self, words: impl Into<SharedString>, found: std::ops::Range<usize>) -> Self {
+        self.description_element(Description { words: words.into(), found: Some(found) })
     }
 
     /// Its description drawn some other way (cut in its middle, a notice in its place).
@@ -869,11 +874,17 @@ impl ListRow {
 
 /// A row's quiet line, wrapping.
 #[derive(IntoElement)]
-struct Description(SharedString);
+struct Description {
+    words: SharedString,
+    found: Option<std::ops::Range<usize>>,
+}
 
 impl RenderOnce for Description {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        div().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(self.0)
+        let c = &cx.theme().colors;
+        let (words, stands_out) = (self.words, gpui::HighlightStyle { color: Some(c.text), font_weight: Some(gpui::FontWeight::SEMIBOLD), ..Default::default() });
+        let found = self.found.filter(|found| words.get(found.clone()).is_some()).map(|found| (found, stands_out));
+        div().text_ui(TypeSize::Small).text_color(c.text_muted).child(gpui::StyledText::new(words).with_highlights(found))
     }
 }
 

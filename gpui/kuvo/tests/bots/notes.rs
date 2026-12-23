@@ -406,3 +406,208 @@ fn an_older_computers_notes_stay_on_screen_while_one_is_read_and_are_saved_as_it
     assert!(shown(cx, "bot-memory-error") && shown(cx, "bot-memory-field"));
     assert_eq!(owner.bot_note("bot_docs", "memory/releases.md").as_deref(), Some("Never ship."));
 }
+
+// MARK: Removing
+
+const INDEXED: &str = "Sam likes short answers.\n\n- [How we ship](memory/shipping.md): on which day\n- [Quiet hours](memory/quiet-hours.md)\n\nAsk before a big change.\n";
+const QUIET: &str = "memory/quiet-hours.md";
+
+fn remove(cx: &mut VisualTestContext, file: &str) {
+    if !shown(cx, &text(file)) {
+        click(cx, &format!("bot-note-{file}"));
+    }
+    // (Where more than one is open, the last one's is pressed.)
+    click(cx, "bot-note-more");
+    click(cx, "menu-item-Remove Note");
+}
+
+fn row(file: &str) -> String {
+    format!("bot-note-{file}")
+}
+
+/// Every file of Mira's notes, whole.
+fn files(stand_in: &StandIn) -> Vec<Option<String>> {
+    ["MEMORY.md", SHIP, QUIET].map(|file| stand_in.bot_note("bot_mira", file)).into()
+}
+
+#[gpui::test]
+fn a_removed_note_goes_at_once_and_undo_puts_back_every_word(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    mira(&stand_in);
+    stand_in.set_bot_memory("bot_mira", Some(INDEXED));
+    stand_in.write_bot_note("bot_mira", SHIP, &format!("{HEAD}Monday\r\nTuesday  \n"), 30.);
+    stand_in.write_bot_note("bot_mira", QUIET, "Nothing after eight.", 5.);
+    let before = files(&stand_in);
+    let (_workspace, page, cx) = memory(cx, &stand_in);
+    let place = bounds(cx, &row(SHIP));
+    let held = page.update(cx, |page, _| page.hold_read("remove"));
+    remove(cx, SHIP);
+    // Gone from the page before its computer answers, and a list read meanwhile doesn't bring it back.
+    assert!(!shown(cx, &row(SHIP)) && shown(cx, "bot-undo") && shown(cx, &row(QUIET)));
+    click(cx, "bot-tab-work");
+    click(cx, "bot-tab-memory");
+    assert!(!shown(cx, &row(SHIP)));
+    drop(held);
+    cx.run_until_parked();
+    assert_eq!(files(&stand_in), [Some(INDEXED.replace("- [How we ship](memory/shipping.md): on which day\n", "")), None, before[2].clone()]);
+    let sent = bodies(&stand_in, "DELETE", NOTES);
+    assert_eq!((sent.len(), sent[0]["file"].as_str()), (1, Some(SHIP)));
+
+    click(cx, "bot-undo");
+    assert_eq!(files(&stand_in), before);
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/bots/bot_mira/memory/restore"), [json!({ "id": sent[0]["id"] })]);
+    assert_eq!(bounds(cx, &row(SHIP)), place);
+    assert!(!shown(cx, "bot-undo"));
+
+    // Two, one after the other: one Undo for both.
+    remove(cx, SHIP);
+    remove(cx, QUIET);
+    assert_eq!(files(&stand_in)[1..], [None, None]);
+    click(cx, "bot-undo");
+    assert_eq!(files(&stand_in), before);
+    assert!(shown(cx, &row(SHIP)) && shown(cx, &row(QUIET)));
+
+    // The main notes are always there.
+    click(cx, &row("MEMORY.md"));
+    click(cx, "bot-note-more");
+    assert!(shown(cx, "menu-item-Copy Text") && !shown(cx, "menu-item-Remove Note"));
+}
+
+#[gpui::test]
+fn undo_before_the_answer_and_from_another_bots_page_loses_nothing(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    mira(&stand_in);
+    let before = files(&stand_in);
+    let (workspace, page, cx) = memory(cx, &stand_in);
+    // With words begun in it, which stay its draft.
+    edit(cx, SHIP, "Never on Fridays.");
+    click(cx, "bot-tab-memory");
+    let held = page.update(cx, |page, _| page.hold_read("remove"));
+    remove(cx, SHIP);
+    click(cx, "bot-undo");
+    assert!(shown(cx, &row(SHIP)));
+    // (Not to be changed or removed while it's on its way.)
+    click(cx, &row(SHIP));
+    assert!(!shown(cx, "bot-note-edit"));
+    drop(held);
+    cx.run_until_parked();
+    assert_eq!(files(&stand_in), before);
+    click(cx, "bot-note-edit");
+    assert_eq!(page.read_with(cx, |page, cx| page.note_words(cx)).as_deref(), Some("Never on Fridays."));
+    click(cx, "bot-memory-cancel");
+    click(cx, &row(SHIP));
+
+    remove(cx, QUIET);
+    bot(&workspace, cx, "bot_docs");
+    assert_eq!(files(&stand_in)[2], None);
+    click(cx, "bot-undo");
+    assert_eq!(files(&stand_in), before);
+}
+
+#[gpui::test]
+fn a_note_the_bot_wrote_meanwhile_is_never_removed_or_written_over(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    mira(&stand_in);
+    let (_workspace, _page, cx) = memory(cx, &stand_in);
+    click(cx, &row(QUIET));
+    stand_in.write_bot_note("bot_mira", QUIET, "Nothing after nine.", 0.);
+    remove(cx, QUIET);
+    // Still there, as the bot has it now, and there's nothing to undo.
+    assert_eq!(files(&stand_in)[2].as_deref(), Some("Nothing after nine."));
+    assert!(shown(cx, &row(QUIET)) && !shown(cx, "bot-undo"));
+
+    remove(cx, QUIET);
+    assert_eq!(files(&stand_in)[2], None);
+    stand_in.write_bot_note("bot_mira", QUIET, "Written again.", 0.);
+    click(cx, "bot-undo");
+    assert_eq!(files(&stand_in)[2].as_deref(), Some("Written again."));
+    assert!(shown(cx, &row(QUIET)) && !shown(cx, "bot-undo"));
+}
+
+#[gpui::test]
+fn a_removal_nobody_answered_for_shows_what_really_came_of_it(cx: &mut TestAppContext) {
+    let local = StandIn::at(Replies::Never, NOW);
+    let (owner, _page, cx) = docs_elsewhere(cx, &local, |_| {});
+    const RELEASES: &str = "memory/releases.md";
+    let there = |owner: &StandIn| owner.bot_note("bot_docs", RELEASES);
+    let whole = there(&owner);
+    assert!(whole.is_some());
+    // It never got there: the note stays, and no Undo is offered for what didn't happen.
+    owner.bot_notes_cut(true);
+    remove(cx, RELEASES);
+    assert!(shown(cx, &row(RELEASES)) && !shown(cx, "bot-undo"));
+    assert_eq!(there(&owner), whole);
+    // It got there, and the answer was lost: it's gone, with the way back.
+    owner.bot_notes_cut_after();
+    remove(cx, RELEASES);
+    assert!(!shown(cx, &row(RELEASES)) && shown(cx, "bot-undo"));
+    // Undo that doesn't get there says so, and can be pressed again.
+    owner.bot_notes_cut(true);
+    click(cx, "bot-undo");
+    assert!(!shown(cx, &row(RELEASES)) && shown(cx, "bot-undo"));
+    owner.bot_notes_cut(false);
+    click(cx, "bot-undo");
+    assert!(shown(cx, &row(RELEASES)) && !shown(cx, "bot-undo"));
+    assert_eq!(there(&owner), whole);
+
+    // A computer from before it could: nothing goes.
+    owner.bot_notes_stay();
+    remove(cx, RELEASES);
+    assert!(shown(cx, &row(RELEASES)) && !shown(cx, "bot-undo"));
+    assert_eq!(there(&owner), whole);
+}
+
+// MARK: Finding
+
+#[gpui::test]
+fn many_notes_are_looked_through_with_their_texts(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.shop_notes("bot_mira");
+    stand_in.write_bot_note("bot_mira", "memory/kiln.md", "# The kiln\n\nIt’s fired on Thursdays.\n\nThe man who repairs it is called Ferenc, and he comes from Szeged by train.", 1.);
+    let (workspace, page, cx) = memory(cx, &stand_in);
+    let asked = stand_in.seen().len();
+    assert!(shown(cx, "bot-memory-find"));
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("FERENC");
+    cx.run_until_parked();
+    // Only that one, by its text, and nobody was asked.
+    assert!(shown(cx, "bot-note-memory/kiln.md") && !shown(cx, "bot-note-MEMORY.md") && !shown(cx, "bot-notes-always") && !shown(cx, "memory-found-partly"));
+    assert_eq!(stand_in.seen().len(), asked);
+    // Removed from there, it goes, and what's looked for has nothing left.
+    remove(cx, "memory/kiln.md");
+    assert!(shown(cx, "memory-nothing-found") && shown(cx, "bot-undo"));
+    click(cx, "bot-undo");
+    assert!(shown(cx, "bot-note-memory/kiln.md") && !shown(cx, "memory-nothing-found"));
+    // Escape: all of them again.
+    click(cx, "bot-memory-find");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shown(cx, "bot-note-MEMORY.md") && shown(cx, "bot-notes-always"));
+
+    // A link to one that isn't among those found shows it.
+    page.update(cx, |page, cx| page.look_for("ferenc", cx));
+    page.update(cx, |page, cx| page.follow_note("MEMORY.md", cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "bot-note-text-MEMORY.md"));
+    page.update(cx, |page, cx| page.look_for("nothing says this", cx));
+    cx.run_until_parked();
+    click(cx, "bot-memory-find-all");
+    assert!(shown(cx, "bot-note-MEMORY.md"));
+
+    // Another bot's few notes have no field, and nothing is looked for in them.
+    page.update(cx, |page, cx| page.look_for("ferenc", cx));
+    bot(&workspace, cx, "bot_docs");
+    click(cx, "bot-tab-memory");
+    assert!(!shown(cx, "bot-memory-find") && shown(cx, "bot-note-MEMORY.md"));
+}
+
+#[gpui::test]
+fn what_couldnt_be_looked_through_is_said(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.shop_notes("bot_mira");
+    stand_in.bot_notes_wordless();
+    let (_workspace, page, cx) = memory(cx, &stand_in);
+    page.update(cx, |page, cx| page.look_for("phone", cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "memory-found-partly"));
+}

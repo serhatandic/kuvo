@@ -93,6 +93,15 @@ nothing is written: 409 says both (`theirs`, `yours`) and the note as it is now,
 picks. A note the bot removed is only written again on their word (`revision` empty). A file is
 replaced whole, never half written.
 
+`DELETE` removes one note (feature `bots.memory.remove`), at once and with a way back. Its file is
+moved whole, header, permissions and date with it, to `trash/notes/<id>/` in this computer's Kuvo
+folder; the client chose the ID, so asking twice removes once. A note that isn't as the client read
+it stays, and 409 says what it is now. Then the items of `MEMORY.md`'s lists that lead to that note
+and to no other are taken out; a sentence that mentions it stays, it says more than where the note
+is. `removed.json` beside the file has them word for word before they go. `POST …/memory/restore`
+places the file back, never over one the bot wrote there meanwhile, and each item beside the line
+it stood under, or else over: an empty line is no neighbor to go by. Removed notes stay 30 days; those older go when the next one is removed.
+
 An app from before this reads the notes with the page (`memory`, one text with `memoryFile`) and
 saves with `PATCH kuvo/bots/:id`; an app with it does the same with an older computer.
 

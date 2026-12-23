@@ -198,6 +198,14 @@
       "area": "bots",
       "description": "Saves one note, on the bot’s own computer: file, the revision it was written from, text, and summary where it has one. With base (what it said then), a change the bot made elsewhere in it meanwhile is kept too. Where both changed the same lines, 409 carries the note and its text as they are now, with the differing lines of each (theirs, yours); send it again with that revision to save yours. Gone says the bot removed it; an empty revision writes it again."
     },
+    "DELETE kuvo/bots/:id/memory": {
+      "area": "bots",
+      "description": "Removes one note, on the bot’s own computer: file, the revision it was read from, and id, which whoever asks chooses (8 to 64 letters, digits or -) and which puts it back; asking again with the same one does nothing more. Its file goes to the computer’s trash, and the list items of MEMORY.md that are only about it go with it. Gone says it wasn’t there any more. A note that changed since isn’t removed: 409 carries it as it is now. MEMORY.md can’t be removed (400)."
+    },
+    "POST kuvo/bots/:id/memory/restore": {
+      "area": "bots",
+      "description": "Puts a removed note back, by the id it was removed with: its file as it was, and its items in MEMORY.md where they were, or as near as that can be told by now. 409 where a note of that name is there again; the removed one stays in the trash. A note is kept there for 30 days."
+    },
     "PATCH kuvo/bots/:id": {
       "area": "bots",
       "description": "Changes a bot, for the person’s app or a paired device; an agent uses bot_change, which keeps an Undo. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409."

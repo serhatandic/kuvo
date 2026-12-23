@@ -1270,6 +1270,22 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-memory-discarded-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
     Screen { slug: "bot-memory-failed-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
     Screen { slug: "bot-memory-away-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-menu", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-gone", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-gone-two", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-changed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-unsure", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-find", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-find-text", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-find-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-find-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-find-partly", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-gone-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-changed-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-find-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-find-none-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-find-away-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
+    Screen { slug: "bot-memory-find-open-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
     Screen { slug: "bot-look", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_look) },
     Screen { slug: "bot-delete", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_delete) },
     Screen { slug: "bot-held", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_held) },
@@ -2821,7 +2837,7 @@ fn mira_on_devbox(stand_in: &StandIn) -> StandIn {
 }
 /// The bots' stand-in for each of Memory's screens, before the window opens.
 fn bot_memory_setup(stand_in: &StandIn, state: &str) {
-    let owner = if matches!(state, "failed" | "away" | "away-none" | "lost" | "older") {
+    let owner = if matches!(state, "failed" | "away" | "away-none" | "lost" | "older" | "unsure" | "find-away" | "find-open") {
         mira_on_devbox(stand_in)
     } else {
         stand_in.clone()
@@ -2831,7 +2847,7 @@ fn bot_memory_setup(stand_in: &StandIn, state: &str) {
         "empty" => owner.set_bot_memory("bot_mira", None),
         "one" => owner.set_bot_memory("bot_mira", Some("Sam likes short answers: what happened first, then what there is to do.\n\nNo messages between 21:00 and 8:00 unless the shop is down.")),
         "failed" | "away-none" => owner.bot_notes_readable(false),
-        "text-coming" => owner.bot_notes_wordless(),
+        "text-coming" | "find-partly" => owner.bot_notes_wordless(),
         "older" => owner.bot_notes_on_page(),
         "partly" => {
             owner.break_bot_note("bot_mira", "memory/scan.md");
@@ -2842,7 +2858,7 @@ fn bot_memory_setup(stand_in: &StandIn, state: &str) {
 }
 /// Memory as it's come to in each of its screens: what was pressed, and what the bot or its
 /// computer did meanwhile.
-fn bot_memory_states(page: &gpui::Entity<BotsView>, stand_in: &StandIn, state: &str, cx: &mut gpui::App) {
+fn bot_memory_states(page: &gpui::Entity<BotsView>, stand_in: &StandIn, state: &str, window_is_wide: bool, cx: &mut gpui::App) {
     const PHONE: &str = "memory/phone-first.md";
     const MINE: &str = "Every picture of a change starts with the phone, then the wide window.\n\n**Why:** 78% of visits came from a phone in December, and Sam looks at everything there.";
     const THEIRS: &str = "Every picture of a change starts with the phone, then the wide window.\n\n**Why:** 74% of visits came from a phone since the sale, and Sam looks at everything there.";
@@ -2886,6 +2902,30 @@ fn bot_memory_states(page: &gpui::Entity<BotsView>, stand_in: &StandIn, state: &
                         page.save_note(cx);
                     }
                     _ => {}
+                }
+            }
+            "menu" => page.toggle_note(PHONE, cx),
+            "gone" | "gone-two" | "changed" | "unsure" => {
+                if state == "changed" {
+                    stand_in.write_bot_note("bot_mira", PHONE, THEIRS, 0.);
+                }
+                if state == "unsure" {
+                    stand_in.peer_box("key_devbox").expect("devbox").bot_notes_cut(true);
+                }
+                page.remove_note(PHONE, cx);
+                if state == "gone-two" {
+                    page.remove_note("memory/prices.md", cx);
+                }
+            }
+            "find" => page.look_for("picture", cx),
+            "find-text" => page.look_for("visits came", cx),
+            "find-none" => page.look_for("wholesale", cx),
+            "find-partly" => page.look_for("phone", cx),
+            "find-away" | "find-open" => {
+                away(page, cx);
+                // (Narrow, the words stand there, and a button opens the field in their place.)
+                if window_is_wide || state == "find-open" {
+                    page.look_for("picture", cx);
                 }
             }
             _ => {}
@@ -8668,11 +8708,23 @@ fn main() -> anyhow::Result<()> {
                     if screen.slug.starts_with("bot-job") {
                         bot_job_states(&page, &stand_in, job_state(screen.slug), cx);
                     } else {
-                        bot_memory_states(&page, &stand_in, memory_state(screen.slug), cx);
+                        bot_memory_states(&page, &stand_in, memory_state(screen.slug), screen.width > 800., cx);
                     }
                     window.refresh();
                 })?;
                 cx.run_until_parked();
+                if screen.slug == "bot-memory-menu" {
+                    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+                    cx.update_window(any, |_, window, _| window.refresh())?;
+                    cx.run_until_parked();
+                    cx.update_window(any, |root, window, cx| {
+                        let bounds = bots_page(root.downcast::<Workspace>().expect("the workspace").read(cx), cx).read(cx).note_row_bounds("memory/phone-first.md").expect("the row is visible");
+                        let position = gpui::point(bounds.center().x + px(360. - 40.), bounds.center().y);
+                        mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                        mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1 }));
+                    })?;
+                    cx.run_until_parked();
+                }
                 // (Loading shapes come late, so that a quick read never shows them.)
                 cx.advance_clock(std::time::Duration::from_millis(250));
                 cx.update_window(any, |_, window, _| window.refresh())?;

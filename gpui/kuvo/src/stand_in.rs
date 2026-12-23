@@ -4669,11 +4669,20 @@ impl StandIn {
             return answer(404, json!({}));
         }
         state.bots.keeps_job = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_JOB);
-        if method == "PUT" && route.starts_with("kuvo/bots/") && route.ends_with("/memory") && state.bots.notes.cut {
-            return Err(kuvo_box::Error::Unreachable("The connection closed.".into()));
+        let cut = if method != "GET" && route.starts_with("kuvo/bots/") && (route.ends_with("/memory") || route.ends_with("/memory/restore")) { state.bots.notes.cut } else { bot_notes::Cut::No };
+        // COMPAT(2027-06-22): a box from before `bots.memory.remove`.
+        if method == "DELETE" && route.starts_with("kuvo/bots/") && route.ends_with("/memory") && state.bots.notes.keeps_all {
+            return answer(404, json!({}));
+        }
+        let closed = || Err(kuvo_box::Error::Unreachable("The connection closed.".into()));
+        if cut == bot_notes::Cut::Before {
+            return closed();
         }
         let State { bots, marketplace, .. } = &mut *state;
         if let Some((status, mut value)) = bots.answer(method, route, &|name| queries(path, name), &body, &projects, marketplace, now) {
+            if cut == bot_notes::Cut::After {
+                return closed();
+            }
             if route.ends_with("/page") && status==200
                 && let Some(schedule)=value["bot"]["session"].as_str().and_then(|s|state.wakes.get(s)) {
                 value["sections"][1]=kuvo_protocol::bot_page::page(&value["bot"],&Value::Null,schedule,&Value::Null,now)["sections"][1].clone();

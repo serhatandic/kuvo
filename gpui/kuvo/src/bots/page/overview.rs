@@ -85,6 +85,7 @@ impl BotsView {
     pub(super) fn tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
         let end = match self.overview.tab {
             Tab::Job => self.job_end(cx),
+            Tab::Memory => self.memory_end(cx),
             _ => self.standing().map(|words| self.standing_words(words, cx)),
         };
         let tabs = [

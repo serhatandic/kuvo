@@ -109,7 +109,7 @@ impl BotsView {
         }
         if self.job_changed() && let Some(text) = self.job_field().map(|field| field.text.clone()) {
             self.field_back(ProfileField::Instructions, cx);
-            self.toast("Changes discarded", memory::Undone::Job(text), cx);
+            self.toast("Changes discarded", Some(memory::Undone::Job(text)), cx);
         }
         self.end_job(cx);
     }
