@@ -1393,7 +1393,7 @@
       "status": 200,
       "json": {
        "isError": false,
-       "text": "Kept. Kuvo Code shows \"Keeps CI green\" under your name."
+       "text": "Changed Scout: its job. The user sees that here and can undo it."
       }
      }
     },
@@ -1463,7 +1463,7 @@
       "status": 200,
       "json": {
        "isError": false,
-       "text": "Kept: you have no job now."
+       "text": "Changed Scout: its job. The user sees that here and can undo it."
       }
      }
     }

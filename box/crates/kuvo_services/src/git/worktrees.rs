@@ -1018,9 +1018,14 @@ async fn listen(owner: Owner, due: tokio::sync::watch::Sender<()>) {
                 match &mut conversations { Some(notices) => notices.recv().await, None => std::future::pending().await }
             } => match notice {
                 Some(Notice::Changed { paths }) => {
+                    // A whole conversation can arrive at once. Inotify may also see the
+                    // folder before it can watch the first write of session.json inside.
                     let ids = paths.iter()
-                        .filter(|path| path.file_name().is_some_and(|name| name == "session.json"))
-                        .filter_map(|path| path.parent()?.file_name()?.to_str())
+                        .filter_map(|path| {
+                            let folder = if path.file_name()? == "session.json" { path.parent()? } else { path };
+                            let id = folder.to_str()?;
+                            (folder.components().count() == 1 && !id.starts_with('.')).then_some(id)
+                        })
                         .collect::<std::collections::BTreeSet<_>>();
                     owner.concerns(ids).await
                 }

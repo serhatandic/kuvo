@@ -5733,11 +5733,9 @@ test("an outside source never spends a number granted to a waiting import", { ti
 
 test("an uninstalled GitHub CLI explains how to add it and does not create a queue item", { timeout: 45000 }, async t => {
   const { computer } = await bench(t, { agents: true });
-  const studio = await computer("Studio", undefined, folder => {
-    const empty = path.join(folder, "empty-programs");
-    mkdirSync(empty, { recursive: true });
-    return { PATH: empty };
-  });
+  const studio = await computer("Studio");
+  // Keep only the scripted agent. The system directories can contain gh.
+  studio.env.PATH = studio.agents.env.PATH.split(path.delimiter)[0];
   const session = { id: "ses_NoGitHubCli", title: "Author", location: { directory: studio.home }, time: { created: 1, updated: 2 } };
   seedSessions(studio, session);
   const ask = await connectQueue(studio, await studio.start().ready());

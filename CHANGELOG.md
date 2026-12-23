@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If adding a Linux computer stops during sign-in, Kuvo can clean up the keys it copied there.
+- On Linux, Kuvo now notices when a session arrives with its whole folder and marks its worktree in use.
+- Settings lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
 - On Linux, quitting Kuvo now stops the remaining agents even when one exits just as Kuvo asks it to stop.
 - On Linux, background services with extra permissions no longer prevent Kuvo from deleting browser downloads or clearing expired recovery copies.
 - On Linux, a background service with extra permissions no longer prevents Kuvo from putting away or removing unused worktrees.

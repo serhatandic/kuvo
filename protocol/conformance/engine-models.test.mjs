@@ -859,6 +859,8 @@ test("first run knows a free model is not an account and a plan's ended sign-in 
   const zen = { providerID: "opencode", id: "free", name: "Zen Free", cost: { input: 0, output: 0 } };
   for (const here of [free, paid]) {
     here.engine.providers.push({ id: "opencode" });
+    // A free provider still has a catalog entry. An empty inventory means it's loading.
+    here.engine.integrations.push({ id: "opencode", name: "Zen", methods: [], connections: [] });
     here.engine.models.push(zen);
   }
   paid.engine.providers.push({ id: "github-copilot" });
