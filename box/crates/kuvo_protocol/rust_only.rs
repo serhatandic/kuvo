@@ -82,6 +82,7 @@ pub(super) const ADDITIONS: &[(&str, Option<u16>)] = &[
     ("POST kuvo/setup/notices/dismiss", None),
     ("POST kuvo/setup/notices/clear", None),
     ("POST kuvo/agents/api/session/:id/edit-resend", None),
+    ("POST kuvo/vault/asks/:id", Some(409)),
     ("POST kuvo/vault/ssh-key/check", None),
     ("POST kuvo/vault/export", None),
     ("POST kuvo/vault/backup", None),
