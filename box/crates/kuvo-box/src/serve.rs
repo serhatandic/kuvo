@@ -74,6 +74,8 @@ pub async fn run(
         return Ok(());
     };
     owner.0 = resident.keep_lock();
+    let generation = resident.record().generation;
+    kuvo_keeper::note_startup(home, generation, "Settling what an earlier box left");
     // The resident it replaced may have been killed mid-stop: what that one left is settled now,
     // before anything here reads it.
     let home_for_recovery = home.to_owned();
@@ -86,7 +88,6 @@ pub async fn run(
     let analytics = analytics::start(home);
     stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];
-    let generation = resident.record().generation;
     stamp("Tidying saved projects");
     kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
     tidy_projects(home).await;

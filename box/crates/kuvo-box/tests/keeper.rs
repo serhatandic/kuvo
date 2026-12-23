@@ -958,6 +958,11 @@ fn a_silent_box_is_started_again_three_times_and_only_where_the_next_can_run() {
     time.minutes(5);
     signal("-CONT");
     assert_eq!(first.state(), ProcessState::Live);
+    // One request is stuck in it, and it answers every other.
+    fs::write(&mode, "all but one").unwrap();
+    time.minutes(6);
+    assert!(run.join("stand-in-stuck").exists());
+    assert_eq!(first.state(), ProcessState::Live, "it answers");
 
     // From here on none of them answers, and none gets past its first step.
     fs::write(&mode, "starts").unwrap();
@@ -967,11 +972,14 @@ fn a_silent_box_is_started_again_three_times_and_only_where_the_next_can_run() {
     assert_eq!(first.state(), ProcessState::Live, "the next one couldn't write its files");
     assert!(!run.join("keeper-restarts.json").exists());
     time.until_it_ends(&first, 4);
-    for nth in 2..=3 {
-        let next = nth_stand_in(&computer, nth);
-        let after = time.until_it_ends(&next, 5);
-        assert!(after >= 150, "it has longer to start: {after}");
-    }
+    let next = nth_stand_in(&computer, 2);
+    // (The one after it hangs before it gets even there.)
+    fs::write(&mode, "hangs at once").unwrap();
+    let after = time.until_it_ends(&next, 5);
+    assert!(after >= 150, "it has longer to start: {after}");
+    let next = nth_stand_in(&computer, 3);
+    let after = time.until_it_ends(&next, 4);
+    assert!(after >= 90, "{after}");
     let last = nth_stand_in(&computer, 4);
     time.minutes(12);
     assert_eq!(last.state(), ProcessState::Live, "it's left as it is");
@@ -983,6 +991,58 @@ fn a_silent_box_is_started_again_three_times_and_only_where_the_next_can_run() {
 
     computer.control(&["off"]);
     Computer::wait_exit(&mut keeper);
+}
+
+/// On a disk with too little room the release that runs isn't ended for another, which waits for its trial
+/// until there's room. Where none runs, one is started all the same.
+#[test]
+fn a_release_changes_only_where_the_next_can_write_its_files_and_one_always_runs() {
+    let computer = Computer::new();
+    computer.stage(INITIAL, "0.8.0-beta.1", true);
+    computer.stage(GOOD, "0.8.0-beta.2", true);
+    computer.control(&["select", INITIAL]);
+    let mut keeper = computer.keeper();
+    let first = computer.ready(None);
+    let run = computer.home.join("run");
+    // (Small files can still be written: only the megabyte the next one needs can't.)
+    let room = run.join("keeper-room");
+    fs::create_dir(&room).unwrap();
+    computer.control(&["select", GOOD]);
+    thread::sleep(Duration::from_secs(20));
+    assert_eq!(first.state(), ProcessState::Live, "it goes on");
+    assert_eq!(computer.ready(None), first);
+    assert_eq!(fs::read_to_string(run.join("previous")).unwrap(), INITIAL, "the other isn't confirmed by the one that runs");
+    assert!(!run.join("update-cannot").exists(), "and isn't refused");
+
+    end(&first);
+    let second = computer.ready(Some(&first));
+    until(Duration::from_secs(20), "the next release is confirmed", || (!run.join("previous").exists()).then_some(()));
+    end(&second);
+    let third = computer.ready(Some(&second));
+    assert!(room.is_dir(), "there's still no room");
+
+    // With room again it changes by itself.
+    computer.control(&["select", INITIAL]);
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(third.state(), ProcessState::Live);
+    fs::remove_dir(&room).unwrap();
+    assert_ne!(computer.ready(Some(&third)), third);
+    until(Duration::from_secs(20), "it's confirmed", || (!run.join("previous").exists()).then_some(()));
+    assert_eq!(fs::read_to_string(computer.home.join(SELECTOR)).unwrap(), INITIAL);
+
+    computer.control(&["off"]);
+    Computer::wait_exit(&mut keeper);
+}
+
+/// Ends this very process at once, as a crash does.
+fn end(process: &ProcessIdentity) {
+    let pid = process.pid.to_string();
+    let ended = if cfg!(windows) {
+        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
+    } else {
+        Command::new("/bin/kill").args(["-KILL", &pid]).status()
+    };
+    assert!(ended.unwrap().success());
 }
 
 /// Macs and Linux computers have the shell keeper: the updater beside it is what notices, and ends the
@@ -1134,7 +1194,8 @@ fn silent_box_stand_in_serve() {
         let generation = format!("5b0c0a52-6f0b-4c39-9d0e-{started:012x}");
         let record = json!({"formatVersion":1,"pid":std::process::id(),"port":port.local_addr().unwrap().port(),"password":"none","kept":false,"startedAt":started,"generation":generation});
         let generation = serde_json::from_value::<kuvo_server::ServeRecord>(record.clone()).unwrap().generation;
-        if mode() == "starts" {
+        if mode() == "hangs at once" {
+        } else if mode() == "starts" {
             kuvo_keeper::note_startup(&home, generation, "Tidying saved projects");
         } else if starts != "starting" {
             kuvo_keeper::note_serving(&home, generation);
@@ -1143,13 +1204,18 @@ fn silent_box_stand_in_serve() {
         let this = ProcessIdentity::read(std::process::id()).unwrap().unwrap();
         let mut noted = fs::OpenOptions::new().create(true).append(true).open(run.join("stand-in-starts")).unwrap();
         writeln!(noted, "{}", serde_json::to_string(&this).unwrap()).unwrap();
+        let stuck = run.join("stand-in-stuck");
         tokio::spawn(async move {
             loop {
                 let (mut request, _) = port.accept().await.unwrap();
-                let mode = mode.clone();
+                let (mode, stuck) = (mode.clone(), stuck.clone());
                 tokio::spawn(async move {
                     let _ = request.read(&mut [0; 4096]).await;
-                    while mode() != "answers" {
+                    if mode() == "all but one" && !stuck.exists() {
+                        fs::write(&stuck, "").unwrap();
+                        std::future::pending::<()>().await;
+                    }
+                    while !["answers", "all but one"].contains(&mode().as_str()) {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     let _ = request.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").await;

@@ -1,7 +1,7 @@
 use std::{io, path::Path, time::Duration};
 
 use kuvo_server::ServeRecord;
-use kuvo_store::{files, home::Home};
+use kuvo_store::{files, home::Home, starting};
 use serde_json::Value;
 
 pub(crate) fn probe_client() -> io::Result<reqwest::Client> {
@@ -13,6 +13,8 @@ pub(crate) fn client(waits: Duration) -> io::Result<reqwest::Client> {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(waits)
+        // (Each request on a connection of its own: what's wrong with one says nothing of the next.)
+        .pool_max_idle_per_host(0)
         .build()
         .map_err(io::Error::other)
 }
@@ -37,8 +39,7 @@ pub(crate) async fn probe(
 /// truncated by the rollback. It identifies the trial and process, not user data.
 pub fn note_startup(home: &Path, generation: uuid::Uuid, phase: &str) {
     let run = home.join("run");
-    let step = format!("{}\n{}\n{phase}\n", std::process::id(), kuvo_store::now_ms());
-    if let Err(error) = files::write_atomic_unflushed(&run.join(STEP), step.as_bytes()) {
+    if let Err(error) = starting::note(&run, phase) {
         eprintln!("Noting how far this start is: {error}");
     }
     let Ok(Some(previous)) = crate::Release::read(&run.join("previous")) else {
@@ -89,13 +90,14 @@ pub(crate) fn resident(home: &Home) -> io::Result<Option<u32>> {
 /// Names the start of the resident that takes requests now. It's recorded, and its port is open, long
 /// before that: until then it's starting.
 const ANSWERS: &str = "serve.answers";
-/// The step a start is at, and when it got there: its process, the time and the step's name.
-const STEP: &str = "serve.step";
 
 /// The resident takes requests from here on.
 pub fn note_serving(home: &Path, generation: uuid::Uuid) {
     if let Err(error) = files::write_atomic_unflushed(&home.join("run").join(ANSWERS), generation.to_string().as_bytes()) {
         eprintln!("Noting that this start takes requests: {error}");
+    }
+    if let Err(error) = starting::over(&home.join("run")) {
+        eprintln!("Noting that this start is over: {error}");
     }
 }
 
@@ -115,12 +117,10 @@ pub(crate) fn start(run: &Path, pid: u32) -> io::Result<Start> {
     if files::text_of(&run.join(ANSWERS)).is_some_and(|start| start.trim() == record.generation.to_string()) {
         return Ok(Start::Over);
     }
-    let at = files::text_of(&run.join(STEP)).and_then(|entry| {
-        let mut lines = entry.lines();
-        (lines.next()?.parse::<u32>().ok()? == pid).then_some(())?;
-        Some(Start::At { reached: lines.next()?.parse().ok()?, step: lines.next()?.to_owned() })
-    });
-    Ok(at.unwrap_or(Start::Unsaid))
+    Ok(match starting::step(run).filter(|step| step.pid == pid) {
+        Some(step) => Start::At { reached: step.reached, step: step.name },
+        None => Start::Unsaid,
+    })
 }
 
 /// When the resident `pid` says it started.

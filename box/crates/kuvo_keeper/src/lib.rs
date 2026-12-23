@@ -614,12 +614,6 @@ impl Installation {
                 trial_reason = "No resident was started".into();
                 next_start = Instant::now();
             }
-            if worker
-                .as_ref()
-                .is_some_and(|worker| worker.release != current)
-            {
-                self.stop(&mut worker, true).await?;
-            }
             if let Some(resident) = &mut worker
                 && let Some(reason) = resident.finished()?
             {
@@ -628,6 +622,17 @@ impl Installation {
                 trial_reason = reason;
                 files::remove_file_synced(&self.worker)?;
                 next_start = Instant::now() + RESTART;
+            }
+            if worker.as_ref().is_some_and(|worker| worker.release != current) {
+                // (The one that runs stays until the other could write its files. Its trial begins then.)
+                if let Err(error) = silence::takes_files(&self.run) {
+                    eprintln!("Kuvo isn't changed to another release, which couldn't write its files: {error}");
+                    trial_deadline = Instant::now() + RESTART + fleet::keeper_trial_limit();
+                    deadline = Some(Instant::now() + RESTART);
+                    continue;
+                }
+                self.stop(&mut worker, true).await?;
+                next_start = Instant::now();
             }
             if let Some(trial) = &trial {
                 if let Some(previous) = trial.previous_to_restore(trial_deadline) {
@@ -709,14 +714,6 @@ impl Installation {
                     Ok(None) => {}
                     Err(error) => eprintln!("Looking for a box that already runs: {error}"),
                 }
-            }
-            if worker.is_none()
-                && Instant::now() >= next_start
-                && let Err(error) = silence::takes_files(&self.run)
-            {
-                eprintln!("Kuvo isn't started, as it couldn't write its files: {error}");
-                trial_reason = format!("The resident couldn't write its files ({:?})", error.kind());
-                next_start = Instant::now() + RESTART;
             }
             if worker.is_none() && Instant::now() >= next_start {
                 self.prepare_start()?;
