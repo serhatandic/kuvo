@@ -237,8 +237,9 @@ Client topics are unchanged.
   before it makes anything.
 - `kuvo/setup/waiting/counts` gives setup totals. `kuvo/waiting/events` stays per computer.
 - **Another computer's conversation.** `GET kuvo/sessions/<session>/location`, asked of the
-  nearest box, says where a conversation lives, from that box's kept lists alone. It answers `404`
-  only when the conversation is unknown, and `503` while its own list can't say yet. To read the
+  nearest box, says where a conversation lives from that box's kept lists. Before answering `404`,
+  it checks the ID against saved conversations, including older OpenCode history. It answers
+  `503` while its own list is pending or the conversation can't be read. To read the
   conversation through the nearest box, use `kuvo/peer-session/<computer>/<session>/<resource>`, as
   a GET or a line topic. Actions go to the owner's own routes.
   Read the owner's `place`, rather than assuming it from its agent: on the Rust box even OpenCode
@@ -797,10 +798,23 @@ words what stopped it and the card stays: what it's about changed (the card says
 `field` names the text to put right. Without `accept` only not now is offered. The answer's message in
 the conversation carries the answered card as `metadata.kuvo.proposal` (`{id, kind, title, line?,
 changes, words, open?, again?}`): draw it where that message is. `again` offers to open it again with
-`{answer:"again"}`. A `bot` proposal has the bot's `look` (`{color, shape, face}`). For a new one,
-`wakes` says when it works and each `wake:<n>` has in `now` what it's told then (its `title` says when): show them
-all before Create. Create may be pressed again after a lost answer: it's the same bot, as it was accepted the
-first time, so nothing on that card is `editable`. A client that doesn't know `proposal` shows the card's title and message, and
+`{answer:"again"}`. While it `holds` there's no yes: say why (`holds`), and only not now is offered; the
+agent is reading what the person wrote, and may propose it again as the same card. A change may have
+`fact`, one line `now` says whole, with what it's about for an icon (`time`, `model:<provider>`,
+`computer`, `project`, `personality`; a plain one for any other); `more`, shown once the person asks
+for details; `changed`, different from what the card said before: mark it until they've seen it; and
+`first`, how many of its lines to show, with all of them a press away. A `bot` proposal has the bot's
+`look` (`{color, shape, face}`). For a new one, `when` says when it works and each `wake:<n>` has in
+`now` what it's told then: show them all before Create. The bot it made (`open`: `bot:<id>`) says in
+`kuvo/bots` how its first work goes (`first: {state, words, result?}`, `state` being `working`, `done` or
+`stopped`): show that on the answered card in place of `words`. Create may be pressed again after a lost answer: it's the same bot, as it was accepted the
+first time, so nothing on that card is `editable`.
+Several things proposed together have `rows` (`{id, title, look?, words?, small?, picked?, made?, failed?,
+open?, changes?}`): draw those and not `changes`, which say the same to read for a client from before them.
+A row with `picked` can be left out, and `accepts` has the yes's words for one of them, for two and so on.
+Opened, a row shows its own `changes`. Answer with the ids left in as `picked` (all of them without it) and a
+row's changed text as `<id>/<key>`. When only some could be made, the card stays: those are `made`, with
+`open`, the others say why (`failed`), and the yes tries only them. The kept record has `rows` too. A client that doesn't know `proposal` shows the card's title and message, and
 dismissing it means not now.
 A project, a limit reset, a Vault request answered after its agent went on and a question that was
 skipped leave the same record, with no `changes`: draw one as a line with its title and `words`. `open`
@@ -816,10 +830,18 @@ can't be changed. The message that asked carries `metadata.kuvo.asked: [{line, a
 shows the message `answer`.
 
 What an agent may do at once (changing or pausing a bot: `bots.by-agents`) asks nothing. Its step
-carries `changed`: `{id, kind, title, line?, changes, words, open?, undo}`, drawn like an answered
-card. `undo` offers `{answer:"undo"}` on that `id`, by the same route, for a month. A 409 says why it
-can't be undone (it was changed since) and a 404 that it's undone or gone. The conversation then
-carries an answered card with the same `id`: a step with one offers no Undo.
+carries `changed`, one `{id, kind, title, line?, look?, changes, words, open?, undo}` for each thing it
+changed: draw each as a line with its title and `words`, and its `changes` under it. The conversation's
+asks say in `undos` (`{id, past?}`) which can still be taken back, for a month: only those offer `undo`,
+`{answer:"undo"}` on that `id` by the same route. With `past`, something changed it since: say that in place
+of `words`, without the button. A 409 says why it can't be undone and a 404 that it's undone or gone.
+Once undone, the conversation carries an answered card with the same `id` and `undone`: its `words` then
+stand where the change was said, and it isn't drawn a second time.
+One with `show` was only offered (a bot an agent suggests): nothing was done. `show` offers
+`{answer:"show"}`, which puts it on a card, and `undo` is the no. After a no its entry in `undos` has
+`past` and `undo` together. Send `{answer:"restore"}` to undo that refusal. Repeating either action
+leaves the decision unchanged. Hide an offer without a current entry in `undos`, including when
+suggestions are switched off.
 If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
 Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys
@@ -1045,23 +1067,58 @@ request alongside it still counts immediately.
 
 ### What a turn is doing
 
-A running conversation says what its turn does now as one `activity: {phase, mark, title,
-elapsed?, steps?, order}`: on `kuvo/sessions/:session/open`, `kuvo/peer-session/.../location` and
+A running conversation says what its turn does now as one `activity: {line, steps?, order, phase,
+mark, title, elapsed?}`: on `kuvo/sessions/:session/open`, `kuvo/peer-session/.../location` and
 each of `kuvo/agents/api/session/active`, and as `session.activity.updated` (`data.activity`, null
 when it isn't known any more) in `kuvo/agents/api/event`, told only as it changes.
 
+- `line` is what a client draws: `{step, verb?, object?, running, look, nods, note?, timed?, from?,
+  elapsed?}`. `verb` and `object` are its words ("Running", "the tests"), said with a space between
+  them. The box makes them from the tool and its input, for every agent. What a command does is said
+  only where its program, its form and the place of the name in it are known, an agent's own
+  description only where it reads as plain words, and of several commands only what holds for all.
+  A conversation can name a file or show a description. Wherever the shared notice mask detects
+  a credential or a label looks like a key, the line falls back to the kind of work.
+- The past ("Built") comes only from a step that ended well. One that failed keeps the words it had
+  ("Building the project" and `note` "failed"; of several commands in one, "Running a command"), one that goes on in the background was "Started", and
+  where another command's end hides how it went, the past says only that it ran, with no nod.
+- `step` tells which step they're about. While it's the same, only the verb turns ("Ran"), once the
+  step ends. What was done stays until the next step, also while the agent thinks. `running` says
+  whether it still goes on. A step whose end the agent never told is left, with no word of how it
+  went, once the agent goes on with another answer; its end is said if it still comes.
+- `nods` goes up by one for what ended well since the line was last told, however many steps that is. A
+  client that draws a face or a logo nods it once each time. A step that failed gives none, and is
+  always said, also where a newer one has ended since.
+- `look` is where a bot's eyes are: `start`, `work` (at the words), `think` (up), `you`, `shut` (no
+  word from the agent); one a client doesn't know is drawn as `work`.
+- After the words comes `note` ("failed", "not allowed", "no word for 2 min"), at once. `timed`
+  ("{}", "thinking {}", "{} ago") takes its place once `from` ms have passed: the client puts the time
+  in the braces, by tens of seconds and from a minute on by the minute. `elapsed` is how long it has
+  been already (ms), not a time of day: computers' clocks differ.
 - It comes only from what the agent did: a tool called, words or thinking streamed, a question
   open. After two minutes with no word from the agent it says that, and nothing about work.
-- The pacing is the box's, so every client shows the same line: what it says stays 1.2 seconds or
-  longer, and a tool shorter than 0.4 seconds is never said. Waiting on you, an end and a failure
-  are said at once. A client draws each as it comes and adds no wait of its own.
-- `title` is the words. `mark` is the drawing that stands for them (`think`, `look`, `make`,
-  `other`, `you`, `none`); one a client doesn't know is drawn as `think`.
-- `elapsed` is how long it has been at it (ms), not a time of day: computers' clocks differ. A
-  client shows it from a minute on. `steps` are those the turn has finished; none where the box
-  didn't hear its start.
+- The pacing is the box's, so every client shows the same line: its words stay 1.2 seconds or
+  longer, and a tool shorter than 0.25 seconds is said only once it's done, several of a kind as one
+  ("Read 4 files"). Waiting on you and an end are said at once. A client draws each as it comes and
+  adds no wait of its own.
+- `steps` are those the turn has finished; none where the box didn't hear its start. A bot's chat
+  shows none.
 - The higher `order` is the newer: a read never puts back what an event replaced.
-- An older box sends none. The client shows `workingTitle`, as before.
+- `title`, `mark` (`think`, `look`, `make`, `other`, `you`, `none`), `phase` and `elapsed` say the same
+  as one sentence, for an app from before `line`. A box from before it sends only these: the client
+  says the title. A still older one sends no `activity`, and the client shows `workingTitle`.
+
+Group chats show only the kind of work on their own prompt. The serving computer reads the prompt
+ID and activity together and compares that ID with the current grant. A different prompt can only
+say the speaker is busy. Missing IDs give no activity. A group gets fixed words such as “Reading
+files”, “Searching” or “Running a command”, the same timing and nods, and no tool input, reasoning,
+call ID, description or step count.
+
+On `kuvo/groups/:id`, `activity[].said` and the older `call.line` use those same words. Peers ignore
+activity from older senders without the `by_kind` marker. On `kuvo/group_chats/:id` the host supplies
+the grant’s `speakerPrompt` to the serving computer, which removes it before replying and supplies
+`line` when the speaker runs there. An event of `kuvo/group_chats/:id/events` that only changes
+the line has an empty message page and the next `sequence`. A gap means something was missed.
 
 A client alone knows when it can't hear the computer, and says that in the same line. It draws one
 line of one height for a running turn and no row for each step; a finished turn leaves the count
@@ -1591,6 +1648,12 @@ What a client must know that the routes don't say.
 - **Bots on another computer** (`bots.held`). Any box takes a change to a bot that lives elsewhere
   (`202 {held}`), and delivers it by id, once. Each field carries its age, so no box reads another's
   clock, and a field changed there since is never overwritten by an older one.
+- **A bot described in a sentence** (`bots.describe`). `GET kuvo/bots/describe` says who New Bot's one
+  sentence goes `to` now, with the line under the field (`words`) and its `button`. `chief`: send it in
+  Chief's `session`, `asks` in front of it. `session`: start one on this computer (on `model`, where one
+  is named) and send it there the same way. `accounts`: open Accounts. The bot then comes as a proposal
+  card in that conversation. While `looking` it isn't known: nothing can be pressed, and it's asked again.
+  `bot` is Chief, for its face, also where a session takes over. Ask again as bots or computers change.
 - **Chief** (`bots.primary`). `GET kuvo/bots` and its events can name `primaryBot`
   (a bot ID from `bots` or `elsewhere`). Follow its ordinary conversation; no separate greeting
   call. Absence is not a request to create one, including on a joined computer.

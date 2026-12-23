@@ -142,13 +142,24 @@ pub enum Delegation {
 }
 
 fn from_user(row: &Value) -> bool {
+    row["delivery"] != "queue" && by_user(row)
+}
+
+/// Written by the user, also while it waits its turn.
+fn by_user(row: &Value) -> bool {
     let marks = &row["metadata"]["kuvo"];
-    row["type"] == "user" && row["delivery"] != "queue"
+    row["type"] == "user"
         && !marks["informationOnly"].is_boolean()
         && ["news", "groupChatGrant", "groupCard", "note", "wake", "nativeCompletion"]
             .iter().all(|field| marks[*field].is_null())
         && marks["parts"]["mail"].is_null()
         && row["text"].as_str().is_some_and(|text| !kuvo_store::message_origin::has_automated_opening(text))
+}
+
+/// What the user wrote after `at` (ms) in `rows` (newest first) that no turn has ended on yet.
+fn unread_since(rows: &[Value], at: u64) -> Option<u64> {
+    rows.iter().take_while(|row| row["type"] != "idle").filter(|row| by_user(row))
+        .filter_map(|row| row["time"]["created"].as_f64()).map(|created| created as u64).find(|created| *created > at)
 }
 
 /// The user's answer on a card, passed on as a message (`by`: another agent that answered it).
@@ -263,6 +274,16 @@ impl Engine {
         })
     }
 
+    /// Whether `session`'s agent is still on something the user wrote after `at` (ms): what it
+    /// proposed before may be about to change.
+    pub async fn reads_since(&self, session: &str, at: u64) -> bool {
+        let Some(source) = self.agent_source() else { return false };
+        let written = unread_since(&source.recent(session, READ).await.unwrap_or_default(), at);
+        // (One just written has its turn begin a moment later.)
+        written.is_some_and(|written| self.running_sessions().contains(session)
+            || kuvo_store::now_ms_u64().saturating_sub(written) < 5_000)
+    }
+
     /// Tells `answers` of each group chat's ask answered here, from now on.
     pub fn attach_group_answers(&self, answers: std::sync::Arc<dyn GroupAnswers>) {
         let _ = self.group_answers.set(answers);
@@ -354,6 +375,18 @@ mod tests {
                 assert!(!super::discusses(&row));
             }
         }
+    }
+
+    #[test]
+    fn what_the_user_wrote_is_unread_until_its_turn_ends() {
+        let wrote = |at: u64, delivery: &str| json!({ "type": "user", "text": "Fridays, please", "delivery": delivery, "time": { "created": at } });
+        let (step, idle) = (json!({ "type": "assistant" }), json!({ "type": "idle" }));
+        let note = json!({ "type": "user", "text": "Done.", "metadata": { "kuvo": { "note": { "from": "Digest" } } }, "time": { "created": 50 } });
+        assert_eq!(super::unread_since(&[step.clone(), wrote(40, "steer"), step.clone(), wrote(10, "steer")], 20), Some(40));
+        assert_eq!(super::unread_since(&[wrote(40, "queue"), step.clone()], 20), Some(40), "it waits its turn");
+        assert_eq!(super::unread_since(&[step.clone(), wrote(10, "steer")], 20), None, "written before it was proposed");
+        assert_eq!(super::unread_since(&[idle, step.clone(), wrote(40, "steer")], 20), None, "read, and nothing came of it");
+        assert_eq!(super::unread_since(&[note, step], 20), None, "news isn't the user's");
     }
 
     #[test]

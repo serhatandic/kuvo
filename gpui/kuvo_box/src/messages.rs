@@ -16,7 +16,7 @@ use crate::parts::Parts;
 use crate::paths;
 
 mod activity;
-pub use activity::Activity;
+pub use activity::{Activity, Line};
 
 /// Where a conversation lives on its box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -420,8 +420,18 @@ pub enum Content {
     /// says them for a tool that isn't the engine's own. The next page read can add a failed
     /// step's `failure`, a session it started or answered, a send's result or reply, or the
     /// scheduled time of a wake-up. See "Tool steps" in PROTOCOL.md.
-    Tool { id: String, name: String, state: Value, integration: Option<String>, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult>, reply: Option<SendReply>, wake_at: Option<i64>, cancel_summary: Option<String>, queue_number: Option<u64>, you_answered: Option<String>, not_done: Option<String> },
+    Tool { id: String, name: String, state: Value, integration: Option<String>, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult>, reply: Option<SendReply>, wake_at: Option<i64>, cancel_summary: Option<String>, queue_number: Option<u64>, you_answered: Option<String>, not_done: Option<String>, changed: Vec<crate::asks::ProposalRecord> },
     Other { kind: String, raw: Value },
+}
+
+/// What a step changed at once, a line each. A box from before says one, by itself.
+fn changed_lines(told: Option<&Value>) -> Vec<crate::asks::ProposalRecord> {
+    let one = |line: &Value| serde_json::from_value(line.clone()).ok();
+    match told {
+        Some(Value::Array(lines)) => lines.iter().filter_map(one).collect(),
+        Some(line) => one(line).into_iter().collect(),
+        None => Vec::new(),
+    }
 }
 
 /// How a message an agent sent (`send_message`) went, as its box says it (PROTOCOL.md, "Tool
@@ -519,6 +529,7 @@ impl<'de> Deserialize<'de> for Content {
                 cancel_summary: raw.get("cancelSummary").and_then(Value::as_str).map(str::to_owned),
                 you_answered: raw.get("youAnswered").and_then(Value::as_str).map(str::to_owned),
                 not_done: raw.get("notDone").and_then(Value::as_str).map(str::to_owned),
+                changed: changed_lines(raw.get("changed")),
                 queue_number: raw.get("queueNumber").and_then(Value::as_u64)
                     .or_else(|| {
                         (matches!(raw["name"].as_str(), Some("kuvo-browser_queue_add" | "kuvo_queue_add" | "queue_add"))
@@ -1124,7 +1135,7 @@ impl Conversation {
                 *previous = name.to_owned();
             } else {
                 step.content.push(Content::Tool {
-                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), integration: None, title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None, cancel_summary: None, queue_number: None, you_answered: None, not_done: None,
+                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), integration: None, title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None, cancel_summary: None, queue_number: None, you_answered: None, not_done: None, changed: Vec::new(),
                 });
             }
             return Applied::Changed;
@@ -1486,7 +1497,8 @@ mod tests {
     }
 
     fn line(order: u64, phase: &str, elapsed: u64) -> serde_json::Value {
-        serde_json::json!({ "phase": phase, "mark": "make", "title": "Editing", "elapsed": elapsed, "steps": 2, "order": order })
+        let line = serde_json::json!({ "step": phase, "verb": "Editing", "object": "a.rs", "running": true, "look": "work", "nods": 1, "timed": "{}", "from": 10_000, "elapsed": elapsed });
+        serde_json::json!({ "phase": phase, "mark": "make", "title": "Editing", "elapsed": elapsed, "steps": 2, "order": order, "line": line })
     }
 
     fn told(activity: serde_json::Value) -> serde_json::Value {
@@ -1507,9 +1519,13 @@ mod tests {
         let shown = conversation.activity.clone().unwrap();
         assert_eq!((shown.title.as_str(), shown.mark.as_str(), shown.steps), ("Editing", "make", Some(2)));
         assert!(shown.since.unwrap().elapsed().as_secs() >= 90);
+        let said = shown.line.clone().unwrap();
+        assert_eq!((said.verb.as_str(), said.object.as_str(), said.look.as_str(), said.running, said.nods), ("Editing", "a.rs", "work", true, 1));
+        assert_eq!((said.timed.as_deref(), said.from, said.since.map(|since| since.elapsed().as_secs() >= 90)), (Some("{}"), 10_000, Some(true)));
         // Said again a moment later: it began when it did.
         conversation.apply(&told(line(3, "editing", 89_000)));
         assert_eq!(conversation.activity.as_ref().unwrap().since, shown.since);
+        assert_eq!(conversation.activity.as_ref().unwrap().line.as_ref().unwrap().since, said.since);
         // Not known any more, then the end of the turn.
         assert_eq!(conversation.apply(&told(Value::Null)), Applied::Changed);
         assert_eq!(conversation.activity, None);

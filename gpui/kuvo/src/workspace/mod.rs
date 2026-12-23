@@ -652,6 +652,8 @@ impl Workspace {
                 }
                 Go::BotItem(id) => this.open_queue_reference(id, window, cx),
                 Go::BotChat { bot, session, draft } => this.open_bot_chat(bot, session, draft.as_deref(), window, cx),
+                Go::AskBot { bot, session, text } => this.ask_bot(bot, session, text, window, cx),
+                Go::Started { started, text } => this.open_started(started, text, window, cx),
                 Go::BotRehomed => {
                     if this.area == Area::Bots {
                         this.area_picked(&view, window, cx);

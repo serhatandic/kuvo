@@ -351,7 +351,7 @@ pattern!(RUN, r"[A-Za-z0-9_\-+/=]{20,}");
 pattern!(AWS_KEY, r"^(?:AKIA|ASIA)[0-9A-Z]{16}$");
 pattern!(
     KEY_STARTS,
-    r"^(?:sk-|sk_live_|sk_test_|rk_live_|rk_test_|whsec_|ghp_|gho_|ghs_|github_pat_|xox[abpe]-|AKIA|AIza|glpat-|dop_v1_|sbp_|pul-|npm_|hf_|gsk_|xai-|pplx-|r8_|lin_api_|ntn_|shp(?:at|ss|ca)_)"
+    r"^(?:(?i:sk-|pk_|rk_|gh[ru]_|eyJ)|sk_live_|sk_test_|rk_live_|rk_test_|whsec_|ghp_|gho_|ghs_|github_pat_|xox[abpe]-|AKIA|AIza|glpat-|dop_v1_|sbp_|pul-|npm_|hf_|gsk_|xai-|pplx-|r8_|lin_api_|ntn_|shp(?:at|ss|ca)_)"
 );
 pattern!(
     IS_HASH,
@@ -425,6 +425,55 @@ pub fn masked(text: &str) -> String {
     result
 }
 
+fn key_like(word: &str) -> bool {
+    let has = |of: fn(&char) -> bool| word.chars().any(|c| of(&c));
+    let digits = has(char::is_ascii_digit);
+    if !digits {
+        return word.len() >= 32 || word.len() >= 12 && HEX_WORD.is_match(word);
+    }
+    let letters = has(char::is_ascii_alphabetic);
+    word.len() >= 20 && letters
+        || word.len() >= 12 && word.chars().all(|c| c.is_ascii_hexdigit())
+        || word.split(|c: char| !c.is_ascii_digit()).any(|run| run.len() >= 9)
+        || word.len() >= 10 && has(char::is_ascii_lowercase) && has(char::is_ascii_uppercase) && !camel(word)
+}
+
+/// "OAuth2Client": a name in humps, each long enough to be a word of it.
+fn camel(word: &str) -> bool {
+    let mut humps = 1;
+    let mut last = ' ';
+    for (at, c) in word.chars().enumerate() {
+        if at > 0 && (c.is_ascii_uppercase() || c.is_ascii_digit() && !last.is_ascii_digit()) {
+            humps += 1;
+        }
+        last = c;
+    }
+    word.len() >= humps * 3
+}
+
+/// A description can give a credential in plain words, without an equals sign.
+pub(crate) fn sensitive_description(text: &str) -> bool {
+    let mut words = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).peekable();
+    while let Some(word) = words.next() {
+        if is_secret_name(word) || matches!(word.to_ascii_lowercase().as_str(), "pin" | "cvv" | "otp")
+            || word.eq_ignore_ascii_case("code") && words.peek().is_some_and(|next| next.starts_with(|c: char| c.is_ascii_digit()))
+        {
+            return true;
+        }
+    }
+    sensitive(text)
+}
+
+/// A short label has no room to mask just part of a credential. Recognize the same
+/// prefixes even on a short or truncated key, and assignments that the notice leaves intact.
+pub(crate) fn sensitive(text: &str) -> bool {
+    pattern!(ASSIGNMENT, r#"(?i)\bbearer\b|[\w.-]+\s*=\s*["']?[^\s"'&;]{12,}"#);
+    !shows_all(text) || ASSIGNMENT.is_match(text) || UUID.is_match(text)
+        || text.split(|c: char| !c.is_ascii_alphanumeric()).any(key_like)
+        || KEY_STARTS.is_match(text)
+        || text.match_indices(|c: char| !c.is_ascii_alphanumeric()).any(|(at, c)| KEY_STARTS.is_match(&text[at + c.len()..]))
+}
+
 /// Whether a notice shows all of `text`: one that hides some of it doesn't answer from its
 /// buttons, as you'd answer what you can't see.
 pub fn shows_all(text: &str) -> bool {
@@ -437,7 +486,7 @@ mod tests {
 
     #[test]
     fn the_masking_fixture_is_masked_as_the_clients_mask_it() {
-        let fixture = include_str!("../../../../test/fixtures/masking.json");
+        let fixture = include_str!("../../../test/fixtures/masking.json");
         let fixture: serde_json::Value = serde_json::from_str(fixture).expect("the fixture");
         let mut wrong = Vec::new();
         for case in fixture["cases"].as_array().expect("its cases") {

@@ -212,10 +212,8 @@ pub(crate) async fn own_conversation(
     if !conversation::valid_session(session) {
         return refused(StatusCode::NOT_FOUND, GONE);
     }
-    let view = reader.view();
     let with_tools = query_value(query, "tools").as_deref() == Some("1");
-    let mut place = match crate::routes::location(&view, &reader.run, session, with_tools, reader.now(), None)
-    {
+    let mut place = match crate::routes::location(reader, session, with_tools, None).await {
         Ok(found) => match serde_json::to_value(&found) {
             Ok(value) if value.get("place").is_some() => value,
             Ok(_) => return refused(StatusCode::CONFLICT, ELSEWHERE),

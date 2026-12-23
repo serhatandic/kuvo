@@ -151,7 +151,7 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
             let tab = tab(&decoded(call.param("tab")))?;
             let mut changed = ctx.settings.changed.subscribe();
             let mut agent = matches!(tab.0, "accounts" | "agents").then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
-            let mut merges = (tab.0 == "storage").then(|| ctx.settings.worktrees.merges.changed.subscribe());
+            let mut merges = matches!(tab.0, "storage" | "overview").then(|| ctx.settings.worktrees.merges.changed.subscribe());
             let mut old = (tab.0 == "storage").then(|| ctx.settings.old_sessions.changed.subscribe());
             let mut room = (tab.0 == "storage").then(|| ctx.settings.worktrees.job_changes());
             let mut sizes = (tab.0 == "storage").then(|| ctx.settings.measurement.changes());

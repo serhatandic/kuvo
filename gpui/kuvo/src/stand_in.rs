@@ -255,6 +255,8 @@ struct State {
     asks: HashMap<String, Vec<Value>>,
     /// The answered proposals' cards, for Show Again; and how the next answer to one is turned down.
     proposals_kept: HashMap<String, Value>,
+    /// What agents did at once and can be taken back, by conversation (`undos` beside its asks).
+    undos: HashMap<String, Vec<Value>>,
     proposal_refused: Option<(u16, String, Option<String>)>,
     /// Each conversation's queue, in the order the box shows it (`kuvo/sessions/<id>/queue`).
     queues: HashMap<String, Vec<Value>>,
@@ -1802,6 +1804,11 @@ impl StandIn {
         self.state().bots.unsealed = !sayable;
     }
 
+    /// Who New Bot's sentence goes to, as its box says it (none: a box from before).
+    pub fn describe_bots(&self, said: Option<Value>) {
+        self.state().bots.describe = said;
+    }
+
     /// Chief, made as a fresh setup makes it, first among its bots: its greeting there, with
     /// (`signed_in`) or without a coding agent signed in.
     pub fn with_chief(&self, signed_in: bool) {
@@ -2162,6 +2169,8 @@ impl StandIn {
         detail["members"][1]["person"]["provider"] = "codex".into();
         detail["speaker"] = json!({"session":"ses_neon"});
         detail["status"] = "Neon is answering…".into();
+        detail["line"] = json!({ "phase": "did", "mark": "think", "title": "Read search.rs", "order": 4,
+            "line": { "step": "st_n2", "verb": "Read", "object": "search.rs", "running": false, "look": "think", "nods": 2, "timed": "thinking {}", "from": 10_000, "elapsed": 24_000 } });
         detail["actions"] = json!({"send":true,"stop":true,"viewed":false,"startWork":false});
         detail["page"] = json!({"after":0,"through":3,"more":false,"messages":[
             {"sequence":1,"at":123,"timeWords":"10:14","kind":"user","text":"What should people be able to find without Wi-Fi?"},
@@ -2187,6 +2196,13 @@ impl StandIn {
     pub fn group_busy(&self, group: &str, bot: &str, stopped: bool) {
         let mut state = self.state();
         state.groups.busy(group, bot, stopped);
+        state.group_changed(group);
+    }
+
+    /// What the bot speaking in `group` does now, as its own conversation's `line` says it.
+    pub fn group_line(&self, group: &str, line: &Value) {
+        let mut state = self.state();
+        state.groups.does(group, line);
         state.group_changed(group);
     }
 
@@ -3702,7 +3718,9 @@ impl State {
                 }
             }
         }
-        json!({ "asks": asks })
+        let mut said = json!({ "asks": asks });
+        if let Some(undos) = self.undos.get(session).filter(|undos| !undos.is_empty()) { said["undos"] = json!(undos); }
+        said
     }
 
     /// A conversation's asks, queue, or wake-ups, as its follower reads them.

@@ -114,6 +114,8 @@ pub struct Work {
     work_asks: session_asks::WorkAsks,
     /// What agents propose for you to approve, and the skills they read and propose.
     proposing: Option<(kuvo_services::proposals::Proposals, std::sync::Arc<kuvo_services::marketplace::routes::MarketplaceService>)>,
+    /// Whether its agents may suggest a bot.
+    suggestions: Option<kuvo_services::usage::settings::Service>,
     names: kuvo_services::git::ProjectNames,
     /// Each conversation's failure last told you (`run/notices/failures.json`): the same failure
     /// again isn't news.
@@ -148,6 +150,7 @@ impl Work {
             resets: None,
             work_asks: session_asks::WorkAsks::new(home, settings.clone()),
             proposing: None,
+            suggestions: None,
             names: kuvo_services::git::ProjectNames::default(),
             failures: crate::notices::failures::Failures::new(home),
             background_commands: background_commands::BackgroundCommands::new(home),
@@ -214,6 +217,11 @@ impl Work {
         skills: std::sync::Arc<kuvo_services::marketplace::routes::MarketplaceService>,
     ) -> Self {
         self.proposing = Some((proposals, skills));
+        self
+    }
+
+    pub fn with_suggestions(mut self, settings: kuvo_services::usage::settings::Service) -> Self {
+        self.suggestions = Some(settings);
         self
     }
 

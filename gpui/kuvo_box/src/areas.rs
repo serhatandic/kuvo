@@ -315,6 +315,9 @@ pub struct Bot {
     /// Plain subtitle when the bot's last reply takes priority over activity.
     #[serde(default, rename = "lastReply", deserialize_with = "lenient")]
     pub last_reply: Option<String>,
+    /// How its first work goes, as its box says it, where an agent made it from your yes.
+    #[serde(default, deserialize_with = "lenient")]
+    pub first: Option<crate::bots::First>,
     /// That in its box's words, and the mark beside its name. None: nothing to say or mark, or a
     /// box from before it worded them.
     #[serde(default, deserialize_with = "lenient")]

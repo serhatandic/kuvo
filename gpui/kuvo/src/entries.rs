@@ -10,13 +10,13 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, InteractiveElement, Role, Stateful, Window, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder as _, px, relative,
 };
-use kuvo_box::messages::{Content, Message, News, Step};
+use kuvo_box::messages::{Activity, Content, Message, News, Step};
 use kuvo_box::{Conversation, Parts, pictures};
 use kuvo_box::parts::Pasted;
 use kuvo_box::attachments::{Carried, How};
@@ -27,8 +27,8 @@ use crate::dots::Dot;
 use crate::pictures::Looks;
 use crate::queue::chat_references::Items;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LoadingLabel, Notice, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Worker, WorkingLine,
-    bot::MarkKind,
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineWords, LoadingLabel, Notice, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Timed, Worker, WorkingLine,
+    bot::Look,
     chat_list::{Opened, Reached},
     markdown::{self, Markdown, Selectable},
     output::{self, DiffView, OutputWell, Shape, diff_units, parse_patch, well_units, well_units_shaped},
@@ -68,6 +68,8 @@ pub enum Entry {
     Asked { key: String, line: String, answer: String },
     /// What an agent proposed, as you answered it.
     Proposed { id: String, record: Box<kuvo_box::asks::ProposalRecord> },
+    /// Something the agent changed at once, with its way back; or that it was taken back.
+    Changed { key: String, record: Box<kuvo_box::asks::ProposalRecord> },
     /// How a turn ended, at its end, where its box words it (stopped, or failed): its `line`, in
     /// the box's words, and whether it's said as a failure (`danger`). A finished turn shows
     /// nothing there (the user, 11-17: no "Worked for" line).
@@ -237,10 +239,10 @@ fn latest(did: &[Did]) -> usize {
 /// A run under way, as its one line says it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Live {
-    pub title: String,
-    pub mark: MarkKind,
-    /// When what it says began, where its computer says.
-    pub since: Option<Instant>,
+    pub words: LineWords,
+    pub look: Look,
+    /// How often its turn has nodded: once more for each step that finished.
+    pub nods: u32,
     /// Its turn and how many steps it has finished, once it has any.
     pub turn: Option<String>,
     pub steps: Option<usize>,
@@ -280,7 +282,7 @@ impl Entry {
             Entry::Count(count) => &count.key,
             Entry::Message(message) => message.id(),
             Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Limit { id, .. } | Entry::Proposed { id, .. } => id,
-            Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } | Entry::Asked { key, .. } => key,
+            Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } | Entry::Asked { key, .. } | Entry::Changed { key, .. } => key,
         }
     }
 
@@ -420,6 +422,15 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             let went_on = !turn.over;
             turn.close(went_on, &mut rows, &mut revisions);
         }
+        // Taken back: said where the change stands.
+        if let Some(undone) = message.proposal().filter(|record| record.undone)
+            && let Some(at) = rows.iter().position(|row| matches!(row, Entry::Changed { record, .. } if record.id == undone.id))
+            && let Some(Entry::Changed { record, .. }) = rows.get_mut(at)
+        {
+            **record = undone;
+            revisions[at] = revisions[at].max(revision);
+            continue;
+        }
         let row = match &message {
             // (Answered, or left until it ended by itself.)
             Message::User(_) | Message::Synthetic(_) if let Some(record) = message.proposal() => {
@@ -473,12 +484,60 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     let did = TurnSteps::of(&rows[turn.start..], turn.whole);
     let revision = steps_revision(&rows[turn.start..], &revisions[turn.start..]);
     let live = match conversation.activity {
-        Some(activity) => Live { title: activity.title, mark: MarkKind::of(&activity.mark), since: activity.since, turn: id, steps: steps.or(activity.steps), told: true, did },
-        None => Live { title: summarizing.or(conversation.working_title).unwrap_or_else(|| "Working…".into()), mark: MarkKind::Think, since: None, turn: id, steps, told: false, did },
+        Some(activity) => {
+            // (A step counts once the line has had its turn to say it, as it nods.)
+            let steps = match (steps, activity.steps) {
+                (Some(done), Some(said)) if activity.line.is_some() => Some(done.min(said)),
+                (steps, said) => steps.or(said),
+            };
+            let (words, look, nods) = said_line(activity, steps);
+            Live { words, look, nods, turn: id, steps, told: true, did }
+        }
+        None => {
+            let title = summarizing.or(conversation.working_title).unwrap_or_else(|| "Working…".into());
+            Live { words: LineWords::plain(title), look: Look::Start, nods: nods_of(steps), turn: id, steps, told: false, did }
+        }
     };
     rows.push(Entry::Working(live));
     revisions.push(revision);
     (rows, revisions)
+}
+
+/// The line as its computer says it: its words, where its worker looks, and how often it has nodded.
+pub(crate) fn said_line(activity: Activity, steps: Option<usize>) -> (LineWords, Look, u32) {
+    let timed = |words: String, since: Option<Instant>, from| since.map(|since| Timed { words: words.into(), since, from: Duration::from_millis(from) });
+    if let Some(line) = activity.line {
+        let words = LineWords {
+            step: line.step.into(),
+            verb: line.verb.into(),
+            object: line.object.into(),
+            running: line.running,
+            note: line.note.map(Into::into),
+            timed: line.timed.and_then(|words| timed(words, line.since, line.from)),
+        };
+        return (words, Look::of(&line.look), line.nods);
+    }
+    // COMPAT(2027-06-23): A computer from before the line's parts says one sentence and a mark.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
+    let look = match (activity.mark.as_str(), activity.phase.as_str()) {
+        ("you", _) => Look::You,
+        ("none", _) => Look::Shut,
+        ("think", "reasoning") => Look::Think,
+        ("look" | "make" | "other", _) => Look::Work,
+        _ => Look::Start,
+    };
+    let words = LineWords {
+        step: activity.phase.into(),
+        running: look == Look::Work,
+        timed: timed("{}".into(), activity.since.filter(|_| look != Look::You), 10_000),
+        ..LineWords::plain(activity.title)
+    };
+    (words, look, nods_of(steps))
+}
+
+/// Where nobody says when to nod, a step more is one that finished.
+fn nods_of(steps: Option<usize>) -> u32 {
+    steps.and_then(|steps| steps.try_into().ok()).unwrap_or(0)
 }
 
 /// The revision of what a turn's line opens: its steps'.
@@ -665,6 +724,14 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                         revisions.push(revision);
                     }
                 }
+                if let Content::Tool { changed, .. } = content && !changed.is_empty() {
+                    flush(&mut words, false, n, rows, revisions);
+                    *group = None;
+                    for record in changed {
+                        rows.push(Entry::Changed { key: format!("changed-{}", record.id), record: Box::new(record.clone()) });
+                        revisions.push(revision);
+                    }
+                }
             }
             _ => {}
         }
@@ -787,7 +854,7 @@ pub struct Around {
     pub worker: Worker,
     /// What its line says instead while its computer can't be heard, or one from before says only
     /// that it works.
-    pub instead: Option<(MarkKind, SharedString)>,
+    pub instead: Option<(Look, SharedString)>,
     /// The questions among its sessions' news that wait on it now ([`waiting_asks`]).
     pub asks: Rc<HashSet<Fold>>,
     /// What's known of its answered proposals; none where they only show.
@@ -897,6 +964,11 @@ pub fn render(
             let fold = Fold::Card(id.clone(), 0);
             let whole = open.contains(&fold);
             crate::proposal::record(record, around.records.as_ref(), whole, Rc::new(move |_, cx| toggle(fold.clone(), cx)), cx)
+        }
+        Entry::Changed { key, record } => {
+            let fold = Fold::Card(key.clone(), 0);
+            let whole = open.contains(&fold);
+            crate::proposal::changed(record, around.records.as_ref(), whole, Rc::new(move |_, cx| toggle(fold.clone(), cx)), cx)
         }
         Entry::Count(count) => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), base);
@@ -1058,6 +1130,8 @@ pub fn reply_ends(rows: &[Entry]) -> Vec<Option<usize>> {
                     close(&mut ends, start.take(), last_words.take(), ix + 1);
                 }
             }
+            // (What it changed stands among its words: its turn goes on.)
+            Entry::Changed { .. } => {}
             // (Under way: it has no end yet.)
             Entry::Working(_) => (start, last_words) = (None, None),
             _ => {
@@ -3128,18 +3202,18 @@ pub(crate) fn working_room() -> gpui::Pixels {
     working_line_height() + space::S5
 }
 
-/// The one line of a run under way: what it's doing, for how long, and its steps so far, opening
-/// them above it.
+/// The one line of a run under way: what it's doing and for how long; and in a session its steps so
+/// far, opening them above it. (A bot's chat isn't about its steps.)
 fn working(live: &Live, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + 'static, around: &Around) -> AnyElement {
-    let steps = live.turn.clone().filter(|_| live.steps != Some(0)).map(|turn| {
+    let steps = live.turn.clone().filter(|_| live.steps != Some(0) && matches!(around.worker, Worker::Agent(_))).map(|turn| {
         let fold = Fold::Turn(turn);
         StepCount::new("steps-now", live.steps, open.contains(&fold)).on_click(move |_, _, cx| toggle(fold.clone(), cx))
     });
-    let line = match &around.instead {
-        Some((mark, title)) => WorkingLine::new("working-row", around.worker.clone(), *mark, title.clone()),
-        None => WorkingLine::new("working-row", around.worker.clone(), live.mark, live.title.clone()).since(live.since),
+    let (look, words) = match &around.instead {
+        Some((look, title)) => (*look, LineWords::plain(title.clone())),
+        None => (live.look, live.words.clone()),
     };
-    line.steps(steps).into_any_element()
+    WorkingLine::new("working-row", around.worker.clone(), look, words).nods(live.nods).steps(steps).into_any_element()
 }
 
 #[cfg(test)]
@@ -3166,7 +3240,7 @@ mod tests {
     }
 
     fn says(rows: &[Entry]) -> &str {
-        &live(rows).title
+        &live(rows).words.object
     }
 
     /// Each turn's count: its row, and how many steps it says.

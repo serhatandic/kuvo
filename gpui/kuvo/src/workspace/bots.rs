@@ -59,6 +59,21 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens a bot's conversation and sends it `text`, as typed there: one that can't go says so there.
+    pub(super) fn ask_bot(&mut self, bot: &str, session: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_bot_chat(bot, session, None, window, cx);
+        let Some(composer) = self.bot_chat.as_ref().map(|chat| chat.view.read(cx).composer().clone()) else { return };
+        composer.update(cx, |composer, cx| composer.queue_first(session, kuvo_box::client::Draft::new(BoxClient::new_id(), text), Vec::new(), cx));
+    }
+
+    /// Opens a session just started on this computer and sends its first message.
+    pub(super) fn open_started(&mut self, started: &kuvo_box::models::Started, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.started.insert(started.session.clone(), started.project.clone());
+        let composer = self.composer_on(&started.session, self.client.clone(), None, window, cx);
+        composer.update(cx, |composer, cx| composer.queue_first(&started.session, kuvo_box::client::Draft::new(BoxClient::new_id(), text), Vec::new(), cx));
+        self.open_session_now(&started.session, window, cx);
+    }
+
     /// Reads the open bot chat's import reminder from its owning computer and attaches the quiet
     /// 1-line bar above the composer if any Vault API key is still missing (draft 07).
     pub fn refresh_bot_chat_reminder(&mut self, cx: &mut Context<Self>) {
@@ -456,8 +471,14 @@ impl Workspace {
         });
         let computer = self.info.as_ref().map(|info| info.name.clone()).unwrap_or_else(|| self.box_name().into());
         let place = self.computer_named(session, view.read(cx).computer(), cx).unwrap_or(computer);
+        let made = self.area_view(Area::Bots).and_then(|area| match area.read(cx).bots() {
+            Reading::Ready(bots) => Some(bots.bots.iter().filter(|bot| !bot.unfinished).map(|bot| (bot.id.clone(), bot.first.clone()))
+                .chain(bots.elsewhere.iter().filter(|bot| !bot.unlisted && !bot.unfinished && !bot.session.is_empty()).map(|bot| (bot.id.clone(), bot.first.clone()))).collect()),
+            _ => None,
+        });
         view.update(cx, |view, cx| {
             view.set_worker(look, Some(place), cx);
+            if let Some(made) = made { view.set_made_bots(made, cx); }
         });
     }
 

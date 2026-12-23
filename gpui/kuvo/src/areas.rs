@@ -120,6 +120,10 @@ pub enum Go {
     SearchBotsAndSessions,
     /// A bot's own conversation, with `draft` in its composer where the box gave one.
     BotChat { bot: String, session: String, draft: Option<String> },
+    /// A bot's own conversation, with this sent in it.
+    AskBot { bot: String, session: String, text: String },
+    /// A session just started, with this to send as its first message.
+    Started { started: Box<kuvo_box::models::Started>, text: String },
     /// The selected bot now appears under its new computer.
     BotRehomed,
     /// One of the box's sessions.
@@ -265,6 +269,9 @@ impl AreaView {
                         BotsEvent::AddItem(id) => cx.emit(Go::AddBotItem(id.clone())),
                         BotsEvent::Item(id) => cx.emit(Go::BotItem(id.clone())),
                         BotsEvent::Chat { bot, session, draft } => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: draft.clone() }),
+                        BotsEvent::AskChief { bot, session, text } => cx.emit(Go::AskBot { bot: bot.clone(), session: session.clone(), text: text.clone() }),
+                        BotsEvent::Started { started, text } => cx.emit(Go::Started { started: started.clone(), text: text.clone() }),
+                        BotsEvent::Accounts => cx.emit(Go::Setting(crate::settings::box_key("", "accounts"))),
                         BotsEvent::Session(session) => cx.emit(Go::Session(session.clone())),
                         BotsEvent::Select(Some(key)) => this.pick(key.clone(), cx),
                         BotsEvent::Select(None) => {

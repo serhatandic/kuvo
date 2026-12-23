@@ -22,7 +22,7 @@ use std::{rc::Rc, sync::Arc};
 use super::{Act, BotsView, Control, Item, ProfileField, Row, Sheet, Shown, Tone};
 use crate::dots::Dot;
 use crate::model_picker::{Catalog, ModelPicker};
-use crate::areas::bot_face;
+use crate::areas::{Reading, bot_face};
 
 /// The widest the page's cards grow (Settings' width).
 const PAGE_WIDTH: f32 = 720.;
@@ -765,6 +765,12 @@ impl Render for BotsView {
         }
         if let Some(focus) = self.wants_focus.take() {
             window.focus(&focus, cx);
+        }
+        // An older computer can answer after the description field has already taken focus.
+        if self.shown == Shown::New && matches!(self.describe, Reading::Ready(None))
+            && self.new_describe.focus_handle(cx).is_focused(window)
+        {
+            window.focus(&self.new_name.focus_handle(cx), cx);
         }
         let loading = self.items.iter().all(|item| matches!(item, Item::Title(_) | Item::End | Item::Note { busy: true, .. }))
             .then(|| self.items.iter().find_map(|item| match item { Item::Note { words, busy: true, .. } => Some(words.clone()), _ => None })).flatten();

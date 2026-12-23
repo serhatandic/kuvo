@@ -9,7 +9,7 @@ use kuvo_protocol::bot_words;
 use serde_json::{Map, Value, json};
 
 use super::{
-    BOT_GONE, Bots, edit, held,
+    BOT_GONE, Bots, edit,
     here::{BotHere, MOVING, bot_id, plain_name_of},
     import::words::schedule,
     job::{Job, first_message_of, trimmed},
@@ -48,6 +48,13 @@ impl Bots {
             Some("make") => self.make_planned(&args["plan"]).await,
             Some("change") => self.change_by_agent(text(args, "bot").unwrap_or_default(), args).await,
             Some("undo") => self.undo_by_person(args).await,
+            Some("delete") => {
+                let Some(id) = text(args, "bot").filter(|id| bot_id(id)) else { return no(400, BOT_GONE) };
+                let Some(name) = args.get("name").and_then(Value::as_str) else { return no(400, "Missing approved name.") };
+                if let Some(why) = self.deleting_while_moving(id) { return no(409, why); }
+                if self.lives_elsewhere(id) { return no(409, "The bot moved. Check its computer and try again."); }
+                self.delete_named(id, Some(name)).await
+            }
             _ => no(400, "This computer can't do that yet."),
         }
     }
@@ -67,6 +74,11 @@ impl Bots {
         fields.insert("model".into(), here.described.get("model").cloned().unwrap_or_default());
         fields.insert("paused".into(), json!(folder::read(&here.folder, Detail::Line).paused));
         Ok(State { here, fields })
+    }
+
+    /// One of a bot's fields as an agent's change to it is kept, for whether its Undo still holds.
+    pub(crate) fn field_for_agent(&self, id: &str, field: &str) -> Option<Value> {
+        self.state_of(id).ok()?.fields.remove(field)
     }
 
     /// The personalities by id and name.
@@ -232,8 +244,12 @@ impl Bots {
             return no(400, "That isn’t a bot to make.");
         };
         let _one = self.one_at_a_time(id).await;
+        // (Made before, its answer lost: gone from here since, it moved or was deleted, and it isn't
+        // made a second time.)
+        let made = self.inner.run.join("bots-made").join(id);
         let session = match BotHere::read(&self.inner.bots, id) {
             Some(here) => here.session,
+            None if !matches!(made.try_exists(), Ok(false)) => return Ok(json!({ "bot": id })),
             None => {
                 let not_made = |why: String| Ok(json!({ "made": false, "why": why }));
                 let job = match job_from(plan["job"]["details"].as_str().unwrap_or_default()) {
@@ -265,6 +281,8 @@ impl Bots {
                 BotHere::read(&self.inner.bots, id).ok_or((503, "The bot couldn’t be made. Try again.".to_owned()))?.session
             }
         };
+        kuvo_store::files::write_atomic_through(&made, b"", &self.inner.home)
+            .map_err(|error| (503, format!("It’s made, but that couldn’t be written down: {error}. Try again.")))?;
         let mut first = first_message_of("", plan["job"]["details"].as_str().unwrap_or_default());
         let wakes: Vec<&str> = plan["wakes"].as_array().into_iter().flatten().filter_map(|wake| wake["words"].as_str()).collect();
         if !wakes.is_empty() {
@@ -293,7 +311,11 @@ impl Bots {
         if let Some(name) = text(args, "name") {
             patch.insert("name".into(), json!(name));
         }
-        if let Some(job) = text(args, "job") {
+        if let Some(job) = args.get("job").filter(|job| job.is_object()) {
+            // set_job supplies both fields, including the explicit empty pair for clearing.
+            // change_locked checks them with the same rules as Edit Bot.
+            patch.insert("job".into(), job.clone());
+        } else if let Some(job) = text(args, "job") {
             let job = job_from(job)?;
             patch.insert("job".into(), json!({ "line": job.line, "details": job.details }));
         }
@@ -393,21 +415,6 @@ impl Bots {
         patch.retain(|field, value| field != "model" || !value.is_null());
         self.change_and_pause(&state.here, patch, paused).await?;
         Ok(json!({ "name": self.state_of(&state.here.id)?.here.listed_name() }))
-    }
-
-    /// The person's yes to deleting a bot, here or on another computer (`caller`: theirs). Whether
-    /// it waits for that computer.
-    pub(crate) async fn delete_for(&self, id: &str, caller: &kuvo_server::Caller) -> Result<bool, (u16, String)> {
-        if let Some(moving) = self.deleting_while_moving(id) {
-            return no(409, moving);
-        }
-        if self.lives_elsewhere(id) {
-            let owner = self.owner_elsewhere(id);
-            self.hold(id, held::Given::Delete, owner.as_deref(), false, caller).await?;
-            return Ok(true);
-        }
-        self.delete(id).await?;
-        Ok(false)
     }
 }
 

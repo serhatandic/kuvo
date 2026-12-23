@@ -62,6 +62,9 @@ pub(super) async fn said(error: Refusal, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.into())
 }
 
+/// The switch for the line that suggests a bot.
+const SUGGEST_BOTS: &str = "suggest-bots";
+
 fn conversations(ctx: &Context) -> Value {
     let mut card = group("context", [(true, "compaction-bots"),
         (false, "compaction-sessions")].into_iter().map(|(bot, id)| {
@@ -75,7 +78,16 @@ fn conversations(ctx: &Context) -> Value {
         })
     }).collect());
     card["title"] = json!("Context");
-    page("conversations", "Conversations", vec![card])
+    let mut cards = vec![card];
+    if let Some(kept) = ctx.settings.usage.bot_suggestions() {
+        let mut bots = group("bots", vec![super::kit::row(json!({
+            "id": SUGGEST_BOTS, "title": "Suggest bots", "kind": "switch", "value": !kept.off, "can": true,
+            "line": "A line under an answer when you keep asking for the same thing. Once a week at most, on all your computers.",
+        }))]);
+        bots["title"] = json!("Bots");
+        cards.push(bots);
+    }
+    page("conversations", "Conversations", cards)
 }
 
 async fn git(ctx: &Context) -> Value {
@@ -163,6 +175,14 @@ pub async fn change(
         Section::Usage => model_settings::change_usage(ctx, at, value).await?,
         Section::Activity => {
             activity::change(&ctx.settings.usage, at, value.as_bool().ok_or_else(|| bad("Give it as on or off."))?).await?;
+        }
+        Section::Conversations if at["id"] == SUGGEST_BOTS => {
+            let on = value.as_bool().ok_or_else(|| bad("Give it as on or off."))?;
+            let usage = &ctx.settings.usage;
+            let mut kept = usage.bot_suggestions().ok_or_else(|| refused(StatusCode::SERVICE_UNAVAILABLE, "This setting couldn’t be read. Try again."))?;
+            let before = kept.clone();
+            kept.off = !on;
+            usage.set_bot_suggestions(&before, &kept).await?;
         }
         Section::Conversations => {
             let bot = match at["id"].as_str() {

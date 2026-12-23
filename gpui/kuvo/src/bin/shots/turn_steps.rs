@@ -79,7 +79,8 @@ fn conversation(slug: &str, now: f64) -> Conversation {
     if working {
         conversation.working_title = Some("Working…".into());
         conversation.apply(&json!({ "type": "session.activity.updated", "data": { "sessionID": SESSION, "assistantMessageID": "turn",
-            "activity": { "phase": "command", "mark": "make", "title": "Running a command", "elapsed": 72_000, "steps": 8, "order": 1 } } }));
+            "activity": { "phase": "running", "mark": "make", "title": "Checking the code", "elapsed": 72_000, "steps": 8, "order": 1,
+                "line": { "step": "s10", "verb": "Checking", "object": "the code", "running": true, "look": "work", "nods": 8, "timed": "{}", "from": 10_000, "elapsed": 72_000 } } } }));
     }
     if slug == "away" {
         conversation.away = Some(Away { computer: AwayComputer { id: "key_pc".into(), name: "Office PC".into() }, last_seen: Some(now - 600_000.), updating: false, back_at: None, standby: false });

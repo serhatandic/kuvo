@@ -42,8 +42,18 @@ impl ProposalKind for Shelf {
                 return Err(Refusal::new(StatusCode::CONFLICT, why));
             }
             *self.note.lock().unwrap() = text.to_owned();
-            Ok(Done { line: "You saved the note.".into(), words: "Saved.".into(), title: None, open: None, told: "Saved.".into() })
+            Ok(Done { line: "You saved the note.".into(), words: "Saved.".into(), told: "Saved.".into(), ..Done::default() })
         })
+    }
+
+    fn offered<'a>(&'a self, _payload: &'a Value, action: ProposalPress) -> Later<'a, Result<Offered, Refusal>> {
+        Box::pin(async move {
+            Ok(if action == ProposalPress::Show { Offered::Card(Desk::draft("Milk")) } else { Offered::Stays(json!({ "no": action == ProposalPress::Undo })) })
+        })
+    }
+
+    fn past(&self, payload: &Value) -> Option<String> {
+        (payload["no"] == true).then(|| "Not again".into())
     }
 
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
@@ -52,7 +62,7 @@ impl ProposalKind for Shelf {
                 return Err(Refusal::new(StatusCode::CONFLICT, why));
             }
             *self.note.lock().unwrap() = payload["was"].as_str().unwrap().to_owned();
-            Ok(Done { line: "You undid the note.".into(), words: "Undone.".into(), title: None, open: None, told: "Undone.".into() })
+            Ok(Done { line: "You undid the note.".into(), words: "Undone.".into(), told: "Undone.".into(), ..Done::default() })
         })
     }
 }
@@ -72,8 +82,12 @@ impl Desk {
         Self { _home: home, shelf, proposals }
     }
 
-    async fn propose(&self, note: &str) -> Proposed {
-        self.proposals.propose(Asker { session: "ses_a".into(), ..Asker::default() }, Draft {
+    fn asker() -> Asker {
+        Asker { session: "ses_a".into(), ..Asker::default() }
+    }
+
+    fn draft(note: &str) -> Draft {
+        Draft {
             kind: "note",
             key: "note:desk".into(),
             title: "Save the note?".into(),
@@ -82,7 +96,20 @@ impl Desk {
             quiet: false,
             reason: None,
             payload: json!({ "note": note }),
-        }).await.unwrap()
+        }
+    }
+
+    async fn propose(&self, note: &str) -> Proposed {
+        self.proposals.propose(Self::asker(), Self::draft(note)).await.unwrap()
+    }
+
+    /// The open one, as an agent reads it before it makes another from it.
+    fn open(&self) -> Open {
+        self.proposals.open_with("ses_a", "note").remove(0)
+    }
+
+    async fn instead(&self, note: &str, of: &Open) -> Result<Proposed, String> {
+        self.proposals.propose_instead(Self::asker(), Self::draft(note), of).await
     }
 
     async fn cards(&self) -> Vec<Value> {
@@ -262,6 +289,33 @@ async fn cut_short_it_stays_what_was_said_yes_to() {
     assert_eq!(desk.note(), "Oats");
 }
 
+/// Made from an open one, another takes its place only while the person hasn't answered: not over
+/// a yes that was cut short, not over a newer one, and not once it's done.
+#[tokio::test]
+async fn made_from_one_answered_meanwhile_it_is_not_put_in_its_place() {
+    let desk = Desk::new();
+    desk.propose("Milk").await;
+    let read = desk.open();
+    assert!(desk.instead("Bread", &read).await.unwrap().replaced);
+    desk.instead("Late", &read).await.unwrap_err();
+
+    let read = desk.open();
+    let card = desk.cards().await.remove(0);
+    *desk.shelf.refuses.lock().unwrap() = Some("Cut short.");
+    let mut given = saw(&card);
+    given["edited"] = json!({ "note": "Oats" });
+    assert_eq!(desk.answer(&card, ExternalDecision::Once, given).await, Err(StatusCode::CONFLICT));
+    desk.instead("Late", &read).await.unwrap_err();
+    let cards = desk.cards().await;
+    assert_eq!((cards.len(), cards[0]["proposal"]["changes"][0]["now"].as_str()), (1, Some("Oats")));
+
+    let read = desk.open();
+    *desk.shelf.refuses.lock().unwrap() = None;
+    desk.answer(&card, ExternalDecision::Once, saw(&card)).await.unwrap();
+    desk.instead("Late", &read).await.unwrap_err();
+    assert!(desk.cards().await.is_empty());
+}
+
 /// The card, its notice and what's said once it's turned down all use the name it has now.
 #[tokio::test]
 async fn named_as_it_is_now() {
@@ -284,6 +338,9 @@ async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
         kind: "note",
         title: "The note".into(),
         words: "Changed.".into(),
+        look: None,
+        undo: "Undo",
+        show: None,
         changes: Vec::new(),
         open: None,
         payload: json!({ "was": "old" }),
@@ -291,7 +348,7 @@ async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
     let id = changed["id"].as_str().unwrap();
     assert_eq!(changed["undo"], "Undo");
     assert!(desk.cards().await.is_empty(), "nothing waits for an answer");
-    let undo = async |session: &str| desk.proposals.undo(session, id).await.map_err(|refusal| refusal.status());
+    let undo = async |session: &str| desk.proposals.press(session, id, ProposalPress::Undo).await.map_err(|refusal| refusal.status());
 
     assert_eq!(undo("ses_b").await, Err(StatusCode::NOT_FOUND));
     *desk.shelf.refuses.lock().unwrap() = Some("Changed since.");
@@ -303,9 +360,39 @@ async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
 
     // It goes with its conversation.
     desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
-        kind: "note", title: "The note".into(), words: "Changed.".into(), changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
+        kind: "note", title: "The note".into(), words: "Changed.".into(), look: None, undo: "Undo", show: None, changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
     }).unwrap();
     assert_eq!(desk.proposals.undos().len(), 1);
     desk.proposals.forget_session("ses_a");
     assert!(desk.proposals.undos().is_empty());
+}
+
+/// What's only offered is a line: a no to it is said there and can be taken back, and it's asked on
+/// a card once the person wants to see it.
+#[tokio::test]
+async fn an_offer_waits_for_no_answer_and_opens_a_card_once_its_wanted() {
+    let desk = Desk::new();
+    let offered = desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
+        kind: "note", title: "A note".into(), words: "It could help.".into(), look: None, undo: "No, Thanks", show: Some("Show Me"), changes: Vec::new(), open: None, payload: json!({}),
+    }).unwrap();
+    assert_eq!((&offered["undo"], &offered["show"]), (&json!("No, Thanks"), &json!("Show Me")));
+    let id = offered["id"].as_str().unwrap();
+    assert!(desk.cards().await.is_empty());
+    let says = || desk.proposals.takes_back("ses_a");
+    assert_eq!(says(), [json!({ "id": id })]);
+    assert!(desk.proposals.press("ses_a", id, ProposalPress::Undo).await.is_ok());
+    assert_eq!(says(), [json!({ "id": id, "past": "Not again", "undo": "Undo" })]);
+    assert!(desk.proposals.press("ses_a", id, ProposalPress::Undo).await.is_ok());
+    assert_eq!(says(), [json!({ "id": id, "past": "Not again", "undo": "Undo" })]);
+    assert!(desk.proposals.press("ses_a", id, ProposalPress::Restore).await.is_ok());
+    assert_eq!(says(), [json!({ "id": id })]);
+    assert_eq!(desk.proposals.press("ses_b", id, ProposalPress::Show).await.unwrap_err().status(), StatusCode::NOT_FOUND);
+    assert!(desk.proposals.press("ses_a", id, ProposalPress::Show).await.is_ok());
+    assert_eq!(desk.cards().await.len(), 1);
+    assert!(says().is_empty(), "its line has nothing left to press");
+    // What was done at once can't be put on a card.
+    let done = desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
+        kind: "note", title: "The note".into(), words: "Changed.".into(), look: None, undo: "Undo", show: None, changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
+    }).unwrap();
+    assert!(desk.proposals.press("ses_a", done["id"].as_str().unwrap(), ProposalPress::Show).await.is_err());
 }

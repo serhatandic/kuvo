@@ -11,7 +11,7 @@ use gpui::{
 use kuvo_box::areas::Look;
 use kuvo_box::bots::{Template, Templates};
 use kuvo_ui::{
-    ActiveTheme, Divider, Icon, IconName, IconSize, ListHeader, StyledType, TypeSize,
+    ActiveTheme, AnswerKind, AnswerLine, Divider, Icon, IconName, IconSize, ListHeader, StyledType, TypeSize,
     button::{Button, ButtonSize},
     menu::{PopoverMenu, Tooltip},
     theme::{radius, space},
@@ -24,6 +24,8 @@ use super::page::profile_face;
 const FORM_WIDTH: f32 = 540.;
 const SUGGESTIONS_WIDTH: f32 = 820.;
 const FACE_SIZE: f32 = 84.;
+/// Chief's face beside the field a bot is described in.
+const DESCRIBE_FACE: f32 = 28.;
 /// How many suggestions show before Show All.
 const FIRST_SUGGESTIONS: usize = 6;
 /// The narrowest a suggestion card gets before a row holds one fewer.
@@ -69,6 +71,7 @@ impl BotsView {
                     .flex_col()
                     .items_center()
                     .child(div().w_full().flex().justify_end().child(Button::new("new-cancel", "Cancel").ghost().quiet().disabled(creating).on_click(cx.listener(|this, _, _, cx| this.act(Act::CancelNew, cx)))))
+                    .children(self.new_describe_field(cx))
                     .child(div().pt(space::S1).child(self.new_look(templates, cx)))
                     .child(div().h(space::S6))
                     .child(form)
@@ -77,6 +80,36 @@ impl BotsView {
                     .children(self.new_import(cx)),
             )
             .into_any_element()
+    }
+
+    /// The bot in a sentence, for Chief or a session to put on a card: the box says who, and why.
+    /// Not drawn with a box from before: the form below makes one too.
+    fn new_describe_field(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let looking = kuvo_box::bots::Describe { looking: true, words: "Looking for Chief".into(), ..Default::default() };
+        let said = match &self.describe {
+            Reading::Ready(said) => said.clone()?,
+            _ => looking,
+        };
+        let look = said.bot.as_deref().and_then(|bot| Some((bot.to_owned(), self.look_of(bot)?)));
+        let mark = match (look, said.looking) {
+            (Some((bot, look)), _) => crate::areas::bot_face(&bot, &look, px(DESCRIBE_FACE)),
+            (None, true) => crate::groups::chat::blank_face(px(DESCRIBE_FACE)),
+            (None, false) => Icon::new(IconName::Message).size(IconSize::Nav).color(cx.theme().colors.icon).into_any_element(),
+        };
+        let line = match &self.describe_error {
+            Some(error) => AnswerLine::new("describe-line", AnswerKind::Failed, error.clone()),
+            None => AnswerLine::new("describe-line", AnswerKind::Hint, said.words.clone()),
+        };
+        let label = said.button.clone().unwrap_or_else(|| "Ask Chief".into());
+        let send = Button::new("new-describe", label).pill().loading(self.describing).disabled(said.looking || self.form.creating)
+            .on_click(cx.listener(|this, _, _, cx| this.act(Act::Describe, cx)));
+        let c = &cx.theme().colors;
+        Some(
+            div().w_full().max_w(px(FORM_WIDTH)).pt(space::S2).pb(space::S5).flex().flex_col().gap(space::S5)
+                .child(kuvo_ui::TextInput::new(&self.new_describe).selector("new-describe-field").grows().leading(mark).trailing(send).line(line))
+                .child(div().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_muted).child("or fill it in yourself"))
+                .into_any_element(),
+        )
     }
 
     /// A quiet way to Import Bots, at the foot, where New Bot's computer brings bots over.

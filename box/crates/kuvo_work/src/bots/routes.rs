@@ -10,7 +10,7 @@ use kuvo_services::marketplace::routes::MarketplaceService;
 use http::StatusCode;
 use kuvo_protocol::routes::{
     delete_kuvo_bots_id as delete, get_kuvo_bots as list, get_kuvo_bots_events as events,
-    get_kuvo_bots_templates as templates, patch_kuvo_bots_id as change, post_kuvo_bots as make,
+    get_kuvo_bots_describe as describe, get_kuvo_bots_templates as templates, patch_kuvo_bots_id as change, post_kuvo_bots as make,
     post_kuvo_bots_id_arrived as arrived, post_kuvo_bots_id_seen as seen,
     post_kuvo_bots_retell as retell,
 };
@@ -152,6 +152,11 @@ fn keys_route(path: &str) -> bool {
 }
 
 fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<MarketplaceService>>) {
+    let here = bots.clone();
+    routes.register::<describe::Spec, _, _>(Access::Any, move |_| {
+        let bots = here.clone();
+        async move { Ok(RouteReply::json::<200>(typed(bots.describe().await)?)) }
+    });
     let here = bots.clone();
     let market = marketplace.clone();
     routes.register::<templates::Spec, _, _>(Access::Any, move |_| {

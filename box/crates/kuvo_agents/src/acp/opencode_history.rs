@@ -527,6 +527,28 @@ fn settled(native: &kuvo_store::home::NativeOpenCode, id: &str) -> Option<bool> 
     native.sessions.contains(id).then_some(true)
 }
 
+/// A negative lookup in the same scope as the list. A shared database also
+/// contains the terminal's own sessions. Only Kuvo's migration records count there.
+pub(crate) fn recorded(home: &Path, id: &str) -> io::Result<bool> {
+    let database = if let Some(native) = kuvo_store::home::read_native_opencode(home)? {
+        if !native.sessions.contains(id) {
+            return Ok(false);
+        }
+        native.database
+    } else {
+        let database = kuvo_store::home::legacy_opencode_database(home);
+        if !database.try_exists()?
+            || kuvo_store::home::removed_opencode_sessions(home)?.contains(id)
+            || kuvo_store::home::moved_opencode_sessions(home)?.contains(id)
+        {
+            return Ok(false);
+        }
+        database
+    };
+    // Check only the ID. A malformed column mustn't hide this row or affect another.
+    has(&database, id)?.ok_or_else(unreadable)
+}
+
 /// Whether the database has `id`; none where there's no database of today's to ask.
 fn has(database: &Path, id: &str) -> io::Result<Option<bool>> {
     let Some(db) = open(database)? else {

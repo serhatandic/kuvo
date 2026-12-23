@@ -18,6 +18,20 @@ pub struct Asks {
     pub asks: Vec<Ask>,
     /// Why some of them couldn't be read, in the box's words: `asks` isn't all there is.
     pub unreadable: Option<String>,
+    /// What its agents did at once that can be taken back.
+    pub undos: Vec<TakesBack>,
+}
+
+/// Something an agent did at once that can be taken back (`Answer::undo` on its id).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TakesBack {
+    pub id: String,
+    /// It can't any more: what its line says instead ("Job was changed again since").
+    #[serde(default)]
+    pub past: Option<String>,
+    /// The person said no to what it offered (`past` says so): the button that takes that back.
+    #[serde(default)]
+    pub undo: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Asks {
@@ -27,9 +41,11 @@ impl<'de> Deserialize<'de> for Asks {
             asks: Vec<Value>,
             #[serde(default)]
             unreadable: Option<String>,
+            #[serde(default)]
+            undos: Vec<TakesBack>,
         }
         let raw = Raw::deserialize(deserializer)?;
-        Ok(Asks { asks: raw.asks.into_iter().map(|ask| serde_json::from_value(ask).unwrap_or(Ask::Unknown)).collect(), unreadable: raw.unreadable })
+        Ok(Asks { asks: raw.asks.into_iter().map(|ask| serde_json::from_value(ask).unwrap_or(Ask::Unknown)).collect(), unreadable: raw.unreadable, undos: raw.undos })
     }
 }
 
@@ -156,6 +172,45 @@ pub struct Proposal {
     /// What has changed since it was proposed.
     #[serde(default)]
     pub note: Option<String>,
+    /// The face of the bot it's about.
+    #[serde(default, deserialize_with = "look_read")]
+    pub look: Option<crate::areas::Look>,
+    /// Why there's no yes just now ("Chief is reading your message"): it may be another in a moment.
+    #[serde(default)]
+    pub holds: Option<String>,
+    pub changes: Vec<Proposed>,
+    /// Several things it proposes together: these are drawn, not `changes`, which say the same to
+    /// an app from before them.
+    #[serde(default)]
+    pub rows: Vec<ProposedRow>,
+    /// `accept` for one of the rows, for two, and so on, as some are left out.
+    #[serde(default)]
+    pub accepts: Vec<String>,
+}
+
+/// One of several things proposed together, or what came of it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ProposedRow {
+    pub id: String,
+    pub title: String,
+    #[serde(default, deserialize_with = "look_read")]
+    pub look: Option<crate::areas::Look>,
+    /// The start of what it would do.
+    #[serde(default)]
+    pub words: Option<String>,
+    #[serde(default)]
+    pub small: Option<String>,
+    /// Whether it's in, where the person can leave it out.
+    #[serde(default)]
+    pub picked: Option<bool>,
+    #[serde(default)]
+    pub made: bool,
+    /// Why it can't be, or couldn't.
+    #[serde(default)]
+    pub failed: Option<String>,
+    #[serde(default)]
+    pub open: Option<String>,
+    #[serde(default)]
     pub changes: Vec<Proposed>,
 }
 
@@ -163,6 +218,19 @@ impl Proposal {
     /// Which proposal it is, whatever has changed around it since.
     pub fn revision(&self) -> &str {
         self.version.split('.').next().unwrap_or_default()
+    }
+
+    /// All it sets, each by the key its text is sent back with.
+    pub fn texts(&self) -> Vec<Proposed> {
+        if self.rows.is_empty() { return self.changes.clone(); }
+        self.rows.iter().flat_map(|row| self.of_row(&row.id)).flat_map(|row| row.changes).collect()
+    }
+
+    /// One of its rows, as a card of its own shows it.
+    pub fn of_row(&self, id: &str) -> Option<Proposal> {
+        let row = self.rows.iter().find(|row| row.id == id)?;
+        let changes = row.changes.iter().map(|change| Proposed { key: format!("{id}/{}", change.key), ..change.clone() }).collect();
+        Some(Proposal { changes, look: row.look.clone(), note: row.failed.clone(), warning: None, rows: Vec::new(), ..self.clone() })
     }
 }
 
@@ -190,6 +258,19 @@ pub struct Proposed {
     /// Under what it says ("After Mira").
     #[serde(default)]
     pub small: Option<String>,
+    /// It's one fact on a line, said whole by `now`, and this is what about ("time"): only for its
+    /// icon. A word this app doesn't know draws the plain one.
+    #[serde(default)]
+    pub fact: Option<String>,
+    /// Shown once Details is pressed.
+    #[serde(default)]
+    pub more: bool,
+    /// It's different from what the card said before.
+    #[serde(default)]
+    pub changed: bool,
+    /// How many of its lines show until the rest is asked for.
+    #[serde(default)]
+    pub first: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -225,6 +306,25 @@ pub struct ProposalRecord {
     /// Turned down: the button that opens it again.
     #[serde(default)]
     pub again: Option<String>,
+    /// Done at once: the button that takes it back.
+    #[serde(default)]
+    pub undo: Option<String>,
+    /// It's only offered: the button that shows it on a card (`undo` is then the no).
+    #[serde(default)]
+    pub show: Option<String>,
+    /// It was taken back: what its line says from then on.
+    #[serde(default)]
+    pub undone: bool,
+    /// The face of the bot it's about.
+    #[serde(default, deserialize_with = "look_read")]
+    pub look: Option<crate::areas::Look>,
+    /// The several things one yes made, each to open.
+    #[serde(default)]
+    pub rows: Vec<ProposedRow>,
+}
+
+fn look_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<crate::areas::Look>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
 }
 
 fn proposal_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Box<Proposal>>, D::Error> {
@@ -625,8 +725,11 @@ pub enum Answer {
         version: String,
         #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
         edited: serde_json::Map<String, Value>,
+        /// The rows it's for, where there are some.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        picked: Option<Vec<String>>,
     },
-    /// One turned down, opened again.
+    /// One turned down, opened again; or one done at once, taken back.
     Again { answer: &'static str },
 }
 
@@ -656,17 +759,28 @@ impl Answer {
     }
 
     /// A proposal goes ahead as it's shown, with the texts changed on its card.
-    pub fn accept(version: &str, edited: serde_json::Map<String, Value>) -> Answer {
-        Answer::Proposal { answer: "once", version: version.to_owned(), edited }
+    /// `picked`: which of its rows, where it has some.
+    pub fn accept(version: &str, edited: serde_json::Map<String, Value>, picked: Option<Vec<String>>) -> Answer {
+        Answer::Proposal { answer: "once", version: version.to_owned(), edited, picked }
     }
 
     /// Not now.
     pub fn turn_down(version: &str) -> Answer {
-        Answer::Proposal { answer: "reject", version: version.to_owned(), edited: Default::default() }
+        Answer::Proposal { answer: "reject", version: version.to_owned(), edited: Default::default(), picked: None }
     }
 
     pub fn again() -> Answer {
         Answer::Again { answer: "again" }
+    }
+
+    /// Takes back what was done at once.
+    pub fn undo() -> Answer {
+        Answer::Again { answer: "undo" }
+    }
+
+    /// Puts what an agent only offered on a card.
+    pub fn show() -> Answer {
+        Answer::Again { answer: "show" }
     }
 
     pub fn dismiss() -> Answer {

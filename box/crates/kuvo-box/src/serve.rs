@@ -131,7 +131,7 @@ pub async fn run(
     stamp("Opening the setup and link");
     kuvo_keeper::note_startup(home, generation, "Opening the setup and link");
     let prepared =
-        kuvo_setup::SetupRuntime::prepare(home, name.clone(), kind == ComputerKind::Mac, relay)
+        kuvo_setup::SetupRuntime::prepare_with_queue(home, name.clone(), kind == ComputerKind::Mac, relay, kuvo_work::queue::highest_number)
             .await?;
     #[cfg(target_os = "macos")]
     let authenticated_helper = prepared.has_mac_identity();
@@ -987,6 +987,7 @@ pub async fn run(
     .with_limits(limits.clone())
     .with_work_asks(work_asks.clone())
     .with_proposals(proposals.clone(), resident_marketplace.service.clone())
+    .with_suggestions(usage_settings.clone())
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
     work.propose_bots();
@@ -1043,7 +1044,7 @@ pub async fn run(
     }
     if let Some((open, store)) = group_chat_sessions {
         let service = open(home, &peers, &work, &work_queue, store, engine.clone()).await;
-        kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id);
+        kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id, Some(Arc::new(engine.clone())));
     }
     let groups = if let Some(source) = engine.agent_source() {
         let voices = Arc::new(kuvo_work::groups::voice::Voices::new(

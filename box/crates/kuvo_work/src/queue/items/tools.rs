@@ -481,7 +481,7 @@ impl Writer {
 
     fn refuse_issue(
         &self,
-        all: &[Item],
+        all: &[Arc<Item>],
         lookup: &str,
         id: Option<&str>,
         owner: &str,
@@ -606,7 +606,7 @@ impl Writer {
         let queue = owner.to_owned();
         let except_id = except.map(str::to_owned);
         blocking(move || {
-            let all = preflight.store.kept()?;
+            let all = preflight.store.shared_items()?;
             Ok(preflight.refuse_issue(&all, &original, None, &queue, except_id.as_deref()))
         })
         .await??;

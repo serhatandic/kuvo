@@ -91,7 +91,8 @@ impl Groups {
             discussing: true,
             paused: false,
             unread: true,
-            activity: vec![json!({ "kind": "tool", "call": { "type": "tool", "id": "st_l6", "name": "read", "state": { "status": "running", "input": { "filePath": "/Users/sam/Projects/website/CHANGELOG.md" } } } })],
+            activity: vec![json!({ "kind": "tool", "call": { "type": "tool", "id": "st_l6", "name": "read", "line": "Reading CHANGELOG.md", "state": { "status": "running", "input": { "filePath": "/Users/sam/Projects/website/CHANGELOG.md" } } },
+                "said": { "phase": "running", "mark": "look", "title": "Reading CHANGELOG.md", "order": 3, "line": { "step": "st_l6", "verb": "Reading", "object": "CHANGELOG.md", "running": true, "look": "work", "nods": 2 } } })],
             busy: false,
             stopped: Vec::new(),
             asking: false,
@@ -388,6 +389,12 @@ impl Groups {
                 "shown": { "title": title, "line": line, "about": "split", "waits": true, "at": 1.0, "from": { "name": "Release Captain", "bot": "bot_release" },
                     "note": "To change it, say so below.", "yes": "Start" } });
         }
+    }
+
+    /// What the bot speaking in `group` does now, as its own conversation's `line` says it.
+    pub fn does(&mut self, group: &str, line: &Value) {
+        let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) else { return };
+        chat.activity = vec![json!({ "kind": "thinking", "text": "What changed since the last release?", "said": { "phase": "did", "mark": "think", "title": "", "order": 4, "line": line } })];
     }
 
     /// Makes `bot` say `text` in `group` now (ms), and ends its turn.

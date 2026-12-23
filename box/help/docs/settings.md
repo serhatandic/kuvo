@@ -22,7 +22,7 @@ Each computer keeps its own. Pick the computer in the sidebar, then a tab:
 
 - **Overview**: the computer and the version of Kuvo it runs.
 - **Accounts**: the coding agents' sign-ins.
-- **Agents**: **Models** (what new sessions start with) and **Conversations**.
+- **Agents**: **Models** (what new sessions start with) and **Conversations** (when long ones are summarized, and whether agents suggest bots).
 - **Permissions**: what agents may do without asking.
 - **Projects**: **Git** (branch names, commit and pull request instructions) and **New Projects** (where projects your bots make go).
 - **Browser** and **Vault**.

@@ -268,7 +268,7 @@ fn look(root: &Path, id: &str, old: Option<Kept>, cache: &mut Cache) -> Option<S
             return None;
         }
         // (Its header is gone or another's, but what was said in it isn't: not deleted, unread.)
-        Ok(None) if [TRANSCRIPT, "messages.json", "session.json"].iter().any(|name| std::fs::symlink_metadata(folder.join(name)).is_ok()) => {
+        Ok(None) if super::has_files(&folder) => {
             cache.retry.insert(id.to_owned());
             if old.is_some() {
                 cache.listing = None;
