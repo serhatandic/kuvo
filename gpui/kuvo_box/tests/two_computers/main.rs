@@ -487,10 +487,10 @@ fn a_bot_on_b_shows_working_in_the_app_on_a_while_its_turn_runs_and_idle_after_w
     });
 }
 
-/// B's bot at work in a session on A (one it started there): B counts it, and tells your other
-/// computers so, though nothing on B's own list changed.
+/// A session of B's bot at work on A (one it started there): B counts it, and tells your other
+/// computers so, though nothing on B's own list changed. The bot itself does nothing: it rests.
 #[test]
-fn a_bot_on_b_at_work_on_a_shows_working_in_the_app_on_a_and_idle_after() {
+fn a_bot_on_b_with_a_session_at_work_on_a_shows_one_at_work_in_the_app_on_a_and_rests() {
     use kuvo_box::areas::BotState as State;
     let two = TwoComputers::start();
     let (id, session, there) = ("bot_vpsmanager2", "ses_botvpsmanager2", "ses_hardenonA");
@@ -500,15 +500,18 @@ fn a_bot_on_b_at_work_on_a_shows_working_in_the_app_on_a_and_idle_after() {
     let mut watched = watched_on_a(&two, id, there);
 
     let on_b = two.on_b();
+    let working_on_b = || on_b.bots_said().ok()?.bots.into_iter().find(|bot| bot.id == id).map(|bot| bot.now.working);
     start_turn(&two.app(), there, "harden this one");
-    until("B to say its bot is at work", Duration::from_secs(30), || (state_on_b(&on_b, id) == Some(State::Working)).then_some(()));
-    until("A's list of bots to show B's bot at work", SHOWS_WITHIN, || {
+    until("B to count its bot's session at work", Duration::from_secs(30), || (working_on_b() == Some(1)).then_some(()));
+    until("A's list of bots to show one of B's bot's at work", SHOWS_WITHIN, || {
         watched.take(id, there);
-        watched.working().then_some(())
+        watched.bot.as_ref().is_some_and(|now| now.working == 1).then_some(())
     });
+    assert_eq!(watched.bot.as_ref().map(|now| now.state), Some(State::Idle), "the bot itself rests");
+    assert_eq!(state_on_b(&on_b, id), Some(State::Idle));
 
     two.agents("A", "agents.go", json!(["a-hardened"]));
-    until("B to say its bot's work ended", Duration::from_secs(30), || state_on_b(&on_b, id).filter(|state| !matches!(state, State::Working | State::Thinking)));
+    until("B to say its bot's work ended", Duration::from_secs(30), || (working_on_b() == Some(0)).then_some(()));
     until("A's list of bots to show B's bot no longer at work", SHOWS_WITHIN, || {
         watched.take(id, there);
         watched.bot.as_ref().is_some_and(|now| matches!(now.state, State::Idle | State::Done) && now.working == 0).then_some(())

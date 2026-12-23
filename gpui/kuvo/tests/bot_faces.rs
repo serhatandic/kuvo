@@ -528,6 +528,51 @@ fn every_live_state_can_interrupt_done(cx: &mut TestAppContext) {
     assert_eq!(drawn(cx, bot), Some(State::Idle));
 }
 
+/// With only its sessions at work a bot's face rests, in the wide list, the compact one and its
+/// conversation's title, and its row says "1 at work" with the green mark. A session that needs you
+/// shows on the bot.
+#[gpui::test]
+fn a_bots_face_rests_while_only_its_sessions_work(cx: &mut TestAppContext) {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!("../../../box/test/fixtures/bot-states.json")).unwrap();
+    let said = |name: &str| {
+        vectors["cases"].as_array().unwrap().iter().find(|case| case["name"].as_str().unwrap().starts_with(name)).unwrap()["expect"]["now"].clone()
+    };
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    for bot in ["bot_mira", "bot_inbox", "bot_docs", "bot_wren", "bot_scout"] {
+        stand_in.set_bot_now(bot, idle(NOW));
+    }
+    stand_in.set_bot_now("bot_release", said("only a session it started thinks"));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    assert_eq!(drawn(cx, "bot_release"), Some(State::Idle));
+    assert!(bounds(cx, "bot-line-bot_release-1 at work").is_some());
+    let (row, mark) = (bounds(cx, "bot-bot_release").unwrap(), bounds(cx, "bot-avatar-at-work").expect("the green mark"));
+    assert!(row.contains(&mark.center()));
+    click(cx, "bot-bot_release");
+    click(cx, "bot-chat");
+    assert!(bounds(cx, "bot-chat-title").is_some());
+    assert_eq!(drawn(cx, "bot_release"), Some(State::Idle), "nor in its conversation's title");
+
+    // Its own turn, then its session's question.
+    box_says(&stand_in, &workspace, cx, "bot_release", said("the bot thinks while a session"));
+    assert_eq!(drawn(cx, "bot_release"), Some(State::Thinking));
+    box_says(&stand_in, &workspace, cx, "bot_release", said("a session it started waits on you"));
+    assert_eq!(drawn(cx, "bot_release"), Some(State::NeedsYou));
+    assert!(bounds(cx, "bot-avatar-needs-you").is_some());
+
+    // Folded to faces: the same.
+    box_says(&stand_in, &workspace, cx, "bot_release", said("only a session it started thinks"));
+    run_for(cx, 2.);
+    let edge = bounds(cx, "sidebar-edge").unwrap().center();
+    cx.simulate_mouse_down(edge, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(edge - gpui::point(px(210.), px(0.)), gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(edge - gpui::point(px(210.), px(0.)), gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(bounds(cx, "bot-avatar-bot:bot_release").is_some());
+    assert_eq!(drawn(cx, "bot_release"), Some(State::Idle));
+    assert!(bounds(cx, "bot-avatar-at-work").is_some());
+}
+
 #[gpui::test]
 fn a_woken_face_follows_a_fast_display(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

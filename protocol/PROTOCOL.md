@@ -1182,12 +1182,17 @@ counts nothing itself. The feeds list the latest that ended (60 sessions, 100 su
 to (`work.finished.pages`: `kuvo/work/background/<session>/finished`, `kuvo/work/subagents/<session>/done`). A session on a computer that can't be reached is in
 `activity.lastSeenSessions`, never in `finished`: draw it as away, with `activity.awayWords`.
 
-- A bot's `state` is the first of these that holds: `needsYou`; `thinking`; `working`; `blocked`
+- A bot's `state` is what the bot itself does, which its face acts out; its sessions' and
+  subagents' work is only counted (`working`: "1 at work" and the green mark). It's the first of
+  these that holds: `needsYou` (it or a session of its waits on you); `thinking` and `working` (its
+  own conversation's turn); `blocked` with nothing at work
   (its own conversation's last turn stopped on an error or a limit, not seen and not run since; a
   session it started that failed is no news of the bot's: its own row says it); `done` (a turn
   ended well that you haven't seen);
-  `asleep`; `idle`. Vectors: `box/test/fixtures/bot-states.json`. `longWork` beside `done`: the
-  work it ended took ten minutes or more, as this box saw it.
+  `asleep`; `idle`. So `working` may be above 0 with any of the last three: whether anything of a
+  bot is at work is `working`, never `state`. A box from before this said its sessions' work as
+  the bot's `state`. Vectors: `box/test/fixtures/bot-states.json`. `longWork` beside `done`: the
+  bot's own work it ended took ten minutes or more, as this box saw it.
 - A bot shows offline while its computer's `reach` is `away`: that's the client's to show. Seen
   (`POST kuvo/bots/<id>/seen`) clears `done` and `blocked` on every client.
 

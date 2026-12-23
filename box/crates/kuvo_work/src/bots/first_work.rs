@@ -21,7 +21,8 @@ pub(super) fn said(described: &Map<String, Value>, now: &Now, ended: Option<&str
     let stopped = |words: &str| Some(json!({ "state": "stopped", "words": words }));
     match (now.state, now.counts.blocked_by) {
         (State::NeedsYou, _) => stopped("Created. It needs something from you: its chat says what."),
-        (State::Working | State::Thinking, _) => Some(json!({ "state": "working", "words": "Created. It’s on its first work." })),
+        // (A session it started on it counts: what it has said so far isn't the result yet.)
+        _ if now.counts.working > 0 => Some(json!({ "state": "working", "words": "Created. It’s on its first work." })),
         (State::Blocked, Some(BlockedBy::Limit)) => stopped("Created, but its model is at a usage limit. Its chat says when it goes on."),
         (State::Blocked, _) => stopped("Created, but its first work stopped. Its chat says why."),
         _ => ended.map(done).or_else(|| {
@@ -64,7 +65,7 @@ mod tests {
     fn a_new_bots_card_says_how_its_first_work_goes_and_keeps_what_came_of_it() {
         let made = json!({ "created": "2026-10-21T09:00:00Z", "firstWork": {} });
         let at = "2026-10-21T09:01:00Z".parse::<jiff::Timestamp>().unwrap().as_millisecond();
-        let now = |state, blocked_by| Now { counts: Counts { blocked_by, ..Counts::default() }, state, since: at, long_work: None };
+        let now = |state, blocked_by| Now { counts: Counts { working: u64::from(state == State::Working), blocked_by, ..Counts::default() }, state, since: at, long_work: None };
         let says = |described: &Value, state, by, ended: Option<&str>, at| said(described.as_object().unwrap(), &now(state, by), ended, at)
             .map(|first| (first["state"].as_str().unwrap().to_owned(), first["words"].as_str().unwrap().to_owned(), first["result"].as_str().map(str::to_owned)));
         let state = |described: &Value, state, by, ended, at| says(described, state, by, ended, at).map(|(state, ..)| state);
@@ -72,6 +73,8 @@ mod tests {
         assert_eq!(state(&made, State::Idle, None, None, at).as_deref(), Some("working"), "just made");
         assert_eq!(says(&made, State::Idle, None, None, at + STARTING), None, "nothing's known of it: the card says only that it's created");
         assert_eq!(state(&made, State::Working, None, None, at).as_deref(), Some("working"));
+        let handed_on = Now { counts: Counts { working: 1, ..Counts::default() }, ..now(State::Done, None) };
+        assert_eq!(said(made.as_object().unwrap(), &handed_on, Some("I started a session for it."), at).unwrap()["state"], "working", "a session it started is on it");
         assert_eq!(state(&made, State::NeedsYou, None, None, at).as_deref(), Some("stopped"));
         let limit = says(&made, State::Blocked, Some(BlockedBy::Limit), Some("Half a"), at).unwrap();
         assert!(limit.1.contains("usage limit") && limit.2.is_none(), "{limit:?}");

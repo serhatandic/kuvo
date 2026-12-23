@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder as _, px, relative,
 };
-use kuvo_box::areas::{Account, BotState, Waiting, Card, CardLine, CardResets, CardTone, CardWord, Level, RailItem, RingPinOutcome, UsageSnapshot};
+use kuvo_box::areas::{Account, BotNow, BotState, Waiting, Card, CardLine, CardResets, CardTone, CardWord, Level, RailItem, RingPinOutcome, UsageSnapshot};
 use kuvo_box::error::Offered;
 use kuvo_box::{BoxClient, Refusal, follow::Followed};
 use kuvo_ui::{
@@ -284,8 +284,10 @@ fn area_dot(workspace: &Workspace, waiting: &Waiting, area: Area, cx: &App) -> O
             waiting.bots > 0,
             workspace.area_view(Area::Bots).is_some_and(|view| {
                 let crate::areas::Reading::Ready(bots) = view.read(cx).bots() else { return false };
-                bots.bots.iter().any(|bot| bot.now.state == BotState::Done)
-                    || bots.elsewhere.iter().any(|bot| bot.now.as_ref().is_some_and(|now| now.state == BotState::Done))
+                // (With anything of its at work, its row says that first.)
+                let replied = |now: &BotNow| now.state == BotState::Done && now.working == 0;
+                bots.bots.iter().any(|bot| replied(&bot.now))
+                    || bots.elsewhere.iter().any(|bot| bot.now.as_ref().is_some_and(replied))
                     || bots.groups.iter().any(|group| group.unread)
             }),
         ),

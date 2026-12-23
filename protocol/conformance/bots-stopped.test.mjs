@@ -170,6 +170,21 @@ test("another computer shows a bot as stopped only as its own computer does, and
     await until(async () => idleAfterFailure(await there()), told("Lab didn't show Far idle"), 60000, 250);
   }
 
+  // Only that session at work: one at work, here and there, and the bot itself rests. (A box from
+  // before that says the session's work as the bot's.)
+  studio.agents.script("Fix the build", [said("On it."), { until: "work-goes-on" }, said("Fixed.")]);
+  assert.equal((await send(work, "Fix the build")).status, 200);
+  try {
+    const one = now => now?.working === 1 && (!leadIsThis || now.state === "idle");
+    await until(async () => one(await here()), told("Studio didn't show Far resting with one at work"), 30000, 100);
+    await until(async () => one(await there()), told("Lab didn't show Far resting with one at work"), 60000, 250);
+    const row = await listed();
+    assert.deepEqual([row.line?.words, row.mark], ["1 at work · Studio", { kind: "atWork", words: "At work" }], JSON.stringify(row));
+  } finally {
+    studio.agents.go("work-goes-on");
+  }
+  await until(async () => (await here())?.working === 0 && (await there())?.working === 0, told("Its session's work never ended"), 60000, 250);
+
   // Its own conversation at work: at work here and there, whatever Studio's box ranks first.
   studio.agents.script("Keep at it", [said("On it."), { until: "far-goes-on" }, said("Done.")]);
   assert.equal((await send(own, "Keep at it")).status, 200);

@@ -8,7 +8,8 @@
 //! by the id). Pointing at a bot's row, or reaching it with the keyboard, wakes its calm motion
 //! ([`wakes`]).
 //!
-//! What a bot is doing is the box's (`bots.now.state`); a client only adds offline, when the bot's
+//! What a bot itself is doing is the box's (`bots.now.state`; the work of its sessions is the row's
+//! words and mark to say, never the face's); a client only adds offline, when the bot's
 //! computer can't be reached. A state the box says is handed here ([`tell`]) as it's heard: a
 //! creature that's on screen then plays the change; one first drawn later starts settled in it,
 //! so nothing replays as a list scrolls, the app starts or a client reconnects.
