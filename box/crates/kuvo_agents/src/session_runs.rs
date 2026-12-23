@@ -283,6 +283,8 @@ const MISSES: u32 = 3;
 struct Live {
     // Retain the rental's shared lock across preparation, retries and the running turn.
     _rental: Option<Arc<std::fs::File>>,
+    /// Its folder isn't put away while it runs.
+    _inside: Option<Arc<kuvo_store::folders::Inside>>,
     turn: RunningTurn,
     id: String,
     directory: PathBuf,
@@ -442,6 +444,7 @@ pub struct SessionRuns {
     said_before: u64,
     turn_ends: crate::sequence::NotedEnds,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
+    folders: Arc<std::sync::OnceLock<kuvo_store::folders::Folders>>,
 }
 
 impl SessionRuns {
@@ -577,10 +580,12 @@ impl SessionRuns {
         });
         let restoring = Arc::new(watch::channel(update::expected_asks(&update, &store)).0);
         let line_gate = Arc::new(std::sync::OnceLock::new());
+        let folders = Arc::new(std::sync::OnceLock::new());
         let service = Service {
             computer,
             limits,
             line_gate: line_gate.clone(),
+            folders: folders.clone(),
             idle_close: idle_close(),
             restoring: restoring.clone(),
             agents: agents.clone(),
@@ -612,12 +617,19 @@ impl SessionRuns {
             said_before,
             turn_ends,
             line_gate,
+            folders,
         }
     }
 
     /// The box's word on what a line may start by itself, attached once the box has its queues.
     pub fn use_line_gate(&self, gate: LineGate) {
         let _ = self.line_gate.set(gate);
+    }
+
+    /// Who works in which folder here: a turn enters its own before it starts, which brings back a
+    /// worktree that was put away, and keeps it until it ends.
+    pub fn use_folders(&self, folders: kuvo_store::folders::Folders) {
+        let _ = self.folders.set(folders);
     }
 
     /// The box's answer to a line that asked: its next message goes (`goes`), or waits. False if
@@ -1558,6 +1570,7 @@ struct Service {
     idle_close: Duration,
     limits: Arc<dyn crate::PlanLimits>,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
+    folders: Arc<std::sync::OnceLock<kuvo_store::folders::Folders>>,
     agents: ResidentAgents,
     store: SessionStore,
     asks: LiveAsks,
@@ -1912,6 +1925,17 @@ impl Service {
         self.park(state, &session, Command::Stopped { session: session.clone() });
         state.conversation(&session).stopped_ahead = true;
         let _ = reply.send(Ok(self.interrupt(state, &session, false).await));
+    }
+
+    /// In the session's folder, to put files back in it: its worktree comes back first where it was
+    /// put away, and stays until this is dropped.
+    async fn inside(&self, session: &str) -> io::Result<Option<kuvo_store::folders::Inside>> {
+        let Some(folders) = self.folders.get() else { return Ok(None) };
+        let header = self.store.read(session).await?;
+        match header.as_ref().and_then(|header| header.directory()) {
+            Some(directory) => folders.enter(std::path::Path::new(directory)).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     /// `session` and its side chats retired together, if `sides` are all it has, none of them is
@@ -2270,21 +2294,22 @@ impl Service {
                     )));
                 } else {
                     conversation.doing = Doing::Files;
-                    let store = self.store.clone();
+                    let service = self.clone();
                     state.files.spawn(async move {
                         let operation = if message.is_some() {
                             FileOperation::Staged
                         } else {
                             FileOperation::Cleared
                         };
-                        let result = if let Some(message) = message {
-                            store.stage_revert(&session, &message).await
-                        } else {
-                            store
-                                .clear_revert(&session)
-                                .await
-                                .map(|_| serde_json::json!({}))
-                        };
+                        let result = async {
+                            let _inside = service.inside(&session).await?;
+                            if let Some(message) = message {
+                                service.store.stage_revert(&session, &message).await
+                            } else {
+                                service.store.clear_revert(&session).await.map(|_| serde_json::json!({}))
+                            }
+                        }
+                        .await;
                         (session, operation, result, reply)
                     });
                 }
@@ -2430,6 +2455,7 @@ impl Service {
                         for entry in service.agents.roster().all() {
                             entry.agent.close_thread(&session).await?;
                         }
+                        let _inside = service.inside(&session).await?;
                         service
                             .store
                             .edit_resend(
@@ -3137,7 +3163,7 @@ impl Service {
     async fn begin(
         &self,
         session: &str,
-        input: TurnInput,
+        mut input: TurnInput,
         mut policy: Policy,
         remembered: watch::Sender<Vec<Allowance>>,
         note: Option<crate::inbox::RowDetails>,
@@ -3180,11 +3206,24 @@ impl Service {
             input.kind,
             TurnKind::Recover { .. } | TurnKind::AgentStarted
         );
+        let (inside, not_back) = match self.folders.get() {
+            Some(folders) => match folders.enter(&directory).await {
+                Ok(inside) => (Some(Arc::new(inside)), None),
+                Err(error) => (None, Some(error.to_string())),
+            },
+            None => (None, None),
+        };
+        if fresh && inside.is_some() {
+            // (Its worktree can have come back just now, with something to say about it.)
+            input.instructions = line::with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
+        }
         let folder_here = tokio::fs::metadata(&directory)
             .await
             .is_ok_and(|found| found.is_dir());
         let turned_away = if !fresh {
             None
+        } else if let Some(why) = not_back {
+            Some(("folder", ErrorKind::NotFound, why))
         } else if !folder_here {
             Some((
                 "folder",
@@ -3409,6 +3448,7 @@ impl Service {
         );
         Ok(Live {
             _rental: rental,
+            _inside: inside,
             turn,
             id,
             directory,

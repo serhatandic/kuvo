@@ -650,6 +650,9 @@ pub trait AgentSessionSource: Send + Sync {
     /// What the agents' line asks before it goes on by itself after a turn (`LineGate`).
     fn use_line_gate(&self, _gate: LineGate) {}
 
+    /// Where each turn enters its folder before it starts, and is until it ends.
+    fn use_folders(&self, _folders: kuvo_store::folders::Folders) {}
+
     /// The answer to a line that asked: its next message goes (`goes`), or waits. False if it
     /// doesn't wait for one (any more).
     fn go_on<'a>(&'a self, _id: &'a str, _goes: bool) -> AgentCall<'a, bool> {
@@ -819,6 +822,7 @@ impl crate::Engine {
     pub fn with_agent_sessions(self, source: Arc<dyn AgentSessionSource>) -> Self {
         let events = source.events();
         let lines = source.line_changes();
+        source.use_folders(self.folders.clone());
         let _ = self.queues.agents.set(source.clone());
         let _ = self.agent_sessions.0.set(source.clone());
         if let Some(events) = events {

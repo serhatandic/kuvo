@@ -1473,6 +1473,10 @@ What a client must know that the routes don't say.
   it from concurrent section calls. Sections retain their own IDs for row changes, and a
   `timedOut` section has no usable controls. A client without streaming reads again after
   `retryAfter` milliseconds. A cached tab from an unreachable computer is read-only.
+  With `settings.room`, Storage is one page: a meter (`whole`, `parts`), then what can go. A row
+  may be `measuring` (its size isn't known yet, or not all of it), in a `state` (`going`, `done`),
+  or open a list to `pick` several from, whose items say `can` or why not. A form's choices may
+  have an `aside`, a `note` and their own `submit` words.
   Accounts' actions specify placement (button or menu); sign-in sheet actions carry
   `accountAction` (kind, side, account, name, label, sheetTitle), and other actions use the normal
   section action route. `busyWords` are the words while the action runs. An install may return
@@ -1509,8 +1513,17 @@ What a client must know that the routes don't say.
 - **Git.** A repository's own settings never start a program when the box runs git there. Every
   client asks the box a folder is on, and no client runs git for it. A discard sends the `stamp` from
   `kuvo/git/files`, and is refused (`409`) if the file changed since. New files go to the Trash.
-- **Worktrees.** A worktree goes when its last session is archived or deleted and no agent works
-  there. Uncommitted work is saved first, and the worktree is listed as `restorable`.
+- **Worktrees.** Kuvo puts away worktrees it made: by itself after 14 days without a session or a
+  change to a file (after a day, longest unused first, while the disk is almost full), when the
+  last session in one is archived, or when Storage is asked to. What only that folder has is kept
+  first: commits, staged and unstaged changes and new files in the project's repository under
+  `refs/kuvo/worktrees/`, and what Git ignores in `box/put-away/`, but not installed packages and
+  build output. It's then listed as `restorable`. One that's in use, or holds something that can't
+  be kept, stays, and the Storage page says why. It comes back by itself, for every session in it,
+  as soon as something needs its files: a message, a terminal, Changes, Undo, opening a file.
+  Looking doesn't bring it back: `kuvo/file` and `kuvo/file/info` answer from what was kept, and
+  `kuvo/file/info` with `open=1` is asked before a file is opened in another program. Deleting its
+  last session deletes what was kept, never a branch.
 - **Bots on another computer** (`bots.held`). Any box takes a change to a bot that lives elsewhere
   (`202 {held}`), and delivers it by id, once. Each field carries its age, so no box reads another's
   clock, and a field changed there since is never overwritten by an older one.

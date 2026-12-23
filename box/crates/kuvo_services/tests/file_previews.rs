@@ -44,6 +44,7 @@ impl Box {
             home: folder.path().to_owned(),
             box_home: folder.path().join("box"),
             platform,
+            worktrees: None,
         };
         let mut registry = Registry::new();
         register_files(&mut registry, &places);

@@ -66,6 +66,7 @@ timers! {
     WakesFollow => "wakes.follow",
     ApprovalGrace => "approval.grace",
     ApprovalRetry => "approval.retry",
+    WorktreesMakeRoom => "worktrees.make-room",
     PeerCopyHeartbeat => "peers.copy-heartbeat",
     PeerMoveExpiry => "peers.move-expiry",
     PeerMoveAnnounce => "peers.move-announce",

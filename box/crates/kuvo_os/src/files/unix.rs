@@ -598,6 +598,21 @@ pub fn libuv_words(error: &std::io::Error) -> Option<&'static str> {
     })
 }
 
+/// Whether the disk `path` is on tells `a` and `A` apart. (Not known: as if it didn't, so what may be
+/// the same counts as the same.)
+#[cfg(target_os = "macos")]
+pub fn capitals_matter(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let there = path.ancestors().find(|at| at.exists()).unwrap_or(Path::new("/"));
+    let Ok(name) = std::ffi::CString::new(there.as_os_str().as_bytes()) else { return false };
+    // SAFETY: a path that ends in a null byte, only read.
+    unsafe { libc::pathconf(name.as_ptr(), libc::_PC_CASE_SENSITIVE) == 1 }
+}
+#[cfg(not(target_os = "macos"))]
+pub fn capitals_matter(_: &Path) -> bool {
+    true
+}
+
 pub fn disk_space(folder: &Path) -> io::Result<super::DiskSpace> {
     let stats = rustix::fs::statvfs(folder)?;
     let unit = if stats.f_frsize > 0 {

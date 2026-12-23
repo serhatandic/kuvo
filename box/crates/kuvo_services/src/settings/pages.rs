@@ -249,14 +249,11 @@ pub async fn act(
     if section == Section::Archived {
         return archived::act(ctx, row, action).await;
     }
-    if section == Section::Worktrees {
-        return worktrees::act(ctx, row, action).await;
-    }
     if section == Section::Computer {
         return computer::act(ctx, row, action).await;
     }
     if section == Section::Storage {
-        return storage::act(ctx, row, action).await;
+        return storage::act(ctx, row, action, _values).await;
     }
     if section == Section::Skills {
         return skills::act(ctx, row, action, _values).await;

@@ -7,6 +7,7 @@ mod follow;
 mod list;
 pub(crate) mod projects;
 mod pulls;
+mod put_away;
 mod session_branch;
 pub use session_branch::{SessionBranch, SessionGit, session_branch};
 mod removal;
@@ -17,7 +18,8 @@ pub mod safe;
 mod trees;
 mod where_trees;
 pub(crate) mod worktrees;
-pub use worktrees::{Git as WorktreeGit, first_commit};
+pub(crate) use worktrees::auto::{Stands, almost_full};
+pub use worktrees::{Git as WorktreeGit, Owner as Worktrees, first_commit};
 
 use std::path::PathBuf;
 
@@ -62,8 +64,9 @@ pub fn register(
     account: PathBuf,
     peers: kuvo_peers::setup_lists::Reader,
     calls: kuvo_peers::memory_read::Handle,
+    worktrees: Worktrees,
 ) -> Removal {
-    worktrees::register(registry, box_home.clone(), engine.clone());
+    worktrees::register(registry, worktrees, &account);
     let preview_home = box_home.clone();
     let preview_engine = engine.clone();
     let previews = where_trees::Cache::default();
@@ -126,7 +129,7 @@ pub fn register(
             Ok(RouteReply::json_as_kept::<200>(json!({"project": project})))
         }
     });
-    routes::register(registry, box_home.clone(), is_mac);
+    routes::register(registry, box_home.clone(), is_mac, engine.folders());
     let linked = LinkedTrees::default();
     let removal = Removal::new(box_home.clone(), account, engine, linked.clone(), peers, calls);
     removal.register(registry);
