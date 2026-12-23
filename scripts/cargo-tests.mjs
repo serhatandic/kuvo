@@ -194,9 +194,15 @@ async function main(lane, args) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
-  const flags = args.slice(1, args.includes("--") ? args.indexOf("--") : undefined);
-  // With no target selection Cargo can run rustdoc, which compiles code
-  // during execution. Leave it, explicit runners and cross builds alone.
+  let flags = args.slice(1, args.includes("--") ? args.indexOf("--") : undefined);
+  // With no target selection Cargo runs rustdoc too, which compiles as it runs, so the whole test
+  // run would stay in the build lane. Nothing here has doc tests: take the tests, and run them
+  // outside it. An explicit --doc, runner or cross build is left alone.
+  const selects = arg => /^--(lib|bins?|tests?|examples?|benches|bench|all-targets|doc)(=|$)/.test(arg);
+  if (args[0] === "test" && !flags.some(selects)) {
+    args = ["test", "--tests", ...args.slice(1)];
+    flags = ["--tests", ...flags];
+  }
   const host = spawnSync("rustc", ["-vV"], { encoding: "utf8" }).stdout?.match(/^host: (.+)$/m)?.[1];
   const runner = host && "CARGO_TARGET_" + host.replaceAll("-", "_").toUpperCase() + "_RUNNER";
   if (!runner || env[runner] || customRunner() || env.CARGO_BUILD_TARGET ||
