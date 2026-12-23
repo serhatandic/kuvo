@@ -2830,6 +2830,90 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
 }
 
 #[tokio::test]
+async fn an_unreadable_conversation_is_distinct_from_an_absent_one() {
+    time::timeout(Duration::from_secs(60), async {
+        let home = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        let _relay = run_relay(listener);
+        fixture(home.path(), &url, 1, Some(2));
+        fixture(other.path(), &url, 2, Some(1));
+        write(home.path(), "run/lists/sessions.json", json!({
+            "epoch":"here","seq":1,"floor":0,"gone":{},"projects":{},"sessions":{},
+        }));
+        seed_read_session(home.path(), "ses_readable", None, "/scratch", None);
+        write(home.path(), "agents/sessions/ses_unreadable/session.json", json!("broken"));
+        let path = home.path().join("data/opencode");
+        fs::create_dir_all(&path).unwrap();
+        let db = rusqlite::Connection::open(path.join("opencode.db")).unwrap();
+        db.execute_batch(include_str!("../../../test/fixtures/rehome/engine-2.2.6.sql")).unwrap();
+        db.execute_batch("INSERT INTO session_v2 (id, project_id, slug, directory, title, version, time_created, time_updated)
+            VALUES ('ses_oldbroken', '@ROOT@', 'broken', x'ff', 'Broken', '2.2.6', 10, 20)").unwrap();
+        drop(db);
+        write(other.path(), "run/lists/sessions.json", json!({
+            "epoch":"other","seq":1,"floor":0,"gone":{},"projects":{},"sessions":{},
+        }));
+        seed_read_session(other.path(), "ses_other", None, "/scratch", None);
+        let (_child, record) = start(home.path()).await;
+        let (status, mut rows) = request_start(&record, "GET", "kuvo/setup/sessions/list/events", None, false).await;
+        assert_eq!(status, 200);
+        loop {
+            let line = next_line(&mut rows).await;
+            if line["sessions"]["ses_readable"].is_object() && line.get("pending").is_none() {
+                break;
+            }
+        }
+        let key = encode(&public(1));
+        for id in ["ses_unreadable", "ses_oldbroken"] {
+            write(other.path(), &format!("run/peers/{key}/conversations/{id}.json"),
+                json!({"at":system_clock(),"data":[{"id":"msg_kept"}]}));
+        }
+        let (_second, app) = start(other.path()).await;
+        let (status, mut rows) = request_start(&app, "GET", "kuvo/setup/sessions/list/events", None, true).await;
+        assert_eq!(status, 200);
+        loop {
+            let line = next_line(&mut rows).await;
+            if line["sessions"]["ses_other"].is_object() && line["sessions"]["ses_readable"]["on"]["id"] == key
+                && line.get("pending").is_none() { break; }
+        }
+        for (id, expected) in [("ses_absent", 404), ("ses_unreadable", 503), ("ses_oldbroken", 503)] {
+            for path in [
+                format!("kuvo/sessions/{id}/location"),
+                format!("kuvo/sessions/{id}/open"),
+            ] {
+                let (code, reply) = request(&record, "GET", &path, None, true).await;
+                assert_eq!(code, expected, "{path}: {reply}");
+            }
+            for path in [
+                format!("kuvo/peer-session/{key}/{id}/location"),
+                format!("kuvo/peer-session/{key}/{id}/session"),
+                format!("kuvo/peer-session/{key}/{id}/messages?cursor=msg_before"),
+                format!("kuvo/sessions/{id}/location?computer={key}"),
+            ] {
+                let (code, reply) = request(&app, "GET", &path, None, true).await;
+                assert_eq!(code, expected, "{path}: {reply}");
+            }
+            // A 503 from the owner keeps the newest page available as a last copy.
+            // Only a confirmed 404 lets the reader discard it.
+            for path in [
+                format!("kuvo/peer-session/{key}/{id}/messages"),
+                format!("kuvo/sessions/{id}/open?computer={key}"),
+            ] {
+                let (code, reply) = request(&app, "GET", &path, None, true).await;
+                if expected == 404 {
+                    assert_eq!(code, 404, "{path}: {reply}");
+                } else {
+                    assert_eq!(code, 200, "{path}: {reply}");
+                    assert_eq!(reply["away"]["computer"]["id"], key, "{path}: {reply}");
+                    assert_eq!(reply["data"], json!([{"id":"msg_kept"}]));
+                }
+            }
+        }
+    }).await.expect("the local inventory was read");
+}
+
+#[tokio::test]
 async fn a_restarting_release_keeps_its_session_actions_and_cannot_be_chosen_for_a_start() {
     // (As a TypeScript computer says it: its setup update's state.)
     a_restarting_peer(json!({"fleetUpdate":{"state":"ready"}}), true).await;
@@ -2905,8 +2989,8 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
 
         let (status, mut rows) = request_start(&record, "GET", "kuvo/setup/sessions/list/events", None, false).await;
         assert_eq!(status, 200);
-        let first = next_line(&mut rows).await;
-        assert_eq!(first["sessions"][SESSION]["on"], json!({
+        let mut sidebar = next_line(&mut rows).await;
+        assert_eq!(sidebar["sessions"][SESSION]["on"], json!({
             "id":key,"name":"Computer 6","away":false,"updating":true,"actions":["open","manage"],
         }));
 
@@ -2938,6 +3022,11 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
         let (status, announced) = request(&record, "GET", &location("ses_onlyAnnouncement"), None, false).await;
         assert_eq!(status, 200);
         assert_eq!(announced["on"]["id"], key);
+        // The saved list can lack conversations made since the checkpoint. Wait for
+        // the title that only the live read has before checking a negative lookup.
+        while sidebar["sessions"]["ses_here"]["title"] != "Conversation" || sidebar.get("pending").is_some() {
+            sidebar = next_line(&mut rows).await;
+        }
         // The box reads the agents' store without starting a runtime. An ID
         // that neither computer owns is absent, not waiting for an engine.
         assert_eq!(request(&record, "GET", &location("ses_absent"), None, false).await, (404, json!({
