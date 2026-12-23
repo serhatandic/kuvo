@@ -119,13 +119,7 @@ fn from_here(ctx: &Context) -> bool {
 
 pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
     if at["id"] == "keep-awake" {
-        // (A switch, or where the Mac has a battery, one of three.)
-        let given = match value.as_bool() {
-            Some(on) => json!({ "keepsAwake": on }),
-            None => computer::AWAKE.iter().find(|(id, ..)| value == id)
-                .map(|(_, _, on, battery)| if *on { json!({ "keepsAwake": on, "awakeOnBattery": battery }) } else { json!({ "keepsAwake": on }) })
-                .ok_or_else(|| bad("Pick one of its choices."))?,
-        };
+        let given = computer::awake_given(value).ok_or_else(|| bad("Pick one of its choices."))?;
         ctx.ask(Method::PATCH, "kuvo/work/settings", Some(given)).await?;
         return Ok(());
     }
@@ -151,6 +145,9 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
     Ok(())
 }
 pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
+    if at["id"] == "before" {
+        return everywhere::seen(ctx).await;
+    }
     if let (Some(row), Some(asked)) = (at["id"].as_str(), action["id"].as_str())
         && let Some(id) = asked.strip_prefix("open-")
         && row.strip_prefix("allows-") == Some(id)

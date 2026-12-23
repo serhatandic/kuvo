@@ -68,6 +68,16 @@ pub fn no_agent(catalog: &Value) -> Option<NoAgent> {
     Some(if shown().all(missing) { NoAgent::NotInstalled } else { NoAgent::SignedOut })
 }
 
+/// What picking `value` on the row that keeps it awake (`awake`) sets; none for what it doesn't offer.
+pub fn awake_given(value: &Value) -> Option<Value> {
+    // (A switch, or where the Mac has a battery, one of three.)
+    match value.as_bool() {
+        Some(on) => Some(json!({ "keepsAwake": on })),
+        None => AWAKE.iter().find(|(id, ..)| value == id)
+            .map(|(_, _, on, battery)| if *on { json!({ "keepsAwake": on, "awakeOnBattery": battery }) } else { json!({ "keepsAwake": on }) }),
+    }
+}
+
 /// The page.
 pub fn page(computer: &Computer) -> Value {
     let where_ = in_words(computer.title);
@@ -117,7 +127,7 @@ fn storage(computer: &Computer) -> Value {
 pub const AWAKE: [(&str, &str, bool, bool); 3] = [("never", "Off", false, false), ("plugged-in", "When plugged in", true, false), ("always", "Always", true, true)];
 
 /// A Mac's: a switch, or where it has a battery, a choice. Nothing where Kuvo doesn't keep it awake.
-fn awake(work: Option<&Value>) -> Option<Value> {
+pub fn awake(work: Option<&Value>) -> Option<Value> {
     let mut row = json!({ "id": "keep-awake", "title": "Keep awake while agents work", "keywords": ["sleep", "battery"] });
     let Some(work) = work else {
         row["kind"] = json!("status");
@@ -142,7 +152,8 @@ fn awake(work: Option<&Value>) -> Option<Value> {
     Some(row)
 }
 
-fn others(may: Result<bool, ()>) -> Value {
+/// Whether your other computers may start work there (an error: it couldn't be read).
+pub fn others(may: Result<bool, ()>) -> Value {
     let mut row = json!({ "id": "other-computers", "title": "Your other computers can start work here" });
     match may {
         Ok(may) => {

@@ -1,7 +1,7 @@
 ---
 title: Settings
 description: What's in Settings, and Kuvo's keyboard shortcuts.
-updated: 2026-12-13
+updated: 2026-12-23
 ---
 
 Open **Settings** with ⌘, or the button at the foot of the rail. Its sidebar lists this app's own settings first, then your computers by name. The search finds settings in both.
@@ -12,20 +12,23 @@ Open **Settings** with ⌘, or the button at the foot of the rail. Its sidebar l
 
 This app's own, on this Mac, with what's the same on all your computers:
 
-- **Kuvo Account**, **General** (with **Clock**, the time zone wake-ups go by), **Appearance** (light, dark or automatic, and text size) and **Notifications** (including plan usage notices).
+- **Kuvo Account**, **General** (with **Clock**, the time zone wake-ups go by, and **Browser**, its search engine and whether Kuvo offers to save sign-ins), **Appearance** (light, dark or automatic, and text size) and **Notifications** (including plan usage notices).
 - **Keyboard**, **Privacy** and **Updates**.
-- **Agents**: instructions for every session, on all your computers.
+- **Agents**: instructions for every session, the model and agent new ones start with, branch names, commit and pull request instructions, and your subagents.
+- **Permissions**: what agents may do without asking.
+
+A choice changed on one computer counts on all of them. For a day, its row says which computer changed it and what it was, with **Undo**. Where a computer can't use what's chosen, the row says so and what happens there.
 
 ## A computer's settings
 
-Each computer keeps its own. Pick the computer in the sidebar, then a tab:
+Each computer keeps these for itself. Pick the computer in the sidebar, then a tab:
 
-- **Overview**: the computer and the version of Kuvo it runs.
+- **Overview**: the computer, the version of Kuvo it runs, whether it stays awake while agents work, and whether your other computers can start work there. The last two can be changed while it's away: they count once it's back.
 - **Accounts**: the coding agents' sign-ins.
-- **Agents**: **Models** (what new sessions start with) and **Conversations**.
-- **Permissions**: what agents may do without asking.
-- **Projects**: **Git** (branch names, commit and pull request instructions) and **New Projects** (where projects your bots make go).
-- **Browser** and **Vault**.
+- **Agents**: **Conversations** (when long ones are summarized).
+- **Permissions**: how much new sessions ask.
+- **Projects**: **New Projects** (where projects your bots make go).
+- **Vault**.
 - **Storage**: how much is free, what Kuvo takes, its worktrees and where new ones go, old sessions and downloads.
 - **Advanced**: removing Kuvo from the computer, and anything else.
 
@@ -33,9 +36,9 @@ MCP servers and skills are in **Marketplace › Integrations** and **Marketplace
 
 ## Permissions
 
-In **Permissions**, set what agents may do on this computer when they want to edit files, run commands, open web pages or work outside the project: allow it, ask first, or don't allow it. **Don't Allow** holds in every mode.
+In **Settings › Permissions**, set what agents may do on every computer when they want to edit files, run commands, open web pages or work outside the project: allow it, ask first, or don't allow it. **Don't Allow** holds in every mode.
 
-A session's mode menu changes how much it asks. **Full Access** works without asking. It's asked for once per computer, and turned off in **Permissions**.
+A session's mode menu changes how much it asks. **Full Access** works without asking. It's asked for once per computer. To choose what new sessions start in, open **Settings**, pick the computer, then **Permissions**.
 
 ## Keyboard shortcuts
 

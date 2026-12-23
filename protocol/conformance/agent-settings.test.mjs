@@ -98,7 +98,7 @@ test("a change on what's been read before, or one its control wouldn't take, cha
   assert.match(late.text, /changed since you read it\. Now:\n- branch-prefix: Branch prefix = "one\/"/);
   for (const [args, why] of [
     [{ page: "browser", row: "search-engine", value: "no-such-engine" }, /Pick one of its choices/],
-    [{ page: "browser", row: "tidies", value: "yes" }, /true or false/],
+    [{ page: "browser", row: "offers", value: "yes" }, /true or false/],
     [{ page: "git", row: "branch-prefix", value: "one/" }, /already so/],
     [{ page: "git", row: "no-such-row", value: "x", was: "x" }, /no row no-such-row/],
     [{ page: "no-such-page", row: "x", value: "x", was: "x" }, /no settings page/],

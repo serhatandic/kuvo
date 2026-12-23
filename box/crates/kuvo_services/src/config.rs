@@ -108,7 +108,9 @@ impl ConfigPaths {
         }
     }
     pub fn change_settings(&self, changes: &Value) -> SettingsChanged {
-        change_settings_file(changes, &self.config_file, &self.lock_file, &self.keys_named)
+        let changed = change_settings_file(changes, &self.config_file, &self.lock_file, &self.keys_named);
+        crate::setup_choices::look();
+        changed
     }
 }
 

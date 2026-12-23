@@ -464,10 +464,12 @@ impl SetupHandle {
         self.edit_fields(crate::SharedKind::SetupUsageDisplay, serde_json::Map::from_iter([(unit.to_owned(), value)]), based).await
     }
 
-    /// Changes what counts on every computer (`choices`), from this one. `202`: kept here until
-    /// the main computer has it.
-    pub async fn edit_choices(&self, fields: serde_json::Map<String, Value>) -> Result<(u16, Value), Refusal> {
-        self.edit_fields(crate::SharedKind::SetupChoices, fields, None).await
+    /// Makes one choice for every computer (`choices`), from this one. `202`: kept here until the
+    /// main computer has it.
+    pub async fn choose(&self, key: &str, value: Value) -> Result<(u16, Value), Refusal> {
+        let by = self.choices().map(|choices| choices.own).unwrap_or_default();
+        let choice = crate::choices::made(value, &by, jiff::Timestamp::now().as_millisecond());
+        self.edit_fields(crate::SharedKind::SetupChoices, serde_json::Map::from_iter([(key.to_owned(), choice)]), None).await
     }
 
     /// How an edit made here stands (`pending`, `committed`, …); none where there's no such edit.

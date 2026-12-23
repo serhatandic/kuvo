@@ -761,6 +761,10 @@ pub async fn run(
     });
     let setup_choices = tokio::spawn(kuvo_services::setup_choices::follow(
         kuvo_services::config::ConfigPaths::for_home(home, kind == ComputerKind::Mac),
+        Arc::new(kuvo_work::own_choices::OwnChoices {
+            work: kuvo_work::work::WorkSettings::new(home, &account, kind == ComputerKind::Mac),
+            approvals: kuvo_work::approval::Approvals::new(home, kind == ComputerKind::Mac),
+        }),
         setup.handle(),
     ));
     let places = kuvo_services::files::Places {

@@ -49,6 +49,9 @@ mod turn_steps;
 #[path = "shots/joined.rs"]
 mod joined;
 
+#[path = "shots/everywhere.rs"]
+mod everywhere;
+
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -158,9 +161,9 @@ fn ui1127_create_project_empty(workspace: &mut Workspace, window: &mut Window, c
     workspace.add_project(window, cx);
 }
 
-/// A computer's settings left at Browser, then Sessions, then the Settings button: back at Browser.
+/// A computer's settings left at Accounts, then Sessions, then the Settings button: back at Accounts.
 fn ui1127_settings_back(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.show_setting("box//browser", window, cx);
+    workspace.show_setting("box//accounts", window, cx);
     workspace.show_area(kuvo::area::Area::Sessions, window, cx);
     workspace.open_settings(window, cx);
 }
@@ -1116,7 +1119,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "import-page-details", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page_details) },
     Screen { slug: "import-zip", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_zip) },
     Screen { slug: "import-new-bot-link", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
-    Screen { slug: "import-settings-row", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     // New Bot's model picker open: its first row, the model the box starts a bot on (#5454).
     Screen { slug: "bot-new-model-picker", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
     // New Bot's model picked, at an effort of its own: the picker open on it, and the form after.
@@ -1353,12 +1355,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1129-agents", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
     Screen { slug: "settings1129-this-mac-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_overview) },
     Screen { slug: "settings1129-this-mac-accounts", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
-    Screen { slug: "settings1129-this-mac-agents", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "settings1129-this-mac-permissions", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_permissions) },
     Screen { slug: "settings1129-this-mac-projects", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_projects) },
     // New Folder… in the folder chooser (Worktree folder), the name being typed in place.
     Screen { slug: "settings-row-folder-new", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings_folder_new) },
-    Screen { slug: "settings1129-this-mac-browser", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_browser) },
     // (#5799) The Vault as the box describes it now: the integration tokens the Items card's last
     // row, Pause Agents' Use under Agents' Access, Backup under its own heading.
     Screen { slug: "settings5799-vault", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings5799_vault) },
@@ -1368,8 +1368,8 @@ const SCREENS: &[Screen] = &[
     // Agents with Models, and Storage, each whole and as it's read (one quiet line, nothing else).
     Screen { slug: "tabs5807-accounts", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
     Screen { slug: "tabs5807-accounts-reading", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
-    Screen { slug: "tabs5807-models", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
-    Screen { slug: "tabs5807-models-reading", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "tabs5807-models", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
+    Screen { slug: "tabs5807-models-reading", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
     Screen { slug: "tabs5807-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     // Storage in each state it can be in, wide and narrow, and what it opens.
     Screen { slug: "storage-usual", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
@@ -1411,7 +1411,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "stale994-never", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_never) },
     Screen { slug: "stale994-computers", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "stale994-computer", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
-    Screen { slug: "settings1130-agent-menu", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "settings1130-agent-menu", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
     Screen { slug: "settings1130-bell", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_bell) },
     Screen { slug: "settings1201-search-all", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1201_search_all) },
     Screen { slug: "settings1201-search-none", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1201_search_none) },
@@ -3329,7 +3329,6 @@ settings_shot!(settings1129_updates, "yours/updates", "");
 settings_shot!(settings1129_agents, "yours/agents", "");
 settings_shot!(settings1129_this_mac_overview, "box//overview", "");
 settings_shot!(settings1129_this_mac_accounts, "box//accounts", "");
-settings_shot!(settings1129_this_mac_agents, "box//agents", "");
 settings_shot!(settings1129_this_mac_permissions, "box//permissions", "");
 settings_shot!(settings1129_this_mac_projects, "box//projects", "");
 /// The folder chooser of This Mac's Worktree folder, in ~/Projects, with New Folder… open and a
@@ -3347,7 +3346,6 @@ fn settings_folder_new(w: &mut Workspace, window: &mut Window, cx: &mut Context<
         field.update(cx, |field, cx| field.set_text("trees", cx));
     }
 }
-settings_shot!(settings1129_this_mac_browser, "box//browser", "");
 settings_shot!(settings1129_this_mac_vault, "box//vault", "");
 settings_shot!(settings5799_vault, "box//vault", "");
 settings_shot!(settings1129_this_mac_storage, "box//storage", "");
@@ -3366,8 +3364,8 @@ fn settings1205_advanced_copied(w: &mut Workspace, window: &mut Window, cx: &mut
     view.update(cx, |view, cx| view.act(kuvo::settings::Act::Copy(kuvo::stand_in::settings::DIAGNOSTICS.into()), cx));
 }
 settings_shot!(settings1129_devbox_overview, "box/key_devbox/overview", "");
-settings_shot!(stale994_devbox, "box/key_devbox/browser", "");
-settings_shot!(stale994_never, "box/key_studio/browser", "");
+settings_shot!(stale994_devbox, "box/key_devbox/permissions", "");
+settings_shot!(stale994_never, "box/key_studio/permissions", "");
 settings_shot!(settings1129_search_sleep, "box//overview", "sleep");
 
 /// The bell over `w`'s box, hearing these rows, newest first, as that box words them.
@@ -3970,6 +3968,8 @@ fn storage_opens(slug: &str, page: &kuvo_box::settings_pages::Page, view: &mut S
         let items = page.row("worktrees-in-use").and_then(|row| row.pick.clone()).expect("its list").items;
         for item in items.iter().filter(|item| item.can_be_picked()).take(3) {
             view.toggle_pick(&item.id, cx);
+        }
+    }
     if slug.starts_with("storage-alone-list") {
         view.act(kuvo::settings::Act::Picks("worktrees-alone".into()), cx);
     }
@@ -3977,8 +3977,6 @@ fn storage_opens(slug: &str, page: &kuvo_box::settings_pages::Page, view: &mut S
         let items = page.row("worktrees-alone").and_then(|row| row.pick.clone()).expect("its list").items;
         for item in items.iter().take(2) {
             view.toggle_pick(&item.id, cx);
-        }
-    }
         }
     }
     if slug.starts_with("storage-old-sessions") {
@@ -4067,8 +4065,8 @@ fn search_computer(w: &mut Workspace, window: &mut Window, cx: &mut Context<Work
 /// A switch flipped after another app changed it: the box turns it down, and says what's there.
 fn stale(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "Browser", window, cx);
-    let row = w.client().settings_page("browser").ok().and_then(|page| page.row("tidies").cloned());
-    let _ = w.client().set_browser_settings(serde_json::json!({ "tidiesAgentTabs": false }));
+    let row = w.client().settings_page("browser").ok().and_then(|page| page.row("offers").cloned());
+    let _ = w.client().set_browser_settings(serde_json::json!({ "offersToSave": false }));
     if let Some(row) = row {
         view.update(cx, |view, cx| view.act(kuvo::settings::Act::Change { at: kuvo::settings::At::of("browser", &row), value: serde_json::json!(false), asked: false }, cx));
     }
@@ -6048,9 +6046,9 @@ fn storage_state(slug: &str) -> Storage {
         ("putting-away", Storage::PuttingAway),
         ("put-away", Storage::PutAway),
         ("some-stayed", Storage::SomeStayed),
-        ("alone", Storage::Alone),
         ("nothing", Storage::NothingToClear),
         ("more-kinds", Storage::MoreKinds),
+        ("alone", Storage::Alone),
         ("unread", Storage::Unread),
     ];
     state.into_iter().find(|(begins, _)| name.starts_with(begins)).map_or(Storage::Usual, |(_, state)| state)
@@ -7956,11 +7954,11 @@ fn main() -> anyhow::Result<()> {
                         if step == "offline" {
                             return workspace.read_at_once(cx);
                         }
-                        let view = settings(workspace, "box/key_devbox/browser", window, cx);
+                        let view = settings(workspace, "box/key_devbox/permissions", window, cx);
                         view.update(cx, |view, cx| match step {
                             "updating" => view.show_slow(cx),
                             _ => {
-                                view.set_place("box/key_devbox/browser", cx);
+                                view.set_place("box/key_devbox/permissions", cx);
                                 if step == "refreshing" {
                                     view.show_retrying(cx);
                                 } else if step == "tried" {
@@ -8635,6 +8633,7 @@ fn main() -> anyhow::Result<()> {
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
     computer_page_shots(&mut cx, &only, &out)?;
+    everywhere::shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;

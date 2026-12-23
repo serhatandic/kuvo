@@ -410,34 +410,33 @@ impl Catalog {
         rows
     }
 
+    fn runnable(&self, model: &ModelRef) -> Option<&Listed> {
+        self.named(model).filter(|listed| {
+            listed.enabled != Some(false) && !listed.retiring() && self.available(&model.provider, true)
+        })
+    }
+
+    /// `wanted` where a conversation can start on it, or its provider's models are still loading.
+    fn starts_on(&self, mut wanted: ModelRef) -> Option<ModelRef> {
+        if let Some(listed) = self.runnable(&wanted) {
+            wanted.id.clone_from(&listed.identity.id);
+            return Some(wanted);
+        }
+        let known = self.providers.iter().any(|provider| provider.id == wanted.provider) || self.account(&wanted.provider).is_some();
+        let still_loading = !self
+            .models
+            .iter()
+            .any(|model| model.identity.provider == wanted.provider && model.enabled != Some(false));
+        (known && still_loading && self.available(&wanted.provider, false)).then_some(wanted)
+    }
+
     fn starting(&self, wanted: Option<ModelRef>, offered: &[&Listed]) -> Option<Option<ModelRef>> {
-        let runnable = |model: &ModelRef| {
-            self.named(model).filter(|listed| {
-                listed.enabled != Some(false)
-                    && !listed.retiring()
-                    && self.available(&model.provider, true)
-            })
-        };
-        if let Some(mut wanted) = wanted {
-            if let Some(listed) = runnable(&wanted) {
-                wanted.id.clone_from(&listed.identity.id);
-                return Some(Some(wanted));
-            }
-            let known = self
-                .providers
-                .iter()
-                .any(|provider| provider.id == wanted.provider)
-                || self.account(&wanted.provider).is_some();
-            let still_loading = !self.models.iter().any(|model| {
-                model.identity.provider == wanted.provider && model.enabled != Some(false)
-            });
-            if known && still_loading && self.available(&wanted.provider, false) {
-                return Some(Some(wanted));
-            }
+        if let Some(model) = wanted.and_then(|wanted| self.starts_on(wanted)) {
+            return Some(Some(model));
         }
         let fallback = self.fallback.as_ref()?;
         if let Some(fallback) = fallback
-            && runnable(fallback).is_some()
+            && self.runnable(fallback).is_some()
         {
             return Some(Some(fallback.clone()));
         }
@@ -1035,6 +1034,7 @@ async fn offer(
     } else {
         None
     };
+    let configured = configured.and_then(|model| usable_here(model, catalog.as_deref(), agents.as_ref()));
     let wanted = wanted.or(configured).or_else(|| preferred_agent(agents.as_ref()?, chosen.as_ref()?));
     let starting = settle_starting(
         catalog.as_deref(),
@@ -1155,15 +1155,35 @@ async fn configured_default(engine: &Engine) -> Option<ModelRef> {
     Some(ModelRef { provider: provider.to_owned(), id: id.to_owned(), variant: None })
 }
 
-/// A saved agent wins. Otherwise prefer a signed-in coding agent to a
+/// The default model as this computer can use it: it's one for all computers of the setup, and not each has
+/// the same accounts, agents and providers. The same model on another account of its agent here will do;
+/// none: this computer starts as if none were chosen, and never on an error.
+pub(crate) fn usable_here(model: ModelRef, catalog: Option<&Catalog>, agents: Option<&crate::AgentCatalog>) -> Option<ModelRef> {
+    if agent_provider(&model.provider) {
+        // (Nothing known yet: it's asked for as it is.)
+        let Some(agents) = agents else { return Some(model) };
+        return agents.starting(model.clone()).or_else(|| agents.elsewhere(&model));
+    }
+    if agents.is_some_and(crate::AgentCatalog::opencode_removed) {
+        return None;
+    }
+    match catalog {
+        Some(catalog) => catalog.starts_on(model),
+        // (OpenCode never listed any here.)
+        None => agents.is_none().then_some(model),
+    }
+}
+
+/// A saved agent wins, where it runs here. Otherwise prefer a signed-in coding agent to a
 /// provider default. The OpenCode adapter is ready just by being installed.
 fn preferred_agent(agents: &crate::AgentCatalog, chosen: &kuvo_store::new_sessions::NewSessions) -> Option<ModelRef> {
+    let signed_in = || agents.accounts.iter()
+        .filter(|account| agent_provider(&account.provider) && account.signed_in_as.is_some())
+        .find_map(|account| agents.first_of(&account.provider));
     match chosen.agent.as_deref() {
         Some(kuvo_store::new_sessions::OPENCODE) => None,
-        Some(provider) => agents.first_of(provider),
-        None => agents.accounts.iter()
-            .filter(|account| agent_provider(&account.provider) && account.signed_in_as.is_some())
-            .find_map(|account| agents.first_of(&account.provider)),
+        Some(provider) => agents.first_of(provider).or_else(|| agents.first_of_kind(provider)).or_else(signed_in),
+        None => signed_in(),
     }
 }
 
@@ -1267,6 +1287,7 @@ pub(crate) async fn starting_here_with(
         engine.agent_models.as_ref()?.catalog(false).await.ok()
     };
     let (catalog, agents, configured) = tokio::join!(read_engine, read_agents, configured_default(engine));
+    let configured = configured.and_then(|model| usable_here(model, catalog.as_deref(), agents.as_ref()));
     let wanted = configured.or_else(|| preferred_agent(agents.as_ref()?, &chosen));
     // Chief can exist before sign-in. A transient engine default must not
     // become a permanent bot preference while accounts are still arriving.

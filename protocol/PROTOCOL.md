@@ -1540,6 +1540,16 @@ What a client must know that the routes don't say.
   client keeps no index of them. An `open` row with `integration` opens that integration's sheet in
   Integrations (the same on every computer); a row's `logo` is a picture route of the same box,
   drawn before its title.
+- **Choices for every computer.** With `settings.away`, the sections `models`, `new-sessions`, `git`,
+  `agents`, `browser` and `rules` are the same on every computer of a setup. Draw them once, from the
+  box the window is on, and send changes there. It writes them into its own settings and sends them on;
+  while the main computer is away they count here and wait. A row's `said: {words, undo?, wordsChangeAt?}`
+  is a line under it: who changed it elsewhere, or that others don't have it yet. `undo: {title, value}`
+  is an ordinary change of that row to `value`. How sessions start (`permissions`), `computer` and
+  folders stay each computer's own. The section `away` has what's another computer's own, a group for
+  each by its key, with rows like `other-computers:<key>`: draw a group on that computer's page only
+  while it can't answer, and change it through this box. A computer on an older Kuvo keeps its own
+  choices, and the page's notes name it.
 - **Your time zone.** One pick for all your computers, carried in the agents mail. A pick is counted
   past what the box had, and is at least its time in ms. The higher count wins, then the name that
   sorts later, so every box keeps the same one. Until you pick one, each box goes by its own clock.

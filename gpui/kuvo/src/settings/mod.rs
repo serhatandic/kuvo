@@ -282,6 +282,8 @@ pub struct SettingsView {
     tray: Reading<Option<kuvo_box::settings::Tray>>,
     /// The anonymous usage switch, as the window's computer has it for all yours.
     analytics: Reading<kuvo_box::settings::Analytics>,
+    /// What your computers that are away keep for themselves, as the window's computer has it.
+    aways: Reading<Page>,
     /// The Work Queue's choices, as the window's computer has them (whether sessions work from it
     /// is for all yours).
     queue_preferences: Reading<kuvo_box::work_queue::QueuePreferences>,
@@ -565,6 +567,7 @@ impl SettingsView {
             plan_notices: Default::default(),
             tray: Reading::NotYet,
             analytics: Reading::NotYet,
+            aways: Reading::NotYet,
             queue_preferences: Reading::NotYet,
             archive: Reading::NotYet,
             busy: Vec::new(),
@@ -831,6 +834,8 @@ impl SettingsView {
                 self.fresh.failed(self.open_has_data());
                 self.ask_line(cx);
             }
+            // (Kept from here meanwhile, by whichever of your computers changed it.)
+            self.read_aways(cx);
             if reached && self.side == Side::Computer {
                 self.read_open(cx);
             }
@@ -1031,6 +1036,7 @@ impl SettingsView {
         if let Some(id) = key.strip_prefix("yours/") {
             self.side = Side::Yours;
             self.yours = id.to_owned();
+            self.turn_home_for_shared(cx);
         } else {
             let (computer, id) = match key.strip_prefix("box/").and_then(|rest| rest.rsplit_once('/')) {
                 Some((computer, id)) => (Some(computer.to_owned()).filter(|key| !key.is_empty()), id.to_owned()),
@@ -1042,24 +1048,37 @@ impl SettingsView {
             let id = if id.is_empty() { self.last_section(computer.as_deref()) } else { id };
             // A section that's the same on all your computers is on its topic; any other, on the
             // tab that draws it.
-            if let Some((topic, _)) = layout::SHARED.iter().find(|(_, shared)| *shared == id) {
+            if let Some(topic) = layout::topic_of(&id) {
                 self.side = Side::Yours;
-                self.yours = (*topic).to_owned();
+                self.yours = topic.to_owned();
+                self.turn_home_for_shared(cx);
                 return self.placed(before, cx);
             }
             self.side = Side::Computer;
             if computer != self.computer {
-                self.keep_left();
-                self.computer = computer;
-                self.take_left();
-                // (A place kept from before its computer was removed is the window's now.)
-                self.forget_missing_computer();
-                self.connect(cx);
+                self.turn_to(computer, cx);
             }
             // (By what that computer's own box lists. One it shows nowhere: its first tab.)
-            self.section = layout::tab_for(&id, self.listed().unwrap_or_default()).map_or(layout::FIRST_TAB, |tab| tab.id).to_owned();
+            self.section = layout::tab_for(&id, self.listed().unwrap_or_default()).or_else(|| layout::tab_called(&id).filter(|_| layout::shared_topic(&id).is_some())).map_or(layout::FIRST_TAB, |tab| tab.id).to_owned();
         }
         self.placed(before, cx);
+    }
+
+    fn turn_to(&mut self, computer: Option<String>, cx: &mut Context<Self>) {
+        self.keep_left();
+        self.computer = computer;
+        self.take_left();
+        // (A place kept from before its computer was removed is the window's now.)
+        self.forget_missing_computer();
+        self.connect(cx);
+    }
+
+    /// A topic with what's the same on all your computers reads and changes it on the window's own,
+    /// whichever computer was shown before: that one may be away, or not know of it yet.
+    fn turn_home_for_shared(&mut self, cx: &mut Context<Self>) {
+        if self.computer.is_some() && layout::shared_on(&self.yours).next().is_some() {
+            self.turn_to(None, cx);
+        }
     }
 
     /// What follows a move to another place, from `before`.
@@ -1169,8 +1188,11 @@ impl SettingsView {
         };
         let sections = self.listed().unwrap_or_default();
         if side == Side::Yours {
+            // (Permissions is only what a box describes: none while it has none to describe.)
+            let shown = |topic: &str| topic != "permissions" || self.listed().is_none() || layout::shared_on(topic).any(|id| sections.iter().any(|section| section.id == id));
             return rows::YOURS
                 .iter()
+                .filter(|listed| shown(listed.id))
                 .map(|listed| Entry {
                     sections: layout::shared_on(listed.id).filter_map(|id| sections.iter().find(|section| section.id == id)).map(described).collect(),
                     ..Entry::of(listed, Drawn::Yours)
@@ -1253,19 +1275,14 @@ impl SettingsView {
             },
             Drawn::Tab => {
                 let many = entry.sections.len() > 1;
-                let mut blocks = entry.sections.iter().flat_map(|section| {
+                entry.sections.iter().flat_map(|section| {
                     let mut blocks = self.blocks(section);
                     // (Several sections on one tab: each's first group is named for it.)
                     if many && let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() {
                         *label = section.title.clone();
                     }
                     blocks
-                }).collect();
-                if entry.id == "agents" {
-                    let saving = self.busy.iter().any(|(key, _)| matches!(key.as_str(), "row-agent" | "row-thinking" | "row-new-model"));
-                    defaults::combine(&mut blocks, saving, !self.elsewhere() || self.fresh.writes());
-                }
-                blocks
+                }).collect()
             }
         }
     }
@@ -1275,12 +1292,49 @@ impl SettingsView {
         if entry.drawn != Drawn::Yours {
             return Vec::new();
         }
-        entry.sections.iter().flat_map(|section| {
+        // (Not read yet, or it can't be: said in their place, never as if there were none.)
+        match &self.sections {
+            Reading::Ready(_) => {}
+            _ if layout::shared_on(&entry.id).next().is_none() => return Vec::new(),
+            Reading::Failed(why) => return vec![Block::Note { key: "note-shared".into(), words: format!("What your computers share couldn’t be read: {why}"), busy: false, warning: true }],
+            _ => return vec![rows::note("note-shared", format!("Reading {}…", entry.title), true)],
+        }
+        let mut blocks = entry.sections.iter().flat_map(|section| {
             let mut blocks = self.blocks(section);
             if let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() {
                 *label = section.title.clone();
             }
             blocks
+        }).collect();
+        if entry.id == "agents" {
+            let saving = self.busy.iter().any(|(key, _)| matches!(key.as_str(), "row-agent" | "row-thinking" | "row-new-model"));
+            defaults::combine(&mut blocks, saving);
+        }
+        rows::say_once(&mut blocks);
+        blocks
+    }
+
+    // MARK: What a computer that's away keeps for itself
+
+    /// Whether the page open is the Overview of one of your computers that can't answer for itself
+    /// now, and the window's has what that one keeps.
+    fn keeps_for_away(&self) -> bool {
+        self.elsewhere() && self.away() && self.section == OVERVIEW && self.home.advertises("settings.away")
+    }
+
+    fn read_aways(&mut self, cx: &mut Context<Self>) {
+        if self.keeps_for_away() {
+            self.run_on(self.home.clone(), "read-aways", |client| client.settings_page(layout::AWAY), |this, read, _| this.aways = reading(read, &this.aways), cx);
+        }
+    }
+
+    /// Its rows, to change from here: each by its own key, with that computer's after it.
+    fn away_rows(&self) -> Vec<Row> {
+        let (true, Some(key), Reading::Ready(page)) = (self.keeps_for_away(), &self.computer, &self.aways) else { return Vec::new() };
+        let page = Page { groups: page.groups.iter().filter(|group| group.id == *key).cloned().collect(), notes: Vec::new(), ..page.clone() };
+        described::blocks(&page, &self.drawing(layout::AWAY)).into_iter().flat_map(|block| match block {
+            Block::Group(_, _, rows) => rows,
+            _ => Vec::new(),
         }).collect()
     }
 
@@ -1388,6 +1442,9 @@ impl SettingsView {
                 if let Some((notice, _)) = &row.notice {
                     words.extend([notice.as_str(), "\n"]);
                 }
+                if let Some(said) = &row.said {
+                    words.extend([said.words.as_str(), "\n"]);
+                }
             }
             match item {
                 Item::Note { words: note, .. } => words.extend([note.as_str(), "\n"]),
@@ -1462,6 +1519,7 @@ impl SettingsView {
         if embed {
             items.push(Item::ComputerPage);
         }
+        let aways = self.away_rows();
         match (&self.standing, entry) {
             // While searching, what's found on all of them (`search.rs`).
             _ if searching => items = self.found_items(),
@@ -1536,6 +1594,10 @@ impl SettingsView {
                                 }
                                 // (Offline: its changes are off, quietly; the line says why.)
                                 let rows: Vec<Row> = if writes { rows } else { rows.into_iter().map(|row| {
+                                    // (What it keeps for itself can be changed from here.)
+                                    if let Some(own) = aways.iter().find(|own| own.key.split_once(':').is_some_and(|(id, _)| id == row.key)) {
+                                        return own.clone();
+                                    }
                                     if let Some(draft) = draft
                                         && draft.tab == open && draft.row.as_ref() == Some(&row.key)
                                         && let Some(line) = line.as_ref()
@@ -1573,6 +1635,14 @@ impl SettingsView {
                     _ => Item::Note { key: "note-sections".into(), words: format!("Reading {name}’s settings…"), busy: true, warning: false },
                 });
             }
+        }
+        // Nothing of it was read before: what it keeps for itself is still here to change.
+        if embed && !self.shows_page() {
+            let count = aways.len();
+            items.extend(aways.into_iter().enumerate().map(|(ix, mut row)| {
+                row.apart = ix == 0;
+                Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }
+            }));
         }
         items.push(Item::End);
         self.sync_fields(&items, cx);
@@ -2196,6 +2266,7 @@ impl SettingsView {
         if let Some(account) = self.account_page().cloned() {
             account.update(cx, |account, cx| account.shown(cx));
         }
+        self.read_aways(cx);
         let shares = self.side == Side::Yours && layout::shared_on(&self.yours).next().is_some();
         if (self.side != Side::Computer && !shares) || self.held() {
             self.rebuild(cx);
@@ -2228,10 +2299,10 @@ impl SettingsView {
         }
     }
 
-    /// Follow the first described section.
+    /// Follow a tab's first described section, and all of a topic's: another computer may change them.
     fn followed(&self) -> Vec<String> {
         let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == self.section()) else { return Vec::new() };
-        entry.sections.into_iter().filter(|section| section.drawn == Drawn::Described).take(1).map(|section| section.id).collect()
+        entry.sections.into_iter().filter(|section| section.drawn == Drawn::Described).take(if self.side == Side::Yours { usize::MAX } else { 1 }).map(|section| section.id).collect()
     }
 
     /// Don't keep a follow whose section is no longer shown, including after its box relists
@@ -2610,6 +2681,9 @@ impl SettingsView {
                     *shown = None;
                 }
                 self.put_page(section.to_owned(), Reading::Ready(page), cx);
+                if let Some(other) = defaults::said_with(section) {
+                    self.read_section(other, cx);
+                }
             }
             Ok(Changed::Stale { message, page }) => {
                 self.problem = Some(message);
@@ -2653,9 +2727,33 @@ impl SettingsView {
         }).detach();
     }
 
+    /// A choice of a computer that's away, kept by the window's until that one takes it.
+    fn change_away(&mut self, at: At, value: Value, cx: &mut Context<Self>) {
+        let key = described::key(&at.row);
+        self.set_busy(&key, "Saving…");
+        self.run_on(self.home.clone(), key.clone(), move |client| client.change_setting_at(&at.section, &at.row, &at.revision, value), move |this, done, cx| {
+            this.done(&key);
+            match done {
+                Ok(Changed::Done(page)) => this.aways = Reading::Ready(page),
+                Ok(Changed::Stale { message, page }) => {
+                    this.problem = Some(message);
+                    this.aways = Reading::Ready(page);
+                }
+                Err(error) => {
+                    this.problem = Some(said(&error));
+                    this.read_aways(cx);
+                }
+            }
+        }, cx);
+        self.rebuild(cx);
+    }
+
     /// What a row's control asked for.
     pub fn act(&mut self, act: Act, cx: &mut Context<Self>) {
         self.problem = None;
+        if let Act::Change { at, value, .. } = &act && at.section == layout::AWAY {
+            return self.change_away(at.clone(), value.clone(), cx);
+        }
         if self.on_standby() && act.changes_computer() && !matches!(&act, Act::Save { .. } | Act::Picks(_)) {
             // Resolve confirmations and field input first, just as for a connected page.
             let asks = match &act {
@@ -2905,7 +3003,13 @@ impl SettingsView {
                     }
                 }, cx);
             }
-            Act::Section(id) => cx.emit(Pick { place: box_key(self.computer.as_deref().unwrap_or_default(), &id), record: true }),
+            Act::Section(id) => {
+                let place = match layout::shared_topic(&id) {
+                    Some(topic) => yours_key(topic),
+                    None => box_key(self.computer.as_deref().unwrap_or_default(), &id),
+                };
+                cx.emit(Pick { place, record: true });
+            }
             Act::Integration { id, computer } => cx.emit(OpenIntegration { id, computer }),
             Act::OldSignIns(act) => self.old_sign_ins_act(act, cx),
             Act::Go(place) => {

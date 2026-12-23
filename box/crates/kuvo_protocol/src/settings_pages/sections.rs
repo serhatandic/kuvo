@@ -17,9 +17,9 @@ pub struct Described {
     pub tab: Option<&'static str>,
 }
 
-/// Every section a box has, in its order. (`kuvo/settings` doesn't list Skills and MCP Servers:
-/// a client draws them in Marketplace.)
-pub const SECTIONS: [Described; 20] = [
+/// Every section a box has, in its order. (`kuvo/settings` doesn't list Skills and MCP Servers,
+/// which a client draws in Marketplace, and what's away, on each of those computers' own page.)
+pub const SECTIONS: [Described; 22] = [
     Described {
         id: "clock",
         title: "Clock",
@@ -61,18 +61,27 @@ pub const SECTIONS: [Described; 20] = [
         title: "Permissions",
         group: "Agents & Tools",
         icon: "shield",
-        line: "The mode new sessions start in and what agents may do without asking.",
-        keywords: &["mode", "new sessions", "accept edits", "approval", "full access", "ask first", "allow", "don't allow", "also allowed", "rules"],
+        line: "The mode new sessions start in on this computer.",
+        keywords: &["mode", "new sessions", "accept edits", "approval", "full access", "ask first"],
         tab: Some("permissions"),
+    },
+    Described {
+        id: "rules",
+        title: "What Agents May Do",
+        group: "Agents & Tools",
+        icon: "shield",
+        line: "What agents may do without asking, on every computer.",
+        keywords: &["permissions", "rules", "approval", "allow", "don't allow", "ask first", "also allowed"],
+        tab: None,
     },
     Described {
         id: "browser",
         title: "Browser",
         group: "System",
         icon: "globe",
-        line: "The browser's search engine, and offering to save sign-ins.",
-        keywords: &["search engine", "google", "duckduckgo", "sign-ins", "passwords", "tabs", "never offered"],
-        tab: Some("browser"),
+        line: "The browser's search engine, and offering to save sign-ins, on every computer.",
+        keywords: &["search engine", "google", "duckduckgo", "sign-ins", "passwords", "never offered"],
+        tab: None,
     },
     Described {
         id: "computer",
@@ -90,7 +99,7 @@ pub const SECTIONS: [Described; 20] = [
         icon: "branch",
         line: "How sessions' branches are named, and commit messages and pull requests are written.",
         keywords: &["branch prefix", "worktree", "commit", "pull request", "instructions"],
-        tab: Some("projects"),
+        tab: None,
     },
     Described {
         id: "worktrees",
@@ -124,9 +133,9 @@ pub const SECTIONS: [Described; 20] = [
         title: "New Sessions",
         group: "Agents & Tools",
         icon: "sparkle",
-        line: "The agent and thinking a new session starts with on this computer.",
+        line: "The agent and thinking a new session starts with, on every computer.",
         keywords: &["new sessions", "default", "agent", "thinking", "effort", "reasoning"],
-        tab: Some("agents"),
+        tab: None,
     },
     Described {
         id: "agents",
@@ -135,7 +144,7 @@ pub const SECTIONS: [Described; 20] = [
         icon: "bot",
         line: "Your subagents: their models, instructions and what they may do.",
         keywords: &["agents", "subagents", "instructions", "prompt", "model", "permissions", "rules", "claude code", "import"],
-        tab: Some("agents"),
+        tab: None,
     },
     Described {
         id: "vault",
@@ -187,9 +196,9 @@ pub const SECTIONS: [Described; 20] = [
         title: "Models",
         group: "Models",
         icon: "sparkle",
-        line: "Models used by default.",
+        line: "Models used by default, on every computer.",
         keywords: &["model", "default", "title"],
-        tab: Some("agents"),
+        tab: None,
     },
     Described {
         id: "usage",
@@ -200,11 +209,20 @@ pub const SECTIONS: [Described; 20] = [
         keywords: &["limits", "notices", "caps"],
         tab: Some("accounts"),
     },
+    Described {
+        id: "away",
+        title: "Computers That Are Away",
+        group: "System",
+        icon: "computer",
+        line: "What your other computers keep for themselves, to change while they're away.",
+        keywords: &[],
+        tab: None,
+    },
 ];
 
 /// The sections `kuvo/settings` lists.
 pub fn listed() -> impl Iterator<Item = &'static Described> {
-    SECTIONS.iter().filter(|section| !matches!(section.id, "skills" | "mcp"))
+    SECTIONS.iter().filter(|section| !matches!(section.id, "skills" | "mcp" | "away"))
 }
 
 /// The section by its id.

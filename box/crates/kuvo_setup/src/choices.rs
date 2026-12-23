@@ -1,43 +1,105 @@
 //! Choices that count on every computer of the setup. Each is an independent edit of one signed
 //! value (`setupChoices`), so two made at once both stay. One that isn't in it was never chosen
 //! for the setup: every computer keeps its own. A null one is Kuvo's default.
-use serde_json::{Map, Value};
+//!
+//! What's one computer's own (`keepAwake:<its key>`) is in it too, told by that computer and used by it
+//! alone: so it can be read and changed while that computer is away, and counts once it's back.
+use std::collections::BTreeMap;
+
+use serde_json::{Map, Value, json};
 
 pub const MODEL: &str = "model";
 pub const SUBAGENT_MODEL: &str = "subagentModel";
+/// The coding agent a new session starts on where no model is chosen.
+pub const AGENT: &str = "agent";
+pub const THINKING: &str = "thinking";
 /// The rules for what agents ask (`permissions` in a computer's settings), whole.
 pub const PERMISSIONS: &str = "permissions";
 pub const BRANCH_PREFIX: &str = "branchPrefix";
+pub const COMMIT_INSTRUCTIONS: &str = "commitInstructions";
+pub const PULL_REQUEST_INSTRUCTIONS: &str = "pullRequestInstructions";
 pub const SEARCH_ENGINE: &str = "searchEngine";
 pub const OFFERS_TO_SAVE: &str = "offersToSave";
 /// The sites Kuvo never offers to save a sign-in for.
 pub const NEVER_OFFERED: &str = "neverOffered";
+/// One computer's own: how it's kept awake (`keepsAwake`, and `awakeOnBattery` where it has one).
+pub const KEEP_AWAKE: &str = "keepAwake";
+/// One computer's own: whether the others may start work there.
+pub const OTHER_COMPUTERS: &str = "otherComputers";
 
 const MOST_RULES: usize = 500;
 const MOST_SITES: usize = 1000;
 /// A list goes to every computer with each copy of the setup.
 const MOST_BYTES: usize = 48 * 1024;
 
+/// Where `name` of the computer with `key` is.
+pub fn of_computer(name: &str, key: &str) -> String {
+    format!("{name}:{key}")
+}
+
+/// The computer whose own `choice` is, by its key.
+pub fn whose(choice: &str) -> Option<&str> {
+    let (name, key) = choice.split_once(':')?;
+    ([KEEP_AWAKE, OTHER_COMPUTERS].contains(&name) && kuvo_wire::keys::decode_exact::<32>(key).is_some()).then_some(key)
+}
+
+/// Who made a choice (a computer, by its key), and when (Unix ms, by its clock).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    pub by: String,
+    pub at: i64,
+}
+
 /// The accepted choices, and where the setup stood with them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SetupChoices {
     pub setup: String,
-    pub primary: bool,
+    /// This computer, by its key.
+    pub own: String,
+    /// The main computer, by its key.
+    pub main: String,
     pub sequence: u64,
     pub fields: Map<String, Value>,
+    pub made: BTreeMap<String, Made>,
 }
 
 impl SetupChoices {
     pub(crate) fn accepted(link: &crate::model::Link) -> Option<Self> {
         let setup = link.setup().ok()?;
         let kind = crate::SharedKind::SetupChoices;
-        Some(Self {
+        let mut choices = Self {
             setup: setup.position.id.clone(),
-            primary: setup.role == crate::model::Role::Primary,
+            own: crate::model::Identity::read(link).ok()?.public,
+            main: setup.position.primary.clone(),
             sequence: link.value(kind).and(link.shared.get(&kind)).map_or(0, |entry| entry.sequence),
-            fields: link.value(kind).and_then(Value::as_object).cloned().unwrap_or_default(),
-        })
+            ..Self::default()
+        };
+        for (key, choice) in link.value(kind).and_then(Value::as_object).into_iter().flatten() {
+            let Some(value) = choice.get("value") else { continue };
+            choices.fields.insert(key.clone(), value.clone());
+            if let (Some(by), Some(at)) = (choice["by"].as_str(), choice["at"].as_i64()) {
+                choices.made.insert(key.clone(), Made { by: by.to_owned(), at });
+            }
+        }
+        Some(choices)
     }
+
+    /// Whether this is the main computer.
+    pub fn primary(&self) -> bool {
+        self.own == self.main
+    }
+}
+
+/// `value` as `by` chose it at `at`.
+pub(crate) fn made(value: Value, by: &str, at: i64) -> Value {
+    json!({ "value": value, "by": by, "at": at })
+}
+
+/// `choice` (its value, who made it and when) where it's one `key` can have.
+pub(crate) fn accepted(key: &str, choice: &Value) -> Option<Value> {
+    let value = checked(key, choice.get("value")?)?;
+    kuvo_wire::keys::decode_exact::<32>(choice["by"].as_str()?)?;
+    Some(made(value, choice["by"].as_str()?, choice["at"].as_i64()?))
 }
 
 fn text(value: &Value, most: usize) -> bool {
@@ -48,12 +110,25 @@ fn small(value: &Value) -> bool {
     serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= MOST_BYTES)
 }
 
+fn written(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| !text.is_empty() && text.chars().count() <= 20_000 && !text.contains('\0'))
+}
+
 /// `value` where it's one this choice can have.
 pub fn checked(key: &str, value: &Value) -> Option<Value> {
+    if whose(key).is_some() {
+        let fits = match key.split(':').next() {
+            Some(KEEP_AWAKE) => value["keepsAwake"].is_boolean() && (value["awakeOnBattery"].is_null() || value["awakeOnBattery"].is_boolean()),
+            _ => value.is_boolean(),
+        };
+        return fits.then(|| value.clone());
+    }
     let fits = match key {
         MODEL | SUBAGENT_MODEL => value.is_null() || text(value, 300) && value != "",
         // (Empty is a choice of its own: branches start with nothing.)
         BRANCH_PREFIX => value.is_null() || text(value, 200),
+        AGENT | THINKING => value.is_null() || text(value, 200) && value != "",
+        COMMIT_INSTRUCTIONS | PULL_REQUEST_INSTRUCTIONS => value.is_null() || written(value),
         SEARCH_ENGINE => value.is_null() || text(value, 40) && value != "",
         OFFERS_TO_SAVE => value.is_null() || value.is_boolean(),
         PERMISSIONS => value.is_null() || value.as_array().is_some_and(|rules| {
@@ -70,7 +145,8 @@ pub fn checked(key: &str, value: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
     #[test]
     fn a_choice_is_only_what_its_page_can_offer() {
@@ -82,10 +158,20 @@ mod tests {
             (OFFERS_TO_SAVE, json!(false), json!("no")),
             (PERMISSIONS, json!([{ "action": "edit", "resource": "*", "effect": "ask" }]), json!(["edit"])),
             (NEVER_OFFERED, json!(["example.com"]), json!([""])),
+            (AGENT, json!("codex-cli"), json!("")),
+            (THINKING, json!("high"), json!(3)),
+            (COMMIT_INSTRUCTIONS, json!("Short.\nNo prefixes."), json!("")),
+            (&of_computer(KEEP_AWAKE, KEY), json!({ "keepsAwake": true, "awakeOnBattery": null }), json!(true)),
+            (&of_computer(OTHER_COMPUTERS, KEY), json!(false), Value::Null),
         ] {
             assert_eq!(checked(key, &good), Some(good), "{key}");
             assert_eq!(checked(key, &bad), None, "{key}");
         }
-        assert_eq!(checked("somethingElse", &json!(true)), None);
+        for unknown in ["somethingElse", "otherComputers", "otherComputers:mini", &of_computer("model", KEY)] {
+            assert_eq!(checked(unknown, &json!(true)), None, "{unknown}");
+        }
+        assert_eq!(accepted(MODEL, &made(json!("a/b"), KEY, 7)), Some(made(json!("a/b"), KEY, 7)));
+        assert_eq!(accepted(MODEL, &json!({ "value": "a/b", "by": "somebody", "at": 7 })), None);
+        assert_eq!(accepted(MODEL, &json!("a/b")), None);
     }
 }
