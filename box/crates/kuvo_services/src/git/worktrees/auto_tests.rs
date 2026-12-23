@@ -34,6 +34,97 @@ impl Here {
 }
 
 #[tokio::test]
+async fn storage_keeps_checked_trees_as_the_session_list_moves() {
+    let here = Here::new().await;
+    // Old enough to need no Git lookup. Another session works outside the worktree.
+    here.agents.rows.lock().unwrap().clear();
+    here.session_used("ses_one", &here.root, 10);
+    here.session_used("ses_elsewhere", &here.project, 10);
+    let mut list = here.owner.engine.register(&mut Registry::new());
+    let catalogs = tokio::time::timeout(Duration::from_secs(60), async {
+        while list.catalog().row("ses_elsewhere").is_none() { assert!(list.changed().await); }
+        let mut catalogs = vec![list.catalog()];
+        for tick in 1..=120 {
+            // The first minute changes only the other folder. In the second the
+            // worktree's own pull request also changes between open and merged.
+            let mut update = kuvo_engine::PullUpdate::default();
+            let branch = format!("branch-{tick}");
+            update.rows.insert("ses_elsewhere".into(), (here.project.display().to_string(), branch.clone(), None));
+            if tick > 60 {
+                let state = if (tick - 61) % 4 < 2 { "merged" } else { "open" };
+                update.rows.insert("ses_one".into(), (here.root.display().to_string(), "one".into(), Some(json!({"state":state}))));
+            }
+            list.set_pull_facts(update);
+            while list.catalog().row("ses_elsewhere").and_then(|row| row.text("branch")) != Some(branch.as_str()) {
+                assert!(list.changed().await);
+            }
+            catalogs.push(list.catalog());
+        }
+        catalogs
+    }).await.expect("the live list changed");
+    drop(list);
+    tokio::time::pause();
+    let mut completed = here.owner.merges.changed.subscribe();
+    assert!(!here.owner.for_storage(&catalogs[0]).unwrap().1);
+    // The list moved between starting the check and reading its answer.
+    assert!(!here.owner.for_storage(&catalogs[1]).unwrap().1);
+    completed.changed().await.unwrap();
+    for (tick, catalog) in catalogs.iter().enumerate().skip(1) {
+        let (rows, ready) = here.owner.for_storage(catalog).unwrap();
+        assert!(ready, "back to checking at {tick}");
+        assert_eq!(rows[0].stands, Stands::Done);
+        if tick > 60 && (tick - 61) % 10 == 0 {
+            tokio::time::timeout(Duration::from_secs(1), completed.changed()).await.unwrap().unwrap();
+            let (fresh, ready) = here.owner.for_storage(catalog).unwrap();
+            assert!(ready);
+            assert_eq!(fresh[0].unused.is_none(), (tick - 61) / 10 % 2 == 0);
+        }
+        if tick == 60 || tick == 120 {
+            let reads = here.agents.inventories.load(Ordering::SeqCst);
+            eprintln!("Storage after {tick} list changes: {reads} inventories including the first");
+            assert_eq!(reads, if tick == 60 { 1 } else { 7 });
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+}
+
+#[tokio::test]
+async fn storage_finishes_with_a_reason_when_the_inventory_never_answers() {
+    let here = Here::new().await;
+    let second = here.another("second", 1).await;
+    here.agents.stalled.store(true, Ordering::SeqCst);
+    tokio::time::pause();
+    let catalog = kuvo_engine::SessionCatalog::default();
+    let mut changes = here.owner.merges.changed.subscribe();
+    let (first, ready) = here.owner.for_storage(&catalog).unwrap();
+    assert!(!ready);
+    assert_eq!(first[0].root, here.root);
+    assert!(matches!(first[0].stands, Stands::Stays(_)));
+    // A changed list mustn't start the wait over.
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(20)).await;
+    std::fs::rename(&second, second.with_file_name("elsewhere")).unwrap();
+    let (updated, ready) = here.owner.for_storage(&catalog).unwrap();
+    assert!(!ready);
+    assert_eq!(updated.len(), 1);
+    tokio::time::timeout(Duration::from_secs(15), changes.changed()).await.unwrap().unwrap();
+    let (failed, finished) = here.owner.for_storage(&catalog).unwrap();
+    assert!(finished);
+    assert_eq!(failed[0].root, here.root);
+    assert!(matches!(failed[0].stands, Stands::Stays(_)));
+    assert_ne!(failed[0].stands, first[0].stands);
+}
+
+#[tokio::test]
+async fn an_unreadable_session_keeps_even_old_worktrees_on_a_full_disk() {
+    let here = Here::new().await;
+    here.agents.unreadable.store(true, Ordering::SeqCst);
+    let full = |_: &Path| Some(DiskSpace { available: GB, total: 500 * GB });
+    here.round_in(20, &full, &|| false).await;
+    assert!(here.root.join("code.txt").exists());
+}
+
+#[tokio::test]
 async fn a_round_puts_away_what_nobody_used_for_two_weeks_and_nothing_else() {
     let here = Here::new().await;
     let lately = here.another("lately", 3).await;

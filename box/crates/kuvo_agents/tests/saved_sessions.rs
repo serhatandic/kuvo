@@ -1132,6 +1132,20 @@ async fn one_that_cant_be_read_is_never_taken_for_deleted() {
         let store = SessionStore::new(temp.path().to_path_buf());
         assert_eq!(store.every_header().await.unwrap().len(), 1, "{what}: deleted");
     }
+    // An address from a previous list can still send a peer straight to the store.
+    good("ses_b");
+    let store = SessionStore::new(temp.path().to_path_buf());
+    assert_eq!(store.headers().await.unwrap().len(), 2);
+    std::fs::remove_file(file("ses_b", "session.json")).unwrap();
+    for missing in [true, false] {
+        if !missing {
+            std::fs::copy(file("ses_a", "session.json"), file("ses_b", "session.json")).unwrap();
+        }
+        assert!(store.read("ses_b").await.is_err());
+        assert!(store.conversation_page("ses_b", None, 10, kuvo_agents::session_store::MessageOrder::OldestFirst).await.is_err());
+    }
+    std::fs::remove_dir_all(temp.path().join("ses_b")).unwrap();
+    assert!(store.read("ses_b").await.unwrap().is_none());
     // (An empty folder is one that's just being made, or left over: nothing was said in it.)
     std::fs::create_dir(temp.path().join("ses_c")).unwrap();
     assert_eq!(SessionStore::new(temp.path().to_path_buf()).every_header().await.unwrap().len(), 1);

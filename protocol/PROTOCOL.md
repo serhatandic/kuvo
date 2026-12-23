@@ -237,8 +237,9 @@ Client topics are unchanged.
   before it makes anything.
 - `kuvo/setup/waiting/counts` gives setup totals. `kuvo/waiting/events` stays per computer.
 - **Another computer's conversation.** `GET kuvo/sessions/<session>/location`, asked of the
-  nearest box, says where a conversation lives, from that box's kept lists alone. It answers `404`
-  only when the conversation is unknown, and `503` while its own list can't say yet. To read the
+  nearest box, says where a conversation lives from that box's kept lists. Before answering `404`,
+  it checks the ID against saved conversations, including older OpenCode history. It answers
+  `503` while its own list is pending or the conversation can't be read. To read the
   conversation through the nearest box, use `kuvo/peer-session/<computer>/<session>/<resource>`, as
   a GET or a line topic. Actions go to the owner's own routes.
   Read the owner's `place`, rather than assuming it from its agent: on the Rust box even OpenCode
