@@ -22,6 +22,7 @@ pub mod activity_many;
 pub mod areas;
 mod bell;
 pub mod bot_import;
+mod bot_notes;
 pub mod bots;
 pub mod browser;
 pub mod cloud;
@@ -79,6 +80,7 @@ enum Followed {
     OutputPictures,
     Asks,
     Queue,
+    Suggestion,
 }
 
 /// The stand-in box. Cheap to clone: clones share it.
@@ -253,6 +255,12 @@ struct State {
     look_pressed: Option<Value>,
     /// What each conversation waits on you for, as the box words it (`kuvo/sessions/<id>/asks`).
     asks: HashMap<String, Vec<Value>>,
+    /// The next prompt it suggests in each conversation: the answer it's for, and its words.
+    suggestions: HashMap<String, (String, String)>,
+    /// It's from before there were any (`sessions.suggestion`).
+    no_suggestions: bool,
+    /// Why nothing is suggested, in Settings: its words, and its Sign In.
+    suggestions_stopped: Option<(String, Option<Value>)>,
     /// The answered proposals' cards, for Show Again; and how the next answer to one is turned down.
     proposals_kept: HashMap<String, Value>,
     /// What agents did at once and can be taken back, by conversation (`undos` beside its asks).
@@ -1808,6 +1816,16 @@ impl StandIn {
         self.state().bots.page_queue = read;
     }
 
+    /// COMPAT(2027-06-22): it lists a bot's work whole on its page, as a box from before.
+    pub fn lists_bot_work_whole(&self) {
+        self.state().bots.lists_work_whole = true;
+    }
+
+    /// What a bot can be set to (its models, personalities and looks) can't be read, or can again.
+    pub fn bot_offers_fail(&self, fail: bool) {
+        self.state().bots.offers_fail = fail;
+    }
+
     pub fn bots_readable(&self, readable: bool) {
         let mut state = self.state();
         state.bots.down = !readable;
@@ -1848,6 +1866,25 @@ impl StandIn {
     /// Chief as the box keeps it now.
     pub fn chief(&self) -> Option<bots::Primary> {
         self.state().bots.primary.clone()
+    }
+
+    /// A bot's job, as it was changed at `at` (ms), by nobody it knows.
+    pub fn set_bot_job(&self, bot: &str, details: &str, at: f64) {
+        self.bot_changes_job(None, bot, details, at);
+    }
+
+    /// The same, by the bot named `by`.
+    pub fn bot_changes_job(&self, by: Option<&str>, bot: &str, details: &str, at: f64) {
+        let mut state = self.state();
+        match by {
+            Some(by) => state.bots.job_by.insert(bot.to_owned(), by.to_owned()),
+            None => state.bots.job_by.remove(bot),
+        };
+        if let Some(row) = state.bots.bots.iter_mut().find(|each| each["id"] == json!(bot)) {
+            row["jobDetails"] = json!(details);
+            state.bots.job_changed.insert(bot.to_owned(), at);
+        }
+        state.sync_bots();
     }
 
     /// Whether a bot can be made or changed (`503` while not, as with its engine stopped).
@@ -1955,11 +1992,6 @@ impl StandIn {
             row["modelWords"] = json!(words);
         }
         state.sync_bots();
-    }
-
-    /// What `bot`'s MEMORY.md holds; none: it has no memory file yet.
-    pub fn set_bot_memory(&self, bot: &str, text: Option<&str>) {
-        self.state().bots.memory.insert(bot.to_owned(), text.into_iter().map(|text| ("MEMORY.md".into(), text.to_owned())).collect());
     }
 
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
@@ -2847,6 +2879,33 @@ impl StandIn {
         let mut state = self.state();
         state.asks.insert(session.to_owned(), asks);
         state.told(session, Followed::Asks);
+    }
+
+    /// The next prompt suggested in `session` after the answer `id`, or none.
+    pub fn suggest(&self, session: &str, suggestion: Option<(&str, &str)>) {
+        let mut state = self.state();
+        match suggestion {
+            Some((id, text)) => state.suggestions.insert(session.to_owned(), (id.to_owned(), text.to_owned())),
+            None => state.suggestions.remove(session),
+        };
+        state.told(session, Followed::Suggestion);
+    }
+
+    /// Those following what's suggested in `session` now.
+    pub fn follows_suggestions(&self, session: &str) -> usize {
+        self.state().followers.values().filter(|(followed, what, _)| followed == session && *what == Followed::Suggestion).count()
+    }
+
+    /// A box from before it suggested anything: no such route, and no row in Settings.
+    pub fn without_suggestions(&self) {
+        self.state().no_suggestions = true;
+    }
+
+    /// Settings says why nothing is suggested, with `sign_in`'s Sign In where that helps.
+    pub fn stop_suggestions(&self, why: &str, sign_in: Option<(&str, &str)>) {
+        let sign_in = sign_in.map(|(account, name)| json!({ "id": "signIn", "title": "Sign In", "placement": "button", "style": "default", "busyWords": "Signing in…",
+            "accountAction": { "kind": "signIn", "account": account, "side": "agents", "name": name, "label": name } }));
+        self.state().suggestions_stopped = Some((why.to_owned(), sign_in));
     }
 
     /// `session`'s queue held by a Stop (`true`) until Resume, or going on.
@@ -3860,6 +3919,7 @@ impl State {
             Followed::OutputPictures => self.outputs_of(session, true, None),
             Followed::Asks => self.ask_list(session),
             Followed::Queue => self.queue_said(session),
+            Followed::Suggestion => self.suggestions.get(session).map_or_else(|| json!({}), |(id, text)| json!({ "suggestion": { "id": id, "text": text } })),
         }
         .to_string()
     }
@@ -4179,6 +4239,12 @@ fn tile_said(file: &str, bytes: &[u8], taken: &[String]) -> Value {
 
 fn query<'a>(path: &'a str, name: &str) -> Option<&'a str> {
     path.split_once('?')?.1.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+}
+
+/// What a query gives for `name`, a line each where it's there more than once.
+fn queries(path: &str, name: &str) -> Option<String> {
+    let given = path.split_once('?')?.1.split('&').filter_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')).map(decoded);
+    given.reduce(|all, one| format!("{all}\n{one}"))
 }
 
 /// A whole folder, as a box takes one: `/…`, or a Windows computer's (`C:\…`, `C:/…`, `\\server\…`).
@@ -4785,8 +4851,20 @@ impl StandIn {
             return answer(404, json!({}));
         }
         state.bots.keeps_job = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_JOB);
+        let cut = if method != "GET" && route.starts_with("kuvo/bots/") && (route.ends_with("/memory") || route.ends_with("/memory/restore")) { state.bots.notes.cut } else { bot_notes::Cut::No };
+        // COMPAT(2027-06-22): a box from before `bots.memory.remove`.
+        if method == "DELETE" && route.starts_with("kuvo/bots/") && route.ends_with("/memory") && state.bots.notes.keeps_all {
+            return answer(404, json!({}));
+        }
+        let closed = || Err(kuvo_box::Error::Unreachable("The connection closed.".into()));
+        if cut == bot_notes::Cut::Before {
+            return closed();
+        }
         let State { bots, marketplace, .. } = &mut *state;
-        if let Some((status, mut value)) = bots.answer(method, route, &|name| query(path, name).map(decoded), &body, &projects, marketplace, now) {
+        if let Some((status, mut value)) = bots.answer(method, route, &|name| queries(path, name), &body, &projects, marketplace, now) {
+            if cut == bot_notes::Cut::After {
+                return closed();
+            }
             if route.ends_with("/page") && status==200
                 && let Some(schedule)=value["bot"]["session"].as_str().and_then(|s|state.wakes.get(s)) {
                 value["sections"][1]=kuvo_protocol::bot_page::page(&value["bot"],&Value::Null,schedule,&Value::Null,now)["sections"][1].clone();
@@ -4920,6 +4998,7 @@ impl StandIn {
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
+                features.push(kuvo_box::bots::JOB_BASE);
                 features.push(kuvo_box::vault::RUN);
                 features.push(kuvo_box::vault::REQUEST_KEY);
                 if !state.startable.is_empty() { features.push(kuvo_box::project_place::STARTABLE); }
@@ -6313,7 +6392,7 @@ impl StandIn {
         // A conversation's asks or queue, followed: as it is now, then a line as it changes.
         let parts: Vec<&str> = route.split('/').collect();
         // Another computer's conversation followed through this box: as that computer says it.
-        if let ["kuvo", "peer-session", computer, session, what @ ("events" | "asks" | "queue"), rest @ ..] = parts.as_slice()
+        if let ["kuvo", "peer-session", computer, session, what @ ("events" | "asks" | "queue" | "suggestion"), rest @ ..] = parts.as_slice()
             && (*what == "events" && rest.is_empty() || *what != "events" && rest == ["events"])
             && let Some(peer) = self.peer_box(computer)
         {
@@ -6321,9 +6400,16 @@ impl StandIn {
             let there = if *what == "events" { "api/event".to_owned() } else { format!("kuvo/sessions/{session}/{what}/events") };
             return peer.open(&Request::get(there), hold);
         }
+        // (One from before there were suggestions has no such route.)
+        let older = self.state().no_suggestions;
+        if let ["kuvo", "sessions", _, "suggestion", "events"] = parts.as_slice() && older {
+            self.state().seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
+            return Ok(Stream { status: 404, content_type: Some("application/json".into()), reader: Box::new(std::io::Cursor::new(json!({ "message": "Not found." }).to_string().into_bytes())), closer: Closer::nothing() });
+        }
         let output_session = (route == "kuvo/setup/outputs/events").then(|| query(&request.path, "session").map(decoded)).flatten();
         let followed = match parts.as_slice() {
             ["kuvo", "sessions", session, "asks", "events"] => Some((*session, Followed::Asks)),
+            ["kuvo", "sessions", session, "suggestion", "events"] => Some((*session, Followed::Suggestion)),
             ["kuvo", "sessions", session, "queue" | "delivery", "events"] => Some((*session, Followed::Queue)),
             ["kuvo", "setup", "outputs", "events"] => output_session.as_deref().map(|session| (session, if query(&request.path, "kind") == Some("picture") { Followed::OutputPictures } else { Followed::Outputs })),
             ["kuvo", "wakes", session, "events"] => {

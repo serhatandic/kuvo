@@ -55,6 +55,7 @@ const HELD_FOR: Duration = Duration::from_secs(120);
 /// A newest page carried larger than this isn't kept.
 const MOST_KEPT_PAGE: usize = 16 * 1024 * 1024;
 pub const FEATURE: &str = "line.peer-conversation";
+const SUGGESTIONS: &str = "sessions.suggestion";
 const UNAVAILABLE: &str = "The conversation’s computer isn’t answering.";
 const NO_COMPUTER: &str = "There’s no such computer in this setup.";
 const ELSEWHERE: &str = "Open the conversation on its current computer.";
@@ -71,10 +72,11 @@ pub enum Resource {
     QueueEvents,
     Asks,
     AsksEvents,
+    SuggestionEvents,
 }
 
 impl Resource {
-    const ALL: [Resource; 8] = [
+    const ALL: [Resource; 9] = [
         Resource::Location,
         Resource::Session,
         Resource::Messages,
@@ -83,6 +85,7 @@ impl Resource {
         Resource::QueueEvents,
         Resource::Asks,
         Resource::AsksEvents,
+        Resource::SuggestionEvents,
     ];
 
     fn path(self) -> &'static str {
@@ -95,6 +98,7 @@ impl Resource {
             Resource::QueueEvents => "queue/events",
             Resource::Asks => "asks",
             Resource::AsksEvents => "asks/events",
+            Resource::SuggestionEvents => "suggestion/events",
         }
     }
 
@@ -244,7 +248,7 @@ pub(crate) async fn own_conversation(
             Reply::json(StatusCode::OK, place)
         },
         Resource::Queue => read(format!("kuvo/sessions/{session}/queue?items=1")).await,
-        Resource::QueueEvents | Resource::Asks | Resource::AsksEvents => {
+        Resource::QueueEvents | Resource::Asks | Resource::AsksEvents | Resource::SuggestionEvents => {
             read(format!("kuvo/sessions/{session}/{}", resource.path())).await
         }
         Resource::Session | Resource::Messages | Resource::Events => {
@@ -626,8 +630,13 @@ impl Follows {
         else {
             return refused(StatusCode::NOT_FOUND, NO_COMPUTER);
         };
+        // (An extra beside the conversation: it never wakes a computer or keeps one awake.)
+        let suggests = resource == Resource::SuggestionEvents;
+        if suggests && view.announced.get(computer).is_some_and(|said| said.features.is_some() && !said.features_cut && !said.supports(SUGGESTIONS)) {
+            return refused(StatusCode::NOT_FOUND, "That computer doesn’t suggest prompts yet.");
+        }
         // An explicit conversation view is demand. Cached lists do not enter this route.
-        if resource != Resource::Location && view.relay_connected {
+        if resource != Resource::Location && !suggests && view.relay_connected {
             let _ = self.request_wake(peer.key, false).await;
         }
         if view
@@ -698,7 +707,7 @@ impl Follows {
                 Ok(answer) => {
                     // A live socket may be the old guest fenced while its provider stop is in
                     // flight. Only a refusal (not every ordinary live read) renews demand.
-                    if answer.status == StatusCode::SERVICE_UNAVAILABLE && let Some(rentals) = &self.rentals {
+                    if answer.status == StatusCode::SERVICE_UNAVAILABLE && !suggests && let Some(rentals) = &self.rentals {
                         let _ = rentals.wake_rental_after_refusal(peer.key).await;
                     }
                     if !newest {

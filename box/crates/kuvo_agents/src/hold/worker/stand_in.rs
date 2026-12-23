@@ -67,6 +67,12 @@ impl StandIn {
         }
     }
 
+    /// Let the holder finish writing before the test removes its folder.
+    pub async fn finish(self) {
+        drop(self._quit);
+        self.says.closed().await;
+    }
+
     pub async fn say(&self, line: &str) {
         self.says.send(line.into()).await.unwrap();
     }

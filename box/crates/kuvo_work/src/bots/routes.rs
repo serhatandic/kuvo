@@ -197,6 +197,10 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
                     return Err(Refusal::new(StatusCode::CONFLICT, "Open the bot on its current computer to edit memory."));
                 }
             } else if bots.lives_elsewhere(&id) {
+                // (Held, it couldn't be asked about where the job changed meanwhile.)
+                if given.get("jobBase").is_some() {
+                    return Err(Refusal::new(StatusCode::CONFLICT, "Open the bot on its current computer to edit its job."));
+                }
                 let given = held::Given::Change(given);
                 let (_, held) = hold(&bots, &id, given, &call).await?;
                 return Ok(RouteReply::json::<202>(typed(held)?));
@@ -204,6 +208,13 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
             // (Before the change is told, so no names from before it word it.)
             if given.get("model").is_some() {
                 bots.forget_model_names();
+            }
+            if given.get("jobBase").is_some() {
+                return match bots.change_job(&id, given).await {
+                    Ok(changed) => Ok(RouteReply::json::<200>(typed(changed)?)),
+                    Err((409, changed)) => Ok(RouteReply::json::<409>(typed(changed)?)),
+                    Err((status, said)) => Err(refused((status, said["message"].as_str().unwrap_or_default().to_owned()))),
+                };
             }
             let changed = bots.change(&id, given).await.map_err(refused)?;
             Ok(RouteReply::json::<200>(typed(changed)?))

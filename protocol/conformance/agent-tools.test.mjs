@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { bench } from "./bench.mjs";
-import { queueReady, readJSON, until, write } from "./adapter.mjs";
+import { openLine, queueReady, readJSON, until, write } from "./adapter.mjs";
 import { sessionOf } from "./engine.mjs";
 
 const operationKey = nonce => crypto.createHash("sha256").update(JSON.stringify([JSON.stringify(["tool", "kuvo/agent-tools", "ses_lead"]), nonce])).digest("base64url");
@@ -170,6 +170,52 @@ test("a wake-up's command runs once for its operation: sent again it says the sa
   assert.deepEqual((await tool("schedule_wake_up", { when: "+2h", note: "Look again." }, "wake-once-1")).json, made.json);
   const listed = (await tool("list_wake_ups", {})).json.text;
   assert.equal(listed.split("\n").filter(line => line.includes("Look again.")).length, 1, listed);
+});
+
+test("an agent asks whether you're at a computer, and waits for you once: not while you're there", { timeout: 60000 }, async t => {
+  const lab = await labWith(t, [["ses_lead", "Lead"]]);
+  fs.mkdirSync(path.join(lab.home, "bin"), { recursive: true });
+  fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(lab.home, "bin", "kuvo-wake"));
+  fs.chmodSync(path.join(lab.home, "bin", "kuvo-wake"), 0o755);
+  const record = await lab.start().ready();
+  const ask = lab.connect(record);
+  const tool = async (args, name = "user_at_computer") => {
+    const said = (await ask("POST", "kuvo/agent-tools", { name, arguments: args, session: "ses_lead" })).json;
+    assert.ok(!said.isError, JSON.stringify(said));
+    return said.text;
+  };
+  const from = { "x-kuvo-from": "app" };
+  const say = body => ask("POST", "kuvo/at-computer/app", { app: "this-app", offset: 10_800, ...body }, from);
+  // No app is open here: it isn't known, and what an app that doesn't follow says doesn't count.
+  assert.match(await tool({}), /can't tell/);
+  assert.equal((await say({ state: "here" })).status, 404);
+
+  const line = await openLine(record, "?app=this-app", "kuvo/at-computer/app/events", from, 50_000);
+  t.after(() => line.close());
+  assert.equal(line.status, 200);
+  const asks = line.frames();
+  assert.deepEqual((await asks.next()).value, { idleAfter: 300_000 });
+  assert.equal((await say({ state: "here" })).status, 200);
+  await until(async () => /at a computer now/.test(await tool({})), "it says you're here");
+  assert.match(await tool({ wake_when_back: "Ask which database" }), /at a computer now.*No wake-up was set/);
+  assert.equal(await tool({}, "list_wake_ups"), "No wake-ups scheduled.");
+
+  const since = Date.UTC(2026, 11, 20, 19, 40);
+  assert.equal((await say({ state: "away", since })).status, 200);
+  await until(async () => (await tool({})) === "The user has been away from their computers since Dec 20, 22:40.", "since when, by the clock there");
+  assert.match(await tool({ wake_when_back: "Ask which database", summary: "Which database?" }), /woken once, when they're back/);
+  assert.match(await tool({ wake_when_back: "Ask about the logo" }), /added to the wake-up you already have/);
+  assert.match(await tool({}, "list_wake_ups"), /^9999999999-\w+-back  once the user is back  Ask which database$/m);
+  const listed = (await ask("GET", "kuvo/wakes/ses_lead", undefined, from)).json.wakes;
+  assert.deepEqual(listed.map(wake => [wake.summary, wake.dueWords]), [["Which database?", "when you’re back"]]);
+
+  // Back after days: its agent is woken once, with both notes, and told so.
+  assert.equal((await say({ state: "here" })).status, 200);
+  await until(() => lab.agents.prompts().some(text => text.includes("Ask which database")), "the wake-up", 40_000);
+  const [woken, ...again] = lab.agents.prompts().filter(text => text.includes("Ask which database"));
+  assert.match(woken, /Ask about the logo[^]*\[The user is back\./);
+  assert.deepEqual(again, []);
+  assert.equal(await tool({}, "list_wake_ups"), "No wake-ups scheduled.");
 });
 
 test("a letter to a busy Grok steers into its turn, a queued one waits, and an idle one starts a turn", { timeout: 60000 }, async t => {

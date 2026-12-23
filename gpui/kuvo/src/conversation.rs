@@ -1316,20 +1316,23 @@ impl ConversationView {
             })
             .collect();
         let elsewhere = |item: &&Item| item.shown_in.as_deref() == Some("conversation") && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id);
-        // Another agent's, for its next step: drawn as every message from another agent is, from
-        // it (#5631), never as if you wrote it.
+        // One that isn't yours, for its next step: a line, as it's drawn once it's read (#5631),
+        // never as if you wrote it.
         drawn.extend(self.queued().iter().filter(elsewhere).filter_map(|item| {
-            let from = item.from.as_deref().filter(|_| !item.is_yours() && item.from.as_deref() != Some("Wake-up"))?;
+            let from = item.from.as_deref()?;
             let session = item.from_session.clone().unwrap_or_default();
-            let row = serde_json::json!({ "type": "user", "id": item.id, "time": { "created": self.now() }, "text": item.words,
-                "metadata": { "kuvo": { "parts": { "words": item.words, "mail": { "name": from, "session": session } } } } });
+            let kuvo = match from {
+                "Wake-up" => serde_json::json!({ "wake": { "summary": item.words, "note": item.words } }),
+                _ => serde_json::json!({ "parts": { "words": item.words, "mail": { "name": from, "session": session } } }),
+            };
+            let row = serde_json::json!({ "type": "user", "id": item.id, "time": { "created": self.now() }, "text": item.words, "metadata": { "kuvo": kuvo } });
             let message: kuvo_box::messages::Message = serde_json::from_value(row).ok()?;
             Some((Entry::Message(Box::new(message)), if running { u64::MAX - 2 } else { u64::MAX }))
         }));
         // For its next step from elsewhere (another device, a Steer from the queue): here too.
         drawn.extend(self.queued().iter()
             .filter(elsewhere)
-            .filter(|item| item.is_yours() || item.from.as_deref() == Some("Wake-up"))
+            .filter(|item| item.is_yours())
             .map(|item| {
                 // (Its pictures as pictures, where its box says where they are; the rest by name.)
                 let pictures = kuvo_box::pictures::of_queued(&item.id, &item.attached);
@@ -3245,7 +3248,15 @@ impl Render for ConversationView {
         // (Words in the list's place sit centred above the composer.)
         let dock = self.dock(banner, gone, window, cx);
         let chat = if self.read && !self.entries.is_empty() {
-            self.list.docked(body, dock).into_any_element()
+            // (A long suggestion makes the box taller by itself, while the answer is being read:
+            // the answer stays where it is, the box taking the gap under it. Not with the pointer
+            // on the answer, whose Copy is in that gap.)
+            let field = self.composer.read(cx).field().clone();
+            let holds = self.hovered_row.is_none();
+            self.list.docked_holding(body, dock, move |window, cx| {
+                let room = field.update(cx, |field, _| field.offer_room(window));
+                if holds { room.min(entries::ACTIONS) } else { px(0.) }
+            }).into_any_element()
         } else {
             div().size_full().child(div().size_full().pb(self.list.bottom_inset()).child(body)).child(dock).into_any_element()
         };
@@ -3382,6 +3393,8 @@ impl ConversationView {
             // (No composer: the notices alone, on the row's line.)
             crate::composer::row_saying(Vec::new(), notices, Vec::new(), None).into_any_element()
         } else {
+            let asking = self.asks.read(cx).is_asking();
+            self.composer.update(cx, |composer, cx| composer.set_asking(asking, cx));
             over.extend(self.queue_view(cx));
             over.extend(self.import_reminder_view(cx));
             // Chief, before any coding agent is signed in: what to sign in to, in the composer's

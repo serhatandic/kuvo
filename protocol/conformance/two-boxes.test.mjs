@@ -11,7 +11,7 @@ import { bench } from "./bench.mjs";
 import { hasWire, loadWire, relayDesktop } from "./paired.mjs";
 import { execFileSync } from "node:child_process";
 import { provider as codexProvider, seedCodexSession } from "./codex.mjs";
-import { claudeEnvironment, result, seedSession as seedClaudeSession, streams, toolResult } from "./claude.mjs";
+import { changesFiles, claudeEnvironment, result, seedSession as seedClaudeSession, streams, toolResult } from "./claude.mjs";
 
 test("two computers agree on membership and a rename travels through the relay", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t);
@@ -640,7 +640,7 @@ for (const edit of [false, true, "away"]) test(edit === "away" ? "A conversation
   seedClaudeSession(other.home, session, { directory: folder });
   write(path.join(other.env.HOME, "claude-script.json"), JSON.stringify({
     "First": [...streams("$UUID", [{ type: "text", text: "First reply." }]), result(["$UUID"])],
-    "Second": [...streams("$UUID", [{ type: "text", text: "Working." }]), { until: "undo-go" }, result(["$UUID"])],
+    "Second": changesFiles("Working.", "undo-go"),
     "Continue": [...streams("$UUID", [{ type: "text", text: "Continued." }]), result(["$UUID"])],
   }));
   const labRun = other.start();

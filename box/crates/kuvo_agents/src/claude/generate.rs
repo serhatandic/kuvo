@@ -1,7 +1,10 @@
 //! A single tool-free answer, in a temporary folder and without a native conversation.
 
 use super::{diagnostic::redact, program::Program};
-use crate::session::ModelRef;
+use crate::{
+    generate::{OneOff, stopped},
+    session::{ModelRef, Usage},
+};
 use kuvo_os::process::{Priority, Spawn, Stdio};
 use serde_json::Value;
 use std::{
@@ -9,16 +12,26 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use tokio_util::sync::CancellationToken;
 
 pub(super) async fn answer(
     program: Program,
     prompt: String,
     model: Option<ModelRef>,
-) -> io::Result<String> {
-    tokio::task::spawn_blocking(move || run(program, &prompt, model.as_ref())).await?
+    stop: CancellationToken,
+) -> io::Result<OneOff> {
+    tokio::task::spawn_blocking(move || run(program, &prompt, model.as_ref(), &stop)).await?
 }
 
-fn run(program: Program, prompt: &str, model: Option<&ModelRef>) -> io::Result<String> {
+fn run(
+    program: Program,
+    prompt: &str,
+    model: Option<&ModelRef>,
+    stop: &CancellationToken,
+) -> io::Result<OneOff> {
+    if stop.is_cancelled() {
+        return Err(stopped());
+    }
     let env = program.environment(true);
     let executable = program
         .executable(&env)
@@ -57,6 +70,9 @@ fn run(program: Program, prompt: &str, model: Option<&ModelRef>) -> io::Result<S
     {
         spawn.args.extend(["--model".into(), model.into()]);
     }
+    if let Some(effort) = model.and_then(|model| model.variant.as_deref()) {
+        spawn.args.extend(["--effort".into(), effort.into()]);
+    }
     let mut child = spawn.spawn()?;
     let mut stdin = child.stdin.take().expect("requested stdin");
     let stdout = child.stdout.take().expect("requested stdout");
@@ -72,14 +88,16 @@ fn run(program: Program, prompt: &str, model: Option<&ModelRef>) -> io::Result<S
     });
     let deadline = Instant::now() + Duration::from_secs(120);
     while !child.has_exited()? {
-        if Instant::now() >= deadline {
+        let late = Instant::now() >= deadline;
+        if late || stop.is_cancelled() {
             child.stop(Duration::from_secs(1), |_| {})?;
             let _ = writer.join();
             let _ = reader.join();
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Claude Code took too long to answer.",
-            ));
+            return Err(if late {
+                io::Error::new(io::ErrorKind::TimedOut, "Claude Code took too long to answer.")
+            } else {
+                stopped()
+            });
         }
         thread::sleep(Duration::from_millis(20));
     }
@@ -94,7 +112,7 @@ fn run(program: Program, prompt: &str, model: Option<&ModelRef>) -> io::Result<S
         .map_err(|_| io::Error::other("Claude Code stopped before it answered."))?;
     let text = result["result"].as_str().unwrap_or_default().trim();
     if status.success() && result["subtype"] == "success" && result["is_error"] != true {
-        Ok(text.into())
+        Ok(OneOff { text: text.into(), usage: used(&result["usage"]) })
     } else {
         Err(io::Error::other(if text.is_empty() {
             "Claude Code couldn't answer.".into()
@@ -102,4 +120,17 @@ fn run(program: Program, prompt: &str, model: Option<&ModelRef>) -> io::Result<S
             redact(text)
         }))
     }
+}
+
+fn used(usage: &Value) -> Option<Usage> {
+    let count = |key: &str| usage[key].as_u64();
+    Some(Usage {
+        input: count("input_tokens")?,
+        output: count("output_tokens")?,
+        reasoning: 0,
+        cache_read: count("cache_read_input_tokens").unwrap_or(0),
+        cache_write: count("cache_creation_input_tokens").unwrap_or(0),
+        cost: None,
+        model: None,
+    })
 }

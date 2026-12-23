@@ -561,6 +561,23 @@ sent to the box that lists `to`.
   most 18 parts and 512 KiB together); each resend sends every part again. To any other box, its
   text and a note's words are cut to fit, and the cut is said in the text itself.
 
+### Whether you're at a computer
+
+`person.at-computer`. One answer for the setup: here, away since, or not known.
+
+- **The app and its own box.** The app follows `kuvo/at-computer/app/events?app=<id>` for as long as
+  it's open. Each time the line says `{idleAfter}`, it posts how it stands to `kuvo/at-computer/app`,
+  and again only when that changes: here, away since the last input (locked, asleep, or unused for
+  `idleAfter` ms), or unknown where the system doesn't say. What it said counts only while it
+  follows; `left` marks a session or computer that's ending, which stands with the app closed. Post
+  "away" before the computer sleeps, and wait for the answer: it comes once the others were sent it
+  (`told`), or after a moment.
+- **Between computers.** `atComputer: {state, for?, offset?, left?, ask?}` goes on a change, and once as
+  two computers connect (`ask` wants the other's back). `for` is how long ago in ms, never a clock's time.
+- **The answer.** One computer in use is enough. One lost while in use, or whose app closed, makes it
+  not known for a day; one that said away stays away while it's gone. Nothing else is sent or kept:
+  never which app is used, what for or where.
+
 ### Calls, starts and rows
 
 - **Calls** (`work.elsewhere`). A call runs `list_sessions`, `stop_session`, `compact_session` or
@@ -642,6 +659,15 @@ source only once the item is listed where it lives now.
 A bot's whole folder moves, its memory with it: `MEMORY.md` and `memory/` (one file per subject).
 The box of the computer it lives on gives that memory to whichever agent runs it, up to 8 KB of
 `MEMORY.md`; a client only shows and edits the files ([A bot's memory](../docs/architecture/bot-memory.md)).
+With `bots.memory`, a client reads the page with `memory=apart` and the notes from
+`kuvo/bots/:id/memory`: the list with the revision it has, then only the texts that changed. A save's
+409 has both versions; a client asks which to keep and never saves over the other by itself.
+With `bots.memory.remove`, `DELETE kuvo/bots/:id/memory` puts a note in its computer's trash and
+`POST …/memory/restore` puts it back, by an ID the client chose when it removed it.
+With `bots.job-base`, a job is saved the same way: `PATCH kuvo/bots/:id` takes `jobBase`, the job
+`jobDetails` was written from, and its 409 has both versions and who changed it.
+With `work=short` the page carries only the work it shows, and the older sessions are read a page at
+a time.
 
 ## Conversations
 
@@ -709,7 +735,9 @@ contract. Ask
 `GET kuvo/agents/api/session/<id>/revert/status/<messageID>` before confirming Undo.
 Its `data` contains `canRestoreFiles` and `canRestoreConversation` (booleans), and
 `warning` when there is something to explain. When files can be restored, `paths` lists
-the affected repository-relative paths for confirmation. If the files are no longer kept, it says:
+the affected repository-relative paths for confirmation: those the agent changed last. Files that
+someone else changed last, or may have, stay as they are: `left` lists them, and `warning` names
+them in words. A box from before this puts them back too, and says no `left`. If the files are no longer kept, it says:
 "Files from before this message are no longer kept (Undo keeps 7 days). You can still take the conversation back to here; your files stay as they are now."
 
 `POST kuvo/agents/api/session/<id>/revert/stage` with `{messageID}` rechecks these facts;
@@ -720,7 +748,8 @@ The next accepted prompt commits the cutoff and resumes the native conversation 
 the cut when the agent supports it; otherwise it starts from the surviving transcript.
 `DELETE kuvo/agents/api/session/<id>/revert` clears the stage
 and restores the saved files if any were changed; it refuses if those Redo files
-are no longer kept. Send all three requests to the owning computer, using its
+are no longer kept. A file that changed since the Undo stays as it is: the answer's `data` has
+`left` and `warning` for those, as above. (A box from before this overwrites it, and has no `data`.) Send all three requests to the owning computer, using its
 ordinary authenticated connection (including through the relay).
 
 For computers advertising `agents.edit-resend`, each user entry returned by the
@@ -743,7 +772,8 @@ the snapshot, stops any running turn, restores the affected files, and cuts
 the original message and everything following it, including waiting messages.
 The accepted reply is `{data:{id}}`: the replacement is durably in the delivery
 line and resumes the native conversation at the cut when possible, otherwise starting
-from the retained transcript.
+from the retained transcript. Where files stayed as they were, `data` also has `left` and
+`warning`, as Undo's answer does (and again to a retry).
 No staged revert is shown. Before acceptance, an interrupted edit rolls back
 the cut and file restoration; an already-stopped turn remains stopped. After
 acceptance ordinary prompt delivery and agent failures follow the usual rules. Retry with the same replacement ID
@@ -1241,6 +1271,13 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   chat's computer keeps them with the message (the words trimmed, so moved the same), lists them as
   `pasted` on it in `GET kuvo/groups/<id>` and its events, and a move of the chat carries them. A
   box before drops them and its messages fold as words; an older app sends none.
+- **Whose a message is.** `metadata.kuvo.person` on a waiting message and its transcript row: `true`
+  for what the person wrote or answered in one of their own apps, on any of their computers and
+  phones; `false` for everything else, also of a kind a client doesn't know. The box that takes the
+  message sets it, over any it came with; an agent calling a route itself gets `false`. Clients draw
+  only `true` as the person's, and anything else as a line from whoever sent it, else from Kuvo. A
+  queue item says the same by `from`: `null` for the person's own. A message from before the mark has
+  none, and is read as before.
 - **What the box writes in.** The box's own messages to an agent (its sessions' news, a late answer of yours) are user messages marked `metadata.kuvo.note {from, line}`.
   Clients leave the `line` out of the conversation, Find, copy, export and history. Sessions' news
   (`metadata.kuvo.news`) and wake-up cards (`metadata.kuvo.wake`) are drawn as given. OpenCode and

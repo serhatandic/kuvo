@@ -33,17 +33,17 @@ impl Citations {
         let mut from = 0;
         let mut at = text.find(':');
         while let Some(index) = at {
-            let rest = &text[index..(index + OPENING.len()).min(text.len())];
+            let rest = &text[index..];
             if rest.len() < OPENING.len() && OPENING.starts_with(rest) {
                 // Perhaps a directive's start, cut off: held back for the next piece.
-                self.held = text[index..].to_owned();
+                self.held = rest.to_owned();
                 push(&mut said, &text[from..index]);
                 return said;
             }
-            if rest == OPENING {
+            if rest.starts_with(OPENING) {
                 match closing(&text, index) {
-                    None if text.len() - index <= LONGEST => {
-                        self.held = text[index..].to_owned();
+                    None if rest.len() <= LONGEST => {
+                        self.held = rest.to_owned();
                         push(&mut said, &text[from..index]);
                         return said;
                     }
@@ -263,6 +263,22 @@ mod tests {
         let pieces: Vec<String> = words.chars().map(String::from).collect();
         let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
         assert_eq!(all(&pieces), expected);
+    }
+
+    #[test]
+    fn unicode_after_a_colon_survives_every_split() {
+        for ch in ['\u{2013}', 'ş', '中', '🚀'] {
+            for gap in 0..=OPENING.len() {
+                let plain = format!("thread.rs:{}{ch}1451 ", "1".repeat(gap));
+                let words = format!(r#"{plain}:codex-file-citation{{path="a.png" purpose="output"}}"#);
+                let expected = [Said::Text(plain), Said::Made("a.png".into())];
+                assert_eq!(all(&[&words]), expected);
+                for (at, _) in words.char_indices() {
+                    let (before, after) = words.split_at(at);
+                    assert_eq!(all(&[before, after]), expected, "{words} split at {at}");
+                }
+            }
+        }
     }
 
     #[test]

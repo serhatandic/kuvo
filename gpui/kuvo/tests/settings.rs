@@ -599,7 +599,7 @@ fn settings_model_rows_open_the_shared_picker_without_nested_controls(cx: &mut T
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in);
     section(&workspace, cx, "new-sessions");
-    for row in ["new-model", "title-model", "subagent-model"] {
+    for row in ["new-model", "title-model", "subagent-model", "suggestion-model"] {
         click(cx, &format!("row-{row}-menu"));
         assert!(shown(cx, "model-picker") && shown(cx, "model-rail-openai"), "{row}");
         assert!(!shown(cx, "row-agent-menu") && !shown(cx, "model-picker-bar"));
@@ -4179,6 +4179,43 @@ fn flow_new_sessions_shows_the_confirmed_account_start_separately_from_the_fallb
     assert!(words.contains("new sessions start with GPT Work · High · Codex Work."), "{words}");
     let cards = view.read_with(cx, |view, _| view.page_cards());
     assert!(cards.contains(&("New Sessions".into(), vec!["row-new-model".into()])));
+    assert!(cards.contains(&("Titles, Subagents and Suggestions".into(), vec!["row-title-model".into(), "row-subagent-model".into(), "row-suggestion-model".into()])));
+}
+
+/// Suggest what to write next: Off until a model is picked, which its computer is told; signed out, the
+/// row says so with Sign In, the model still picked; and a computer from before has no such row.
+#[gpui::test]
+fn next_prompt_suggestions_take_a_model_and_say_why_they_stopped(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "new-sessions");
+    let picked = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_shown("row-suggestion-model"));
+    assert_eq!(picked(cx).as_deref(), Some("Off"));
+    assert!(!shown(cx, "row-suggestion-model-notice"));
+    click(cx, "row-suggestion-model-menu");
+    click(cx, "model-rail-openai");
+    click(cx, "model-row-openai/gpt-6");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/models");
+    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("suggestion-model"), json!("openai/gpt-6")));
+    let model = picked(cx);
+    assert_ne!(model.as_deref(), Some("Off"));
+
+    stand_in.stop_suggestions("Codex isn’t signed in on this Mac, so nothing is suggested.", Some(("codex-cli", "Codex")));
+    section(&workspace, cx, "browser");
+    section(&workspace, cx, "new-sessions");
+    assert!(shown(cx, "row-suggestion-model-notice"));
+    assert_eq!(picked(cx), model, "the model stays picked");
+    click(cx, "row-suggestion-model-sign-in");
+    assert!(view.read_with(cx, |view, _| view.sign_in().is_some()));
+}
+
+#[gpui::test]
+fn an_older_computer_has_no_row_for_suggestions(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.without_suggestions();
+    let (workspace, cx) = open(cx, stand_in);
+    let view = section(&workspace, cx, "new-sessions");
+    let cards = view.read_with(cx, |view, _| view.page_cards());
     assert!(cards.contains(&("Session Titles and Subagents".into(), vec!["row-title-model".into(), "row-subagent-model".into()])));
 }
 

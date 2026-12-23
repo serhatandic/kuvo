@@ -192,12 +192,9 @@ impl Agent for Acp {
         &'a self,
         prompt: &'a str,
         model: Option<&'a crate::session::ModelRef>,
-    ) -> AdapterCall<'a, String> {
-        Box::pin(generate::answer(
-            self.shared.clone(),
-            prompt.to_owned(),
-            model.cloned(),
-        ))
+    ) -> AdapterCall<'a, crate::generate::OneOff> {
+        let (shared, prompt, model) = (self.shared.clone(), prompt.to_owned(), model.cloned());
+        Box::pin(crate::generate::stoppable(move |stop| generate::answer(shared, prompt, model, stop)))
     }
 
     /// Antigravity's is read from its home's files, at once: as it is the moment its sign-in ends.

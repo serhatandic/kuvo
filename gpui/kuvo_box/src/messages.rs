@@ -216,7 +216,15 @@ impl UserMessage {
     pub fn is_letter(&self) -> bool {
         // (Its news is for apps that don't draw your answers as yours.)
         if self.your_answer().is_some() { return false; }
-        !self.news().is_empty() || self.unread_news().is_some() || self.parts().mail.is_some() || self.wake().is_some()
+        !self.news().is_empty() || self.unread_news().is_some() || self.parts().mail.is_some() || self.wake().is_some() || self.is_passed_on()
+    }
+
+    /// Not yours, says its box (`kuvo.person`), and nothing else of it says whose. One from before
+    /// the mark isn't told apart here.
+    pub fn is_passed_on(&self) -> bool {
+        let Some(kuvo) = self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")) else { return false };
+        // (A group chat's card is drawn as that.)
+        kuvo["person"] == false && kuvo["groupChat"].is_null() && !self.is_box_note()
     }
 }
 

@@ -244,7 +244,7 @@ impl SettingsView {
         if let Control::Parts(parts) = &row.control {
             return parts_card(&row, parts, first, last, cx);
         }
-        let Row { key, leading, title, detail, said, tone, why, mut control, badge, notice, flow, aside, measuring, tags, standing, account_layout, .. } = row;
+        let Row { key, leading, title, detail, said, tone, why, mut control, badge, notice, notice_act, flow, aside, measuring, tags, standing, account_layout, .. } = row;
         // A failed read can arrive as a warning from any computer, including
         // earlier releases. Keep its words and retry the view, never a write.
         let retry = tone == Tone::Warning && (matches!(control, Control::None | Control::Text(_))
@@ -343,7 +343,15 @@ impl SettingsView {
             let tone = if tone == Tone::Warning { kuvo_ui::Tone::Warning } else { kuvo_ui::Tone::Info };
             let (what, why) = words.split_once('\n').map_or((words.clone(), None), |(what, why)| (what.to_owned(), Some(why.to_owned())));
             let notice = kuvo_ui::Notice::inline(format!("{key}-notice"), tone, what).detail_opt(why);
-            let Some(AccountLayout::Program { details, .. }) = account_layout else { return notice };
+            let Some(AccountLayout::Program { details, .. }) = account_layout else {
+                let buttons = self.buttons(&key, notice_act.into_iter().collect(), cx);
+                if buttons.is_empty() {
+                    return notice.into_any_element();
+                }
+                // (In a narrow window its button goes under its words, which keep their room.)
+                return div().w_full().min_w_0().flex().flex_wrap().items_center().gap_x(space::S2)
+                    .child(div().flex_1().min_w(px(200.)).max_w_full().child(notice)).children(buttons).into_any_element();
+            };
             // (Its Try Again is the notice's own: the update's, or the check's.)
             let again = if details.is_some() { "update" } else { "checkUpdates" };
             let retry = match &mut control {
@@ -355,7 +363,7 @@ impl SettingsView {
             };
             let buttons = self.buttons(&key, retry.into_iter().collect(), cx);
             let Some(details) = details else {
-                return notice.trailing(div().flex().items_center().gap(space::S2).children(buttons));
+                return notice.trailing(div().flex().items_center().gap(space::S2).children(buttons)).into_any_element();
             };
             let show = Button::new(SharedString::from(format!("{key}-details")), details.label.clone())
                 .size(ButtonSize::Row).ghost().on_click(cx.listener(move |this, _, window, cx| {
@@ -363,7 +371,7 @@ impl SettingsView {
                     this.confirm_focus.focus(window, cx);
                     cx.notify();
                 }));
-            notice.trailing(div().flex().items_center().gap(space::S2).children(buttons).child(show))
+            notice.trailing(div().flex().items_center().gap(space::S2).children(buttons).child(show)).into_any_element()
         });
         let flow = flow.map(|flow| self.flow(&key, flow, cx));
         // A row that opens a page is pressed whole, its › at the end; a folded line, its ⌄ or ⌃ there.
