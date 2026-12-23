@@ -24,13 +24,13 @@ pub(super) async fn answer(
     let Some((api_key, credential)) = shared.api_key() else {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Sign in to Cursor in Settings › Accounts.",
+            "Sign in to Grok Build in Settings › Accounts.",
         ));
     };
     let Some(model) = model.filter(|model| model.id != "default") else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Cursor needs a model for a one-off answer.",
+            "Grok Build needs a model for a one-off answer.",
         ));
     };
     let selection = {
@@ -66,7 +66,7 @@ pub(super) async fn answer(
     })?;
     let text = result["text"].as_str().unwrap_or_default();
     if text.trim().is_empty() {
-        Err(io::Error::other("Cursor didn't answer."))
+        Err(io::Error::other("Grok Build didn't answer."))
     } else {
         Ok(text.to_owned().into())
     }

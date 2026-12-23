@@ -537,7 +537,7 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
     { id: "opencode", name: "OpenCode Zen", connections: [], methods: [{ type: "key" }, { type: "oauth", id: "device" }] },
     { id: "ollama", name: "Ollama", methods: [] },
   );
-  const entries = [[openai, "key"], [copilot, "signIn"], [grok, "grokKey"], [free, "free"], [zenPaid, "paid"],
+  const entries = [[openai, "key"], [copilot, "signIn"], [grok, "grokSignIn"], [free, "free"], [zenPaid, "paid"],
     [local, "local"], [disabled, "disabled"]];
   here.engine.sessions.push(...entries.map(([model, id]) => session(here, "ses_" + id, model)));
   const record = await here.start().ready();
@@ -559,8 +559,8 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
     refusal: "Base needs a sign-in to GitHub Copilot: sign in, or choose another model.",
     action: { do: "signIn", label: "Sign In", help: "Sign in to GitHub Copilot" },
   });
-  assert.equal(start.ses_grokKey.refusal, "Grok 4.7 needs an xAI key: add one, or choose another model (with a SuperGrok plan, one under Grok).");
-  assert.equal(start.ses_grokKey.action.do, "addKey");
+  assert.equal(start.ses_grokSignIn.refusal, "Grok 4.7 needs a sign-in to xAI: sign in, or choose another model.");
+  assert.equal(start.ses_grokSignIn.action.do, "signIn");
   assert.equal(start.ses_paid.missing, "signIn");
   assert.deepEqual(start.ses_free, { model: free, name: "Free", runs: true, effectiveEffort: "default", provider: "opencode" });
   assert.deepEqual(start.ses_local, { model: local, name: "Local", runs: true, effectiveEffort: "default", provider: "ollama" });

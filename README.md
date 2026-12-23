@@ -88,7 +88,7 @@ side panel and the usage menu.
   settings, agents and browser live in `~/.kuvo-code`. On macOS, Kuvo
   Helper provides Keychain access. Linux keeps vault secrets encrypted in
   the box home. The legacy Application Support box is a 0.7 import source.
-- **Claude Code, Codex, Cursor, Grok and Antigravity** run beside opencode,
+- **Claude Code, Codex, Grok Build and Antigravity** run beside opencode,
   each as its maker built it. Sign in on the computer where they run.
   A conversation can hand over to another agent.
 - **Remote access** uses the paired relay; SSH is only for adding a computer. Boxes exchange

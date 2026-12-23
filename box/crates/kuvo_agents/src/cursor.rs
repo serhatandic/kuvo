@@ -266,7 +266,7 @@ impl Shared {
     /// Cache only a successfully read model list, never a placeholder.
     fn accept_catalog(&self, credential: &str, raw: &Value) -> io::Result<CachedCatalog> {
         let list = raw["models"].as_array().ok_or_else(|| {
-            io::Error::other("Cursor could not list its models. Refresh models and try again.")
+            io::Error::other("Grok Build could not list its models. Refresh models and try again.")
         })?;
         let cat = build_cached_catalog(
             credential,
@@ -281,7 +281,7 @@ impl Shared {
             .is_some_and(|(_, current)| current == credential)
         {
             return Err(io::Error::other(
-                "Your Cursor account changed while its models were being listed. Try again.",
+                "Your Grok Build account changed while its models were being listed. Try again.",
             ));
         }
         if self.read_catalog(credential).as_ref() != Some(&cat) {
@@ -346,7 +346,7 @@ impl Shared {
     async fn ask_catalog(&self) -> io::Result<Models> {
         let _guard = self.catalog_refresh.lock().await;
         let (key, credential) =
-            self.api_key().ok_or_else(|| io::Error::other("Cursor isn't signed in here."))?;
+            self.api_key().ok_or_else(|| io::Error::other("Grok Build isn't signed in here."))?;
         let raw = self.inspect(&key, &credential).await?;
         let cat = self.accept_catalog(&credential, &raw)?;
         crate::catalog::confirmed(&self.catalog_file());
@@ -378,7 +378,7 @@ impl Shared {
             .or_else(|| cat.models.iter().find(|m| m.aliases.contains(&model.id)))
             .ok_or_else(|| io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("Cursor no longer offers {} for this account. Choose one of its available models.", model.id),
+                format!("Grok Build no longer offers {} for this account. Choose one of its available models.", model.id),
             ))
     }
 
@@ -393,7 +393,7 @@ impl Shared {
         let offered = self.offered(cat, model).ok()?;
         let effort = model.variant.as_deref().filter(|effort| offered.allowed.withdrawn(effort))?;
         let instead = offered.allowed.default_effort().map_or_else(|| "its default".into(), |effort| format!("{effort} effort"));
-        Some(format!("Your Cursor plan doesn't run {} at {effort} effort, so it runs at {instead}.", offered.name))
+        Some(format!("Your Grok Build plan doesn't run {} at {effort} effort, so it runs at {instead}.", offered.name))
     }
 }
 
@@ -458,9 +458,9 @@ impl Agent for Cursor {
             let from_env = self.shared.env_api_key().is_some();
             let Some((_, cred)) = self.shared.api_key() else {
                 let msg = if self.shared.auth_file().is_file() {
-                    "Your Cursor sign-in expired. Sign in again."
+                    "Your Grok Build sign-in expired. Sign in again."
                 } else {
-                    "Sign in with your Cursor account. Kuvo Code downloads Cursor's agent the first time."
+                    "Sign in with your Grok Build account. Kuvo Code downloads Grok Build's agent the first time."
                 };
                 return Ok(AccountStatus {
                     installed: true,
@@ -476,9 +476,9 @@ impl Agent for Cursor {
             let email = self.shared.read_catalog(&cred).and_then(|c| c.email);
             let label = email.clone().unwrap_or_else(|| {
                 if from_env {
-                    "Cursor API key"
+                    "Grok Build API key"
                 } else {
-                    "Cursor account"
+                    "Grok Build account"
                 }
                 .into()
             });
@@ -602,7 +602,7 @@ impl Agent for Cursor {
             if key.is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Enter a Cursor API key.",
+                    "Enter a Grok Build API key.",
                 ));
             }
             let (bun, dir) = self.shared.ensure_runtime().await?;
@@ -635,7 +635,7 @@ impl Agent for Cursor {
             if self.shared.env_api_key().is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Cursor stays signed in with CURSOR_API_KEY from your shell’s environment. Remove it there to sign out.",
+                    "Grok Build stays signed in with CURSOR_API_KEY from your shell’s environment. Remove it there to sign out.",
                 ));
             }
             Ok(())
@@ -692,14 +692,14 @@ impl Adoption for Cursor {
     ) -> AdapterCall<'a, ()> {
         Box::pin(async move {
             let session = holder_session(&record)
-                .ok_or_else(|| io::Error::other("Cursor holder has no saved session."))?
+                .ok_or_else(|| io::Error::other("Grok Build holder has no saved session."))?
                 .to_owned();
             let note = turns.pop_first().map(|(_, n)| n);
             let mut t = self.threads.lock().await;
             if t.open.contains_key(&session) || t.held.contains_key(&session) {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "This conversation already has a Cursor holder.",
+                    "This conversation already has a Grok Build holder.",
                 ));
             }
             // The predecessor uses the same sidecar line protocol; finish

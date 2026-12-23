@@ -176,7 +176,7 @@ pub const SKILLS_TOLD: &str = "The user added skills in Kuvo Code for work like 
 
 /// A read of one of the skills Kuvo delivers (its SKILL.md): the skill's name, for the step that
 /// says it was used, for agents that load a skill by reading it rather than with a tool of their
-/// own (Grok, Cursor, Antigravity).
+/// own (Grok Build, Antigravity).
 pub(crate) fn read_skill(path: &str) -> Option<String> {
     let path = path.replace('\\', "/");
     let (folder, name) = path.strip_suffix("/SKILL.md")?.rsplit_once('/')?;
@@ -433,14 +433,6 @@ impl SkillSet {
             )
         })
         .await?
-    }
-
-    pub(crate) fn grok_plugin(&self, home: &Home) -> io::Result<Option<PathBuf>> {
-        // Grok already gets a separate plugin named "kuvo" for custom subagents.
-        self.plugin_sync(
-            home,
-            &json!({"name":"kuvo-code","description":"Skills in Kuvo Code.","version":"1.0.0"}),
-        )
     }
 
     /// Codex's app-server shares extra roots between threads. Give it the

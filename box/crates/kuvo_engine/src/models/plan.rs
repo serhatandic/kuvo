@@ -123,7 +123,7 @@ mod tests {
             ("claude-code", true),
             ("claude-code@5e9389de", true),
             ("codex-cli", true),
-            ("grok-cli", false),
+            ("antigravity", false),
         ] {
             list.accounts.push(ModelAccount {
                 provider: provider.into(),

@@ -375,7 +375,7 @@ impl Antigravity {
                 let wait = Some(Duration::from_secs(120));
                 rpc.request(
                     "initialize",
-                    Some(initialize(true, None)),
+                    Some(initialize(true)),
                     wait,
                 )
                 .await?;
@@ -473,7 +473,7 @@ impl Antigravity {
         );
         let wait = Some(Duration::from_secs(45));
         let opened = async {
-            rpc.request("initialize", Some(initialize(true, None)), wait).await?;
+            rpc.request("initialize", Some(initialize(true)), wait).await?;
             rpc.request("session/new", Some(json!({"cwd": cwd, "mcpServers": []})), wait).await
         }
         .await;
@@ -585,7 +585,7 @@ impl Antigravity {
                         filter: None,
                     },
                 );
-                let init = initialize(false, None);
+                let init = initialize(false);
                 if let Ok(init) = rpc
                     .request("initialize", Some(init), Some(Duration::from_secs(60)))
                     .await

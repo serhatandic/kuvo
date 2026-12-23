@@ -455,7 +455,7 @@ pub(crate) fn register_start(
                 if stays.starts_over.is_none(){stays.agent=Some(true);}
             }
             let busy=!group && lane && { let agents=engine.agent_move().expect("agent conversation"); family.iter().any(|id| agents.running(id)) };
-            let waits = if busy { " A turn is running. The move waits up to a minute for it to finish." } else { "" };
+            let waits = if busy { super::TURN_RUNS } else { "" };
             let trash = if is_mac(&look.run) { "the Trash" } else { "Kuvo Code’s trash folder" };
             let accepted = checkpointed(&look.run);
             let places: Vec<_> = view.roster.members.iter().filter(|peer| Some(peer.key) != view.roster.here).map(|peer| {

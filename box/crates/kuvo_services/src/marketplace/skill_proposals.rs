@@ -413,6 +413,7 @@ impl ProposalKind for SkillProposals {
                 brief: None,
                 rows: Vec::new(),
                 told: format!("{did} the skill {name}. Every agent on the user's computers can use it from its next message.{fixed}"),
+                ..Done::default()
             })
         })
     }

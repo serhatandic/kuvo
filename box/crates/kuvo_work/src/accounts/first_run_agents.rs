@@ -160,15 +160,15 @@ mod tests {
         let listed = [
             account("claude-code", "Claude Code", json!([]), json!({ "agent": "claude", "installed": true })),
             account("claude-code@w0rk", "Claude Code · Work", signed_in.clone(), json!({ "agent": "claude", "installed": true, "accountID": "w0rk" })),
-            account("grok-cli", "Grok", json!([]), json!({ "agent": "grok", "installed": false, "install": "npm i -g grok" })),
-            account("cursor", "Cursor", json!([]), json!({ "agent": "cursor", "installed": true, "removed": true })),
+            account("antigravity", "Antigravity", json!([]), json!({ "agent": "antigravity", "installed": false, "install": "npm i -g agy" })),
+            account("cursor", "Grok Build", json!([]), json!({ "agent": "cursor", "installed": true, "removed": true })),
             account("opencode-agent", "OpenCode", json!([]), json!({ "agent": "opencode", "programOnly": true, "installed": true })),
         ];
         let providers = [json!({ "id": "openrouter", "name": "OpenRouter", "connections": [{ "type": "credential", "id": "k1", "label": "Team key", "method": "key" }], "metadata": {}, "methods": [{ "type": "key", "label": "API key" }] })];
         let rows = |answer: &Value| answer["agents"].as_array().unwrap().iter().map(|row| (row["id"].as_str().unwrap().to_owned(), row["state"].as_str().unwrap().to_owned(), row["words"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
         let said = of_accounts(&listed, Some(&providers), &Default::default(), "this Mac").unwrap();
         let row = |id: &str, state: &str, words: &str| (id.to_owned(), state.to_owned(), words.to_owned());
-        assert_eq!(rows(&said), [row("claude-code", "ready", "Ready"), row("opencode-agent", "ready", "Ready"), row("grok-cli", "notInstalled", "Not installed")]);
+        assert_eq!(rows(&said), [row("claude-code", "ready", "Ready"), row("opencode-agent", "ready", "Ready"), row("antigravity", "notInstalled", "Not installed")]);
         assert_eq!(said["installFold"], json!({ "words": "Install more agents (1)" }));
         // OpenCode's providers unread: it says it couldn't check, never that it's signed out.
         let unread = of_accounts(&listed, None, &Default::default(), "this Mac").unwrap();

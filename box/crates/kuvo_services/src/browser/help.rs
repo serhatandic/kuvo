@@ -63,7 +63,7 @@ fn words(value: &str) -> BTreeSet<String> {
         .map(|word| {
             let lower = word.to_lowercase();
             match lower.as_str() {
-                "computers" | "machine" | "machines" | "computer" => "computer".into(),
+                "computers" | "machine" | "machines" | "computer" | "pc" | "pcs" | "laptop" | "laptops" => "computer".into(),
                 "signed" | "signin" => "sign".into(),
                 "accounts" => "account".into(),
                 "bots" => "bot".into(),

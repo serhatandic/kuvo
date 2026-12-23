@@ -587,7 +587,7 @@ impl View {
     /// everything its `kuvo/info` serves, with the peer capabilities only once they're ready.
     pub(crate) fn features(&self) -> Vec<&'static str> {
         let gated: [(&[&'static str], bool); 6] = [
-            (&[crate::calls::FEATURE, "work.elsewhere.start", crate::calls::SWITCH_FEATURE, crate::calls::BOTS_FEATURE, crate::calls::DELETE_NAMED], self.work_calls),
+            (&[crate::calls::FEATURE, "work.elsewhere.start", crate::calls::SWITCH_FEATURE, crate::calls::BOTS_FEATURE, crate::calls::DELETE_NAMED, crate::calls::COMPUTERS_FEATURE], self.work_calls),
             (
                 &[
                     "moves",

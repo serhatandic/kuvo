@@ -616,7 +616,7 @@ mod tests {
             choose_agent_updates(home.path(), chosen).unwrap();
             assert_eq!(agent_updates(home.path()), chosen);
             assert_eq!(agents_update_themselves(home.path()), chosen != AgentUpdates::Asks);
-            assert_eq!(EarlyVersions::at(&home.path().join("agents")).has(crate::accounts::AgentKind::Grok), chosen == AgentUpdates::Early);
+            assert_eq!(EarlyVersions::at(&home.path().join("agents")).has(crate::accounts::AgentKind::Codex), chosen == AgentUpdates::Early);
         }
     }
 

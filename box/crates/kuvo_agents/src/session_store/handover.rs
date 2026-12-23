@@ -131,7 +131,7 @@ fn items(rows: &[Value], partway: bool, names: &Names) -> Vec<Item> {
                 let id = text(&row["model"]["id"]);
                 let fallback = Provider::parse(provider)
                     .map(|p| p.kind.display_name())
-                    .unwrap_or(provider);
+                    .unwrap_or(if Provider::retired(provider) { "Grok" } else { provider });
                 let (name, model) = names
                     .get(provider)
                     .map_or((fallback, id), |(name, models)| {

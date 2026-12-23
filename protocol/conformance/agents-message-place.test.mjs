@@ -10,7 +10,6 @@ import test from "node:test";
 import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { headers, result, scriptedClaude, stopFixtureHolders, streams, texts, toolCalls, toolResult } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
-import { providers, scriptedAcp } from "./acp.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
 
@@ -235,7 +234,7 @@ test("Codex: a message a subagent never read is given to its next turn", { timeo
   assert.equal(steers().length, 2);
 });
 
-test("Cursor: a message stands where its turn has it, and one held for a long step goes once", { timeout: 120000 }, async t => {
+test("Grok Build: a message stands where its turn has it, and one held for a long step goes once", { timeout: 120000 }, async t => {
   const cursor = await scriptedCursor({ signedIn: true });
   t.after(() => cursor.close());
   cursor.seed(id, folder(cursor));
@@ -260,62 +259,6 @@ test("Cursor: a message stands where its turn has it, and one held for a long st
   await ends(cursor, ["> Build it", `Working. ${early}`, "> " + question, answer, "succeeded"]);
   assert.equal(cursor.steers().length, 1);
   assert.equal(cursor.sent().filter(each => each.text.includes(question)).length, 0, "It went again as a turn of its own");
-});
-
-test("Grok: a message stands after the step under way and its tools", { timeout: 90000 }, async t => {
-  const acp = await scriptedAcp({ names: ["grok"], grok: true, agy: false });
-  t.after(() => acp.close());
-  acp.seed(id, providers.grok, folder(acp));
-  const tool = (status, more) => ({ update: { sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update", toolCallId: "make", kind: "execute", title: "Run make", status, ...more } });
-  acp.script("Build it", [
-    words("Almost through"), { until: "early" }, words(" the build."),
-    tool("in_progress", { rawInput: { command: "make" } }), tool("completed", { rawOutput: { stdout: "done", exit_code: 0 } }),
-    words(answer),
-  ]);
-  await acp.start();
-  await acp.prompt(id, "Build it");
-  await says(acp, "Almost through");
-  await send(acp);
-  await waits(acp);
-  acp.go("early");
-  await ends(acp, ["> Build it", early, "> " + question, answer, "succeeded"]);
-});
-
-test("Grok: a message answered in plain text stands above its answer", { timeout: 90000 }, async t => {
-  const acp = await scriptedAcp({ names: ["grok"], grok: true, agy: false });
-  t.after(() => acp.close());
-  acp.seed(id, providers.grok, folder(acp));
-  acp.script("Build it", [words("It builds. Almost through"), { until: "early" }, words(" the build."), words(answer)]);
-  await acp.start();
-  await acp.prompt(id, "Build it");
-  await says(acp, "Almost through");
-  await send(acp);
-  await waits(acp);
-  acp.go("early");
-  await ends(acp, ["> Build it", "It builds.", "> " + question, early + answer, "succeeded"]);
-});
-
-test("Grok: two messages keep the order they were sent in, one between a tool and the last words", { timeout: 90000 }, async t => {
-  const acp = await scriptedAcp({ names: ["grok"], grok: true, agy: false });
-  t.after(() => acp.close());
-  acp.seed(id, providers.grok, folder(acp));
-  const tool = (status, more) => ({ update: { sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update", toolCallId: "make", kind: "execute", title: "Run make", status, ...more } });
-  acp.script("Build it", [
-    tool("in_progress", { rawInput: { command: "make" } }), tool("completed", { rawOutput: { stdout: "done", exit_code: 0 } }),
-    { until: "last" }, words("It builds. Almost through"), { until: "early" }, words(" the build."),
-  ]);
-  await acp.start();
-  await acp.prompt(id, "Build it");
-  await until(async () => JSON.stringify(await acp.rows(id)).includes('"completed"'), "The tool never ended", 20000);
-  await send(acp);
-  await waits(acp);
-  acp.go("last");
-  await says(acp, "Almost through");
-  await send(acp, "And the docs?", "msg_after");
-  await until(async () => (await queued(acp)).some(item => item.id === "msg_after" && given(item)), "The turn never had the second", 20000);
-  acp.go("early");
-  const rows = await acp.idles(id);
-  assert.deepEqual(shape(rows), ["> Build it", "> " + question, "It builds.", "> And the docs?", "Almost through the build.", "succeeded"]);
 });
 
 test("OpenCode: a message stands where its next step takes it up", {

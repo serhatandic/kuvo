@@ -39,7 +39,7 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
   const botFolder = id => path.join(botsRoot, id);
 
   // A conversation, as this box keeps it: the coding agents' store (it has no engine). One that
-  // takes a turn in the scenario takes it on the scripted Grok, in a folder, asking before it does
+  // takes a turn in the scenario takes it on the scripted Antigravity, in a folder, asking before it does
   // anything.
   const takesTurns = new Set(scenario.steps.flatMap(({ given }) => [
     given?.session?.running && given.session.id, given?.engineEvent?.data?.sessionID, given?.userTurn,
@@ -48,13 +48,13 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
     engine.sessions.push(data);
     const turns = takesTurns.has(data.id) && {
       location: { directory: data.location?.directory || vars.work }, permissions: askFirst,
-      model: data.model ?? { providerID: "grok-cli", id: "acp-test" },
+      model: data.model ?? { providerID: "antigravity", id: "acp-test" },
     };
     write(path.join(home, "agents", "sessions", data.id, "session.json"), JSON.stringify({ ...data, ...turns }));
   };
 
   // What each conversation's next turn is to say (its `messages` given while the
-  // box runs), and a turn on the scripted Grok, begun as a message to it.
+  // box runs), and a turn on the scripted Antigravity, begun as a message to it.
   const said = new Map();
   let turnNumber = 0;
   const prompt = async (id, text, steps) => {
@@ -216,7 +216,7 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
       engine.emit({ type: "shell.exited", location: { directory: job?.folder }, data: { id: given.id } });
     },
     // One of the engine's events, as its feed tells it.
-    // (What it tells happens on the scripted Grok: a turn that ends so, or asks.)
+    // (What it tells happens on the scripted Antigravity: a turn that ends so, or asks.)
     async engineEvent(given, vars) {
       return agentEvent(given, vars);
     },
@@ -272,7 +272,7 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
     const chunk = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
     if (given.type === "session.execution.succeeded") return turn(id, asked, reply ? [chunk(reply)] : []);
     if (given.type === "session.execution.failed") return turn(id, asked, [{ error: { code: -32603, message: given.data.error.message } }]);
-    if (given.type !== "permission.asked") throw new Error(`No turn on the scripted Grok stands for ${given.type}`);
+    if (given.type !== "permission.asked") throw new Error(`No turn on the scripted Antigravity stands for ${given.type}`);
     const { id: ask, action, resources } = given.data;
     const toolCallId = "call_" + ask;
     const call = ["bash", "shell"].includes(action)

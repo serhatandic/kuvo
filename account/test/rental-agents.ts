@@ -17,19 +17,19 @@ export function checkRentalAgents(script: string) {
 ${script.slice(begin, end)}`,
     encoding: "utf8",
   }).trim().split("\n");
-  const names = ["claude", "codex", "opencode", "agy", "grok"];
+  const names = ["claude", "codex", "opencode", "agy"];
   assert.deepEqual(calls.filter(line => line.startsWith("rm ")), names.map(name =>
     `rm -rf -- /opt/${name} /usr/local/bin/${name}`));
   const installs = calls.filter(line => !line.startsWith("rm "));
   // The resident provisions OpenCode itself with its compatibility checks.
-  assert.equal(installs.length, 4);
+  assert.equal(installs.length, 3);
   for (const [i, command] of [
     "install https://claude.ai/install.sh bash", "install https://chatgpt.com/codex/install.sh sh",
-    "install https://antigravity.google/cli/install.sh bash", "install https://x.ai/cli/install.sh bash",
+    "install https://antigravity.google/cli/install.sh bash",
   ].entries()) {
     assert.match(installs[i]!, /^-H -u kuvo /);
     assert.ok(installs[i]!.endsWith(command));
   }
   assert.doesNotMatch(script, /^Environment=PATH=/m);
-  assert.ok(script.includes('export PATH="$K/tools/opencode:$HOME/.local/bin:$HOME/.codex/bin:$HOME/.grok/bin:$HOME/.claude/local:$PATH"'));
+  assert.ok(script.includes('export PATH="$K/tools/opencode:$HOME/.local/bin:$HOME/.codex/bin:$HOME/.claude/local:$PATH"'));
 }

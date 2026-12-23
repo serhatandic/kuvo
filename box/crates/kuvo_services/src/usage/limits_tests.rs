@@ -2369,7 +2369,7 @@ async fn cursor_and_grok_keep_current_through_two_idle_rounds() {
     for elapsed in 0..=30 {
         let tick = at + elapsed * minute;
         for (i, account) in accounts.iter().enumerate() {
-            // A slow Grok/other account finishes after this minute's poll,
+            // A slow account finishes after this minute's poll,
             // but it must still be due at 15 and 30, not 16 and 32.
             if !service.defer_passive(account, tick, IDLE_READ_MS) {
                 polls[i].push(elapsed);

@@ -1,5 +1,5 @@
 // A local draft is acknowledged from disk, then confirmed after a broken handoff. The
-// conversations are a coding agent's (the scripted Grok, `acp.mjs`), on each computer.
+// conversations are a coding agent's (the scripted Antigravity, `acp.mjs`), on each computer.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs";

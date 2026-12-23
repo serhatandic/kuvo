@@ -10,6 +10,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In Settings › Permissions you can name a command, a file or a website and say never ask, always ask or never allow. It holds in every session, in Full Access too, and the row names the agents it can’t hold for.
 - A rule for a file or folder now holds whether an agent asks for it by its full path or by its path in the project, and with OpenCode for what it reads too.
 - Picking a mode in a session changes only that session. New ones keep starting as you chose in Settings.
+- Cursor is now called Grok Build, with Grok’s logo, everywhere in Kuvo. It’s the same agent: your sign-in, settings, bots and conversations go on as they were, and searching for “cursor” still finds it.
+- Kuvo no longer runs Grok’s separate command line, which Grok Build replaces. Your old Grok conversations stay to read: choose another model to go on with one. Bots and defaults set to Grok ask for another model too. Past Grok usage stays in your totals, and the `grok` program and its sign-in on your computer aren’t touched. Grok models through OpenCode work as before.
 - Bots keep a more useful memory: what they’d get wrong without it, not a log of what was said. When a bot’s memory has grown long, Kuvo asks the bot to tidy it along with its next message, and keeps a copy of it as it was first.
 - Agents fill their context more slowly. Bots on Claude Code start with about 5,000 tokens less, all agents are told to print only what they need, and when Kuvo’s instructions change, what no longer holds is named instead of repeated.
 - An agent can ask you to save a key, sign-in, file or note in your Vault without getting to use it. Its card says what, under which name and why; you paste it there, and the agent only hears that it’s saved.
@@ -42,7 +44,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A group chat is one line in the chat of each bot that takes part, where it began. The line says what goes on there now, and opens it. If you asked for the group chat in a bot’s chat, that bot tells you the result there as its own message.
 - In a group chat, point at a message for the steps its bot or session took before it.
 - Your message also starts a new part of the chat: what the agent did before it folds into its own steps line, and what it does after goes into the next.
-- A message sent to Cursor during a long step is no longer sent twice.
+- A message sent to Grok Build during a long step is no longer sent twice.
 - If Kuvo can’t read a saved conversation, opening it no longer says it’s gone. Other conversations can still be found or confirmed missing.
 - A group chat now waits for a bot or session to start answering. It could close or skip a member while their turn was still starting.
 - Storage lists your worktrees while Kuvo checks which ones can be put away. If it can’t check their sessions, every worktree stays in place.
@@ -57,6 +59,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - What a group chat asks you is in the bell too, on every computer, also after you’ve left the chat. It opens the chat, and goes from every bell once it’s answered.
 - Whoever you mention in a group chat’s first message now answers first, before the leader plans.
 - A group chat hears how work went that stopped at a usage limit, once Kuvo has gone on with it. It used to call it failed right away and drop the work after it.
+- Work you hand out in a group chat waits for a computer that’s away and starts once it’s back. It could be called off after 15 seconds, or be shown as declined and still get done.
+- Work a group chat’s leader may start itself now also starts when it waited hours for something else. It could be declined with “This assignment needs your go-ahead.”
+- After you stop a group chat, a message you sent before that and that was still on its way no longer starts it again. You’re told it wasn’t sent.
+- A group chat where nobody answers no longer goes on by itself: after five tries in a row it waits for you.
+- If a group chat’s leader writes the result while someone it asked is still joining, the chat says it went on without them.
 - In a bot’s own chat, a group chat’s turn now says which group chat it’s for and gives no unread dot. The bot you asked tells you the group’s result there, once.
 - On a computer with many sessions, Kuvo no longer reads all of them again and again for Usage Insights. That kept one to two cores busy all day and slowed the whole computer. Each session is now read once after it changes. After this update, many of them are read one more time.
 - Kuvo connects sooner after it starts on a Mac whose disk is busy. It used to wait for macOS to start watching each of its folders, 20 seconds and more at times.
@@ -94,6 +101,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Open or close the steps under a reply and the line you pressed stays under the pointer. It used to jump out of view when you had scrolled up.
 - Any agent can write a skill for you, or change one, from any chat: just ask. You get a card with its name, when it’s used and its text, or only what changes. Edit it right there, then choose **Add Skill** or **Save**. Nothing is saved before that. **Not Now** leaves a line in the chat with **Show Again**.
+- Ask any agent which of your computers are on, what runs there, or since when one can’t be reached. Ask it to move a session to another computer and you get a card that says what goes along and what stays. Nothing moves before you say yes, in Full Access too. If it can’t move now, the agent says why.
+- Agents now explain how to add a Windows PC, a Mac or a Linux computer with a setup code. They used to know only the way over SSH.
 - Ask Chief, or any agent, for a bot and it proposes one on a card: its face and name, the start of its job, when it works, and which account it uses. Click the name or the job to change it, or say in the chat what should be different: the same card comes back with the changes marked. **Create** makes the bot and it starts on its job right away. The card stays in the chat, follows its first work and shows the start of the result. No agent makes or deletes a bot without your yes. Ask for another name, job, personality or model, or to pause a bot, and it’s done at once: a line says each change, with its own **Undo**. If something changed it again since, the line says so.
 - A bot’s Delete card waits for the computer it runs on. If the bot was renamed, you see its new name before deciding again.
 - Ask for a team, and its bots come on one card with a line each. Untick the ones you don’t want, or click one to read and change all of it, then create the rest together. If one can’t be made, the card says which and **Try Again** makes only those.
@@ -119,7 +128,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The model picker has a refresh button at the end of its search field. It asks that agent for its models and whether a newer version is out, and you can update it there. Point at it to see when the list was last checked, or press ⌘R (Ctrl+R on Windows and Linux). A line under the list shows only when there’s something to know or do. New models are marked **New**. It works for a session on another computer too.
 - In the model picker, Antigravity’s own list no longer repeats “(Antigravity)” after every model.
 - Accounts in Settings has **Check for Updates** for all your coding agents, and **Update All** when more than one has an update. An agent is only called up to date after it was really asked.
-- Claude Code, Codex and Grok can use **Early Versions**: new models sooner, but they can have bugs. Turn them on in Accounts, or get just one from the model picker when it’s the only newer version. Kuvo keeps its own copy, so what you installed stays as it is, and **Go Back** returns to it at once.
+- Claude Code and Codex can use **Early Versions**: new models sooner, but they can have bugs. Turn them on in Accounts, or get just one from the model picker when it’s the only newer version. Kuvo keeps its own copy, so what you installed stays as it is, and **Go Back** returns to it at once.
 - An agent you update outside Kuvo, in Terminal for example, is noticed right away, along with its new models.
 - After an agent answers, the message box can suggest what you’d write next, in faint words. Press Tab or → to use it, Esc to put it away, or just write your own. It’s off until you pick a model for **Suggest what to write next** in Settings › Agents. Your recent messages go to that model, and each suggestion uses a little of its plan.
 - The message box shows a model’s thinking level only when you picked one or Kuvo knows which one it uses, instead of “Default”.

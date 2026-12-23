@@ -1,6 +1,6 @@
 # OpenCode as one more coding agent
 
-OpenCode is a coding agent next to Claude Code, Codex, Cursor, Grok and Antigravity, not an engine the
+OpenCode is a coding agent next to Claude Code, Codex, Grok Build and Antigravity, not an engine the
 box is built around. This page says how the box ([rust-box.md](rust-box.md)) runs it and what a change must keep true.
 
 **Rule: nothing starts OpenCode unless an OpenCode conversation or an OpenCode sign-in needs it.**
@@ -114,9 +114,9 @@ background command's prefix from its `agents` flag. The app never calls `kuvo/en
   first time it's needed, or again where OpenCode made a newer one. A client set up in the settings
   file returns to OpenCode's address (`127.0.0.1:19876/mcp/oauth/callback`), which such clients
   were registered with.
-- **Bun.** Cursor downloads its own small pinned Bun on first set-up or use (SHA-256 checked,
+- **Bun.** Grok Build downloads its own small pinned Bun on first set-up or use (SHA-256 checked,
   side by side under `run/agents/programs/bun/v_<version>/` with file leases). Nothing downloads
-  or starts until Cursor is set up or used. Rust npm tools use the same contained Bun when system
+  or starts until Grok Build is set up or used. Rust npm tools use the same contained Bun when system
   Node/npm is unavailable.
 - **OpenCode's program** comes from the login shell's PATH. The server and Accounts share
   the same selection. On an ordinary computer the original installer handles updates. Adding

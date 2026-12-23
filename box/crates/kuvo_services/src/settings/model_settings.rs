@@ -553,7 +553,7 @@ mod tests {
                 "actions":[{"id":"signIn"}]},
             {"id":"opencode-go","name":"OpenCode Go","side":"engine","state":"signedIn",
                 "actions":[{"id":"disconnect"}]},
-            {"id":"grok-cli","service":"grok","state":"notInstalled","actions":[{"id":"install"}]},
+            {"id":"antigravity","service":"antigravity","state":"notInstalled","actions":[{"id":"install"}]},
             {"id":"codex-cli","service":"codex","state":"unchecked","actions":[{"id":"signIn"}]},
             {"id":"claude-code","service":"claude","state":"signedOut","metadata":{"versionChecked":false},
                 "actions":[{"id":"signIn"},{"id":"update"},{"id":"remove"}]},

@@ -15,17 +15,17 @@ const DAY: f64 = 24.0 * 60.0 * 60_000.0;
 pub enum Scenario {
     /// A new computer: no coding agent installed, nothing signed in, only the free models run.
     Nothing,
-    /// Several agents: two signed in, one whose sign-in ended, one signed out, one not installed.
+    /// Several agents: two signed in, one whose sign-in ended, one signed out.
     Crowded,
     /// A model runs already and nothing needs you: every sign-in there is works.
     Running,
-    /// Two agents ready (Claude Code, Codex), one signed out (Cursor), three not installed.
+    /// Two agents ready (Claude Code, Codex), one signed out (Grok Build), two not installed.
     Mixed,
-    /// Six agents ready, every one there is.
+    /// Five agents ready, every one there is.
     AllReady,
-    /// Four agents ready (Claude Code, Codex, Antigravity, Cursor), two not installed.
+    /// Four agents ready (Claude Code, Codex, Antigravity, Grok Build), one not installed.
     FourReady,
-    /// Eight agents ready: the six, and two more coding agents added (#5653).
+    /// Seven agents ready: the five, and two more coding agents added (#5653).
     EightReady,
 }
 

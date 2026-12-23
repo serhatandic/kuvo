@@ -162,28 +162,6 @@ test("Codex asks OpenAI again while a turn runs on, and an unanswered look keeps
   }
 });
 
-test("Grok's list counts as an answer only when xAI gave it", { timeout }, async () => {
-  const agent = await scriptedAcp();
-  agent.env.KUVO_TEST_NPM_REGISTRY = offline;
-  try {
-    const box = client(await agent.start(), agent.log);
-    // Nobody answers: it names the models built into it.
-    const silent = await box.press(acpProviders.grok);
-    assert.equal(silent.tone, "warning", JSON.stringify(silent));
-
-    write(path.join(agent.root, "acp-published.json"), JSON.stringify({ "grok-old": "Grok Old" }));
-    assert.notEqual((await box.press(acpProviders.grok)).tone, "warning");
-    assert.deepEqual(await box.offered(acpProviders.grok), ["grok-old"]);
-    write(path.join(agent.root, "acp-published.json"), JSON.stringify({ "grok-old": "Grok Old", "grok-new": "Grok New" }));
-    assert.equal((await box.press(acpProviders.grok)).tone, "plain");
-    assert.deepEqual(await box.offered(acpProviders.grok), ["grok-new", "grok-old"]);
-    assert.deepEqual(await box.fresh(acpProviders.grok), ["grok-new"]);
-    assert.deepEqual(agent.sent("session/prompt"), [], "A look started a turn.");
-  } finally {
-    await agent.close();
-  }
-});
-
 test("Antigravity lists its models in a conversation that's sent nothing", { timeout }, async () => {
   const agent = await scriptedAcp();
   agent.env.KUVO_TEST_NPM_REGISTRY = offline;
@@ -338,7 +316,7 @@ function release(program, version, ran) {
   const [shebang, ...rest] = program.split("\n");
   return [
     shebang,
-    `require("node:fs").appendFileSync(${JSON.stringify(ran)}, JSON.stringify({ version: ${JSON.stringify(version)}, args: process.argv.slice(2), fixed: process.env.DISABLE_AUTOUPDATER === "1" || process.env.GROK_DISABLE_AUTOUPDATER === "1" || process.argv.includes("check_for_update_on_startup=false") }) + "\\n");`,
+    `require("node:fs").appendFileSync(${JSON.stringify(ran)}, JSON.stringify({ version: ${JSON.stringify(version)}, args: process.argv.slice(2), fixed: process.env.DISABLE_AUTOUPDATER === "1" || process.argv.includes("check_for_update_on_startup=false") }) + "\\n");`,
     `if (process.argv[2] === "--version") { console.log(${JSON.stringify(version)}); process.exit(0); }`,
     ...rest,
   ].join("\n");
@@ -369,17 +347,6 @@ const early = [
     installed: agent => path.join(agent.root, ".local", "bin", "codex"),
     packed: version => ["@openai/codex", `${version}-${nodePlatform}`, `package/vendor/${codexTriple}/bin/codex`],
     seed: (agent, id) => agent.seed(id, { model: "gpt-old" }),
-  },
-  {
-    provider: acpProviders.grok, npm: "@xai-official/grok", tag: "alpha", versions: ["1.1.0-alpha.9", "1.1.0-alpha.10"],
-    start: async env => {
-      const agent = await scriptedAcp({ names: ["grok"], agy: false, env: () => env });
-      write(path.join(agent.root, "acp-published.json"), JSON.stringify({ "grok-old": "Grok Old" }));
-      return agent;
-    },
-    installed: agent => path.join(agent.root, ".local", "bin", "grok"),
-    packed: version => [`@xai-official/grok-${nodePlatform}`, version, "package/bin/grok.br"],
-    seed: (agent, id) => agent.seed(id, acpProviders.grok),
   },
 ];
 
@@ -488,7 +455,7 @@ for (const kind of early) {
 }
 
 test("an agent with no early versions has none to take", { timeout }, async () => {
-  const agent = await scriptedAcp({ names: ["agy"], grok: false });
+  const agent = await scriptedAcp();
   agent.env.KUVO_TEST_NPM_REGISTRY = offline;
   try {
     const answer = await request(await agent.start(), "POST", "kuvo/agents/early-versions", { provider: acpProviders.agy, do: "get" }, headers);

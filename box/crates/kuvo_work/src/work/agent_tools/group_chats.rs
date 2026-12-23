@@ -60,6 +60,21 @@ impl Work {
         Ok(session)
     }
 
+    /// Why a conversation of this computer can't work any more, once that's certain. One it can't
+    /// read, or that nothing is known of yet, says nothing.
+    pub(crate) async fn group_chat_ended(&self, member: &MemberId) -> Option<&'static str> {
+        let MemberId::Session(id) = member else { return None };
+        match self.list.engine().letter_lookup(id).await {
+            Ok(Some(data)) => crate::work::watch::is_archived(&data).then_some("This conversation was archived."),
+            Ok(None) => {
+                let local = &self.peers.view().local;
+                let read = !local.from_last_run && local.list.as_ref().is_some_and(|list| !list.sessions.contains_key(id));
+                read.then_some("This conversation was deleted.")
+            }
+            Err(_) => None,
+        }
+    }
+
     pub(crate) fn group_chat_computer(&self) -> Reply<String> {
         self.peers
             .view()
@@ -123,15 +138,27 @@ impl Work {
             }
         }
         let job = crate::bots::job::job_of(bot, false);
-        let scope = if job.details.trim().is_empty() {
-            &job.line
-        } else {
-            &job.details
-        };
-        if scope.trim() == words.trim() {
+        if job_scope(&job) == words.trim() {
             return Ok(Some(WorkSource::Job(bot.id.clone())));
         }
         Err(denied())
+    }
+
+    /// Whether the person themselves has since changed the job, or the Work Queue item, that gave
+    /// `leader` the go-ahead for `words`. What can't be read or found says nothing.
+    pub(crate) async fn group_chat_taken_back(&self, leader: &str, source: &WorkSource, words: &str) -> bool {
+        let Some(bot) = crate::bots::here::BotHere::read(&self.bots, leader).filter(|bot| !bot.moving()) else {
+            return false;
+        };
+        match source {
+            // (Only the person changes a bot's job. One that says more than before still says this.)
+            WorkSource::Job(_) => crate::bots::job::job_checked(&bot).is_ok_and(|job| !job_scope(&job).contains(words.trim())),
+            WorkSource::Task(item) => match self.links.get() {
+                Some(link) => link.taken_back(item, &bot.session, &bot.id, words).await,
+                None => false,
+            },
+            WorkSource::UserMessage(_) | WorkSource::SessionLineage(_) | WorkSource::Delegation(_) => false,
+        }
     }
 
     /// Recheck a proposed assignment on the leader's computer. A discussion
@@ -397,6 +424,12 @@ impl Work {
             tool,
         })
     }
+}
+
+/// What a job lets its bot start by itself.
+fn job_scope(job: &crate::bots::job::Job) -> &str {
+    let details = job.details.trim();
+    if details.is_empty() { job.line.trim() } else { details }
 }
 
 /// Pin names and aliases before the actor reserves a member. The destination

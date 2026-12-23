@@ -100,11 +100,11 @@ for (const child of [false, true]) {
 }
 
 for (const acp of [false, true]) {
-  test(`${acp ? "Grok" : "Codex"} shares a process until its last conversation releases it, including a switch within the grace`, { timeout: 60000 }, async () => {
-    const fixture = acp ? await scriptedAcp({ names: ["grok"], agy: false }) : await scriptedCodex();
+  test(`${acp ? "Antigravity" : "Codex"} shares a process until its last conversation releases it, including a switch within the grace`, { timeout: 60000 }, async () => {
+    const fixture = acp ? await scriptedAcp() : await scriptedCodex();
     try {
       shortIdle(fixture);
-      const provider = acp ? providers.grok : codexProvider;
+      const provider = acp ? providers.agy : codexProvider;
       if (acp) write(path.join(fixture.root, "acp-capabilities.json"), JSON.stringify({ sessionCapabilities: { resume: {}, close: {} } }));
       for (const id of [session, secondSession]) {
         if (acp) fixture.seed(id, provider);

@@ -424,7 +424,7 @@ fn early_versions(own: &Value, head: &mut Value) {
 }
 
 /// An agent whose program has versions of its own to check, also while the one here is still being
-/// read. (Cursor's comes with Kuvo.)
+/// read. (Grok Build's comes with Kuvo.)
 pub(super) fn versioned(own: &Value) -> bool {
     own["metadata"]["version"].is_string() || own["metadata"]["versionChecked"].is_boolean()
 }
@@ -624,9 +624,9 @@ fn an_unknown_plan_says_nothing_and_default_account_stands_only_without_a_name()
     assert!(unknown["value"].get("chip").is_none(), "no plan chip when no plan was read");
 
     let default = sign_in(&json!({
-        "id":"cursor","name":"Cursor","service":"cursor","state":"signedIn",
+        "id":"cursor","name":"Grok Build","service":"cursor","state":"signedIn",
         "line":"Plan not checked · Default account",
-        "metadata":{"accountName":"Cursor · Plan not checked · Default account","accountShortName":"Plan not checked · Default account"}
+        "metadata":{"accountName":"Grok Build · Plan not checked · Default account","accountShortName":"Plan not checked · Default account"}
     }), true);
     assert_eq!(default["title"], "Default account");
     assert!(default["value"].get("chip").is_none());

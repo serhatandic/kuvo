@@ -71,23 +71,3 @@ fn codex_carries_totals_model_and_tier_across_a_saved_append_cursor() {
     assert_eq!(next.events[0].1.counts.input, 20);
     assert_eq!(next.events[0].1.counts.output, 10);
 }
-#[test]
-fn grok_counts_each_model_and_uses_its_reported_ticks() {
-    let root = tempfile::tempdir().unwrap();
-    let file = root.path().join("grok.jsonl");
-    fs::write(&file,line(json!({"params":{"sessionId":"fixture","_meta":{"agentTimestampMs":1795478400000u64,"eventId":"call"},"update":{"sessionUpdate":"turn_completed","usage":{"modelUsage":{"grok-a":{"inputTokens":100,"cachedReadTokens":30,"cacheCreationTokens":20,"outputTokens":4,"costUsdTicks":1000000000},"grok-b":{"inputTokens":30,"outputTokens":10}}}}}}))).unwrap();
-    let next = read(&file, Kind::Grok, &Cursor::default(), 0)
-        .unwrap()
-        .unwrap();
-    assert_eq!(next.events.len(), 2);
-    let a = &next.events[0].1;
-    assert_eq!(a.model.as_deref(), Some("grok-a"));
-    assert_eq!(a.counts.input, 50);
-    assert_eq!(a.counts.cache_read, 30);
-    assert_eq!(a.counts.cache_write_5m, 20);
-    assert_eq!(a.billed, Some(0.1));
-    assert_ne!(
-        a.dedup_key(Kind::Grok),
-        next.events[1].1.dedup_key(Kind::Grok)
-    );
-}

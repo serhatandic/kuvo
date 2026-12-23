@@ -455,7 +455,7 @@ async fn an_event_for_each_dashboard_arrives_checked() {
         SystemCrashed { commit: None, phase: Some(CrashPhase::Turn), uptime_s: Seconds::new(75) }.into(),
         SystemUncleanExit { previous_version: Version::new("0.8.0"), previous_uptime_s: Seconds::new(30) }.into(),
         SystemStalled { duration_ms: Ms::new(2000), frames: Frames::new("kuvo_server::dispatch::dispatch_scoped"), area: Some(StallArea::Server) }.into(),
-        AgentSignIn { agent: Some(Agent::Grok), step: Some(SignInStep::Succeeded), method: Some(SignInMethod::Browser), plan: Some(Plan::Subscription) }.into(),
+        AgentSignIn { agent: Some(Agent::Antigravity), step: Some(SignInStep::Succeeded), method: Some(SignInMethod::Browser), plan: Some(Plan::Subscription) }.into(),
         ProviderChanged { provider: Some(Provider::Xai), change: Some(ProviderChange::Connected) }.into(),
         DailyInventory { computers: Count::new(3), ..Default::default() }.into(),
         ComputerConnected { connect_ms: Ms::new(900) }.into(),

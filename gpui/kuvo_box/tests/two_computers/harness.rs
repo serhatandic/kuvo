@@ -287,7 +287,7 @@ impl TwoComputers {
 
     /// Both send their anonymous usage to `capture`, a test's own server on this computer.
     pub fn with_analytics(capture: &str) -> TwoComputers {
-        TwoComputers::with_env(None, false, None, Some(capture))
+        TwoComputers::with_env(None, false, None, Some(capture), false)
     }
 
     /// B with a browser: a Chrome for Testing build as a box keeps one (`chromium-version` beside it).
@@ -300,16 +300,21 @@ impl TwoComputers {
         TwoComputers::with(Some(build), false, Some(search))
     }
 
-    /// B has a newer release of its scripted Grok, from a stand-in registry.
+    /// B has a newer release of its scripted Codex, from a stand-in registry.
     pub fn with_agent_update() -> TwoComputers {
         TwoComputers::with(None, true, None)
     }
 
-    fn with(chrome: Option<&Path>, agent_update: bool, search: Option<&str>) -> TwoComputers {
-        TwoComputers::with_env(chrome, agent_update, search, None)
+    /// B's scripted agent is Claude Code, whose turn can end while a command of its goes on.
+    pub fn with_claude_on_b() -> TwoComputers {
+        TwoComputers::with_env(None, false, None, None, true)
     }
 
-    fn with_env(chrome: Option<&Path>, agent_update: bool, search: Option<&str>, analytics: Option<&str>) -> TwoComputers {
+    fn with(chrome: Option<&Path>, agent_update: bool, search: Option<&str>) -> TwoComputers {
+        TwoComputers::with_env(chrome, agent_update, search, None, false)
+    }
+
+    fn with_env(chrome: Option<&Path>, agent_update: bool, search: Option<&str>, analytics: Option<&str>, claude_on_b: bool) -> TwoComputers {
         let one = ONE_PAIR.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let script = manifest.join("../../protocol/conformance/two-computers.mjs");
@@ -333,6 +338,9 @@ impl TwoComputers {
         }
         if agent_update {
             command.env("KUVO_TEST_AGENT_UPDATE", "1");
+        }
+        if claude_on_b {
+            command.env("KUVO_TEST_CLAUDE_ON_B", "1");
         }
         if let Some(chrome) = chrome {
             command.env("KUVO_TEST_CHROME_BUILD", chrome);

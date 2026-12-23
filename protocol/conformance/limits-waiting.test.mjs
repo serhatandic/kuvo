@@ -8,7 +8,7 @@
 //
 // Real: the resident, the coding agents' turns, the queue, the letters between conversations and
 // a restart of the box. Stand-ins: Claude Code, Codex and Antigravity (the scripted programs of
-// `claude.mjs`, `codex.mjs` and `acp.mjs`), each saying its limit its own way. Grok, Cursor and
+// `claude.mjs`, `codex.mjs` and `acp.mjs`), each saying its limit its own way. Cursor and
 // OpenCode reach the same queue through the same `session.execution.failed` limit, read by the
 // same classifier (`kuvo_protocol::usage_limit`). OpenCode Go is covered in agents-opencode-own-turns.
 import assert from "node:assert/strict";
@@ -72,7 +72,7 @@ const agents = {
   },
   Antigravity: {
     provider: acpProviders.agy,
-    make: () => scriptedAcp({ names: ["agy"], grok: false }),
+    make: () => scriptedAcp(),
     seed: (box, id, directory) => box.seed(id, acpProviders.agy, { directory }),
     // (As in the picture of #5631: a step, then its notice of the limit as its words.)
     limited: seconds => {
@@ -352,7 +352,7 @@ describe("Antigravity at a Gemini limit it doesn't put a time to", () => {
     const cloud = (await import("node:http")).createServer((req, res) => { http.cloud.push(req.url); res.writeHead(500); res.end("{}"); });
     await new Promise(resolve => cloud.listen(0, "127.0.0.1", resolve));
     http.cloudServer = cloud;
-    box = await scriptedAcp({ names: ["agy"], grok: false, env: root => ({
+    box = await scriptedAcp({ env: root => ({
       KUVO_TEST_ANTIGRAVITY_LIMITS: "1",
       KUVO_TEST_AG_PROC_ROOT: path.join(root, "fixture-proc"),
       KUVO_TEST_USAGE_BASE: `http://127.0.0.1:${cloud.address().port}/`,

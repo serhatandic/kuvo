@@ -2,7 +2,7 @@
 // (`kuvo/agents/api/integration`, `metadata.programUpdate` and `metadata.updateAll`), the updates
 // (`kuvo/agents/api/kuvo/updates`), the update notices, and the agents' events on the line
 // (`kuvo/agents/api/event`). Real: each box, its sessions and its records. Stand-ins: Codex,
-// Claude Code, Grok and Antigravity (`agy`) (their versions and own updaters, finished when the
+// Claude Code and Antigravity (`agy`) (their versions and own updaters, finished when the
 // case says), OpenCode's native releases, and npm's registry. Cursor uses a Bun SDK, not a CLI.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -511,8 +511,8 @@ test("update notices are shared, seen without removal, dismissed individually an
     versions: { codex: "1.0.0" },
     notices: [{ id, program: "codex", name: "Codex", kind: "available", version: "2.0.0",
       from: "1.0.0", at, provider, updates: true },
-      { id: "grok-available-2.0.0", program: "grok", name: "Grok", kind: "available", version: "2.0.0",
-        from: "1.0.0", at: at + 1, provider: "grok-cli", updates: true }],
+      { id: "antigravity-available-2.0.0", program: "antigravity", name: "Antigravity", kind: "available", version: "2.0.0",
+        from: "1.0.0", at: at + 1, provider: "antigravity", updates: true }],
   }));
   let resident = lab.start();
   let member = lab.connect(await resident.ready());
@@ -573,17 +573,17 @@ test("update notices are shared, seen without removal, dismissed individually an
     };
     const seen = await next(frame => frame.notices.some(entry => entry.id === heard.id && entry.notice.data?.seen === "1"));
     assert.equal(seen.notices.find(entry => entry.id === heard.id).notice.data.action, "update");
-    const grok = seen.notices.find(entry => entry.notice.data?.service === "grok");
-    assert.ok(grok);
+    const agy = seen.notices.find(entry => entry.notice.data?.service === "antigravity");
+    assert.ok(agy);
     const studioCodex = seen.notices.find(entry => entry.id !== heard.id && entry.notice.data?.notice === id);
     assert.ok(studioCodex, "The other computer's same update must remain a separate actionable row.");
     assert.equal(studioCodex.notice.data.from, "1.2.0");
 
     // The new app marks the displayed IDs seen through whichever computer it follows.
-    const seenAll = await main("POST", "kuvo/setup/notices/seen", { ids: [grok.id, studioCodex.id] }, headers);
+    const seenAll = await main("POST", "kuvo/setup/notices/seen", { ids: [agy.id, studioCodex.id] }, headers);
     assert.equal(seenAll.status, 200, seenAll.text);
     assert.equal(offShape("POST", "kuvo/setup/notices/seen", seenAll), null);
-    await until(async () => (await member("GET", "kuvo/notices", undefined, headers)).json.notices.some(entry => entry.id === grok.id && entry.notice.data?.seen === "1"),
+    await until(async () => (await member("GET", "kuvo/notices", undefined, headers)).json.notices.some(entry => entry.id === agy.id && entry.notice.data?.seen === "1"),
       "Lab did not learn the seen state from Studio.");
     assert.deepEqual((await member("GET", `${updates}/notices`, undefined, headers)).json.data.notices, []);
     assert.equal((await main("GET", "kuvo/notices", undefined, headers)).json.notices.find(entry => entry.id === studioCodex.id).notice.data.seen, "1");
@@ -593,14 +593,14 @@ test("update notices are shared, seen without removal, dismissed individually an
     resident = lab.start();
     member = lab.connect(await resident.ready());
     const seenAgain = (await member("GET", "kuvo/notices", undefined, headers)).json.notices;
-    assert.equal(seenAgain.find(entry => entry.id === grok.id).notice.data.seen, "1");
+    assert.equal(seenAgain.find(entry => entry.id === agy.id).notice.data.seen, "1");
     assert.equal(seenAgain.find(entry => entry.id === heard.id).notice.data.seen, "1");
 
     const dismissed = await main("POST", "kuvo/setup/notices/dismiss", { ids: [heard.id] }, headers);
     assert.equal(dismissed.status, 200, dismissed.text);
     assert.equal(offShape("POST", "kuvo/setup/notices/dismiss", dismissed), null);
     const remaining = await next(frame => !frame.notices.some(entry => entry.id === heard.id));
-    assert.ok(remaining.notices.some(entry => entry.id === grok.id));
+    assert.ok(remaining.notices.some(entry => entry.id === agy.id));
     assert.ok(remaining.notices.some(entry => entry.id === studioCodex.id));
     await until(async () => !(await member("GET", "kuvo/notices", undefined, headers)).json.notices.some(entry => entry.id === heard.id),
       "Lab did not learn the dismissal from Studio.");
@@ -966,12 +966,11 @@ test("Claude Code updates side by side while a turn runs: new turns use the new 
   }
 });
 
-for (const { label, name, providerId, program, grokNative } of [
-  { label: "Grok", name: "grok", providerId: acpProviders.grok, program: "grok", grokNative: true },
-  { label: "Antigravity", name: "agy", providerId: acpProviders.agy, program: "antigravity", grokNative: false },
+for (const { label, name, providerId, program } of [
+  { label: "Antigravity", name: "agy", providerId: acpProviders.agy, program: "antigravity" },
 ]) {
   test(`${label} updates side by side while a turn runs: new turns use the new version at once, the running turn finishes on the old, then the old version is removed`, { timeout: 90000 }, async () => {
-    const acp = await scriptedAcp({ names: [name], grok: name === "grok", agy: name === "agy", grokNative });
+    const acp = await scriptedAcp({ names: [name] });
     try {
       write(path.join(acp.root, `${name}-version`), "1.0.0");
       write(path.join(acp.root, `${name}-update-to`), "2.0.0");
@@ -1235,10 +1234,9 @@ test("sandbox sign-ins start independently of an incompatible OpenCode", {
   const { writeStandInCursorSdk } = await import("./cursor.mjs");
   standInClaude({ root: box.root, signedIn: false });
   standInAcp(box.root, ["agy"]);
-  standInAcp(box.root, ["grok"], path.join(box.root, ".grok/bin"));
   // On resume the login shell sees the image tools first. All managed
   // programs must still come from the unprivileged user's directories.
-  for (const name of ["claude", "codex", "agy", "grok"]) {
+  for (const name of ["claude", "codex", "agy"]) {
     write(path.join(box.root, "image", name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   }
   box.env.SHELL = path.join(box.root, "login");
@@ -1260,7 +1258,7 @@ import(script);
   write(path.join(box.root, ".local/bin/opencode"), "#!/bin/sh\necho 1.19.6\n", { mode: 0o755 });
   const listener = await startSandbox(box, t);
   const programs = await rowsOf(listener);
-  assert.equal(programs["grok-cli"].program.path, "~/.grok/bin/grok");
+  assert.equal(programs["antigravity"].program.path, "~/.local/bin/agy");
   const start = (id, methodID, agents = true) => request(listener, "POST",
     "kuvo/sign-in/start?integration=" + id + (agents ? "&agents=1" : ""),
     { methodID, browserReturn: true }, { "x-kuvo-sign-in-client": "a".repeat(32) }, 20000);

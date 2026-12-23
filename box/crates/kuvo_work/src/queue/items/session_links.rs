@@ -177,6 +177,25 @@ fn assigned(item: &Item, session: &str, bot: &str, words: &str, target: Option<&
         && target.is_none_or(|id| item.sessions.iter().any(|link| link["session"] == id))
 }
 
+/// Whether the person took this task back from who it was assigned to: closed, deleted, given to
+/// someone else or worded anew by them. An agent's own change to it says nothing of the person.
+fn taken_back(item: &Item, session: &str, bot: &str, words: &str) -> bool {
+    let persons = |is: &dyn Fn(&Value) -> bool| item.events.iter().rev().find(|e| is(e)).is_some_and(|e| e["by"]["user"] == true);
+    let edits = |event: &Value, names: &[&str]| {
+        event["kind"] == "edited"
+            && event["fields"].as_array().into_iter().flatten().any(|f| f.as_str().is_some_and(|f| names.contains(&f)))
+    };
+    let elsewhere = match item.saved.get("assignee") {
+        Some(who) if !who.is_null() => who["kind"] != "bot" || who["id"] != bot,
+        _ => item.owner != session,
+    };
+    item.removed.is_some() && persons(&|e| e["kind"] == "deleted")
+        || status::closed(&item.status)
+            && persons(&|e| e["kind"] == "done" || e["kind"] == "moved" && e["from"] != e["to"])
+        || elsewhere && persons(&|e| e["kind"] == "handed" || edits(e, &["assignee"]))
+        || !item.title.contains(words) && !item.body.contains(words) && persons(&|e| edits(e, &["title", "body"]))
+}
+
 impl StartLink {
     pub(super) fn new(writer: Writer) -> Self {
         Self(writer, Default::default())
@@ -224,6 +243,20 @@ impl StartLink {
             if matches.next().is_some() || writer.admit(&session).is_err() { return None; }
             Some(item.id.clone())
         }).await.ok()?
+    }
+
+    /// See `taken_back`. An item that isn't known here says nothing.
+    pub(crate) async fn taken_back(&self, id: &str, session: &str, bot: &str, words: &str) -> bool {
+        let writer = self.0.clone();
+        let (id, session, bot, words) = (id.to_owned(), session.to_owned(), bot.to_owned(), words.trim().to_owned());
+        tokio::task::spawn_blocking(move || {
+            writer.store.check_ready().is_ok()
+                && writer.store.items().is_ok_and(|all| {
+                    all.iter().find(|item| item.id == id).is_some_and(|item| taken_back(item, &session, &bot, &words))
+                })
+        })
+        .await
+        .unwrap_or(false)
     }
 
     pub async fn link(&self, item: Option<&Value>, task: &str, starter: Value, session: &str) {
@@ -683,6 +716,35 @@ mod tests {
         row["events"] = json!([]);
         row["created"]["by"] = json!({"session":"ses_cpu","name":"Manager"});
         assert!(!allowed(&row));
+    }
+
+    #[test]
+    fn only_the_person_takes_a_group_chats_task_back() {
+        let person = json!({"user":true});
+        let agent = json!({"session":"ses_cpu","name":"Manager"});
+        let changes = [
+            (json!({"status":"canceled"}), json!({"kind":"moved","from":"in-progress","to":"canceled"})),
+            (json!({"status":"done"}), json!({"kind":"done"})),
+            (json!({"assignee":{"kind":"bot","id":"bot_other"}}), json!({"kind":"edited","fields":["assignee"]})),
+            (json!({"title":"Check the logs"}), json!({"kind":"edited","fields":["title"]})),
+        ];
+        for (change, event) in changes {
+            for (who, back) in [(&person, true), (&agent, false)] {
+                let mut row = working_item();
+                row["assignee"] = json!({"kind":"bot","id":"bot_lead"});
+                row["title"] = json!("Check the screenshot");
+                let read = |row: &Value| taken_back(&Item::read("ses_lead", row).unwrap(), "ses_lead", "bot_lead", "Check the screenshot");
+                assert!(!read(&row));
+                for (field, value) in change.as_object().unwrap() {
+                    row[field] = value.clone();
+                }
+                let mut event = event.clone();
+                event["at"] = json!(3);
+                event["by"] = who.clone();
+                append_event(&mut row, event);
+                assert_eq!(read(&row), back, "{change} by {who}");
+            }
+        }
     }
 
     fn working_item() -> Value {

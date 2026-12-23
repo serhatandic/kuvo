@@ -219,7 +219,7 @@ impl GroupChats {
             let pending = b
                 .sent
                 .values()
-                .filter(|j| !j.acknowledged)
+                .filter(|j| !j.acknowledged || matches!(j.mail.body, MailKind::Grant { .. }))
                 .map(|j| (j.peer.clone(), j.mail.clone()))
                 .collect::<Vec<_>>();
             let grants = b
@@ -240,6 +240,7 @@ impl GroupChats {
                 .collect::<Vec<_>>();
             (pending, grants)
         };
+        pending.retain(|(peer, mail)| !self.acknowledged(peer, mail) || self.gives_live_turn(mail));
         // The sealed request is the inbox. A missing final reply means the
         // receiving computer still owes work, even after sending Queued.
         let inbox = {
@@ -336,6 +337,20 @@ impl GroupChats {
         Ok(())
     }
 
+    fn acknowledged(&self, peer: &str, mail: &GroupChatMail) -> bool {
+        let key = (peer.to_owned(), mail.delivery.clone());
+        self.0.network.book.lock().unwrap().sent.get(&key).is_some_and(|j| j.acknowledged)
+    }
+
+    /// Whether this mail gives a turn that the chat still waits for.
+    fn gives_live_turn(&self, mail: &GroupChatMail) -> bool {
+        let MailKind::Grant { grant, .. } = &mail.body else { return false };
+        self.0
+            .actor
+            .watch(&grant.key.group_chat)
+            .is_ok_and(|rx| rx.borrow().grant.as_ref().is_some_and(|g| g.key == grant.key))
+    }
+
     fn retry(&self, peer: String, mail: GroupChatMail) {
         let key = (peer.clone(), mail.delivery.clone());
         if !self
@@ -358,6 +373,8 @@ impl GroupChats {
             loop {
                 let Some(inner) = weak.upgrade() else { break };
                 let group_chats = GroupChats(inner);
+                // Its computer keeps a turn until it says how that turn went.
+                let live = group_chats.gives_live_turn(&mail);
                 let (done, blocked) = {
                     let b = group_chats.0.network.book.lock().unwrap();
                     let done = b.sent.get(&key).is_none_or(|j| j.acknowledged);
@@ -368,17 +385,27 @@ impl GroupChats {
                         });
                     (done, blocked)
                 };
-                if done {
+                if done && !live {
                     break;
                 }
-                let connected = group_chats
-                    .computer(&peer)
-                    .is_ok_and(|c| c.freshness == Freshness::Fresh);
+                let computer = group_chats.computer(&peer);
+                if live
+                    && let MailKind::Grant { grant, .. } = &mail.body
+                    && matches!(computer, Err(GroupChatError::Missing))
+                {
+                    // It left, so it never says how that turn went.
+                    let settled = Command::Settled { key: grant.key.clone(), outcome: Settlement::Unavailable };
+                    if group_chats.submit(grant.key.group_chat.clone(), settled).await.is_ok() {
+                        let _ = group_chats.mark_sent(&key);
+                        break;
+                    }
+                }
+                let connected = computer.is_ok_and(|c| c.freshness == Freshness::Fresh);
                 if !connected {
                     next = None;
                     delay = INITIAL_RETRY;
                 }
-                if connected && !blocked && next.is_none() {
+                if connected && !blocked && !done && next.is_none() {
                     if let MailKind::Invite { invitation } | MailKind::Start { invitation, .. } =
                         &mail.body
                         && group_chats.0.actor.watch(&invitation.group_chat).is_ok_and(|rx| {
@@ -391,21 +418,14 @@ impl GroupChats {
                         let _ = group_chats.mark_sent(&key);
                         break;
                     }
-                    if let MailKind::Grant { grant, .. } = &mail.body
-                        && (view::owner(&reader, &grant.key.member)
-                                .is_ok_and(|owner| owner != peer)
-                            || group_chats
-                                .0
-                                .actor
-                                .watch(&grant.key.group_chat)
-                                .is_ok_and(|rx| rx.borrow().grant.as_ref().is_none_or(|g| g.key != grant.key)))
-                    {
+                    if matches!(mail.body, MailKind::Grant { .. }) && !live {
                         let _ = group_chats.mark_sent(&key);
                         break;
                     }
                     let allowed = match &mail.body {
+                        // The computer it was given to ends it, also when its member has moved.
                         MailKind::Grant { grant, .. } => {
-                            group_chats.require_owner(&grant.key.member, &peer)
+                            view::owner(&reader, &grant.key.member).map(drop)
                         }
                         MailKind::Invite { invitation } => {
                             group_chats.require_owner(&invitation.member, &peer)
@@ -473,7 +493,7 @@ impl GroupChats {
         b.sent
             .iter()
             .filter_map(|((peer, id), j)| {
-                let MailKind::Client { command } = &j.mail.body else {
+                let MailKind::Client { command, .. } = &j.mail.body else {
                     return None;
                 };
                 let (_, op, target) = service::target(command).ok()?;
@@ -509,6 +529,42 @@ impl GroupChats {
             })
             .collect()
     }
+    /// What the person did in that chat from here and its computer hasn't answered, as they press
+    /// Stop. The same stop sent again names the same.
+    pub(super) fn unanswered(&self, host: &str, stop: &str, group_chat: &GroupChatRef) -> Vec<String> {
+        let b = self.0.network.book.lock().unwrap();
+        if let Some(MailKind::Client { before, .. }) = b.sent.get(&(host.into(), stop.into())).map(|j| &j.mail.body) {
+            return before.clone();
+        }
+        let mut before: Vec<_> = b.sent.values()
+            .filter(|j| !j.acknowledged && j.peer == host && matches!(&j.mail.body, MailKind::Client { command, .. }
+                if !matches!(command, ClientCommand::Stop(_) | ClientCommand::Viewed(_))
+                    && service::target(command).is_ok_and(|(_, _, chat)| chat.as_ref() == Some(group_chat))))
+            .map(|j| j.mail.delivery.clone())
+            .collect();
+        before.sort();
+        before
+    }
+
+    /// Whether the person stopped the chat after `delivery`, which only arrives now.
+    fn stopped_since(&self, sender: &str, delivery: &String) -> bool {
+        self.0.network.book.lock().unwrap().received.values().any(|j| {
+            j.peer == sender && matches!(&j.mail.body, MailKind::Client { before, .. } if before.contains(delivery))
+        })
+    }
+
+    /// Whatever of `deliveries` already arrived is applied first.
+    async fn done_with(&self, sender: &str, deliveries: &[String]) -> Reply<()> {
+        let mut changed = self.0.network.changed.subscribe();
+        while {
+            let b = self.0.network.book.lock().unwrap();
+            deliveries.iter().any(|d| b.processing.contains(&(sender.to_owned(), d.clone())))
+        } {
+            changed.changed().await.map_err(|_| GroupChatError::Missing)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn delivery_changes(&self) -> watch::Receiver<()> {
         self.0.network.changed.subscribe()
     }
@@ -527,11 +583,16 @@ impl GroupChats {
         let weak = Arc::downgrade(&self.0);
         let voice = self.0.voice.clone();
         tokio::spawn(async move {
-            let outcome = noting_limits(&weak, &voice, &key, voice.follow(key.clone()))
-                .await
-                .unwrap_or(Settlement::Failed);
+            let ended = tokio::select! {
+                ended = noting_limits(&weak, &voice, &key, voice.follow(key.clone())) => Some(ended.unwrap_or(Settlement::Failed)),
+                _ = taken_back(&weak, &key) => None,
+            };
             let Some(inner) = weak.upgrade() else { return };
             let group_chats = GroupChats(inner);
+            let Some(outcome) = ended else {
+                group_chats.0.network.book.lock().unwrap().following.remove(&id);
+                return;
+            };
             if key.group_chat.host == group_chats.here() {
                 let _ = group_chats
                     .submit(key.group_chat.clone(), Command::Settled { key, outcome })
@@ -556,11 +617,11 @@ impl GroupChats {
         })
     }
 
-    /// Whether that task was handed to the computer `peer`.
-    pub(super) fn handed(&self, peer: &str, group_chat: &GroupChatRef, task: &str) -> bool {
-        self.0.network.book.lock().unwrap().sent.values().any(|j| {
-            j.peer == peer && matches!(&j.mail.body, MailKind::StartTask { part } if part.group_chat == *group_chat && part.task == task)
-        })
+    /// The start of that task sent to another computer, and which one that is.
+    pub(super) fn handed(&self, group_chat: &GroupChatRef, task: &str) -> Option<(String, String)> {
+        self.0.network.book.lock().unwrap().sent.iter()
+            .find(|(_, j)| matches!(&j.mail.body, MailKind::StartTask { part } if part.group_chat == *group_chat && part.task == task))
+            .map(|(key, _)| key.clone())
     }
 
     pub(super) async fn noting_limits<T>(&self, key: &GrantKey, work: Pending<'_, T>) -> Reply<T> {
@@ -659,7 +720,7 @@ impl GroupChats {
             } else {
                 self.0.store.save_journal(&entry)?;
                 b.received.insert(key.clone(), entry);
-                if matches!(mail.body, MailKind::Result { .. }) {
+                if matches!(mail.body, MailKind::Result { .. } | MailKind::Cancel { .. }) {
                     self.0.network.changed.send_replace(());
                 }
             }
@@ -698,6 +759,7 @@ impl GroupChats {
         let reply = {
             let mut b = self.0.network.book.lock().unwrap();
             b.processing.remove(&key);
+            self.0.network.changed.send_replace(());
             let reply = GroupChatMail {
                 kuvo: 1,
                 delivery: response.1.clone(),
@@ -806,7 +868,7 @@ impl GroupChats {
         };
         use MailKind::*;
         match (&request, &reply.body) {
-            (Client { command }, ClientReceipt { request, receipt })
+            (Client { command, .. }, ClientReceipt { request, receipt })
                 if request == id
                     && receipt.operation == service::target(command)?.1
                     && receipt.group_chat.as_ref().is_none_or(|r| {
@@ -903,10 +965,14 @@ impl GroupChats {
             delivery: request.clone(),
         };
         match &mail.body {
-            Client { command } => Ok(ClientReceipt {
-                request,
-                receipt: self.hosted_client(sender.into(), command.clone()).await?,
-            }),
+            Client { command, before } => {
+                rules::require(!self.stopped_since(sender, &request), "You stopped the chat before this was sent.")?;
+                self.done_with(sender, before).await?;
+                Ok(ClientReceipt {
+                    request,
+                    receipt: self.hosted_client(sender.into(), command.clone()).await?,
+                })
+            }
             Action { call } => Ok(Receipt {
                 request,
                 receipt: self.hosted_tool(sender, call.clone()).await?,
@@ -943,8 +1009,12 @@ impl GroupChats {
                 if cancelled(&self.0.network.book.lock().unwrap(), key) {
                     return Err(GroupChatError::Conflict);
                 }
-                self.noting_limits(key, self.0.voice.prompt(grant.clone(), page.clone())).await?;
-                if cancelled(&self.0.network.book.lock().unwrap(), key) {
+                let chats = Arc::downgrade(&self.0);
+                let begun = tokio::select! {
+                    begun = self.noting_limits(key, self.0.voice.prompt(grant.clone(), page.clone())) => Some(begun?),
+                    _ = taken_back(&chats, key) => None,
+                };
+                if begun.is_none() || cancelled(&self.0.network.book.lock().unwrap(), key) {
                     self.0.voice.cancel(key.clone()).await?;
                     return Err(GroupChatError::Conflict);
                 }
@@ -1050,6 +1120,23 @@ async fn noting_limits<T>(
         was = limit;
     }
 }
+/// Ends once the chat no longer waits for that turn: whatever happens in its conversation then is
+/// no longer the chat's to watch.
+async fn taken_back(chats: &std::sync::Weak<service::Inner>, key: &GrantKey) {
+    let Some(chats) = chats.upgrade().map(GroupChats) else { return };
+    if key.group_chat.host == chats.here() {
+        let Ok(mut chat) = chats.0.actor.watch(&key.group_chat) else { return };
+        drop(chats);
+        let _ = chat.wait_for(|chat| chat.grant.as_ref().is_none_or(|g| g.key != *key)).await;
+        return;
+    }
+    let mut changed = chats.0.network.changed.subscribe();
+    let weak = Arc::downgrade(&chats.0);
+    drop(chats);
+    while weak.upgrade().is_some_and(|inner| !cancelled(&inner.network.book.lock().unwrap(), key))
+        && changed.changed().await.is_ok()
+    {}
+}
 const INITIAL_RETRY: Duration = Duration::from_secs(15);
 const MAX_RETRY: Duration = Duration::from_secs(300);
 
@@ -1078,7 +1165,8 @@ fn priority(body: &MailKind) -> bool {
         body,
         MailKind::Cancel { .. }
             | MailKind::Client {
-                command: ClientCommand::Stop(_)
+                command: ClientCommand::Stop(_),
+                ..
             }
     )
 }

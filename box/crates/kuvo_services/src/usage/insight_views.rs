@@ -373,7 +373,7 @@ impl Service {
             .iter()
             .any(|r| r["name"] == "cursor" && r["partial"].as_u64().unwrap_or(0) > 0)
         {
-            vec!["Cursor API call counts where the run only reports context size"]
+            vec!["Grok Build API call counts where the run only reports context size"]
         } else {
             vec![]
         };

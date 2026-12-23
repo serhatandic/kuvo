@@ -936,11 +936,11 @@ async fn rail_orders_account_ids_by_recent_turns_across_computers() {
         ..Default::default()
     }).unwrap();
     let now = 1_800_000_000_000_i64;
-    for provider in ["claude-code", "codex-cli", "cursor", "grok-cli", "opencode-go", "antigravity"] {
-        let service = kuvo_agents::accounts::Provider::model_kind(provider).unwrap();
+    for provider in ["claude-code", "codex-cli", "cursor", "xai", "opencode-go", "antigravity"] {
+        let service = if provider == "xai" { "grok" } else { kuvo_agents::accounts::Provider::model_kind(provider).unwrap() };
         let account = limits::Account {
             provider: provider.into(), service: serde_json::from_value(json!(service)).unwrap(),
-            account: (provider != "opencode-go").then(|| "default".into()),
+            account: (!matches!(provider, "opencode-go" | "xai")).then(|| "default".into()),
             identity: Some("abcdefabcdefabcd".into()), sign_in: provider.into(),
             label: None, login: None, notice_card: None,
         };
@@ -970,7 +970,7 @@ async fn rail_orders_account_ids_by_recent_turns_across_computers() {
     add("studio", "opencode-go", 30, true);
     add("mini", "opencode-go", 40, true);
     add("mini", "antigravity@work", 5, true);
-    add("studio", "grok-cli", 15 * DAY, true);
+    add("studio", "xai", 15 * DAY, true);
     add("studio", "cursor", 1, false);
     add("studio", "cursor@removed", 1, true);
     add("unrelated", "cursor", 2, true);
@@ -1054,7 +1054,7 @@ async fn rail_counts_bot_started_opencode_go_turns_from_another_computer() {
         let service = kuvo_agents::accounts::Provider::model_kind(provider).unwrap();
         let account = limits::Account {
             provider: provider.into(), service: serde_json::from_value(json!(service)).unwrap(),
-            account: (provider != "opencode-go").then(|| "default".into()),
+            account: (!matches!(provider, "opencode-go" | "xai")).then(|| "default".into()),
             identity: Some("abcdefabcdefabcd".into()), sign_in: provider.into(),
             label: None, login: None, notice_card: None,
         };
