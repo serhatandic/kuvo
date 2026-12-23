@@ -1,15 +1,18 @@
-//! A page lists names but carries only the selected file. Resolve each component
-//! from the pinned bots directory, on reads and again under the bot's edit lock.
+//! A bot's notes in its folder: `MEMORY.md` and `memory/*.md`. Resolve each component from the
+//! pinned bots directory, on reads and again under the bot's edit lock.
 use super::here::BotHere;
 use kuvo_os::files::{EntryKind, PinnedDirectory, parent, permission_bits};
-use kuvo_protocol::bot_page;
-use serde::Deserialize;
+pub(super) use kuvo_protocol::bot_memory::Texts;
+use kuvo_protocol::{bot_memory::{Edit, INDEX, Notes, Now, Outcome, head}, bot_page};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::{self, Read};
+use std::{
+    io::{self, Read},
+    time::UNIX_EPOCH,
+};
 
-const INDEX: &str = "MEMORY.md";
 const LIMIT: usize = 1024 * 1024;
+const CHANGED: &str = "This file changed. Copy your edits and reload the file before saving.";
 
 fn folder(here: &BotHere) -> io::Result<PinnedDirectory> {
     PinnedDirectory::open(parent(&here.folder)?)?.open_dir(&here.id)
@@ -19,25 +22,30 @@ fn topic(name: &str) -> bool {
     name.ends_with(".md") && !name.contains(['/', '\\', ':', '\0'])
 }
 
-#[derive(PartialEq)]
 struct MemoryFile {
-    text: String,
+    now: Now,
     permissions: u16,
 }
 
 fn read(dir: &PinnedDirectory, name: &str) -> io::Result<MemoryFile> {
     let file = dir.open_file(name)?;
-    let permissions = permission_bits(&file.metadata()?);
+    let info = file.metadata()?;
+    let changed = info.modified().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map(|at| at.as_millis() as f64);
     let mut text = String::new();
     file.take(LIMIT as u64 + 1).read_to_string(&mut text)?;
     if text.len() > LIMIT {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(MemoryFile { text, permissions })
+    Ok(MemoryFile { now: Now { text, changed }, permissions: permission_bits(&info) })
 }
 
+/// (Short: each note's goes over the relay with it.)
+const REVISION: usize = 16;
+
 fn revision(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))
+    let mut digest = hex::encode(Sha256::digest(text.as_bytes()));
+    digest.truncate(REVISION);
+    digest
 }
 
 fn topics(dir: &PinnedDirectory) -> io::Result<Vec<String>> {
@@ -69,21 +77,38 @@ fn location<'a>(dir: &'a PinnedDirectory, file: &'a str) -> io::Result<(Option<P
     Ok((Some(dir.open_dir("memory")?), name))
 }
 
+fn read_file(dir: &PinnedDirectory, file: &str) -> io::Result<MemoryFile> {
+    let (sub, name) = location(dir, file)?;
+    read(sub.as_ref().unwrap_or(dir), name)
+}
+
+/// The files, and what couldn't be looked at of them.
+fn files(dir: &PinnedDirectory) -> (Vec<String>, Option<&'static str>) {
+    let mut files = Vec::new();
+    let mut failed = None;
+    match dir.open_file(INDEX) {
+        Ok(_) => files.push(INDEX.to_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => failed = Some("Couldn’t read MEMORY.md."),
+    }
+    match topics(dir) {
+        Ok(topics) => files.extend(topics),
+        Err(_) => failed = Some("Couldn’t check the memory folder."),
+    }
+    (files, failed)
+}
+
+// COMPAT(2027-06-22): an app from before `bots.memory` reads and saves one file at a time through
+// the bot's page. Goes once every supported app reads the notes on their own.
 pub(super) fn section(here: &BotHere, selected: Option<&str>) -> Value {
     let mut section = json!({"id":"memory","title":"Memory","rows":[]});
     let Ok(dir) = folder(here) else {
         bot_page::failed(&mut section, "Couldn’t open the bot’s folder.");
         return section;
     };
-    let mut files = Vec::new();
-    match dir.open_file(INDEX) {
-        Ok(_) => files.push(INDEX.to_owned()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => bot_page::failed(&mut section, "Couldn’t read MEMORY.md."),
-    }
-    match topics(&dir) {
-        Ok(topics) => files.extend(topics),
-        Err(_) => bot_page::failed(&mut section, "Couldn’t check the memory folder."),
+    let (files, failed) = files(&dir);
+    if let Some(words) = failed {
+        bot_page::failed(&mut section, words);
     }
     let chosen = selected
         .filter(|&requested| files.iter().any(|file| file == requested))
@@ -97,8 +122,8 @@ pub(super) fn section(here: &BotHere, selected: Option<&str>) -> Value {
             row["label"] = json!("Main notes");
         }
         if chosen == Some(file.as_str()) {
-            match location(&dir, file).and_then(|(sub, name)| read(sub.as_ref().unwrap_or(&dir), name)) {
-                Ok(MemoryFile { text, .. }) => {
+            match read_file(&dir, file) {
+                Ok(MemoryFile { now: Now { text, .. }, .. }) => {
                     row["meta"] = json!(revision(&text));
                     row["detail"] = json!(text[head(&text)..]);
                     row["action"] = json!("edit");
@@ -119,173 +144,97 @@ pub(super) fn section(here: &BotHere, selected: Option<&str>) -> Value {
     section
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Edit {
-    file: String,
-    revision: String,
-    text: String,
+fn notes_of(here: &BotHere) -> Notes<'_> {
+    Notes { bot: here.name(), read_each_time: kuvo_agents::bot_memory::LIMIT, revision }
 }
 
-/// Where a note's own words start: past the invisible UTF-8 mark and past the header agents put
-/// on top of a note for themselves ("---", `name: value` lines, "---") with the blank lines under
-/// it. Lines between two rules that don't read as a header are words, and stay.
-fn head(text: &str) -> usize {
-    let mark = if text.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
-    let mut lines = text[mark..].split_inclusive('\n');
-    if lines.next().is_none_or(|line| line.trim_end() != "---") {
-        return mark;
+/// `GET kuvo/bots/<id>/memory`: each note's row, unless they're all as they were (`known`), and
+/// the texts asked for.
+pub(super) fn list(here: &BotHere, known: Option<&str>, asked: &Texts) -> io::Result<Value> {
+    let dir = folder(here)?;
+    let (files, failed) = files(&dir);
+    let files: Vec<_> = files.into_iter().map(|file| { let read = read_file(&dir, &file).ok(); (file, read.map(|read| read.now)) }).collect();
+    let mut answer = notes_of(here).list(&files, failed, known, asked);
+    if answer.get("notes").is_some() {
+        answer["folder"] = json!(here.folder);
     }
-    let mut end = mark + text[mark..].find('\n').map_or(0, |at| at + 1);
-    let mut named = false;
-    while let Some(line) = lines.next() {
-        end += line.len();
-        let words = line.trim_end();
-        if words == "---" {
-            if !named {
-                return mark;
-            }
-            end += lines.take_while(|line| line.trim().is_empty()).map(str::len).sum::<usize>();
-            return end;
-        }
-        let key = words.split_once(':').is_some_and(|(key, value)| {
-            key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-                && (value.is_empty() || value.starts_with([' ', '\t']))
-        });
-        named |= key;
-        let under = named && (words.starts_with([' ', '\t']) || words == "-" || words.starts_with("- "));
-        if !(key || under || words.is_empty() || words.starts_with('#')) {
-            return mark;
-        }
-    }
-    mark
+    Ok(answer)
 }
 
-/// `edited` under the head `original` has now. An app that still had the whole file sends the
-/// head along; any other never saw it, so it can't have meant to take it away.
-fn with_head(original: &str, edited: &str) -> String {
-    let (head, body) = original.split_at(head(original));
-    let sent = edited.strip_prefix(head).or_else(|| edited.strip_prefix(&head.replace("\r\n", "\n")));
-    let edited = sent.or_else(|| edited.strip_prefix('\u{feff}')).unwrap_or(edited).to_owned();
-    // A note with a header and nothing under it yet has its line endings only there.
-    let edited = if !body.contains('\n') && head.contains("\r\n") && !edited.contains('\r') {
-        edited.replace('\n', "\r\n")
-    } else {
-        restore_endings(body, edited)
+enum Refused {
+    Said(u16, &'static str),
+    /// The bot changed or removed it meanwhile: both versions.
+    Changed(Value),
+}
+
+/// `PUT kuvo/bots/<id>/memory`: the note as it is now, or, where it changed meanwhile in a way
+/// that can't be put together, both versions.
+pub(super) fn save(here: &BotHere, value: Value) -> Result<Value, (u16, Value)> {
+    write(here, value).map_err(|refused| match refused {
+        Refused::Said(status, words) => (status, json!({ "message": words })),
+        Refused::Changed(changed) => (409, changed),
+    })
+}
+
+/// The same through `PATCH kuvo/bots/<id>`, for an app from before `bots.memory`.
+pub(super) fn save_file(here: &BotHere, mut value: Value) -> Result<(), (u16, String)> {
+    // (It may have read the file before this box's update, when a revision was the whole digest.)
+    if let Some(short) = value["revision"].as_str().and_then(|whole| whole.get(..REVISION)) {
+        value["revision"] = json!(short);
+    }
+    write(here, value).map(|_| ()).map_err(|refused| match refused {
+        Refused::Said(status, words) => (status, words.to_owned()),
+        Refused::Changed(_) => (409, CHANGED.to_owned()),
+    })
+}
+
+fn write(here: &BotHere, value: Value) -> Result<Value, Refused> {
+    const INVALID: Refused = Refused::Said(400, "Choose a memory file from the list.");
+    let edit: Edit = serde_json::from_value(value).map_err(|_| INVALID)?;
+    let failed = |_: io::Error| Refused::Said(503, "Couldn’t save this memory file. Check that it’s still available.");
+    let notes = notes_of(here);
+    let root = folder(here).map_err(failed)?;
+    let (sub, name) = match location(&root, &edit.file) {
+        Ok(at) => at,
+        // (The folder went with its last note.)
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !edit.revision.is_empty() => return Err(Refused::Changed(notes.gone())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(failed(e)),
+        Err(_) => return Err(INVALID),
     };
-    let gap = if head.ends_with("---") && !edited.is_empty() { "\n" } else { "" };
-    format!("{head}{gap}{edited}")
-}
-
-// TextField sends LF. For mixed files, keep the endings of the unchanged
-// suffix even when lines were inserted or removed before it.
-fn restore_endings(original: &str, edited: String) -> String {
-    if !original.contains("\r\n") || edited.contains('\r') {
-        return edited;
-    }
-    let lines = original.split_inclusive('\n');
-    if lines.clone().all(|line| !line.ends_with('\n') || line.ends_with("\r\n")) {
-        return edited.replace('\n', "\r\n");
-    }
-    let (mut old_end, mut new_end) = (original.len(), edited.len());
-    for (old, new) in lines.rev().zip(edited.split_inclusive('\n').rev()) {
-        let same_text = old.strip_suffix("\r\n").zip(new.strip_suffix('\n'));
-        if old != new && !same_text.is_some_and(|(a, b)| a == b) {
-            break;
+    let dir = sub.as_ref().unwrap_or(&root);
+    let index = || read(&root, INDEX).ok().map(|read| read.now.text);
+    let saved = |merged| Ok(notes.saved(&edit.file, &read(dir, name).map_err(failed)?.now, index().as_deref(), merged));
+    // An agent writing this file directly doesn't participate in the bot's edit lock: what it
+    // wrote as this was being saved is read and compared again.
+    for _ in 0..4 {
+        let current = match read(dir, name) {
+            Ok(current) => Some(current),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(failed(e)),
+        };
+        let (text, merged) = match notes.change(&edit, current.as_ref().map(|read| &read.now), index().as_deref()) {
+            Outcome::Ask(changed) => return Err(Refused::Changed(changed)),
+            Outcome::Write { text, merged } => (text, merged),
+            Outcome::Create(text) => (text, false),
+        };
+        if text.len() > LIMIT {
+            return Err(Refused::Said(400, "Shorten the memory file to 1 MB or less."));
         }
-        old_end -= old.len();
-        new_end -= new.len();
-    }
-    let mut prior = original[..old_end].split_inclusive('\n');
-    let mut result = String::with_capacity(edited.len());
-    for line in edited[..new_end].split_inclusive('\n') {
-        if let Some(text) = line.strip_suffix('\n')
-            && prior.next().is_some_and(|s| s.ends_with("\r\n"))
-        {
-            result.push_str(text);
-            result.push_str("\r\n");
-        } else {
-            result.push_str(line);
-        }
-    }
-    result.push_str(&original[old_end..]);
-    result
-}
-
-pub(super) fn save(here: &BotHere, value: Value) -> Result<(), (u16, String)> {
-    let invalid = || (400, "Choose a memory file from the list.".to_owned());
-    let mut edit: Edit = serde_json::from_value(value).map_err(|_| invalid())?;
-    let failed = |_: io::Error| {
-        (
-            503,
-            "Couldn’t save this memory file. Check that it’s still available.".to_owned(),
-        )
-    };
-    let dir = folder(here).map_err(failed)?;
-    let (sub, name) = location(&dir, &edit.file).map_err(|_| invalid())?;
-    let dir = sub.as_ref().unwrap_or(&dir);
-    let current = read(dir, name).map_err(failed)?;
-    let conflict = || (409, "This file changed. Copy your edits and reload the file before saving.".to_owned());
-    if revision(&current.text) != edit.revision {
-        return Err(conflict());
-    }
-    edit.text = with_head(&current.text, &edit.text);
-    if edit.text.len() > LIMIT {
-        return Err((400, "Shorten the memory file to 1 MB or less.".into()));
-    }
-    // An agent writing this file directly doesn't participate in the bot's edit lock.
-    dir.publish_checked(name, edit.text.as_bytes(), true, Some(current.permissions), || {
-        if read(dir, name)? != current {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        Ok(())
-    }).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { conflict() } else { failed(e) })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const HEAD: &str = "---\nname: releases\ndescription: \"When we ship\"\nmetadata:\n  type: project\n---\n\n";
-
-    #[test]
-    fn a_header_is_only_what_reads_as_one() {
-        for (text, words) in [
-            (format!("{HEAD}Ship on Friday.\n"), "Ship on Friday.\n"),
-            (format!("\u{feff}{HEAD}Ship"), "Ship"),
-            (format!("{HEAD}Ship").replace('\n', "\r\n"), "Ship"),
-            ("---\ntags:\n- a\n- b\n# why\n\n---\nShip".into(), "Ship"),
-            ("---\nname: x\n---".into(), ""),
-            ("\u{feff}Ship".into(), "Ship"),
-            // Two rules around words, one never closed, and a line that is no field.
-            ("---\nShip on Friday.\n---\nMore".into(), "---\nShip on Friday.\n---\nMore"),
-            ("---\n\n---\nMore".into(), "---\n\n---\nMore"),
-            ("---\nname: x\nShip".into(), "---\nname: x\nShip"),
-            ("---\nname: x\nand then we ship\n---\n".into(), "---\nname: x\nand then we ship\n---\n"),
-            ("---\nhttps://example.com\n---\n".into(), "---\nhttps://example.com\n---\n"),
-            ("# Notes\n---\nname: x\n---\n".into(), "# Notes\n---\nname: x\n---\n"),
-            (String::new(), ""),
-        ] {
-            assert_eq!(&text[head(&text)..], words, "{text:?}");
+        let published = match &current {
+            None => dir.publish_checked(name, text.as_bytes(), false, None, || Ok(())),
+            Some(current) => dir.publish_checked(name, text.as_bytes(), true, Some(current.permissions), || {
+                let now = read(dir, name)?;
+                if now.now.text != current.now.text || now.permissions != current.permissions {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                Ok(())
+            }),
+        };
+        match published {
+            Ok(()) => return saved(merged),
+            Err(e) if matches!(e.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound) => {}
+            Err(e) => return Err(failed(e)),
         }
     }
-
-    #[test]
-    fn a_save_keeps_the_header_it_was_never_shown() {
-        let note = format!("{HEAD}Ship on Friday.\n");
-        assert_eq!(with_head(&note, "Ship on Monday.\n"), format!("{HEAD}Ship on Monday.\n"));
-        // A draft from before the header was left out has it along, and it isn't doubled.
-        assert_eq!(with_head(&note, &format!("{HEAD}Ship on Monday.\n")), format!("{HEAD}Ship on Monday.\n"));
-        assert_eq!(with_head(&note, ""), HEAD);
-        let windows = |text: &str| text.replace('\n', "\r\n");
-        assert_eq!(with_head(&windows(&note), "One\nTwo\n"), windows(&format!("{HEAD}One\nTwo\n")));
-        assert_eq!(with_head(&windows(&note), &format!("{HEAD}One\n")), windows(&format!("{HEAD}One\n")));
-        assert_eq!(with_head(&windows(HEAD), "One\nTwo\n"), windows(&format!("{HEAD}One\nTwo\n")));
-        assert_eq!(with_head("---\nname: x\n---", "Ship"), "---\nname: x\n---\nShip");
-        assert_eq!(with_head("\u{feff}A\r\n", "\u{feff}edited\n"), "\u{feff}edited\r\n");
-        // What's typed that looks like a header is words of the note's own.
-        assert_eq!(with_head(&note, "---\nname: y\n---\nShip"), format!("{HEAD}---\nname: y\n---\nShip"));
-        assert_eq!(with_head("Ship", "---\nname: y\n---\nShip"), "---\nname: y\n---\nShip");
-    }
+    Err(Refused::Said(409, CHANGED))
 }

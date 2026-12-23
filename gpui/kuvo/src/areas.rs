@@ -120,6 +120,8 @@ pub enum Go {
     SearchBotsAndSessions,
     /// A bot's own conversation, with `draft` in its composer where the box gave one.
     BotChat { bot: String, session: String, draft: Option<String> },
+    /// A file on a bot's computer, in the side panel of its own conversation.
+    BotFile { bot: String, session: String, path: String },
     /// The selected bot now appears under its new computer.
     BotRehomed,
     /// One of the box's sessions.
@@ -265,6 +267,7 @@ impl AreaView {
                         BotsEvent::AddItem(id) => cx.emit(Go::AddBotItem(id.clone())),
                         BotsEvent::Item(id) => cx.emit(Go::BotItem(id.clone())),
                         BotsEvent::Chat { bot, session, draft } => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: draft.clone() }),
+                        BotsEvent::File { bot, session, path } => cx.emit(Go::BotFile { bot: bot.clone(), session: session.clone(), path: path.clone() }),
                         BotsEvent::Session(session) => cx.emit(Go::Session(session.clone())),
                         BotsEvent::Select(Some(key)) => this.pick(key.clone(), cx),
                         BotsEvent::Select(None) => {

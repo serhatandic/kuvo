@@ -26,6 +26,8 @@ use crate::areas::bot_face;
 
 /// The widest the page's cards grow (Settings' width).
 const PAGE_WIDTH: f32 = 720.;
+/// Room over the tab line, which goes as it reaches the page's top.
+pub(super) const OVER_TABS: gpui::Pixels = space::S3;
 /// The widest a row's value is drawn before it gives way.
 const VALUE_WIDTH: f32 = 300.;
 const ELSEWHERE_AVATAR_SIZE: f32 = 96.;
@@ -45,6 +47,16 @@ fn focus_by_tab(event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) -
     true
 }
 
+/// The tab line's height, wherever it is.
+pub(super) fn tab_line() -> gpui::Pixels {
+    px(44.)
+}
+
+/// In a column as wide as a page's cards, in the middle.
+fn column(body: impl IntoElement) -> gpui::Div {
+    div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body))
+}
+
 impl BotsView {
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
@@ -58,8 +70,13 @@ impl BotsView {
                 .pt(space::S4)
                 .child(crate::computers::joining::status_line("bots-offline", line, true, cx))
                 .into_any_element(),
-            Item::MemoryFile { file, name, first, last, open, waiting } => self.memory_file(file, name, (first, last), open, waiting, cx),
-            Item::MemoryEditor { last } => self.memory_editor(last, cx),
+            Item::NotesHeading { always, count } => self.notes_heading(always, count),
+            Item::MemoryNote { note, open, draft, .. } => self.note_row(&note, open, draft, cx),
+            Item::NoteBody { file, body } => self.note_text(&file, body, cx),
+            Item::NotesLoading => self.notes_loading(),
+            Item::NotesFailed => self.notes_failed(cx),
+            Item::NoNotes { away } => self.no_notes(away, cx),
+            Item::Tabs => div().pt(OVER_TABS).child(self.tabs(cx)).into_any_element(),
             Item::Heading(id,title,note)=>self.heading(id,title,note,cx),
             Item::WorkRow(row,first,last)=>self.work_row(row,first,last,cx),
             Item::Expand(id,label)=>ListRow::new(SharedString::from(format!("more-{id}")),label)
@@ -130,8 +147,7 @@ impl BotsView {
             Item::Empty { none } => self.empty(none, cx),
             Item::End => div().h(space::S10).into_any_element(),
         };
-        // Each item in a column as wide as a page's cards, in the middle.
-        div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body)).into_any_element()
+        column(body).into_any_element()
     }
 
     fn move_status(&self, bot: &str, cx: &App) -> Option<AnyElement> {
@@ -223,8 +239,7 @@ impl BotsView {
 
     fn avatar(&self, id: &str, look: Option<&Look>, editable: bool, size: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
         let avatar = face_or_blank(id, look, size);
-        let ready = self.templates().is_some();
-        let can_edit = editable && ready && (look.is_some() || self.first_look().is_some()) && self.can_open_editor();
+        let can_edit = editable && (look.is_some() || self.first_look().is_some()) && self.can_open_editor();
         let c = cx.theme().colors.clone();
         let group: SharedString = format!("bot-avatar-{id}").into();
         let badge = if size >= px(80.) { px(28.) } else { px(20.) };
@@ -236,13 +251,6 @@ impl BotsView {
             .size(size)
             .rounded(radius::PILL)
             .child(avatar)
-            .when(editable && !ready, |d| {
-                let words = match self.templates {
-                    crate::areas::Reading::Failed(_) => "Couldn’t load avatars.",
-                    _ => "Loading avatars…",
-                };
-                d.tooltip(move |_, cx| Tooltip::new(words).build(cx))
-            })
             .when(can_edit, |d| d
                 .debug_selector(|| "bot-avatar-edit".into())
                 .group(group.clone())
@@ -260,7 +268,7 @@ impl BotsView {
                     .size(badge)
                     .rounded(radius::PILL)
                     .border_2()
-                    .border_color(c.sidebar)
+                    .border_color(c.surface)
                     .bg(c.card)
                     .flex()
                     .items_center()
@@ -291,6 +299,11 @@ impl BotsView {
     pub fn delete_row_center(&self) -> Option<gpui::Point<gpui::Pixels>> {
         let ix = self.items.iter().position(|item| matches!(item, Item::Row { row, .. } if row.key == "bot-delete"))?;
         Some(self.list.bounds_for_item(ix)?.center())
+    }
+
+    #[cfg(feature = "shots")]
+    pub fn scroll_page(&self, by: gpui::Pixels) {
+        self.list.scroll_by(by);
     }
 
     #[cfg(feature = "shots")]
@@ -762,6 +775,9 @@ impl Render for BotsView {
         if let Some(focus) = self.wants_focus.take() {
             window.focus(&focus, cx);
         }
+        if std::mem::take(&mut self.overview.memory.due) {
+            cx.defer_in(window, |this, _, cx| this.read_notes(cx));
+        }
         let loading = self.items.iter().all(|item| matches!(item, Item::Title(_) | Item::End | Item::Note { busy: true, .. }))
             .then(|| self.items.iter().find_map(|item| match item { Item::Note { words, busy: true, .. } => Some(words.clone()), _ => None })).flatten();
         if matches!(self.shown, Shown::New) && let Some(templates) = self.templates().cloned() {
@@ -782,8 +798,28 @@ impl Render for BotsView {
         }
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
-            None => list(self.list.clone(), cx.processor(|this, ix, _, cx| this.item(ix, cx))).size_full().into_any_element(),
+            None => {
+                let items = list(self.list.clone(), cx.processor(|this, ix, _, cx| this.item(ix, cx))).size_full();
+                if self.overview.tab == super::overview::Tab::Memory && self.items.contains(&Item::Tabs) {
+                    // Its open notes are selected in and copied from, as a conversation is.
+                    let (selection, focus, scroller) = (self.selection.clone(), self.text_focus.clone(), self.list.clone());
+                    crate::composer::dock::transcript("bot-notes-menu", &selection, &focus, items, move |by| scroller.scroll_by(by), cx)
+                } else {
+                    items.into_any_element()
+                }
+            }
         };
+        let stuck = self.tabs_stuck().then(|| {
+            div()
+                .id("bot-stuck")
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .children(self.stuck_head(cx))
+                .child(div().absolute().top_0().left_0().right_0().occlude().bg(c.surface).child(column(self.tabs(cx))))
+        });
+        let toast = self.toast_shown(cx).map(|toast| div().absolute().bottom(space::S5).left_0().right_0().flex().justify_center().px(space::S8).child(toast));
         let problem = self.problem.clone().map(|problem| {
             div().absolute().top(space::S4).left_0().right_0().flex().justify_center().px(space::S8).child(
                 div().max_w(px(PAGE_WIDTH)).w_full().child(
@@ -806,8 +842,10 @@ impl Render for BotsView {
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            .bg(c.sidebar)
+            .bg(if self.page_key().is_some() { c.surface } else { c.sidebar })
             .child(page)
+            .children(stuck)
+            .children(toast)
             .children(problem)
             .children(sheet)
     }

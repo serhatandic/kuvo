@@ -22,7 +22,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `OptionCard`, `option_list`, `radio`: choices on cards or in rows, one picked.
 - `Dropdown`: a field that opens a list to pick one value.
 - `TextInput` puts a frame around a `TextField`; `.line(AnswerLine)` keeps a line under it for its hint, its wait and what went wrong. `TextField::grouped(4)` holds a code in capitals and groups (XXXX-XXXX-XXXX) as it's typed or pasted.
-- Use `TextField::multi_line(min, max).markdown()` for Markdown prose. Preview and Write keep the same draft, selection and undo history. Set `submits_on_enter(false)` where Return adds a line. Keep commands, secrets and other literal values plain.
+- Use `TextField::multi_line(min, max).markdown()` for Markdown prose. Preview and Write keep the same draft, selection and undo history. Use `.markdown_source()` where the words are read in the same place before and after (a bot's notes), so it needs no Preview. Set `submits_on_enter(false)` where Return adds a line. Keep commands, secrets and other literal values plain.
 - `SearchField`: a field that searches, with its glass and clear button.
 - `UnderlineTabs`, `Tab`: a page's tabs on a rule.
 - `tabs::tab_preview` frames a browser tab preview or the action to open another tab.
@@ -31,15 +31,15 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 - `NavRow`: a sidebar row (an icon or mark, a label, an end), selected, under the keyboard, with a second line (`detail`) where a search or "Needs you" says more.
 - `SectionHeader`: a sidebar section's header, its actions under the pointer.
-- `ListRow`: a row of a page or a card (its start, title, description, end, toggle, opens). Use `status_mark` to align icons, dots and spinners. Use `wrap_title` when a warning or instruction needs to stay readable beside a button, and `leads` for something tall under it (a sign-in's form), so its icon and buttons stay beside its title.
+- `ListRow`: a row of a page or a card (its start, title, description, end, toggle, opens). Use `status_mark` to align icons, dots and spinners. Use `wrap_title` when a warning or instruction needs to stay readable beside a button, and `leads` for something tall under it (a sign-in's form), so its icon and buttons stay beside its title. `.ruled(line)` is a row to read on the page itself, with a hairline and no card (a bot's notes); `.ruled(false)` while what it opened is under it. `.description_lines(2)` cuts a long description.
 - `column_row`, `pressable_column_row`, `column`: a table's row, its first cell taking the room left and fixed-width columns lining up row to row (an account's limits, the Work Queue); `column_row_of`/`pressable_column_row_of` with `ColumnRowHeight::Tall` for a row that leads a group with a mark or a meter (Insights, the Work Queue), `Dense` for a tight line in a tree (the Files tree), and `Large` for a row with a thumbnail (the Library's list). `selectable_column_row` / `selectable_column_row_of` for a list where one row is picked to show more of it (an agent's plans in its usage card, a file in the tree): the selected one keeps its fill. Shown on the gallery's Tables page.
 - `summary`: a card that sums up what's behind it (a conversation's Activity). `SummaryLine` is a section on one line: its name, words that already say what's going on, and how many it opens; under the pointer the number gives its place to a chevron or to an action on all of them. `SummaryEntry` is one of what it holds, one line under its section or `.listed()` over two; its action takes its value's place. `SummaryQuestion` asks in an entry's place. `SummaryHeader` leads a list opened in the card's place, with its way back. None changes height under the pointer. `Voice` says which words wait on the person or failed. Shown on the gallery's Rows page.
 - `TextRow`: words in a row that never spill out of it (truncated or wrapped).
 - `card_piece`, `card_hairline`, `CardCorners`: a card drawn a row at a time, in a long list.
 - `PickerItem`, `PickerList`: choices in a popover, searched and walked by the keyboard (and a mention list). A picker with columns uses `picker_header` for each title, its search with `SearchField::header`, so their lines are one.
 - `PickerLine`: the line under a picker's list: when it was last checked, its refresh, and what came of the last one with at most one thing to do. One height in every state, so nothing moves.
-- `ListHeader`: a group's heading over its card or rows.
-- `Empty`: what's there when there's nothing, or it can't be done here. Use `Empty::reason` under an unavailable control, with the info icon in a list row.
+- `ListHeader`: a group's heading over its card or rows. `.ruled(first)` over ruled rows, which keep their own room.
+- `Empty`: what's there when there's nothing, or it can't be done here. `.page()` for a whole page or tab that has nothing yet. Use `Empty::reason` under an unavailable control, with the info icon in a list row.
 - `Card`: a card of parts under its header. `.featured` for the one to look at first among cards side by side; `.raised` for a plain card lifted on the lighter surface with no border or glow beside a plain card; `.fills` so cards side by side end on one line; `.band(…)` for a slim tinted band across the top saying what holds for that card alone (a plan's launch price, "Recommended" at its end), solid on a featured card.
 - `Divider` draws a 1 px line. Use `Divider::popover()` between padded popover rows, `Divider::horizontal()` when the parent already supplies the padding, and `Divider::row_edge(side)` at the top or bottom of a fixed row. A `Card` aligns its own dividers. Use `.flush_with_inset(side)` when its parts supply their own nonstandard padding.
 
@@ -51,6 +51,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `HoverCard`, `HoverPopover`: richer than a tooltip, after the pointer rests.
 - `Tooltip`: a short label after the pointer rests.
 - `Modal`: a dialog's frame (title, body that scrolls, buttons). It takes its title as it's made, so a dialog is named while it's still reading and when it couldn't be read. Give it what it will hold and `.unread(LoadingLabel or CouldntLoad)` meanwhile: it has its height from the start. With buttons, its Cancel (Close, Done) is the one way to close it; only a dialog without any has an ×. Escape and a click outside are the asker's.
+- `Toast`: what was just done, over the foot of its view, with Undo. For what needs no asking first because it can be taken back; take it away after `TOAST_STAYS`. What went wrong is a `Notice` where it happened, never a toast.
 - `ConfirmDialog`: a question before something goes ahead; `InlineConfirm` asks it in place in a narrow panel.
 
 ## Marks and small pieces
@@ -89,6 +90,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 ## States
 
 - `LoadingRows`: a list being read, as its rows' still shapes. Give it the list's `RowShape` (tile, lines, spacing, the control at the end) and as many as it had last time; the real rows take their places and nothing moves.
+- `LoadingText`: a text being read, as its lines' still shapes, where it will be.
 - `LoadingLabel`: quiet progress for anything else being read.
 - `CouldntLoad`: what couldn't be read, why, and Try Again. In a list's place use `.like_rows(shape)` with the same `RowShape`: one row like the list's own, its button turning in its place. Leave out Try Again only where it goes on by itself, and say so.
 - `PageLine`: the line under a page's title, always there: what the page is for, or in the same place what's late (`.late`), with Try Again only where trying now could help.
@@ -97,7 +99,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Content
 
-- `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. Your own message sits on `colors.bubble`.
+- `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. Your own message sits on `colors.bubble`. For links of the app's own (from one note to another), parse with `parse_with` and give `.on_link`.
 - `CodeBlock`: code, highlighted, numbered where asked, scrolling sideways.
 - `OutputWell`: a command's output in a sunken well.
 - `DiffView`: a file's changes.

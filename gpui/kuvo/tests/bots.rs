@@ -13,6 +13,9 @@ use kuvo_box::{BoxClient, bots::BotChange};
 use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
 
+#[path = "bots/notes.rs"]
+mod notes;
+
 const NOW: f64 = 1_794_650_000_000.0;
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -129,7 +132,7 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
     click(cx, "bot-tab-job");
     assert!(shown(cx,"bot-job-details") && !shown(cx,"work-ses_signup"));
     click(cx, "bot-tab-memory");
-    assert!(shown(cx,"bot-memory-field") && !shown(cx,"bot-open-memory"));
+    assert!(shown(cx,"bot-note-MEMORY.md") && !shown(cx,"bot-job-details"));
     click(cx,"bot-tab-work");
 
     // A bot with nothing under way and no sessions says so, and claims nothing of now.
@@ -149,7 +152,7 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn a_local_bots_page_shows_who_it_takes_work_from_and_its_memory(cx: &mut TestAppContext) {
+fn a_local_bots_page_shows_who_it_takes_work_from(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     bot(&workspace, cx, "bot_mira");
@@ -158,173 +161,27 @@ fn a_local_bots_page_shows_who_it_takes_work_from_and_its_memory(cx: &mut TestAp
     assert!(!shown(cx, "work-bot_docs") && !shown(cx, "action-work-bot_docs"), "no bot is listed as a source yet");
     click(cx, "bot-tab-job");
     assert!(!shown(cx, "bot-section-sources") && !shown(cx, "bot-add-source"));
-    click(cx, "bot-tab-memory");
-    assert!(shown(cx, "bot-memory-field") && !shown(cx, "bot-open-memory"));
-    assert!(!shown(cx, "bot-memory-save"));
-    let index = bounds(cx, "bot-file-MEMORY.md").unwrap();
-    let editor = bounds(cx, "bot-memory-field").unwrap();
-    let topic = bounds(cx, "bot-file-memory/releases.md").unwrap();
-    // The main file goes by the name its computer gives it, its file's name beside it; another by
-    // its file's.
-    assert!(shown(cx, "bot-file-name-MEMORY.md") && !shown(cx, "bot-file-name-memory/releases.md"));
-    assert!(index.bottom() <= editor.top() && editor.bottom() <= topic.top());
-    click(cx, "bot-file-MEMORY.md");
-    assert!(!shown(cx, "bot-memory-field"));
-    click(cx, "bot-file-memory/releases.md");
-    assert!(bounds(cx, "bot-memory-field").unwrap().top() >= bounds(cx, "bot-file-memory/releases.md").unwrap().bottom());
 }
 
 #[gpui::test]
-fn job_and_memory_preview_keep_the_markdown_source_until_saved(cx: &mut TestAppContext) {
+fn a_jobs_preview_keeps_its_markdown_until_saved(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     bot(&workspace, cx, "bot_mira");
-    let route = "kuvo/bots/bot_mira";
-    for (tab, field, text) in [
-        ("bot-tab-job", "bot-job-details", "# Review **releases**"),
-        ("bot-tab-memory", "bot-memory-field", "Remember *Monday*."),
-    ] {
-        click(cx, tab);
-        click(cx, field);
-        cx.simulate_keystrokes("cmd-a");
-        cx.simulate_input(text);
-        let before = bodies(&stand_in, "PATCH", route);
-        click(cx, "markdown-preview");
-        assert!(shown(cx, "markdown-rendered"));
-        click(cx, "markdown-write");
-        assert!(!shown(cx, "markdown-rendered"));
-        assert_eq!(bodies(&stand_in, "PATCH", route), before);
-        if tab == "bot-tab-job" {
-            cx.simulate_keystrokes("cmd-enter");
-            cx.run_until_parked();
-            assert_eq!(bodies(&stand_in, "PATCH", route).last().unwrap()["jobDetails"], text);
-        } else {
-            click(cx, "bot-memory-save");
-            assert_eq!(bodies(&stand_in, "PATCH", route).last().unwrap()["memory"]["text"], text);
-        }
-    }
-}
-
-#[gpui::test]
-fn memory_starts_on_the_new_bots_first_file_even_after_folding_a_topic(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_bot_memory("bot_release", Some("Release notes"));
-    let (workspace, cx) = open(cx, stand_in.clone());
-    for state in ["open", "folded", "loading"] {
-        let page = bot(&workspace, cx, "bot_mira");
-        click(cx, "bot-tab-memory");
-        let pending = (state == "loading").then(|| page.update(cx, |view, _| view.hold_page_read()));
-        click(cx, "bot-file-memory/releases.md");
-        if state == "folded" {
-            click(cx, "bot-file-memory/releases.md");
-        }
-        if state != "open" {
-            assert!(!shown(cx, "bot-memory-field"));
-        }
-        bot(&workspace, cx, "bot_release");
-        click(cx, "bot-tab-memory");
-        drop(pending);
-        cx.run_until_parked();
-        assert!(shown(cx, "bot-file-MEMORY.md") && shown(cx, "bot-memory-field"));
-        assert!(!shown(cx, "bot-file-memory/releases.md"));
-        let route = "kuvo/bots/bot_release/page";
-        assert_eq!(stand_in.seen_at("GET", route).last().unwrap().path, route);
-    }
-}
-
-#[gpui::test]
-fn the_notes_stay_on_screen_while_one_of_them_is_read_or_saved(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let page = bot(&workspace, cx, "bot_mira");
-    click(cx, "bot-tab-memory");
-    let first = bounds(cx, "bot-file-MEMORY.md");
-    let held = page.update(cx, |view, _| view.hold_page_read());
-    click(cx, "bot-file-memory/releases.md");
-    // Only the one pressed says it's on its way.
-    assert_eq!(bounds(cx, "bot-file-MEMORY.md"), first);
-    assert!(shown(cx, "bot-file-waiting-memory/releases.md") && !shown(cx, "bot-file-waiting-MEMORY.md"));
-    drop(held);
+    let (route, text) = ("kuvo/bots/bot_mira", "# Review **releases**");
+    click(cx, "bot-tab-job");
+    click(cx, "bot-job-details");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input(text);
+    let before = bodies(&stand_in, "PATCH", route);
+    click(cx, "markdown-preview");
+    assert!(shown(cx, "markdown-rendered"));
+    click(cx, "markdown-write");
+    assert!(!shown(cx, "markdown-rendered"));
+    assert_eq!(bodies(&stand_in, "PATCH", route), before);
+    cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
-    assert!(shown(cx, "bot-memory-field") && !shown(cx, "bot-file-waiting-memory/releases.md"));
-
-    click(cx, "bot-memory-field");
-    cx.simulate_keystrokes("cmd-a");
-    cx.simulate_input("Ship on Monday.");
-    let field = bounds(cx, "bot-memory-field");
-    let held = page.update(cx, |view, _| view.hold_page_read());
-    click(cx, "bot-memory-save");
-    // Saved: its words stay where they were typed until they're read back.
-    assert_eq!(bounds(cx, "bot-file-MEMORY.md"), first);
-    assert_eq!(bounds(cx, "bot-memory-field"), field);
-    assert!(!shown(cx, "bot-memory-save"));
-    drop(held);
-    cx.run_until_parked();
-    click(cx, "bot-memory-field");
-    cx.simulate_keystrokes("cmd-a");
-    cx.simulate_input("Ship on Tuesday.");
-    click(cx, "bot-memory-save");
-    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").last().unwrap()["memory"]["revision"], "revision-Ship on Monday.");
-}
-
-#[gpui::test]
-fn another_computers_memory_saves_only_the_selected_file(cx: &mut TestAppContext) {
-    let local = StandIn::at(Replies::Never, NOW);
-    let owner = local.peer_box("key_devbox").unwrap();
-    local.move_bot("bot_docs", "devbox");
-    owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
-    let (_workspace, cx) = open(cx, local.clone());
-    click(cx, "rail-bots");
-    click(cx, "elsewhere-bot_docs");
-    click(cx, "bot-chat-settings");
-    click(cx, "bot-tab-memory");
-    click(cx, "bot-memory-field");
-    cx.simulate_keystrokes("cmd-a");
-    cx.simulate_input("An unsaved index");
-    click(cx, "bot-file-memory/releases.md");
-    assert!(shown(cx, "bot-draft-MEMORY.md"));
-    click(cx, "bot-memory-field");
-    cx.simulate_keystrokes("cmd-a");
-    cx.simulate_input("Ship on Monday.");
-    click(cx, "bot-memory-save");
-    let route = "kuvo/bots/bot_docs";
-    assert!(bodies(&local, "PATCH", route).is_empty());
-    assert_eq!(bodies(&owner, "PATCH", route), vec![
-        json!({"memory":{"file":"memory/releases.md","text":"Ship on Monday.","revision":"revision-Ship on Friday."}})
-    ]);
-    click(cx, "bot-file-MEMORY.md");
-    click(cx, "bot-memory-save");
-    assert_eq!(bodies(&owner, "PATCH", route).last(), Some(&json!({
-        "memory":{"file":"MEMORY.md","text":"An unsaved index","revision":"revision-# Notes"}
-    })));
-}
-
-#[gpui::test]
-fn memory_refuses_to_overwrite_another_edit_and_keeps_the_draft(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    bot(&workspace, cx, "bot_mira");
-    click(cx, "bot-tab-memory");
-    click(cx, "bot-memory-field");
-    cx.simulate_keystrokes("cmd-a");
-    cx.simulate_input("My draft");
-    stand_in.set_bot_memory("bot_mira", Some("Changed by the bot"));
-    click(cx, "bot-memory-save");
-    assert!(shown(cx, "bot-memory-error"));
-    click(cx, "bot-tab-work");
-    click(cx, "bot-tab-memory");
-    click(cx, "bot-memory-save");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira");
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0], sent[1]);
-    assert_eq!(sent[1]["memory"]["text"], "My draft");
-    click(cx, "bot-memory-reload");
-    assert!(!shown(cx, "bot-memory-error"));
-    click(cx, "bot-memory-field");
-    cx.simulate_keystrokes("cmd-a");
-    cx.simulate_input("Merged");
-    click(cx, "bot-memory-save");
-    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").last().unwrap()["memory"]["revision"], "revision-Changed by the bot");
+    assert_eq!(bodies(&stand_in, "PATCH", route).last().unwrap()["jobDetails"], text);
 }
 
 #[gpui::test]
@@ -337,16 +194,6 @@ fn add_bot_rows_lead_with_the_bots_face_and_say_no_job(cx: &mut TestAppContext) 
     assert_eq!((face.size.width, face.size.height), (px(20.), px(20.)));
     let label = bounds(cx, "menu-label-0").expect("its name");
     assert!(face.right() <= label.left(), "the face comes before the name");
-}
-
-#[gpui::test]
-fn a_bots_page_with_no_memory_says_so(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_bot_memory("bot_mira", None);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    bot(&workspace, cx, "bot_mira");
-    click(cx, "bot-tab-memory");
-    assert!(shown(cx, "bot-section-memory") && shown(cx, "memory-empty") && !shown(cx, "bot-open-memory"));
 }
 
 #[gpui::test]
@@ -1275,7 +1122,22 @@ fn the_page_reads_its_owner_and_keeps_the_last_read_without_editing_offline(cx:&
     click(cx,"bot-delete-button");
     assert!(!shown(cx,"bot-sheet"));
     click(cx,"bot-tab-memory");
-    assert!(shown(cx,"bot-memory-field") && !shown(cx,"bot-memory-save"));
+    click(cx,"bot-note-MEMORY.md");
+    // Memory wasn't opened while its computer was there: the note says where its words are.
+    assert!(shown(cx,"bot-note-away-MEMORY.md") && !shown(cx,"bot-note-text-MEMORY.md") && !shown(cx,"bot-note-edit"));
+
+    // They come once it's back, and stay when it goes away again.
+    let now_away = |cx: &mut VisualTestContext, seen: Option<f64>| {
+        owner.bots_readable(seen.is_none());
+        local.bot_computer_away("bot_docs", seen);
+        let said = BoxClient::new(local.clone()).bots_said().unwrap();
+        view.update(cx, |view, cx| view.set_said(kuvo::areas::Reading::Ready(said), cx));
+        cx.run_until_parked();
+    };
+    now_away(cx, None);
+    assert!(shown(cx,"bot-note-text-MEMORY.md") && shown(cx,"bot-note-edit"));
+    now_away(cx, Some(NOW-60000.));
+    assert!(shown(cx,"bot-note-text-MEMORY.md") && !shown(cx,"bot-note-edit"));
     assert!(owner.seen_at("DELETE","kuvo/bots/bot_docs").is_empty());
 }
 
@@ -1630,52 +1492,44 @@ mod live {
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
         click(cx, "bot-tab-memory");
-        click(cx, "bot-memory-field");
-        cx.simulate_keystrokes("cmd-a");
-        cx.simulate_input("My index");
-        click(cx, "bot-file-MEMORY.md");
-        assert!(!shown(cx, "bot-memory-field"));
-        assert!(shown(cx, "bot-draft-MEMORY.md"));
-        assert!(!shown(cx, "bot-draft-memory/releases.md"));
-        click(cx, "bot-file-MEMORY.md");
-        assert!(shown(cx, "bot-memory-save") && !shown(cx, "bot-draft-MEMORY.md"));
-        click(cx, "bot-file-memory/releases.md");
-        assert!(shown(cx, "bot-draft-MEMORY.md"));
-        click(cx, "bot-memory-field");
-        cx.simulate_keystrokes("cmd-a backspace");
-        cx.run_until_parked();
+        let write = |cx: &mut VisualTestContext, file: &str, words: &str| {
+            click(cx, &format!("bot-note-{file}"));
+            click(cx, "bot-note-edit");
+            cx.simulate_keystrokes("cmd-a backspace");
+            cx.simulate_input(words);
+            cx.run_until_parked();
+        };
+        write(cx, "MEMORY.md", "My index");
+        // The next one's edit leaves this one's words in it.
+        write(cx, "memory/releases.md", "");
         cx.update(|window, cx| {
             kuvo::unsent::write_now(cx).unwrap();
             window.remove_window();
         });
         drop(page);
 
-        BoxClient::new(local.clone()).change_bot("bot_mira", &BotChange {
-            memory: Some(kuvo_box::bots::MemoryEdit {
-                file: "MEMORY.md".into(), revision: "revision-# Notes".into(), text: "Changed by the bot".into(),
-            }),
-            ..Default::default()
-        }).unwrap();
+        local.write_bot_note("bot_mira", "MEMORY.md", "Changed by the bot", 0.);
         app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
         let (page, cx) = host(app, &local);
         page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
         cx.run_until_parked();
         click(cx, "bot-tab-memory");
-        // A restored deletion is a draft even before its file is first opened.
-        assert!(shown(cx, "bot-draft-memory/releases.md"));
-        assert!(!shown(cx, "bot-draft-MEMORY.md"));
-        click(cx, "bot-memory-save");
-        assert!(shown(cx, "bot-memory-error"));
-        click(cx, "bot-memory-reload");
-        click(cx, "bot-file-memory/releases.md");
-        assert!(!shown(cx, "bot-draft-MEMORY.md") && !shown(cx, "bot-draft-memory/releases.md"));
-        click(cx, "bot-memory-save");
-        click(cx, "bot-file-memory/releases.md");
-        assert!(!shown(cx, "bot-draft-memory/releases.md"));
-        assert_eq!(bodies(&local, "PATCH", "kuvo/bots/bot_mira")[1..], vec![
-            json!({"memory":{"file":"MEMORY.md","text":"My index","revision":"revision-# Notes"}}),
-            json!({"memory":{"file":"memory/releases.md","text":"","revision":"revision-Ship on Friday."}})
-        ]);
+        // Each waits in its note, a deletion too; what the bot wrote since is what's read there.
+        for (file, revision, words) in [("MEMORY.md", "revision-# Notes", "My index"), ("memory/releases.md", "revision-Ship on Friday.", "")] {
+            click(cx, &format!("bot-note-{file}"));
+            assert!(shown(cx, &format!("bot-note-text-{file}")));
+            click(cx, "bot-note-edit");
+            assert_eq!(page.read_with(cx, |page, cx| page.note_words(cx)).as_deref(), Some(words));
+            click(cx, "bot-memory-save");
+            let sent = bodies(&local, "PUT", "kuvo/bots/bot_mira/memory").pop().unwrap();
+            assert_eq!((&sent["file"], &sent["revision"], &sent["text"]), (&json!(file), &json!(revision), &json!(words)));
+            if shown(cx, "bot-memory-conflict") {
+                assert_eq!(file, "MEMORY.md");
+                click(cx, "bot-memory-mine");
+            }
+            assert_eq!(local.bot_note("bot_mira", file).as_deref(), Some(words));
+            click(cx, &format!("bot-note-{file}"));
+        }
         cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
         let stored = std::fs::read(folder.path().join("unsent.json")).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&stored).unwrap(), json!({}));

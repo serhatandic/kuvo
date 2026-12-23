@@ -312,3 +312,105 @@ test("bot page memory refuses linked files and folders even after opening",opts,
     assert.equal(fs.readFileSync(path.join(other,file),"utf8"),"original");
   }
 });
+
+const NOTE_HEAD="---\nname: releases\ndescription: \"When we ship\"\nmetadata:\n  type: project\n---\n\n";
+
+test("a bot's notes are read apart from its page: the list first, then only the texts asked for",opts,async t=>{
+  const {here,id,folder}=await bot(t,"memory-apart");
+  const at=(file,text,seconds)=>{ write(path.join(folder,file),text); fs.utimesSync(path.join(folder,file),seconds,seconds); };
+  at("MEMORY.md","# Scout\n\nAsk before anything goes live.\n\n- [How we ship](memory/releases.md)\n",1000);
+  at("memory/releases.md",NOTE_HEAD+"Ship on **Friday**.\n",2000);
+  at("memory/restore-backup.md","Copy the folder back.\n",3000);
+  at("memory/other.txt","ignore",4000);
+  const record=await here.start().ready(), route=`kuvo/bots/${id}`;
+  const read=async(query="")=>{
+    const reply=await request(record,"GET",route+"/memory"+query,undefined,headers);
+    assert.equal(reply.status,200,reply.text);
+    return reply.json;
+  };
+  assert.equal((await request(record,"GET",route+"/memory")).status,403);
+  assert.equal((await request(record,"GET","kuvo/bots/bot_gone/memory",undefined,headers)).status,404);
+  const page=await request(record,"GET",route+"/page?memory=apart",undefined,headers);
+  assert.ok(!page.json.sections.some(s=>s.id==="memory"));
+  const list=await read();
+  assert.deepEqual(list.notes.map(n=>[n.file,n.title,n.gist,n.summary,n.always,n.changed]),[
+    ["MEMORY.md","Main notes","Ask before anything goes live.",undefined,true,1000000],
+    ["memory/restore-backup.md","Restore backup","Copy the folder back.",undefined,undefined,3000000],
+    ["memory/releases.md","How we ship",undefined,"When we ship",undefined,2000000]
+  ]);
+  assert.equal(list.texts,undefined);
+  assert.equal(fs.realpathSync(list.folder),fs.realpathSync(folder));
+  const known="known="+encodeURIComponent(list.revision);
+  assert.deepEqual(await read("?"+known),{revision:list.revision},"an unchanged list isn't sent again");
+  const all=await read(`?${known}&texts=all`);
+  assert.equal(all.notes,undefined);
+  assert.equal(all.texts.find(n=>n.file==="memory/releases.md").text,"Ship on **Friday**.\n");
+  assert.deepEqual(all.texts.map(n=>n.revision),list.notes.map(n=>n.revision));
+  at("memory/restore-backup.md","Ask first.\n",5000);
+  const changed=await read(`?${known}&text=${encodeURIComponent("memory/restore-backup.md")}&text=memory%2Fgone.md`);
+  assert.notEqual(changed.revision,list.revision);
+  assert.equal(changed.notes[1].gist,"Ask first.");
+  assert.deepEqual(changed.texts.map(n=>[n.file,n.text]),[["memory/restore-backup.md","Ask first.\n"]]);
+  // More than one answer carries: the rest is there when it's asked for.
+  const long="A line of a long note.\n".repeat(8000);
+  at("memory/a.md",long,6000); at("memory/b.md",long,7000);
+  const first=(await read("?texts=all")).texts.map(n=>n.file);
+  assert.ok(first.includes("memory/b.md")&&!first.includes("memory/a.md"));
+  assert.equal((await read("?text=memory%2Fa.md")).texts[0].text,long);
+});
+
+test("a note's save keeps what the bot wrote meanwhile, and asks where both changed the same lines",opts,async t=>{
+  const {here,id,folder}=await bot(t,"memory-meanwhile");
+  const file="memory/releases.md", target=path.join(folder,file), on=()=>fs.readFileSync(target,"utf8");
+  const record=await here.start().ready(), route=`kuvo/bots/${id}/memory`;
+  const save=body=>request(record,"PUT",route,{file,...body},headers);
+  const now=async()=>{
+    const {notes,texts}=(await request(record,"GET",route+"?texts=all",undefined,headers)).json;
+    return {revision:notes.find(n=>n.file===file).revision,text:texts.find(n=>n.file===file).text};
+  };
+  const base="One.\n\nTwo.\n\nThree.\n";
+  write(target,NOTE_HEAD+base);
+  const {revision,text}=await now();
+  assert.equal(text,base);
+  assert.equal((await request(record,"PUT",route,{file,revision,text})).status,403);
+  // Its summary is in its header, the rest of which it never shows and never loses.
+  const said=await save({revision,text:base,summary:"Fridays, \"always\"",base:{text:base,summary:"When we ship"}});
+  assert.equal(said.status,200,said.text);
+  assert.equal(said.json.note.summary,"Fridays, \"always\"");
+  assert.equal(on(),NOTE_HEAD.replace('"When we ship"','"Fridays, \\"always\\""')+base);
+  // The bot changes another part of it: both stay.
+  write(target,NOTE_HEAD+"One, the bot’s.\n\nTwo.\n\nThree.\n");
+  const both=await save({revision,text:"One.\n\nTwo.\n\nThree, mine.\n",base:{text:base}});
+  assert.equal(both.status,200,both.text);
+  assert.equal(both.json.merged,true);
+  assert.equal(both.json.text,"One, the bot’s.\n\nTwo.\n\nThree, mine.\n");
+  assert.equal(on(),NOTE_HEAD+both.json.text);
+  // The same line: nothing is written until someone picks.
+  const clash=await save({revision,text:"One, mine.\n\nTwo.\n\nThree.\n",base:{text:base}});
+  assert.equal(clash.status,409);
+  assert.equal(clash.json.text,both.json.text);
+  assert.ok(clash.json.theirs.includes("One, the bot’s")&&clash.json.yours.includes("One, mine"));
+  assert.equal(on(),NOTE_HEAD+both.json.text);
+  // Without what it was written from, any change meanwhile asks.
+  assert.equal((await save({revision,text:"One.\n\nTwo.\n\nThree, mine.\n"})).status,409);
+  const mine=await save({revision:clash.json.note.revision,text:"One, mine.\n",base:{text:clash.json.text}});
+  assert.equal(mine.status,200,mine.text);
+  assert.equal(on(),NOTE_HEAD+"One, mine.\n");
+  // Removed by the bot meanwhile: said, and written again only when asked to.
+  fs.rmSync(target);
+  const gone=await save({revision:mine.json.note.revision,text:"Kept.\n",base:{text:"One, mine.\n"}});
+  assert.deepEqual([gone.status,gone.json.gone,gone.json.note],[409,true,undefined]);
+  assert.ok(!fs.existsSync(target));
+  assert.equal((await save({revision:"",text:"Kept.\n"})).status,200);
+  assert.equal(on(),"Kept.\n");
+  assert.equal((await save({revision:"",text:"Again.\n"})).status,409,"it's there again by now");
+  assert.equal(on(),"Kept.\n");
+  // Two at once: one is saved, the other is asked about.
+  const start=await now();
+  const replies=await Promise.all(["first\n","second\n"].map(text=>save({revision:start.revision,text,base:{text:start.text}})));
+  assert.deepEqual(replies.map(r=>r.status).sort(),[200,409]);
+  assert.equal(on(),["first\n","second\n"][replies.findIndex(r=>r.status===200)]);
+  for(const bad of ["bot.json","memory/../MEMORY.md","memory/other.txt","memory/deep/other.md","memory/..\\MEMORY.md","/MEMORY.md"]){
+    assert.equal((await save({file:bad,revision:start.revision,text:"bad"})).status,400,bad);
+  }
+});

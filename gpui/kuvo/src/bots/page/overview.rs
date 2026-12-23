@@ -19,20 +19,6 @@ impl BotsView {
                 p.status.clone()
             }
         });
-        let tabs = kuvo_ui::UnderlineTabs::new("bot-tabs").on_rule().tabs(
-            [
-                (Tab::Work, "bot-tab-work", "Work"),
-                (Tab::Job, "bot-tab-job", "Job"),
-                (Tab::Memory, "bot-tab-memory", "Memory"),
-                (Tab::Settings, "bot-tab-settings", "Settings"),
-            ]
-            .into_iter()
-            .map(|(tab, id, label)| {
-                kuvo_ui::Tab::new(id, label)
-                    .selected(self.overview.tab == tab)
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_tab(tab, cx)))
-            }),
-        );
         let face = space::S8 + space::S6;
         let selector = if self.owner().is_some() {
             format!("elsewhere-head-{}", bot.id)
@@ -115,8 +101,38 @@ impl BotsView {
                     ),
             )
             .children(self.move_status(&bot.id, cx))
-            .child(tabs)
             .into_any_element()
+    }
+
+    /// The page's views, on a line that stays at its top as they're read.
+    pub(super) fn tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let tabs = [
+            (Tab::Work, "bot-tab-work", "Work"),
+            (Tab::Job, "bot-tab-job", "Job"),
+            (Tab::Memory, "bot-tab-memory", "Memory"),
+            (Tab::Settings, "bot-tab-settings", "Settings"),
+        ]
+        .into_iter()
+        .map(|(tab, id, label)| {
+            kuvo_ui::Tab::new(id, label)
+                .selected(self.overview.tab == tab)
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_tab(tab, cx)))
+        });
+        div()
+            .debug_selector(|| "bot-tab-line".into())
+            .h(tab_line())
+            .flex()
+            .items_end()
+            .border_b_1()
+            .border_color(cx.theme().colors.border)
+            .child(kuvo_ui::UnderlineTabs::new("bot-tabs").on_rule().tabs(tabs))
+    }
+
+    /// Whether the tab line reached the page's top, and stays there over what's read.
+    pub(in crate::bots) fn tabs_stuck(&self) -> bool {
+        let Some(ix) = self.items.iter().position(|item| matches!(item, Item::Tabs)) else { return false };
+        self.list.logical_scroll_top().item_ix > ix
+            || self.list.bounds_for_item(ix).is_some_and(|line| line.top() + OVER_TABS < self.list.viewport_bounds().top())
     }
 
     pub(super) fn heading(&mut self, id: String, title: String, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {

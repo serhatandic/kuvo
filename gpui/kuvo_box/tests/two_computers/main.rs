@@ -310,23 +310,84 @@ fn state_on_b(on_b: &BoxClient, id: &str) -> Option<kuvo_box::areas::BotState> {
 }
 
 #[test]
-fn a_memory_edit_from_a_cannot_replace_a_newer_revision_on_b() {
-    use kuvo_box::bots::{BotChange, MemoryEdit};
+fn a_bots_notes_on_b_are_read_from_a_and_a_save_never_replaces_what_b_wrote_since() {
+    use kuvo_box::bot_memory::{NoteSave, NoteSaved, NoteWords, Texts};
     let two = TwoComputers::start();
     let id = "bot_vpsmanager1";
     a_bot_on_b(&two, id, "ses_botvpsmanager1");
     let memory = two.b.home.join("bots").join(id).join("MEMORY.md");
-    std::fs::write(&memory, "\u{feff}Initial").unwrap();
+    let head = "---\nname: main\n---\n\n";
+    std::fs::write(&memory, format!("{head}One\nTwo\nThree\n")).unwrap();
     let remote = two.b_from_a();
-    let page = remote.bot_page(id).unwrap();
-    let row = &page.sections.iter().find(|section| section.id == "memory").unwrap().rows[0];
-    let save = |client: &BoxClient, text: &str| client.change_bot(id, &BotChange {
-        memory: Some(MemoryEdit { file: row.title.clone(), revision: row.meta.clone(), text: text.into() }),
-        ..Default::default()
+    assert!(remote.bot_page(id).unwrap().sections.iter().all(|section| section.id != "memory"));
+    let read = remote.bot_notes(id, None, Texts::All).unwrap();
+    let (note, text) = (&read.notes.as_ref().unwrap()[0], &read.texts[0].text);
+    assert_eq!((note.file.as_str(), note.always, text.as_str()), ("MEMORY.md", true, "One\nTwo\nThree\n"));
+    // Nothing changed: nothing is sent again.
+    let again = remote.bot_notes(id, Some(&read.revision), Texts::None).unwrap();
+    assert!(again.notes.is_none() && again.texts.is_empty());
+
+    let words = |text: &str| NoteWords { text: text.into(), summary: None };
+    let save = |client: &BoxClient, text: &str| client.save_note(id, &NoteSave { file: note.file.clone(), revision: note.revision.clone(), words: words(text), base: Some(words("One\nTwo\nThree\n")) }).unwrap();
+    let on_disk = || std::fs::read_to_string(&memory).unwrap();
+    assert!(matches!(save(&two.on_b(), "One\nTwo\nThree on B\n"), NoteSaved::Done { .. }));
+    // Elsewhere in it: both. The same line: asked, and what B has stays.
+    assert!(matches!(save(&remote, "One on A\nTwo\nThree\n"), NoteSaved::Done { ref text, .. } if text == "One on A\nTwo\nThree on B\n"));
+    assert_eq!(on_disk(), format!("{head}One on A\nTwo\nThree on B\n"));
+    let NoteSaved::Changed(changed) = save(&remote, "One\nTwo\nThree on A\n") else { panic!("B's words were replaced") };
+    assert_eq!((changed.theirs.contains("Three on B"), changed.yours.contains("Three on A")), (true, true));
+    assert_eq!(on_disk(), format!("{head}One on A\nTwo\nThree on B\n"));
+}
+
+/// The relay carries less for a bot's page than it did when each note's words came with the page
+/// again, and next to nothing for one that hasn't changed.
+#[test]
+fn a_bots_page_on_b_costs_the_relay_less_and_notes_that_didnt_change_arent_sent_again() {
+    use kuvo_box::bot_memory::Texts;
+    let two = TwoComputers::start();
+    let id = "bot_vpsmanager1";
+    a_bot_on_b(&two, id, "ses_botvpsmanager1");
+    let folder = two.b.home.join("bots").join(id);
+    std::fs::create_dir_all(folder.join("memory")).unwrap();
+    let notes = concat!(env!("CARGO_MANIFEST_DIR"), "/../kuvo/src/stand_in/shop-notes.json");
+    let notes: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(notes).unwrap()).unwrap();
+    for note in &notes {
+        std::fs::write(folder.join(note["file"].as_str().unwrap()), note["text"].as_str().unwrap()).unwrap();
+    }
+    let words = concat!(env!("CARGO_MANIFEST_DIR"), "/../../box/resources/shared/bot-words.json");
+    std::fs::create_dir_all(two.b.home.join("bin")).unwrap();
+    std::fs::copy(words, two.b.home.join("bin/bot-words.json")).unwrap();
+    let remote = two.b_from_a();
+    // (Counted as the app's own link carries it; whatever else goes over it meanwhile counts too.)
+    let costs = |what: &str, ask: &dyn Fn()| {
+        let before = two.relayed();
+        ask();
+        let bytes = two.relayed() - before;
+        eprintln!("{what}: {bytes} bytes");
+        bytes
+    };
+    let page = |query: &str| drop(remote.get::<serde_json::Value>(&format!("kuvo/bots/{id}/page{query}")).unwrap());
+    let offers = || {
+        costs("  what a bot can be", &|| drop(remote.bot_templates().unwrap()));
+        remote.offered_models(None, None).unwrap();
+    };
+    costs("the first answer from B", &|| page("?memory=apart"));
+    costs("the page alone", &|| page("?memory=apart"));
+    let before = costs("the page as it was, with what Settings offers", &|| { page(""); offers() });
+    let opened = costs("and one note opened", &|| page("?memoryFile=memory/blog-move.md"));
+    let list = std::cell::RefCell::new(String::new());
+    let now = costs("the page as it is, with the notes' list", &|| {
+        page("?memory=apart");
+        *list.borrow_mut() = remote.bot_notes(id, None, Texts::None).unwrap().revision;
     });
-    assert!(matches!(save(&two.on_b(), "On B"), Ok(Outcome::Done(_))));
-    assert!(matches!(save(&remote, "On A"), Err(kuvo_box::Error::Refused(_))));
-    assert_eq!(std::fs::read_to_string(memory).unwrap(), "\u{feff}On B");
+    let texts = costs("every note's words, as Memory opens", &|| assert_eq!(remote.bot_notes(id, Some(&list.borrow()), Texts::All).unwrap().texts.len(), notes.len()));
+    let again = costs("the notes again", &|| assert!(remote.bot_notes(id, Some(&list.borrow()), Texts::None).unwrap().notes.is_none()));
+    let idle = costs("five seconds of an open page", &|| std::thread::sleep(Duration::from_secs(5)));
+    // As the page opens, and with Memory read through: each note opened used to bring the page.
+    assert!(now < before, "{now}, against {before}");
+    assert!(now + texts < before + 2 * opened, "{now} and {texts}, against {before} and {opened}");
+    assert!(again < 1500, "{again}");
+    assert!(idle < 3000, "{idle}");
 }
 
 #[test]

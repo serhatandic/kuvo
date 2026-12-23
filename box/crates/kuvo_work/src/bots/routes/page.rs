@@ -1,9 +1,13 @@
 //! Read each section on the bot's own computer with the desktop caller's access.
 use super::{Access, Bots, Refusal, Registry, RouteReply, StatusCode, Value, body_of, bot_of, said, typed};
 use crate::bots::here::{BotHere, MOVING, change_description};
+use crate::bots::memory::{self, Texts};
 use http_body_util::BodyExt;
 use kuvo_protocol::bot_page;
-use kuvo_protocol::routes::{get_kuvo_bots_id_page as page, post_kuvo_bots_id_sources as sources};
+use kuvo_protocol::routes::{
+    get_kuvo_bots_id_memory as notes, get_kuvo_bots_id_page as page, post_kuvo_bots_id_sources as sources,
+    put_kuvo_bots_id_memory as save_note,
+};
 use kuvo_server::{DispatchRequest, RouteCall};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -86,7 +90,7 @@ fn split_sources(all: &[Value], ids: &mut BTreeSet<String>) -> (Vec<Value>, Vec<
     (selected, choices)
 }
 
-fn details(here: &BotHere, list: &Value, selected_file: Option<&str>) -> [Value; 3] {
+fn details(here: &BotHere, list: &Value) -> [Value; 2] {
     let mut ids = saved(here);
     let (mut selected, choices) = split_sources(&candidates(list, &here.id), &mut ids);
     for id in ids {
@@ -101,7 +105,13 @@ fn details(here: &BotHere, list: &Value, selected_file: Option<&str>) -> [Value;
     } else if !list["elsewhere"].is_array() {
         picker["note"] = json!("Some computers haven’t shared their bots yet.");
     }
-    [sources, picker, crate::bots::memory::section(here, selected_file)]
+    [sources, picker]
+}
+
+/// What a read's address asks for.
+fn asked<T>(call: &RouteCall<T>) -> Vec<(String, String)> {
+    let query = call.request.path.split_once('?').map_or("", |(_, query)| query);
+    url::form_urlencoded::parse(query.as_bytes()).into_owned().collect()
 }
 
 fn gone() -> Refusal {
@@ -128,15 +138,18 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                 .filter(|s| crate::wakes::folder::folder_name(s))
                 .ok_or_else(gone)?
                 .to_owned();
-            let selected = call.request.path.split_once('?').and_then(|(_, query)| {
-                url::form_urlencoded::parse(query.as_bytes())
-                    .find(|(key, _)| key == "memoryFile")
-                    .map(|(_, file)| file.into_owned())
-            });
+            let asked = asked(&call);
+            let one = |name: &str| asked.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
+            // (An app from before `bots.memory` reads the notes here.)
+            let (selected, apart) = (one("memoryFile"), one("memory").is_some_and(|memory| memory == "apart"));
             let peers = bots.inner.peers.clone();
             let extra = tokio::task::spawn_blocking(move || {
                 let here = BotHere::read(bots.bots_folder(), &id).ok_or_else(gone)?;
-                Ok::<_, Refusal>(details(&here, &list, selected.as_deref()))
+                let mut sections = details(&here, &list).to_vec();
+                if !apart {
+                    sections.push(memory::section(&here, selected.as_deref()));
+                }
+                Ok::<_, Refusal>(sections)
             });
             let id = bot["id"].as_str().ok_or_else(gone)?;
             let (work, wakes, queue) = tokio::join!(
@@ -154,6 +167,47 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                 .unwrap()
                 .extend(extra.await.map_err(failed)??);
             Ok(RouteReply::json::<200>(typed(answer)?))
+        }
+    });
+    let here = bots.clone();
+    routes.register::<notes::Spec, _, _>(Access::Desktop, move |call| {
+        let bots = here.clone();
+        async move {
+            let id = bot_of(&call)?;
+            let (mut known, mut texts) = (None, Texts::Of(Vec::new()));
+            for (key, value) in asked(&call) {
+                match (key.as_str(), &mut texts) {
+                    ("known", _) => known = Some(value),
+                    ("texts", _) if value == "all" => texts = Texts::All,
+                    ("text", Texts::Of(files)) => files.push(value),
+                    _ => {}
+                }
+            }
+            let read = tokio::task::spawn_blocking(move || {
+                let here = BotHere::read(bots.bots_folder(), &id).filter(|_| !bots.lives_elsewhere(&id)).ok_or_else(gone)?;
+                memory::list(&here, known.as_deref(), &texts).map_err(|_| failed("Couldn’t open the bot’s folder."))
+            });
+            Ok(RouteReply::json::<200>(typed(read.await.map_err(failed)??)?))
+        }
+    });
+    let here = bots.clone();
+    routes.register::<save_note::Spec, _, _>(Access::Desktop, move |call| {
+        let bots = here.clone();
+        async move {
+            let id = bot_of(&call)?;
+            if bots.lives_elsewhere(&id) {
+                return Ok(RouteReply::json::<409>(typed(json!({ "message": "Open the bot on its current computer to edit memory." }))?));
+            }
+            let given = body_of(&call);
+            match bots.change_notes(&id, move |here| memory::save(here, given)).await {
+                Ok(saved) => Ok(RouteReply::json::<200>(typed(saved)?)),
+                // (With both versions, where there are two.)
+                Err((409, changed)) => Ok(RouteReply::json::<409>(typed(changed)?)),
+                Err((status, said)) => Err(Refusal::new(
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+                    said["message"].as_str().unwrap_or_default(),
+                )),
+            }
         }
     });
     let here = bots.clone();
@@ -228,7 +282,7 @@ mod tests {
         std::fs::write(outside.join("MEMORY.md"), "outside note").unwrap();
         std::os::unix::fs::symlink(&outside, bots.join("bot_watch")).unwrap();
         if let Some(bot) = BotHere::read(&bots, "bot_watch") {
-            let [_, _, memory] = details(&bot, &Value::Null, None);
+            let memory = memory::section(&bot, None);
             assert_eq!(memory["rows"], json!([]));
         }
     }
@@ -247,7 +301,7 @@ mod tests {
         std::fs::write(sibling.join("MEMORY.md"), "# Job\nPrivate").unwrap();
         std::os::unix::fs::symlink(sibling.join("MEMORY.md"), folder.join("MEMORY.md")).unwrap();
         let bot = BotHere::read(&bots, "bot_watch").unwrap();
-        let [_, _, memory] = details(&bot, &Value::Null, None);
+        let memory = memory::section(&bot, None);
         assert_eq!(memory["rows"], json!([]));
         assert_eq!(memory["failed"], "Couldn’t read MEMORY.md.");
         assert_eq!(memory["note"], memory["failed"]);
@@ -286,7 +340,7 @@ mod tests {
         let allows = |sender| kuvo_engine::work_source(home.path(), "bot_watch", "ses_watch", sender);
         let list = json!({"bots":[descriptor,{"id":"bot_other","name":"Lead"}],"elsewhere":[{"id":"bot_lead","name":"Lead"}]});
         assert!(!allows("bot_lead"));
-        let [sources, choices, memory] = details(&read(), &list, None);
+        let ([sources, choices], memory) = (details(&read(), &list), memory::section(&read(), None));
         assert!(sources["rows"].as_array().unwrap().is_empty());
         assert_eq!(choices["rows"].as_array().unwrap().len(), 2);
         assert!(memory["empty"].is_string());
@@ -295,7 +349,7 @@ mod tests {
         assert!(allows("bot_lead"));
         assert!(!allows("bot_other"));
         assert!(!kuvo_engine::work_source(home.path(), "bot_watch", "ses_other", "bot_lead"));
-        let [sources, choices, memory] = details(&read(), &list, None);
+        let ([sources, choices], memory) = (details(&read(), &list), memory::section(&read(), None));
         // (Its main file by a name in words; its title stays the file, which saves name it by.)
         assert_eq!((&memory["rows"][0]["title"], &memory["rows"][0]["label"]), (&json!("MEMORY.md"), &json!("Main notes")));
         assert_eq!(sources["rows"][0]["id"], "bot_lead");

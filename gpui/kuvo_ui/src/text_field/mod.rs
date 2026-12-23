@@ -764,9 +764,9 @@ impl TextField {
         if self.without_history {
             input.zeroize();
         }
-        if self.content.is_empty() && self.markdown.is_some() {
+        if self.content.is_empty() && let Some(editor) = &self.markdown {
             // A cleared comment or new item starts ready to write again.
-            self.markdown = Some(markdown::Editor::default());
+            self.markdown = Some(editor.emptied());
         }
         self.selection = self.content.len()..self.content.len();
         self.regroup();

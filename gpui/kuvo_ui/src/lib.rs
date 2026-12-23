@@ -48,6 +48,7 @@ pub mod summary;
 pub mod tabs;
 pub mod text_field;
 pub mod theme;
+pub mod toast;
 pub mod viewer;
 pub mod working_line;
 #[cfg(test)]
@@ -72,7 +73,7 @@ pub use notice::{Notice, NoticeSlot, Said, Tone};
 pub use segmented::{Segment, Segmented, SegmentedSize};
 pub use row::{ColumnAlign, ColumnRowHeight, ListRow, NavRow, column, column_row, column_row_of, pressable_column_row, pressable_column_row_of, selectable_column_row, selectable_column_row_of, RowSpacing, SectionHeader, TextRow, TextRowMode};
 pub use marks::{Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, FadeEdge, Meter, OpensMark, ScrollFade, StatusDot, StatusKind, StatusMark, status_dot};
-pub use loading_rows::{LoadingRows, RowShape};
+pub use loading_rows::{LoadingRows, LoadingText, RowShape};
 pub use page_line::PageLine;
 pub use keys::{KeyCap, Keystrokes};
 pub use file_card::FileCard;
@@ -84,6 +85,7 @@ pub use small::{Chip, ChipTone, LoadingLabel, QuoteChip};
 pub use tabs::{Tab, UnderlineTabs};
 pub use state::CouldntLoad;
 pub use stepper::Stepper;
+pub use toast::{TOAST_STAYS, Toast};
 pub use text_field::{Pasted, TextField, TextFieldEvent};
 pub use theme::{ActiveTheme, Appearance, Display, StyledType, TextRole, TextSize, Theme, ThemePicks, TypeSize};
 

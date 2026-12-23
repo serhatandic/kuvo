@@ -613,6 +613,9 @@ impl RenderOnce for SectionHeader {
     }
 }
 
+/// As wide as a description cut to a few lines gets.
+pub const DESCRIPTION_WIDTH: Pixels = px(620.);
+
 /// How much room a [`ListRow`] has over and under it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RowSpacing {
@@ -653,6 +656,9 @@ pub struct ListRow {
     spacing: RowSpacing,
     shown: Option<RowState>,
     inset: bool,
+    /// With no card, on the page itself; whether its hairline is under it.
+    ruled: Option<bool>,
+    cut: Option<usize>,
     selected: bool,
     muted: bool,
     danger: bool,
@@ -681,6 +687,8 @@ impl ListRow {
             spacing: RowSpacing::Sparse,
             shown: None,
             inset: false,
+            ruled: None,
+            cut: None,
             selected: false,
             muted: false,
             danger: false,
@@ -819,6 +827,20 @@ impl ListRow {
         self
     }
 
+    /// A row to read, on the page itself: a hairline under it and no card, its words lined up with
+    /// its header's, its wash reaching 8 px past them, its end beside its title. Without `line`,
+    /// what it opened is under it: no hairline, and no wash.
+    pub fn ruled(mut self, line: bool) -> Self {
+        self.ruled = Some(line);
+        self
+    }
+
+    /// Its description cut to so many lines, and never wider than is good to read.
+    pub fn description_lines(mut self, lines: usize) -> Self {
+        self.cut = Some(lines);
+        self
+    }
+
     /// The one it was opened for, or picked: the selected wash, as a sidebar row's.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
@@ -871,10 +893,16 @@ impl RenderOnce for ListRow {
                             .children(self.title_extra.into_iter().map(|e| div().flex().flex_none().items_center().child(e))),
                     )
                 })
-                .children(self.description)
+                .children(self.description.map(|words| match self.cut {
+                    // (Without the cut's own box, a wrapping line would be cut mid-word.)
+                    Some(lines) => div().max_w(DESCRIPTION_WIDTH).line_clamp(lines).text_ellipsis().text_ui(TypeSize::Small).child(words).into_any_element(),
+                    None => words,
+                }))
                 .children(self.below),
         };
-        let end = (!self.end_slot.is_empty()).then(|| div().flex().flex_none().items_center().gap(space::S2).children(self.end_slot));
+        // (Beside a title over two lines of words, its end keeps to the title's line.)
+        let title_line = |d: Div| d.when(self.ruled.is_some(), |d| d.h(TypeSize::Body.line_height()));
+        let end = (!self.end_slot.is_empty()).then(|| title_line(div().flex().flex_none().items_center().gap(space::S2).children(self.end_slot)));
         // Its end slot, or what takes its place under the pointer.
         let end: Option<AnyElement> = match (end, self.end_slot_on_hover) {
             (end, None) => end.map(IntoElement::into_any_element),
@@ -896,21 +924,24 @@ impl RenderOnce for ListRow {
         // (A folded line's chevron, last at its end.)
         let toggle = self.toggle.map(|open| {
             let selector = format!("{selector}-fold");
-            div().debug_selector(move || selector).flex().flex_none().items_center().child(crate::Disclosure::new(open).vertical().nav().strong())
+            title_line(div().debug_selector(move || selector).flex().flex_none().items_center()).child(crate::Disclosure::new(open).vertical().nav().strong())
         });
         let room = match self.spacing {
             RowSpacing::Sparse => space::S4,
             RowSpacing::Dense => space::S3,
         };
-        let ruled = self.card.is_some() && !last;
+        let on_page = self.ruled.is_some();
+        let washed = self.ruled != Some(false);
+        let ruled = self.ruled.unwrap_or(self.card.is_some() && !last);
         let indent = |start: Pixels| if start > px(0.) { start + space::S3 } else { px(0.) };
         let leads = self.leads.map(|(element, start)| div().pl(indent(start)).pb(room).child(element));
         let inner = div()
             .relative()
             .flex()
-            .items_center()
+            .map(|d| if on_page { d.items_start() } else { d.items_center() })
             .gap(space::S3)
             .py(room)
+            .when(on_page && !washed, |d| d.pb(space::S1))
             .when(ruled && leads.is_none(), |d| d.border_b_1().border_color(c.border))
             .children(self.start_slot.map(|start| div().flex().flex_none().items_center().child(start)))
             .child(words)
@@ -922,19 +953,36 @@ impl RenderOnce for ListRow {
             None if self.inset => div().mx(-space::S2).px(space::S2).rounded(radius::NAV),
             None => div().w_full(),
         };
+        let wash_group = group.clone();
         let mut row = row
             .id(self.id)
             .group(group)
             .debug_selector(move || selector)
-            .when(selected, |d| d.bg(c.selected))
-            .when(hovered && pressable, |d| d.bg(hover))
-            .when(self.shown == Some(RowState::Pressed), |d| d.bg(pressed))
+            .map(|d| {
+                let fill = if self.shown == Some(RowState::Pressed) {
+                    Some(pressed)
+                } else if hovered && pressable {
+                    Some(hover)
+                } else {
+                    selected.then_some(c.selected)
+                };
+                if !on_page {
+                    return d.when_some(fill, |d, fill| d.bg(fill));
+                }
+                // (Its wash stands clear of the hairlines over and under it.)
+                let wash = div().id("wash").absolute().top(px(3.)).bottom(px(3.)).left(-space::S2).right(-space::S2).rounded(radius::NAV);
+                d.relative().when(washed, |d| {
+                    d.child(wash.when_some(fill, |d, fill| d.bg(fill)).when(pressable, |d| {
+                        d.group_hover(wash_group.clone(), move |s| s.bg(hover)).group_active(wash_group, move |s| s.bg(pressed))
+                    }))
+                })
+            })
             .child(match leads {
                 Some(leads) => div().when(ruled, |d| d.border_b_1().border_color(c.border)).child(inner).child(leads),
                 None => inner,
             });
         if let Some(handler) = self.on_click {
-            row = row.cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)).on_click(move |e, w, cx| handler(e, w, cx));
+            row = row.cursor_pointer().when(!on_page, |d| d.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed))).on_click(move |e, w, cx| handler(e, w, cx));
         }
         if self.tab_stop {
             row = row.tab_index(0).focus_visible(move |s| s.bg(hover));

@@ -21,14 +21,9 @@ pub(super) struct Overview {
     pub reading: bool,
     pub expanded: Vec<String>,
     pub confirm: Option<Cancel>,
-    pub memory: MemorySelection,
-}
-
-#[derive(Default)]
-pub(super) struct MemorySelection {
-    pub file: Option<String>,
-    pub loading: bool,
-    pub folded: bool,
+    /// Each bot's notes, as last read.
+    pub notes: HashMap<(String, String), memory::Kept>,
+    pub memory: memory::MemoryView,
 }
 
 impl BotsView {
@@ -137,7 +132,7 @@ impl BotsView {
         self.overview.reading = true;
         cx.notify();
         let requested = key.clone();
-        let file = self.overview.memory.file.clone();
+        let file = self.overview.memory.wanted.clone();
         self.run_on(
             self.owner_client(),
             "read-page",
@@ -147,18 +142,11 @@ impl BotsView {
                 if this.page_key().as_ref() != Some(&key) {
                     return;
                 }
-                this.overview.memory.loading = false;
                 this.overview.failed = answer.is_err();
                 match answer {
-                    Ok(page) => {
-                        // A file can disappear between reads. Keep the owner's fallback
-                        // instead of requesting the missing file again on every refresh.
-                        if let Some(file) = &this.overview.memory.file
-                            && let Some(section) = page.sections.iter().find(|s| s.id == "memory")
-                            && !section.rows.iter().any(|row| &row.title == file)
-                        {
-                            this.overview.memory = Default::default();
-                        }
+                    Ok(mut page) => {
+                        let notes = page.sections.iter().position(|section| section.id == "memory").map(|ix| page.sections.remove(ix));
+                        this.took_page_notes(&key, &page.bot.session, notes, cx);
                         this.overview.cache.insert(key, (page, this.now()));
                     }
                     Err(_) if key.0.is_empty() => {
@@ -194,9 +182,23 @@ impl BotsView {
 
     pub(super) fn pick_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.queue_profile(&ProfileField::ALL, false, cx);
-        self.overview.tab = tab;
+        self.leave_note(cx);
+        self.selection.clear();
         self.overview.confirm = None;
-        self.list.scroll_to(gpui::ListOffset::default());
+        if self.overview.tab != tab {
+            // From where its views start, with who it is still over them where that's in view.
+            if self.tabs_stuck()
+                && let Some(ix) = self.items.iter().position(|item| matches!(item, Item::Tabs))
+            {
+                self.list.scroll_to(gpui::ListOffset { item_ix: ix, offset_in_item: page::OVER_TABS });
+            }
+            self.overview.tab = tab;
+        }
+        match tab {
+            Tab::Memory => self.show_notes(cx),
+            Tab::Settings => self.need_offers(cx),
+            _ => {}
+        }
         self.rebuild(cx);
     }
 
@@ -254,12 +256,13 @@ impl BotsView {
         self.rebuild(cx);
     }
 
-    pub(super) fn overview_items(&self, bot: &Bot) -> Vec<Item> {
+    pub(super) fn overview_items(&self, bot: &Bot, cx: &App) -> Vec<Item> {
         let mut items = vec![];
         if let Some(line) = self.offline_line().filter(|_| !self.sandbox_bots.contains_key(&bot.id)) {
             items.push(Item::Away(line));
         }
         items.push(Item::Head(Box::new(bot.clone())));
+        items.push(Item::Tabs);
         items.extend(self.notices(&bot.id));
         match self.overview.tab {
             Tab::Settings => {
@@ -299,41 +302,19 @@ impl BotsView {
                 });
             }
             Tab::Job => items.push(Item::Job),
-            tab => {
+            Tab::Memory => items.extend(self.memory_items(cx)),
+            Tab::Work => {
                 if let Some(page) = self.snapshot() {
                     for section in &page.sections {
-                        if section.id == "choices" || (section.id == "memory") != (tab == Tab::Memory) {
+                        if section.id == "choices" {
                             continue;
                         }
-                        let memory_rows = section.id == "memory" && !section.rows.is_empty();
                         if let Some(words) = section.failed.clone() {
                             items.push(Item::Heading(section.id.clone(), section.title.clone(), None));
                             items.push(Item::Failed {
                                 key: format!("{}-failed", section.id),
                                 words,
                             });
-                            // A failed file read still leaves the other memory files available.
-                            if !memory_rows {
-                                continue;
-                            }
-                        }
-                        if memory_rows {
-                            if section.failed.is_none() && self.overview.failed && self.offline_line().is_none() {
-                                items.push(Item::Failed { key: "memory-failed".into(), words: "Couldn’t refresh memory.".into() });
-                            }
-                            if let Some(words) = self.section_line(&section.id) {
-                                items.push(Item::Note { key: "memory-note".into(), words, busy: false });
-                            }
-                            for (i, row) in section.rows.iter().enumerate() {
-                                let last = i + 1 == section.rows.len();
-                                let memory = &self.overview.memory;
-                                let waiting = memory.loading && memory.file.as_ref() == Some(&row.title);
-                                let open = !memory.folded && !memory.loading && matches!(row.action.as_deref(), Some("edit" | "open"));
-                                items.push(Item::MemoryFile { file: row.title.clone(), name: row.label.clone(), first: i == 0, last: last && !open, open, waiting });
-                                if open {
-                                    items.push(Item::MemoryEditor { last });
-                                }
-                            }
                             continue;
                         }
                         let limit = match section.id.as_str() {
@@ -366,13 +347,8 @@ impl BotsView {
                             items.push(Item::Expand(section.id.clone(), label))
                         }
                     }
-                } else if self.overview.failed && tab == Tab::Work {
-                    items.extend(self.legacy_sessions());
                 } else if self.overview.failed {
-                    items.push(Item::Failed {
-                        key: "memory-failed".into(),
-                        words: "Couldn’t read memory.".into(),
-                    });
+                    items.extend(self.legacy_sessions());
                 } else {
                     items.push(Item::Note {
                         key: "page-pending".into(),

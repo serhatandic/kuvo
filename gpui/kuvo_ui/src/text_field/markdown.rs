@@ -10,13 +10,28 @@ use crate::{Button, ButtonSize, markdown::Markdown, theme::{Colors, MEDIUM, MONO
 #[derive(Default)]
 pub(super) struct Editor {
     preview: bool,
+    /// Its words are read somewhere else, so it has no Preview of its own.
+    source_only: bool,
     scroll: ScrollHandle,
+}
+
+impl Editor {
+    /// Ready to write again, in the same form.
+    pub(super) fn emptied(&self) -> Self {
+        Self { source_only: self.source_only, ..Self::default() }
+    }
 }
 
 impl TextField {
     /// Show Markdown source and a Preview toggle on a multi-line field.
     pub fn markdown(mut self) -> Self {
         self.markdown = Some(Editor::default());
+        self
+    }
+
+    /// The same without the toggle: for words that are read where they're edited, before and after.
+    pub fn markdown_source(mut self) -> Self {
+        self.markdown = Some(Editor { source_only: true, ..Editor::default() });
         self
     }
 
@@ -50,13 +65,13 @@ impl TextField {
 
     pub(super) fn height_limit(&self) -> Option<(Pixels, bool)> {
         self.editor_height.map(|(height, fill)| {
-            let bar = if self.markdown.is_some() { ButtonSize::Small.height() + space::S1 } else { px(0.) };
+            let bar = if self.markdown.as_ref().is_some_and(|editor| !editor.source_only) { ButtonSize::Small.height() + space::S1 } else { px(0.) };
             (height - bar, fill)
         })
     }
 
     pub(super) fn markdown_field(&self, source: gpui::Div, editor: &Editor, cx: &Context<Self>) -> gpui::Div {
-        use gpui::StatefulInteractiveElement as _;
+        use gpui::{StatefulInteractiveElement as _, prelude::FluentBuilder as _};
         let preview = editor.preview;
         let button = Button::new(if preview { "markdown-write" } else { "markdown-preview" }, if preview { "Write" } else { "Preview" })
             .ghost().size(ButtonSize::Small).keeps_focus().disabled(self.disabled)
@@ -103,7 +118,7 @@ impl TextField {
             }))
         };
         field.child(content)
-            .child(div().flex().justify_end().child(button))
+            .when(!editor.source_only, |d| d.child(div().flex().justify_end().child(button)))
     }
 }
 

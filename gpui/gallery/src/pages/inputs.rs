@@ -20,6 +20,7 @@ pub struct Fields {
     pub error: Entity<TextField>,
     pub multi: Entity<TextField>,
     pub markdown: Entity<TextField>,
+    pub markdown_source: Entity<TextField>,
     pub unit: Entity<TextField>,
     pub key: Entity<TextField>,
     pub search_empty: Entity<TextField>,
@@ -62,6 +63,11 @@ impl Fields {
                 f.set_text_at_start("# Morning brief\n\n- Check **new issues** and *open requests*.\n- Link to the [project](https://kuvo.run) and flag `urgent` items.\n\n```sh\ngit log --oneline -5\n```", cx);
                 f
             }),
+            markdown_source: cx.new(|cx| {
+                let mut f = TextField::new(cx).in_frame().multi_line(2, 8).markdown_source().submits_on_enter(false);
+                f.set_text_at_start("Every picture of a change starts with the phone.\n\n**Why:** most visitors are on one.", cx);
+                f
+            }),
             unit: field(cx, "", "30", |_, _| {}),
             key: cx.new(|cx| {
                 let mut f = TextField::new(cx).in_frame().mono().masked().without_history().placeholder("Paste the key");
@@ -88,6 +94,7 @@ pub fn page(fields: &Fields, _window: &mut Window, cx: &mut Context<Gallery>) ->
             section("Text input: empty, typed, focused, off, read-only, and with an error", text_inputs(fields, cx), cx),
             section("Text input: many lines, a unit, and a button inside", more_inputs(fields, cx), cx),
             section("Markdown editor", fields.markdown.clone().into_any_element(), cx),
+            section("Markdown edited where it’s read, so with no Preview", TextInput::new(&fields.markdown_source).multi_line(2).into_any_element(), cx),
             section("Search: framed (empty, typed with clear, searching), filled, bare (and accented), dense", searches(fields, cx), cx),
             section("Segmented control: default, small, icons, counts, full width, one off, all off", segmented(cx), cx),
             section("Stepper: in range, at the least, at the most", steppers(cx), cx),

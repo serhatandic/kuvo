@@ -44,6 +44,7 @@ bots.job
 bots.job-fields
 bots.make
 bots.make.job
+bots.memory
 bots.now
 bots.page
 bots.peer-activity

@@ -957,9 +957,10 @@ impl BoxClient {
     }
 
     pub fn bot_page_with_memory(&self, id: &str, file: Option<&str>) -> Result<BotPage> {
-        let mut path = format!("kuvo/bots/{}/page", crate::paths::segment(id));
+        // (Its notes are read on their own: a computer from before that says them here, with `file`'s words.)
+        let mut path = format!("kuvo/bots/{}/page?memory=apart", crate::paths::segment(id));
         if let Some(file) = file {
-            path.push_str("?memoryFile=");
+            path.push_str("&memoryFile=");
             path.push_str(&crate::paths::query_value(file));
         }
         let page: BotPage = self.get(&path)?;

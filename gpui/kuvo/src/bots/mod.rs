@@ -55,6 +55,8 @@ pub enum BotsEvent {
     Item(String),
     /// Open a bot's own conversation, with `draft` in its composer where the box gave one.
     Chat { bot: String, session: String, draft: Option<String> },
+    /// Open a file on its computer, beside its own conversation.
+    File { bot: String, session: String, path: String },
     /// Open one of its sessions.
     Session(String),
     /// Pick this row in the sidebar (none: nothing).
@@ -170,14 +172,20 @@ enum Item {
     Away(String),
     Heading(String, String, Option<String>),
     Job,
-    /// `waiting`: pressed, and its words are on their way.
-    MemoryFile { file: String, name: Option<String>, first: bool, last: bool, open: bool, waiting: bool },
-    MemoryEditor { last: bool },
+    NotesHeading { always: bool, count: usize },
+    MemoryNote { note: Box<kuvo_box::bot_memory::Note>, open: bool, editing: bool, draft: bool },
+    /// What's under an open note's title.
+    NoteBody { file: String, body: memory::NoteBody },
+    NotesLoading,
+    NotesFailed,
+    /// `away`: they're on a computer that can't be asked now.
+    NoNotes { away: bool },
     WorkRow(kuvo_box::bots::PageRow, bool, bool),
     Expand(String,String),
     Title(String),
     /// The bot’s avatar and profile fields.
     Head(Box<Bot>),
+    Tabs,
     /// A bot that lives elsewhere: what's known of it here.
     ElsewhereHead { key: String, name: String, look: Option<Look>, line: String, editable: bool },
     Notice { key: String, tone: Tone, title: String, words: String },
@@ -378,6 +386,10 @@ pub struct BotsView {
     /// Drafts outlive the shared text fields when the user switches bots.
     profiles: HashMap<String, ProfileDraft>,
     memory_drafts: HashMap<memory::FileKey, memory::MemoryDraft>,
+    toasted: Option<memory::Toasted>,
+    /// What's selected in the open notes.
+    selection: kuvo_ui::selection::SelectionState,
+    text_focus: FocusHandle,
     profile_shown: Option<String>,
     watching_profile_focus: bool,
     name: Entity<TextField>,
@@ -488,6 +500,9 @@ impl BotsView {
             edit_error: None,
             profiles: HashMap::new(),
             memory_drafts: HashMap::new(),
+            toasted: None,
+            selection: Default::default(),
+            text_focus: cx.focus_handle(),
             profile_shown: None,
             watching_profile_focus: false,
             name,
@@ -624,7 +639,7 @@ impl BotsView {
     /// The box's bots, as the sidebar read them.
     pub fn set_said(&mut self, said: Reading<BotsSaid>, cx: &mut Context<Self>) {
         if self.said != said {
-            let before = self.owner().cloned();
+            let (before, session, away) = (self.owner().cloned(), self.shown_session(), self.offline_line().is_some());
             self.said = said;
             if matches!(self.shown, Shown::Elsewhere(_)) && before.as_ref() != self.owner() {
                 // A sidebar row can acquire a different owner without going through show().
@@ -633,6 +648,11 @@ impl BotsView {
                     self.overview.memory = Default::default();
                 }
                 self.read(cx);
+            } else if session != self.shown_session() {
+                self.want_notes(cx);
+            }
+            if away && self.offline_line().is_none() {
+                self.notes_back();
             }
             // A bot that disappeared from the list can no longer be edited.
             if matches!(self.shown, Shown::Bot(_) | Shown::Elsewhere(_)) && self.subject().is_none() && self.editor.is_some() && !self.saving {
@@ -656,6 +676,9 @@ impl BotsView {
         };
         if self.shown != shown {
             self.queue_profile(&ProfileField::ALL, false, cx);
+            self.leave_note(cx);
+            self.toasted = None;
+            self.selection.clear();
             self.profile_shown = None;
             self.details.update(cx, |field, cx| field.set_preview(false, cx));
             if let Some(editor) = &self.editor {
@@ -664,9 +687,10 @@ impl BotsView {
             }
             let mut cache = std::mem::take(&mut self.overview.cache);
             cache.retain(|(computer, _), _| !computer.is_empty());
-            // Only cached pages survive a switch. The file, fold and pending read
+            let notes = std::mem::take(&mut self.overview.notes);
+            // Only cached pages and notes survive a switch. What's open and any pending read
             // belong to the previous bot, even if its reply is still on the way.
-            self.overview = overview::Overview { cache, ..Default::default() };
+            self.overview = overview::Overview { cache, notes, ..Default::default() };
             self.templates=Reading::NotYet;
             self.offered=Reading::NotYet;
             self.shown = shown;
@@ -693,7 +717,8 @@ impl BotsView {
             Shown::Bot(id) | Shown::Elsewhere(id) => {
                 self.read_profile_holds(&id, cx);
                 self.read_overview(cx);
-                self.read_offers(cx);
+                self.want_notes(cx);
+                self.need_offers(cx);
             }
             Shown::New => {
                 self.starting = Reading::NotYet;
@@ -701,6 +726,14 @@ impl BotsView {
                 cx.notify();
             }
             Shown::Nothing => {}
+        }
+    }
+
+    /// A bot's page needs what's offered only in its Settings, and once.
+    fn need_offers(&mut self, cx: &mut Context<Self>) {
+        let here = matches!((&self.templates, &self.offered), (Reading::Ready(_), Reading::Ready(_)));
+        if self.overview.tab == overview::Tab::Settings && !here {
+            self.read_offers(cx);
         }
     }
 
@@ -750,8 +783,14 @@ impl BotsView {
 
     #[cfg(feature = "stand-in")]
     pub fn hold_page_read(&mut self) -> async_channel::Sender<()> {
+        self.hold_read("read-page")
+    }
+
+    /// The next read of the bot's notes ("read-notes"), or of its page, answers once it's let go.
+    #[cfg(feature = "stand-in")]
+    pub fn hold_read(&mut self, name: &str) -> async_channel::Sender<()> {
         let (release, wait) = async_channel::bounded(1);
-        self.held_reads.insert("read-page".into(), wait);
+        self.held_reads.insert(name.into(), wait);
         release
     }
 
@@ -908,8 +947,8 @@ impl BotsView {
         self.sync_memory(cx);
         let items = match self.shown.clone() {
             Shown::Nothing => self.nothing_items(),
-            Shown::Bot(id) => self.bot_items(&id),
-            Shown::Elsewhere(id) => self.elsewhere_items(&id),
+            Shown::Bot(id) => self.bot_items(&id, cx),
+            Shown::Elsewhere(id) => self.elsewhere_items(&id, cx),
             Shown::New => self.new_items(),
         };
         self.loading_control = if items.iter().any(|item| matches!(item, Item::Note { busy: true, .. })) {
@@ -952,7 +991,7 @@ impl BotsView {
         }
     }
 
-    fn bot_items(&self, id: &str) -> Vec<Item> {
+    fn bot_items(&self, id: &str, cx: &App) -> Vec<Item> {
         let Some(bot) = self.bot() else {
             return match &self.said {
                 Reading::NotYet => vec![Item::Note { key: "bots-loading".into(), words: "Loading bots…".into(), busy: true }, Item::End],
@@ -965,7 +1004,7 @@ impl BotsView {
             let computer = bot.machine.clone().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| self.this_box.clone());
             return self.unfinished_items(id, &bot.name, Some(bot.look.clone()), &computer);
         }
-        self.overview_items(bot)
+        self.overview_items(bot, cx)
     }
 
     fn legacy_sessions(&self)->Vec<Item>{
@@ -1125,7 +1164,7 @@ impl BotsView {
         ]
     }
 
-    fn elsewhere_items(&self, id: &str) -> Vec<Item> {
+    fn elsewhere_items(&self, id: &str, cx: &App) -> Vec<Item> {
         let Some(there) = self.there(id) else {
             return match &self.said {
                 Reading::NotYet => vec![Item::Note { key: "bots-loading".into(), words: "Loading bots…".into(), busy: true }, Item::End],
@@ -1134,7 +1173,7 @@ impl BotsView {
                 Reading::Ready(_) => vec![Item::Note { key: "elsewhere-done".into(), words: "None of your computers lists this bot now.".into(), busy: false }, Item::End],
             };
         };
-        if let Some(bot)=self.bot(){return self.overview_items(bot)}
+        if let Some(bot)=self.bot(){return self.overview_items(bot, cx)}
         let computer = there.computer.clone();
         if there.unfinished && there.listed {
             return self.unfinished_items(id, &there.name, there.look.clone(), &computer);
@@ -1385,6 +1424,9 @@ impl BotsView {
                 // From the look it has; a bot elsewhere whose computer said none, the box's first.
                 let Some(look) = self.subject().and_then(|(_, _, look)| look.or_else(|| self.first_look())) else { return };
                 self.open_editor(Sheet::Look { look }, None);
+                if !matches!(self.templates, Reading::Ready(_)) {
+                    self.read_offers(cx);
+                }
             }
             Act::EditPersonality => {
                 let Some(personality) = self.editable_personality().cloned() else { return };

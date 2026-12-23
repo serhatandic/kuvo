@@ -22,6 +22,7 @@ pub mod activity_many;
 pub mod areas;
 mod bell;
 pub mod bot_import;
+mod bot_notes;
 pub mod bots;
 pub mod browser;
 pub mod cloud;
@@ -1911,11 +1912,6 @@ impl StandIn {
             row["modelWords"] = json!(words);
         }
         state.sync_bots();
-    }
-
-    /// What `bot`'s MEMORY.md holds; none: it has no memory file yet.
-    pub fn set_bot_memory(&self, bot: &str, text: Option<&str>) {
-        self.state().bots.memory.insert(bot.to_owned(), text.into_iter().map(|text| ("MEMORY.md".into(), text.to_owned())).collect());
     }
 
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
@@ -3989,6 +3985,12 @@ fn query<'a>(path: &'a str, name: &str) -> Option<&'a str> {
     path.split_once('?')?.1.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
 }
 
+/// What a query gives for `name`, a line each where it's there more than once.
+fn queries(path: &str, name: &str) -> Option<String> {
+    let given = path.split_once('?')?.1.split('&').filter_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')).map(decoded);
+    given.reduce(|all, one| format!("{all}\n{one}"))
+}
+
 /// A whole folder, as a box takes one: `/…`, or a Windows computer's (`C:\…`, `C:/…`, `\\server\…`).
 fn whole_folder(directory: &str) -> bool {
     let bytes = directory.as_bytes();
@@ -4593,8 +4595,11 @@ impl StandIn {
             return answer(404, json!({}));
         }
         state.bots.keeps_job = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_JOB);
+        if method == "PUT" && route.starts_with("kuvo/bots/") && route.ends_with("/memory") && state.bots.notes.cut {
+            return Err(kuvo_box::Error::Unreachable("The connection closed.".into()));
+        }
         let State { bots, marketplace, .. } = &mut *state;
-        if let Some((status, mut value)) = bots.answer(method, route, &|name| query(path, name).map(decoded), &body, &projects, marketplace, now) {
+        if let Some((status, mut value)) = bots.answer(method, route, &|name| queries(path, name), &body, &projects, marketplace, now) {
             if route.ends_with("/page") && status==200
                 && let Some(schedule)=value["bot"]["session"].as_str().and_then(|s|state.wakes.get(s)) {
                 value["sections"][1]=kuvo_protocol::bot_page::page(&value["bot"],&Value::Null,schedule,&Value::Null,now)["sections"][1].clone();

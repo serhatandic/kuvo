@@ -300,21 +300,48 @@ impl Bots {
         self.change_locked(id, given, as_of).await
     }
 
+    /// The bot under the same admission claim as deletion and a move's pause publication: held
+    /// while it's reconciled and changed.
+    fn claimed(&self, id: &str) -> Result<(BotHere, kuvo_store::locks::OwnedLock), (u16, String)> {
+        let claim = self.inner.run.join("bots-deleting").join(format!("{id}.lock"));
+        let ownership = kuvo_store::locks::OwnedLock::acquire(&claim, std::time::Duration::from_secs(10))
+            .map_err(|error| (503, error.to_string()))?;
+        let here = BotHere::read(&self.inner.bots, id).ok_or_else(|| (404, BOT_GONE.to_owned()))?;
+        if here.moving() || self.delete_intent(id).map_err(|error| (503, error.to_string()))?.is_some() {
+            return Err((409, MOVING.to_owned()));
+        }
+        Ok((here, ownership))
+    }
+
+    /// Changes a bot's notes (`work`) while nothing else changes the bot.
+    pub(super) async fn change_notes<T: Send + 'static>(
+        &self,
+        id: &str,
+        work: impl FnOnce(&BotHere) -> Result<T, (u16, Value)> + Send + 'static,
+    ) -> Result<T, (u16, Value)> {
+        let said = |(status, message): (u16, String)| (status, json!({ "message": message }));
+        let Some(session) = BotHere::read(&self.inner.bots, id).map(|here| here.session) else {
+            return Err(said((404, BOT_GONE.to_owned())));
+        };
+        let _one = self.one_at_a_time(&session).await;
+        let (here, claim) = self.claimed(id).map_err(said)?;
+        let bots = self.clone();
+        // (The claim goes along: the change is finished though the request goes away.)
+        tokio::task::spawn_blocking(move || {
+            let _claim = claim;
+            let changed = work(&here)?;
+            bots.changed();
+            Ok(changed)
+        })
+        .await
+        .map_err(|error| said((503, error.to_string())))?
+    }
+
     /// Edit under the bot's existing one-at-a-time guard.
     pub(super) async fn change_locked(&self, id: &str, given: Value, as_of: Option<AsOf<'_>>) -> Answer {
         let authorize = as_of.and_then(|as_of| as_of.authorize);
         let allowed = || authorize.is_none_or(|authorize| authorize());
-        // Hold the same admission claim as deletion and a move's pause
-        // publication while reconciling and editing the bot.
-        let claim = self.inner.run.join("bots-deleting").join(format!("{id}.lock"));
-        let _ownership = kuvo_store::locks::OwnedLock::acquire(&claim, std::time::Duration::from_secs(10))
-            .map_err(|error| (503, error.to_string()))?;
-        let Some(mut here) = BotHere::read(&self.inner.bots, id) else {
-            return no(404, BOT_GONE);
-        };
-        if here.moving() || self.delete_intent(id).map_err(|error| (503, error.to_string()))?.is_some() {
-            return no(409, MOVING);
-        }
+        let (mut here, _ownership) = self.claimed(id)?;
         if let Some(memory) = given.get("memory") {
             if as_of.is_some() || !given.as_object().is_some_and(|fields| fields.len() == 1) {
                 return no(400, "Save a memory file separately from other changes.");
@@ -326,7 +353,7 @@ impl Bots {
             return tokio::task::spawn_blocking(move || {
                 let _claim = _ownership;
                 let file = edit["file"].clone();
-                super::memory::save(&here, edit)?;
+                super::memory::save_file(&here, edit)?;
                 bots.changed();
                 Ok(json!({ "bot": bots.listed_one(&here.id), "memorySaved": file }))
             }).await.map_err(|error| (503, error.to_string()))?;

@@ -91,7 +91,9 @@ pub fn parse(source: &str) -> Vec<Block> {
     parse_with(source, |_| false)
 }
 
-fn parse_with(source: &str, internal: impl Fn(&str) -> bool) -> Vec<Block> {
+/// The same, with the links `ours` knows kept too: given to [`Markdown::on_link`], never to the
+/// browser.
+pub fn parse_with(source: &str, internal: impl Fn(&str) -> bool) -> Vec<Block> {
     parse_with_limit(source, internal, usize::MAX).0
 }
 
@@ -577,6 +579,12 @@ impl Markdown {
 
     pub fn item_links(mut self, source: &str, open: LinkClick) -> Self {
         self.blocks = parse_with(source, |url| url.strip_prefix("kuvo-item:").is_some_and(|key| key.parse::<u64>().is_ok() || key.strip_prefix("wqi_").is_some_and(|id| !id.is_empty() && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_')))).into();
+        self.on_link = Some(open);
+        self
+    }
+
+    /// What a press on a link of the caller's own does ([`parse_with`]).
+    pub fn on_link(mut self, open: LinkClick) -> Self {
         self.on_link = Some(open);
         self
     }

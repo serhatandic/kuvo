@@ -4,7 +4,7 @@
 //! what deleting each takes with it, in its words; and a bot's sessions
 //! (`kuvo/work?bot=`). As a box does, it decides what a bot may be: the app draws what it says.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use kuvo_protocol::bot_words;
 use serde_json::{Map, Value, json};
@@ -35,8 +35,7 @@ pub struct Bots {
     /// The bots of your other computers, as each last told this box: a change to one is held for
     /// its computer.
     pub elsewhere: Vec<Value>,
-    /// Each bot's memory files, indexed by the names on its page.
-    pub memory: HashMap<String, BTreeMap<String, String>>,
+    pub(super) notes: super::bot_notes::BotNotes,
     /// New Bot requests answered, by their id.
     made: HashMap<String, Value>,
     edited_personality: Option<Value>,
@@ -181,7 +180,7 @@ impl Bots {
                 },
             ],
             last_replies: HashMap::new(),
-            memory: HashMap::new(),
+            notes: Default::default(),
             made: HashMap::new(),
             edited_personality: None,
             next: 1,
@@ -367,24 +366,11 @@ impl Bots {
                     "rows":[]
                 });
                 let picker = json!({"id":"choices","title":"Add Bot…","rows":choices});
-                let files = self.memory.entry(id.to_string()).or_insert_with(sample_memory);
-                let selected = query("memoryFile").filter(|file| files.contains_key(file)).or_else(|| files.keys().next().cloned());
-                let rows: Vec<_> = files.iter().map(|(file, text)| {
-                    let open = Some(file) == selected.as_ref();
-                    let mut row = json!({"id":file,"title":file,"kind":"file","detail":if open {text.as_str()} else {""},
-                        "meta":if open {format!("revision-{text}")} else {String::new()},"action":if open {"edit"} else {"select"}});
-                    if file == "MEMORY.md" {
-                        row["label"] = json!("Main notes");
-                    }
-                    row
-                }).collect();
-                let mut memory = json!({"id":"memory","title":"Memory","rows":rows});
-                if files.is_empty() {
-                    memory["empty"] = json!("Nothing saved in memory yet.");
-                }
-                answer["sections"].as_array_mut().unwrap().extend([sources, picker, memory]);
+                let memory = self.notes.on_page(id, query("memory").as_deref() == Some("apart"), query("memoryFile"), now);
+                answer["sections"].as_array_mut().unwrap().extend([sources, picker].into_iter().chain(memory));
                 (200,answer)
             }
+            ("GET" | "PUT", ["kuvo", "bots", id, "memory"]) => self.notes_answer(method, id, query, body, now),
             ("GET", ["kuvo", "bots", "templates"]) => {
                 let mut offered = templates(projects, market);
                 if let Some(edited) = &self.edited_personality
@@ -612,14 +598,9 @@ impl Bots {
             return (404, json!({ "message": "There’s no such bot here." }));
         };
         if let Some(edit) = change.get("memory") {
-            let files = self.memory.entry(id.to_owned()).or_insert_with(sample_memory);
-            let Some(text) = files.get_mut(edit["file"].as_str().unwrap_or_default()) else {
-                return (400, json!({"message":"Choose a memory file."}));
-            };
-            if edit["revision"] != format!("revision-{text}") {
-                return (409, json!({"message":"This file changed."}));
+            if let Err(refused) = self.notes.save_on_page(id, edit, now) {
+                return refused;
             }
-            *text = edit["text"].as_str().unwrap().to_owned();
             return (200, json!({"bot":said(bot),"memorySaved":edit["file"]}));
         }
         // An effort is one of its model's own (the one it has, or the one the change names).
@@ -847,11 +828,4 @@ pub fn conversation(session: &str, now: f64) -> Option<Vec<Value>> {
         ]),
         _ => None,
     }
-}
-
-fn sample_memory() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        ("MEMORY.md".into(), "# Notes".into()),
-        ("memory/releases.md".into(), "Ship on Friday.".into()),
-    ])
 }
