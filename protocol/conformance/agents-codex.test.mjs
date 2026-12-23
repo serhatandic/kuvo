@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import fs from "node:fs";
 import {
-  boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, request, scratch, toldHeader, until, write, yourInstructions,
+  boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, request, scratch, toldHeader, until, withoutPersonLine, write, yourInstructions,
 } from "./adapter.mjs";
 import {
   answerSessionAsk, assertCommandCard, assertMatch, assertPreservedParentTranscript, askFirst, idles, sessionAsks, keptListener, steps, stopFixtureHolders, stopPids, texts, toolCalls,
@@ -377,7 +377,7 @@ for (const beforeAck of [true, false]) test(`a pending Codex question survives a
     await codex.prompt(id, news, {
       delivery: "queue", metadata: { kuvo: { routineAt: Date.now(), note: { sessions: ["ses_build"] } } },
     });
-    const reported = () => codex.sent("turn/start").filter(m => m.params.input[0].text === news);
+    const reported = () => codex.sent("turn/start").filter(m => withoutPersonLine(m.params.input[0].text) === news);
     const recorded = async () => (await codex.rows(id)).some(row => row.type === "user" && row.text === news);
     await until(() => reported().length, "Report didn't arrive.", 15000);
     if (!beforeAck) await until(recorded, "Report was not recorded.", 15000);

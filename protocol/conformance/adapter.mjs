@@ -98,6 +98,10 @@ export function assertPrompts([first, ...rest], [message, ...later]) {
 }
 
 
+/** What came without the person, without its last line: whether they're at a computer. */
+export const withoutPersonLine = text =>
+  text.replace(/\n\n\[(?:Kuvo can't tell whether the user is at a computer|The user (?:is at a computer now|has been away from their computers since|is back))[^\]]*\]$/, "");
+
 export function readJSON(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }

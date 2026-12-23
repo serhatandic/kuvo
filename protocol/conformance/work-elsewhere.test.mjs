@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, readJSON, relayAddress, until, write } from "./adapter.mjs";
+import { boxBinary, readJSON, relayAddress, until, withoutPersonLine, write } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst, claudeEnvironment, result, seedSession } from "./claude.mjs";
@@ -307,7 +307,7 @@ test("a lead on another computer starts a session here as if it lived here, then
   // The conversation may first receive its Work Queue instructions. Its
   // own letter header, not that preface, names the remote lead.
   assert.match(told, /^\[Message from [^\]]+ on Studio · ses_lead\]/m);
-  assert.match(told, /Fix the sign-in\.$/);
+  assert.match(withoutPersonLine(told), /Fix the sign-in\.$/);
   // Its models, read from here.
   const models = await tool("list_models", { computer: "Lab" });
   assert.equal(models.isError, false, models.text);
@@ -341,7 +341,7 @@ test("a lead on another computer starts a session here as if it lived here, then
   write(path.join(bot, "via"), "bridge");
   write(path.join(bot, "MEMORY.md"), "# Lead's memory\n");
   fs.mkdirSync(path.join(bot, "wakes"), { recursive: true });
-  await until(() => lab.agents.prompts().some(text => text.endsWith("Go.")), "Named never got its task.");
+  await until(() => lab.agents.prompts().some(text => withoutPersonLine(text).endsWith("Go.")), "Named never got its task.");
   const stopAll = await main("POST", "kuvo/bots/bot_lead1/stop-all");
   assert.equal(stopAll.status, 200, stopAll.text);
   await until(() => lab.agents.sent("session/cancel").length === 2, "Stop All never reached Lab.", 30000, 250);
@@ -383,7 +383,7 @@ test("a lead on another computer hears each report of its session here: with its
   assert.match(first, /:\nBuilding on Lab\.\n\(Still running: `cargo build`/);
   write(path.join(lab.env.HOME, "lab-built"), "");
   const final = await until(() => news()[1], why, 60000, 250);
-  assert.match(final, /:\nBuilt on Lab\.$/);
+  assert.match(withoutPersonLine(final), /:\nBuilt on Lab\.$/);
   await new Promise(resolve => setTimeout(resolve, 8000));
   assert.equal(news().length, 2, why());
 });
@@ -436,7 +436,7 @@ test("a conversation writes to one on another computer and reads its conversatio
   assert.deepEqual(sent, { text: "On its way to Docs on Lab. Its answer, if it writes one, comes to you as a message.", isError: false,
     sendResult: { outcome: "sent", target: "Docs", words: "It's on its way." } });
   const told = await until(() => lab.agents.prompts().find(text => text.includes("Add the new flag.")), () => "The message never reached Docs: " + JSON.stringify(lab.agents.prompts()) + "\nThe lead heard: " + JSON.stringify(studio.agents.prompts()).slice(-1500) + "\n" + labBox.log().slice(-4000) + "\n" + kept(lab.home, "ses_docs") + "\n" + runFiles(lab.home) + "\nStudio:\n" + runFiles(studio.home), 60000, 250);
-  assert.match(told, /(?:^|\n)\[Message from Lead[^\]]* · ses_lead\] \(To answer, use send_message to ses_lead\.\)\n\nAdd the new flag\.$/);
+  assert.match(withoutPersonLine(told), /(?:^|\n)\[Message from Lead[^\]]* · ses_lead\] \(To answer, use send_message to ses_lead\.\)\n\nAdd the new flag\.$/);
   const read = await tool("read_conversation", { of: "Docs" });
   assert.equal(read.isError, false, read.text);
   assert.match(read.text, /^Docs's conversation \(session, on Lab[^)]*, address ses_docs\), oldest first\./);
@@ -456,7 +456,7 @@ test("a letter from another computer honors now and explicitly queued delivery",
   const sent = await tool("send_message", { to: "ses_docs", text: "Check now." });
   assert.equal(sent.isError, false, sent.text);
   // The running agent takes a "now" letter while it waits on a subagent, without being stopped.
-  await until(() => lab.agents.prompts().some(text => text.endsWith("Check now.")),
+  await until(() => lab.agents.prompts().some(text => withoutPersonLine(text).endsWith("Check now.")),
     () => "The now letter never reached the running turn: " + JSON.stringify(lab.agents.heard().slice(-8)), 60000, 250);
   await until(async () => (await lab.agents.rows(readJSON(path.join(lab.home, "run", "serve.json")), "ses_docs")).some(row => row.content?.some(part => part.text?.includes("Heard now."))),
     "The now letter was never answered in the running turn.", 20000, 250);
@@ -469,5 +469,5 @@ test("a letter from another computer honors now and explicitly queued delivery",
   }, "The queued letter did not arrive", 60000, 250);
   assert.equal(lab.agents.sent("session/cancel").length, 0);
   lab.agents.go("letter-done");
-  await until(() => lab.agents.prompts().some(text => text.endsWith("After this turn.")), "The queued letter never reached Docs.");
+  await until(() => lab.agents.prompts().some(text => withoutPersonLine(text).endsWith("After this turn.")), "The queued letter never reached Docs.");
 });

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { openLine, request, until, write } from "./adapter.mjs";
+import { openLine, request, until, withoutPersonLine, write } from "./adapter.mjs";
 import { offShape } from "./match.mjs";
 import { asksWhich } from "./acp.mjs";
 import { askFirst, canUse, provider, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
@@ -22,9 +22,6 @@ const bash = (call, command) => ({ type: "assistant", message: { id: `m_${call}`
 const started = (task, call) => ({ type: "system", subtype: "task_started", task_id: task, task_type: "local_bash", description: "In the background", tool_use_id: call, is_backgrounded: true, session_id: "$SESSION" });
 const live = tasks => ({ type: "system", subtype: "background_tasks_changed", tasks: tasks.map(task => ({ task_id: task, task_type: "local_bash", description: "In the background" })), session_id: "$SESSION" });
 const ended = (task, call) => ({ type: "system", subtype: "task_notification", task_id: task, status: "completed", tool_use_id: call, summary: "exit code 0", session_id: "$SESSION" });
-
-/** The last line of a message that comes without the person: whether they're at a computer. */
-const ofThePerson = /\n\n\[(?:Kuvo can't tell whether the user is at a computer|The user (?:is at a computer now|has been away from their computers since|is back))[^\]]*\]$/;
 
 /**
  * A bot on Claude Code's stand-in, made before a describe's cases (its box started with `env`
@@ -46,7 +43,7 @@ function botHarness(env = {}, routineVerdict) {
     return (content ?? []).filter(part => part.type === "text").map(part => part.text);
   });
   /** What the bot was woken with of `session`, a line each (news that came together is one message). */
-  const wakes = session => said().flatMap(text => text.replace(ofThePerson, "").split(/\n\n(?=\[Session )/))
+  const wakes = session => said().flatMap(text => withoutPersonLine(text).split(/\n\n(?=\[Session )/))
     .filter(text => text.startsWith("[Session ") && text.includes(`(address ${session})`));
   /** A session the bot starts, its task `task` (scripted as `steps`). */
   const start = async (task, steps, more = {}) => {
@@ -545,7 +542,7 @@ describe("a bot and the sessions it starts", () => {
     const told = read.filter(text => text.includes(`(address ${session})`));
     assert.ok(user >= 0 && user < read.indexOf(told[0]), `The bot read its news before the user:\n${read.slice(-4).join("\n---\n")}`);
     assert.equal(told.length, 1, `told in more than one message:\n${told.join("\n---\n")}`);
-    assert.match(told[0].replace(ofThePerson, ""), /First report: the parser is done\.[\s\S]*\[Session finished\][\s\S]*Second report: the tests pass\.$/);
+    assert.match(withoutPersonLine(told[0]), /First report: the parser is done\.[\s\S]*\[Session finished\][\s\S]*Second report: the tests pass\.$/);
     await heardSoFar();
     assert.equal(said().filter(text => text.includes(`(address ${session})`)).length, 1, "told again");
   });

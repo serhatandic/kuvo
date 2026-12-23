@@ -23,7 +23,8 @@ export function allowFixtureGit(env, residentEnv) {
 export function nativeSignIns(home, engine) {
   const database = path.join(path.dirname(home), "native-opencode", "opencode.db");
   fs.mkdirSync(path.dirname(database), { recursive: true });
-  const db = new DatabaseSync(database);
+  // (A box that runs may be reading it.)
+  const db = new DatabaseSync(database, { timeout: 5000 });
   db.exec(`CREATE TABLE IF NOT EXISTS credential (id text PRIMARY KEY, integration_id text, label text NOT NULL,
     value text NOT NULL, connector_id text, method_id text, active integer, time_created integer NOT NULL,
     time_updated integer NOT NULL); DELETE FROM credential;`);
