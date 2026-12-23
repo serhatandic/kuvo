@@ -22,7 +22,6 @@ use kuvo_ui::{
 use super::rows::{AccountLayout, Act, Chip, Control, FlowDrawn, Layout, Leading, Meter, Part, Push, Row, Step, Style, Tone};
 use kuvo_box::settings_pages::{BadgeTone, FlowState};
 use super::{Item, PAGE_WIDTH, Pick, SettingsView, Side, box_key, yours_key};
-use crate::this_kuvo::Stands;
 use crate::time;
 
 pub(super) fn opencode_provider_mark(id: &str, selector: String) -> AnyElement {
@@ -76,7 +75,7 @@ impl SettingsView {
             // box words it, with its mark.)
             let standing = match &unchecked {
                 Some(unchecked) => unchecked.stands.words(false).filter(|_| computer.here).map(|words| {
-                    let mark = if unchecked.stands == Stands::Starting { crate::computers::Mark::Busy } else { crate::computers::Mark::Dot(crate::computers::DotTone::Warning) };
+                    let mark = if unchecked.stands.at_work() { crate::computers::Mark::Busy } else { crate::computers::Mark::Dot(crate::computers::DotTone::Warning) };
                     (words.row.to_owned(), mark)
                 }),
                 None => crate::computers::standing_mark(&computer).filter(|_| self.computers_unread().is_none()),

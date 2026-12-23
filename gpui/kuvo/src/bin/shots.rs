@@ -8854,7 +8854,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // older or out of reach, as the window shows it.)
     for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
         "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep", "state-long-name", "state-settings-behind", "state-settings-updating", "state-settings-prepared", "state-settings-older", "state-settings-page",
-        "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
+        "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -9087,6 +9087,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                                 "stopped" => Some(Stands::Stopped),
                                 "starting" => Some(Stands::Starting),
                                 "silent" => Some(Stands::Silent),
+                                "moving" => Some(Stands::Moving),
                                 "couldnt-start" => Some(Stands::Failed { why: "This Mac’s disk is full.".into(), download: None }),
                                 _ => None,
                             };
@@ -9163,9 +9164,9 @@ fn computer_page_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::
     use kuvo::stand_in::{areas::removal_sheet, permissions::Permissions};
     use kuvo_protocol::settings_pages::{computer::NoAgent, storage::Disk};
     const THIS: &str = "";
-    let slugs: [(&str, &str); 27] = [
+    let slugs: [(&str, &str); 28] = [
         ("well", THIS), ("alone", THIS), ("full", THIS), ("battery", THIS), ("blocked", THIS), ("pressed", THIS), ("signed-out", THIS), ("not-installed", THIS),
-        ("stopped", THIS), ("silent", THIS), ("starting", THIS), ("couldnt-start", THIS), ("remove-this", THIS), ("remove-last", THIS),
+        ("stopped", THIS), ("silent", THIS), ("moving", THIS), ("starting", THIS), ("couldnt-start", THIS), ("remove-this", THIS), ("remove-last", THIS),
         ("other", "key_devbox"), ("asking", "key_devbox"), ("nobody", "key_devbox"), ("menu", "key_devbox"), ("rename", "key_devbox"), ("remove", "key_devbox"), ("remove-dirty", "key_devbox"),
         ("away", "key_devbox"), ("away-never-read", "key_studio"), ("asleep", "key_devbox"), ("remove-away", "key_studio"),
         ("older", "key_devbox"), ("couldnt-update", "key_devbox"),
@@ -9253,6 +9254,7 @@ fn computer_page_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::
             let stands = match state {
                 "stopped" => Some(kuvo::this_kuvo::Stands::Stopped),
                 "silent" => Some(kuvo::this_kuvo::Stands::Silent),
+                "moving" => Some(kuvo::this_kuvo::Stands::Moving),
                 "starting" => Some(kuvo::this_kuvo::Stands::Starting),
                 "couldnt-start" => Some(kuvo::this_kuvo::Stands::Failed { why: "This Mac’s disk is full.".into(), download: None }),
                 _ => None,
