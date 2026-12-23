@@ -35,7 +35,7 @@ pub enum Worker {
 
 impl Worker {
     /// An agent whose provider has no logo here is drawn as a plain grey face.
-    fn body(&self) -> Option<(Shape, SharedString)> {
+    pub(crate) fn body(&self) -> Option<(Shape, SharedString)> {
         match self {
             Worker::Bot { shape, color } => Some((*shape, color.clone())),
             Worker::Agent(provider) => provider_mark(provider).is_none().then(|| (Shape::Round, "graphite".into())),
@@ -111,8 +111,8 @@ fn long(been: Duration) -> (String, Duration) {
 }
 
 /// A bot's face, its gap to the words, and a logo's square and gap.
-const FACE: f32 = 20.;
-const FACE_GAP: f32 = 10.;
+pub(crate) const FACE: f32 = 20.;
+pub(crate) const FACE_GAP: f32 = 10.;
 const LOGO: f32 = 18.;
 /// How far down a logo nods.
 const DIP: f32 = 2.;
@@ -265,12 +265,13 @@ pub struct StepCount {
     id: ElementId,
     words: SharedString,
     open: bool,
+    small: bool,
     on_click: Option<OnClick>,
 }
 
 impl StepCount {
     pub fn new(id: impl Into<ElementId>, count: Option<usize>, open: bool) -> Self {
-        Self { id: id.into(), words: Self::words(count), open, on_click: None }
+        Self { id: id.into(), words: Self::words(count), open, small: false, on_click: None }
     }
 
     pub fn on_click(mut self, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -284,7 +285,13 @@ impl StepCount {
         self
     }
 
-    fn words(count: Option<usize>) -> SharedString {
+    /// Among a message's actions, at the size of its time.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    pub fn words(count: Option<usize>) -> SharedString {
         match count {
             None => "Steps".into(),
             Some(1) => "1 step".into(),
@@ -306,11 +313,11 @@ impl RenderOnce for StepCount {
             .aria_label(words.clone())
             .aria_expanded(self.open)
             .flex_none()
-            .h(working_line_height())
+            .h(if self.small { TypeSize::Small.line_height() } else { working_line_height() })
             .flex()
             .items_center()
             .gap(space::S0_5)
-            .text_ui(TypeSize::Small)
+            .text_ui(if self.small { TypeSize::Caption } else { TypeSize::Small })
             .text_color(c.text_faint)
             .child(words)
             .child(Disclosure::new(self.open).above())

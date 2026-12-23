@@ -96,9 +96,10 @@ fn the_first_run_lands_in_chiefs_conversation_without_a_folder_step(cx: &mut Tes
     assert!(!shown(cx, "chief-greeting-head"));
     let words = bounds(cx, "words-msg_chief").expect("Chief's greeting words");
     let composer = bounds(cx, "composer-card").expect("the composer");
-    assert_eq!((words.left(), words.size.width), (composer.left(), composer.size.width), "Chief's words share the composer's column");
+    let inset = bounds(cx, "face-msg_chief").expect("Chief's face").size.width + px(10.);
+    assert_eq!((words.left(), words.right()), (composer.left() + inset, composer.right()), "Chief's words stand beside its face, in the composer's column");
     let checklist = bounds(cx, "chief-checklist").expect("the checklist");
-    assert_eq!(checklist.left(), composer.left(), "the checklist shares the composer's column");
+    assert_eq!(checklist.left(), words.left(), "the checklist is in line with them");
     assert!(words.bottom() <= checklist.top(), "the checklist sits under the greeting");
     assert!(shown(cx, "chief-starters") && shown(cx, "composer-card"));
     assert!(!shown(cx, "chief-sign-in"));
@@ -127,13 +128,15 @@ fn chief_lines_up_like_any_bot_conversation(cx: &mut TestAppContext) {
     assert!(!shown(cx, "chief-greeting-head"));
     let chief = bounds(cx, "words-msg_chief").expect("Chief's greeting words");
     let chief_composer = bounds(cx, "composer-card").expect("Chief's composer");
-    assert_eq!((chief.left(), chief.size.width), (chief_composer.left(), chief_composer.size.width), "Chief's words share the composer's column");
+    let inset = bounds(cx, "face-msg_chief").expect("Chief's face").size.width + px(10.);
+    let column = |composer: Bounds<Pixels>| (composer.left() + inset, composer.size.width - inset);
+    assert_eq!((chief.left(), chief.size.width), column(chief_composer), "Chief's words stand beside its face, in the composer's column");
 
     click(cx, "bot-bot_mira");
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_mira"));
     let mira = bounds(cx, "words-msg_m2").expect("Mira's words");
     let mira_composer = bounds(cx, "composer-card").expect("Mira's composer");
-    assert_eq!((mira.left(), mira.size.width), (mira_composer.left(), mira_composer.size.width), "any bot's words share its composer's column");
+    assert_eq!((mira.left(), mira.size.width), column(mira_composer), "any bot's words stand beside its face");
     assert_eq!((chief.left(), chief.size.width), (mira.left(), mira.size.width), "Chief's column is any bot's");
 }
 

@@ -25,7 +25,7 @@ use kuvo_box::follow::{ConversationUpdate, Follow, Followed, Timing};
 use kuvo_box::BoxClient;
 use kuvo_box::error::Offered;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, Tone, TypeSize, Worker,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, MessageFace, StyledType, Tone, TypeSize, Worker,
     bot::{Look, Shape},
     chat_list::{ChatListState, chat_list},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu},
@@ -39,7 +39,7 @@ use crate::pictures::{self, Looks, Read};
 use kuvo_box::messages::{Content, Message};
 use kuvo_box::attachments::{Carried, How};
 use kuvo_box::pictures::Picture;
-use crate::entries::{self, COLUMN, Entry, Fold};
+use crate::entries::{self, BotRow, COLUMN, Entry, Fold};
 use crate::work_bars::WorkBars;
 
 const QUEUE_ROW_HEIGHT: f32 = 32.;
@@ -50,6 +50,16 @@ pub const PRINTING_EVERY: Duration = Duration::from_millis(100);
 const CHECKING_AFTER: Duration = Duration::from_secs(1);
 /// How long the room a working line left takes to close.
 const SETTLE: Duration = Duration::from_millis(240);
+
+/// The bot whose chat it is, as the bots' list has it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Whose {
+    /// None until its computer says.
+    pub look: Option<kuvo_box::areas::Look>,
+    pub name: String,
+    /// What it does, in a few words.
+    pub job: String,
+}
 
 #[derive(Clone)]
 struct QueueDrag {
@@ -250,7 +260,9 @@ pub struct ConversationView {
     running: bool,
     /// The bot whose conversation it is, by its look (none: a session's, drawn as its model's
     /// provider), and its computer's name: what its working line is drawn as and names.
-    bot: Option<kuvo_box::areas::Look>,
+    bot: Option<Whose>,
+    /// The rows drawn last that lead a bot's message, by key: they stand closer to what follows.
+    leads: HashSet<String>,
     computer_name: Option<String>,
     /// While its computer can't be heard as a turn runs: the wait before its line says so, then
     /// that it does.
@@ -444,6 +456,7 @@ impl ConversationView {
             now: None,
             edit_computer: computer.map(str::to_owned),
             bot: None,
+            leads: HashSet::new(),
             computer_name: None,
             unheard: None,
             checking: false,
@@ -692,10 +705,19 @@ impl ConversationView {
         }
     }
 
-    /// Whose conversation it is, for its working line: a bot's look (none: a session's), and the
-    /// name of the computer it runs on.
-    pub(crate) fn set_worker(&mut self, bot: Option<kuvo_box::areas::Look>, computer: Option<String>, cx: &mut Context<Self>) {
+    /// The bot whose own chat it is, as last heard; none for a session's.
+    pub(crate) fn whose(&self) -> Option<&Whose> {
+        self.bot.as_ref()
+    }
+
+    /// Whose conversation it is: a bot's (none: a session's), and the name of the computer it runs
+    /// on.
+    pub(crate) fn set_worker(&mut self, bot: Option<Whose>, computer: Option<String>, cx: &mut Context<Self>) {
         if self.bot != bot || self.computer_name != computer {
+            if self.bot.is_some() != bot.is_some() {
+                self.list.remeasure();
+                cx.notify();
+            }
             (self.bot, self.computer_name) = (bot, computer);
             self.working_changed(cx);
         }
@@ -719,7 +741,8 @@ impl ConversationView {
 
     fn worker(&self, cx: &App) -> Worker {
         match &self.bot {
-            Some(look) => Worker::Bot { shape: Shape::of(&look.shape), color: look.color.clone().into() },
+            Some(Whose { look: Some(look), .. }) => Worker::Bot { shape: Shape::of(&look.shape), color: look.color.clone().into() },
+            Some(_) => Worker::Bot { shape: Shape::Round, color: "graphite".into() },
             None => Worker::Agent(self.composer.read(cx).model().map(|model| model.provider_id).unwrap_or_default().into()),
         }
     }
@@ -925,18 +948,18 @@ impl ConversationView {
 
     fn clipboard_text(&self) -> String {
         let items = self.chat_references.items();
-        self.selection.clipboard_text(&self.entries, Entry::key, |entry| entries::units(entry, &self.open, items.as_deref()))
+        self.selection.clipboard_text(&self.entries, Entry::key, |entry| self.units_of(entry, &self.open, items.as_deref()))
     }
 
     fn selection_text(&self, markdown: bool) -> String {
         let items = self.chat_references.items();
-        self.selection.text(&self.entries, Entry::key, |entry| entries::units(entry, &self.open, items.as_deref()), markdown)
+        self.selection.text(&self.entries, Entry::key, |entry| self.units_of(entry, &self.open, items.as_deref()), markdown)
     }
 
     /// The rows' text as copying sees it (for shots and tests to select in).
     pub fn units(&self) -> Vec<(SharedString, Vec<selection::Unit>)> {
         let items = self.chat_references.items();
-        self.entries.iter().map(|entry| (SharedString::from(entry.key().to_owned()), entries::units(entry, &self.open, items.as_deref()))).collect()
+        self.entries.iter().map(|entry| (SharedString::from(entry.key().to_owned()), self.units_of(entry, &self.open, items.as_deref()))).collect()
     }
 
     /// Selects from the first `from` to the end of the first `to` after it (for shots and tests).
@@ -1035,7 +1058,7 @@ impl ConversationView {
 
     fn select_all(&mut self, _: &selection::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         // From the first row with text to the last (not "Working…", which goes when the turn ends).
-        let rows: Vec<&str> = self.entries.iter().filter(|entry| !entries::units(entry, &self.open, None).is_empty()).map(Entry::key).collect();
+        let rows: Vec<&str> = self.entries.iter().filter(|entry| !self.units_of(entry, &self.open, None).is_empty()).map(Entry::key).collect();
         if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
             self.selection.select_all(first, last);
             cx.notify();
@@ -1090,13 +1113,13 @@ impl ConversationView {
     pub fn message_at(&self, point: gpui::Point<gpui::Pixels>) -> Option<usize> {
         // (By the text drawn there, as a selection finds it.)
         let row = self.selection.spot_at(point)?.unit.row;
-        self.entries.iter().position(|entry| entry.key() == row.as_ref() && matches!(entry, Entry::Message(_) | Entry::Outgoing { .. }) && !entries::units(entry, &self.open, None).is_empty())
+        self.entries.iter().position(|entry| entry.key() == row.as_ref() && matches!(entry, Entry::Message(_) | Entry::Outgoing { .. }) && !self.units_of(entry, &self.open, None).is_empty())
     }
 
     /// Row `ix`'s words as a quote takes them: its text as copying sees it, the parts apart.
     pub fn message_text(&self, ix: usize) -> String {
         let items = self.chat_references.items();
-        let text = self.entries.get(ix).map(|entry| entries::units(entry, &self.open, items.as_deref()).into_iter().map(|unit| unit.text.to_string()).collect::<Vec<_>>().join("\n\n")).unwrap_or_default();
+        let text = self.entries.get(ix).map(|entry| self.units_of(entry, &self.open, items.as_deref()).into_iter().map(|unit| unit.text.to_string()).collect::<Vec<_>>().join("\n\n")).unwrap_or_default();
         kuvo_ui::markdown::plain_items(&text)
     }
 
@@ -1664,7 +1687,7 @@ impl ConversationView {
             format!("{why} You can answer once it’s back.")
         });
         let name = self.away.as_ref().map(|away| away.computer.name.clone()).or_else(|| self.computer_name.clone());
-        let (id, look) = (self.session.clone(), self.bot.clone());
+        let (id, look) = (self.session.clone(), self.bot.as_ref().and_then(|bot| bot.look.clone()));
         let bars = self.bars.clone();
         self.asks.update(cx, |card, cx| {
             card.opens(move |session, window, cx| bars.update(cx, |bars, cx| bars.open(session, None, window, cx)));
@@ -2029,7 +2052,9 @@ impl ConversationView {
             }
         }
         // Its line goes with nothing in its place (a turn that took no step): its room closes.
-        let went = matches!(self.entries.last(), Some(Entry::Working(_))) && matches!(new.last(), Some(Entry::Words { .. } | Entry::Sent { .. }));
+        // (So does a bot's, whose steps have no line.)
+        let went = matches!(self.entries.last(), Some(Entry::Working(_)))
+            && (matches!(new.last(), Some(Entry::Words { .. } | Entry::Sent { .. })) || self.bot.is_some() && matches!(new.last(), Some(Entry::Count(_))));
         self.settling = went.then_some(None);
         let old = std::mem::replace(&mut self.entries, new);
         let old_revisions = std::mem::replace(&mut self.revisions, revisions);
@@ -2967,6 +2992,42 @@ pub fn read_now(client: &BoxClient, session: &str) -> kuvo_box::Result<kuvo_box:
 }
 
 impl ConversationView {
+    /// How its rows stand, where it's a bot's own chat.
+    fn bot_rows(&self, sign_ins: Option<&entries::SignIns>, cx: &App) -> Option<Vec<BotRow>> {
+        self.bot.as_ref()?;
+        let open_again = self.asks.read(cx).open_proposals();
+        let signs_in = |step: &kuvo_box::messages::Step, n: usize| match &step.content[n] {
+            content @ Content::Tool { integration: Some(id), .. } if entries::step_failed(content) => sign_ins.is_some_and(|line| line(id, &format!("{}:{n}", step.id), cx).is_some()),
+            _ => false,
+        };
+        Some(entries::bot_rows(&self.entries, &self.open, |ix| match &self.entries[ix] {
+            Entry::Proposed { record, .. } => !open_again.contains(&record.id),
+            entry @ Entry::Steps { items, .. } => {
+                self.row_shown_files.get(entry.key()).is_some_and(|(_, files)| !files.is_empty())
+                    || self.row_pictures.get(entry.key()).is_some_and(|(_, _, pictures)| !pictures.is_empty())
+                    || items.iter().any(|(step, n)| signs_in(step, *n))
+            }
+            _ => true,
+        }, |id| self.queued().iter().any(|item| item.id == id && item.shown_in.as_deref() == Some("conversation"))))
+    }
+
+    /// The selectable text of `entry`, as it's drawn. (A bot's line while it works opens nothing.)
+    fn units_of(&self, entry: &Entry, open: &HashSet<Fold>, items: Option<&crate::queue::chat_references::Items>) -> Vec<selection::Unit> {
+        if self.bot.is_some() && matches!(entry, Entry::Working(_)) { return Vec::new(); }
+        entries::units(entry, open, items)
+    }
+
+    /// The rows that came to lead a bot's message, or no longer do, measured again.
+    fn space_leads(&mut self, rows: Option<&Vec<BotRow>>) {
+        let now = || rows.into_iter().flatten().zip(&self.entries).filter(|(row, _)| row.leads).map(|(_, entry)| entry.key());
+        if now().count() == self.leads.len() && now().all(|key| self.leads.contains(key)) { return; }
+        let leads: HashSet<String> = rows.into_iter().flatten().zip(&self.entries).filter(|(row, _)| row.leads).map(|(_, entry)| entry.key().to_owned()).collect();
+        for (ix, _) in self.entries.iter().enumerate().filter(|(_, entry)| leads.contains(entry.key()) != self.leads.contains(entry.key())) {
+            self.list.list_state().remeasure_items(ix..ix + 1);
+        }
+        self.leads = leads;
+    }
+
     /// How much of the room its working line left is still open.
     fn settled_room(&mut self, cx: &App) -> gpui::Pixels {
         let Some(since) = &mut self.settling else { return px(0.) };
@@ -2998,6 +3059,9 @@ impl Render for ConversationView {
         } else if self.entries.is_empty() && let Some(away) = &self.away {
             // (Its computer away, and no copy of it kept here yet.)
             kuvo_ui::CouldntLoad::new("conversation-away", format!("Waiting for {}", away.computer.name)).then("Its messages show here once it answers.").quiet().into_any_element()
+        } else if self.entries.is_empty() && let Some(Whose { name, job, .. }) = self.bot.as_ref().filter(|bot| !bot.name.is_empty()) {
+            // (Who it is and what it's for: what to write to it.)
+            kuvo_ui::Empty::new("conversation-empty", name.clone()).face(MessageFace::new(self.worker(cx)).large()).then(job.clone()).quiet().into_any_element()
         } else if self.entries.is_empty() {
             kuvo_ui::Empty::new("conversation-empty", "Nothing Here Yet").then("Write below to start.").quiet().into_any_element()
         } else {
@@ -3027,9 +3091,18 @@ impl Render for ConversationView {
             // One time, Copy and Quote for each reply, at its end, shown while the pointer is on
             // any of its rows (the user, 11-22: "for each full response").
             let ends = Rc::new(entries::reply_ends(&self.entries));
-            let hovered_end = self.hovered_row.as_ref().and_then(|row| self.entries.iter().position(|entry| entry.key() == row)).and_then(|ix| ends.get(ix).copied().flatten());
-            let items = self.chat_references.items();
             let sign_ins = self.sign_ins(window, cx);
+            let bot_rows = self.bot_rows(sign_ins.as_ref(), cx).map(Rc::new);
+            self.space_leads(bot_rows.as_deref());
+            let end_of = {
+                let bot_rows = bot_rows.clone();
+                move |ix: usize| match &bot_rows {
+                    Some(rows) => rows.get(ix).and_then(|row| row.end),
+                    None => ends.get(ix).copied().flatten(),
+                }
+            };
+            let hovered_end = self.hovered_row.as_ref().and_then(|row| self.entries.iter().position(|entry| entry.key() == row)).and_then(&end_of);
+            let items = self.chat_references.items();
             let list = chat_list(&self.list, move |ix, _window, cx| {
                 let cx: &App = cx;
                 let this = list_view.read(cx);
@@ -3072,14 +3145,17 @@ impl Render for ConversationView {
                 let toggle_view = list_view.clone();
                 let toggle = move |fold: Fold, cx: &mut App| toggle_view.update(cx, |this, cx| this.toggle(fold, cx));
                 let (bars, group_bars) = (this.bars.clone(), this.bars.clone());
+                let bot = bot_rows.as_ref().and_then(|rows| rows.get(ix).copied());
                 let around = entries::Around {
+                    bot,
                     sign_ins: sign_ins.clone(),
                     open_session: Rc::new(move |session: &str, window: &mut Window, cx: &mut App| bars.update(cx, |bars, cx| bars.open(session, None, window, cx))),
                     open_group: Rc::new(move |group: &str, window: &mut Window, cx: &mut App| group_bars.update(cx, |bars, cx| bars.open_group(group, window, cx))),
                     parties: true,
                     worker: this.worker(cx),
                     instead: this.working_instead(cx),
-                    waiting: this.asks.read(cx).waits_for_answer() && (matches!(entry, Entry::Working(_)) || this.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) == Some(ix)),
+                    // (A bot's line says so, and its card what it is.)
+                    waiting: bot.is_none() && this.asks.read(cx).waits_for_answer() && (matches!(entry, Entry::Working(_)) || this.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) == Some(ix)),
                     asks: this.waiting_asks.clone(),
                     records: Some(crate::proposal::Records {
                         open: Rc::new(this.asks.read(cx).open_proposals()),
@@ -3165,7 +3241,7 @@ impl Render for ConversationView {
                     show_changes: this.show_changes.clone(),
                 };
                 let looks = Looks { read: &this.pictures, reads: true, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone(), previews: Some(this.composer.read(cx).previews().read(cx)), kept: &kept, reach: Some(reach.clone()), list: Some(this.list.clone()) };
-                let reply = ends.get(ix).copied().flatten();
+                let reply = end_of(ix);
                 let ends_reply = reply == Some(ix);
                 // Yours being edited: the card in its place, with nothing under it.
                 if this.editing_sent() == Some(entry.key()) && let Some(card) = this.edit_sent_card(&list_view, cx) {
@@ -3174,12 +3250,19 @@ impl Render for ConversationView {
                 // Edit, on one of yours its box says can be sent again in its place.
                 let editable = matches!(entry, Entry::Message(message) if matches!(&**message, Message::User(user) if user.can_edit));
                 // (One of yours with only files has its row too: its time and Edit.)
-                let said = entries::copyable(entry).filter(|_| matches!(entry, Entry::Message(_)) || ends_reply).map(|(_, time)| (time, true));
-                let actions = said.or_else(|| entries::files_only(entry).map(|time| (time, false))).map(|(time, words)| {
-                    let key = entry.key().to_owned();
+                let of = match bot.filter(|_| ends_reply) {
+                    Some(row) => row.words.and_then(|words| this.entries.get(words)).unwrap_or(entry),
+                    None => entry,
+                };
+                let said = entries::copyable(of).filter(|_| matches!(entry, Entry::Message(_)) || ends_reply).map(|(_, time)| (Some(time), true));
+                let said = said.or_else(|| entries::files_only(entry).map(|time| (Some(time), false)));
+                // (A bot's turn that wrote nothing still has its steps to open.)
+                let actions = said.or_else(|| (bot.is_some() && ends_reply).then_some((None, false))).map(|(time, words)| {
+                    let key = of.key().to_owned();
                     let (copier, quoter, editor) = (list_view.clone(), list_view.clone(), list_view.clone());
                     let (copy_key, quote_key, edit_key) = (key.clone(), key.clone(), key.clone());
                     entries::Actions {
+                        of: key.clone(),
                         time,
                         shown: ends_reply && hovered_end == Some(ix),
                         now: this.now(),
@@ -3194,8 +3277,12 @@ impl Render for ConversationView {
                 let greeting = this.chief.as_ref().filter(|_| ix == 0).and_then(|chief| Some((chief, entries::agent_words(entry, &this.selection, &looks)?)));
                 let row = match greeting {
                     Some((chief, words)) => {
-                        let actions = actions.map(|actions| (entries::actions_row(entry.key(), false, &actions, cx), actions.shown));
-                        entries::frame_with(ix, entry.key(), crate::chief::greeting(chief, words, cx), false, actions)
+                        let actions = actions.map(|actions| (entries::actions_row(entry.key(), false, &actions, Vec::new(), cx), actions.shown));
+                        let greeting = crate::chief::greeting(chief, words, cx);
+                        match bot {
+                            Some(row) => entries::frame_for_bot(ix, entry.key(), greeting, actions, row, &around.worker, &looks),
+                            None => entries::frame_with(ix, entry.key(), greeting, false, actions),
+                        }
                     }
                     None => entries::render(ix, entry, &this.open, toggle, own, &around, &this.selection, &looks, actions, cx),
                 };
