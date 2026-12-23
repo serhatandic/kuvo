@@ -1,7 +1,7 @@
 // The actual settings routes, with a private home and stored records.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeSync } from "node:fs";
 import http from "node:http";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -3271,6 +3271,9 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
     assert.equal(row(pending.sections[1], "cap-accounts-unavailable"), undefined);
   } finally {
     rmSync(config);
+    // Finish the pending read with a valid empty config. On macOS just
+    // closing the FIFO can leave a concurrent reader asleep.
+    writeSync(held, "\n");
     closeSync(held);
   }
   // Stay on the same open tab. A frame already being read may still be
@@ -3349,6 +3352,9 @@ test("a slow Codex sign-in on another computer says what couldn't be checked, on
     assert.ok(!JSON.stringify(studioDuring).includes("Couldn’t check the sign-in"));
   } finally {
     rmSync(config);
+    // Finish the pending read with a valid empty config. On macOS just
+    // closing the FIFO can leave a concurrent reader asleep.
+    writeSync(held, "\n");
     closeSync(held);
   }
   for await (const after of frames) {
