@@ -4,10 +4,6 @@ use crate::bots::{computer_name, memory::{MemoryDraft, NoteBody, Toasted}};
 use kuvo_box::bot_memory::Note;
 use kuvo_ui::{CouldntLoad, LoadingRows, LoadingText, RowShape, Toast, markdown::{Markdown, Selectable}};
 
-/// As wide as a note's text gets.
-const READING_WIDTH: gpui::Pixels = px(640.);
-/// How far a field's frame reaches past its words, so that they stay where they were read.
-const FRAME: gpui::Pixels = px(13.);
 /// The most lines a note's row says of it.
 const GIST_LINES: usize = 2;
 
@@ -18,11 +14,6 @@ fn shape() -> RowShape {
 /// An open note's head.
 fn head_height() -> gpui::Pixels {
     space::S3 + TypeSize::Body.line_height() + space::S1
-}
-
-/// Controls in a row that's pressed itself, or in a text that's selected: a press on them is theirs.
-fn apart(element: impl IntoElement) -> gpui::Div {
-    div().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(element)
 }
 
 impl BotsView {
@@ -229,7 +220,6 @@ impl BotsView {
     fn note_editor(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(draft) = self.memory_draft() else { return div().into_any_element() };
         let c = cx.theme().colors.clone();
-        let framed = || div().mx(-FRAME).max_w(READING_WIDTH + FRAME * 2.);
         apart(
             div()
                 .id("bot-memory-editor")

@@ -1,0 +1,82 @@
+//! Job: what the bot takes care of, as a page to read, and the field it's changed in.
+use super::*;
+use crate::bots::job::JobBody;
+use kuvo_ui::markdown::{Markdown, Selectable};
+
+impl BotsView {
+    pub(super) fn job(&self, body: JobBody, cx: &mut Context<Self>) -> AnyElement {
+        let error = self.job_error().map(|error| {
+            div().debug_selector(|| "bot-edit-error".into()).child(Notice::said(format!("bot-edit-error-{error}"), NoticeTone::Error, error.to_owned()))
+        });
+        let body = match body {
+            JobBody::None => self.no_job(cx),
+            JobBody::Read(_) => div()
+                .debug_selector(|| "bot-job-text".into())
+                .max_w(READING_WIDTH)
+                .child(Markdown::from_blocks("bot-job", self.overview.job.blocks.clone()).wrap_code().selectable(Selectable::new(self.selection.clone(), "job", &[])))
+                .into_any_element(),
+            JobBody::Editing => self.job_editor(cx),
+        };
+        div().pt(space::S5).flex().flex_col().gap(space::S3).children(error).child(body).into_any_element()
+    }
+
+    fn no_job(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(bot) = self.bot() else { return div().into_any_element() };
+        let empty = Empty::new("job-empty", "No job yet")
+            .then(format!("Say what {} takes care of, what it may do by itself, and what it should ask you first. You can also just tell it in chat.", bot.name))
+            .page();
+        if !self.can_edit_job() {
+            return empty.into_any_element();
+        }
+        let label = if self.job_changed() { "Continue Writing" } else { "Write the Job" };
+        empty.action(Button::new("bot-job-write", label).on_click(cx.listener(|this, _, _, cx| this.edit_job(cx)))).into_any_element()
+    }
+
+    fn job_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+        apart(
+            div()
+                .id("bot-job-editor")
+                .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        this.save_job(cx);
+                    } else {
+                        focus_by_tab(event, window, cx);
+                    }
+                }))
+                .child(framed().child(kuvo_ui::TextInput::new(&self.details).selector("bot-job-details").multi_line(4))),
+        )
+        .into_any_element()
+    }
+
+    /// The tab line's end: how the job stands, and what can be done with it.
+    pub(super) fn job_end(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let end = div().flex().items_center().gap(space::S2);
+        if self.overview.job.editing {
+            let saving = self.job_saving();
+            let held = self.read_only() || !self.job_changed() || self.bot().is_none_or(|bot| self.change_pending(&bot.id));
+            return Some(
+                end.child(Button::new("bot-job-cancel", "Cancel").ghost().size(ButtonSize::Small).disabled(saving).on_click(cx.listener(|this, _, _, cx| this.cancel_job(cx))))
+                    .child(
+                        Button::new("bot-job-save", "Save")
+                            .primary()
+                            .size(ButtonSize::Small)
+                            .loading(saving)
+                            .disabled(!saving && held)
+                            .on_click(cx.listener(|this, _, _, cx| this.save_job(cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if self.job_body() == JobBody::None || !self.can_edit_job() {
+            return None;
+        }
+        let draft = self.job_changed();
+        let said = draft.then(|| {
+            div().debug_selector(|| "bot-job-said".into()).text_ui(TypeSize::Small).text_color(cx.theme().colors.text_faint).child("Unsaved changes")
+        });
+        let edit = Button::new("bot-job-edit", if draft { "Continue" } else { "Edit" }).outlined().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.edit_job(cx)));
+        Some(end.children(said).child(edit).into_any_element())
+    }
+}

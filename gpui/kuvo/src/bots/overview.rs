@@ -24,6 +24,7 @@ pub(super) struct Overview {
     /// Each bot's notes, as last read.
     pub notes: HashMap<(String, String), memory::Kept>,
     pub memory: memory::MemoryView,
+    pub job: job::JobView,
 }
 
 impl BotsView {
@@ -181,8 +182,9 @@ impl BotsView {
     }
 
     pub(super) fn pick_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        self.queue_profile(&ProfileField::ALL, false, cx);
+        self.queue_profile(&ProfileField::INLINE, false, cx);
         self.leave_note(cx);
+        self.leave_job();
         self.selection.clear();
         self.overview.confirm = None;
         if self.overview.tab != tab {
@@ -301,7 +303,7 @@ impl BotsView {
                     last: true,
                 });
             }
-            Tab::Job => items.push(Item::Job),
+            Tab::Job => items.push(Item::Job(self.job_body())),
             Tab::Memory => items.extend(self.memory_items(cx)),
             Tab::Work => {
                 if let Some(page) = self.snapshot() {

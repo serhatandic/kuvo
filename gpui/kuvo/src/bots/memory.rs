@@ -232,6 +232,8 @@ impl MemoryDraft {
 pub(super) enum Undone {
     /// Words let go of: with the note they were for, where the bot removed that.
     Draft { key: FileKey, draft: Box<MemoryDraft>, row: Option<(usize, Note)> },
+    /// What was written of the job.
+    Job(String),
 }
 
 /// What was just done, over the page's foot.
@@ -503,8 +505,8 @@ impl BotsView {
         {
             self.overview.memory.open = vec![only.file.clone()];
         }
-        let open: Vec<String> = self.reading_notes().map(|(file, _)| file.to_owned()).collect();
-        self.selection.set_rows(open.iter().map(String::as_str));
+        let read: Vec<String> = self.read_texts().map(|(row, _)| row.to_owned()).collect();
+        self.selection.set_rows(read.iter().map(String::as_str));
     }
 
     /// The open notes whose words are shown to read, in the page's order.
@@ -513,6 +515,12 @@ impl BotsView {
         let shown = self.overview.tab == overview::Tab::Memory;
         self.kept_notes().filter(|_| shown).into_iter().flat_map(|kept| kept.notes.iter().filter_map(|note| Some((note.file.as_str(), kept.texts.get(&note.file)?))))
             .filter(|(file, _)| memory.open.iter().any(|open| open == file) && memory.editing.as_deref() != Some(file))
+    }
+
+    /// The texts on the page, by their rows: the job, or the open notes.
+    fn read_texts(&self) -> impl Iterator<Item = (&str, &[Block])> {
+        let job = (self.overview.tab == overview::Tab::Job && !self.overview.job.editing).then(|| ("job", &*self.overview.job.blocks));
+        job.into_iter().chain(self.reading_notes().map(|(file, text)| (file, &*text.blocks)))
     }
 
     pub fn toggle_note(&mut self, file: &str, cx: &mut Context<Self>) {
@@ -917,18 +925,19 @@ impl BotsView {
                 self.overview.tab = overview::Tab::Memory;
                 self.start_editing(&key, cx);
             }
+            Undone::Job(text) => self.job_again(text, cx),
         }
     }
 
     // MARK: Selecting
 
-    /// The open notes' text, as it's copied.
-    fn note_units(&self) -> Vec<(String, Vec<Unit>)> {
-        self.reading_notes().map(|(file, text)| (file.to_owned(), markdown::block_units(&text.blocks, &[]))).collect()
+    /// The page's texts, as they're copied.
+    fn text_units(&self) -> Vec<(String, Vec<Unit>)> {
+        self.read_texts().map(|(row, blocks)| (row.to_owned(), markdown::block_units(blocks, &[]))).collect()
     }
 
     fn copied(&self) -> String {
-        self.selection.clipboard_text(&self.note_units(), |(file, _)| file, |(_, units)| units.clone())
+        self.selection.clipboard_text(&self.text_units(), |(file, _)| file, |(_, units)| units.clone())
     }
 }
 
@@ -942,7 +951,7 @@ impl crate::composer::dock::Transcript for BotsView {
     }
 
     fn select_all(&mut self, _: &selection::SelectAll, _: &mut gpui::Window, cx: &mut Context<Self>) {
-        let open = self.note_units();
+        let open = self.text_units();
         if let (Some((first, _)), Some((last, _))) = (open.first(), open.last()) {
             self.selection.select_all(first, last);
             cx.notify();

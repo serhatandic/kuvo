@@ -1,5 +1,6 @@
 //! Draw the bot profile, its settings and sessions, New Bot, and the pickers and confirmation sheets.
 
+mod job;
 mod overview;
 mod memory;
 
@@ -28,6 +29,10 @@ use crate::areas::bot_face;
 const PAGE_WIDTH: f32 = 720.;
 /// Room over the tab line, which goes as it reaches the page's top.
 pub(super) const OVER_TABS: gpui::Pixels = space::S3;
+/// As wide as a note's text and the job's get.
+const READING_WIDTH: gpui::Pixels = px(640.);
+/// How far a field's frame reaches past its words, so that they stay where they were read.
+const FRAME: gpui::Pixels = px(13.);
 /// The widest a row's value is drawn before it gives way.
 const VALUE_WIDTH: f32 = 300.;
 const ELSEWHERE_AVATAR_SIZE: f32 = 96.;
@@ -57,14 +62,24 @@ fn column(body: impl IntoElement) -> gpui::Div {
     div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body))
 }
 
+/// Around a field whose words were just read in the same place.
+fn framed() -> gpui::Div {
+    div().mx(-FRAME).max_w(READING_WIDTH + FRAME * 2.)
+}
+
+/// Controls in a row that's pressed itself, or in a text that's selected: a press on them is theirs.
+fn apart(element: impl IntoElement) -> gpui::Div {
+    div().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(element)
+}
+
 impl BotsView {
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         let body: AnyElement = match item {
             Item::Title(title) => div().pt(space::S8).pb(space::S2).text_ui(TypeSize::Title).medium().text_color(c.text).child(title).into_any_element(),
-            Item::Profile | Item::Job => div().pt(space::S5)
-                .child(self.profile_fields(None, matches!(item, Item::Job), cx)).into_any_element(),
+            Item::Profile => div().pt(space::S5).child(self.profile_fields(None, cx)).into_any_element(),
+            Item::Job(body) => self.job(body, cx),
             Item::Away(line) => div()
                 .debug_selector(|| "bot-offline-line".into())
                 .pt(space::S4)
@@ -93,7 +108,7 @@ impl BotsView {
                 .flex()
                 .flex_col()
                 .gap(space::S4)
-                .when(editable, |d| d.child(self.profile_fields(Some(self.avatar(&key, look.as_ref(), true, px(ELSEWHERE_AVATAR_SIZE), cx)), false, cx)))
+                .when(editable, |d| d.child(self.profile_fields(Some(self.avatar(&key, look.as_ref(), true, px(ELSEWHERE_AVATAR_SIZE), cx)), cx)))
                 .when(!editable, |d| d
                     .child(div().flex().justify_center().child(self.avatar(&key, look.as_ref(), false, px(ELSEWHERE_AVATAR_SIZE), cx)))
                     .child(div().text_ui(TypeSize::Title).medium().child(name)))
@@ -156,49 +171,30 @@ impl BotsView {
     }
 
     fn focused_profile_field(&self, window: &Window, cx: &App) -> Option<ProfileField> {
-        ProfileField::ALL.into_iter().find(|&field| self.profile_field(field).focus_handle(cx).is_focused(window))
+        ProfileField::INLINE.into_iter().find(|&field| self.profile_field(field).focus_handle(cx).is_focused(window))
     }
 
-    fn profile_fields(&self, avatar: Option<AnyElement>, job: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn profile_fields(&self, avatar: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let field = |label, key: &'static str, input: &gpui::Entity<kuvo_ui::TextField>, lines: Option<usize>| {
-            let input = kuvo_ui::TextInput::new(input).selector(key);
+        let field = |label, key: &'static str, input: &gpui::Entity<kuvo_ui::TextField>| {
             div().flex().flex_col().gap(PROFILE_LABEL_GAP)
                 .child(div().debug_selector(move || format!("{key}-label")).text_ui(TypeSize::Small).text_color(c.text_muted).child(label))
-                .child(match lines {
-                    Some(lines) => input.multi_line(lines),
-                    None => input,
-                })
+                .child(kuvo_ui::TextInput::new(input).selector(key))
         };
-        let errors = self.profile_errors(job).map(str::to_owned).collect::<Vec<_>>();
+        let errors = self.profile_errors().map(str::to_owned).collect::<Vec<_>>();
         let body: AnyElement = match avatar {
             Some(avatar) => div().flex().items_center().gap(space::S4)
                 .child(div().flex_none().child(avatar))
-                .child(div().flex_1().min_w_0().child(field("Name", "bot-name-field", &self.name, None)))
+                .child(div().flex_1().min_w_0().child(field("Name", "bot-name-field", &self.name)))
                 .into_any_element(),
-            None => {
-                let rows = if job {
-                    vec![("bot-profile-job", field("Job", "bot-job-details", &self.details, Some(2)))]
-                } else {
-                    vec![
-                        ("bot-profile-name", field("Name", "bot-name-field", &self.name, None)),
-                        ("bot-profile-description", field("Description", "bot-job-line", &self.line, None)),
-                    ]
-                };
-                let count = rows.len();
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .children(rows.into_iter().enumerate().map(|(ix, (row_key, body))| {
-                        ListRow::new(SharedString::from(row_key), "")
-                            .selector(row_key)
-                            .body(body)
-                            .in_card(ix == 0, ix + 1 == count)
-                    }))
-                    .into_any_element()
-            }
+            None => div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(ListRow::new("bot-profile-name", "").selector("bot-profile-name").body(field("Name", "bot-name-field", &self.name)).in_card(true, false))
+                .child(ListRow::new("bot-profile-description", "").selector("bot-profile-description").body(field("Description", "bot-job-line", &self.line)).in_card(false, true))
+                .into_any_element(),
         };
         div()
             .id("bot-profile-fields")
@@ -217,12 +213,6 @@ impl BotsView {
                     if let Some(field) = focused && focused != this.focused_profile_field(window, cx) {
                         this.queue_profile(&[field], false, cx);
                     }
-                } else if event.keystroke.key == "enter" && event.keystroke.modifiers.platform
-                    && focused == Some(ProfileField::Instructions)
-                {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    this.queue_profile(&[ProfileField::Instructions], true, cx);
                 }
             }))
             .child(body)
@@ -765,7 +755,7 @@ impl Render for BotsView {
         }
         if !self.watching_profile_focus {
             self.watching_profile_focus = true;
-            for field in ProfileField::ALL {
+            for field in ProfileField::INLINE {
                 let focus = self.profile_field(field).focus_handle(cx);
                 self._subscriptions.push(cx.on_blur(&focus, window, move |this, _, cx| {
                     this.queue_profile(&[field], false, cx);
@@ -800,10 +790,10 @@ impl Render for BotsView {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
             None => {
                 let items = list(self.list.clone(), cx.processor(|this, ix, _, cx| this.item(ix, cx))).size_full();
-                if self.overview.tab == super::overview::Tab::Memory && self.items.contains(&Item::Tabs) {
-                    // Its open notes are selected in and copied from, as a conversation is.
+                if matches!(self.overview.tab, super::overview::Tab::Memory | super::overview::Tab::Job) && self.items.contains(&Item::Tabs) {
+                    // Its job and its open notes are selected in and copied from, as a conversation is.
                     let (selection, focus, scroller) = (self.selection.clone(), self.text_focus.clone(), self.list.clone());
-                    crate::composer::dock::transcript("bot-notes-menu", &selection, &focus, items, move |by| scroller.scroll_by(by), cx)
+                    crate::composer::dock::transcript("bot-text-menu", &selection, &focus, items, move |by| scroller.scroll_by(by), cx)
                 } else {
                     items.into_any_element()
                 }

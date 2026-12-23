@@ -106,6 +106,10 @@ impl BotsView {
 
     /// The page's views, on a line that stays at its top as they're read.
     pub(super) fn tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let end = match self.overview.tab {
+            Tab::Job => self.job_end(cx),
+            _ => None,
+        };
         let tabs = [
             (Tab::Work, "bot-tab-work", "Work"),
             (Tab::Job, "bot-tab-job", "Job"),
@@ -123,9 +127,11 @@ impl BotsView {
             .h(tab_line())
             .flex()
             .items_end()
+            .justify_between()
             .border_b_1()
             .border_color(cx.theme().colors.border)
             .child(kuvo_ui::UnderlineTabs::new("bot-tabs").on_rule().tabs(tabs))
+            .children(end.map(|end| div().h_full().flex().items_center().child(end)))
     }
 
     /// Whether the tab line reached the page's top, and stays there over what's read.

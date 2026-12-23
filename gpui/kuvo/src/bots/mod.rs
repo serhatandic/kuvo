@@ -13,6 +13,7 @@ mod new;
 mod page;
 mod overview;
 mod memory;
+mod job;
 
 use std::collections::HashMap;
 
@@ -171,7 +172,7 @@ enum Item {
     /// One quiet clock line near the top while its computer is away, with the last copy shown.
     Away(String),
     Heading(String, String, Option<String>),
-    Job,
+    Job(job::JobBody),
     NotesHeading { always: bool, count: usize },
     MemoryNote { note: Box<kuvo_box::bot_memory::Note>, open: bool, editing: bool, draft: bool },
     /// What's under an open note's title.
@@ -236,6 +237,8 @@ enum ProfileField {
 
 impl ProfileField {
     const ALL: [Self; 3] = [Self::Name, Self::Job, Self::Instructions];
+    /// Those saved as they're left. (The job has its own Save.)
+    const INLINE: [Self; 2] = [Self::Name, Self::Job];
 
     // Like an inline message edit, a bot field can intentionally be cleared.
     // Each field has its own slot so one save can't retire another draft.
@@ -272,7 +275,8 @@ impl ProfileField {
         let waiting = held.as_ref().is_some_and(|hold| hold.text == edit.words);
         FieldDraft {
             text: edit.words, held, generation: 1, clean_generation: u64::from(waiting),
-            error: (!waiting).then(|| self.unsaved(1)),
+            // (The job says so in its own place.)
+            error: (!waiting && self != Self::Instructions).then(|| self.unsaved(1)),
             ..Default::default()
         }
     }
@@ -444,8 +448,8 @@ impl BotsView {
             TextField::new(cx)
                 .in_frame()
                 .tab_stop()
-                .multi_line(2, 10)
-                .markdown()
+                .multi_line(4, 24)
+                .markdown_source()
                 .submits_on_enter(false)
                 .placeholder("What to do, when to do it, and what to report")
         });
@@ -465,7 +469,7 @@ impl BotsView {
         let subscriptions = vec![
             cx.subscribe(&name, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.profile_key(ProfileField::Name, event, cx)),
             cx.subscribe(&line, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.profile_key(ProfileField::Job, event, cx)),
-            cx.subscribe(&details, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.profile_key(ProfileField::Instructions, event, cx)),
+            cx.subscribe(&details, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.job_key(event, cx)),
             cx.subscribe(&personality_name, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.editor_key(event, cx)),
             cx.subscribe(&personality_description, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.editor_key(event, cx)),
             cx.subscribe(&new_name, |this: &mut BotsView, _, event: &TextFieldEvent, cx| match event {
@@ -675,12 +679,11 @@ impl BotsView {
             _ => Shown::Nothing,
         };
         if self.shown != shown {
-            self.queue_profile(&ProfileField::ALL, false, cx);
+            self.queue_profile(&ProfileField::INLINE, false, cx);
             self.leave_note(cx);
             self.toasted = None;
             self.selection.clear();
             self.profile_shown = None;
-            self.details.update(cx, |field, cx| field.set_preview(false, cx));
             if let Some(editor) = &self.editor {
                 self.disable_editor_fields(editor, false, cx);
                 self.wants_focus = None;
@@ -944,6 +947,7 @@ impl BotsView {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.keep_unsent_drafts();
         self.sync_profile(cx);
+        self.sync_job();
         self.sync_memory(cx);
         let items = match self.shown.clone() {
             Shown::Nothing => self.nothing_items(),
@@ -1659,8 +1663,8 @@ impl BotsView {
 
     fn draw_profile_fields(&self, cx: &mut Context<Self>) {
         let Some(draft) = self.profile_shown.as_ref().and_then(|id| self.profiles.get(id)) else { return };
-        let read_only = self.read_only();
         for (field, state) in ProfileField::ALL.into_iter().zip(draft) {
+            let read_only = self.read_only() || (field == ProfileField::Instructions && self.job_saving());
             let input = self.profile_field(field);
             if input.read(cx).text() != state.text {
                 input.update(cx, |input, cx| {
@@ -1677,47 +1681,49 @@ impl BotsView {
         }
     }
 
-    fn profile_errors(&self, job: bool) -> impl Iterator<Item = &str> {
-        self.profile_shown.as_ref().and_then(|id| self.profiles.get(id)).into_iter().flatten()
-            .zip(ProfileField::ALL)
-            .filter(move |(_, key)| (*key == ProfileField::Instructions) == job)
-            .filter_map(|(field, _)| field.error.as_ref().map(|error| error.message.as_str()))
+    fn profile_errors(&self) -> impl Iterator<Item = &str> {
+        let fields = self.profile_shown.as_ref().and_then(|id| self.profiles.get(id));
+        fields.into_iter().flat_map(|fields| ProfileField::INLINE.map(|key| &fields[key as usize]))
+            .filter_map(|field| field.error.as_ref().map(|error| error.message.as_str()))
     }
 
     fn profile_key(&mut self, field: ProfileField, event: &TextFieldEvent, cx: &mut Context<Self>) {
         match event {
             TextFieldEvent::Changed => self.capture_profile(cx),
             TextFieldEvent::Submit(_) => self.queue_profile(&[field], true, cx),
-            TextFieldEvent::Cancel => {
-                // Escape goes back to what's on its way, held or saved, and sends nothing. A
-                // read-only field, one under a sheet, or one whose baseline isn't known is left as it is.
-                if self.read_only() || self.sheet().is_some() {
-                    return;
-                }
-                self.capture_profile(cx);
-                let Some(id) = self.profile_shown.clone() else { return };
-                let Some(draft) = self.profiles.get_mut(&id).map(|draft| &mut draft[field as usize]) else { return };
-                let Some(baseline) = draft.baseline().map(str::to_owned) else { return };
-                draft.generation += 1;
-                if let Some(pending) = &mut draft.pending {
-                    pending.generation = draft.generation;
-                } else {
-                    draft.clean_generation = draft.generation;
-                }
-                draft.text = baseline;
-                draft.queued = None;
-                draft.error = None;
-                // Words on their way or held for the bot's computer keep their slot.
-                let keep = draft.pending.is_some() || draft.held.is_some();
-                field.slot(&id).keep(keep.then(|| Written { words: draft.text.clone(), ..Default::default() }), cx);
-                self.draw_profile_fields(cx);
-                cx.notify();
-            }
+            TextFieldEvent::Cancel => self.field_back(field, cx),
         }
     }
 
+    /// Goes back to what's on its way, held or saved, and sends nothing. A read-only field, one
+    /// under a sheet, or one whose baseline isn't known is left as it is.
+    fn field_back(&mut self, field: ProfileField, cx: &mut Context<Self>) {
+        if self.read_only() || self.sheet().is_some() {
+            return;
+        }
+        self.capture_profile(cx);
+        let Some(id) = self.profile_shown.clone() else { return };
+        let Some(draft) = self.profiles.get_mut(&id).map(|draft| &mut draft[field as usize]) else { return };
+        let Some(baseline) = draft.baseline().map(str::to_owned) else { return };
+        draft.generation += 1;
+        if let Some(pending) = &mut draft.pending {
+            pending.generation = draft.generation;
+        } else {
+            draft.clean_generation = draft.generation;
+        }
+        draft.text = baseline;
+        draft.queued = None;
+        draft.error = None;
+        // Words on their way or held for the bot's computer keep their slot.
+        let keep = draft.pending.is_some() || draft.held.is_some();
+        field.slot(&id).keep(keep.then(|| Written { words: draft.text.clone(), ..Default::default() }), cx);
+        self.draw_profile_fields(cx);
+        cx.notify();
+    }
+
     fn save_profile(&mut self, cx: &mut Context<Self>) {
-        self.queue_profile(&ProfileField::ALL, true, cx);
+        self.queue_profile(&ProfileField::INLINE, true, cx);
+        self.save_job(cx);
     }
 
     fn queue_profile(&mut self, fields: &[ProfileField], retry_failed: bool, cx: &mut Context<Self>) {
@@ -1762,8 +1768,8 @@ impl BotsView {
                 });
             }
         }
-        self.draw_profile_fields(cx);
         self.drain_profile(&id, cx);
+        self.draw_profile_fields(cx);
         cx.notify();
     }
 
@@ -1880,6 +1886,9 @@ impl BotsView {
             }
             if this.profile_shown.as_deref() == Some(&id) {
                 this.draw_profile_fields(cx);
+                if field == ProfileField::Instructions && this.overview.job.editing && outcome.is_ok() && !this.job_changed() {
+                    this.end_job(cx);
+                }
             }
             match outcome {
                 // A peer's hold does not belong to the local computer's list.
