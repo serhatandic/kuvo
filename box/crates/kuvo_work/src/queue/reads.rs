@@ -105,7 +105,7 @@ impl Reads {
         }
     }
 
-    fn detail(&self, item: &Item, all: &[Item]) -> Result<Value, super::store::Error> {
+    fn detail(&self, item: &Item, all: &[Arc<Item>]) -> Result<Value, super::store::Error> {
         let sessions = Sessions::read(&self.sessions);
         let far = told::items_elsewhere(&self.store, all, &self.peers.view(), "all", &sessions, &[], self.peers.now())?;
         let answer = view::detail(
@@ -169,8 +169,8 @@ impl Reads {
                 return Ok(None);
             };
             let mut all = here.store.items()?;
-            if let Some(at) = here.refs.find(&all, &reference).and_then(|item| all.iter().position(|each| std::ptr::eq(each, item))) {
-                mentions::recover(&here.refs.mentions, &mut all, at);
+            if let Some(at) = here.refs.find(&all, &reference).and_then(|item| all.iter().position(|each| std::ptr::eq(&**each, item))) {
+                mentions::recover(&here.refs.mentions, &mut Arc::make_mut(&mut all)[..], at);
                 return Ok(Some(here.detail(&all[at], &all)?));
             }
             Ok(here.summary(&all, &reference, client)?.map(|item| json!({"item":item})))
@@ -181,7 +181,7 @@ impl Reads {
 
     /// An item only another computer's last summary shows, as it shows it: what only that computer
     /// keeps is read once it has sent its items to the main.
-    fn summary(&self, all: &[Item], reference: &Reference<'_>, deleted: bool) -> Result<Option<Value>, super::store::Error> {
+    fn summary(&self, all: &[Arc<Item>], reference: &Reference<'_>, deleted: bool) -> Result<Option<Value>, super::store::Error> {
         let view = self.peers.view();
         let far = told::items_elsewhere(&self.store, all, &view, "all", &Sessions::default(), &[], self.peers.now())?;
         let found = far

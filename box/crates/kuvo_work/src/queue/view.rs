@@ -14,7 +14,10 @@ use kuvo_peers::setup_lists::View;
 use kuvo_setup::{QueueLabel as Label, QueueSetup};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 pub(super) mod worded;
 mod history;
@@ -835,7 +838,7 @@ pub(super) fn mutation(item: &Item, assignees: &Assignees) -> Value {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn detail(
     item: &Item,
-    all: &[Item],
+    all: &[Arc<Item>],
     far: &[Value],
     references: &References,
     seen: &Seen,
@@ -897,7 +900,7 @@ fn finish(can_close: bool, status: &str) -> Option<Value> {
 
 /// An item's history in words, with its comments, as its page lists it (#5622): another item it
 /// names by its `#n` (else its title), as its links or this queue know it.
-pub(super) fn activity(row: &Value, all: &[Item], labels: &[Label], today: Date) -> Value {
+pub(super) fn activity(row: &Value, all: &[Arc<Item>], labels: &[Label], today: Date) -> Value {
     let named = |id: &str| {
         let named = |number: Option<f64>, title: &str| number.map_or_else(|| title.to_owned(), |number| format!("#{number}"));
         row["itemRelations"].as_array().into_iter().flatten().find(|relation| relation["id"] == id)
@@ -958,7 +961,7 @@ fn ref_summary(row: &Value) -> Value {
 }
 
 pub(super) fn references<'a>(
-    items: &[Item],
+    items: &[Arc<Item>],
     far: &[Value],
     parser: &References,
     seen: &Seen,

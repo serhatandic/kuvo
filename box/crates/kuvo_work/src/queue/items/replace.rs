@@ -28,7 +28,7 @@ impl Writer {
     pub(super) fn edit_existing<T>(
         &self,
         prepare: bool,
-        mut edit: impl FnMut(&[Item], Option<&mut Changes>) -> Result<T, Refusal>,
+        mut edit: impl FnMut(&[Arc<Item>], Option<&mut Changes>) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
         let role = self.copies.role();
         self.expire_deleted(kuvo_store::now_ms())?;
@@ -46,67 +46,30 @@ impl Writer {
             if self.copies.role() != role {
                 return Err(storage_refusal(Error::Busy));
             }
-            let preparing = crate::queue::memory::sequence();
             let all = self.before_write()?;
             let mut changes = Changes::default();
             let answer = edit(&all, Some(&mut changes))?;
             let batch =
                 Replacements::prepare(&self.store, &all, changes.0).map_err(storage_refusal)?;
-            // The common path verifies the directory under the lock. A
-            // writer that raced this preparation invalidates the plan.
-            let _guard = match self
-                .try_edit_lock(&all, preparing, by)
-                .map_err(storage_refusal)?
+            // Another writer, or an edit made outside, since the snapshot: plan from what's there now.
+            let _guard = lock()?;
+            let current = self.strict_items(kuvo_store::now_ms())?;
+            if !Arc::ptr_eq(&all, &current)
+                || self.store.own_ids_unique() != Some(true)
             {
-                Some(guard) => guard,
-                None => {
-                    // Legacy layouts, coarse clocks, interrupted transactions
-                    // and duplicate IDs use the ordinary recovery path.
-                    let guard = lock()?;
-                    let current = self.strict_items(kuvo_store::now_ms())?;
-                    if !Arc::ptr_eq(&all, &current) || self.store.own_ids_unique() != Some(true) {
-                        continue;
-                    }
-                    guard
-                }
-            };
+                continue;
+            }
             if self.copies.role() != role {
                 return Err(storage_refusal(Error::Busy));
             }
             if let Some(owner) = batch.patches.keys().next() {
                 self.admit(owner)?;
             }
-            batch.commit(&self.store).map_err(storage_refusal)?;
-            return Ok(answer);
+            match batch.commit(&self.store) {
+                Ok(()) => return Ok(answer),
+                Err(Error::Busy) => {}
+                Err(error) => return Err(storage_refusal(error)),
+            }
         }
-    }
-
-    fn try_edit_lock(
-        &self,
-        all: &Arc<Vec<Item>>,
-        preparing: u64,
-        by: &'static std::panic::Location<'static>,
-    ) -> Result<Option<QueueLock>, Error> {
-        let Some(version) = self.store.edit_version(all) else {
-            return Ok(None);
-        };
-        let root = &self.store.root;
-        let guard =
-            QueueLock::take_by(root, Duration::from_secs(3), by, preparing).map_err(|error| {
-                if error.kind() == io::ErrorKind::WouldBlock {
-                    Error::Busy
-                } else {
-                    error.into()
-                }
-            })?;
-        migration::current(root)?;
-        if moved_path(&self.store).try_exists()?
-            || crate::queue::copies::files::transition_pending(&self.store)?
-            || !migration::items_ready(root)?
-            || !crate::queue::memory::confirm(&root.join("queues"), version, preparing)?
-        {
-            return Ok(None);
-        }
-        Ok(Some(guard))
     }
 }

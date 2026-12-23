@@ -3,11 +3,11 @@
 
 pub(in crate::queue) mod pending;
 
-use crate::queue::store::{self, Error, Item, Store};
+use crate::queue::store::{self, Error, Item, Items, Store};
 use kuvo_store::format::{Fields, ObjectFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, sync::Arc};
 
 const ENTRY: ObjectFormat = ObjectFormat::additive("Work Queue change waiting for the main");
 /// The fields a waiting change shows before the main takes it.
@@ -164,7 +164,7 @@ pub fn remove(store: &Store, id: &str) -> Result<(), Error> {
 
 /// The waiting changes shown on the items they change, and the items they make, each marked as
 /// waiting for the main (`waitingFor`).
-pub fn overlay(store: &Store, items: &mut Vec<Item>) -> Result<(), Error> {
+pub fn overlay(store: &Store, items: &mut Items) -> Result<(), Error> {
     let mut pending = std::collections::HashSet::new();
     let mut accepted_ids = std::collections::HashMap::<String, String>::new();
     for entry in entries(store)? {
@@ -254,6 +254,7 @@ pub fn overlay(store: &Store, items: &mut Vec<Item>) -> Result<(), Error> {
         };
         item.on_main = on_main;
         item.waiting = true;
+        let (items, item) = (Arc::make_mut(items), Arc::new(item));
         match index {
             Some(index) => items[index] = item,
             None => items.push(item),
@@ -307,7 +308,7 @@ mod tests {
         let stamp = json!({"at":1,"by":{"user":true}});
         let id = format!("wqi_{}", "a".repeat(20));
         let kept = json!({"id":id,"title":"Kept","status":"todo","number":7,"created":stamp,"updated":stamp});
-        let mut items = vec![Item::read("usr_you", &kept).unwrap()];
+        let mut items = Arc::new(vec![Arc::new(Item::read("usr_you", &kept).unwrap())]);
         let by = json!({"session":"ses_agent","name":"Agent"});
         let fields: Fields = serde_json::from_value(json!({"status":"done"})).unwrap();
         stage(&store, &Waiting { id: new_id(5).unwrap(), at: 5, act: json!({}), session: Some("ses_agent".into()),

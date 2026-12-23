@@ -1139,9 +1139,6 @@ mod tests {
 #[cfg(test)]
 mod group_chat_tests {
     use super::*;
-    use kuvo_peers::{
-        devices::Devices, session::ComputerKind, setup_lists::{ResidentPeers, system_clock},
-    };
 
     // A real standalone queue. Replay after losing the acknowledgement
     // must leave one ordinary note, without linking or starting any work.
@@ -1149,19 +1146,7 @@ mod group_chat_tests {
     async fn group_chat_note_replay_preserves_the_item() {
         let folder = tempfile::tempdir().unwrap();
         let home = folder.path();
-        let setup = kuvo_setup::SetupRuntime::prepare(home, "Test".into(), false, None)
-            .await.unwrap().start_resident(None).unwrap();
-        let bootstrap = Devices::load(home, "Test".into(), ComputerKind::Machine).await.unwrap();
-        let peers = ResidentPeers::start(home, bootstrap.roster, None, None, Arc::new(system_clock)).await.unwrap();
-        let accepted = setup.handle();
-        let owners = ownership::Handle::new(peers.reader(), None, bootstrap.devices, move || accepted.ownership_state());
-        let memory = kuvo_peers::memory_read::Handle::new(peers.reader(), None, || None);
-        let mut registry = Registry::new();
-        let engine = Engine::new(home.to_owned(), Default::default()).unwrap();
-        let sessions = engine.register(&mut registry);
-        let queue = crate::queue::register(&mut registry, home, sessions, engine, setup.handle(),
-            crate::queue::Network { peers: peers.reader(), relay: None, owners, memory }).await.unwrap();
-        queue.load(Default::default()).await.unwrap();
+        let (queue, _kept) = super::super::outside_edits::standing(home).await;
         let link = queue.start_link();
         let writer = &link.0;
         let caller = ActiveTool {

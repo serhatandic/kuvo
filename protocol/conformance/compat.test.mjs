@@ -442,6 +442,14 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       format: 1, install: "a".repeat(32), key: "b".repeat(32), draft: { message: "Unsent feedback" },
     }));
     write(path.join(home, "run/tray.json"), JSON.stringify({ version: 1, enabled: false }));
+    // The resident wrote these for ses_golden. Renew the timestamps in the private
+    // copy so the proposal is still waiting (three days) and Undo is live (30 days).
+    const [pending, undo] = ["prp_h4bVZXbVg45T.json", "und_Pp7DK4HyGjUX.json"].map(file => {
+      const record = readJSON(new URL(`./compat/fixtures/proposals/${file}`, import.meta.url));
+      record.at = Date.now();
+      write(path.join(home, "run/proposals", file), JSON.stringify(record, null, 2), { mode: 0o600 });
+      return record;
+    });
     write(path.join(home, "group_chats/group_chat_wait/group_chat.json"),
       readFileSync(new URL("../../box/crates/kuvo_work/tests/group_chats/waiting.json", import.meta.url)));
     write(path.join(home, "group_chats/peer/future.json"), JSON.stringify({ kuvo: 2, future: "delivery" }));
@@ -492,6 +500,11 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     assert.equal(item.title, "Keep this item");
     assert.equal(item.number, 1);
     assert.deepEqual((await get("kuvo/bots")).bots.map(bot => bot.name), ["Golden Bot"]);
+    const { asks, undos } = await get("kuvo/sessions/ses_golden/asks");
+    const card = asks.find(ask => ask.id === pending.id);
+    assert.equal(card?.proposal?.kind, pending.kind);
+    assert.equal(card.title, pending.title);
+    assert.deepEqual(undos, [{ id: undo.id }]);
     assert.notEqual(server.pid, 2147483647);
     const agents = readJSON(path.join(home, "run/agents.json"));
     assert.ok(Array.isArray(agents.agents), "the resident publishes the agents directory");
@@ -515,8 +528,11 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     assert.match(notice.id, /^msg_[A-Za-z0-9_-]+$/);
     assert.notEqual(notice.id, queueBefore.ses_golden.waiting[0].id);
     assert.ok(Number.isSafeInteger(notice.at) && notice.at >= sessionBefore.time.activity && notice.at <= Date.now());
+    // Rewriting the beta queue carries the person's pause into the current owner field.
+    const { userPaused, ...paused } = queueBefore.ses_golden;
+    assert.equal(userPaused, true);
     assert.deepEqual(afterQueue, { ...queueBefore, ses_golden: {
-      ...queueBefore.ses_golden, waiting: [...queueBefore.ses_golden.waiting, {
+      ...paused, heldBy: "person", waiting: [...paused.waiting, {
         id: notice.id,
         text: "[Not delivered] Your message to that chat on another computer wasn't delivered. It couldn't get there in two days of trying.",
         from: "Your other computers", at: notice.at,

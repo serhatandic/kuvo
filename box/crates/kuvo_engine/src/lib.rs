@@ -16,6 +16,7 @@ mod ended_sign_ins;
 mod legacy_sign_ins;
 mod external_asks;
 pub mod group_turn;
+pub mod mask;
 mod launch;
 mod led_session;
 mod lifetime;
@@ -88,7 +89,7 @@ pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, CapInForce, CatalogRead, EarlyVersion, ModelAccount, PlanAccount, PlanCap,
     PlanMeter, PlanReading,
 };
-pub use conversation::activity::{ActivityChanges, EVENT as ACTIVITY_CHANGED};
+pub use conversation::activity::{ActivityChanges, GroupActivity, EVENT as ACTIVITY_CHANGED};
 pub use agent_sessions::{
     AgentAsk, AgentCall, AgentDecided, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,

@@ -165,16 +165,10 @@ impl Lookup {
     }
 }
 
-/// The sessions whose pull request is merged.
-fn merged(ctx: &Context) -> BTreeSet<String> {
-    let catalog = ctx.settings.sessions.catalog();
-    catalog.rows().filter(|(_, row)| row.fact("pull").is_some_and(|pull| pull["state"] == "merged")).map(|(id, _)| id.to_owned()).collect()
-}
-
 /// Worktrees by how they stand, with their sizes as last measured, and what putting away is at.
-async fn trees(ctx: &Context, sizes: Option<&Sizes>) -> Result<(storage::Trees, Option<storage::Room>), Refusal> {
+fn trees(ctx: &Context, sizes: Option<&Sizes>) -> Result<(storage::Trees, Option<storage::Room>), Refusal> {
     let worktrees = &ctx.settings.worktrees;
-    let (seen, ready) = worktrees.seen(&merged(ctx)).await.map_err(|error| refused(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
+    let (seen, ready) = worktrees.for_storage(&ctx.settings.sessions.catalog()).map_err(|error| refused(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
     // (Read after them: one gone meanwhile isn't among those left.)
     let (job, asked) = (worktrees.job(), worktrees.asked());
     let named = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
@@ -185,7 +179,7 @@ async fn trees(ctx: &Context, sizes: Option<&Sizes>) -> Result<(storage::Trees, 
     let now = kuvo_store::now_ms().max(0) as u64;
     let trees = seen.iter().map(|tree| storage::Tree {
         path: tree.root.to_string_lossy().into_owned(),
-        title: title(&tree.root),
+        title: tree.title.clone().unwrap_or_else(|| tree.branch.clone()),
         project: named(&tree.project),
         bytes: sizes.and_then(|sizes| sizes.tree(&tree.root)),
         stands: if asked.contains(&tree.root) { storage::Stands::Going } else {
@@ -246,7 +240,8 @@ pub(super) fn disk(ctx: &Context) -> Option<storage::Disk> {
 /// What the worktrees you're done with take, where all of them were measured.
 pub(super) async fn done_with(ctx: &Context) -> Option<u64> {
     let sizes = super::sizes::kept(&ctx.settings.home)?;
-    let (trees, _) = trees(ctx, Some(&sizes)).await.ok()?;
+    let (trees, _) = trees(ctx, Some(&sizes)).ok()?;
+    if !trees.ready { return None; }
     trees.trees.iter().filter(|tree| tree.stands == storage::Stands::Done).map(|tree| tree.bytes).sum()
 }
 
@@ -257,7 +252,7 @@ pub async fn read(ctx: &Context) -> Value {
         computer_title(ctx),
         async { if ctx.searching { None } else { Some(ctx.ask(Method::GET, "kuvo/artifacts/storage", None).await) } },
         // (A search doesn't read through every session, or every worktree.)
-        async { if ctx.searching { None } else { Some(trees(ctx, sizes.as_ref()).await) } },
+        async { if ctx.searching { None } else { Some(trees(ctx, sizes.as_ref())) } },
         super::worktrees::place(ctx)
     );
     let (trees, room) = match trees {
@@ -338,16 +333,23 @@ pub async fn change(ctx: &Context, at: &Value, given: &Value) -> Result<(), Refu
 async fn put_away(ctx: &Context, at: &Value, values: &Value) -> Result<(), Refusal> {
     let picked: Option<BTreeSet<PathBuf>> = if at["id"] == "worktrees-in-use" {
         let ids = values["trees"].as_array().filter(|ids| !ids.is_empty()).ok_or_else(|| bad("Pick the worktrees to put away."))?;
-        Some(ids.iter().map(|id| id.as_str().and_then(storage::tree_path).map(PathBuf::from).ok_or_else(no_action)).collect::<Result<_, _>>()?)
+        let items = at["pick"]["items"].as_array().ok_or_else(no_action)?;
+        Some(ids.iter().map(|id| {
+            let item = items.iter().find(|item| item["id"] == *id).ok_or_else(no_action)?;
+            if let Some(why) = item["can"]["why"].as_str() {
+                return Err(refused(StatusCode::FORBIDDEN, why));
+            }
+            id.as_str().and_then(storage::tree_path).map(PathBuf::from).ok_or_else(no_action)
+        }).collect::<Result<_, _>>()?)
     } else {
         None
     };
     let worktrees = &ctx.settings.worktrees;
-    let (seen, _) = worktrees.seen(&merged(ctx)).await.map_err(|error| refused(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
+    let (seen, _) = worktrees.seen(&crate::git::worktrees::auto::merged(&ctx.settings.sessions.catalog())).await.map_err(|error| refused(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
     let asked = seen
         .into_iter()
         .filter(|tree| match &picked {
-            Some(picked) => picked.contains(&tree.root),
+            Some(picked) => picked.contains(&tree.root) && matches!(tree.stands, Stands::Done | Stands::Lately),
             None => tree.stands == Stands::Done,
         })
         // (One picked goes whenever it was used: only being in use keeps it.)

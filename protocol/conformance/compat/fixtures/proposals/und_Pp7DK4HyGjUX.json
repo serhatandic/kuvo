@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "id": "prp_Pp7DK4HyGjUX",
+  "revision": "Hx05VtjtywX1",
+  "session": "ses_golden",
+  "at": 1798029038051,
+  "kind": "bot",
+  "key": "",
+  "title": "Notes",
+  "declined": "",
+  "declinedWords": "",
+  "quiet": true,
+  "payload": {
+    "bot": "bot_dux6wwmvkg",
+    "name": "Notes",
+    "was": {
+      "name": "Notes"
+    },
+    "now": {
+      "name": "Golden Bot"
+    },
+    "wasWords": "Notes",
+    "session": "ses_golden"
+  }
+}

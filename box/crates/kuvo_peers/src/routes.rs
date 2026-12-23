@@ -1,6 +1,6 @@
 //! Register the resident's peer reads and desktop grant routes with the common dispatcher.
 
-use std::{collections::HashMap, io, path::Path};
+use std::{collections::HashMap, io};
 
 use futures_util::stream;
 use http::StatusCode;
@@ -219,19 +219,19 @@ pub fn register(
         async move {
             let id = call.param("session").unwrap_or_default().to_owned();
             let with_tools = query(&call.request.path, "tools").as_deref() == Some("1");
-            let locate = |computer| location(&state.view(), &state.run, &id, with_tools, state.now(), computer);
-            let missing = match locate(None) {
+            let locate = |computer| location(&state, &id, with_tools, computer);
+            let missing = match locate(None).await {
                 Err(error) if error.status() == StatusCode::NOT_FOUND => error,
                 result => return result.map(RouteReply::json::<200>),
             };
             // Confirm a negative lookup on the computer named by the caller. Unlike open,
             // this route has no page read of its own to verify the address.
             let Some(key) = query(&call.request.path, "computer") else { return Err(missing) };
-            let answer = locate(Some(&key))?;
+            let answer = locate(Some(&key)).await?;
             let checked = checks.read(call.dispatcher(), &call.request.caller, &key, &id, Resource::Location, "").await;
             match checked.status {
                 StatusCode::OK => Ok(RouteReply::json::<200>(answer)),
-                StatusCode::NOT_FOUND => locate(None).map(RouteReply::json::<200>),
+                StatusCode::NOT_FOUND => locate(None).await.map(RouteReply::json::<200>),
                 _ => Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, CONVERSATION_NOT_READY)),
             }
         }
@@ -569,18 +569,17 @@ fn follow_asked<R, S>(
     });
 }
 
-pub(crate) fn location(
-    view: &View,
-    run: &Path,
+pub(crate) async fn location(
+    reader: &Reader,
     id: &str,
     with_tools: bool,
-    now: Millis,
     started_on: Option<&str>,
 ) -> Result<get_kuvo_sessions_session_location::Status200, Refusal> {
     use GetKuvoSessionsSessionLocationStatus200 as Answer;
     if !conversation::valid_session(id) {
         return Err(Refusal::new(StatusCode::NOT_FOUND, CONVERSATION_GONE));
     }
+    let (view, run, now) = (reader.view(), reader.run.as_path(), reader.now());
     // A confirmed switch retires the source even while the old engine
     // still lists it, or before the session list has refreshed.
     let mut ownership = view.local.ownership.clone();
@@ -712,18 +711,18 @@ pub(crate) fn location(
             },
         ));
     }
-    if !view.local.knows_its_own()
-        || entry.is_some()
-        || owner.is_some()
-        || journal.is_some()
+    // The list can be current but omit a single unreadable conversation.
+    // Confirm only a miss, after moves and peer ownership have been resolved.
+    if view.local.knows_its_own()
+        && entry.is_none()
+        && owner.is_none()
+        && journal.is_none()
+        && let Some(home) = run.parent()
+        && matches!(kuvo_agents::session_store::recorded(home, id).await, Ok(false))
     {
-        Err(Refusal::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            CONVERSATION_NOT_READY,
-        ))
-    } else {
-        Err(Refusal::new(StatusCode::NOT_FOUND, CONVERSATION_GONE))
+        return Err(Refusal::new(StatusCode::NOT_FOUND, CONVERSATION_GONE));
     }
+    Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, CONVERSATION_NOT_READY))
 }
 
 fn tools(
