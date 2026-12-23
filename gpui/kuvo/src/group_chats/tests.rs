@@ -30,6 +30,8 @@ struct State {
     /// Its box offers group chats with a leader; it has some made before them.
     offers: bool,
     earlier: bool,
+    /// Its computer takes an answer at once.
+    confirms: bool,
 }
 const NOW: f64 = 1_794_650_000_000.;
 fn fixture() -> Value {
@@ -52,9 +54,9 @@ impl Host {
         waiting["groupChat"]["id"] = "group_chat_search".into();
         detail["summary"] = waiting.clone();
         detail["status"] = waiting["activity"].clone();
-        detail["actions"] = json!({"send":true,"stop":true,"viewed":false,"startWork":false});
+        detail["actions"] = json!({"send":true,"stop":true,"viewed":false});
         detail["members"].as_array_mut().unwrap().truncate(1);
-        for field in ["result", "rest", "purpose", "page"] {
+        for field in ["result", "rest", "purpose", "page", "asks"] {
             detail.as_object_mut().unwrap().remove(field);
         }
         detail["results"] = json!([]);
@@ -64,6 +66,7 @@ impl Host {
             writes: vec![],
             offers: true,
             earlier: true,
+            confirms: true,
         };
         Self {
             base: StandIn::at(Replies::Never, NOW),
@@ -110,6 +113,7 @@ impl Transport for Host {
                 kuvo_protocol::check_shape(spec.body.unwrap(), r.body.as_ref()).unwrap();
                 state.writes.push(r.clone());
                 let request = r.body.as_ref().unwrap();
+                let confirms = state.confirms;
                 let d = &mut state.detail;
                 if path.ends_with("/send") && d["summary"]["state"] == "awaitingPurpose" {
                     d["summary"]["state"] = "discussing".into();
@@ -133,8 +137,24 @@ impl Transport for Host {
                         {"sequence":3,"at":125,"timeWords":"Now","kind":"notice","text":"You stopped the chat before Neon answered."}
                     ]});
                     d.as_object_mut().unwrap().remove("speaker");
+                } else if path.ends_with("/answer") && confirms {
+                    d["asks"].as_array_mut().unwrap().retain(|ask| ask["id"] != request["ask"]);
+                    if let Some(text) = request.get("text") {
+                        for result in ["result", "results"] {
+                            let result = if result == "result" { &mut d["result"] } else { &mut d["results"][0] };
+                            result["open"][0].as_object_mut().unwrap().remove("forYou");
+                            result["open"][0]["answer"] = json!({"text":text,"by":"You","at":126,"timeWords":"now"});
+                        }
+                        d["page"] = json!({"after":3,"through":4,"more":false,"messages":[
+                            {"sequence":4,"at":126,"timeWords":"Now","kind":"user","text":text,"answers":"How long is it kept?"}
+                        ]});
+                    }
                 }
-                json!({"operation":request["operation"],"groupChat":d["summary"]["groupChat"],"status":"accepted","sequence":1})
+                if confirms {
+                    json!({"operation":request["operation"],"groupChat":d["summary"]["groupChat"],"status":"accepted","sequence":1})
+                } else {
+                    json!({"operation":request["operation"],"groupChat":d["summary"]["groupChat"],"status":"pending"})
+                }
             }
             _ => panic!("Unexpected group chat route {r:?}"),
         };
@@ -235,35 +255,98 @@ fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) 
     assert!(cx.debug_bounds("composer-stop").is_none());
     assert!(cx.debug_bounds("working-row").is_none());
     assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).0.unwrap().to_string()), "Offline search");
-    assert!(cx.debug_bounds("group-chat-hand-out").is_none());
+    assert!(cx.debug_bounds("group-chat-status").is_none(), "at rest nothing is said");
+}
+
+/// The chat at rest after its result, led by Mira.
+fn rested(state: &State) -> Value {
+    let mut detail = fixture();
+    detail["summary"]["leader"] = "bot_mira".into();
+    detail["members"][0]["person"] = state.detail["members"][0]["person"].clone();
+    for ask in detail["asks"].as_array_mut().unwrap() {
+        ask["shown"]["from"] = json!({"name":"Mira","bot":"bot_mira"});
+    }
+    detail["page"]["after"] = 0.into();
+    detail["page"]["messages"].as_array_mut().unwrap().splice(0..0, [
+        json!({"sequence":1,"at":120,"timeWords":"Earlier","kind":"question","author":{"bot":"bot_mira"},"text":"Which parts need a network?"}),
+        json!({"sequence":2,"at":121,"timeWords":"Earlier","kind":"speech","author":{"session":"ses_neon"},"text":"Only file contents."}),
+    ]);
+    detail
 }
 
 #[gpui::test]
-fn handing_out_the_saved_result_uses_the_projected_revision(cx: &mut TestAppContext) {
+fn what_a_result_leaves_to_you_is_asked_over_the_message_box_then_the_work(cx: &mut TestAppContext) {
     let host = Host::new();
     {
         let mut state = host.state.lock().unwrap();
-        let mut detail = fixture();
-        detail["summary"]["leader"] = "bot_mira".into();
-        detail["members"][0]["person"] = state.detail["members"][0]["person"].clone();
-        detail["page"]["after"] = 0.into();
-        detail["page"]["messages"].as_array_mut().unwrap().splice(0..0, [
-            json!({"sequence":1,"at":120,"timeWords":"Earlier","kind":"question","author":{"bot":"bot_mira"},"text":"Which parts need a network?"}),
-            json!({"sequence":2,"at":121,"timeWords":"Earlier","kind":"speech","author":{"session":"ses_neon"},"text":"Only file contents."}),
-        ]);
-        state.detail = detail;
+        state.detail = rested(&state);
     }
-    let (_workspace, cx) = open(cx, host.clone(), Appearance::Dark);
-    cx.simulate_resize(size(px(860.), px(920.)));
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Dark);
     click(cx, "group-group_chat_search");
     assert_eq!(host.writes("kuvo/group_chats/group_chat_search/viewed")[0]["through"], 3);
-    assert!(cx.debug_bounds("group-chat-result").is_some());
-    assert!(cx.debug_bounds("group-chat-message-3").is_none());
-    click(cx, "group-chat-hand-out");
-    let work = host.writes("kuvo/group_chats/group_chat_search/start-work");
-    assert_eq!(work.len(), 1);
-    assert_eq!(work[0]["revision"], 9);
-    assert_eq!(work[0]["resultId"], "result_search");
+    let card = cx.debug_bounds("group-chat-result").unwrap();
+    assert!(card.contains(&cx.debug_bounds("group-chat-waits-for-you").unwrap().center()));
+    assert!(cx.debug_bounds("group-chat-status").is_none(), "at rest nothing is said");
+    // One card for both, the question first.
+    let ask = cx.debug_bounds("group-chat-ask-ask-card").unwrap();
+    assert!(ask.top() >= card.bottom() && ask.bottom() <= cx.debug_bounds("composer-card").unwrap().top());
+    assert!(cx.debug_bounds("group-chat-ask-ask-pager").is_some());
+    click(cx, "group-chat-ask-ask-option-0");
+    let answers = || host.writes("kuvo/group_chats/group_chat_search/answer");
+    assert_eq!(answers().len(), 1);
+    assert_eq!((&answers()[0]["ask"], &answers()[0]["yes"], &answers()[0]["text"]), (&json!("question:result_search:0"), &json!(true), &json!("Two weeks")));
+    reread(&workspace, cx);
+    // It's answered in the result, and said in the chat with what it answers over it.
+    assert!(cx.debug_bounds("group-chat-waits-for-you").is_none());
+    assert!(cx.debug_bounds("group-chat-answers").unwrap().bottom() <= cx.debug_bounds("group-chat-message-4").unwrap().bottom());
+    assert!(cx.debug_bounds("group-chat-ask-ask-pager").is_none());
+    assert!(cx.debug_bounds("group-chat-ask-proposal-task_search").is_some());
+    // (A press meant for the card before this one isn't this one's.)
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    click(cx, "group-chat-ask-proposal-accept");
+    assert_eq!((&answers()[1]["ask"], &answers()[1]["yes"], answers()[1].get("text")), (&json!("split:result_search"), &json!(true), None));
+    reread(&workspace, cx);
+    assert!(cx.debug_bounds("group-chat-ask-ask-card").is_none());
+    assert!(cx.debug_bounds("composer-card").is_some());
+}
+
+/// Its own computer is away: the answer waits there, and isn't asked again meanwhile.
+#[gpui::test]
+fn an_answer_that_waits_for_the_chats_computer_isnt_asked_again(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let mut state = host.state.lock().unwrap();
+        state.detail = rested(&state);
+        state.detail["asks"].as_array_mut().unwrap().truncate(1);
+        state.confirms = false;
+    }
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    click(cx, "group-group_chat_search");
+    click(cx, "group-chat-ask-ask-option-0");
+    reread(&workspace, cx);
+    assert!(cx.debug_bounds("group-chat-ask-ask-card").is_none());
+    let operation = host.writes("kuvo/group_chats/group_chat_search/answer")[0]["operation"].clone();
+    {
+        let mut state = host.state.lock().unwrap();
+        let chat = state.detail["summary"]["groupChat"].clone();
+        state.detail["deliveries"] = json!([{"operation":operation,"groupChat":chat,"status":"failed","words":"Studio couldn’t save the answer."}]);
+    }
+    reread(&workspace, cx);
+    assert!(cx.debug_bounds("group-chat-ask-ask-card").is_some(), "it didn't get there, so it's asked again");
+    assert!(cx.debug_bounds("group-chat-command-error").is_some());
+}
+
+fn active(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<super::Chat> {
+    workspace.read_with(cx, |w, cx| {
+        let area = w.area_view(Area::Bots).unwrap().read(cx);
+        area.group_chats().unwrap().read(cx).active.clone().unwrap()
+    })
+}
+/// Reads the open chat again, as its feed does.
+fn reread(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    active(workspace, cx).update(cx, |chat, cx| chat.show(false, cx));
+    active(workspace, cx).update(cx, |chat, cx| chat.show(true, cx));
+    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -387,7 +470,6 @@ fn stale_snapshot_keeps_the_last_messages_and_draft_without_claiming_a_live_floo
     }
     click(cx, "group-group_chat_search");
     assert!(cx.debug_bounds("group-chat-result").is_some());
-    assert!(cx.debug_bounds("group-chat-hand-out").is_none());
     assert!(cx.debug_bounds("composer-card").is_some());
     assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).0.unwrap().to_string()), "Offline search");
 }
@@ -726,6 +808,7 @@ fn the_results_parts_are_formatted_and_copied_apart(cx: &mut TestAppContext) {
         result["decided"][0]["why"] = "- Both are **offline**.".into();
         result["tasks"][0]["task"] = "Build *search*.".into();
         d["results"][0] = d["result"].clone();
+        d["asks"] = json!([]);
         d["page"]["after"] = 0.into();
         d["page"]["messages"] = json!([{"sequence":1,"at":1,"timeWords":"Now","kind":"pass","text":"Mira passed."},{"sequence":2,"at":2,"timeWords":"Now","kind":"pass","text":"Neon passed."},d["page"]["messages"][0]]);
         state.detail = d;
@@ -739,12 +822,10 @@ fn the_results_parts_are_formatted_and_copied_apart(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("group-chat-result-result_search:0-code").is_some(), "the summary's code");
     assert!(cx.debug_bounds("group-chat-result-result_search:1-code").is_some(), "the decision's code");
     let card = cx.debug_bounds("group-chat-result").unwrap();
-    let hand_out = cx.debug_bounds("group-chat-hand-out").unwrap();
-    assert!(card.contains(&hand_out.center()));
     assert!(card.bottom() <= cx.debug_bounds("group-chat-page").unwrap().bottom(), "the card's foot shows above the composer");
     select_everything(&chat, cx);
     let text = copied(cx);
-    let result = "Start with **titles**:\n\n```\nindex\n```\n\nIndex `titles`.\n\n```sh\nleft open\n```\n\n- Both are **offline**.\n\nNeon *2 · Build *search*.\n\nProposed";
+    let result = "Start with **titles**:\n\n```\nindex\n```\n\nIndex `titles`.\n\n```sh\nleft open\n```\n\n- Both are **offline**.\n\nHow long is it kept?\n\nNeon: Two weeks\n\nNeon *2 · Build *search*.";
     assert_eq!(text, format!("Mira passed.\n\nNeon passed.\n\n{result}"));
 }
 

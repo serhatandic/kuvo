@@ -314,7 +314,7 @@ impl GroupChatView {
                     let look = self.look_of(&bot);
                     (bot, look)
                 }).collect();
-                shown.update(cx, |card, _| card.set_faces(move |bot, size| face(bot, looks.get(bot).and_then(Option::as_ref), size).into_any_element()));
+                shown.update(cx, |card, _| card.set_faces(move |bot, size, _| looks.get(bot).map(|look| face(bot, look.as_ref(), size).into_any_element())));
                 // (Its box says who leads.)
                 self.split.read(cx).shown()?.shown().from?.bot?
             }

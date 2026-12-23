@@ -118,6 +118,9 @@ pub struct Message {
     pub mentions: Vec<MemberId>,
     pub attachments: Vec<String>,
     pub result_id: Option<String>,
+    /// The question of a result the person answers with this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<String>,
     /// The turn that wrote it. The host stamps it from the authenticated call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
@@ -224,5 +227,5 @@ pub enum ClientCommand {
     Send(crate::routes::post_kuvo_group_chats_id_send::Request),
     Stop(crate::routes::post_kuvo_group_chats_id_stop::Request),
     Viewed(crate::routes::post_kuvo_group_chats_id_viewed::Request),
-    StartWork(crate::routes::post_kuvo_group_chats_id_start_work::Request),
+    Answer(crate::routes::post_kuvo_group_chats_id_answer::Request),
 }

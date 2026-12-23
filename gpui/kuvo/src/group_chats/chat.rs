@@ -2,7 +2,9 @@ use super::*;
 use super::{projection::Projection, transcript::Row};
 use crate::accessibility::announce;
 use crate::composer::{Composer, ComposerEvent, Target, dock};
+use crate::ask_card::{AskCard, Asker, Beside};
 use kuvo_box::mentions::{BotFace, Mention};
+use std::{rc::Rc, sync::{Arc, Mutex}};
 use kuvo_ui::{PickerItem, PickerList, chat_list::ChatListState, selection::SelectionState};
 
 fn member_id(p: &Person) -> &str {
@@ -27,6 +29,15 @@ fn mention(m: &Participant) -> Mention {
     }
 }
 
+type Answering = Arc<Mutex<Vec<Given>>>;
+
+/// An answer of yours, by its operation, to an ask the chat may still list.
+struct Given {
+    operation: String,
+    ask: String,
+    confirmed: bool,
+}
+
 pub(super) struct Chat {
     client: BoxClient,
     live: bool,
@@ -48,7 +59,11 @@ pub(super) struct Chat {
     viewed: u64,
     sending: Option<ClientCommand>,
     stopping: Option<ClientCommand>,
-    pub(super) starting: Option<ClientCommand>,
+    /// What the chat asks you, over the message box.
+    pub(super) asks: Entity<AskCard>,
+    beside: Beside,
+    /// Your answers, until what the chat asks says so too.
+    answering: Answering,
     retry: Option<ClientCommand>,
     error: Option<String>,
     last_status: Option<String>,
@@ -65,12 +80,28 @@ impl Focusable for Chat {
 impl Chat {
     pub fn new(client: BoxClient, group_chat: Reference, live: bool, cx: &mut Context<Self>) -> Self {
         let id = key(&group_chat);
+        let answering = Answering::default();
+        let asks = {
+            let (answers, chat, waits) = (client.clone(), group_chat.clone(), answering.clone());
+            cx.new(|cx| {
+                AskCard::new(client.clone(), group_chat.id.clone(), Some(&group_chat.host), cx).beside("group-chat-ask").answered_by(move |ask, answer| {
+                    let receipt = answers.answer_group_chat(&chat, ask, answer)?;
+                    if receipt.status == DeliveryStatus::Failed {
+                        return Err(kuvo_box::Error::BadAnswer(receipt.words.unwrap_or_else(|| "The answer didn’t go through.".into())));
+                    }
+                    let confirmed = receipt.status != DeliveryStatus::Pending;
+                    waits.lock().unwrap().push(Given { operation: receipt.operation, ask: ask.to_owned(), confirmed });
+                    Ok(())
+                })
+            })
+        };
         let data = cx.new(|_| Projection::new(client.clone(), group_chat, live, true));
         let composer = cx.new(|cx| Composer::new(client.clone(), Target::GroupChat { id }, live, cx));
         composer.update(cx, |composer, cx| composer.set_docked(true, cx));
         let search = cx.new(|cx| TextField::new(cx).placeholder("Find a member…").tab_stop());
         let subscriptions = vec![
             cx.observe(&data, |v: &mut Self, _, cx| v.changed(cx)),
+            cx.observe(&asks, |_, _, cx| cx.notify()),
             cx.subscribe(&composer, |v: &mut Self, _, event: &ComposerEvent, cx| match event {
                 ComposerEvent::Submitted => v.send(cx),
                 ComposerEvent::StopRequested => v.stop(cx),
@@ -100,7 +131,9 @@ impl Chat {
             viewed: 0,
             sending: None,
             stopping: None,
-            starting: None,
+            asks,
+            beside: Default::default(),
+            answering,
             retry: None,
             error: None,
             last_status: None,
@@ -117,7 +150,7 @@ impl Chat {
         Some(self.data.read(cx).detail.as_ref()?.summary.name.clone())
     }
     pub fn keep(&self, cx: &App) -> bool {
-        !self.message(cx).is_empty() || self.composer.read(cx).replying_to().is_some() || self.sending.is_some() || self.stopping.is_some() || self.starting.is_some() || self.error.is_some()
+        !self.message(cx).is_empty() || self.composer.read(cx).replying_to().is_some() || self.sending.is_some() || self.stopping.is_some() || self.error.is_some()
     }
     pub fn show(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == self.shown {
@@ -145,9 +178,10 @@ impl Chat {
             if data.fresh()
                 && let Some(result) = d.result.as_ref().filter(|r| self.last_result.as_ref() != Some(&r.id))
             {
-                announce(&format!("{}. {}", status, kuvo_ui::markdown::plain_text(&result.summary)));
+                let summary = kuvo_ui::markdown::plain_text(&result.summary);
+                announce(&if status.is_empty() { summary } else { format!("{status}. {summary}") });
                 self.last_result = Some(result.id.clone());
-            } else if self.last_status.as_ref() != Some(&status) {
+            } else if !status.is_empty() && self.last_status.as_ref() != Some(&status) {
                 announce(&status);
             }
             self.last_status = Some(status);
@@ -167,12 +201,32 @@ impl Chat {
             }
         }
         let deliveries = d.deliveries.clone();
+        let mut asks = asks(d);
+        {
+            let mut answering = self.answering.lock().unwrap();
+            answering.retain_mut(|given| {
+                let told = deliveries.iter().find(|r| r.operation == given.operation && r.status != DeliveryStatus::Pending);
+                given.confirmed |= told.is_some();
+                let failed = told.filter(|r| r.status == DeliveryStatus::Failed);
+                if let Some(failed) = failed {
+                    self.error = failed.words.clone();
+                }
+                failed.is_none() && asks.asks.iter().any(|ask| ask.id() == given.ask)
+            });
+            asks.asks.retain(|ask| !answering.iter().any(|given| given.ask == ask.id()));
+        }
+        let away = (!data.fresh() && !d.actions.send).then(|| data.status_words(d));
+        let host = d.summary.host_name.clone();
         let members = d.members.iter().filter(|m| m.admission == Admission::Joined).map(mention).collect();
         let running = !matches!(d.summary.state, GroupChatState::Resting | GroupChatState::AwaitingPurpose);
         self.composer.update(cx, |c, cx| {
             c.set_placeholder(placeholder.into(), cx);
             c.set_group_chat_members(members, cx);
             c.set_running(running, cx);
+        });
+        self.asks.update(cx, |card, cx| {
+            card.on_computer(Some(host), away, cx);
+            card.take(asks, cx);
         });
         for receipt in deliveries {
             if receipt.status != DeliveryStatus::Pending {
@@ -263,25 +317,6 @@ impl Chat {
         }
         self.write(ClientCommand::Send(send), cx);
     }
-    pub(super) fn start(&mut self, cx: &mut Context<Self>) {
-        let data = self.data.read(cx);
-        let Some(d) = &data.detail else { return };
-        if data.fresh()
-            && d.actions.start_work
-            && self.starting.is_none()
-            && let Some(result) = &d.result
-        {
-            self.write(
-                ClientCommand::StartWork(StartWork {
-                    group_chat: data.group_chat.clone(),
-                    operation: BoxClient::new_id(),
-                    result_id: result.id.clone(),
-                    revision: d.summary.revision.clone(),
-                }),
-                cx,
-            );
-        }
-    }
     fn stop(&mut self, cx: &mut Context<Self>) {
         let data = self.data.read(cx);
         if data.ready && data.detail.as_ref().is_some_and(|d| d.actions.stop) && self.stopping.is_none() {
@@ -297,11 +332,6 @@ impl Chat {
     fn write(&mut self, command: ClientCommand, cx: &mut Context<Self>) {
         let command = match (&self.retry, &command) {
             (Some(ClientCommand::Stop(old)), ClientCommand::Stop(_)) => ClientCommand::Stop(old.clone()),
-            (Some(ClientCommand::StartWork(old)), ClientCommand::StartWork(new))
-                if old.result_id == new.result_id && old.revision == new.revision =>
-            {
-                ClientCommand::StartWork(old.clone())
-            }
             _ => command,
         };
         match &command {
@@ -310,7 +340,6 @@ impl Chat {
                 self.list.jump_to_latest();
             }
             ClientCommand::Stop(_) => self.stopping = Some(command.clone()),
-            ClientCommand::StartWork(_) => self.starting = Some(command.clone()),
             _ => return,
         }
         self.retry = None;
@@ -330,11 +359,10 @@ impl Chat {
         }
     }
     fn take(&mut self, operation: &str) -> Option<ClientCommand> {
-        for slot in [&mut self.sending, &mut self.stopping, &mut self.starting, &mut self.retry] {
+        for slot in [&mut self.sending, &mut self.stopping, &mut self.retry] {
             let id = match slot.as_ref() {
                 Some(ClientCommand::Send(c)) => &c.operation,
                 Some(ClientCommand::Stop(c)) => &c.operation,
-                Some(ClientCommand::StartWork(c)) => &c.operation,
                 _ => continue,
             };
             if id == operation {
@@ -350,7 +378,6 @@ impl Chat {
                 let id = match &command {
                     ClientCommand::Send(c) => &c.operation,
                     ClientCommand::Stop(c) => &c.operation,
-                    ClientCommand::StartWork(c) => &c.operation,
                     _ => return,
                 };
                 if self.take(id).is_some() {
@@ -486,9 +513,6 @@ impl Chat {
             let mut notice = Notice::inline("group-chat-command-error", Tone::Warning, why.clone()).callout();
             if let Some(command) = self.retry.clone().filter(|command| match command {
                 ClientCommand::Stop(_) => data.ready && d.actions.stop,
-                ClientCommand::StartWork(c) => {
-                    data.fresh() && d.actions.start_work && c.revision == d.summary.revision && d.result.as_ref().is_some_and(|r| r.id == c.result_id)
-                }
                 ClientCommand::Send(c) => data.ready && d.actions.send && c.text == self.message(cx),
                 _ => false,
             }) {
@@ -500,8 +524,8 @@ impl Chat {
             Some(format!("Stop requested. Waiting for {}.", d.summary.host_name))
         } else if self.sending.is_some() {
             Some(format!("Waiting for {} to confirm your message.", d.summary.host_name))
-        } else if self.starting.is_some() {
-            Some("Waiting for confirmation…".into())
+        } else if self.answering.lock().unwrap().iter().any(|given| !given.confirmed) {
+            Some(format!("Waiting for {} to confirm your answer.", d.summary.host_name))
         } else {
             None
         };
@@ -518,6 +542,23 @@ impl Chat {
             );
         }
         out
+    }
+}
+
+impl Chat {
+    /// What it asks you, over the message box: whoever asks, with their face.
+    fn asks_over(&self, d: &GroupChatDetail, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let bot = self.asks.read(cx).shown()?.shown().from?.bot?;
+        let whose = |member| person(d, member).cloned();
+        let mut people: HashMap<String, Person> = d.members.iter().map(|m| (member_id(&m.person).to_owned(), m.person.clone())).collect();
+        people.extend(d.results.iter().flat_map(|r| &r.tasks).filter_map(|task| Some((task.id.clone(), whose(&task.member)?))));
+        let asker = super::bot(d, &bot);
+        let (name, look) = (asker.map(|p| p.name.clone().into()), asker.and_then(bot_look));
+        self.asks.update(cx, |card, _| {
+            card.set_faces(move |who, size, cx| people.get(who).map(|p| face(p, size, cx)));
+            card.set_asker(Some(Asker { name, face: Rc::new(move |size| bot_face(&bot, look.clone(), size)) }));
+        });
+        crate::ask_card::over(&self.asks, cx)
     }
 }
 
@@ -551,7 +592,13 @@ impl Render for Chat {
             };
         };
         let compact = window.viewport_size().width < kuvo_ui::theme::scaled(px(1080.)) || kuvo_ui::theme::TextSize::of(cx).scale() > 1.;
-        let main = col().size_full().debug_selector(|| "group-chat-page".into());
+        let main = col().size_full().debug_selector(|| "group-chat-page".into()).on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, window, cx| {
+            dock::tab(&v.composer, std::slice::from_ref(&v.asks), event, window, cx);
+        }));
+        // (A computer that stopped answering says nothing by itself.)
+        if self.data.read(cx).says_status(&d) != self.says_status() {
+            self.sync_rows(cx);
+        }
         let waiting = d.summary.state == GroupChatState::AwaitingPurpose && self.data.read(cx).messages.is_empty();
         let body = if waiting {
             let name = leader(&d).map_or("The leader", |p| &p.name);
@@ -575,7 +622,9 @@ impl Render for Chat {
         } else {
             self.transcript(compact, cx)
         };
-        let over = self.notices(&d, cx);
+        self.beside.keep(std::slice::from_ref(&self.asks), &self.composer, window, cx);
+        let mut over = self.notices(&d, cx);
+        over.extend(self.asks_over(&d, cx));
         let row = self.composer.update(cx, |c, cx| c.row(Vec::new(), window, cx));
         let footer = dock::with_row(self.composer.clone(), row);
         let dock = dock::dock("group-chat-dock", &self.list, over, footer, cx);

@@ -125,6 +125,7 @@ pub trait GroupChatService: Send + Sync {
 }
 
 pub mod discussion;
+mod asks;
 mod earlier;
 pub mod result;
 pub mod rules;

@@ -109,7 +109,7 @@ pub(super) fn read(bytes: &[u8]) -> Reply<GroupChat> {
         json!([])
     } else {
         let at = of("result").map_or(at, |m| m["at"].clone());
-        json!([{"result":result,"at":at,"leader":chat["leader"],"tasks":tasks}])
+        json!([{"result":result,"at":at,"leader":chat["leader"],"tasks":tasks,"answers":[],"aside":closed}])
     };
     for delivery in each(&mut chat, "outbox") {
         let effect = &mut delivery["effect"];

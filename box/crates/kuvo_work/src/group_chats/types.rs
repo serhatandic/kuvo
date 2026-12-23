@@ -189,6 +189,18 @@ pub struct Recorded {
     pub at: u64,
     pub leader: String,
     pub tasks: Vec<Task>,
+    /// What the person made of the questions it left to them.
+    pub answers: Vec<Answered>,
+    /// The person doesn't want its work handed out now.
+    pub aside: bool,
+}
+
+/// `question` is its place among the open ones. None: the person skipped it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answered {
+    pub question: usize,
+    pub text: Option<String>,
+    pub at: u64,
 }
 
 /// Actor allocates a deterministic delivery ID and persists intent. Only

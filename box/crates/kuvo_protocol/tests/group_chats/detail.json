@@ -4,7 +4,7 @@
     "groupChat":{"host":"keyA","id":"group_chat_search"},"hostName":"Studio","leader":"bot_ivy",
     "name":"Offline search","revision":9,"state":"resting","end":"decided",
     "activityAt":1800000500000,"activity":"Start with titles and tags.","timeWords":"Now",
-    "unread":true,"status":"","freshness":"fresh"
+    "unread":true,"waitsForYou":2,"status":"","freshness":"fresh"
   },
   "purpose":"What should be available offline?",
   "members":[
@@ -19,15 +19,24 @@
   "result":{
     "id":"result_search","at":1800000500000,"leader":"bot_ivy","end":"decided","fallback":false,"summary":"Start with titles and tags.",
     "decided":[{"point":"p1","text":"Index titles and tags.","why":"Both are available offline.","recommendation":false,"cites":{"messages":[2],"evidence":["check_index"]}}],
-    "open":[],"tasks":[{"id":"task_search","member":{"session":"ses_neon"},"task":"Build local search.","dependsOn":[],"status":"proposed","words":"Proposed"}],
+    "open":[{"id":"open_0","point":"p2","question":"How long is it kept?","positions":["Neon: Two weeks"],"cites":{"messages":[],"evidence":[]},"forYou":true}],"tasks":[{"id":"task_search","member":{"session":"ses_neon"},"task":"Build local search.","dependsOn":[],"status":"proposed","words":""}],
     "note":{"item":"item_search","number":418,"status":"pending","words":"Waiting to save to #418"}
   },
   "results":[{
     "id":"result_search","at":1800000500000,"leader":"bot_ivy","end":"decided","fallback":false,"summary":"Start with titles and tags.",
     "decided":[{"point":"p1","text":"Index titles and tags.","why":"Both are available offline.","recommendation":false,"cites":{"messages":[2],"evidence":["check_index"]}}],
-    "open":[],"tasks":[{"id":"task_search","member":{"session":"ses_neon"},"task":"Build local search.","dependsOn":[],"status":"proposed","words":"Proposed"}],
+    "open":[{"id":"open_0","point":"p2","question":"How long is it kept?","positions":["Neon: Two weeks"],"cites":{"messages":[],"evidence":[]},"forYou":true}],"tasks":[{"id":"task_search","member":{"session":"ses_neon"},"task":"Build local search.","dependsOn":[],"status":"proposed","words":""}],
     "note":{"item":"item_search","number":418,"status":"pending","words":"Waiting to save to #418"}
   }],
   "deliveries":[{"operation":"op_first","groupChat":{"host":"keyA","id":"group_chat_search"},"revision":2,"status":"accepted","sequence":1}],
-  "actions":{"send":true,"stop":false,"viewed":true,"startWork":true}
+  "asks":[
+    {"id":"question:result_search:0","kind":"question","session":"group_chat_search","title":"How long is it kept?","posted":true,
+      "shown":{"title":"How long is it kept?","line":"Ivy asks","about":"question","waits":true,"at":1800000500000,"from":{"name":"Ivy","bot":"bot_ivy"},"note":"Press one to answer.","yes":"Answer","no":"Skip"},
+      "questions":[{"key":"answer","question":"How long is it kept?","multiple":false,"custom":true,"required":true,"options":[{"value":"Two weeks","label":"Two weeks","description":"Neon suggests it"}]}]},
+    {"id":"split:result_search","kind":"other","session":"group_chat_search","title":"Hand out the work?","message":"Ivy leads Offline search","dismiss":false,"posted":true,
+      "shown":{"title":"Hand out the work?","line":"Ivy leads Offline search","about":"split","waits":true,"at":1800000500000,"from":{"name":"Ivy","bot":"bot_ivy"},"note":"To change it, say so below.","yes":"Hand Out","no":"Not Now"},
+      "proposal":{"kind":"split","version":"result_search","line":"Ivy leads Offline search","accept":"Hand Out","reject":"Not Now","destructive":false,
+        "changes":[{"key":"task_search","title":"Neon","style":"line","now":"Build local search.","editable":false}]}}
+  ],
+  "actions":{"send":true,"stop":false,"viewed":true}
 }

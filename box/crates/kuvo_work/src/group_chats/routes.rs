@@ -229,7 +229,7 @@ pub fn register_resident(
     write!(post_kuvo_group_chats_id_send, Send);
     write!(post_kuvo_group_chats_id_stop, Stop);
     write!(post_kuvo_group_chats_id_viewed, Viewed);
-    write!(post_kuvo_group_chats_id_start_work, StartWork);
+    write!(post_kuvo_group_chats_id_answer, Answer);
     let picker = service.clone();
     routes.register::<get_kuvo_group_chats_candidates::Spec, _, _>(Access::Any, move |_| {
         let picker = picker.clone();

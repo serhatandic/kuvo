@@ -389,6 +389,7 @@ fn post(group_chat: &mut GroupChat, author: Option<MemberId>, text: String) {
         mentions: vec![],
         attachments: vec![],
         result_id: None,
+        answers: None,
         turn: None,
     });
 }
@@ -570,12 +571,12 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_group_chat_wit
             .await
             .unwrap()
             .clone();
-        assert!(rested.actions.send && !rested.actions.stop && !rested.actions.start_work);
+        assert!(rested.actions.send && !rested.actions.stop && rested.asks.is_none());
         assert_eq!(rested.page.as_ref().unwrap().messages.len(), 2);
         let refused = b
             .route(
-                &format!("{path}/start-work"),
-                Some(json!({"groupChat":r,"operation":"work","revision":1,"resultId":"old"})),
+                &format!("{path}/answer"),
+                Some(json!({"groupChat":r,"operation":"work","ask":"split:old","yes":true})),
                 200,
             )
             .await;

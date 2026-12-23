@@ -51,7 +51,7 @@ pub(super) fn target(command: &ClientCommand) -> Reply<(&str, &str, Option<Group
         ClientCommand::Send(c) => (&c.operation, &c.group_chat),
         ClientCommand::Stop(c) => (&c.operation, &c.group_chat),
         ClientCommand::Viewed(c) => (&c.operation, &c.group_chat),
-        ClientCommand::StartWork(c) => (&c.operation, &c.group_chat),
+        ClientCommand::Answer(c) => (&c.operation, &c.group_chat),
     };
     Ok((&link.host, operation, Some(view::reference(link)?)))
 }

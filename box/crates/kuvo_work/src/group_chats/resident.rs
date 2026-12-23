@@ -272,15 +272,14 @@ impl GroupChats {
                 (Start::Automatic, f.assignments.clone())
             }
             Command::Client {
-                command: ClientCommand::StartWork(c),
+                command: ClientCommand::Answer(c),
                 ..
-            } => {
+            } if c.yes => {
                 let group_chat = self.0.actor.watch(key)?.borrow().clone();
-                let Some(recorded) = group_chat.recorded(&c.result_id) else {
+                let Some(recorded) = asks::split_of(&c.ask).and_then(|id| group_chat.recorded(id)) else {
                     return Ok(None);
                 };
-                if c.revision.as_u64() != Some(group_chat.revision)
-                    || !recorded.tasks.iter().all(|t| t.status == TaskStatus::Proposed)
+                if !recorded.tasks.iter().all(|t| t.status == TaskStatus::Proposed)
                 {
                     return Ok(None);
                 }
@@ -309,7 +308,7 @@ impl GroupChats {
         let owner = native.owner(group_chat, &t.assignment)?;
         let leader = &group_chat.task(&t.id).ok_or(GroupChatError::Missing)?.0.leader;
         // Recheck each part, even after a previous dependency took hours.
-        // The explicit StartWork receipt is the user's separate authorization.
+        // The person’s own answer is the user's separate authorization.
         let source = native
             .work
             .group_chat_work_source(leader, &t.assignment)

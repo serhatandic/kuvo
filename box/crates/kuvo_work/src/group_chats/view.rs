@@ -291,6 +291,7 @@ pub fn summary(group_chat: &GroupChat, host_name: String, now: u64) -> GroupChat
         activity: last_line(group_chat).unwrap_or_else(|| status(group_chat).into()),
         time_words: when(activity_at, now),
         unread: last.is_some_and(|m| m.sequence > group_chat.viewed_through),
+        waits_for_you: Some(asks::waiting(group_chat).len()).filter(|n| *n > 0).map(Into::into),
         attention: rest_words(group_chat),
         status: if group_chat.state == GroupChatState::Resting { String::new() } else { doing(group_chat) },
         freshness: Freshness::Fresh,
@@ -298,7 +299,7 @@ pub fn summary(group_chat: &GroupChat, host_name: String, now: u64) -> GroupChat
     }
 }
 
-fn result(group_chat: &GroupChat, index: usize) -> Reply<ResultCard> {
+fn result(group_chat: &GroupChat, index: usize, waiting: &[asks::Waits], now: u64) -> Reply<ResultCard> {
     let recorded = &group_chat.results[index];
     let r = &recorded.result;
     let tasks = recorded
@@ -311,10 +312,10 @@ fn result(group_chat: &GroupChat, index: usize) -> Reply<ResultCard> {
             depends_on: t.depends_on.clone(),
             status: t.status,
             words: match t.status {
-                TaskStatus::Proposed => "Proposed",
+                TaskStatus::Proposed => "",
                 TaskStatus::Pending => "Waiting to start",
-                TaskStatus::Started => "Started",
-                TaskStatus::Completed => "Completed",
+                TaskStatus::Started => "Working",
+                TaskStatus::Completed => "Done",
                 TaskStatus::Failed => "Failed",
                 TaskStatus::Refused => "Declined",
                 TaskStatus::Cancelled => "Cancelled",
@@ -347,9 +348,22 @@ fn result(group_chat: &GroupChat, index: usize) -> Reply<ResultCard> {
             words,
         })
     });
-    let mut open = serde_json::to_value(&r.open)?;
-    for (i, question) in open.as_array_mut().into_iter().flatten().enumerate() {
-        question["id"] = format!("open_{i}").into();
+    let mut open = vec![];
+    for (i, q) in r.open.iter().enumerate() {
+        let waits = waiting.iter().any(|w| matches!(w, asks::Waits::Question(of, n) if of.result.id == r.id && *n == i));
+        let own = recorded.answers.iter().find(|a| a.question == i).and_then(|a| Some((a.text.clone()?, "You".into(), a.at)));
+        let answer = own.or_else(|| {
+            let later = asks::later(group_chat, index, &q.point)?;
+            let text = later.result.decided.iter().find(|d| d.point == q.point)?.text.clone();
+            let leader = group_chat.member(&MemberId::Bot(later.leader.clone()))?.name.clone();
+            Some((text, leader, later.at))
+        });
+        open.push(serde_json::json!({
+            "id":format!("open_{i}"),"point":q.point,"question":q.question,"missing":q.missing,"cites":q.cites,
+            "positions":super::result::positions(group_chat, q),
+            "forYou":waits.then_some(true),
+            "answer":answer.map(|(text, by, at)| serde_json::json!({"text":text,"by":by,"at":at,"timeWords":when(at, now)})),
+        }));
     }
     Ok(ResultCard {
         id: r.id.clone(),
@@ -360,10 +374,9 @@ fn result(group_chat: &GroupChat, index: usize) -> Reply<ResultCard> {
         fallback: r.fallback,
         summary: r.summary.clone(),
         decided: serde_json::from_value(serde_json::to_value(&r.decided)?)?,
-        open: serde_json::from_value(open)?,
+        open: serde_json::from_value(open.into())?,
         tasks,
         note,
-        answer_conversation: None,
     })
 }
 
@@ -474,6 +487,7 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
             mentions: (!m.mentions.is_empty()).then(|| m.mentions.iter().map(pick).collect()),
             attachments: (!m.attachments.is_empty()).then(|| m.attachments.clone()),
             result_id: m.result_id.clone(),
+            answers: m.answers.clone(),
         })
         .collect();
     let stage = group_chat
@@ -496,7 +510,8 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
             computer: lookup(&c.wait.operation.computer, None),
         });
     let live = group_chat.state != GroupChatState::Resting;
-    let results = (0..group_chat.results.len()).map(|i| result(group_chat, i)).collect::<Reply<Vec<_>>>()?;
+    let waiting = asks::waiting(group_chat);
+    let results = (0..group_chat.results.len()).map(|i| result(group_chat, i, &waiting, now)).collect::<Reply<Vec<_>>>()?;
     Ok(GroupChatDetail {
         sequence: group_chat.revision.into(),
         summary: summary(group_chat, computers[0].name.clone(), now),
@@ -552,12 +567,9 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
             send: true,
             stop: live,
             viewed: true,
-            start_work: group_chat.results.last().is_some_and(|r| {
-                !r.result.fallback
-                    && !r.tasks.is_empty()
-                    && r.tasks.iter().all(|t| t.status == TaskStatus::Proposed)
-            }),
         },
+        asks: Some(asks::cards(group_chat)).filter(|a| !a.is_empty())
+            .map(|a| serde_json::from_value(a.into())).transpose()?,
     })
 }
 
@@ -575,7 +587,6 @@ pub fn stale(d: &mut GroupChatDetail, c: &Computer) {
         send: false,
         stop: d.summary.state != GroupChatState::Resting,
         viewed: false,
-        start_work: false,
     };
 }
 

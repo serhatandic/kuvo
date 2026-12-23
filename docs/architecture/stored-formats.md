@@ -172,6 +172,8 @@ Reading one starts nothing: a closed chat rests until someone writes in it.
 - The host commits a result, its message, its `tasks` with stable IDs, `outbox` and `receipts`
   in one replacement. `results` keeps every one in order, each immutable, with the time and the
   leader that wrote it. A task, a card and a Work Queue note name their own result.
+  What the person answered to a result’s questions, and whether its work was handed out, is
+  kept beside that result. Asks aren’t stored: they’re what is still unanswered.
   Each operation receipt binds origin, ID, request digest and response.
   A changed request under the same key conflicts. Delivery progress and task
   reports may change later.

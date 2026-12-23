@@ -135,15 +135,31 @@ pub struct Decision {
     pub cites: Citations,
 }
 
+/// `forYou` asks the person: Kuvo puts the question to them with the suggestions
+/// to choose from. `beforeWork` holds back the proposed work until it's answered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenPoint {
     pub point: String,
     pub question: String,
     pub missing: Option<String>,
     #[serde(default)]
     pub positions: Vec<String>,
+    #[serde(default)]
+    pub suggestions: Vec<Suggestion>,
+    #[serde(default)]
+    pub for_you: bool,
+    #[serde(default)]
+    pub before_work: bool,
     pub cites: Citations,
+}
+
+/// One possible answer, short enough to choose, and the member who suggests it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Suggestion {
+    pub text: String,
+    pub by: Option<MemberId>,
 }
 
 /// Dependencies name other recipients. The host assigns durable task IDs

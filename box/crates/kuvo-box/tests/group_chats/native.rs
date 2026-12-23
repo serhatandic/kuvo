@@ -923,8 +923,8 @@ async fn vps_manager_on_mini_can_advise_but_cannot_receive_a_deploy() {
         b.card(MANAGER,&r,true).await;
         let group_chat=a.saved(&r);
         assert!(group_chat.tasks().all(|t|t.status==TaskStatus::Proposed));
-        let start=json!({"operation":"start","groupChat":r,"revision":group_chat.revision,"resultId":result.id});
-        let err=request(a.group_chats.clone(),a.here(),&format!("kuvo/group_chats/{}/start-work",r.id),Some(start),400).await;
+        let start=json!({"operation":"start","groupChat":r,"ask":format!("split:{}",result.id),"yes":true});
+        let err=request(a.group_chats.clone(),a.here(),&format!("kuvo/group_chats/{}/answer",r.id),Some(start),400).await;
         assert!(err.to_string().contains("doesn’t take work"),"{err}");
         assert!(a.saved(&r).tasks().all(|t|t.status==TaskStatus::Proposed));
         assert!(b.messages.try_recv().is_err() && a.messages.try_recv().is_err());
@@ -1139,8 +1139,8 @@ async fn user_starts_the_saved_remote_split_once_in_dependency_order() {
             "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":NEON},"task":"Review","dependsOn":[{"session":BUILD}]}]})).await;
         let group_chat=a.wait_saved(&r,|r|r.outbox.iter().all(|d|d.status!=DeliveryStatus::Pending)).await;
         assert!(group_chat.tasks().all(|t|t.status==TaskStatus::Proposed));
-        let first=json!({"groupChat":r,"revision":group_chat.revision,"resultId":result.id,"operation":"start"});
-        let path=format!("kuvo/group_chats/{}/start-work",r.id);
+        let first=json!({"groupChat":r,"ask":format!("split:{}",result.id),"yes":true,"operation":"start"});
+        let path=format!("kuvo/group_chats/{}/answer",r.id);
         let receipt=request(a.group_chats.clone(),a.here(),&path,Some(first.clone()),200).await;
         assert_eq!(receipt,request(a.group_chats.clone(),a.here(),&path,Some(first),200).await);
         a.take(BUILD).await;
@@ -1240,17 +1240,16 @@ async fn a_remote_directory_delay_does_not_lose_the_task_report() {
             .finish_now(json!({"summary":"Review","decided":[],"open":[],
             "assignments":[{"member":{"session":NEON},"task":"Review"}]}))
             .await;
-        let group_chat = a
-            .wait_saved(&r, |r| {
-                r.outbox.iter().all(|d| d.status != DeliveryStatus::Pending)
-            })
-            .await;
+        a.wait_saved(&r, |r| {
+            r.outbox.iter().all(|d| d.status != DeliveryStatus::Pending)
+        })
+        .await;
         let start =
-            json!({"groupChat":r,"revision":group_chat.revision,"resultId":result.id,"operation":"start"});
+            json!({"groupChat":r,"ask":format!("split:{}",result.id),"yes":true,"operation":"start"});
         request(
             a.group_chats.clone(),
             a.here(),
-            &format!("kuvo/group_chats/{}/start-work", r.id),
+            &format!("kuvo/group_chats/{}/answer", r.id),
             Some(start),
             200,
         )

@@ -172,6 +172,8 @@ impl Projection {
             words
         } else if let Some(wait) = &d.wait {
             format!("{} · {} · {}", d.status, wait.reason, wait.computer.name)
+        } else if d.summary.state == GroupChatState::Resting {
+            d.summary.attention.clone().unwrap_or_default()
         } else {
             d.status.clone()
         }
@@ -183,10 +185,15 @@ impl Projection {
         Some(crate::entries::said_line(activity, None)).filter(|(_, look, _)| *look != Look::Start)
     }
 
+    /// Whether anything is said under the messages: at rest only what went wrong is, and what
+    /// can't be reached.
+    pub fn says_status(&self, d: &GroupChatDetail) -> bool {
+        d.summary.state != GroupChatState::Resting || d.summary.attention.is_some() || !self.fresh()
+    }
+
     pub fn status(&self, d: &GroupChatDetail, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         let stale = !self.fresh();
-        let resting = d.summary.state == GroupChatState::Resting;
         let idle = d.summary.state == GroupChatState::AwaitingPurpose;
         let attention = d.summary.attention.is_some();
         let text = self.status_words(d);
@@ -196,7 +203,7 @@ impl Projection {
             .when(!stale && d.wait.is_some(), |row| row.debug_selector(|| "group-chat-wait".into()))
             .role(gpui::Role::Status)
             .aria_label(text.clone());
-        if !stale && !idle && !resting && !attention {
+        if !stale && !idle  && !attention {
             // (Whose turn it is, by its own face; between turns, a plain one.)
             let speaker = d.speaker.as_ref().and_then(|speaker| person(d, speaker));
             let said = speaker.zip(self.said(d)).map(|(speaker, (words, look, nods))| {
@@ -212,7 +219,7 @@ impl Projection {
             return row.child(div().id(SharedString::from(whose)).child(line)).into_any_element();
         }
         let tone = if stale || attention { c.warning_text } else { c.text_muted };
-        let mark = if stale || idle { I::Clock } else if attention { I::Hand } else { I::Check };
+        let mark = if stale || idle { I::Clock } else { I::Warning };
         row.child(
             line()
                 .text_color(tone)

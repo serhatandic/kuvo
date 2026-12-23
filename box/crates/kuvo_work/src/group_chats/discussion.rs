@@ -31,6 +31,7 @@ impl GroupChat {
             attachments: vec![],
             reply_to: None,
             result_id: None,
+            answers: None,
             turn: None,
         });
         self.messages.last_mut().expect("posted")
@@ -244,7 +245,7 @@ impl GroupChat {
         self.rest = Some(Rest { reason, at: self.updated_at, member });
     }
 
-    fn send(&mut self, host: &dyn Host, text: String, mentions: Vec<MemberId>) -> Reply<u64> {
+    pub(super) fn send(&mut self, host: &dyn Host, text: String, mentions: Vec<MemberId>) -> Reply<u64> {
         require(!text.trim().is_empty(), "Write a message first.")?;
         let first = self.purpose.is_none();
         let mut targets = vec![];
@@ -365,7 +366,10 @@ impl GroupChat {
         self.messages
             .iter()
             .find(|m| m.sequence == sequence)
-            .map(|m| m.text.clone())
+            .map(|m| match &m.answers {
+                Some(question) => format!("The person’s answer to “{question}”: {}", m.text),
+                None => m.text.clone(),
+            })
             .unwrap_or_default()
     }
 
@@ -978,13 +982,8 @@ impl GroupChat {
                 self.viewed_through = self.viewed_through.max(through);
                 None
             }
-            ClientCommand::StartWork(c)
-                if c.group_chat == group_chat
-                    && c.revision.as_u64() == Some(self.revision - 1)
-                    && self.recorded(&c.result_id).is_some() =>
-            {
-                work::start(self, host, &c.result_id, work::Start::User)?;
-                None
+            ClientCommand::Answer(c) if c.group_chat == group_chat => {
+                self.answer(host, &c.ask, c.yes, c.text)?.map(Into::into)
             }
             _ => return Err(GroupChatError::Conflict),
         };
@@ -1131,7 +1130,7 @@ pub(super) fn client_operation(c: &ClientCommand) -> &str {
         ClientCommand::Send(c) => &c.operation,
         ClientCommand::Viewed(c) => &c.operation,
         ClientCommand::Stop(c) => &c.operation,
-        ClientCommand::StartWork(c) => &c.operation,
+        ClientCommand::Answer(c) => &c.operation,
     }
 }
 

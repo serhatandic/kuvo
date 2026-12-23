@@ -99,6 +99,9 @@ fn fill(group_chat: &GroupChat, r: &mut GroupChatResult) {
                 question: p.plan.question.clone(),
                 missing: (!gaps.is_empty()).then(|| gaps.join(", ")),
                 positions,
+                suggestions: vec![],
+                for_you: false,
+                before_work: false,
                 cites: Citations { messages, evidence: vec![] },
             });
         }
@@ -133,6 +136,16 @@ pub(super) fn finish(group_chat: &mut GroupChat, f: Finish, host: &dyn Host) -> 
             "Name the open question.",
         )?;
         citations(group_chat, &q.cites)?;
+        require(
+            q.suggestions.iter().all(|s| {
+                !s.text.trim().is_empty() && s.by.as_ref().is_none_or(|by| group_chat.member(by).is_some())
+            }),
+            "Give each suggestion a short text and, as by, the member who suggests it.",
+        )?;
+        require(
+            q.for_you || !q.before_work,
+            "Only a question for the person can hold back the work. Say forYou too, or ask a member.",
+        )?;
     }
     for p in &group_chat.agenda {
         rules::settled(group_chat, &p.plan.id, &[])?;
@@ -167,7 +180,8 @@ pub(super) fn finish(group_chat: &mut GroupChat, f: Finish, host: &dyn Host) -> 
         }
     }
     record(group_chat, r.clone(), tasks);
-    if f.go && work::can_start(group_chat, host, &r.id, work::Start::Automatic) {
+    let held = r.open.iter().any(|q| q.for_you && q.before_work);
+    if f.go && !held && work::can_start(group_chat, host, &r.id, work::Start::Automatic) {
         work::start(group_chat, host, &r.id, work::Start::Automatic)?;
     }
     Ok(r)
@@ -204,6 +218,8 @@ fn record(group_chat: &mut GroupChat, r: GroupChatResult, tasks: Vec<Task>) {
         at: group_chat.updated_at,
         leader: group_chat.leader.clone(),
         tasks,
+        answers: vec![],
+        aside: false,
     });
     let leader = group_chat.leader_id();
     group_chat.settle_down(RestReason::Result, Some(leader));
@@ -226,6 +242,15 @@ impl GroupChat {
     pub fn task(&self, id: &str) -> Option<(&Recorded, &Task)> {
         self.results.iter().find_map(|r| Some((r, r.tasks.iter().find(|t| t.id == id)?)))
     }
+}
+
+/// Who suggests what, and what else was said about it.
+pub(super) fn positions(group_chat: &GroupChat, q: &OpenPoint) -> Vec<String> {
+    let suggested = q.suggestions.iter().map(|s| match s.by.as_ref().and_then(|by| group_chat.member(by)) {
+        Some(m) => format!("{}: {}", m.name, s.text),
+        None => s.text.clone(),
+    });
+    suggested.chain(q.positions.iter().cloned()).collect()
 }
 
 /// Readable even on releases without Group chats.
@@ -255,7 +280,7 @@ pub fn note(group_chat: &GroupChat, id: &str) -> Reply<String> {
         if let Some(m) = &q.missing {
             lines.push(format!("Missing — {m}"))
         }
-        lines.extend(q.positions.clone());
+        lines.extend(positions(group_chat, q));
     }
     let name = |id: &MemberId| group_chat.member(id).map(|m| m.name.clone()).unwrap_or_default();
     for a in &r.assignments {

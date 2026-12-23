@@ -1006,8 +1006,8 @@ mod tests {
         let r = s.group_chat();
         assert_eq!(r.tasks().count(), 2);
         let start = s.client(
-            "start-work",
-            json!({"operation":"start","resultId":r.result().unwrap().id,"revision":r.revision}),
+            "answer",
+            json!({"operation":"start","ask":format!("split:{}", r.result().unwrap().id),"yes":true}),
         );
         assert!(s.actor.submit(s.key.clone(), start, s.now).await.is_err());
         assert!(
@@ -1034,8 +1034,8 @@ mod tests {
         assert_eq!(r.tasks().count(), 2);
         assert!(r.tasks().all(|t| t.status == TaskStatus::Proposed));
         let start = s.client(
-            "start-work",
-            json!({"operation":"start","resultId":r.result().unwrap().id,"revision":r.revision}),
+            "answer",
+            json!({"operation":"start","ask":format!("split:{}", r.result().unwrap().id),"yes":true}),
         );
         s.send(start.clone()).await;
         s.restart().await;
@@ -1059,6 +1059,79 @@ mod tests {
         assert_eq!(deliveries()[1].effect, Effect::Task(r.results[0].tasks[1].id.clone()));
         s.closed(EndKind::Decided);
     }
+    /// What the group chat asks the person now, by title.
+    fn asked(s: &Script) -> Vec<String> {
+        asks::cards(&s.group_chat()).iter().map(|a| a["shown"]["title"].as_str().unwrap().to_owned()).collect()
+    }
+
+    fn split(before_work: bool) -> Value {
+        json!({"summary":"Two ways","decided":[],"open":[{"point":"first","question":"Which clip first?","forYou":true,"beforeWork":before_work,
+            "suggestions":[{"text":"Overnight","by":{"bot":"lead"}},{"text":"The switch","by":{"session":"builder"}}],"cites":{}},
+            {"point":"date","question":"Can it be filmed?","missing":"builder checks it.","cites":{}}],
+            "assignments":[{"member":{"session":"builder"},"task":"Record it"}]})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_question_for_the_person_is_asked_once_and_the_work_after_its_answer() {
+        let mut s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.act("group_chat_finish", split(true)).await;
+        s.closed(EndKind::Open);
+        let card = asks::cards(&s.group_chat()).remove(0);
+        assert_eq!(card["questions"][0]["options"], json!([
+            {"value":"Overnight","label":"Overnight","description":"lead suggests it"},
+            {"value":"The switch","label":"The switch","description":"builder suggests it"}]));
+        assert_eq!(asked(&s), ["Which clip first?"]);
+        let waits = s.prompts();
+        s.now += 5_000_000;
+        s.restart().await;
+        assert_eq!((asked(&s).len(), s.prompts()), (1, waits));
+        let answer = |op: &str, yes: bool, text: &str| s.client("answer", json!({"operation":op,"ask":card["id"],"yes":yes,"text":text}));
+        assert!(s.actor.submit(s.key.clone(), answer("empty", true, " "), s.now).await.is_err());
+        s.send(answer("mine", true, "The switch")).await;
+        // The leader hears it with its question, and can still change who does what.
+        let said = s.group_chat().messages.last().unwrap().clone();
+        assert_eq!((said.kind, said.text.as_str(), said.answers.as_deref()), (MessageKind::User, "The switch", Some("Which clip first?")));
+        assert!(s.grant().question.contains("“Which clip first?”: The switch"));
+        assert!(asked(&s).is_empty());
+        assert!(s.actor.submit(s.key.clone(), answer("other computer", true, "Overnight"), s.now).await.is_err());
+        s.act("group_chat_say", json!({"text":"Then the switch."})).await;
+        s.settle(Settlement::NoReply).await;
+        assert_eq!(asked(&s), ["Hand out the work?"]);
+        let id = asks::cards(&s.group_chat())[0]["id"].clone();
+        s.send(s.client("answer", json!({"operation":"go","ask":id,"yes":true}))).await;
+        assert!(asked(&s).is_empty());
+        assert_eq!(s.group_chat().tasks().next().unwrap().status, TaskStatus::Pending);
+        assert_eq!(s.group_chat().messages.last().unwrap().text, "You handed out the work.");
+        s.rests(RestReason::Answered);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn skipping_and_not_now_wake_nobody_and_a_later_result_settles_what_is_left() {
+        let s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.act("group_chat_finish", split(true)).await;
+        let prompts = s.prompts();
+        for (op, title) in [("skip", "Which clip first?"), ("later", "Hand out the work?")] {
+            assert_eq!(asked(&s), [title]);
+            let id = asks::cards(&s.group_chat())[0]["id"].clone();
+            s.send(s.client("answer", json!({"operation":op,"ask":id,"yes":false}))).await;
+        }
+        assert!(asked(&s).is_empty());
+        assert_eq!(s.prompts(), prompts);
+        assert_eq!(s.group_chat().tasks().next().unwrap().status, TaskStatus::Proposed);
+        s.rests(RestReason::Result);
+
+        let s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.act("group_chat_finish", split(false)).await;
+        assert_eq!(asked(&s), ["Which clip first?", "Hand out the work?"]);
+        s.say_as_user("write", "Take the switch first.", json!([])).await;
+        assert_eq!(asked(&s).len(), 2);
+        s.act("group_chat_finish", json!({"summary":"The switch","decided":[{"point":"first","text":"The switch","why":"You said so.","cites":{}}],"open":[]})).await;
+        assert_eq!(asked(&s), ["Hand out the work?"]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_silent_member_is_waited_for_however_long_it_takes() {
         let mut s = Script::new();

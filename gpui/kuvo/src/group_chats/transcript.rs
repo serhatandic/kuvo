@@ -12,9 +12,31 @@ use kuvo_ui::{
     menu::{Menu, MenuEntry},
     selection::{self, Lead, SelectableText, SelectionState, Unit, UnitId},
 };
-use std::{ops::Range, rc::Rc};
+use std::rc::Rc;
 
 const STATUS: &str = "group-chat-status";
+
+/// One line or passage of a result's part: which of the result's words it is, and what's beside it.
+#[derive(PartialEq)]
+struct Piece {
+    words: usize,
+    /// It says more about the one above it.
+    quiet: bool,
+    /// It's close to the one above it.
+    close: bool,
+    /// Whose work it is.
+    who: Option<Member>,
+    end: End,
+}
+#[derive(PartialEq)]
+enum End {
+    Nothing,
+    /// It's asked over the message box, and nobody has answered.
+    WaitsForYou,
+    Says(String),
+    /// When it was said, right after its words.
+    Said(String),
+}
 
 #[derive(PartialEq)]
 pub(super) struct Row {
@@ -23,8 +45,8 @@ pub(super) struct Row {
     /// What was written, as an ordinary conversation has it: your message, or an agent's words
     /// (the result's are one step). None for a line about the chat.
     drawn: Option<Drawn>,
-    /// The result's parts after its summary: each one's title, and which of its words are its.
-    facts: Vec<(&'static str, Range<usize>)>,
+    /// The result's parts after its summary, each under its title.
+    facts: Vec<(&'static str, Vec<Piece>)>,
     /// The result this row shows.
     result: Option<String>,
 }
@@ -65,29 +87,40 @@ fn result_of<'a>(d: &'a GroupChatDetail, m: &Message) -> Option<&'a GroupChatRes
 
 /// The result's words, its summary first, and the parts they make. Each thing written is words of
 /// its own, so what one leaves open (a fence, a list) ends with it.
-fn result_words(d: &GroupChatDetail, result: &GroupChatResult) -> (Vec<String>, Vec<(&'static str, Range<usize>)>) {
+fn result_words(d: &GroupChatDetail, result: &GroupChatResult) -> (Vec<String>, Vec<(&'static str, Vec<Piece>)>) {
     let mut words = vec![result.summary.clone()];
-    let mut facts = Vec::new();
-    let mut add = |title, part: Vec<String>| {
-        let start = words.len();
-        words.extend(part);
-        facts.push((title, start..words.len()));
+    let mut add = |text: String, quiet| {
+        words.push(text);
+        Piece { words: words.len() - 1, quiet, close: quiet, who: None, end: End::Nothing }
     };
+    let (mut decided, mut recommended, mut open, mut answered, mut work) = (vec![], vec![], vec![], vec![], vec![]);
     for item in &result.decided {
-        let title = if item.recommendation { "Recommended" } else { "Decided" };
-        add(title, vec![item.text.clone(), item.why.clone()]);
+        let part = if item.recommendation { &mut recommended } else { &mut decided };
+        part.extend([add(item.text.clone(), false), add(item.why.clone(), true)]);
     }
     for item in &result.open {
-        add("Still open", std::iter::once(&item.question).chain(&item.positions).chain(&item.missing).cloned().collect());
+        let mut asked = add(item.question.clone(), false);
+        if let Some(answer) = &item.answer {
+            let said = add(format!("**{}:** {}", markdown::escaped(&answer.by), answer.text), false);
+            answered.extend([asked, Piece { close: true, end: End::Said(answer.time_words.clone()), ..said }]);
+            continue;
+        }
+        if item.for_you == Some(true) {
+            asked.end = End::WaitsForYou;
+        }
+        open.push(asked);
+        open.extend(item.positions.iter().chain(&item.missing).map(|said| add(said.clone(), true)));
     }
     for task in &result.tasks {
         let name = person(d, &task.member).map_or("Member", |p| p.name.as_str());
+        let part = add(format!("{} · {}", markdown::escaped(name), task.task), false);
+        let end = if task.words.is_empty() { End::Nothing } else { End::Says(task.words.clone()) };
+        work.push(Piece { close: true, who: Some(task.member.clone()), end, ..part });
         let after = task.depends_on.iter().filter_map(|id| result.tasks.iter().find(|t| &t.id == id));
-        let mut part = vec![format!("{} · {}", markdown::escaped(name), task.task), markdown::escaped(&task.words)];
-        part.extend(after.map(|first| format!("After {}", first.task)));
-        add("Who does what", part);
+        work.extend(after.map(|first| add(format!("After {}", first.task), true)));
     }
-    (words, facts)
+    let parts = [("Decided", decided), ("Recommended", recommended), ("Still open", open), ("Answered", answered), ("Who does what", work)];
+    (words, parts.into_iter().filter(|(_, pieces)| !pieces.is_empty()).collect())
 }
 
 impl Chat {
@@ -131,8 +164,7 @@ impl Chat {
             .collect();
         self.selection.set_rows(rows.iter().map(|r| r.key.as_str()));
         // Keep one stable final row outside the selectable message history.
-        let ended = d.summary.state == GroupChatState::Resting && rows.last().is_some_and(|r| r.result.is_some());
-        if !ended {
+        if data.says_status(d) {
             rows.push(Row { key: STATUS.into(), message: None, drawn: None, facts: vec![], result: None });
         }
         self.list.sync_rows(
@@ -157,7 +189,15 @@ impl Chat {
                 .map(|drawn| entries::message_body(i, &row.key, drawn, &HashSet::new(), |_, _| {}, &self.selection, &Looks::none(), cx));
             if let Some(drawn) = drawn {
                 if m.kind == MessageKind::User {
-                    drawn
+                    // (What it answers, over it: the result may be far above.)
+                    match &m.answers {
+                        Some(asked) => col()
+                            .gap(S1)
+                            .child(line().justify_end().child(note(asked.clone(), cx).debug_selector(|| "group-chat-answers".into())))
+                            .child(drawn)
+                            .into_any_element(),
+                        None => drawn,
+                    }
                 } else {
                     col()
                         .gap(S1)
@@ -191,74 +231,79 @@ impl Chat {
         } else if let (Some(m), Some(Drawn::Assistant(step))) = (&row.message, &row.drawn)
             && let Some(result) = result_of(d, m)
         {
-            let latest = d.result.as_ref().is_some_and(|r| r.id == result.id);
-            let ended = latest && d.summary.state == GroupChatState::Resting;
-            let words = |n| entries::step_words(&row.key, step, n, &self.selection, &Looks::none());
+            let words = |n, quiet| entries::step_words(&row.key, step, n, quiet, &self.selection, &Looks::none());
+            let by = bot(d, &result.leader).filter(|_| !result.fallback);
+            let newer = result.newer.as_ref().and_then(|id| self.rows.iter().position(|r| r.result.as_ref() == Some(id)));
             let head = line()
                 .flex_wrap()
-                .when_some(leader(d).filter(|_| !result.fallback), |r, p| {
-                    r.child(face(p, S6, cx)).child(label(p.name.clone()))
-                })
-                .child(note("Group chat result", cx))
-                .when(ended, |r| r.child(note(d.status.clone(), cx)))
-                .child(note(m.time_words.clone(), cx));
-            let details = col().gap(S3).children(row.facts.iter().map(|(title, part)| {
-                let label = label(*title).text_color(cx.theme().colors.text_muted);
-                let body = col().gap(S1).children(part.clone().filter_map(&words));
+                .when_some(by, |r, p| r.child(face(p, S6, cx)).child(label(p.name.clone())))
+                .child(note("Result", cx))
+                .child(note(m.time_words.clone(), cx))
+                .when_some(newer, |r, at| {
+                    let list = self.list.clone();
+                    let button = Button::new("group-chat-newer", "Newer result").ghost().icon(I::ArrowDown).size(ButtonSize::Small);
+                    r.child(div().flex_1())
+                        .child(button.on_click(move |_, _, _| list.list_state().scroll_to(gpui::ListOffset { item_ix: at, offset_in_item: px(0.) })))
+                });
+            let details = col().gap(S3).children(row.facts.iter().map(|(title, pieces)| {
+                let title = label(*title).text_color(cx.theme().colors.text_muted);
+                let body = col().children(pieces.iter().enumerate().map(|(n, piece)| self.piece(d, piece, n == 0, words(piece.words, piece.quiet), cx)));
                 if compact {
-                    col().gap(S1).child(label).child(body)
+                    col().gap(S1).child(title).child(body)
                 } else {
                     line()
                         .items_start()
-                        .child(label.w(kuvo_ui::theme::scaled(px(122.))).flex_none())
+                        .child(title.w(kuvo_ui::theme::scaled(px(122.))).flex_none())
                         .child(body.flex_1())
                 }
             }));
-            let mut footer = line().flex_wrap();
-            if let Some(n) = &result.note {
+            let footer = result.note.as_ref().map(|n| {
                 let (id, chat) = (n.item.clone(), view.clone());
-                footer = footer.child(
+                // (Its words start where the card's do.)
+                line().ml(-S2).child(
                     Button::new("group-chat-item", n.words.clone())
                         .ghost()
                         .icon(I::Queue)
                         .size(ButtonSize::Small)
                         .on_click(move |_, _, cx| chat.update(cx, |_, cx| cx.emit(Event::Item(id.clone())))),
-                );
-            }
-            footer = footer.child(div().flex_1());
-            if latest && data.fresh() && d.actions.start_work {
-                let chat = view.clone();
-                footer = footer.child(
-                    div().debug_selector(|| "group-chat-hand-out".into()).child(
-                        Button::new("group-chat-hand-out", "Hand Out the Work")
-                            .size(ButtonSize::Small)
-                            .primary()
-                            .disabled(self.starting.is_some())
-                            .on_click(move |_, _, cx| chat.update(cx, |v, cx| v.start(cx))),
-                    ),
-                );
-            }
-            if let (Some(session), Some(p)) = (&result.answer_conversation, leader(d)) {
-                let (session, bot, chat) = (session.clone(), d.summary.leader.clone(), view.clone());
-                footer = footer.child(
-                    Button::new("group-chat-answer", format!("Answer {}", p.name))
-                        .primary()
-                        .size(ButtonSize::Small)
-                        .on_click(move |_, _, cx| chat.update(cx, |_, cx| cx.emit(Event::Answer(bot.clone(), session.clone())))),
-                );
-            }
+                )
+            });
+            let card = (!row.facts.is_empty() || footer.is_some()).then(|| {
+                Card::new().selector("group-chat-result").child(details).children(footer)
+            });
             col()
                 .gap(S2)
                 .child(head)
-                .child(div().min_w_0().pl(S8).children(words(0)))
-                .child(Card::new().selector("group-chat-result").child(details).child(footer))
-                .when(ended && !data.fresh(), |v| v.child(data.status(d, cx)))
+                .child(div().min_w_0().pl(S8).children(words(0, false)))
+                .children(card)
                 .into_any_element()
         } else {
             return div().into_any_element();
         };
         let selector = row.key.clone();
         entries::frame(i, &row.key, div().debug_selector(move || selector).child(body).into_any_element(), row.key == STATUS)
+    }
+
+    /// Whether its last row says what the chat does.
+    pub(super) fn says_status(&self) -> bool {
+        self.rows.last().is_some_and(|r| r.key == STATUS)
+    }
+
+    /// One piece of a result's part, `first` in it or not.
+    fn piece(&self, d: &GroupChatDetail, piece: &Piece, first: bool, words: Option<AnyElement>, cx: &App) -> Div {
+        let end = match &piece.end {
+            End::Nothing => None,
+            End::WaitsForYou => Some(kuvo_ui::ask::waits_mark("group-chat-waits-for-you".into(), cx)),
+            End::Says(words) => Some(note(words.clone(), cx).into_any_element()),
+            End::Said(at) => Some(note(format!("· {at}"), cx).into_any_element()),
+        };
+        let beside = matches!(piece.end, End::Said(_));
+        line()
+            .items_start()
+            .when(!first, |v| v.pt(if piece.close { S1 } else { S3 }))
+            .when_some(piece.who.as_ref().and_then(|id| person(d, id)), |v, p| v.child(div().flex_none().pt(S0_5).child(face(p, S5, cx))))
+            .child(div().min_w_0().when(!beside, |v| v.flex_1()).children(words))
+            .children(end.map(|end| div().flex_none().pt(S0_5).child(end)))
     }
 
     pub(super) fn transcript(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {

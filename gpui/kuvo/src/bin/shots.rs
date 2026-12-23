@@ -1176,6 +1176,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     // A session answering its group chat's leader, including both member stacks.
     Screen { slug: "group-chat-live", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    // Its result with what it asks; answered, who does what; handed out.
+    Screen { slug: "group-chat-asks", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-split", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-handed-out", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-asks-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
     // Group chats (`kuvo/src/groups`): one mid-discussion, "@" offering its bots, one paused with
     // a wrap-up and a bot that left, an empty one, its editor and deletion.
     Screen { slug: "group-chat", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
@@ -6296,6 +6301,9 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             "group-chat-live" => stand_in.live_group_chat(),
+            "group-chat-asks" | "group-chat-asks-narrow" => stand_in.rested_group_chat(0),
+            "group-chat-split" => stand_in.rested_group_chat(1),
+            "group-chat-handed-out" => stand_in.rested_group_chat(2),
             "group-busy" => stand_in.group_busy("grp_launch", "bot_docs", false),
             "bot-unfinished-elsewhere" => stand_in.set_bot_unfinished("bot_wren"),
             "bot-unfinished-here" => stand_in.set_bot_unfinished("bot_docs"),

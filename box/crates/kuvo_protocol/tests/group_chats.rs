@@ -51,7 +51,12 @@ fn a_saved_result_and_its_pending_note_survive_detail_and_event_decoding() {
         serde_json::to_value(result.note.unwrap().status).unwrap(),
         "pending"
     );
-    assert!(detail.actions.start_work && detail.actions.send);
+    assert!(detail.actions.send);
+    // What it asks the person comes in the shapes every conversation's asks have.
+    let asks = serde_json::to_value(detail.asks.unwrap()).unwrap();
+    assert_eq!(detail.summary.waits_for_you.unwrap().as_u64(), Some(2));
+    assert_eq!(asks[0]["questions"][0]["options"][0]["description"], "Neon suggests it");
+    assert_eq!(asks[1]["proposal"]["changes"][0]["title"], "Neon");
 }
 
 #[test]

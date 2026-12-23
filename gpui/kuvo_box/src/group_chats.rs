@@ -2,6 +2,7 @@
 //! read and write carries the opening host, including after a move.
 use crate::{
     BoxClient, Error, Result,
+    asks::{Answer, Asks},
     line::{Said, Watch},
     paths,
     transport::Request,
@@ -13,10 +14,11 @@ pub use kuvo_protocol::group_chats::{
 };
 pub use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsCandidatesStatus200CandidatesItemPerson as Person, GetKuvoGroupChatsCandidatesStatus200CandidatesItemPersonMember as Member,
-    GetKuvoGroupChatsIdStatus200MembersItem as Participant, GetKuvoGroupChatsIdStatus200Result as GroupChatResult, GetKuvoGroupChatsIdStatus200PageMessagesItem as Message,
-    GetKuvoGroupChatsStatus200ComputersItem as Computer, GetKuvoGroupChatsStatus200ComputersItemFreshness as Freshness,
-    GetKuvoGroupChatsStatus200GroupChatsItemGroupChat as Reference, PostKuvoGroupChatsIdSendRequest as SendMessage, PostKuvoGroupChatsIdStartWorkRequest as StartWork,
-    PostKuvoGroupChatsIdStopRequest as Stop, PostKuvoGroupChatsIdViewedRequest as Viewed, PostKuvoGroupChatsRequest as Create,
+    GetKuvoGroupChatsIdStatus200MembersItem as Participant, GetKuvoGroupChatsIdStatus200PageMessagesItem as Message, GetKuvoGroupChatsIdStatus200Result as GroupChatResult,
+    GetKuvoGroupChatsStatus200ComputersItem as Computer,
+    GetKuvoGroupChatsStatus200ComputersItemFreshness as Freshness, GetKuvoGroupChatsStatus200GroupChatsItemGroupChat as Reference,
+    PostKuvoGroupChatsIdAnswerRequest as AnswerAsk, PostKuvoGroupChatsIdSendRequest as SendMessage, PostKuvoGroupChatsIdStopRequest as Stop,
+    PostKuvoGroupChatsIdViewedRequest as Viewed, PostKuvoGroupChatsRequest as Create,
 };
 
 /// Unlike a complete snapshot, a page cannot replace an unread page.
@@ -48,7 +50,25 @@ impl<T: DeserializeOwned + Send + 'static> Feed<T> {
     }
 }
 
+/// What the chat asks the person, as any conversation's asks are read.
+pub fn asks(detail: &GroupChatDetail) -> Asks {
+    let asks = serde_json::to_value(&detail.asks).unwrap_or_default();
+    serde_json::from_value(serde_json::json!({ "asks": asks })).unwrap_or_default()
+}
+
 impl BoxClient {
+    /// The person's answer to what the chat asks, from its card.
+    pub fn answer_group_chat(&self, group_chat: &Reference, ask: &str, answer: &Answer) -> Result<ClientReceipt> {
+        let (yes, text) = match answer {
+            Answer::Questions { answers } => (true, answers.values().find_map(|text| text.as_str()).map(str::to_owned)),
+            Answer::Proposal { answer, .. } => (*answer == "once", None),
+            Answer::Dismiss { .. } => (false, None),
+            _ => return Err(Error::BadAnswer("This group chat can’t take that answer.".into())),
+        };
+        let answer = AnswerAsk { operation: Self::new_id(), group_chat: group_chat.clone(), ask: ask.to_owned(), yes, text };
+        self.group_chat_command(&ClientCommand::Answer(answer))
+    }
+
     pub fn group_chats(&self) -> Result<GroupChatList> {
         self.get("kuvo/group_chats")
     }
@@ -77,14 +97,14 @@ impl BoxClient {
     }
 
     pub fn group_chat_command(&self, command: &ClientCommand) -> Result<ClientReceipt> {
-        use ClientCommand::*;
+        use ClientCommand::{Answer, Create, Send, Stop, Viewed};
         use serde_json::json;
         let (request, operation) = match command {
             Create(c) => (Request::post("kuvo/group_chats", json!(c)), &c.operation),
             Send(c) => (Request::post(format!("kuvo/group_chats/{}/send", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
             Stop(c) => (Request::post(format!("kuvo/group_chats/{}/stop", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
             Viewed(c) => (Request::post(format!("kuvo/group_chats/{}/viewed", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
-            StartWork(c) => (Request::post(format!("kuvo/group_chats/{}/start-work", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
+            Answer(c) => (Request::post(format!("kuvo/group_chats/{}/answer", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
         };
         let receipt: ClientReceipt = self.value(&request)?;
         if receipt.operation != *operation {

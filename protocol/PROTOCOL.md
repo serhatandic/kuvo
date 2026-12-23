@@ -587,6 +587,10 @@ sent to the box that lists `to`.
   any saved group chat link. Use the detail revision for actions.
   Every group chat takes messages, also at rest. `results` lists each result, oldest first, and
   `result` is the latest one. `rest` says why nothing goes on.
+  `asks` is what the chat asks the person, in the shape of a conversation’s asks: the questions its
+  results leave to them (`question:<result>:<n>`), then who does what (`split:<result>`).
+  `POST kuvo/group_chats/:id/answer` answers one, from any computer. A question’s answer is also a
+  message of the person, with the question as `answers`.
 - **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
   another box takes its turn in its own conversation there, and only words travel: the home tells
   that conversation the chat's new lines once per turn id and sends back its answer. A bot busy

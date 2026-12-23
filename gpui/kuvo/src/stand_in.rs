@@ -2157,6 +2157,7 @@ impl StandIn {
         detail.as_object_mut().unwrap().remove("result");
         detail.as_object_mut().unwrap().remove("rest");
         detail["results"] = json!([]);
+        detail["asks"] = json!([]);
         detail["deliveries"] = json!([]);
         let summary = &mut detail["summary"];
         summary.as_object_mut().unwrap().remove("end");
@@ -2165,6 +2166,7 @@ impl StandIn {
         summary["sessionProviders"] = json!({"ses_neon":"codex"});
         summary["state"] = "discussing".into();
         summary["unread"] = false.into();
+        summary["waitsForYou"] = 0.into();
         let leader = &mut detail["members"][0]["person"];
         leader["member"] = json!({"bot":"bot_mira"});
         leader["name"] = "Mira".into();
@@ -2174,7 +2176,7 @@ impl StandIn {
         detail["status"] = "Neon is answering…".into();
         detail["line"] = json!({ "phase": "did", "mark": "think", "title": "Read search.rs", "order": 4,
             "line": { "step": "st_n2", "verb": "Read", "object": "search.rs", "running": false, "look": "think", "nods": 2, "timed": "thinking {}", "from": 10_000, "elapsed": 24_000 } });
-        detail["actions"] = json!({"send":true,"stop":true,"viewed":false,"startWork":false});
+        detail["actions"] = json!({"send":true,"stop":true,"viewed":false});
         detail["page"] = json!({"after":0,"through":3,"more":false,"messages":[
             {"sequence":1,"at":123,"timeWords":"10:14","kind":"user","text":"What should people be able to find without Wi-Fi?"},
             {"sequence":2,"at":124,"timeWords":"10:15","kind":"speech","author":{"session":"ses_neon"},"text":"We already save titles and tags on this computer."},
@@ -2182,6 +2184,85 @@ impl StandIn {
         ]});
         detail["summary"]["activity"] = "Mira: Neon, can we search both without a connection?".into();
         self.state().live_group_chat = Some(detail);
+    }
+
+    /// The same chat at rest after its result: what it leaves to the person is asked, then
+    /// (`answered` 1) who does what, and with both answered (2) the work is under way.
+    pub fn rested_group_chat(&self, answered: usize) {
+        self.live_group_chat();
+        let mut state = self.state();
+        let Some(detail) = &mut state.live_group_chat else { return };
+        for over in ["speaker", "line"] {
+            detail.as_object_mut().unwrap().remove(over);
+        }
+        let fixture: Value = serde_json::from_str(include_str!("../../../box/crates/kuvo_protocol/tests/group_chats/detail.json")).unwrap();
+        let mut result = fixture["result"].clone();
+        result["leader"] = "bot_mira".into();
+        result["summary"] = "Search works without Wi-Fi for titles and tags first. What’s inside files follows.".into();
+        result["decided"][0]["text"] = "1. Titles\n2. Tags\n3. The last 50 files you opened".into();
+        result["decided"][0]["why"] = "All three are already saved on this computer.".into();
+        result["open"][0]["question"] = "How long is a file kept?".into();
+        result["open"][0]["positions"] = json!(["Mira: Two weeks", "Neon: Until the disk is nearly full"]);
+        let mut settled = result["open"][0].clone();
+        settled["id"] = "open_1".into();
+        settled["question"] = "Does it hold up with 100,000 files?".into();
+        settled["positions"] = json!(["Neon measures it tomorrow."]);
+        settled.as_object_mut().unwrap().remove("forYou");
+        result["open"].as_array_mut().unwrap().push(settled);
+        result["tasks"][0]["task"] = "Build the local index".into();
+        let mut words = result["tasks"][0].clone();
+        words["id"] = "task_words".into();
+        words["member"] = json!({"bot":"bot_mira"});
+        words["task"] = "Write what search says offline".into();
+        result["tasks"].as_array_mut().unwrap().push(words);
+        result["note"] = json!({"item":"item_search","number":418,"status":"saved","words":"Saved to #418"});
+        let mut asks = fixture["asks"].clone();
+        for ask in asks.as_array_mut().unwrap() {
+            ask["shown"]["from"] = json!({"name":"Mira","bot":"bot_mira"});
+        }
+        asks[0]["title"] = "How long is a file kept?".into();
+        asks[0]["shown"]["title"] = "How long is a file kept?".into();
+        asks[0]["shown"]["line"] = "Mira asks".into();
+        asks[0]["questions"][0]["question"] = "How long is a file kept?".into();
+        asks[0]["questions"][0]["options"] = json!([
+            {"value":"Two weeks","label":"Two weeks","description":"Mira suggests it"},
+            {"value":"Until the disk is nearly full","label":"Until the disk is nearly full","description":"Neon suggests it"}
+        ]);
+        for line in ["message", "shown", "proposal"] {
+            let said = &mut asks[1][line];
+            *if line == "message" { said } else { &mut said["line"] } = "Mira leads Offline search".into();
+        }
+        asks[1]["proposal"]["changes"] = json!([
+            {"key":"task_search","title":"Neon","style":"line","now":"Build the local index","editable":false},
+            {"key":"task_words","title":"Mira","style":"line","now":"Write what search says offline","editable":false,"bot":"bot_mira"}
+        ]);
+        let mut said = detail["page"]["messages"].as_array().unwrap().clone();
+        said.push(json!({"sequence":4,"at":126,"timeWords":"2m","kind":"result","text":result["summary"],"resultId":"result_search"}));
+        if answered > 0 {
+            let answer = "Two weeks";
+            result["open"][0].as_object_mut().unwrap().remove("forYou");
+            result["open"][0]["answer"] = json!({"text":answer,"by":"You","at":127,"timeWords":"now"});
+            said.push(json!({"sequence":5,"at":127,"timeWords":"now","kind":"user","text":answer,"answers":"How long is a file kept?"}));
+        }
+        if answered > 1 {
+            for task in result["tasks"].as_array_mut().unwrap() {
+                task["status"] = "started".into();
+                task["words"] = "Working".into();
+            }
+            said.push(json!({"sequence":6,"at":128,"timeWords":"now","kind":"notice","text":"You handed out the work."}));
+        }
+        let left = asks.as_array().unwrap()[answered.min(2)..].to_vec();
+        detail["summary"]["state"] = "resting".into();
+        detail["summary"]["end"] = "decided".into();
+        detail["summary"]["waitsForYou"] = left.len().into();
+        detail["summary"]["activity"] = format!("Mira: {}", result["summary"].as_str().unwrap()).into();
+        detail["asks"] = left.into();
+        detail["rest"] = json!({"reason":"result","at":126,"member":{"bot":"bot_mira"}});
+        detail["status"] = "".into();
+        detail["actions"]["stop"] = false.into();
+        detail["page"] = json!({"after":0,"through":said.last().unwrap()["sequence"],"more":false,"messages":said});
+        detail["results"] = json!([result]);
+        detail["result"] = result;
     }
 
     /// Its group chats can't be reached now (503), or can again.
