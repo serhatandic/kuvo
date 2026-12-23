@@ -424,6 +424,8 @@ pub(super) const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","
 /// field), `line`, `text`, `markdown` or `diff` (the lines of `patch`); a client shows one it
 /// doesn't know as text. One that's `same` doesn't change: it's shown only with the whole text.
 /// One that's a `bot`'s is drawn with its face, `title` its name, and `small` under its words.
+/// With `goes`, `accept` opens that place in the app and answers nothing: the person does it there
+/// ("service:linear", or "add-service:" and an address), and the card then ends by itself.
 /// `holds`: why there's no yes just now. A `fact` is one line `now` says whole, with what it's about
 /// for its icon; `more` shows once details are asked for; `changed` differs from what the card said
 /// before; and `first` is how many lines show until the rest is asked for.
@@ -433,7 +435,7 @@ pub(super) const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","
 /// `open`s, one that `failed` why; its own `changes` are all it sets.
 pub(super) const PROPOSAL: &str = r#"{"object":{"kind":"string","version":"string","line?":"string","reason?":"string",
     "look?":{"object":{"color":"string","shape":"string","face":"string"}},
-    "accept?":"string","reject?":"string","edit?":"string","byHand?":"string","destructive":"bool","warning?":"string","note?":"string","holds?":"string",
+    "accept?":"string","goes?":"string","reject?":"string","edit?":"string","byHand?":"string","destructive":"bool","warning?":"string","note?":"string","holds?":"string",
     "changes":{"list":{"object":{"key":"string","title":"string","style":"string","was?":"string","now?":"string",
         "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool","bot?":"string","small?":"string",
         "fact?":"string","more?":"bool","changed?":"bool","first?":"number"}}},

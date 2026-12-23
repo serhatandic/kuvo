@@ -30,7 +30,7 @@ use kuvo_ui::{
     theme::radius,
 };
 
-use crate::area::{Area, Back, Forward, OpenHelp, ShowAccounts, ShowBots, ShowChief, ShowComputers, ShowLibrary, ShowMarketplace, ShowQueue, ShowSessions, ShowSettings, ShowUsage, UsageFilter};
+use crate::area::{Area, Back, Forward, OpenHelp, OpenPlace, ShowAccounts, ShowBots, ShowChief, ShowComputers, ShowLibrary, ShowMarketplace, ShowQueue, ShowSessions, ShowSettings, ShowUsage, UsageFilter};
 use crate::areas::{AreaView, Go, Picked, Reachability, Reading};
 use crate::composer::{Composer, ComposerEvent, Target};
 use crate::first_run::{Finished, FirstRun};

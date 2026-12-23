@@ -19,6 +19,7 @@ pub(crate) fn icon(kind: &str) -> IconName {
         "setting" => IconName::Settings,
         "bot" => IconName::Bot,
         "skill" => IconName::Library,
+        "service" => IconName::Grid,
         "delete" => IconName::Trash,
         "project" => IconName::Folder,
         "reset" => IconName::Refresh,
@@ -186,6 +187,12 @@ pub enum Opens {
     Project(String),
     /// A bot's conversation.
     Bot(String),
+    /// A service's own page in Marketplace.
+    Service(String),
+    /// The same, at the sign-in of one computer.
+    SignIn { computer: String, service: String },
+    /// What Marketplace says of an address nobody has added yet.
+    NewService(String),
 }
 
 /// What a record names, where this app can open it.
@@ -195,6 +202,9 @@ pub fn opens(what: &str) -> Option<Opens> {
         "skill" => Some(Opens::Skill(which.to_owned())),
         "project" => Some(Opens::Project(which.to_owned())),
         "bot" => Some(Opens::Bot(which.to_owned())),
+        "service" => Some(Opens::Service(which.to_owned())),
+        "sign-in" => which.split_once(':').filter(|(_, service)| !service.is_empty()).map(|(computer, service)| Opens::SignIn { computer: computer.to_owned(), service: service.to_owned() }),
+        "add-service" => Some(Opens::NewService(which.to_owned())),
         _ => None,
     }
 }
@@ -234,21 +244,24 @@ pub(crate) fn record(record: &ProposalRecord, records: Option<&Records>, whole: 
     // Several made together: how each of them goes, and its chat once it's listed.
     for row in &record.rows {
         let row_id = SharedString::from(format!("{id}-{}", row.id));
-        let face = row.look.as_ref().map_or_else(|| div().into_any_element(), |look| crate::areas::bot_face(&row.id, look, LEAD));
+        let face = row.look.as_ref().map_or_else(|| AskLead::from(icon(&record.kind)).alone(cx), |look| crate::areas::bot_face(&row.id, look, LEAD));
         let bot = match (row.open.as_deref().and_then(opens), records) {
             (Some(Opens::Bot(bot)), Some(records)) => records.bots.get(&bot),
             _ => None,
         };
         let first = bot.and_then(Option::as_ref);
         let words = first.map(|first| first.result.as_ref().and_then(|result| result.lines().find(|line| !line.trim().is_empty())).unwrap_or(&first.words).to_owned())
-            .or_else(|| row.words.clone()).unwrap_or_default();
+            .or_else(|| row.failed.clone()).or_else(|| row.words.clone()).unwrap_or_default();
         let mut line = kuvo_ui::AskRow::new(row_id.clone(), face, row.title.clone(), words);
         if let Some(small) = &row.small { line = line.small(small.clone()); }
-        line = line.came(if first.is_some_and(|first| first.state == "stopped") { Tone::Warning } else { Tone::Success });
+        line = line.came(if row.failed.is_some() || first.is_some_and(|first| first.state == "stopped") { Tone::Warning } else { Tone::Success });
         if let (Some(records), Some(open), Some(_)) = (records, row.open.clone(), bot) {
             let show = records.show.clone();
             line = line.end(placed(&row.id, Button::new(SharedString::from(format!("{row_id}-open")), "Open Chat").outlined().size(ButtonSize::Small)
                 .on_click(move |_, window, cx| show(&open, window, cx))));
+        } else if let (Some(records), Some(open)) = (records, row.open.clone().filter(|open| matches!(opens(open), Some(Opens::Skill(_))))) {
+            let show = records.show.clone();
+            line = line.on_press(move |window, cx| show(&open, window, cx));
         }
         card = card.row(line);
     }

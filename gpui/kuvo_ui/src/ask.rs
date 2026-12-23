@@ -61,6 +61,11 @@ impl AskLead {
         Some(Self::Mark(path, provider_mark_color(provider)))
     }
 
+    /// On its own, as a row's face.
+    pub fn alone(self, cx: &App) -> AnyElement {
+        self.draw(cx)
+    }
+
     fn draw(self, cx: &App) -> AnyElement {
         match self {
             Self::Face(face) => face,

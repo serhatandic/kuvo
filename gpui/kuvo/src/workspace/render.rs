@@ -350,6 +350,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.show_area(Area::Insights, window, cx)))
             .when(library_here, |d| d.on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show_area(Area::Library, window, cx))))
             .when(market_here, |d| d.on_action(cx.listener(|this, _: &ShowMarketplace, window, cx| this.press_marketplace(window, cx))))
+            .on_action(cx.listener(|this, place: &OpenPlace, window, cx| {
+                if let Some(place) = crate::proposal::opens(&place.what) { this.open_place(&place, None, window, cx); }
+            }))
             .on_action(cx.listener(|this, filter: &UsageFilter, window, cx| this.open_insights(Some(filter.clone()), window, cx)))
             .on_action(cx.listener(|this, _: &ShowAccounts, window, cx| this.show_setting(crate::settings::ACCOUNTS, window, cx)))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.go_back(window, cx)))

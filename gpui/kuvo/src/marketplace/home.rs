@@ -219,6 +219,9 @@ impl MarketplaceView {
         cx.notify();
     }
 
+    /// What's in the field.
+    pub fn words(&self) -> &str { &self.words }
+
     /// Looks at `text` as if it had been pasted: a folder picked or dropped, a collection.
     pub fn look_at(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_add(cx);
@@ -634,10 +637,10 @@ impl MarketplaceView {
                     now.line.clone_from(&kept.row.line);
                 }
                 now.by = None;
+                now.place = None;
                 now
             }))).collect();
             for (at, row) in &kept {
-                now.place = None;
                 rows.insert((*at).min(rows.len()), (row, true));
             }
             if rows.is_empty() {

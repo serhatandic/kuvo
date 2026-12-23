@@ -127,6 +127,11 @@ impl ResidentMarketplace {
             let mut previous = initial_state;
             loop {
                 let force = tokio::select! {
+                    // (A card about a computer says when that one is away.)
+                    () = bg.peers.changed() => {
+                        if let Some(proposals) = bg.proposals.get() { proposals.changed(); }
+                        continue;
+                    }
                     _ = watches.changed() => true,
                     result = vault_changes.changed() => if result.is_err() { break } else { true },
                     result = async {
@@ -134,7 +139,10 @@ impl ResidentMarketplace {
                     } => if !result { setup_changes = None; false } else { false },
                 };
                 previous = recheck(&bg, previous, force).await;
-                if let Some(proposals) = bg.proposals.get() { proposals.changed(); }
+                if let Some(proposals) = bg.proposals.get() {
+                    proposals.settle().await;
+                    proposals.changed();
+                }
             }
         });
         let sharing = tokio::spawn(share_older_skills(service.clone()));
