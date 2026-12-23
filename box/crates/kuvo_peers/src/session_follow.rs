@@ -4,7 +4,7 @@
 //! asked, and nothing runs when nobody follows.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{self, Write},
     sync::{
         Arc, Mutex,
@@ -47,8 +47,9 @@ const CHUNK: usize = 32_000;
 // Compress a bounded block of the unmodified response; older peers still get raw chunks.
 const COMPRESSED_BLOCK: usize = 256 * 1024;
 const MAX_BUFFER: usize = 4 * 1024 * 1024;
-/// The newest pages kept to read only what changed next time: this much of them in all, each this
-/// long after it was last read.
+/// The newest pages kept to read only what changed next time. One whose conversation is followed is
+/// kept until it isn't, whatever its size: let go of, it would come whole again at each step. Of the
+/// others, this much in all, each this long after it was last read.
 const PAGES_HELD: usize = 16 * 1024 * 1024;
 const HELD_FOR: Duration = Duration::from_secs(120);
 /// A newest page carried larger than this isn't kept.
@@ -389,16 +390,59 @@ pub struct Follows {
     reach_again: ReachAgain,
     open: Arc<AtomicUsize>,
     pages: Arc<Mutex<Vec<HeldPage>>>,
+    followed: Followed,
     given: Arc<Mutex<page::Given>>,
     rentals: Option<ownership::Handle>,
 }
 
+/// A conversation on another computer.
+type Of = (ComputerKey, String);
+/// Those whose events are followed from here now, and by how many.
+type Followed = Arc<Mutex<HashMap<Of, usize>>>;
+
+/// One that's followed, for as long as this is kept.
+struct Following {
+    of: Of,
+    followed: Followed,
+}
+
+impl Following {
+    fn new(of: Of, followed: &Followed) -> Self {
+        if let Ok(mut followed) = followed.lock() {
+            *followed.entry(of.clone()).or_default() += 1;
+        }
+        Self { of, followed: followed.clone() }
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        let Ok(mut followed) = self.followed.lock() else { return };
+        if let Some(by) = followed.get_mut(&self.of) {
+            *by -= 1;
+            if *by == 0 {
+                followed.remove(&self.of);
+            }
+        }
+    }
+}
+
 /// The newest page last read of a conversation on another computer, as its owner named it.
 struct HeldPage {
-    of: (ComputerKey, String),
+    of: Of,
     query: String,
     page: Arc<page::Page>,
     read: Instant,
+}
+
+/// Which of `pages`, the last read last, stay whatever their size and age: the last read of each
+/// conversation that's followed.
+fn staying(pages: &[HeldPage], followed: &Followed) -> Vec<bool> {
+    let Ok(followed) = followed.lock() else { return vec![false; pages.len()] };
+    let mut seen = HashSet::new();
+    let mut staying: Vec<bool> = pages.iter().rev().map(|held| followed.contains_key(&held.of) && seen.insert(&held.of)).collect();
+    staying.reverse();
+    staying
 }
 
 impl Follows {
@@ -413,6 +457,7 @@ impl Follows {
             reach_again,
             open: Arc::default(),
             pages: Arc::default(),
+            followed: Arc::default(),
             given: Arc::default(),
             rentals: None,
         }
@@ -453,22 +498,30 @@ impl Follows {
         let new = last.is_none_or(|last| last.page.name != page.name || last.query != query).then_some(now);
         pages.retain(|held| held.of != of || held.query != query);
         pages.push(HeldPage { of, query: query.to_owned(), page: Arc::new(page), read: Instant::now() });
-        let mut size = pages.iter().map(|held| held.page.rows.len()).sum::<usize>();
-        while size > PAGES_HELD {
-            size -= pages.remove(0).page.rows.len();
-        }
+        let stays = staying(&pages, &self.followed);
+        let mut size = pages.iter().zip(&stays).filter(|(_, stays)| !**stays).map(|(held, _)| held.page.rows.len()).sum::<usize>();
+        // (The oldest first.)
+        let mut stays = stays.into_iter();
+        pages.retain(|held| {
+            if stays.next() == Some(true) || size <= PAGES_HELD {
+                return true;
+            }
+            size -= held.page.rows.len();
+            false
+        });
         if watched || pages.is_empty() {
             return new;
         }
         drop(pages);
         // Let go of once nobody reads them: one task, while there are any.
-        let pages = Arc::downgrade(&self.pages);
+        let (pages, followed) = (Arc::downgrade(&self.pages), self.followed.clone());
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(HELD_FOR / 2).await;
                 let Some(pages) = pages.upgrade() else { return };
                 let Ok(mut pages) = pages.lock() else { return };
-                pages.retain(|held| held.read.elapsed() < HELD_FOR);
+                let mut stays = staying(&pages, &followed).into_iter();
+                pages.retain(|held| stays.next() == Some(true) || held.read.elapsed() < HELD_FOR);
                 if pages.is_empty() {
                     return;
                 }
@@ -479,22 +532,18 @@ impl Follows {
 
     /// The newest page whole, from what its owner sent of it and `had`, the one it was asked to
     /// go on from. Kept, for the next read and for while its computer is away.
-    async fn newest(&self, peer: ComputerKey, session: &str, query: &str, answer: Reply, had: Option<Arc<page::Page>>) -> Reply {
+    async fn newest(&self, peer: ComputerKey, session: &str, query: &str, answer: Reply, had: Option<Arc<page::Page>>) -> Result<Reply, page::Missing> {
         if answer.status != StatusCode::OK {
             if answer.status == StatusCode::NOT_FOUND {
                 self.let_go(peer, session);
             }
-            return answer;
+            return Ok(answer);
         }
         let mut answer = match crate::open::whole(answer).await {
             Ok(answer) => answer,
-            Err(refused) => return refused,
+            Err(refused) => return Ok(refused),
         };
-        let Ok(page) = page::whole(&mut answer, had.as_deref()) else {
-            // (Read whole the next time.)
-            self.let_go(peer, session);
-            return refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE);
-        };
+        let page = page::whole(&mut answer, had.as_deref()).inspect_err(|_| self.let_go(peer, session))?;
         let new = match page {
             Some(page) => self.hold(peer, session, query, page),
             None => Some(self.reader.now()),
@@ -511,7 +560,7 @@ impl Follows {
                 self.let_go(peer, session);
             }
         }
-        Reply::bytes(StatusCode::OK, "application/json", body)
+        Ok(Reply::bytes(StatusCode::OK, "application/json", body))
     }
 
     /// The read `resource` of `session` on `computer` (`here`, or this computer's own key, is a
@@ -524,6 +573,21 @@ impl Follows {
         session: &str,
         resource: Resource,
         query: &str,
+    ) -> Reply {
+        self.read_from(dispatcher, caller, computer, session, resource, query, true).await
+    }
+
+    /// (`go_on`: from the page held, where one is.)
+    #[allow(clippy::too_many_arguments)]
+    async fn read_from(
+        &self,
+        dispatcher: Dispatcher,
+        caller: &Caller,
+        computer: &str,
+        session: &str,
+        resource: Resource,
+        query: &str,
+        go_on: bool,
     ) -> Reply {
         let view = self.reader.view();
         let own = view.roster.here.map(|key| encode(&key));
@@ -609,6 +673,7 @@ impl Follows {
             host,
             peer: peer.clone(),
             id,
+            _following: (resource == Resource::Events).then(|| Following::new((peer.key, session.to_owned()), &self.followed)),
         };
         self.open.fetch_add(1, Ordering::SeqCst);
         let resource_path = format!(
@@ -620,7 +685,7 @@ impl Follows {
                 format!("?{query}")
             }
         );
-        let had = newest.then(|| self.held(peer.key, session, query)).flatten();
+        let had = (newest && go_on).then(|| self.held(peer.key, session, query)).flatten();
         let mut open =
             json!({"open": {"resource": resource_path, "client": client, "compressed": true, "flowing": true}});
         if newest {
@@ -638,7 +703,16 @@ impl Follows {
                     if answer.status == StatusCode::SERVICE_UNAVAILABLE && let Some(rentals) = &self.rentals {
                         let _ = rentals.wake_rental_after_refusal(peer.key).await;
                     }
-                    return if newest { self.newest(peer.key, session, query, answer, had).await } else { answer };
+                    if !newest {
+                        return answer;
+                    }
+                    return match self.newest(peer.key, session, query, answer, had).await {
+                        Ok(page) => page,
+                        // What changed doesn't go with the page held: the page whole, once.
+                        Err(page::Missing) if go_on =>
+                            Box::pin(self.read_from(dispatcher, caller, computer, session, resource, query, false)).await,
+                        Err(page::Missing) => refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE),
+                    };
                 },
                 Err(unanswered) => *unanswered,
             }
@@ -716,6 +790,8 @@ struct Opened {
     host: kuvo_wire::keys::Host,
     peer: Member,
     id: String,
+    /// While its events are followed, its page is kept.
+    _following: Option<Following>,
 }
 
 impl Drop for Opened {
@@ -1096,7 +1172,7 @@ impl Answer {
             Some((since, given)) => match crate::open::whole_page(reply).await {
                 Ok(mut answer) => {
                     if let Ok(mut given) = given.lock() {
-                        given.answer(&mut answer, &since);
+                        given.answer(&mut answer, &session, &since);
                     }
                     Reply::json(StatusCode::OK, answer)
                 }
@@ -1325,6 +1401,47 @@ mod tests {
         // One that unpacks to more than its reader may hold is turned down.
         let bomb = flowing(&mut out, &vec![b' '; 3 * MAX_BUFFER]).unwrap();
         assert!(flowed(&mut back, &base64::engine::general_purpose::STANDARD.encode(bomb)).is_err());
+    }
+
+    // However long two followed chats' pages are, neither takes the other's place: each refresh of
+    // either brings only what changed. Once nobody follows them they count as any other.
+    #[tokio::test]
+    async fn long_pages_of_followed_conversations_never_push_each_other_out() {
+        use crate::{directory::Roster, setup_lists::ResidentPeers};
+        let home = tempfile::tempdir().unwrap();
+        let peers = ResidentPeers::start(home.path(), Roster {
+            here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members: vec![],
+        }, None, None, Arc::new(|| 1234)).await.unwrap();
+        let follows = Follows::new(peers.reader(), None, peers.reach_again());
+        let peer = [2; 32];
+        let hold = |session: &str, name: &str, query: &str, size: usize| {
+            follows.hold(peer, session, query, page::Page { name: name.into(), rows: "x".repeat(size) });
+        };
+        let held = |session: &str, query: &str| follows.held(peer, session, query).map(|page| page.name.clone());
+        let long = PAGES_HELD / 16 * 9;
+        let one = Following::new((peer, "ses_one".into()), &follows.followed);
+        let two = Following::new((peer, "ses_two".into()), &follows.followed);
+        let again = Following::new((peer, "ses_two".into()), &follows.followed);
+        for step in ["1", "2", "3"] {
+            hold("ses_one", step, "limit=100", long);
+            hold("ses_two", step, "limit=100", long);
+            assert_eq!(held("ses_one", "limit=100").as_deref(), Some(step));
+            assert_eq!(held("ses_two", "limit=100").as_deref(), Some(step));
+        }
+        // Only the last read of each: asked for in other lengths, it doesn't add up.
+        for query in ["limit=101", "limit=102", "limit=103"] {
+            hold("ses_one", query, query, long);
+        }
+        assert_eq!(follows.pages.lock().unwrap().iter().filter(|held| held.of.1 == "ses_one").count(), 2);
+        // One of its two readers gone, it's still followed.
+        drop((one, again));
+        hold("ses_other", "1", "limit=100", long);
+        assert_eq!(held("ses_two", "limit=100").as_deref(), Some("3"));
+        assert_eq!((held("ses_one", "limit=100"), held("ses_other", "limit=100").as_deref()), (None, Some("1")));
+        drop(two);
+        assert!(follows.followed.lock().unwrap().is_empty());
+        hold("ses_last", "1", "limit=100", long);
+        assert_eq!(follows.pages.lock().unwrap().iter().map(|held| held.of.1.as_str()).collect::<Vec<_>>(), ["ses_last"]);
     }
 
     // The owner's list is deliberately one publication behind its live agent

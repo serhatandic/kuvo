@@ -992,13 +992,16 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
     // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     // row). A box from before says where it is first, then its page.
     let opens = client.has_feature(messages::OPEN).unwrap_or(false);
+    // (Its last copy, read again until its computer answers, goes on from the one before.)
+    let mut had = None;
     let (location, place, opened) = loop {
         let found = if opens {
-            match client.open_conversation_on(&session, READ, computer, None) {
-                Ok(opened) => match opened.found() {
+            match client.open_conversation_on(&session, READ, computer, had.as_ref()) {
+                Ok(mut opened) => match opened.found() {
                     Some((location, place)) => Ok((location, place, Some(Opening::Together(opened)))),
                     // Its computer not answering: the last copy its nearest box kept, meanwhile.
                     None if opened.page.away.is_some() => {
+                        had = opened.read.take();
                         latest.put(ConversationUpdate::Conversation(away_copy(&session, opened.page)));
                         if backoff.wait(stop) {
                             return;

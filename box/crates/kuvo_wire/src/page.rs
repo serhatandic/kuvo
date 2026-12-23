@@ -10,14 +10,25 @@ use std::collections::VecDeque;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// How many pages are remembered, by their rows' digests only (some kilobytes each).
-const REMEMBERED: usize = 64;
+/// The longest page anyone puts together.
+pub const MOST: usize = 64 * 1024 * 1024;
+/// How many pages are remembered, by their rows' digests only (some kilobytes each), and how many
+/// of one conversation: a busy one never takes the place of another's.
+const REMEMBERED: usize = 256;
+const OF_EACH: usize = 8;
 
 type Print = [u8; 16];
 
 fn print(value: &Value) -> Print {
     let digest = Sha256::digest(value.to_string());
     std::array::from_fn(|n| digest[n])
+}
+
+/// What a page of these rows is called: its reader can tell by it that it has the same.
+fn name(rows: impl Iterator<Item = Print>) -> String {
+    let mut name = Sha256::new();
+    rows.for_each(|row| name.update(row));
+    name.finalize()[..12].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 struct Row {
@@ -33,20 +44,25 @@ impl Row {
     }
 }
 
+/// A page given out: whose conversation's, its name and its rows.
+struct Remembered {
+    of: String,
+    name: String,
+    rows: Vec<Row>,
+}
+
 /// The pages lately given out, so the next answer can leave out what its reader has.
 #[derive(Default)]
-pub struct Given(VecDeque<(String, Vec<Row>)>);
+pub struct Given(VecDeque<Remembered>);
 
 impl Given {
-    /// Names `answer`'s page (`page`), and where `since` names one remembered, leaves out what
+    /// Names `answer`'s page (`page`), conversation `of`'s, and where `since` names one remembered, leaves out what
     /// that one has. Any other is answered whole.
-    pub fn answer(&mut self, answer: &mut Value, since: &str) {
+    pub fn answer(&mut self, answer: &mut Value, of: &str, since: &str) {
         let Some(data) = answer.get_mut("data").and_then(Value::as_array_mut) else { return };
         let rows: Vec<Row> = data.iter().map(Row::of).collect();
-        let mut name = Sha256::new();
-        rows.iter().for_each(|row| name.update(row.whole));
-        let name: String = name.finalize()[..12].iter().map(|byte| format!("{byte:02x}")).collect();
-        let before = self.0.iter().find(|(name, _)| name == since).map(|(_, rows)| rows);
+        let name = name(rows.iter().map(|row| row.whole));
+        let before = self.0.iter().find(|page| page.name == since).map(|page| &page.rows);
         if let Some(before) = before {
             let mut changed = Vec::new();
             for (row, value) in rows.iter().zip(data.drain(..)) {
@@ -59,11 +75,14 @@ impl Given {
             answer["since"] = since.into();
         }
         answer["page"] = name.clone().into();
-        self.0.retain(|(had, _)| *had != name);
-        self.0.push_back((name, rows));
-        if self.0.len() > REMEMBERED {
-            self.0.pop_front();
-        }
+        self.0.retain(|page| page.name != name || page.of != of);
+        self.0.push_back(Remembered { of: of.into(), name, rows });
+        let first = if self.0.iter().filter(|page| page.of == of).count() > OF_EACH {
+            self.0.iter().position(|page| page.of == of)
+        } else {
+            (self.0.len() > REMEMBERED).then_some(0)
+        };
+        first.and_then(|first| self.0.remove(first));
     }
 }
 
@@ -104,32 +123,64 @@ pub struct Page {
     pub rows: String,
 }
 
-/// Puts back in `answer` what `had`, the page named when it was asked for, already brought. The
-/// page to name next (none from an earlier release, whose answers are whole and unnamed).
+/// Puts back in `answer` what `had`, the page named when it was asked for, already brought, and
+/// checks that it's the page its name says. The page to name next (none from an earlier release,
+/// whose answers are whole and unnamed).
 pub fn whole(answer: &mut Value, had: Option<&Page>) -> Result<Option<Page>, Missing> {
     let Some(fields) = answer.as_object_mut() else { return Ok(None) };
-    let (since, name) = (fields.remove("since"), fields.remove("page"));
+    let (since, named) = (fields.remove("since"), fields.remove("page"));
+    let goes_on = since.is_some();
     if let Some(since) = since {
         let had = had.filter(|had| since == had.name).ok_or(Missing)?;
         let data = fields.get_mut("data").and_then(Value::as_array_mut).ok_or(Missing)?;
         let had: Vec<Value> = serde_json::from_str(&had.rows).map_err(|_| Missing)?;
-        let mut rows = put_back(std::mem::take(data), &had)?;
+        let mut left = MOST;
+        let mut rows = put_back(std::mem::take(data), &had, &mut left)?;
         for row in &mut rows {
             // (A row of its own has an id and a type; one that goes on from another, only these.)
             let Some(of) = row.get("of").and_then(Value::as_u64).filter(|_| row.get("row").is_some()) else { continue };
             let before = had.get(of as usize).and_then(|had| had["content"].as_array()).ok_or(Missing)?;
             let mut changed = row["row"].take();
             let content = changed["content"].as_array_mut().ok_or(Missing)?;
-            *content = put_back(std::mem::take(content), before)?;
+            *content = put_back(std::mem::take(content), before, &mut left)?;
             *row = changed;
         }
         *data = rows;
     }
     let rows = fields.get("data").filter(|rows| rows.is_array());
-    Ok(name.as_ref().and_then(Value::as_str).zip(rows).map(|(name, rows)| Page { name: name.into(), rows: rows.to_string() }))
+    let page = named.as_ref().and_then(Value::as_str).zip(rows)
+        .filter(|(named, rows)| rows.as_array().is_some_and(|rows| name(rows.iter().map(print)) == *named))
+        .map(|(name, rows)| Page { name: name.into(), rows: rows.to_string() });
+    // Put together wrong, it would be gone on from for good.
+    if goes_on && page.is_none() {
+        return Err(Missing);
+    }
+    Ok(page)
 }
 
-fn put_back(items: Vec<Value>, had: &[Value]) -> Result<Vec<Value>, Missing> {
+/// How long `value` is, written.
+fn length(value: &Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).map_or(usize::MAX, |()| count.0)
+}
+
+/// `left` is how many bytes more the page may take: counted before each is copied, as an answer
+/// may name the same long row again and again.
+fn put_back(items: Vec<Value>, had: &[Value], left: &mut usize) -> Result<Vec<Value>, Missing> {
+    let mut take = |value: &Value| -> Result<(), Missing> {
+        *left = left.checked_sub(length(value)).ok_or(Missing)?;
+        Ok(())
+    };
     let mut whole = Vec::with_capacity(had.len() + 1);
     for item in items {
         match &item {
@@ -140,9 +191,15 @@ fn put_back(items: Vec<Value>, had: &[Value]) -> Result<Vec<Value>, Missing> {
                     // (Never more than what was there, however often it's named.)
                     .filter(|kept| whole.len() + kept.len() <= had.len() + MOST_NEW)
                     .ok_or(Missing)?;
-                whole.extend_from_slice(kept);
+                for row in kept {
+                    take(row)?;
+                    whole.push(row.clone());
+                }
             }
-            _ => whole.push(item),
+            _ => {
+                take(&item)?;
+                whole.push(item);
+            }
         }
     }
     Ok(whole)
@@ -175,7 +232,7 @@ mod tests {
     /// Reads `rows` as someone who has `had`: how long the answer was, and the page then.
     fn read(given: &mut Given, rows: &[Value], had: Option<&Page>) -> (usize, Page) {
         let mut answer = json!({"data": rows, "cursor": {"next": "older"}});
-        given.answer(&mut answer, had.map_or("", |had| &had.name));
+        given.answer(&mut answer, "ses_one", had.map_or("", |had| &had.name));
         let sent = answer.to_string();
         let mut answer: Value = serde_json::from_str(&sent).unwrap();
         let page = whole(&mut answer, had).unwrap().unwrap();
@@ -241,6 +298,69 @@ mod tests {
         read(&mut given, &edited, Some(&one));
     }
 
+    /// A quiet conversation's page is still known after any number of a busy one's.
+    #[test]
+    fn a_busy_conversations_pages_never_take_the_place_of_a_quiet_ones() {
+        let mut given = Given::default();
+        let page = |given: &mut Given, of: &str, since: &str, rows: Value| {
+            let mut answer = json!({"data": rows});
+            given.answer(&mut answer, of, since);
+            answer
+        };
+        let quiet = page(&mut given, "ses_quiet", "", json!([step(0, &["Quiet"])]));
+        for n in 0..REMEMBERED * 2 {
+            page(&mut given, "ses_busy", "", json!([step(n, &["Busy"])]));
+        }
+        let again = page(&mut given, "ses_quiet", quiet["page"].as_str().unwrap(), json!([step(0, &["Quiet"])]));
+        assert_eq!(again["data"], json!([[0, 0]]));
+        assert_eq!(given.0.len(), OF_EACH + 1);
+        for n in 0..REMEMBERED * 2 {
+            page(&mut given, &format!("ses_{n}"), "", json!([]));
+        }
+        assert_eq!(given.0.len(), REMEMBERED);
+    }
+
+    /// A wrong answer within bounds is told by the page's name: never shown, never gone on from.
+    #[test]
+    fn a_page_put_together_wrong_is_never_taken_for_the_right_one() {
+        let mut given = Given::default();
+        let rows = [step(0, &["One", "And one"]), step(1, &["Two"])];
+        let (_, had) = read(&mut given, &rows, None);
+        let changed = [step(2, &["Three"]), step(0, &["One", "And one", "More"]), step(1, &["Two"])];
+        let mut right = json!({"data": changed});
+        given.answer(&mut right, "ses_one", &had.name);
+        assert_eq!(right["data"][1]["row"]["content"][0], json!([0, 1]));
+        assert_eq!(right["data"][2], json!([1, 1]));
+        assert!(whole(&mut right.clone(), Some(&had)).unwrap().is_some());
+
+        let wrong = |change: &dyn Fn(&mut Value)| {
+            let mut answer = right.clone();
+            change(&mut answer);
+            whole(&mut answer, Some(&had))
+        };
+        assert_eq!(wrong(&|answer| answer["data"][2] = json!([0, 0])), Err(Missing), "another row");
+        assert_eq!(wrong(&|answer| answer["data"][1]["row"]["content"][0] = json!([0, 0])), Err(Missing), "a block left out");
+        assert_eq!(wrong(&|answer| answer["data"][0]["content"][0]["text"] = "Else".into()), Err(Missing), "other words");
+        assert_eq!(wrong(&|answer| answer["page"] = had.name.clone().into()), Err(Missing), "another name");
+        // One that comes whole is what it is, but nothing goes on from it under a wrong name.
+        let mut unlike = json!({"data": rows, "page": "another"});
+        assert_eq!(whole(&mut unlike, Some(&had)), Ok(None));
+        assert_eq!(unlike, json!({"data": rows}));
+    }
+
+    /// A few bytes can name a long row any number of times: it stops at the page's limit.
+    #[test]
+    fn an_answer_that_names_a_long_row_again_and_again_stops_at_the_pages_limit() {
+        let long = [step(0, &[&"x".repeat(MOST / 8)])];
+        let mut left = MOST;
+        assert_eq!(put_back(vec![json!([0, 0]); 7], &long, &mut left).map(|rows| rows.len()), Ok(7));
+        assert!(left < MOST / 8);
+        assert_eq!(put_back(vec![json!([0, 0]); 8], &long, &mut { MOST }), Err(Missing));
+        // The blocks of its rows count towards the same.
+        let block = long[0]["content"].as_array().unwrap();
+        assert_eq!(put_back(vec![json!([0, 0])], block, &mut left), Err(Missing));
+    }
+
     #[test]
     fn a_page_not_remembered_comes_whole_and_nothing_is_guessed() {
         let rows = [step(0, &["One"]), step(1, &["Two"])];
@@ -251,7 +371,7 @@ mod tests {
         let mut given = Given::default();
         read(&mut given, &rows, None);
         let mut answer = json!({"data": rows});
-        given.answer(&mut answer, &page.name);
+        given.answer(&mut answer, "ses_one", &page.name);
         for had in [None, Some(Page { name: "another".into(), ..page.clone() }), Some(Page { rows: "[]".into(), ..page.clone() })] {
             assert_eq!(whole(&mut answer.clone(), had.as_ref()), Err(Missing));
         }

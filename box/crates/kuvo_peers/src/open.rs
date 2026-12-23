@@ -24,7 +24,7 @@ const PAGE: u32 = 100;
 const MOST: u32 = 500;
 /// A page's answer read whole at most this big (a page of tool output carried from another
 /// computer: as its messages route carries it).
-const MOST_PAGE: usize = 64 * 1024 * 1024;
+const MOST_PAGE: usize = kuvo_wire::page::MOST;
 /// What a running turn's row says, where nothing more particular is under way (a summary has
 /// its own `workingTitle`, on its row).
 pub const WORKING: &str = "Working…";
@@ -168,7 +168,7 @@ pub(crate) async fn open(
     if let Some(since) = query_value(query, "since")
         && let Ok(mut given) = follows.given().lock()
     {
-        given.answer(&mut answer, &since);
+        given.answer(&mut answer, session, &since);
     }
     // (Of the messages it gives whole: whoever has the others was told theirs with them.)
     answer["parts"] = parts(&dispatcher, &answer["data"]).await;
