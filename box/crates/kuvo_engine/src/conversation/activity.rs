@@ -1,6 +1,7 @@
-//! What a running turn is doing right now, for the one line under its conversation: the phase
-//! ("Reading", "Running a command"), since when, and how many steps the turn has taken. Only from
-//! what its agent said it began and ended, never guessed from how long something takes.
+//! What a running turn is doing right now, for the one line under its conversation: what its last
+//! step does or did ("Running the tests", "Ran the tests"), how long that has been, and how many
+//! steps the turn has taken. Only from what its agent said it began and ended, never guessed from
+//! how long something takes. The words of a step are [`live_words`](super::live_words)'s.
 //!
 //! What a turn does changes far faster than anyone reads, so when the line may change is decided
 //! here too, once for every client ([`pace`]). Something is said only while a turn runs, and a
@@ -23,118 +24,23 @@ use tokio::{sync::broadcast, time::Instant};
 
 use crate::{AgentAsk, AgentSessionSource, NotHeard};
 use evidence::Evidence;
-use pace::Pace;
+use pace::{Line, Pace};
 
 /// The event a change of the line is told as: `sessionID`, and `activity` as [`Said`] is written
 /// (`null`: what it's doing isn't known, as when events were missed).
 pub const EVENT: &str = "session.activity.updated";
-/// How often at most the line is told again for what isn't a new phase: its step count.
-const COUNT: Duration = Duration::from_secs(1);
 /// How long without a word before the line says so.
 const QUIET: Duration = Duration::from_secs(120);
 const MINUTE: Duration = Duration::from_secs(60);
 
-/// What a turn is doing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Phase {
-    /// Kuvo starts the agent for this turn.
-    Starting,
-    /// Asked, or a step ended: nothing newer from the agent yet.
-    Waiting,
-    Reasoning,
-    Writing,
-    /// The agent fills in a tool call, which hasn't run yet.
-    Preparing,
-    Reading,
-    Searching,
-    Editing,
-    Running,
-    Using,
-    Asking,
-    Subagent,
-    Command,
-    Sending,
-    Passing,
-    Retrying,
-    Summarizing,
-    You,
-    /// No word from the agent for this many minutes.
-    Quiet(u64),
-}
-
-impl Phase {
-    fn word(self) -> &'static str {
-        match self {
-            Self::Starting => "starting",
-            Self::Waiting => "waiting",
-            Self::Reasoning => "reasoning",
-            Self::Writing => "writing",
-            Self::Preparing => "preparing",
-            Self::Reading => "reading",
-            Self::Searching => "searching",
-            Self::Editing => "editing",
-            Self::Running => "running",
-            Self::Using => "using",
-            Self::Asking => "asking",
-            Self::Subagent => "subagent",
-            Self::Command => "command",
-            Self::Sending => "sending",
-            Self::Passing => "passing",
-            Self::Retrying => "retrying",
-            Self::Summarizing => "summarizing",
-            Self::You => "you",
-            Self::Quiet(_) => "quiet",
-        }
-    }
-
-    /// Which mark stands for it. A client draws these six and needs to know no phase.
-    fn mark(self) -> &'static str {
-        match self {
-            Self::Starting | Self::Waiting | Self::Reasoning | Self::Retrying | Self::Summarizing => "think",
-            Self::Reading | Self::Searching => "look",
-            Self::Writing | Self::Preparing | Self::Editing | Self::Running | Self::Using => "make",
-            Self::Asking | Self::Subagent | Self::Command | Self::Sending | Self::Passing => "other",
-            Self::You => "you",
-            Self::Quiet(_) => "none",
-        }
-    }
-
-    fn title(self, agent: Option<&str>) -> String {
-        let agent = agent.unwrap_or("the agent");
-        match self {
-            Self::Waiting => return format!("Waiting for {agent}"),
-            Self::Quiet(minutes) => return format!("No word from {agent} for {minutes} min"),
-            Self::Starting => "Starting",
-            Self::Reasoning => "Reasoning",
-            Self::Writing => "Writing",
-            Self::Preparing => "Preparing a tool",
-            Self::Reading => "Reading",
-            Self::Searching => "Searching",
-            Self::Editing => "Editing",
-            Self::Running => "Running a command",
-            Self::Using => "Using a tool",
-            Self::Asking => "Asking a subagent",
-            Self::Subagent => "Waiting for a subagent",
-            Self::Command => "Waiting for a command",
-            Self::Sending => "Sending a message",
-            Self::Passing => "Passing the turn",
-            Self::Retrying => "Retrying",
-            Self::Summarizing => "Summarizing",
-            Self::You => "Waiting on you",
-        }
-        .into()
-    }
-}
-
-/// The line as it was last said.
+/// The line as it was last said, with the higher `order` the newer.
 #[derive(Clone, Debug, PartialEq)]
 struct Said {
-    phase: Phase,
+    prompt: Option<Arc<str>>,
+    line: Line,
     agent: Option<&'static str>,
-    began: Instant,
     /// The steps the turn has finished; none where its start wasn't heard.
     steps: Option<u32>,
-    /// Goes up with every line said here.
     order: u64,
 }
 
@@ -142,71 +48,89 @@ impl Said {
     /// (`elapsed`, not a time of day: two computers' clocks differ. `order` only tells which of
     /// two is the newer, as when a conversation is read while its events come.)
     fn json(&self, now: Instant) -> Value {
-        let mut said = json!({
-            "phase": self.phase.word(),
-            "mark": self.phase.mark(),
-            "title": self.phase.title(self.agent),
-            "order": self.order,
+        let Line { step, verb, object, running, phase, look, note, timed, nods, .. } = &self.line;
+        let mut line = json!({ "step": step, "running": running, "look": look.word(), "nods": nods });
+        for (key, words) in [("verb", Some(verb)), ("object", Some(object)), ("note", note.as_ref())] {
+            if let Some(words) = words.filter(|words| !words.is_empty()) {
+                line[key] = json!(words);
+            }
+        }
+        let elapsed = timed.as_ref().map(|timed| {
+            let elapsed = now.saturating_duration_since(timed.since).as_millis() as u64;
+            line["timed"] = json!(timed.words);
+            line["from"] = json!(timed.from.as_millis() as u64);
+            line["elapsed"] = json!(elapsed);
+            elapsed
         });
-        // (Its words say how long already.)
-        if !matches!(self.phase, Phase::Quiet(_)) {
-            said["elapsed"] = json!(now.saturating_duration_since(self.began).as_millis() as u64);
+        let mut said = json!({ "phase": phase, "mark": self.mark(), "title": self.title(), "order": self.order, "line": line });
+        // (An app from before the line says it as how long this has gone on.)
+        if let Some(elapsed) = elapsed.filter(|_| *phase != "did") {
+            said["elapsed"] = json!(elapsed);
         }
         if let Some(steps) = self.steps {
             said["steps"] = json!(steps);
         }
         said
     }
+
+    /// COMPAT(2027-06-23): The line as one sentence and one of six marks, for apps from before
+    /// `line`. Goes when all supported peers, clients and rollback releases use the replacement.
+    fn title(&self) -> String {
+        let Line { verb, object, phase, note, .. } = &self.line;
+        if *phase == "quiet" {
+            return format!("No word from {} {}", self.agent.unwrap_or("the agent"), note.as_deref().unwrap_or_default().trim_start_matches("no word "));
+        }
+        let words = format!("{verb} {object}");
+        let words = words.trim();
+        note.as_ref().map_or_else(|| words.to_owned(), |note| format!("{words} · {note}"))
+    }
+
+    fn mark(&self) -> &'static str {
+        let Line { verb, running, phase, .. } = &self.line;
+        match *phase {
+            "you" => "you",
+            "quiet" => "none",
+            _ if !running => "think",
+            _ if verb.starts_with("Reading") || verb.starts_with("Look") || verb.starts_with("Searching") => "look",
+            _ if verb.starts_with("Waiting") => "other",
+            _ => "make",
+        }
+    }
 }
 
 /// One running turn.
 struct Turn {
+    prompt: Option<Arc<str>>,
     evidence: Evidence,
     pace: Pace,
     said: Option<Said>,
-    told: Instant,
 }
 
 impl Turn {
     /// `whole`: heard from its start, so its steps can be counted.
     fn new(whole: bool, now: Instant) -> Self {
-        let evidence = Evidence::new(whole, now);
-        let (phase, began) = evidence.phase(now);
-        Self { pace: Pace::new(phase, began, now), evidence, said: None, told: now }
+        Self { prompt: None, pace: Pace::default(), evidence: Evidence::new(whole, now), said: None }
     }
 
     /// What's to be told now, if anything is.
     fn step(&mut self, now: Instant) -> Option<Value> {
-        let (phase, began) = self.evidence.phase(now);
-        self.pace.tell(phase, began, now);
-        self.pace.step(now);
-        let (phase, began) = self.pace.shown();
-        let mut next = Said { phase, agent: self.evidence.agent, began, steps: self.evidence.steps, order: 0 };
-        if let Some(said) = &self.said {
-            next.order = said.order;
-            if *said == next {
-                return None;
-            }
-        }
-        let same = self.said.as_ref().is_some_and(|said| said.phase == phase && said.agent == next.agent);
-        if same && now < self.told + COUNT {
+        self.pace.step(&mut self.evidence, now);
+        let line = self.pace.line(&self.evidence, now);
+        let steps = self.evidence.whole.then_some(line.steps);
+        let mut next = Said { prompt: self.prompt.clone(), line, agent: self.evidence.agent, steps, order: self.said.as_ref().map_or(0, |said| said.order) };
+        if self.said.as_ref() == Some(&next) {
             return None;
         }
         // (By the clock, so it goes on going up after Kuvo starts again.)
         next.order = crate::disk::now().max(next.order + 1);
         let said = next.json(now);
         self.said = Some(next);
-        self.told = now;
         Some(said)
     }
 
     /// When something may be to tell with nothing new heard.
     fn next(&self, now: Instant) -> Option<Instant> {
-        let (phase, began) = self.pace.shown();
-        let count = self.said.as_ref()
-            .filter(|said| said.steps != self.evidence.steps || said.phase == phase && said.began != began)
-            .map(|_| self.told + COUNT);
-        [self.pace.due(), self.evidence.due(now), count].into_iter().flatten().min()
+        [self.pace.due(&self.evidence, now), self.evidence.due(now)].into_iter().flatten().min()
     }
 }
 
@@ -218,14 +142,33 @@ impl Turns {
     fn hear(&mut self, session: &str, kind: &str, data: &Value, now: Instant) {
         match kind {
             "session.execution.started" => {
-                // (One that goes on in this turn keeps its count.)
-                if let Some(turn) = self.0.get_mut(session) {
+                let prompt = data["turn"].as_str().filter(|id| !id.is_empty()).map(Arc::<str>::from);
+                if let Some(turn) = self.0.get_mut(session).filter(|turn| turn.prompt == prompt) {
                     turn.evidence.restart(now);
                 } else {
-                    self.0.insert(session.to_owned(), Turn::new(true, now));
+                    // No word or nod from a previous turn belongs to the new prompt.
+                    let mut turn = Turn::new(true, now);
+                    if let Some(previous) = self.0.get(session) {
+                        turn.evidence.agent = previous.evidence.agent;
+                        turn.evidence.asks = previous.evidence.asks;
+                    }
+                    turn.prompt = prompt;
+                    self.0.insert(session.to_owned(), turn);
                 }
             }
-            "session.execution.interrupted" if data["reason"] == "superseded" => {}
+            "session.inbox.delivered" => {
+                if let Some(turn) = self.0.get_mut(session)
+                    && let Some(prompt) = turn.prompt.as_deref()
+                    && data["inboxID"] != prompt && data["message"]["metadata"]["kuvo"]["questionAnswer"]["turn"] != prompt
+                {
+                    turn.prompt = None;
+                }
+            }
+            "session.execution.interrupted" if data["reason"] == "superseded" => {
+                if let Some(turn) = self.0.get_mut(session) {
+                    turn.prompt = None;
+                }
+            }
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" | "session.deleted" => {
                 self.0.remove(session);
             }
@@ -262,10 +205,42 @@ impl Default for Activities {
     }
 }
 
+/// A group can see the kind of work on its own prompt, or only that the speaker is busy.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GroupActivity {
+    Unknown,
+    Busy,
+    Answers(Value),
+}
+
 impl Activities {
+    fn group(&self, session: &str, prompt: &str) -> GroupActivity {
+        let kept = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(said) = kept.get(session) else { return GroupActivity::Unknown };
+        let Some(id) = &said.prompt else { return GroupActivity::Unknown };
+        if id.as_ref() != prompt {
+            return GroupActivity::Busy;
+        }
+        let (verb, object) = said.line.group;
+        let mut line = Line {
+            step: "group".into(), verb: verb.into(), object: object.into(), ..said.line.clone()
+        };
+        if let Some(time) = &mut line.timed {
+            time.from = pace::LONG;
+        }
+        let public = Said { prompt: None, line, steps: None, agent: None, order: said.order };
+        GroupActivity::Answers(public.json(Instant::now()))
+    }
+
     fn tell(&self, turns: &mut Turns, streamed: impl Fn(&str) -> Option<Duration>, now: Instant) {
         let mut kept = self.now.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.retain(|id, _| turns.0.contains_key(id));
+        kept.retain(|id, _| {
+            let running = turns.0.contains_key(id);
+            if !running {
+                let _ = self.changes.send((id.clone(), Value::Null));
+            }
+            running
+        });
         for (id, turn) in &mut turns.0 {
             // (Only asked for as its silence is to be said.)
             if turn.evidence.quiet(now).is_some() && let Some(ago) = streamed(id) {
@@ -365,17 +340,20 @@ async fn held(turns: &mut Turns, session: &str, source: &std::sync::Weak<dyn Age
         _ => None,
     };
     let some = |key: &str| left.as_ref().is_some_and(|left| left[key].as_array().is_some_and(|rows| !rows.is_empty()));
-    let phase = if some("subagents") {
-        Some(Phase::Subagent)
-    } else if some("commands") {
-        Some(Phase::Command)
+    let what = if some("subagents") {
+        Some("a subagent")
     } else {
-        None
+        some("commands").then_some("a command")
     };
-    turn.evidence.held(phase, Instant::now());
+    turn.evidence.held(what, Instant::now());
 }
 
 impl crate::Engine {
+    /// Read the prompt id and its activity together. No transcript lookup can race this turn.
+    pub fn group_activity(&self, session: &str, prompt: &str) -> GroupActivity {
+        self.activities.group(session, prompt)
+    }
+
     /// What `session`'s running turn is doing, as its line says it now (`activity`).
     pub fn activity(&self, session: &str) -> Option<Value> {
         let now = self.activities.now.lock().unwrap_or_else(PoisonError::into_inner);

@@ -16,7 +16,7 @@ use crate::parts::Parts;
 use crate::paths;
 
 mod activity;
-pub use activity::Activity;
+pub use activity::{Activity, Line};
 
 /// Where a conversation lives on its box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1497,7 +1497,8 @@ mod tests {
     }
 
     fn line(order: u64, phase: &str, elapsed: u64) -> serde_json::Value {
-        serde_json::json!({ "phase": phase, "mark": "make", "title": "Editing", "elapsed": elapsed, "steps": 2, "order": order })
+        let line = serde_json::json!({ "step": phase, "verb": "Editing", "object": "a.rs", "running": true, "look": "work", "nods": 1, "timed": "{}", "from": 10_000, "elapsed": elapsed });
+        serde_json::json!({ "phase": phase, "mark": "make", "title": "Editing", "elapsed": elapsed, "steps": 2, "order": order, "line": line })
     }
 
     fn told(activity: serde_json::Value) -> serde_json::Value {
@@ -1518,9 +1519,13 @@ mod tests {
         let shown = conversation.activity.clone().unwrap();
         assert_eq!((shown.title.as_str(), shown.mark.as_str(), shown.steps), ("Editing", "make", Some(2)));
         assert!(shown.since.unwrap().elapsed().as_secs() >= 90);
+        let said = shown.line.clone().unwrap();
+        assert_eq!((said.verb.as_str(), said.object.as_str(), said.look.as_str(), said.running, said.nods), ("Editing", "a.rs", "work", true, 1));
+        assert_eq!((said.timed.as_deref(), said.from, said.since.map(|since| since.elapsed().as_secs() >= 90)), (Some("{}"), 10_000, Some(true)));
         // Said again a moment later: it began when it did.
         conversation.apply(&told(line(3, "editing", 89_000)));
         assert_eq!(conversation.activity.as_ref().unwrap().since, shown.since);
+        assert_eq!(conversation.activity.as_ref().unwrap().line.as_ref().unwrap().since, said.since);
         // Not known any more, then the end of the turn.
         assert_eq!(conversation.apply(&told(Value::Null)), Applied::Changed);
         assert_eq!(conversation.activity, None);

@@ -1063,23 +1063,58 @@ request alongside it still counts immediately.
 
 ### What a turn is doing
 
-A running conversation says what its turn does now as one `activity: {phase, mark, title,
-elapsed?, steps?, order}`: on `kuvo/sessions/:session/open`, `kuvo/peer-session/.../location` and
+A running conversation says what its turn does now as one `activity: {line, steps?, order, phase,
+mark, title, elapsed?}`: on `kuvo/sessions/:session/open`, `kuvo/peer-session/.../location` and
 each of `kuvo/agents/api/session/active`, and as `session.activity.updated` (`data.activity`, null
 when it isn't known any more) in `kuvo/agents/api/event`, told only as it changes.
 
+- `line` is what a client draws: `{step, verb?, object?, running, look, nods, note?, timed?, from?,
+  elapsed?}`. `verb` and `object` are its words ("Running", "the tests"), said with a space between
+  them. The box makes them from the tool and its input, for every agent. What a command does is said
+  only where its program, its form and the place of the name in it are known, an agent's own
+  description only where it reads as plain words, and of several commands only what holds for all.
+  A conversation can name a file or show a description. Wherever the shared notice mask detects
+  a credential or a label looks like a key, the line falls back to the kind of work.
+- The past ("Built") comes only from a step that ended well. One that failed keeps the words it had
+  ("Building the project" and `note` "failed"; of several commands in one, "Running a command"), one that goes on in the background was "Started", and
+  where another command's end hides how it went, the past says only that it ran, with no nod.
+- `step` tells which step they're about. While it's the same, only the verb turns ("Ran"), once the
+  step ends. What was done stays until the next step, also while the agent thinks. `running` says
+  whether it still goes on. A step whose end the agent never told is left, with no word of how it
+  went, once the agent goes on with another answer; its end is said if it still comes.
+- `nods` goes up by one for what ended well since the line was last told, however many steps that is. A
+  client that draws a face or a logo nods it once each time. A step that failed gives none, and is
+  always said, also where a newer one has ended since.
+- `look` is where a bot's eyes are: `start`, `work` (at the words), `think` (up), `you`, `shut` (no
+  word from the agent); one a client doesn't know is drawn as `work`.
+- After the words comes `note` ("failed", "not allowed", "no word for 2 min"), at once. `timed`
+  ("{}", "thinking {}", "{} ago") takes its place once `from` ms have passed: the client puts the time
+  in the braces, by tens of seconds and from a minute on by the minute. `elapsed` is how long it has
+  been already (ms), not a time of day: computers' clocks differ.
 - It comes only from what the agent did: a tool called, words or thinking streamed, a question
   open. After two minutes with no word from the agent it says that, and nothing about work.
-- The pacing is the box's, so every client shows the same line: what it says stays 1.2 seconds or
-  longer, and a tool shorter than 0.4 seconds is never said. Waiting on you, an end and a failure
-  are said at once. A client draws each as it comes and adds no wait of its own.
-- `title` is the words. `mark` is the drawing that stands for them (`think`, `look`, `make`,
-  `other`, `you`, `none`); one a client doesn't know is drawn as `think`.
-- `elapsed` is how long it has been at it (ms), not a time of day: computers' clocks differ. A
-  client shows it from a minute on. `steps` are those the turn has finished; none where the box
-  didn't hear its start.
+- The pacing is the box's, so every client shows the same line: its words stay 1.2 seconds or
+  longer, and a tool shorter than 0.25 seconds is said only once it's done, several of a kind as one
+  ("Read 4 files"). Waiting on you and an end are said at once. A client draws each as it comes and
+  adds no wait of its own.
+- `steps` are those the turn has finished; none where the box didn't hear its start. A bot's chat
+  shows none.
 - The higher `order` is the newer: a read never puts back what an event replaced.
-- An older box sends none. The client shows `workingTitle`, as before.
+- `title`, `mark` (`think`, `look`, `make`, `other`, `you`, `none`), `phase` and `elapsed` say the same
+  as one sentence, for an app from before `line`. A box from before it sends only these: the client
+  says the title. A still older one sends no `activity`, and the client shows `workingTitle`.
+
+Group chats show only the kind of work on their own prompt. The serving computer reads the prompt
+ID and activity together and compares that ID with the current grant. A different prompt can only
+say the speaker is busy. Missing IDs give no activity. A group gets fixed words such as “Reading
+files”, “Searching” or “Running a command”, the same timing and nods, and no tool input, reasoning,
+call ID, description or step count.
+
+On `kuvo/groups/:id`, `activity[].said` and the older `call.line` use those same words. Peers ignore
+activity from older senders without the `by_kind` marker. On `kuvo/group_chats/:id` the host supplies
+the grant’s `speakerPrompt` to the serving computer, which removes it before replying and supplies
+`line` when the speaker runs there. An event of `kuvo/group_chats/:id/events` that only changes
+the line has an empty message page and the next `sequence`. A gap means something was missed.
 
 A client alone knows when it can't hear the computer, and says that in the same line. It draws one
 line of one height for a running turn and no row for each step; a finished turn leaves the count

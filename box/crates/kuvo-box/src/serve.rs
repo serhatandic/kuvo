@@ -1044,7 +1044,7 @@ pub async fn run(
     }
     if let Some((open, store)) = group_chat_sessions {
         let service = open(home, &peers, &work, &work_queue, store, engine.clone()).await;
-        kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id);
+        kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id, Some(Arc::new(engine.clone())));
     }
     let groups = if let Some(source) = engine.agent_source() {
         let voices = Arc::new(kuvo_work::groups::voice::Voices::new(

@@ -643,61 +643,6 @@ pub fn said(messages: &[serde_json::Value]) -> Said {
     result
 }
 
-/// The latest step of a bot's turn, its rows newest first. Tool output is not
-/// part of the live activity line; the full step is kept with the final words.
-pub fn latest_activity(recent: &[serde_json::Value]) -> Option<serde_json::Value> {
-    use serde_json::{Value, json};
-    for row in recent {
-        if row["type"] == "user" {
-            break;
-        }
-        if row["type"] != "assistant" {
-            continue;
-        }
-        let content = row["content"].as_array()?;
-        for block in content.iter().rev() {
-            match block["type"].as_str() {
-                Some("tool") => {
-                    let mut call = block.clone();
-                    if call["state"]["status"] == "completed" {
-                        call["state"]["content"] = json!([]);
-                    } else if call["state"]["status"] == "error"
-                        && let Some(state) = call["state"].as_object_mut()
-                    {
-                        state.remove("content");
-                    }
-                    return Some(json!({"kind":"tool","call":call}));
-                }
-                Some("reasoning") => {
-                    let text = block["text"].as_str().unwrap_or_default();
-                    let line = text
-                        .lines()
-                        .rev()
-                        .map(|line| line.replace("**", "").trim().to_owned())
-                        .find(|line| !line.is_empty());
-                    if let Some(line) = line {
-                        let text = if line.graphemes(true).count() > 100 {
-                            format!("{}…", line.graphemes(true).take(99).collect::<String>())
-                        } else {
-                            line
-                        };
-                        return Some(json!({"kind":"thinking","text":text}));
-                    }
-                }
-                Some("text")
-                    if block["text"]
-                        .as_str()
-                        .is_some_and(|text| !text.trim().is_empty()) =>
-                {
-                    return Some(json!({"kind":"writing"}));
-                }
-                _ => (),
-            }
-        }
-    }
-    None::<Value>
-}
-
 /// What a bot's own conversation is told for its turn in a group: where it is and how its answer
 /// goes back, then what was said (`said`, ending with its turn).
 pub fn told(me: &str, chat: &super::peer::Context, said: &str) -> String {

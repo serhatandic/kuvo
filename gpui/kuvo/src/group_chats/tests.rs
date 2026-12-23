@@ -420,7 +420,30 @@ fn a_session_speaks_with_its_provider_badge(cx: &mut TestAppContext) {
     assert!(message.contains(&badge.center()));
     let status = cx.debug_bounds("working-row").unwrap();
     assert_eq!(status.left(), message.left());
+    assert!(cx.debug_bounds("working-after").is_some(), "its own line: what it did, and how long it has been thinking");
     assert!(status.top() >= cx.debug_bounds("group-chat-message-3").unwrap().bottom());
+}
+
+/// Its time counts from when its line came, however often the group chat is drawn since.
+#[gpui::test]
+fn a_speakers_long_step_goes_on_counting(cx: &mut TestAppContext) {
+    let host = StandIn::at(Replies::Never, NOW);
+    host.live_group_chat();
+    let (workspace, cx) = open(cx, host, Appearance::Light);
+    click(cx, "group-group_chat_search");
+    let chat = workspace.read_with(cx, |w, cx| {
+        let area = w.area_view(Area::Bots).unwrap().read(cx);
+        area.group_chats().unwrap().read(cx).active.clone().unwrap()
+    });
+    let since = |cx: &mut VisualTestContext| {
+        chat.read_with(cx, |chat, cx| {
+            let data = chat.data.read(cx);
+            data.said(data.detail.as_ref().unwrap()).unwrap().0.timed.unwrap().since
+        })
+    };
+    let first = since(cx);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert_eq!(since(cx), first);
 }
 
 #[gpui::test]
