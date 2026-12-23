@@ -23,7 +23,8 @@ mod tests;
 use serde_json::Value;
 
 use super::tool_words;
-use names::{file, host, list, only_words, plain, searched, searches};
+use names::{file, host, list, only_words, plain, searched};
+use crate::mask::{sensitive, sensitive_description};
 
 /// How a step ended, as far as that's known.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +78,7 @@ impl Exits {
 /// A step's words: what it's doing, or did, and to what.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Words {
+    pub(super) work: Option<Work>,
     /// "Running", "Looking for".
     pub(super) doing: String,
     /// Said only of what ended well.
@@ -156,7 +158,7 @@ impl Words {
             Some(1) if let Some(end) = exits.one => end,
             _ => {
                 if !exits.alone {
-                    *self = Self::command();
+                    *self = Self { work: self.work, ..Self::command() };
                 }
                 End::Failed
             }
@@ -168,7 +170,7 @@ impl Words {
         if self.subagent {
             self.did = self.did.replace("A subagent finished", "Started a subagent");
         } else if self.exits.is_some() {
-            *self = Self { exits: self.exits, ..Self::new("Starting", "Started", "a command in the background") };
+            *self = Self { work: self.work, exits: self.exits, ..Self::new("Starting", "Started", "a command in the background") };
         }
     }
 
@@ -200,30 +202,52 @@ pub(super) fn is_plan(name: &str, input: &Value) -> bool {
     matches!(tool_words::bare_tool(name, input).as_str(), "todowrite" | "update_plan")
 }
 
-/// A step in words, as its row says it is now (`state`): "Reading pace.rs", "Read pace.rs",
-/// "Editing pace.rs · failed". For a group chat's line, where the whole line isn't known.
-pub fn step_words(name: &str, state: &Value) -> String {
-    let mut words = words(name, &state["input"]);
-    let end = match state["status"].as_str() {
-        Some("completed") => Some(words.ends(false, state)),
-        Some("error") => Some(words.ends(true, state)),
-        _ => None,
-    };
-    let (verb, object) = words.parts(end);
-    let said = format!("{verb} {object}").trim().to_owned();
-    end.and_then(End::note).map_or(said.clone(), |note| format!("{said} · {note}"))
+/// Only these fixed words can describe a tool in a group. Its name and input stay private.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Work(pub &'static str, pub &'static str, pub &'static str);
+
+impl Work {
+    fn of(tool: &str) -> Self {
+        match tool {
+            "read" | "read_file" | "view_image" | "open_image" => Self("Reading", "Read", "files"),
+            "grep" | "grep_files" | "file_search" | "codesearch" | "glob" | "list" | "ls" | "list_dir"
+            | "websearch" | "web_search" | "search_query" => Self("Searching", "Searched", ""),
+            "shell" | "bash" | "exec_command" | "shell_command" | "powershell" | "execute" | "exec" | "repl" | "vault_run" => Self("Running", "Ran", "a command"),
+            "edit" | "multiedit" | "patch" | "apply_patch" | "write" => Self("Editing", "Edited", "files"),
+            "webfetch" => Self("Browsing", "Browsed", ""),
+            _ if tool.starts_with("browser_") => Self("Browsing", "Browsed", ""),
+            _ => Self("Using", "Used", "a tool"),
+        }
+    }
 }
 
-/// The words of a step of the tool `name` with `input`.
 pub(super) fn words(name: &str, input: &Value) -> Words {
     if let Some((called, arguments)) = kuvo_store::own_tools::called(name, input) {
         return words(&called, &arguments);
     }
+    let bare = tool_words::bare_tool(name, input);
+    let tool = bare.split_once('.').map_or(bare.as_str(), |(_, tool)| tool);
+    let work = Work::of(tool);
+    let mut words = detail(name, input, tool);
+    let field = |key: &&str| input[*key].as_str();
+    if ["description", "title"].iter().filter_map(field).any(sensitive_description)
+        || ["filePath", "file_path", "path", "notebook_path", "url"].iter().filter_map(field).any(sensitive)
+        || sensitive(name) || sensitive(&words.object)
+    {
+        words = if matches!(tool, "task" | "subagent" | "agent" | "spawn_agent") {
+            subagent(input, None)
+        } else {
+            Words { exits: words.exits, ..Words::new(work.0, work.1, work.2) }
+        };
+    }
+    words.work = Some(work);
+    words
+}
+
+fn detail(name: &str, input: &Value, tool: &str) -> Words {
     if let Some(service) = tool_words::service(name, input) {
         return if plain(&service) { Words::new("Using", "Used", service) } else { Words::new("Using", "Used", "a tool") };
     }
-    let bare = tool_words::bare_tool(name, input);
-    let tool = bare.split_once('.').map_or(bare.as_str(), |(_, tool)| tool);
     let text = |keys: &[&str]| keys.iter().find_map(|key| input[*key].as_str()).map(str::trim).filter(|text| !text.is_empty());
     let path = text(&["filePath", "file_path", "path", "notebook_path"]);
     let named = |fallback: &str| path.and_then(file).unwrap_or_else(|| fallback.to_owned());
@@ -233,7 +257,8 @@ pub(super) fn words(name: &str, input: &Value) -> Words {
     match tool {
         "shell" | "bash" | "exec_command" | "shell_command" | "powershell" => {
             let command = command(&input["command"]).or_else(|| command(&input["cmd"])).unwrap_or_default();
-            let mut words = match text(&["description"]).filter(|_| !searches(&command)).and_then(described::words) {
+            let mut words = match text(&["description"]).and_then(described::words) {
+                _ if sensitive(&command) => Words { exits: Some(shell::exits(&command)), ..Words::command() },
                 Some(own) => Words { exits: Some(shell::exits(&command)), ..own },
                 None => shell::words(&command),
             };
@@ -341,7 +366,7 @@ fn edited(input: &Value) -> Vec<String> {
 }
 
 fn subagent(input: &Value, task: Option<&str>) -> Words {
-    let task = task.map(|task| task.lines().next().unwrap_or_default().trim_end_matches(['.', ':', '…'])).filter(|task| task.chars().count() <= 80 && only_words(task) && !described::looks_for(task));
+    let task = task.map(|task| task.lines().next().unwrap_or_default().trim_end_matches(['.', ':', '…'])).filter(|task| task.chars().count() <= 80 && only_words(task));
     let away = input["background"] == true || input["run_in_background"] == true;
     let (doing, did) = if away { ("Starting a subagent", "Started a subagent") } else { ("Waiting for a subagent", "A subagent finished") };
     let words = match task {

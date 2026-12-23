@@ -96,17 +96,10 @@ fn verb(word: &str) -> Option<(&'static str, &'static str)> {
     VERBS.iter().find(|(verb, doing, _)| *verb == word || *doing == word).map(|(_, doing, did)| (*doing, *did))
 }
 
-/// Whether it's told to look for something ("Search for x", "Check for x"): what for is never said.
-pub(super) fn looks_for(said: &str) -> bool {
-    let mut words = said.split_whitespace().map(str::to_lowercase);
-    let first = words.next().unwrap_or_default();
-    ["search", "find", "locat", "grep"].iter().any(|verb| first.starts_with(verb)) || !first.starts_with("wait") && words.next().is_some_and(|word| word == "for")
-}
-
 /// The words of a description: one thing done, said with a verb Kuvo knows and in plain words only.
 pub(super) fn words(said: &str) -> Option<Words> {
     let line = said.lines().next()?.trim().trim_end_matches(['.', '…']);
-    if line.chars().count() > LONGEST || !only_words(line) || looks_for(line) {
+    if line.chars().count() > LONGEST || !only_words(line) {
         return None;
     }
     let (first, rest) = line.split_once(' ')?;

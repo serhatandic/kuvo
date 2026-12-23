@@ -180,13 +180,6 @@ fn a_failure_never_has_the_words_of_a_success() {
         let end = words.ends(true, &json!({ "error": { "message": "No" } }));
         assert_eq!((whole(&words, Some(end)).as_str(), end.note(), end.well()), (said, Some("failed"), false));
     }
-    // A group chat's line says the same of its rows.
-    let step = |state: Value| step_words("edit", &state);
-    let input = json!({ "filePath": "/w/a.rs" });
-    assert_eq!(step(json!({ "status": "running", "input": input })), "Editing a.rs");
-    assert_eq!(step(json!({ "status": "completed", "input": input })), "Edited a.rs");
-    assert_eq!(step(json!({ "status": "error", "input": input, "error": { "message": "The user rejected this." } })), "Editing a.rs · not allowed");
-    assert_eq!(step(json!({ "status": "error", "input": input, "error": { "message": "No match" } })), "Editing a.rs · failed");
 }
 
 /// What goes on after its call was started, not done.
@@ -363,7 +356,7 @@ fn nothing_secret_is_ever_said() {
             assert!(!doing.contains(secret) && !did.contains(secret), "{command}: {doing}");
         }
         if !words_of_a_person.contains(&secret) {
-            assert!(!said("read", json!({ "filePath": format!("/w/{secret}") })).0.contains(secret));
+            assert!(!said("read", json!({ "filePath": format!("/w/{secret}") })).0.contains(secret), "{secret}");
         }
         for (name, input) in [
             ("bash", json!({ "command": "x", "description": format!("Log in with password {secret}") })),
@@ -385,27 +378,11 @@ fn nothing_secret_is_ever_said() {
     assert_eq!(ran("curl 'https://example.com/reset?code=1234'").0, "Checking example.com");
 }
 
-/// Neither a key nor a person's name, by any agent, tool or description.
 #[test]
-fn what_is_searched_for_is_never_said() {
+fn a_search_pattern_is_never_a_file_name() {
     for what in ["Bearer sk-live-abcdef", "Anna Schmidt", "working_line"] {
-        for (name, input, said) in [
-            ("bash", json!({ "command": format!("rg '{what}'") }), "Searching the code"),
-            ("bash", json!({ "command": format!("rg -r '{what}' x src") }), "Searching the code"),
-            ("bash", json!({ "command": format!("cat a.log | grep '{what}'"), "description": format!("Show {what} in the log") }), "Reading a.log"),
-            ("bash", json!({ "command": format!("find . -name '{what}'"), "description": format!("List {what} files") }), "Looking through the files"),
-            ("bash", json!({ "command": "x", "description": format!("Check for {what}") }), PLAIN.0),
-            ("bash", json!({ "command": "x", "description": format!("Search for {what}") }), PLAIN.0),
-            ("shell", json!({ "command": ["bash", "-lc", format!("git grep '{what}'")] }), "Searching the code"),
-            ("Grep", json!({ "pattern": what, "path": "/Users/sam/notes" }), "Searching the files"),
-            ("Grep", json!({ "pattern": what, "path": "crates/engine/src", "glob": "**/*.rs" }), "Searching the .rs files in src"),
-            ("grep", json!({ "pattern": what, "path": "../other", "include": format!("*{what}*") }), "Searching the files"),
-            ("grep", json!({ "pattern": what, "path": "src/a.rs" }), "Searching the code in a.rs"),
-            ("websearch", json!({ "query": what }), "Searching the web"),
-            ("task", json!({ "description": format!("Find {what}") }), "Waiting for a subagent"),
-        ] {
-            assert_eq!(self::said(name, input.clone()).0, said, "{name} {input}");
-        }
+        assert!(!ran(&format!("rg -r '{what}' x src")).0.contains(what));
+        assert!(!said("grep", json!({"pattern":what, "path":"src"})).0.contains(what));
     }
 }
 
@@ -419,4 +396,16 @@ fn several_steps_of_a_kind_are_one() {
     assert_eq!(together(&[read("/a.rs"), read("/a.rs")]), None, "the same one twice is one");
     let shots = [read("/a.png"), read("/b.png"), read("/c.rs"), read("/d.png")];
     assert_eq!(together(&shots).as_deref(), Some("Looked at 3 images"));
+}
+
+#[test]
+fn a_private_line_keeps_names_and_descriptions_unless_they_contain_credentials() {
+    for text in ["Bearer bluebird", "sk-live-abcdef", "key=abcdefghijklmnop", "ghp_abcdef", "token:abcdef", "token bluebird"] {
+        let input = json!({"command":"npm test","description":format!("Check {text}")});
+        assert_eq!(said("bash", input), (PLAIN.0.into(), PLAIN.1.into()), "{text}");
+        assert!(!said("task", json!({"description":format!("Review {text}")})).0.contains(text));
+    }
+    assert_eq!(said("read", json!({"filePath":"private/Anna.md"})).0, "Reading Anna.md");
+    assert_eq!(said("shell", json!({"command":"rg Anna", "description":"Check Anna notes"})).0, "Checking Anna notes");
+    assert_eq!(ran("npm run sk-live-abcdef").0, PLAIN.0);
 }

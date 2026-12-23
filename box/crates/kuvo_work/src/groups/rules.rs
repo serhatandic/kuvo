@@ -159,30 +159,6 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    /// A client of any age reads the step itself; `line` says it in the words its own chat says it in.
-    #[test]
-    fn who_speaks_says_its_last_step_in_words() {
-        let step = |status: &str| {
-            let input = json!({ "filePath": "/work/pace.rs" });
-            json!([{ "type": "assistant", "content": [
-                { "type": "text", "text": "Let me look." },
-                { "type": "tool", "id": "t", "name": "read", "state": { "status": status, "input": input, "content": ["a long file"] } },
-            ] }])
-        };
-        let said = |status| latest_activity(step(status).as_array().unwrap()).unwrap();
-        assert_eq!(said("running")["call"]["line"], "Reading pace.rs");
-        let done = said("completed");
-        assert_eq!((&done["call"]["line"], &done["call"]["name"], &done["call"]["state"]["content"]), (&json!("Read pace.rs"), &json!("read"), &json!([])));
-        // One you didn't let it do was never done, nor was one that failed.
-        let ended = |why: &str| {
-            let state = json!({ "status": "error", "input": { "filePath": "/work/a.rs" }, "error": { "message": why } });
-            let rows = json!([{ "type": "assistant", "content": [{ "type": "tool", "id": "t", "name": "edit", "state": state }] }]);
-            latest_activity(rows.as_array().unwrap()).unwrap()["call"]["line"].clone()
-        };
-        assert_eq!(ended("The user rejected this."), "Editing a.rs · not allowed");
-        assert_eq!(ended("No match"), "Editing a.rs · failed");
-    }
-
     #[test]
     fn existing_discussion_vectors() {
         let vectors: Value =
@@ -665,64 +641,6 @@ pub fn said(messages: &[serde_json::Value]) -> Said {
         .join("\n\n");
     result.rows = found.iter().filter_map(|(_, row)| row.clone()).collect();
     result
-}
-
-/// The latest step of a bot's turn, its rows newest first. Tool output is not
-/// part of the live activity line; the full step is kept with the final words.
-pub fn latest_activity(recent: &[serde_json::Value]) -> Option<serde_json::Value> {
-    use serde_json::{Value, json};
-    for row in recent {
-        if row["type"] == "user" {
-            break;
-        }
-        if row["type"] != "assistant" {
-            continue;
-        }
-        let content = row["content"].as_array()?;
-        for block in content.iter().rev() {
-            match block["type"].as_str() {
-                Some("tool") => {
-                    let mut call = block.clone();
-                    if call["state"]["status"] == "completed" {
-                        call["state"]["content"] = json!([]);
-                    } else if call["state"]["status"] == "error"
-                        && let Some(state) = call["state"].as_object_mut()
-                    {
-                        state.remove("content");
-                    }
-                    // (In the words a conversation's own line says it.)
-                    let words = kuvo_engine::step_words(call["name"].as_str().unwrap_or_default(), &call["state"]);
-                    call["line"] = words.into();
-                    return Some(json!({"kind":"tool","call":call}));
-                }
-                Some("reasoning") => {
-                    let text = block["text"].as_str().unwrap_or_default();
-                    let line = text
-                        .lines()
-                        .rev()
-                        .map(|line| line.replace("**", "").trim().to_owned())
-                        .find(|line| !line.is_empty());
-                    if let Some(line) = line {
-                        let text = if line.graphemes(true).count() > 100 {
-                            format!("{}…", line.graphemes(true).take(99).collect::<String>())
-                        } else {
-                            line
-                        };
-                        return Some(json!({"kind":"thinking","text":text}));
-                    }
-                }
-                Some("text")
-                    if block["text"]
-                        .as_str()
-                        .is_some_and(|text| !text.trim().is_empty()) =>
-                {
-                    return Some(json!({"kind":"writing"}));
-                }
-                _ => (),
-            }
-        }
-    }
-    None::<Value>
 }
 
 /// What a bot's own conversation is told for its turn in a group: where it is and how its answer

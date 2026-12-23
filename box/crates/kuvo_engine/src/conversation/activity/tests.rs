@@ -491,3 +491,52 @@ async fn many_steps_that_end_together_are_told_once() {
     assert_eq!((words(heard.last()).as_str(), heard.last()["steps"].as_u64()), ("Ran the tests", Some(30)));
     assert!(heard.line()["nods"].as_u64().unwrap() <= 2, "{}", heard.line());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_group_hears_only_the_kind_even_in_the_older_title_and_after_completion() {
+    for (name, input, doing, did) in [
+        ("read", json!({"filePath":"private/Anna.md"}), "Reading files", "Read files"),
+        ("grep", json!({"path":"clients/Anna Schmidt","pattern":"Anna"}), "Searching", "Searched"),
+        ("shell", json!({"command":"cat Anna.md","description":"Read Anna notes"}), "Running a command", "Ran a command"),
+        ("edit", json!({"filePath":"Anna.md"}), "Editing files", "Edited files"),
+        ("webfetch", json!({"url":"https://anna.example"}), "Browsing", "Browsed"),
+        ("mcp__anna__lookup", json!({}), "Using a tool", "Used a tool"),
+    ] {
+        let mut heard = Heard::new();
+        heard.now("session.execution.started", json!({"turn":"msg_group"}));
+        heard.runs(1, "Anna-call", name, input).await;
+        heard.until(10_001).await;
+        for (title, nods) in [(doing, 0), (did, 1)] {
+            if nods == 1 {
+                heard.ends(10_002, "Anna-call").await;
+            }
+            let GroupActivity::Answers(line) = heard.lines.group(SES, "msg_group") else { panic!("missing group line") };
+            assert_eq!(words(&line), title);
+            assert_eq!(line["title"], title);
+            assert_eq!(line["line"]["nods"], nods);
+            assert!(line.get("steps").is_none() && !line.to_string().to_lowercase().contains("anna"));
+            if nods == 0 {
+                assert_eq!(line["line"]["elapsed"], 10_000);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_grant_matches_only_the_prompt_that_produced_the_line() {
+    let mut heard = Heard::new();
+    let answers = |h: &Heard, prompt| matches!(h.lines.group(SES, prompt), GroupActivity::Answers(_));
+    assert!(!answers(&heard, "msg_group"));
+    heard.now("session.execution.started", json!({"turn":"msg_other"}));
+    heard.runs(1, "a", "read", json!({"path":"private.md"})).await;
+    heard.ends(500, "a").await;
+    assert!(!answers(&heard, "msg_group"));
+    heard.now("session.execution.started", json!({"turn":"msg_group"}));
+    assert!(!answers(&heard, "msg_other"));
+    let GroupActivity::Answers(line) = heard.lines.group(SES, "msg_group") else { panic!("missing group line") };
+    assert_eq!(words(&line), "Starting", "no step from the preceding turn");
+    heard.now("session.inbox.delivered", json!({"inboxID":"msg_private","message":{"type":"user","id":"msg_private"}}));
+    assert!(!answers(&heard, "msg_group"));
+    heard.now("session.execution.succeeded", json!({}));
+    assert_eq!(heard.lines.group(SES, "msg_group"), GroupActivity::Unknown);
+}

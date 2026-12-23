@@ -4,6 +4,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use crate::mask::sensitive;
 
 /// The longest name shown.
 const LONGEST: usize = 44;
@@ -13,51 +14,12 @@ pub(super) fn pattern(of: &str) -> Regex {
     Regex::new(of).expect("a pattern of the live line's words")
 }
 
-static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r"(?i)^(sk-|pk_|rk_|gh[opsur]_|github_pat|xox|AKIA|AIza|eyJ|glpat)|^[0-9a-f]{12,}$|^[0-9a-f]{8}-[0-9a-f]{4}-")
-});
-/// A password said in words: "password is hunter2", "with token=…".
-static TOLD: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r#"(?i)(pass(word|wd|phrase|code)?|token|secret|api[ _-]?key|pin)["']?(\s+(to|as))?\s*([:=]|\bis\b)\s*\S|(password|passphrase|passcode)\s+["'\S]*[0-9!$%*]"#)
-});
-
-/// Whether `text` may hold a token, a key or an id: nothing of it is shown then.
-pub(super) fn secret(text: &str) -> bool {
-    TOKEN.is_match(text) || TOLD.is_match(text) || text.split(|c: char| !c.is_ascii_alphanumeric()).any(key_like)
-}
-
-fn key_like(word: &str) -> bool {
-    let has = |of: fn(&char) -> bool| word.chars().any(|c| of(&c));
-    let digits = has(char::is_ascii_digit);
-    if !digits {
-        return word.len() >= 32;
-    }
-    let letters = has(char::is_ascii_alphabetic);
-    word.len() >= 20 && letters
-        || word.len() >= 12 && word.chars().all(|c| c.is_ascii_hexdigit())
-        || word.split(|c: char| !c.is_ascii_digit()).any(|run| run.len() >= 9)
-        || word.len() >= 10 && has(char::is_ascii_lowercase) && has(char::is_ascii_uppercase) && !camel(word)
-}
-
-/// "OAuth2Client": a name in humps, each long enough to be a word of it.
-fn camel(word: &str) -> bool {
-    let mut humps = 1;
-    let mut last = ' ';
-    for (at, c) in word.chars().enumerate() {
-        if at > 0 && (c.is_ascii_uppercase() || c.is_ascii_digit() && !last.is_ascii_digit()) {
-            humps += 1;
-        }
-        last = c;
-    }
-    word.len() >= humps * 3
-}
-
 /// Whether it reads as a name, and is safe to show.
 pub(super) fn plain(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= LONGEST
         && name.chars().all(|c| c.is_alphanumeric() || "_@.+() -".contains(c))
-        && !secret(name)
+        && !sensitive(name)
 }
 
 /// What a version is called before a file's path (`HEAD:src/a.rs`). (One letter is a Windows disk.)
@@ -90,20 +52,13 @@ pub(super) fn word(text: &str) -> bool {
     text.split(['-', ':']).all(|part| WORD.is_match(part))
 }
 
-/// What's said beside a password, or in its place: anything else there may be the one.
-const GUARDED: &[&str] = &["password", "passwd", "passphrase", "passcode", "secret", "token", "credential", "pin", "cvv", "otp"];
-
 /// Words and nothing else, so nothing in them can be a path, a value, an option or a secret.
 pub(super) fn only_words(text: &str) -> bool {
     let words = |each: &str| {
         let each = each.trim_start_matches(['(', '“', '"', '‘']).trim_end_matches([')', '”', '"', ',', '.', '!', '?']);
         each == "–" || each == "—" || each.len() <= 3 && !each.is_empty() && each.chars().all(|c| c.is_ascii_digit()) || word(each)
     };
-    let said: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase).collect();
-    let guarded = said.iter().any(|word| GUARDED.contains(&word.trim_end_matches('s')))
-        // ("The key abc", "code 123".)
-        || said.windows(2).any(|pair| matches!(pair[0].as_str(), "key" | "pass") && !pair[1].is_empty() || pair[0] == "code" && pair[1].starts_with(|c: char| c.is_ascii_digit()));
-    !text.trim().is_empty() && text.split_whitespace().all(words) && !guarded && !secret(text)
+    !text.trim().is_empty() && text.split_whitespace().all(words)
 }
 
 /// Where a text begins that a command is given (`<<EOF`), with the word it ends at.
@@ -129,14 +84,6 @@ pub(super) fn list(names: impl IntoIterator<Item = String>, whole: usize) -> Str
         ([one, two], 2) if one.len() + two.len() <= 36 => format!("{one} and {two}"),
         ([one, ..], n) => format!("{one} and {} more", n - 1),
     }
-}
-
-/// What runs a search in a shell.
-static SEARCHES: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)(^|[^\w.-])(rg|ag|ack|[ef]?grep|find|fd|mdfind|locate|findstr|select-string)([^\w.-]|$)"));
-
-/// Whether a command searches: what for is never said, in nobody's words.
-pub(super) fn searches(command: &str) -> bool {
-    SEARCHES.is_match(command)
 }
 
 static KIND: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:\*\*/)?\*(\.[a-z][a-z0-9]{0,4})$"));

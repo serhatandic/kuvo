@@ -4,41 +4,23 @@ use http::StatusCode;
 use kuvo_protocol::routes::*;
 use kuvo_server::{Access, JsonLine, Refusal, Registry, RouteCall, RouteReply};
 use futures_util::{StreamExt, stream::BoxStream};
-use serde_json::Value;
-
-/// What the conversation of a group chat's speaker does now, as far as the group may know.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Doing {
-    /// Nothing that's known.
-    Unknown,
-    /// Something of its own: the group's message waits until that's done.
-    Busy,
-    /// It answers the group: its own conversation's line.
-    Answers(Value),
-}
+use kuvo_engine::GroupActivity as Doing;
 
 /// What this computer's own conversations do for a group chat.
 pub trait Lines: Send + Sync {
-    /// What `conversation` does for `group_chat` (as its messages name it) now, then its changes.
-    fn doing(&self, conversation: String, group_chat: Value) -> BoxStream<'static, Doing>;
+    /// What `conversation` does for `prompt` now, then its changes.
+    fn doing(&self, conversation: String, prompt: String) -> BoxStream<'static, Doing>;
 }
 
 impl Lines for kuvo_engine::Engine {
-    fn doing(&self, conversation: String, group_chat: Value) -> BoxStream<'static, Doing> {
+    fn doing(&self, conversation: String, prompt: String) -> BoxStream<'static, Doing> {
         let engine = self.clone();
         async_stream::stream! {
             // (Heard from before it's read, so no change is missed.)
             let mut changes = engine.activity_changes();
-            let (mut own, mut last) = (None, None);
+            let mut last = None;
             loop {
-                let doing = match engine.activity(&conversation) {
-                    None => Doing::Unknown,
-                    Some(line) => match for_group(&engine, &conversation, &group_chat, &mut own).await {
-                        None => Doing::Unknown,
-                        Some(false) => Doing::Busy,
-                        Some(true) => Doing::Answers(line),
-                    },
-                };
+                let doing = engine.group_activity(&conversation, &prompt);
                 if last.as_ref() != Some(&doing) {
                     last = Some(doing.clone());
                     yield doing;
@@ -54,21 +36,6 @@ impl Lines for kuvo_engine::Engine {
         }
         .boxed()
     }
-}
-
-/// Whether the running turn of `conversation` answers a message of `group_chat` and nothing else.
-/// None before its first message is known. `own`: the last turn found to be about something else,
-/// which may be long, so it's read once.
-pub(super) async fn for_group(engine: &kuvo_engine::Engine, conversation: &str, group_chat: &Value, own: &mut Option<String>) -> Option<bool> {
-    let turn = engine.agent_source()?.current_turn(conversation).await.ok().flatten();
-    if turn.is_some() && turn == *own {
-        return Some(false);
-    }
-    let prompts = engine.turn_prompts(conversation).await?;
-    let first = prompts.last()?;
-    let answers = prompts.len() == 1 && first["metadata"]["kuvo"]["groupChatGrant"]["groupChat"] == *group_chat;
-    *own = turn.filter(|turn| !answers && first["id"] == **turn);
-    Some(answers)
 }
 
 /// The speaker's name and conversation, where that runs on this computer.
@@ -87,10 +54,12 @@ struct Told {
 }
 
 impl Told {
-    fn new(detail: GroupChatDetail, lines: Option<&dyn Lines>, here: &str) -> Self {
-        let speaks = lines.zip(speaks_here(&detail, here));
+    fn new(mut detail: GroupChatDetail, lines: Option<&dyn Lines>, here: &str) -> Self {
+        // Neither a peer's line nor the prompt id goes to the app.
+        detail.line = None;
+        let speaks = lines.zip(speaks_here(&detail, here)).zip(detail.speaker_prompt.take());
         let (name, doing) = match speaks {
-            Some((lines, (name, conversation))) => (name, lines.doing(conversation, serde_json::json!(detail.summary.group_chat))),
+            Some(((lines, (name, conversation)), prompt)) => (name, lines.doing(conversation, prompt)),
             None => (String::new(), futures_util::stream::empty().boxed()),
         };
         Self { status: detail.status.clone(), detail, name, doing }
@@ -354,14 +323,14 @@ pub fn register_resident(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     /// What each conversation does, as the test says it.
     struct Said(watch::Sender<Value>);
 
     impl Lines for Said {
-        fn doing(&self, conversation: String, group_chat: Value) -> BoxStream<'static, Doing> {
-            assert_eq!(group_chat, json!({ "host": "keyA", "id": "group_chat_search" }));
+        fn doing(&self, conversation: String, prompt: String) -> BoxStream<'static, Doing> {
+            assert_eq!(prompt, "msg_ivy");
             let doing = move |said: Value| match &said[&conversation] {
                 Value::Null => Doing::Unknown,
                 Value::Bool(_) => Doing::Busy,
@@ -385,6 +354,7 @@ mod tests {
         let mut detail: GroupChatDetail = serde_json::from_str(include_str!("../../../kuvo_protocol/tests/group_chats/detail.json")).unwrap();
         detail.members[0].person.conversation = Some("ses_ivy".into());
         detail.members[1].person.conversation = Some("ses_neon".into());
+        detail.speaker_prompt = Some("msg_ivy".into());
         detail.speaker = Some(detail.members[0].person.member.clone());
         detail.status = "Ivy is answering…".into();
         detail
@@ -396,12 +366,13 @@ mod tests {
     #[tokio::test]
     async fn a_group_chat_says_what_its_speaker_does_now() {
         let mut detail = talk();
-        let lines = Arc::new(Said(watch::channel(json!({ "ses_ivy": "Reading a.rs", "ses_neon": "Reading b.rs" })).0));
+        let lines = Arc::new(Said(watch::channel(json!({ "ses_ivy": "Reading files", "ses_neon": "Searching" })).0));
         let (tell, rx) = watch::channel(Arc::new(detail.clone()));
         let mut told = std::pin::pin!(followed(rx, Some(lines.clone()), "keyA".into()));
         let first = told.next().await.unwrap();
-        assert_eq!((first.sequence.as_u64(), first.line, first.page.unwrap().messages.len()), (Some(12), Some(json!("Reading a.rs")), 1));
-        for (n, line) in ["Read a.rs", "Reading c.rs"].into_iter().enumerate() {
+        assert!(first.speaker_prompt.is_none());
+        assert_eq!((first.sequence.as_u64(), first.line, first.page.unwrap().messages.len()), (Some(12), Some(json!("Reading files")), 1));
+        for (n, line) in ["Read files", "Editing files"].into_iter().enumerate() {
             lines.0.send_replace(json!({ "ses_ivy": line }));
             let next = told.next().await.unwrap();
             let page = next.page.unwrap();
@@ -427,8 +398,8 @@ mod tests {
         let mut told = std::pin::pin!(followed(rx, Some(lines.clone()), "keyA".into()));
         let first = told.next().await.unwrap();
         assert_eq!((first.status.as_str(), first.line), ("Ivy is busy · answers after its current task", None));
-        lines.0.send_replace(json!({ "ses_ivy": "Reading a.rs" }));
+        lines.0.send_replace(json!({ "ses_ivy": "Reading files" }));
         let next = told.next().await.unwrap();
-        assert_eq!((next.status.as_str(), next.line), ("Ivy is answering…", Some(json!("Reading a.rs"))));
+        assert_eq!((next.status.as_str(), next.line), ("Ivy is answering…", Some(json!("Reading files"))));
     }
 }

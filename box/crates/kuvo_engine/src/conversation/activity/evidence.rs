@@ -92,7 +92,7 @@ pub(super) struct Evidence {
     pub(super) thinks: Option<Instant>,
     /// When the last step ended, or the turn began.
     pub(super) since: Instant,
-    asks: bool,
+    pub(super) asks: bool,
     /// Its agent finished speaking, and the turn goes on.
     pub(super) finished: bool,
     last_word: Instant,

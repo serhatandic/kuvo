@@ -754,27 +754,6 @@ mod tests {
         );
     }
 
-    /// A bot's own work never shows in the group while the group's message waits for it.
-    #[tokio::test]
-    async fn only_a_turn_on_the_groups_own_message_is_the_groups_to_see() {
-        let (_root, _peers, work, _, store) = setup().await;
-        let engine = work.group_chat_voice(store.clone()).engine;
-        let (group_chat, other) = (json!({"host":"keyA","id":"group_chat_a"}), json!({"host":"keyA","id":"group_chat_b"}));
-        let sees = async |of: &Value| super::routes::for_group(&engine, "ses_lead", of, &mut None).await;
-        let user = |id: &str, at: u64, kuvo: Value| json!({"id":id,"type":"user","text":"x","time":{"created":at},"metadata":{"kuvo":kuvo}});
-        let wrote = async |rows: Vec<Value>| assert!(store.write_messages("ses_lead", rows).await.unwrap());
-        assert_eq!(sees(&group_chat).await, None);
-        wrote(vec![user("msg_own", 1, json!({})), step("read", &json!({}), 2)]).await;
-        assert_eq!(sees(&group_chat).await, Some(false));
-        wrote(vec![json!({"id":"idl_own","type":"idle","time":{"created":3}})]).await;
-        assert_eq!(sees(&group_chat).await, None, "between two turns nothing is known");
-        wrote(vec![user("msg_grant", 4, json!({"groupChatGrant":{"groupChat":group_chat}})), step("read", &json!({}), 5)]).await;
-        assert_eq!((sees(&group_chat).await, sees(&other).await), (Some(true), Some(false)));
-        // You wrote to it meanwhile: what it does now may be about that.
-        wrote(vec![user("msg_you", 6, json!({}))]).await;
-        assert_eq!(sees(&group_chat).await, Some(false));
-    }
-
     async fn follow_up_on_child(lead: &str, asks: bool) {
         let (_root, _peers, work, agent, store) = setup().await;
         let cancel = tokio_util::sync::CancellationToken::new();

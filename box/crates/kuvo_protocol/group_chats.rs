@@ -99,14 +99,15 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // Host actor supplies purpose, ordered admissions, floor, wait, stage
     // and available actions. Serving computer masks stale actions/speakers. `line` is what the
     // speaker's turn does now (`activity`: PROTOCOL.md, "What a turn is doing"), where it runs on
-    // the serving computer; it's never in mail between computers.
+    // the serving computer. Only the grant's speakerPrompt travels between computers.
+    // The serving computer replaces it with the matching turn's public line for clients.
     let detail = json!({"object":{
         "sequence":"number","summary":summary,"purpose?":"string","question?":"string",
         "members":{"list":{"object":{
             "person":person,"admission":choices(&["pending","starting","joined","failed"]),
             "available":"bool","words?":"string"
         }}},
-        "speaker?":member,"stage?":stage,"stageWords?":"string","status":"string","line?":"any",
+        "speaker?":member,"speakerPrompt?":"string","stage?":stage,"stageWords?":"string","status":"string","line?":"any",
         "wait?":{"object":{"reason":"string","neededBy":"number","computer":computer}},
         "page?":page,"result?":result,"deliveries":{"list":receipt},
         "actions":{"object":{"send":"bool","stop":"bool","viewed":"bool","startWork":"bool"}}

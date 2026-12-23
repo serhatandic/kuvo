@@ -1022,9 +1022,9 @@ when it isn't known any more) in `kuvo/agents/api/event`, told only as it change
   elapsed?}`. `verb` and `object` are its words ("Running", "the tests"), said with a space between
   them. The box makes them from the tool and its input, for every agent. What a command does is said
   only where its program, its form and the place of the name in it are known, an agent's own
-  description of it only where it's plain words, and of several commands in one only what holds for all;
-  else it's "Running a command". They never hold a command itself, a value after an option, what a
-  search is for, more of a path than its file's name or anything that reads like a key.
+  description only where it reads as plain words, and of several commands only what holds for all.
+  A conversation can name a file or show a description. Wherever the shared notice mask detects
+  a credential or a label looks like a key, the line falls back to the kind of work.
 - The past ("Built") comes only from a step that ended well. One that failed keeps the words it had
   ("Building the project" and `note` "failed"; of several commands in one, "Running a command"), one that goes on in the background was "Started", and
   where another command's end hides how it went, the past says only that it ran, with no nod.
@@ -1054,13 +1054,17 @@ when it isn't known any more) in `kuvo/agents/api/event`, told only as it change
   as one sentence, for an app from before `line`. A box from before it sends only these: the client
   says the title. A still older one sends no `activity`, and the client shows `workingTitle`.
 
-A group chat says the same of the bot speaking: `said` on its `activity` entry (`kuvo/groups/:id`),
-beside `call.line` for an app from before it, and `line` on `kuvo/group_chats/:id`, where the speaker's
-conversation runs on the computer asked. A client draws it with the speaker's name before it. `line` is
-there only while the speaker's turn answers the group's own message: busy with anything else, `status`
-says so and nothing of that work. An event of `kuvo/group_chats/:id/events` that only changes what the
-speaker does has a `page` with no messages, and the next `sequence`, as any other: a gap means that
-something was missed.
+Group chats show only the kind of work on their own prompt. The serving computer reads the prompt
+ID and activity together and compares that ID with the current grant. A different prompt can only
+say the speaker is busy. Missing IDs give no activity. A group gets fixed words such as “Reading
+files”, “Searching” or “Running a command”, the same timing and nods, and no tool input, reasoning,
+call ID, description or step count.
+
+On `kuvo/groups/:id`, `activity[].said` and the older `call.line` use those same words. Peers ignore
+activity from older senders without the `by_kind` marker. On `kuvo/group_chats/:id` the host supplies
+the grant’s `speakerPrompt` to the serving computer, which removes it before replying and supplies
+`line` when the speaker runs there. An event of `kuvo/group_chats/:id/events` that only changes
+the line has an empty message page and the next `sequence`. A gap means something was missed.
 
 A client alone knows when it can't hear the computer, and says that in the same line. It draws one
 line of one height for a running turn and no row for each step; a finished turn leaves the count

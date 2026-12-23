@@ -4,7 +4,7 @@
 //! decides what's news, how it's said and whether it belongs in the bell.
 
 pub mod failures;
-pub mod mask;
+pub use kuvo_engine::mask;
 pub mod news;
 pub mod notify;
 pub mod words;

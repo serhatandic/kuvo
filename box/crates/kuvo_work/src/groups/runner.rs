@@ -1264,7 +1264,7 @@ impl Runner {
             PeerState::Stopped { stopped } => {
                 self.progress(generation, Progress::Stopped(stopped))
             }
-            PeerState::Activity { activity } => {
+            PeerState::Activity { by_kind: true, activity } => {
                 self.progress(generation, Progress::Activity(activity))
             }
             _ => Ok(()),

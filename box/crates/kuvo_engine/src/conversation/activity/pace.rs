@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::evidence::{Evidence, Of, Step};
-use crate::conversation::live_words::{End, Words};
+use crate::conversation::live_words::{End, Words, Work};
 
 pub(super) const HOLD: Duration = Duration::from_millis(1200);
 pub(super) const LATE: Duration = Duration::from_millis(250);
@@ -27,7 +27,7 @@ pub(super) const LATE: Duration = Duration::from_millis(250);
 const LOOKED: Duration = Duration::from_millis(550);
 const THINKS: Duration = Duration::from_millis(400);
 /// From when a time is said, and for what says itself how long it takes ("Waiting 30 s").
-const LONG: Duration = Duration::from_secs(10);
+pub(super) const LONG: Duration = Duration::from_secs(10);
 const LONG_WAIT: Duration = Duration::from_secs(90);
 /// Between steps, what a time will say isn't told before it's nearly due: a turn of quick steps
 /// would tell it anew at every one.
@@ -68,6 +68,8 @@ pub(super) struct Timed {
 /// The line, as it stands.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Line {
+    /// Fixed words only. The private step id, verb and object never go to a group.
+    pub(super) group: (&'static str, &'static str),
     /// Which step it's about: the same one's words only turn from doing to done.
     pub(super) step: String,
     pub(super) verb: String,
@@ -205,6 +207,7 @@ impl Pace {
     pub(super) fn line(&self, evidence: &Evidence, now: Instant) -> Line {
         let timed = |words: &str, since, from| Some(Timed { words: words.to_owned(), since, from });
         let line = |step: &str, verb: &str, object: &str| Line {
+            group: ("Working", ""),
             step: step.to_owned(),
             verb: verb.to_owned(),
             object: object.to_owned(),
@@ -217,7 +220,7 @@ impl Pace {
             steps: self.steps,
         };
         if evidence.waits_for_you() {
-            return Line { phase: "you", look: Look::You, ..line("ask", "", "Needs your answer") };
+            return Line { group: ("", "Needs your answer"), phase: "you", look: Look::You, ..line("ask", "", "Needs your answer") };
         }
         let quiet = evidence.quiet(now);
         let running = quiet.is_none() && self.shown.as_ref().is_some_and(|shown| shown.ended.is_none());
@@ -226,12 +229,23 @@ impl Pace {
             None => {
                 let (word, phase) = if evidence.woke.is_some_and(|at| now >= at + THINKS) || !evidence.whole { ("Thinking", "thinking") } else { ("Starting", "starting") };
                 let look = if evidence.thinks.is_some() { Look::Think } else { Look::Start };
-                Line { phase, look, timed: timed("{}", evidence.since, LONG), ..line(phase, word, "") }
+                Line { group: (word, ""), phase, look, timed: timed("{}", evidence.since, LONG), ..line(phase, word, "") }
             }
             Some(shown) => {
                 let (verb, object) = shown.words.parts(shown.ended);
                 let bad = shown.ended.and_then(End::note);
                 let mut said = line(shown.of.key(), verb, object);
+                let done = matches!(shown.ended, Some(End::Did | End::Ended(_) | End::Unsure | End::Left));
+                said.group = match shown.of {
+                    Of::Tool(_) => {
+                        let Work(doing, did, object) = shown.words.work.unwrap_or(Work("Using", "Used", "a tool"));
+                        (if shown.ended == Some(End::Left) && object == "a command" { "Started" } else if done { did } else { doing }, object)
+                    }
+                    Of::Text => ("Writing", ""),
+                    Of::Summary => (if done { "Summarized" } else { "Summarizing" }, ""),
+                    Of::Retry => ("Trying again", ""),
+                    Of::Held => ("Waiting", ""),
+                };
                 if running {
                     let counts_itself = verb == "Waiting" && object.starts_with(|c: char| c.is_ascii_digit());
                     said.running = true;

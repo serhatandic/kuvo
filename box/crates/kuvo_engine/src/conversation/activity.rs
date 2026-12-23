@@ -36,6 +36,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// The line as it was last said, with the higher `order` the newer.
 #[derive(Clone, Debug, PartialEq)]
 struct Said {
+    prompt: Option<Arc<str>>,
     line: Line,
     agent: Option<&'static str>,
     /// The steps the turn has finished; none where its start wasn't heard.
@@ -99,6 +100,7 @@ impl Said {
 
 /// One running turn.
 struct Turn {
+    prompt: Option<Arc<str>>,
     evidence: Evidence,
     pace: Pace,
     said: Option<Said>,
@@ -107,7 +109,7 @@ struct Turn {
 impl Turn {
     /// `whole`: heard from its start, so its steps can be counted.
     fn new(whole: bool, now: Instant) -> Self {
-        Self { pace: Pace::default(), evidence: Evidence::new(whole, now), said: None }
+        Self { prompt: None, pace: Pace::default(), evidence: Evidence::new(whole, now), said: None }
     }
 
     /// What's to be told now, if anything is.
@@ -115,7 +117,7 @@ impl Turn {
         self.pace.step(&mut self.evidence, now);
         let line = self.pace.line(&self.evidence, now);
         let steps = self.evidence.whole.then_some(line.steps);
-        let mut next = Said { line, agent: self.evidence.agent, steps, order: self.said.as_ref().map_or(0, |said| said.order) };
+        let mut next = Said { prompt: self.prompt.clone(), line, agent: self.evidence.agent, steps, order: self.said.as_ref().map_or(0, |said| said.order) };
         if self.said.as_ref() == Some(&next) {
             return None;
         }
@@ -140,14 +142,33 @@ impl Turns {
     fn hear(&mut self, session: &str, kind: &str, data: &Value, now: Instant) {
         match kind {
             "session.execution.started" => {
-                // (One that goes on in this turn keeps its count.)
-                if let Some(turn) = self.0.get_mut(session) {
+                let prompt = data["turn"].as_str().filter(|id| !id.is_empty()).map(Arc::<str>::from);
+                if let Some(turn) = self.0.get_mut(session).filter(|turn| turn.prompt == prompt) {
                     turn.evidence.restart(now);
                 } else {
-                    self.0.insert(session.to_owned(), Turn::new(true, now));
+                    // No word or nod from a previous turn belongs to the new prompt.
+                    let mut turn = Turn::new(true, now);
+                    if let Some(previous) = self.0.get(session) {
+                        turn.evidence.agent = previous.evidence.agent;
+                        turn.evidence.asks = previous.evidence.asks;
+                    }
+                    turn.prompt = prompt;
+                    self.0.insert(session.to_owned(), turn);
                 }
             }
-            "session.execution.interrupted" if data["reason"] == "superseded" => {}
+            "session.inbox.delivered" => {
+                if let Some(turn) = self.0.get_mut(session)
+                    && let Some(prompt) = turn.prompt.as_deref()
+                    && data["inboxID"] != prompt && data["message"]["metadata"]["kuvo"]["questionAnswer"]["turn"] != prompt
+                {
+                    turn.prompt = None;
+                }
+            }
+            "session.execution.interrupted" if data["reason"] == "superseded" => {
+                if let Some(turn) = self.0.get_mut(session) {
+                    turn.prompt = None;
+                }
+            }
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" | "session.deleted" => {
                 self.0.remove(session);
             }
@@ -184,10 +205,42 @@ impl Default for Activities {
     }
 }
 
+/// A group can see the kind of work on its own prompt, or only that the speaker is busy.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GroupActivity {
+    Unknown,
+    Busy,
+    Answers(Value),
+}
+
 impl Activities {
+    fn group(&self, session: &str, prompt: &str) -> GroupActivity {
+        let kept = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(said) = kept.get(session) else { return GroupActivity::Unknown };
+        let Some(id) = &said.prompt else { return GroupActivity::Unknown };
+        if id.as_ref() != prompt {
+            return GroupActivity::Busy;
+        }
+        let (verb, object) = said.line.group;
+        let mut line = Line {
+            step: "group".into(), verb: verb.into(), object: object.into(), ..said.line.clone()
+        };
+        if let Some(time) = &mut line.timed {
+            time.from = pace::LONG;
+        }
+        let public = Said { prompt: None, line, steps: None, agent: None, order: said.order };
+        GroupActivity::Answers(public.json(Instant::now()))
+    }
+
     fn tell(&self, turns: &mut Turns, streamed: impl Fn(&str) -> Option<Duration>, now: Instant) {
         let mut kept = self.now.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.retain(|id, _| turns.0.contains_key(id));
+        kept.retain(|id, _| {
+            let running = turns.0.contains_key(id);
+            if !running {
+                let _ = self.changes.send((id.clone(), Value::Null));
+            }
+            running
+        });
         for (id, turn) in &mut turns.0 {
             // (Only asked for as its silence is to be said.)
             if turn.evidence.quiet(now).is_some() && let Some(ago) = streamed(id) {
@@ -296,6 +349,11 @@ async fn held(turns: &mut Turns, session: &str, source: &std::sync::Weak<dyn Age
 }
 
 impl crate::Engine {
+    /// Read the prompt id and its activity together. No transcript lookup can race this turn.
+    pub fn group_activity(&self, session: &str, prompt: &str) -> GroupActivity {
+        self.activities.group(session, prompt)
+    }
+
     /// What `session`'s running turn is doing, as its line says it now (`activity`).
     pub fn activity(&self, session: &str) -> Option<Value> {
         let now = self.activities.now.lock().unwrap_or_else(PoisonError::into_inner);
