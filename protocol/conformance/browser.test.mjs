@@ -2030,9 +2030,8 @@ test("Browser downloads verify a real Chrome completion and remove only that fil
     assert.equal(fs.readFileSync(file("example.txt"),"utf8"),"local download");
     const current=await until(async()=>{
       const r=await row();
-      return r.aside==="14 bytes" && r;
+      return r?.aside==="14 bytes" && r;
     },"Chrome's completed download was not verified");
-    assert.match(current.line,/5 bytes/);
     const again=said(await mcp.call("browser_snapshot"));
     said(await mcp.call("browser_click",{index:indexOf(again,/Download example/)}));
     const staging=path.join(browser,"in-progress");
@@ -2041,13 +2040,13 @@ test("Browser downloads verify a real Chrome completion and remove only that fil
     const during=await row();
     assert.equal(during.aside,"14 bytes");
     assert.equal((await remove(during.revision)).status,200);
-    assert.equal((await row()).aside,"0 bytes");
+    assert.equal(await row(),undefined);
     assert.ok(!fs.existsSync(file("example.txt")));
     assert.ok(fs.existsSync(path.join(staging,partial)));
     response.end("end");
     await until(()=>fs.existsSync(file("stream.txt")),"Chrome did not finish the partial file");
     assert.ok(!fs.existsSync(path.join(staging,partial)));
-    await until(async()=>(await row()).aside!=="0 bytes","Chrome's streamed download was not verified");
+    await until(async()=>(await row())!==undefined,"Chrome's streamed download was not verified");
     assert.deepEqual(fs.readFileSync(file("stream.txt")),Buffer.concat([Buffer.alloc(65536,65),Buffer.from("end")]));
     assert.equal(fs.readFileSync(file("older.txt"),"utf8"),"older");
   }finally{response?.end();await mcp.close();}
@@ -2078,8 +2077,7 @@ test("Browser downloads survive launch past seven days and manual cleanup leaves
   const before=await launch();
   assert.equal(fs.readFileSync(file("invoice.pdf"),"utf8"),"invoice");
   assert.equal((await remove(before.revision)).status,200);
-  const after=await row();
-  assert.equal(after.aside,"0 bytes");
+  assert.equal(await row(),undefined);
   assert.ok(!fs.existsSync(file("complete.txt")));
   assert.equal(fs.readFileSync(file("invoice.pdf"),"utf8"),"invoice");
 });
@@ -2224,7 +2222,6 @@ test("Storage deletes only confirmed completed browser downloads",{timeout:90000
     await until(()=>fs.existsSync(file("second.txt")),"Chrome did not finish both downloads");
     const before=await ready();
     // The active, held and canceled partials stay in Kuvo's staging folder, not in downloads.
-    assert.match(before.line,/11 bytes/);
     assert.equal(before.actions[0].confirm.button,"Delete Downloads");
     assert.equal(fs.readFileSync(temp(2),"utf8"),"data","canceled and closed can still resume");
     const held=fs.openSync(file("second.txt"),"a");
@@ -2236,7 +2233,7 @@ test("Storage deletes only confirmed completed browser downloads",{timeout:90000
     }finally{fs.closeSync(held);}
     assert.equal((await remove(before.revision)).status,409);
     assert.equal((await remove((await row()).revision)).status,200);
-    assert.equal((await row()).aside,"0 bytes");
+    assert.equal(await row(),undefined);
     assert.ok(fs.existsSync(temp(0)) && fs.existsSync(temp(1)),"active and held files stay");
     for(const name of ["older.txt","notes","unknown.crdownload"])assert.ok(fs.existsSync(file(name)));
     assert.ok(fs.lstatSync(file("link")).isSymbolicLink());

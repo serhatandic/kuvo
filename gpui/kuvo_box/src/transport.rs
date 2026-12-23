@@ -175,6 +175,12 @@ pub trait Transport: Send + Sync {
     /// Sends `request` and reads its whole answer.
     fn send(&self, request: &Request) -> Result<Response>;
 
+    /// The answer to `request` where it comes by itself later, so that no thread waits for it: one
+    /// a test's stand-in holds back. None everywhere else, where [`Transport::send`] answers.
+    fn later(&self, _request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
+        None
+    }
+
     /// Checks whether a route can authenticate and reach this box before sending user work.
     fn probe(&self, hold: &dyn Fn(Closer) -> bool) -> Result<()> {
         if !hold(Closer::nothing()) {
@@ -221,6 +227,12 @@ pub trait Transport: Send + Sync {
     /// Whether its server's process runs, where it's on this computer and can be looked up without
     /// asking it. (Another computer's is taken to: only asking it says.)
     fn runs(&self) -> bool {
+        true
+    }
+
+    /// Whether its server gives any answer at all, right or wrong, where it's on this computer: one that
+    /// runs and doesn't hangs. (Another computer's is taken to: whether that's reached is said elsewhere.)
+    fn answers(&self) -> bool {
         true
     }
 

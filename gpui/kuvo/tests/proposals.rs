@@ -93,9 +93,14 @@ impl Desk<'_> {
 #[gpui::test]
 fn a_proposed_skill_is_added_as_the_person_left_it(cx: &mut TestAppContext) {
     let mut desk = proposed(cx, Proposal::New);
-    let card = desk.card();
-    assert!(card.read_with(desk.cx, |card, _| card.leaves_composer()));
-    assert!(desk.shows("proposal-accept") && desk.shows("proposal-reject") && !desk.shows("proposal-edit"));
+    assert!(desk.shows("composer-card") && !desk.shows("proposal-waits"));
+    // It's read first, as it will look; Edit Text makes its texts fields.
+    assert!(desk.shows("proposal-accept") && desk.shows("proposal-reject") && !desk.shows("proposal-description"));
+    let folded = desk.at("proposal-body").unwrap().size.height;
+    desk.click("proposal-instructions-fold");
+    assert!(desk.at("proposal-body").unwrap().size.height > folded, "all of its lines");
+    desk.click("proposal-edit");
+    assert!(desk.shows("proposal-description") && !desk.shows("proposal-edit"));
 
     // Return and digits in a text are its words.
     desk.write("description", "Someone asks for a release 1");
@@ -119,13 +124,14 @@ fn a_proposed_skill_is_added_as_the_person_left_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_taken_name_is_said_at_the_name_and_loses_nothing(cx: &mut TestAppContext) {
     let mut desk = proposed(cx, Proposal::New);
+    desk.click("proposal-edit");
     desk.write("instructions", "Just tag it.");
     desk.stand_in.refuse_proposal(409, "You already have a skill called Release checklist. Give this one another name.", Some("name"));
     desk.click("proposal-accept");
     let card = desk.card();
     let failed = |desk: &mut Desk| card.read_with(desk.cx, |card, _| card.failed().map(str::to_owned));
     assert_eq!(failed(&mut desk).as_deref(), Some("You already have a skill called Release checklist. Give this one another name."));
-    assert!(desk.shows("proposal-said"));
+    assert!(desk.shows("proposal-failed"));
 
     // (The name is selected: typing replaces it.)
     desk.cx.simulate_input("Release steps");
@@ -140,7 +146,7 @@ fn a_taken_name_is_said_at_the_name_and_loses_nothing(cx: &mut TestAppContext) {
     let mut desk = proposed(desk.cx, Proposal::New);
     desk.stand_in.refuse_proposal(503, "The main computer couldn’t be reached.", None);
     desk.click("proposal-accept");
-    assert!(desk.shows("proposal-said"));
+    assert!(desk.shows("proposal-failed"));
     desk.click("proposal-accept");
     assert_eq!(desk.sent().len(), 2);
     assert!(!desk.shows("proposal-accept"));
@@ -193,6 +199,20 @@ fn put_away_it_comes_back_and_by_hand_save_waits_for_a_change(cx: &mut TestAppCo
 }
 
 /// What was written stays through closing the app, until the agent proposes something else.
+/// Left until it ended by itself: its line is where the chat was then, and opens it again.
+#[gpui::test]
+fn one_nobody_answered_leaves_a_line_that_opens_it_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.proposing(CHAT, Proposal::New, NOW);
+    stand_in.offer_left(CHAT, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    assert!(!desk.shows("proposal-accept"));
+    desk.click("proposed-prp_release-again");
+    assert_eq!(desk.sent().last(), Some(&json!({ "answer": "again" })));
+    desk.read();
+    assert!(desk.shows("proposal-accept") && !desk.shows("proposed-prp_release-again"));
+}
+
 #[gpui::test]
 fn what_was_written_is_there_after_the_app_starts_again(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
@@ -200,6 +220,7 @@ fn what_was_written_is_there_after_the_app_starts_again(cx: &mut TestAppContext)
     stand_in.proposing(CHAT, Proposal::New, NOW);
     cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
     let mut desk = self::desk(cx, &stand_in, 820.);
+    desk.click("proposal-edit");
     desk.write("description", "A release is ready");
     desk.cx.update(|window, cx| {
         kuvo::unsent::write_now(cx).unwrap();

@@ -280,6 +280,7 @@ sessions.summary-limits
 sessions.unread
 settings
 settings.flows
+settings.room
 settings.tabs
 settings.vault
 setup
@@ -362,6 +363,8 @@ work.background.items
 work.background.output
 work.elsewhere
 work.elsewhere.start
+work.elsewhere.switch
+work.finished.pages
 work.projects
 work.start.skills
 work.subagents

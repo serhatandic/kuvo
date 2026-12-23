@@ -5,6 +5,7 @@ import path from "node:path";
 import {test} from "node:test";
 import { readJSON, request, until, write } from "./adapter.mjs";
 import {bench} from "./bench.mjs";
+import {offShape} from "./match.mjs";
 
 const headers = {"x-kuvo-from":"app"};
 const opts = {timeout:45000};
@@ -289,4 +290,28 @@ test("bot page memory refuses linked files and folders even after opening",opts,
     assert.ok((await request(record,"PATCH",route,{memory:{file,revision,text:"bad"}},headers)).status>=400);
     assert.equal(fs.readFileSync(path.join(other,file),"utf8"),"original");
   }
+});
+
+test("a bot's page opens once it has replied, and with thousands of sessions",{timeout:120000},async t=>{
+  const {here,id,session,folder}=await bot(t,"page-after-reply");
+  for(let n=0;n<2500;n++) here.agents.seed("ses_done"+n,{directory:folder,title:"Done "+n,created:n+1,updated:n+1,
+    metadata:{kuvo:{startedBy:session,by:{bot:id,name:"Scout"},line:[session],depth:1}}});
+  here.agents.script("Say it",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"The backup finished."}}}]);
+  const record=await here.start().ready(), route=`kuvo/bots/${id}/page`;
+  const ask=(method,path,body)=>request(record,method,path,body,headers,45000);
+  const before=await ask("GET",route);
+  assert.equal(before.status,200,before.text);
+  const sent=await ask("POST",`kuvo/agents/api/session/${session}/prompt`,{id:"msg_say",text:"Say it"});
+  assert.equal(sent.status,200,sent.text);
+  await until(async()=>(await ask("GET","kuvo/bots")).json.bots.find(row=>row.id===id)?.lastReply==="The backup finished.","The bot's reply never reached its row.",30000);
+  const from=Date.now(), page=await ask("GET",route);
+  assert.equal(page.status,200,page.text);
+  assert.equal(offShape("GET",route,page),null);
+  assert.equal(page.json.bot.lastReply,"The backup finished.");
+  assert.ok(page.json.sections.find(section=>section.id==="sessions").rows.length>0);
+  assert.ok(page.text.length<200_000,`${page.text.length} bytes`);
+  t.diagnostic(`${page.text.length} bytes in ${Date.now()-from} ms`);
+  // A change still answers once it has replied.
+  const changed=await ask("PATCH",`kuvo/bots/${id}`,{name:"Scout Two"});
+  assert.equal(changed.status,200,changed.text);
 });

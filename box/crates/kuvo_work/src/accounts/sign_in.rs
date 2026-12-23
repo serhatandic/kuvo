@@ -129,6 +129,9 @@ impl SignIn {
                     let started = providers::start(&side, &integration, &body, &asker, &service.returns).await?;
                     if let Some(attempt) = started.get("attemptID").and_then(Value::as_str) {
                         service.signing_in.started(&integration, attempt, kuvo_store::now_ms_u64());
+                        if !side.agents() {
+                            service.hold(&integration, attempt);
+                        }
                     }
                     if !side.agents() {
                         service.provider_reads.changed(Some(&integration));
@@ -166,8 +169,7 @@ impl SignIn {
                         service.signing_in.ended(&integration, attempt.trim());
                     }
                     if !side.agents() && progress["status"] == "complete" {
-                        kuvo_store::plan_refusal::set(&service.run, &integration, false);
-                        service.provider_reads.changed(Some(&integration));
+                        service.signed_in(&integration);
                     }
                     return typed(progress);
                 }
@@ -570,6 +572,25 @@ impl SignIn {
         let ended = self.ended_sign_ins().await?;
         let described = account_facts::describe(&listed, false, &ended, &self.computer(&asked.caller), &Default::default());
         Ok(json!({ "methods": [], "environment": [], "hint": "", "choices": account_facts::choices(&described) }))
+    }
+
+    /// OpenCode stays up until this sign-in of its ends, followed by a client or not; one that
+    /// completes counts as signed in even if no client is left to hear it.
+    fn hold(&self, integration: &str, attempt: &str) {
+        let Some(engine) = self.engine.clone() else { return };
+        let (service, integration, attempt) = (self.clone(), integration.to_owned(), attempt.to_owned());
+        tokio::spawn(async move {
+            if engine.hold_sign_in(&providers::attempt_route(&integration, &attempt)).await {
+                service.signed_in(&integration);
+            }
+            service.signing_in.ended(&integration, &attempt);
+        });
+    }
+
+    /// One of OpenCode's providers was signed in to.
+    fn signed_in(&self, integration: &str) {
+        kuvo_store::plan_refusal::set(&self.run, integration, false);
+        self.provider_reads.changed(Some(integration));
     }
 
     /// Where `asked`'s sign-in is: a coding agent's (`agents=1`), else on OpenCode's server.

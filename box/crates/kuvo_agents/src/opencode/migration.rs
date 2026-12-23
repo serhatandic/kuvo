@@ -779,6 +779,7 @@ pub async fn migrate(
             "OpenCode's old and native database overrides differ. The old database has been kept.",
         ));
     }
+    let _moving = kuvo_store::moving::Moving::begins(&home.join("run"));
     journal.save(home)?;
     snapshot(&source, &backup)?;
     let working = home.join(WORKING);

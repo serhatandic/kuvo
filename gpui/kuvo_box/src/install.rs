@@ -180,6 +180,8 @@ pub enum Verb {
     Status,
     New,
     Move,
+    /// Restart Kuvo, where it runs but doesn't answer.
+    Restart,
 }
 
 impl Verb {
@@ -188,6 +190,7 @@ impl Verb {
             Verb::Status => "status",
             Verb::New => "new",
             Verb::Move => "move",
+            Verb::Restart => "restart",
         }
     }
 }
@@ -212,6 +215,8 @@ pub struct Answer {
     pub status: Value,
     /// A release is being put in place or tried: this computer's Kuvo is down only for a moment.
     pub switching: bool,
+    /// The one that runs is bringing data over to its version, and answers once that's done.
+    pub moving: bool,
 }
 
 /// A download the box offers where it refused this app's release (an earlier Kuvo Code's Mac
@@ -413,6 +418,7 @@ impl Installer {
                     started: said.get("started").and_then(Value::as_bool),
                     status: said.get("status").cloned().unwrap_or(Value::Null),
                     switching: said.get("switching").and_then(Value::as_bool).unwrap_or(false),
+                    moving: said.get("moving").and_then(Value::as_bool).unwrap_or(false),
                 });
             }
         }

@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use kuvo_engine::BoxMessage;
+use kuvo_engine::LateAnswer;
 use kuvo_store::locks::{OnBusy, StaleLock};
 use serde_json::{Map, Value, json};
 
@@ -52,17 +52,62 @@ fn reset_life() -> i64 {
 }
 
 /// Why a reset's ask is over without your answer, if it is: what its conversation is told.
-fn reset_over(ask: &Value) -> Option<&'static str> {
+/// And what its card says then.
+fn reset_over(ask: &Value) -> Option<(&'static str, &'static str)> {
     if !is_reset(ask) || ask["answered"].is_object() || being_answered(ask) {
         return None;
     }
     if ask["answering"].is_number() {
         // (Spending it was cut short, and it can't be told whether it went through: never offered
         // again, so it's never spent twice.)
-        return Some("Using the reset was interrupted, so it may or may not have been used: read plan_limits before you ask again.");
+        return Some((
+            "Using the reset was interrupted, so it may or may not have been used: read plan_limits before you ask again.",
+            "Interrupted, so it may or may not have been used.",
+        ));
     }
     (since(&ask["at"]) >= reset_life())
-        .then_some("The user didn't answer, so the reset isn't asked for any more. No reset was used.")
+        .then_some((
+            "The user didn't answer, so the reset isn't asked for any more. No reset was used.",
+            "Not used: you didn’t answer within a day.",
+        ))
+}
+
+/// What came of an answer: `text` for the agent, and `line` for the person, where theirs is
+/// shorter.
+pub(super) struct Came {
+    pub text: String,
+    pub failed: bool,
+    line: Option<String>,
+    /// What it made, for the card's Open.
+    open: Option<String>,
+}
+
+impl Came {
+    fn no(text: String, line: &str) -> Self {
+        Self { text, failed: true, line: Some(line.to_owned()), open: None }
+    }
+}
+
+impl From<(String, bool)> for Came {
+    fn from((text, failed): (String, bool)) -> Self {
+        Self { text, failed, line: None, open: None }
+    }
+}
+
+/// The answered card as its conversation keeps it (`kuvo.proposal` on the answer's message, as a
+/// proposal's is), so it lands where the answer does.
+fn landed(ask: &Value, came: &Came) -> Value {
+    let about = ask["project"].as_str().unwrap_or_default();
+    let (kind, title) = if is_reset(ask) {
+        ("reset", format!("Limit reset for {about}"))
+    } else {
+        ("project", format!("Project {about}"))
+    };
+    let mut card = json!({ "id": ask["id"], "kind": kind, "title": title, "changes": [], "words": came.line.as_ref().unwrap_or(&came.text) });
+    if let Some(open) = &came.open {
+        card["open"] = json!(open);
+    }
+    card
 }
 
 /// An answer taken, to be carried out (`finish_ask`): no other is taken meanwhile.
@@ -81,8 +126,9 @@ impl Work {
         }
         let _ = self.change_asks(|asks| {
             for ask in asks {
-                if let Some(why) = reset_over(ask) {
-                    ask["answered"] = json!({ "answer": "deny", "text": why, "isError": true, "at": now() });
+                if let Some((why, line)) = reset_over(ask) {
+                    let card = landed(ask, &Came::no(why.to_owned(), line));
+                    ask["answered"] = json!({ "answer": "deny", "text": why, "isError": true, "at": now(), "card": card });
                 }
             }
         });
@@ -157,7 +203,7 @@ impl Work {
     }
 
     /// What the asked action does, in its maker's words, and whether it failed; done now.
-    pub(super) async fn do_work(&self, ask: &Value) -> (String, bool) {
+    pub(super) async fn do_work(&self, ask: &Value) -> Came {
         let here = self.settings.here();
         let mut making = ask["given"].as_object().cloned().unwrap_or_default();
         let clones = ask["action"] == "cloneProject";
@@ -169,10 +215,15 @@ impl Work {
         match projects::make_project(&making, made_by, settings, home).await {
             Ok(made) => {
                 bot.inspect(|bot| self.records.note_changed(bot));
-                (projects::made_words(&made, settings.account(), here), false)
+                Came {
+                    text: projects::made_words(&made, settings.account(), here),
+                    failed: false,
+                    line: Some(projects::made_line(&made, settings.account(), here)),
+                    open: made.project["directory"].as_str().map(|directory| format!("project:{directory}")),
+                }
             }
-            Err((500, why)) => (format!("Couldn't do it: {why}"), true),
-            Err((_, why)) => (why, true),
+            Err((500, why)) => (format!("Couldn't do it: {why}"), true).into(),
+            Err((_, why)) => (why, true).into(),
         }
     }
 
@@ -254,16 +305,18 @@ impl Work {
     pub(super) async fn finish_ask(&self, claimed: Claimed) -> Result<Value, Refused> {
         let Claimed { ask, answer, picked, overnight } = claimed;
         let id = ask["id"].as_str().unwrap_or_default();
-        let (text, is_error) = if is_reset(&ask) {
+        let came = if is_reset(&ask) {
             self.finish_reset(&ask, &answer).await
         } else {
             self.finish_project(&ask, &answer, picked, overnight).await
         };
         let at = now();
-        let answered = json!({ "answer": answer, "text": text, "isError": is_error, "at": at });
+        let answered = json!({ "answer": answer, "text": came.text, "isError": came.failed, "at": at });
+        let card = landed(&ask, &came);
         self.change_asks(|asks| {
             if let Some(kept) = asks.iter_mut().find(|each| each["id"] == id) {
                 kept["answered"] = answered.clone();
+                kept["answered"]["card"] = card;
                 kept.as_object_mut().map(|kept| kept.shift_remove("answering"));
             }
         })?;
@@ -273,18 +326,18 @@ impl Work {
         Ok(answered)
     }
 
-    async fn finish_reset(&self, ask: &Value, answer: &str) -> (String, bool) {
+    async fn finish_reset(&self, ask: &Value, answer: &str) -> Came {
         if answer == "deny" {
             let named = ask["project"].as_str().unwrap_or_default();
             let text = format!("The user said no to using one of {named}'s resets. Don't ask again for it.");
-            return (text, true);
+            return Came::no(text, "Not used.");
         }
         let Some(resets) = &self.resets else {
-            return ("The coding agents aren't running here, so the reset wasn't used.".into(), true);
+            return ("The coding agents aren't running here, so the reset wasn't used.".to_owned(), true).into();
         };
         let row = ask["reset"]["row"].as_str().unwrap_or_default();
         let by = ask["name"].as_str().unwrap_or_default();
-        resets.spend_for(row, by, answer == "always", false).await
+        resets.spend_for(row, by, answer == "always", false).await.into()
     }
 
     async fn finish_project(
@@ -293,7 +346,7 @@ impl Work {
         answer: &str,
         picked: Option<std::path::PathBuf>,
         overnight: bool,
-    ) -> (String, bool) {
+    ) -> Came {
         let action = ask["action"].as_str().unwrap_or_default();
         let project = ask["project"].as_str().unwrap_or_default();
         let clone = ask["clone"].as_str().unwrap_or_default();
@@ -307,7 +360,7 @@ impl Work {
             } else {
                 format!("The user said no to {what}. {NO_MORE}")
             };
-            return (text, true);
+            return Came::no(text, "Not made.");
         }
         // Whatever goes wrong is its answer, so the ask is never left half answered.
         let mut ready = Ok(());
@@ -321,7 +374,15 @@ impl Work {
         }
         match ready {
             Ok(()) => self.do_work(ask).await,
-            Err(error) => (format!("Couldn't do it: {error}"), true),
+            Err(error) => (format!("Couldn't do it: {error}"), true).into(),
+        }
+    }
+
+    /// A deleted conversation's own asks go with it. (A bot's go with the bot.)
+    pub fn forget_session(&self, session: &str) {
+        let theirs = |ask: &Value| ask["bot"].is_null() && ask["session"] == session;
+        if self.kept_asks().iter().any(theirs) {
+            let _ = self.change_asks(|asks| asks.retain(|ask| !theirs(ask)));
         }
     }
 
@@ -345,30 +406,21 @@ impl Work {
         if !matches!(engine.session(session).await, Ok(Some(_))) {
             return;
         }
-        let line = format!("You answered: {text}");
         // (When it was last asked: what its conversation's starter asked of it then is re-opened
         // by it, `watch::turns::late_answer`.)
         let asked = ask.get("lastAsked").filter(|at| at.is_number()).unwrap_or(&ask["at"]);
-        let answer = json!({ "ask": id, "asked": asked });
-        let mut note = json!({ "kuvo": { "note": { "from": "Your answer", "line": line }, "answer": answer } });
-        // (Asked in a group chat's turn: what it goes on with is that group's.)
-        if let Some(group) = ask["group"].as_str() {
-            note["kuvo"]["groupCard"] = json!(group);
-        }
-        let said = format!("[The user answered] {text}");
-        let Ok(message_id) = engine.message_id() else {
-            return;
-        };
-        let (from, metadata, steer) = ("Your answer", Some(note), true);
-        let message = BoxMessage {
-            id: message_id,
-            text: said,
-            metadata,
-            from,
-            words: text,
-            steer,
-        };
-        if engine.tell(session, message).await.is_ok() {
+        let line = format!("You answered: {text}");
+        let told = engine.tell_answer(LateAnswer {
+            session,
+            ask: id,
+            again: "",
+            asked: asked.clone(),
+            told: text,
+            line: &line,
+            card: Some(&ask["answered"]["card"]).filter(|card| card.is_object()),
+            group: ask["group"].as_str(),
+        });
+        if told.await.is_ok() {
             let _ = self.change_asks(|asks| {
                 let kept = asks.iter_mut().filter(|each| each["id"] == id);
                 kept.for_each(|kept| kept["toldLate"] = json!(true));

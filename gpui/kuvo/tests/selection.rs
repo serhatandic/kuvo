@@ -67,6 +67,17 @@ fn at(view: &Entity<ConversationView>, row: &str, path: &[u32], needle: &str, en
     })
 }
 
+/// Where what `starts` so is among the turn's opened steps: its row (the turn's line) and its unit.
+fn opened(view: &Entity<ConversationView>, starts: &str, cx: &mut VisualTestContext) -> (String, Vec<u32>) {
+    view.read_with(cx, |view, _| {
+        let row = view.entries().iter().rev().find(|entry| entry.line().is_some()).expect("the turn's line").key().to_owned();
+        let units = view.units();
+        let (_, units) = units.iter().find(|(key, _)| key.as_ref() == row).expect("its steps");
+        let unit = units.iter().find(|unit| unit.text.starts_with(starts)).unwrap_or_else(|| panic!("nothing starts {starts:?}: {units:?}"));
+        (row, unit.path.to_vec())
+    })
+}
+
 fn drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
@@ -221,12 +232,14 @@ fn opened_tool_output_selects_and_copies_like_any_text(cx: &mut TestAppContext) 
     // The test run's output, opened.
     view.update(cx, |view, cx| view.open_step("msg_s5", 4, cx));
     cx.run_until_parked();
+    let (row, command) = opened(&view, "$ npm test", cx);
+    let printed = [command[0], 1];
     let units = view.read_with(cx, |view, _| view.units());
-    let (_, step) = units.iter().find(|(key, _)| key.as_ref() == "msg_s5").expect("the step");
-    let body = step.iter().find(|unit| unit.path.as_slice() == [4, 1]).expect("what it printed");
+    let (_, steps) = units.iter().find(|(key, _)| key.as_ref() == row).expect("the steps");
+    let body = steps.iter().find(|unit| unit.path.as_slice() == printed).expect("what it printed");
     let first_line = body.text.lines().next().unwrap().to_owned();
-    let from = at(&view, "msg_s5", &[4, 0], "$ npm", false, cx);
-    let to = at(&view, "msg_s5", &[4, 1], &first_line, true, cx);
+    let from = at(&view, &row, &command, "$ npm", false, cx);
+    let to = at(&view, &row, &printed, &first_line, true, cx);
     drag(from, to, cx);
     assert_eq!(copied(cx), format!("$ npm test -- signup\n{first_line}"));
 }
@@ -287,10 +300,10 @@ fn double_clicking_a_steps_row_leaves_the_selection_and_the_composers_keyboard_a
     assert!(view.read_with(cx, |view, _| view.selection().is_empty()), "nothing selected");
     let typing = cx.update(|window, cx| gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window));
     assert!(typing, "the composer still has the keyboard");
-    // A drag that starts there still selects.
-    let to = at(&view, "msg_s5#5", &[5, 0], "Moved the reset", true, cx);
+    // A drag that starts there still selects: back up into the reply over the steps.
+    let to = at(&view, "msg_s5#5", &[5, 0], "Moved the reset", false, cx);
     drag(row.center(), to, cx);
-    assert_eq!(copied(cx), "Moved the reset");
+    assert!(copied(cx).starts_with("Moved the reset into the success path"));
 }
 
 #[gpui::test]
@@ -631,13 +644,13 @@ fn selection_find_reveals_a_folded_commands_earlier_lines_and_clears_on_escape(c
     let (view, cx) = open(cx, "ses_signup");
     cx.update(|_, cx| Theme::init(Appearance::Dark, cx));
     clicks(at(&view, "msg_s1", &[0], "completely", false, cx), 1, cx);
-    let id = UnitId::new("msg_s5", &[4, 1]);
-    assert!(view.read_with(cx, |view, _| view.selection().point_for(&id, 0).is_none()));
+    assert!(view.read_with(cx, |view, _| view.units().iter().flat_map(|(_, units)| units).all(|unit| !unit.text.contains("vitest"))), "closed");
     cx.simulate_keystrokes("cmd-f v i t e s t");
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("find-1-of-1").is_some());
-    let y = at(&view, "msg_s5", &[4, 1], "vitest", false, cx).y;
+    let (row, command) = opened(&view, "$ npm test", cx);
+    let y = at(&view, &row, &[command[0], 1], "vitest", false, cx).y;
     assert!(y > cx.debug_bounds("conversation-find").unwrap().bottom());
     cx.simulate_keystrokes("cmd-f z z z z z");
     assert!(cx.debug_bounds("find-0-of-0").is_some());

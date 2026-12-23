@@ -72,6 +72,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// this long. Followed routes can be quiet while nothing changes except those with heartbeats.
 const QUIET_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// How long the first of any answer may take before this one counts as none: far longer than a busy
+/// box needs.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(45);
+
 impl LocalServer {
     /// A server at a port and password known already.
     pub fn new(port: u16, password: impl Into<String>, speaker: Speaker, label: impl Into<String>) -> LocalServer {
@@ -118,6 +122,15 @@ impl LocalServer {
             .map_err(|error| Error::NotRunning(format!("Kuvo Code on {} isn't answering ({}).", self.label(), error.kind())))?;
         let _ = stream.set_nodelay(true);
         Ok((stream, port, password))
+    }
+
+    /// Whether anything at all comes back within `waits`.
+    fn answers_within(&self, waits: Duration) -> bool {
+        self.connect().is_ok_and(|(mut stream, port, password)| {
+            let _ = stream.set_read_timeout(Some(waits));
+            let _ = stream.set_write_timeout(Some(waits));
+            self.write_request(&mut stream, port, &password, &Request::get("kuvo/info")).is_ok() && stream.read(&mut [0; 1]).is_ok_and(|read| read > 0)
+        })
     }
 
     fn write_request(&self, stream: &mut TcpStream, port: u16, password: &str, request: &Request) -> Result<()> {
@@ -249,6 +262,11 @@ impl Transport for LocalServer {
 
     fn runs(&self) -> bool {
         self.locate().is_ok()
+    }
+
+    fn answers(&self) -> bool {
+        // (Gone, it isn't one that hangs.)
+        !self.runs() || self.answers_within(ANSWERS_WITHIN)
     }
 
     fn describe(&self) -> String {
@@ -394,5 +412,28 @@ impl Read for BodyReader {
                 Ok(read)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Any answer is one, a refusal too; a server that takes the request and says nothing gives none.
+    #[test]
+    fn a_server_that_says_nothing_is_told_from_one_that_answers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = LocalServer::new(listener.local_addr().unwrap().port(), "secret", Speaker::App, "this Mac");
+        assert!(!server.answers_within(Duration::from_millis(200)), "connected, and nothing came");
+        let answering = std::thread::spawn(move || {
+            // (The first is the request above.)
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 1024]);
+                let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n");
+            }
+        });
+        assert!(server.answers_within(Duration::from_secs(20)));
+        answering.join().unwrap();
     }
 }

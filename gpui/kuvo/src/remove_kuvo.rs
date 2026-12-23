@@ -1,5 +1,5 @@
 //! Removing Kuvo from a computer (#5111), as its own box describes it: its words, two choices with
-//! neither picked, the uncommitted work All Data would delete, and how it goes. A sheet over a
+//! keeping picked first, the uncommitted work All Data would delete, and how it goes. A sheet over a
 //! computer's page in Computers and Settings; and on Windows the window Installed apps opens to
 //! uninstall Kuvo (`crate::uninstall`). Everything decided here is the box's: this draws it.
 
@@ -156,10 +156,11 @@ impl RemoveKuvo {
     fn read_plan(&mut self, plan: Result<RemovalSheet, String>, cx: &mut Context<Self>) {
         if let Ok(plan) = &plan {
             self.name.clone_from(&plan.computer);
-            // (One thing to do isn't a choice.)
-            if let [only] = plan.choices.as_slice() {
-                self.choice = Some(only.id.clone());
-            }
+            // What can be undone is picked first: Kuvo's data there stays. (One thing to do isn't a choice.)
+            self.choice = match plan.choices.as_slice() {
+                [only] => Some(only.id.clone()),
+                _ => plan.choice("keep").filter(|keep| keep.why.is_none()).map(|keep| keep.id.clone()),
+            };
         }
         self.plan = Some(plan);
         cx.notify();
@@ -283,20 +284,22 @@ impl RemoveKuvo {
         ]
     }
 
-    /// Remove Kuvo from a computer (#5111): its box's words, two choices with neither picked, the
+    /// Remove Kuvo from a computer (#5111): its box's words, two choices with keeping picked first, the
     /// uncommitted work All Data would delete (with the box to tick), and how it goes.
     fn card(&self, cx: &mut Context<Self>) -> Card {
         let c = cx.theme().colors.clone();
         let name = &self.name;
         let (choice, discard, here) = (self.choice.as_deref(), self.discard, self.here);
+        // (Until its own words are here.)
+        let asked = if here { format!("Remove Kuvo from {}?", crate::launch::HERE_IN_WORDS) } else { format!("Remove {name}?") };
         let plan = match &self.plan {
             None => {
-                return Card::new(format!("Remove Kuvo from {name}"), String::new())
+                return Card::new(asked.clone(), String::new())
                     .child(kuvo_ui::LoadingLabel::new("remove-kuvo-reading", format!("Asking {name} what removing Kuvo does…")).compact())
-                    .foot(self.foot(format!("Remove Kuvo from {name}"), false, cx));
+                    .foot(self.foot("Remove".into(), false, cx));
             }
             Some(Err(problem)) => {
-                return Card::new(format!("Remove Kuvo from {name}"), String::new())
+                return Card::new(asked.clone(), String::new())
                     .child(
                         kuvo_ui::CouldntLoad::new("remove-kuvo-unread", format!("{name} couldn’t say what removing Kuvo does."))
                             .icon(IconName::Warning)
@@ -306,7 +309,7 @@ impl RemoveKuvo {
                                 this.read(cx);
                             })),
                     )
-                    .foot(self.foot(format!("Remove Kuvo from {name}"), false, cx));
+                    .foot(self.foot("Remove".into(), false, cx));
             }
             Some(Ok(plan)) => plan,
         };
@@ -377,7 +380,7 @@ impl RemoveKuvo {
                 .text_ui(TypeSize::Small)
                 .text_color(c.text)
                 .children(rows)
-                .when(!all, |d| d.child(div().text_color(c.text_muted).child("Only Remove Kuvo & All Data deletes them.")))
+                .when(!all, |d| d.child(div().text_color(c.text_muted).child("They stay as they are unless you delete it too.")))
                 .when(all, |d| {
                     let words = plan.discard.clone().unwrap_or_default();
                     d.child(

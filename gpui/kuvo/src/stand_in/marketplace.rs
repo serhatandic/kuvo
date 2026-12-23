@@ -193,7 +193,7 @@ impl Market {
             }
         }
         self.apps.push((json!({ "id": "internal-deploy", "title": "internal-deploy", "category": "Yours", "summary": "Staging builds and release checks.", "origin": "custom", "auth": "oauth", "url": "https://deploy.example.com/mcp" }), true));
-        if let Some(skill) = self.catalog_skill("review-changes") {
+        if let Some(skill) = self.catalog_skill("bugfix") {
             self.skills.push(skill);
         }
         self.skills.push(json!({

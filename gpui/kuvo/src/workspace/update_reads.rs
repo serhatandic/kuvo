@@ -298,7 +298,7 @@ impl Workspace {
         let others = self.switching().is_some_and(|list| list.rows.iter().any(|row| !row.computer.here));
         let (here, heading, row) = if let Some(words) = stands.words(others) {
             let (mark, tone, phase) = match stands {
-                Stands::Starting => (Mark::Switching, Tone::Working, Some(Phase::GettingReady(None))),
+                ref stands if stands.at_work() => (Mark::Switching, Tone::Working, Some(Phase::GettingReady(None))),
                 _ => (Mark::Failed, Tone::Warning, None),
             };
             (HereSays::Stands(stands), update_menu::Heading { title: words.title, detail: words.detail, mark }, (tone, phase, words.row))

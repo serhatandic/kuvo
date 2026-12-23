@@ -162,6 +162,50 @@ async fn an_answer_to_older_values_is_not_taken() {
 }
 
 /// A card stays when it can't be saved, and across a restart; turned down, nothing is saved.
+/// #6621: a proposal never outlives who made it.
+#[tokio::test]
+async fn gone_with_its_conversation_or_bot() {
+    let desk = Desk::new();
+    desk.propose("Milk").await;
+    let bots = Asker { session: "ses_a".into(), bot: Some("bot_a".into()), ..Asker::default() };
+    let draft = Draft {
+        kind: "note", key: "note:bot".into(), title: "Save the bot's note?".into(), declined: "Not saved.".into(),
+        declined_words: "Not saved".into(), quiet: false, reason: None, payload: json!({ "note": "Bread" }),
+    };
+    desk.proposals.propose(bots, draft).await.unwrap();
+    desk.proposals.forget_session("ses_b");
+    assert_eq!(desk.cards().await.len(), 2);
+    desk.proposals.forget_session("ses_a");
+    assert_eq!(desk.cards().await.iter().map(|card| &card["title"]).collect::<Vec<_>>(), ["Save the bot's note?"], "a bot's conversation may be moving");
+    desk.proposals.forget_bot("bot_a");
+    assert!(desk.cards().await.is_empty() && desk.proposals.waiting().borrow().is_empty());
+    assert!(Proposals::new(desk._home.path()).waiting().borrow().is_empty());
+}
+
+/// Nobody's work depends on one, so it ends by itself, and Show Again starts its time over.
+#[tokio::test]
+async fn left_for_three_days_it_ends_and_can_be_shown_again() {
+    let desk = Desk::new();
+    let id = desk.propose("Milk").await.id;
+    assert_eq!(desk.proposals.offers()[0]["id"], id.as_str());
+    assert_eq!(desk.proposals.asks(&id).await.as_deref(), Some("Save the note?"));
+    let left = now_ms() + LIFE;
+    desk.proposals.end_left(left - 60_000).await;
+    assert_eq!(desk.cards().await.len(), 1);
+    desk.proposals.end_left(left).await;
+    assert!(desk.cards().await.is_empty() && desk.proposals.offers().is_empty() && desk.proposals.next_end().is_none());
+    let kept = desk.proposals.kept().remove(0).answered.unwrap();
+    assert!(kept.left && !kept.accepted);
+    assert_eq!(kept.line, "Save the note?: not saved, no answer in 3 days.");
+    assert_eq!((&kept.card["words"], &kept.card["again"]), (&json!("Not saved: no answer in 3 days"), &json!("Show Again")));
+
+    desk.proposals.reopen("ses_a", &id).unwrap_or_else(|_| panic!("it opens again"));
+    desk.proposals.end_left(left - 60_000).await;
+    let card = desk.cards().await.remove(0);
+    desk.answer(&card, ExternalDecision::Once, saw(&card)).await.unwrap();
+    assert_eq!(desk.note(), "Milk");
+}
+
 #[tokio::test]
 async fn kept_until_answered() {
     let desk = Desk::new();

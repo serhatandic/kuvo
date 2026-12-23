@@ -44,6 +44,7 @@ struct Inner {
     workspace: PathBuf,
     /// What a terminal's shell starts with.
     env: Environment,
+    folders: kuvo_store::folders::Folders,
     list: Mutex<Vec<Arc<Terminal>>>,
 }
 
@@ -53,6 +54,8 @@ struct Terminal {
     input: Input,
     state: Mutex<State>,
     removed: Mutex<Option<oneshot::Sender<()>>>,
+    /// Its folder isn't put away while it runs.
+    inside: Mutex<Option<kuvo_store::folders::Inside>>,
 }
 
 struct State {
@@ -102,12 +105,12 @@ struct Resize {
     cols: u16,
 }
 
-pub fn register(routes: &mut Registry, home: &Path) -> Terminals {
-    let terminals = Terminals::new(home.join("workspace"));
+pub fn register(routes: &mut Registry, home: &Path, folders: kuvo_store::folders::Folders) -> Terminals {
+    let terminals = Terminals::new(home.join("workspace"), folders);
     let http = terminals.clone();
     routes.own_api("api/pty", move |request, _| {
         let terminals = http.clone();
-        async move { terminals.answer(request) }
+        async move { terminals.answer(request).await }
     });
     let sockets = terminals.clone();
     routes.sockets(move |request, cancel| {
@@ -130,9 +133,10 @@ impl Terminals {
             }
         }
     }
-    fn new(workspace: PathBuf) -> Self {
+    fn new(workspace: PathBuf, folders: kuvo_store::folders::Folders) -> Self {
         Self(Arc::new(Inner {
             workspace,
+            folders,
             env: shell_environment(std::env::vars_os()),
             list: Mutex::new(Vec::new()),
         }))
@@ -152,7 +156,7 @@ impl Terminals {
             .cloned()
     }
 
-    fn answer(&self, request: DispatchRequest) -> Reply {
+    async fn answer(&self, request: DispatchRequest) -> Reply {
         let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
         let (named, directory) = self.directory(&request, query);
         let located = |data: Value| {
@@ -170,9 +174,10 @@ impl Terminals {
                     .map(|terminal| terminal.info())
                     .collect::<Vec<_>>()
             ))),
-            (&Method::POST, []) => payload::<Create>(&request.body)
-                .and_then(|create| self.create(create, &named, &directory))
-                .map(|info| located(json!(info))),
+            (&Method::POST, []) => match payload::<Create>(&request.body) {
+                Ok(create) => self.create(create, &named, &directory).await.map(|info| located(json!(info))),
+                Err(refused) => Err(refused),
+            },
             (method, [id]) => self.one(method, id, &request.body).map(|info| match info {
                 Some(info) => located(json!(info)),
                 None => Reply::bytes(StatusCode::NO_CONTENT, "application/json", ""),
@@ -262,7 +267,7 @@ impl Terminals {
         }
     }
 
-    fn create(&self, create: Create, named: &str, directory: &str) -> Result<Info, Refusal> {
+    async fn create(&self, create: Create, named: &str, directory: &str) -> Result<Info, Refusal> {
         let failed = |error: std::io::Error| {
             Refusal::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -287,6 +292,13 @@ impl Terminals {
             args.push("-l".into());
         }
         let cwd = create.cwd.unwrap_or_else(|| named.to_owned());
+        // (Where its worktree was put away, it's brought back first.)
+        let inside = self
+            .0
+            .folders
+            .enter(Path::new(&cwd))
+            .await
+            .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
         let id = new_id();
         let mut spawn = Spawn::new(PathBuf::new(), env);
         spawn.executable = executable;
@@ -317,6 +329,7 @@ impl Terminals {
                 sockets: Vec::new(),
             }),
             removed: Mutex::new(Some(removed)),
+            inside: Mutex::new(Some(inside)),
         });
         self.list().push(entry.clone());
         tokio::spawn(entry.run(terminal.output, terminal.child, on_removed));
@@ -438,6 +451,7 @@ impl Terminal {
 
     /// Exited with `code`, or removed: its sockets close as OpenCode closes them.
     fn ended(&self, code: Option<i32>) {
+        drop(self.inside.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take());
         let mut state = self.state();
         if let Some(code) = code {
             state.info.status = "exited";

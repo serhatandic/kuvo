@@ -89,6 +89,8 @@ struct Inner {
     group_cleanup: std::sync::OnceLock<GroupCleanup>,
     /// This computer's vault: an imported bot's keys tick off as they're added.
     vault: std::sync::OnceLock<Arc<kuvo_services::vault::Resident>>,
+    /// What agents propose here: a deleted bot's goes with it.
+    proposals: std::sync::OnceLock<kuvo_services::proposals::Proposals>,
     /// This computer's bell: told once when an import finishes while the user is elsewhere.
     notices: std::sync::OnceLock<crate::notices::Notices>,
     /// The sign-ins under way here, for Chief's getting-started checklist.
@@ -160,6 +162,7 @@ impl Bots {
                 model_names: model_names::State::default(),
                 group_cleanup: std::sync::OnceLock::new(),
                 vault: std::sync::OnceLock::new(),
+                proposals: std::sync::OnceLock::new(),
                 notices: std::sync::OnceLock::new(),
                 signing_in: std::sync::OnceLock::new(),
                 after_notices: std::sync::OnceLock::new(),
@@ -504,6 +507,10 @@ impl Bots {
     /// This computer's vault, for what an imported bot still needs.
     pub fn set_vault(&self, vault: Arc<kuvo_services::vault::Resident>) {
         let _ = self.inner.vault.set(vault);
+    }
+
+    pub fn set_proposals(&self, proposals: kuvo_services::proposals::Proposals) {
+        let _ = self.inner.proposals.set(proposals);
     }
 
     pub(crate) fn vault(&self) -> Option<&Arc<kuvo_services::vault::Resident>> {

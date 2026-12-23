@@ -29,6 +29,7 @@ mod contract;
 pub mod first_run;
 pub mod permissions;
 pub mod proposals;
+mod shown;
 pub mod pulls;
 pub mod git;
 pub mod groups;
@@ -142,6 +143,8 @@ struct State {
     setup_projects_unrecorded: bool,
     older: bool,
     move_scenario: Option<moves::Scenario>,
+    /// It's from before worktrees were put away (Storage has other rows).
+    before_room: bool,
     /// What its `kuvo/info` leaves out of what this app draws (a box behind on those features).
     lacks: Vec<String>,
     running_release: Option<Value>,
@@ -166,6 +169,8 @@ struct State {
     down: bool,
     /// Its process is gone: nothing answers, and this computer says it isn't running.
     stopped: bool,
+    /// It runs and gives no answer (`set_hung`).
+    hung: bool,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It's from before it took the release its app carries the moment its work ended, saying how
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
@@ -233,6 +238,8 @@ struct State {
     no_stars: bool,
     /// Codex is signed in: its models, with their speeds, are offered too.
     codex: bool,
+    /// Antigravity's models are offered, each named with its agent.
+    antigravity: bool,
     /// A model with a long name is offered too (a tight composer's chip).
     long_name: bool,
     /// The speed picked for each provider (`kuvo/models/speed`; null: Standard).
@@ -620,15 +627,14 @@ impl StandIn {
         self.state().settings.activity_card = chosen.iter().map(|(id, on)| ((*id).to_owned(), *on)).collect();
     }
 
-    /// It's a rented sandbox's box: its Advanced tab offers Cancel Sandbox, as the box does.
-    pub fn rented_sandbox(&self) {
-        self.state().settings.rented = true;
-    }
-
-
     /// The activity card's sections as its box keeps them now, by id (those chosen).
     pub fn activity_card(&self) -> std::collections::BTreeMap<String, bool> {
         self.state().settings.activity_card.clone()
+    }
+
+    /// It's from before worktrees were put away.
+    pub fn before_room(&self) {
+        self.state().before_room = true;
     }
 
     /// A section added to its settings (`kuvo/settings`), with its page.
@@ -751,6 +757,7 @@ impl StandIn {
 
     /// Leaves these out of what its `kuvo/info` says it has: a box behind on them, used as it is.
     pub fn set_lacks(&self, lacks: &[&str]) {
+        self.state().work_bars.counts_listed = lacks.contains(&kuvo_box::background::PAGES);
         self.state().lacks = lacks.iter().map(|name| (*name).to_owned()).collect();
     }
 
@@ -827,6 +834,11 @@ impl StandIn {
         self.state().job_edits_unanswered = unanswered;
     }
 
+    /// Its process runs and gives no answer from now on, or answers again.
+    pub fn set_hung(&self, hung: bool) {
+        self.state().hung = hung;
+    }
+
     /// Its server's process ends, or runs again.
     pub fn set_stopped(&self, stopped: bool) {
         self.state().stopped = stopped;
@@ -835,6 +847,16 @@ impl StandIn {
     /// It stops answering (asleep, off, offline), or answers again.
     pub fn set_down(&self, down: bool) {
         self.state().down = down;
+    }
+
+    /// It keeps `count` messages for each computer that's away.
+    pub fn messages_wait(&self, count: usize) {
+        self.state().areas.messages_waiting = count;
+    }
+
+    /// Its computers that are away said they were going to sleep.
+    pub fn away_asleep(&self, asleep: bool) {
+        self.state().areas.asleep = asleep;
     }
 
     /// It lists your computer `key` as away (not heard from for a while), or as it was.
@@ -1267,17 +1289,10 @@ impl StandIn {
 
     /// It's the main computer of a setup with every computer it lists.
     pub fn setup_roles(&self) {
-        self.state().areas.roles = Some(areas::Roles { primary: "key_stand_in".into(), epoch: 3, older_standby: None });
+        self.state().areas.roles = Some(areas::Roles { primary: "key_stand_in".into(), epoch: 3 });
     }
 
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// Its `kuvo/setup` names `key` its standby, as a box from before the relay lease does.
-    pub fn names_a_standby(&self, key: &str) {
-        if let Some(roles) = self.state().areas.roles.as_mut() {
-            roles.older_standby = Some(key.to_owned());
-        }
-    }
-
     /// A machine still joining, listed beside its computers: `state` `starting`, `waiting` or
     /// `trying`, why (`busy` or `failed`), in the box's words.
     pub fn machine_joining(&self, name: &str, state: &str, reason: &str) {
@@ -2198,6 +2213,15 @@ impl StandIn {
         state.group_changed(group);
     }
 
+    /// Release Captain splits the work in Launch crew's chat, and nobody starts before your yes.
+    /// `asked`: its box says so as an ask (an older one leaves it to the split in the chat).
+    pub fn group_splits(&self, asked: bool) {
+        self.group_says("grp_launch", "bot_release", "Here’s how I’d split the launch:");
+        let mut state = self.state();
+        state.groups.split(asked);
+        state.group_changed("grp_launch");
+    }
+
     /// Its terminals' sockets can't be opened (`Some`: why, as the box's way there says it), or
     /// can again.
     pub fn terminals_not_here(&self, why: Option<&str>) {
@@ -2492,6 +2516,11 @@ impl StandIn {
         self.state().summary_replies.insert((session.to_owned(), value.to_owned()), reply);
     }
 
+    /// Older rows of Activity's lists can't be read, or can again.
+    pub fn older_rows_fail(&self, fail: bool) {
+        self.state().work_bars.pages_fail = fail;
+    }
+
     /// `session`'s subagents that are done, newest first (as `kuvo/work/subagents/<session>` lists
     /// them under `done`).
     pub fn set_subagents_done(&self, session: &str, done: Vec<Value>) {
@@ -2724,6 +2753,12 @@ impl StandIn {
         self.state().codex = true;
     }
 
+    /// Antigravity's models are offered from now on (`antigravity`), each named with its agent, as
+    /// it names them.
+    pub fn offers_antigravity(&self) {
+        self.state().antigravity = true;
+    }
+
     /// A model with a long name and efforts is offered from now on (`openrouter/long-preview`).
     pub fn offers_a_long_name(&self) {
         self.state().long_name = true;
@@ -2748,6 +2783,11 @@ impl StandIn {
 
     /// What `session` waits on you for, from now on (as the box words each ask).
     pub fn set_asks(&self, session: &str, asks: Vec<Value>) {
+        self.set_asks_before_shown(session, asks.into_iter().enumerate().map(|(at, ask)| shown::complete(session, at, ask)).collect());
+    }
+
+    /// The same from a computer whose Kuvo doesn't send `shown` yet.
+    pub fn set_asks_before_shown(&self, session: &str, asks: Vec<Value>) {
         let mut state = self.state();
         state.asks.insert(session.to_owned(), asks);
         state.told(session, Followed::Asks);
@@ -3097,7 +3137,7 @@ impl StandIn {
         state.messages.insert("ses_limits".into(), limits(now));
         state.messages.insert("ses_lighthouse".into(), long_history(now));
         state.messages.insert("ses_recipes".into(), recipes(now));
-        state.asks.insert("ses_cms".into(), vec![cms_question()]);
+        state.asks.insert("ses_cms".into(), vec![shown::complete("ses_cms", 0, cms_question())]);
         state.queues.insert("ses_signup".into(), signup_queue());
         // Dark mode is worked on in a worktree of the website, on a branch of its own.
         if let Some(facts) = state.sessions.get_mut("ses_dark") {
@@ -3114,13 +3154,13 @@ impl StandIn {
 /// A permission waiting in the rate limits' conversation: to install Redis's client.
 pub fn redis_permission() -> Value {
     json!({
-        "id": "per_redis", "kind": "permission", "keys": { "return": "once", "escape": "instead" }, "session": "ses_limits", "title": "Allow running this command?",
+        "id": "per_redis", "kind": "permission", "keys": { "return": "once", "escape": "instead" }, "session": "ses_limits", "title": "Run this command?",
         "message": null, "command": "npm install ioredis@5 --save", "files": [], "resources": ["npm install ioredis@5 --save"],
         "choices": [
             { "answer": "once", "title": "Allow Once", "named": null, "placeholder": null, "help": null, "spoken": null },
             { "answer": "always", "title": "Always Allow", "named": "npm install", "placeholder": null, "help": null, "spoken": null },
             { "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": null, "spoken": null },
-            { "answer": "instead", "title": "Tell It What to Do Instead…", "named": null, "placeholder": "Tell it what to do instead…", "help": null, "spoken": null }
+            { "answer": "instead", "title": "Something Else…", "named": null, "placeholder": "Tell it what to do instead…", "help": null, "spoken": null }
         ]
     })
 }
@@ -3148,7 +3188,7 @@ pub fn project_ask(picks: bool) -> Value {
 /// grant, which a client makes sure is you first.
 pub fn vault_ask() -> Value {
     json!({
-        "id": "q_redis", "kind": "vault", "posted": true, "suggestedItem": "itm_redis", "suggestedTitle": "Let Scout use Staging Redis?", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs the staging Redis password",
+        "id": "q_redis", "kind": "vault", "posted": true, "suggestedItem": "itm_redis", "suggestedTitle": "Let Scout use Staging Redis?", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "shown": { "from": { "name": "Scout", "provider": "claude-code", "bot": "bot_scout" } }, "title": "Scout needs the staging Redis password",
         "message": "To run the load test against staging.", "site": "redis.staging.example.com", "note": null,
         "choices": [
             { "answer": "once", "title": "Give", "named": "Staging Redis", "placeholder": null, "help": "Gives it “Staging Redis” this once", "spoken": "Give Staging Redis, this once", "item": "itm_redis" },
@@ -3172,15 +3212,15 @@ pub fn vault_ask_for_key(has_key: bool) -> Value {
     };
     choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
     let mut card = json!({
-        "id": "q_openai", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs an OpenAI API key",
+        "id": "q_openai", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "shown": { "from": { "name": "Scout", "provider": "claude-code", "bot": "bot_scout" } }, "title": "Scout needs an OpenAI API key",
         "message": "To run the embeddings check before the load test.", "site": null, "note": note, "choices": choices
     });
     card["addApiKey"] = json!({
         "name": if has_key { "OPENAI_API_KEY (2)" } else { "OPENAI_API_KEY" },
-        "title": "Let Scout use an OpenAI API key once?",
+        "title": "Add an OpenAI API key for Scout?",
         "placeholder": "Paste API key", "saveAs": "Save in Vault as", "rename": "Rename", "done": "Done",
-        "onlyHere": false, "storage": "Kuvo will keep this item on all your computers.",
-        "save": "Save and Allow Once", "saveFailed": "Check Vault before trying again.",
+        "onlyHere": false, "storage": "Goes into your Vault, never into the chat.",
+        "save": "Add and Allow", "saveFailed": "Check Vault before trying again.",
         "answerFailed": "The item is saved. Check the request in Vault."
     });
     card
@@ -3196,6 +3236,7 @@ pub fn vault_run_ask(long: bool, asks: bool) -> Value {
     } else {
         request.to_owned()
     };
+    let asks_title = if asks { "Let Scout use “OPENAI_API_KEY” and “GCP service account” for this command?" } else { "Let Scout use “OPENAI_API_KEY” for this command?" };
     let (title, once, always) = if asks {
         ("Scout wants to run a command with “OPENAI_API_KEY” and “GCP service account”", "Runs this command with “OPENAI_API_KEY” and “GCP service account”, this once", true)
     } else {
@@ -3207,7 +3248,7 @@ pub fn vault_run_ask(long: bool, asks: bool) -> Value {
     }
     choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
     json!({
-        "id": "q_run", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "use", "title": title,
+        "id": "q_run", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "use", "shown": { "from": { "name": "Scout", "provider": "claude-code", "bot": "bot_scout" }, "title": asks_title }, "title": title,
         "message": "To seed the staging search index before the load test.", "site": null, "note": null,
         "command": command, "choices": choices
     })
@@ -4196,7 +4237,7 @@ impl StandIn {
             // Your setup, where the stand-in is in one with others.
             if (method, route) == ("GET", "kuvo/setup")
                 && !state.first_run.setup_fails
-                && let Some(((status, value), _)) = areas::setup(&mut state.areas, method, route, &body)
+                && let Some(((status, value), _)) = areas::setup(&mut state.areas, method, route)
             {
                 return answer(status, value);
             }
@@ -4442,7 +4483,7 @@ impl StandIn {
         let code_now = state.made.unwrap_or_else(now_ms);
         let added = areas::adding(&mut state.areas, method, route, &request.body.clone().unwrap_or(Value::Null), code_now);
         let body = request.body.clone().unwrap_or(Value::Null);
-        let setup = areas::setup(&mut state.areas, method, route, &body);
+        let setup = areas::setup(&mut state.areas, method, route);
         let account = state.areas.cloud.as_mut().and_then(|cloud| cloud.answer(method, route, &body));
         if let Some(((status, value), changed)) = setup.or(added).or(account).or_else(|| areas::manage(&mut state.areas, method, route, &body)) {
             // Those following your computers hear the list as it is now.
@@ -4620,6 +4661,15 @@ impl StandIn {
         if let ("GET", ["kuvo", "work", "background", session]) = (method, segments.as_slice()) {
             return answer(200, state.background_of(session));
         }
+        if let ("GET", ["kuvo", "work", "background", session, "finished"]) = (method, segments.as_slice()) {
+            if state.work_bars.pages_fail { return answer(503, json!({ "message": "Not now." })); }
+            let now = state.made.unwrap_or_else(now_ms);
+            let mut all = state.bots.conversation_work(session, now).unwrap_or_default().1;
+            let find = query(path, "find").map(decoded).unwrap_or_default();
+            all.retain(|row| row["title"].as_str().unwrap_or_default().to_lowercase().contains(&find));
+            let (finished, more) = work_bars::page(&all, "started", query(path, "before").map(decoded).as_deref(), kuvo_box::background::FINISHED_FIRST);
+            return answer(200, json!({ "finished": finished, "more": more }));
+        }
         let bars = {
             let state = &mut *state;
             state.work_bars.answer(method, route, &body, folder.as_deref(), &mut state.settings.approval)
@@ -4698,6 +4748,7 @@ impl StandIn {
                     kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_EDITOR, kuvo_box::marketplace::SKILL_IMPORT,
                     "agents.send-result",
                 ]);
+                if !state.before_room { features.push("settings.room"); }
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);
                 }
@@ -4716,6 +4767,7 @@ impl StandIn {
                 features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 features.push("sessions.unread");
+                features.push(kuvo_box::background::PAGES);
                 features.push(kuvo_box::notices::RETAINED);
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);
@@ -5008,6 +5060,10 @@ impl StandIn {
                 if state.codex && !state.agents_unknown {
                     listed.extend(codex_models().into_iter().map(|model| with("agents", model)));
                 }
+                if state.antigravity && !state.agents_unknown {
+                    listed.extend([("gemini-3-pro", "Gemini 3 Pro"), ("gemini-3-flash", "Gemini 3 Flash"), ("claude-opus-5-5", "Claude Opus 5.5"), ("claude-sonnet-5-5", "Claude Sonnet 5.5")]
+                        .map(|(id, name)| with("agents", (json!({ "providerID": "antigravity", "id": id, "name": format!("{name} (Antigravity)") }), vec!["low", "high"]))));
+                }
                 let accounts = claude_accounts(&state.claude_accounts);
                 if !state.agents_unknown {
                     listed.extend(accounts.iter().flat_map(|(provider, _)| CLAUDE_MODELS.iter().map(move |(id, name)| (json!({ "providerID": provider, "id": id, "name": name }), vec!["low", "medium", "high"]))).map(|model| with("agents", model)));
@@ -5039,6 +5095,9 @@ impl StandIn {
                             codex["speed"] = speed.clone();
                         }
                         providers.push(codex);
+                    }
+                    if state.antigravity {
+                        providers.push(json!({ "id": "antigravity", "name": "Antigravity" }));
                     }
                     said["providers"] = json!(providers);
                 }
@@ -5494,6 +5553,10 @@ impl StandIn {
                 if let Some((status, said)) = state.proposal_answered(session, ask, &body) {
                     return answer(status, said);
                 }
+                // (An answer given already, by its message: another choice.)
+                if ask.starts_with("msg_ask_") {
+                    return answer(200, json!({}));
+                }
                 let Some(asks) = state.asks.get_mut(*session) else { return answer(404, json!({ "message": "There's no such conversation here." })) };
                 let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({ "message": "It isn't waiting any more." })) };
                 asks.remove(at);
@@ -5940,6 +6003,14 @@ impl SocketOut for Viewer {
 impl Transport for StandIn {
     fn runs(&self) -> bool {
         !self.state().stopped
+    }
+
+    fn answers(&self) -> bool {
+        !self.state().hung
+    }
+
+    fn later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
+        self.tab_later(request)
     }
 
     fn send(&self, request: &Request) -> Result<Response> {

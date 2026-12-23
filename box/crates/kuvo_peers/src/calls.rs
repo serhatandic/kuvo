@@ -30,6 +30,8 @@ const RETRY_START: Millis = 5_000;
 const ANSWER_LIFE: Millis = 2 * DAY;
 const MAX_RULES: usize = 300;
 pub const FEATURE: &str = "work.elsewhere";
+/// Another model for a session there, and its paused queue resumed.
+pub const SWITCH_FEATURE: &str = "work.elsewhere.switch";
 
 /// Pending outbound work mail and its next retry deadline.
 pub type MailRound = (Vec<(ComputerKey, Envelope)>, Option<Millis>);
@@ -40,6 +42,8 @@ pub enum Tool {
     ListSessions,
     StopSession,
     CompactSession,
+    SwitchModel,
+    ResumeSession,
     AnswerAsk,
     StartSession,
     ListModels,
@@ -58,6 +62,8 @@ impl Tool {
             Self::ListSessions => "list_sessions",
             Self::StopSession => "stop_session",
             Self::CompactSession => "compact_session",
+            Self::SwitchModel => "switch_model",
+            Self::ResumeSession => "resume_session",
             Self::AnswerAsk => "answer_ask",
             Self::StartSession => "start_session",
             Self::ListModels => "list_models",
@@ -73,6 +79,7 @@ impl Tool {
                 "work.elsewhere.start"
             }
             Self::Bots => BOTS_FEATURE,
+            Self::SwitchModel | Self::ResumeSession => SWITCH_FEATURE,
             _ => FEATURE,
         }
     }
@@ -185,6 +192,8 @@ impl Request {
         match self.tool {
             Tool::ListSessions => 900_000,
             Tool::StartSession | Tool::ListModels | Tool::ListProjects | Tool::Bots => 120_000,
+            // (Later than that it would change, or set going, a session its lead has moved on from.)
+            Tool::SwitchModel | Tool::ResumeSession => DAY,
             _ if self.allows() => DAY,
             _ => 30 * DAY,
         }
@@ -811,7 +820,7 @@ impl Calls {
         }
         if matches!(
             call.request.tool,
-            Tool::StopSession | Tool::CompactSession | Tool::AnswerAsk
+            Tool::StopSession | Tool::CompactSession | Tool::SwitchModel | Tool::ResumeSession | Tool::AnswerAsk
         ) {
             let Some(target) = call.request.session().filter(|target| session(target)) else {
                 return Ok(no("Say which session.", false));

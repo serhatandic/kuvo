@@ -1351,3 +1351,321 @@ fn a_live_call_does_not_reread_completed_turns_but_a_late_call_still_repairs_one
         2
     );
 }
+
+/// A computer with more conversations than any number the reader could hold in mind, each with a
+/// real transcript, as its writer leaves them. Counted: the transcripts opened.
+#[cfg(test)]
+mod transcripts_opened {
+    use super::*;
+    use kuvo_agents::session_store::SessionStore;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    const MANY: usize = 1024;
+
+    struct Computer {
+        temp: tempfile::TempDir,
+        service: Service,
+        now: i64,
+    }
+
+    fn service(home: &Path) -> Service {
+        Service::new(home.into(), "Studio".into(), "".into(), "fixture")
+    }
+
+    fn id(n: usize) -> String {
+        format!("ses_fixture{n:04}")
+    }
+
+    fn step(id: &str, at: i64) -> Value {
+        json!({
+            "type": "assistant", "id": id, "time": {"created": at, "completed": at},
+            "model": {"providerID": "anthropic", "id": "claude-sonnet-4-5"},
+            "tokens": {"input": 100, "output": 20, "cache": {"read": 0, "write": 0}}, "content": [],
+        })
+    }
+
+    impl Computer {
+        async fn new() -> Self {
+            Self::with(MANY).await
+        }
+        /// `many` conversations of one counted step each.
+        async fn with(many: usize) -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let now = kuvo_store::now_ms();
+            let this = Self { service: service(temp.path()), temp, now };
+            this.header(&id(0));
+            this.write(&id(0), vec![step("msg_first", now - 60_000)]).await;
+            for n in 1..many {
+                this.header(&id(n));
+                std::fs::copy(this.transcript(&id(0)), this.transcript(&id(n))).unwrap();
+            }
+            this
+        }
+        fn folder(&self, id: &str) -> PathBuf {
+            self.temp.path().join("agents/sessions").join(id)
+        }
+        fn transcript(&self, id: &str) -> PathBuf {
+            self.folder(id).join("messages-v1.sqlite")
+        }
+        fn header(&self, id: &str) {
+            std::fs::create_dir_all(self.folder(id)).unwrap();
+            let header = json!({"id": id, "title": "Fixture", "time": {"created": self.now, "updated": self.now}});
+            std::fs::write(self.folder(id).join("session.json"), header.to_string()).unwrap();
+        }
+        async fn write(&self, id: &str, rows: Vec<Value>) {
+            let store = SessionStore::new(self.temp.path().join("agents/sessions"));
+            assert!(store.write_messages(id, rows).await.unwrap());
+        }
+        /// As a writer's last checkpoint does: written again, with nothing new in it.
+        fn tidy(&self, id: &str) {
+            let file = std::fs::File::options().write(true).open(self.transcript(id)).unwrap();
+            let at = file.metadata().unwrap().modified().unwrap();
+            file.set_modified(at + std::time::Duration::from_secs(1)).unwrap();
+        }
+        /// A look at everything, or at `changed` alone: how many transcripts it opened.
+        fn look(&self, changed: Option<&BTreeSet<String>>) -> usize {
+            let before = self.service.transcripts_opened.load(Relaxed);
+            let mut db = self.service.open().unwrap();
+            self.service.scan_changed(&mut db, self.now, changed, false).unwrap();
+            self.service.transcripts_opened.load(Relaxed) - before
+        }
+        fn restart(&mut self) {
+            self.service = service(self.temp.path());
+        }
+        fn calls(&self, id: &str) -> usize {
+            let db = self.service.open().unwrap();
+            db.query_row("SELECT COUNT(*) FROM event WHERE session=?", [id], |row| row.get(0)).unwrap()
+        }
+        fn remembered(&self, id: &str) -> bool {
+            let db = self.service.open().unwrap();
+            get(&db, &format!("scan/rust-transcript-v1/{id}")).unwrap().is_some()
+        }
+    }
+
+    #[tokio::test]
+    async fn each_conversation_is_opened_once_for_each_change_however_many_there_are() {
+        let mut computer = Computer::new().await;
+        assert_eq!(computer.look(None), MANY, "each is read once");
+        assert_eq!(computer.look(None), 0, "reading them changed nothing");
+        for n in 0..MANY {
+            computer.tidy(&id(n));
+        }
+        assert_eq!(computer.look(None), MANY);
+        assert_eq!(computer.look(None), 0, "a second look at everything");
+        assert_eq!(computer.look(None), 0, "a third look at everything");
+
+        computer.write(&id(700), vec![step("msg_second", computer.now - 1000)]).await;
+        assert_eq!(computer.look(None), 1, "one conversation changed");
+        assert_eq!(computer.calls(&id(700)), 2);
+        assert_eq!(computer.look(None), 0);
+
+        computer.restart();
+        assert_eq!(computer.look(None), 0, "a restart remembers");
+    }
+
+    #[tokio::test]
+    async fn what_was_learned_from_single_changes_outlives_a_restart() {
+        let mut computer = Computer::new().await;
+        computer.look(None);
+        for part in 0..4 {
+            let changed = (part * 150..(part + 1) * 150).map(id).collect::<BTreeSet<_>>();
+            changed.iter().for_each(|id| computer.tidy(id));
+            assert_eq!(computer.look(Some(&changed)), 150);
+        }
+        // (The next conversation with something to count writes what the others taught.)
+        computer.write(&id(900), vec![step("msg_second", computer.now - 1000)]).await;
+        assert_eq!(computer.look(Some(&BTreeSet::from([id(900)]))), 1);
+        computer.restart();
+        assert_eq!(computer.look(None), 0);
+    }
+
+    #[tokio::test]
+    async fn restored_and_imported_conversations_are_read_and_removed_ones_forgotten() {
+        let mut computer = Computer::new().await;
+        computer.look(None);
+        // A backup restored while Kuvo was stopped: the transcript as it was, one step behind.
+        let backup = computer.temp.path().join("backup.sqlite");
+        std::fs::copy(computer.transcript(&id(5)), &backup).unwrap();
+        computer.write(&id(5), vec![step("msg_later", computer.now - 1000)]).await;
+        assert_eq!(computer.look(None), 1);
+        assert_eq!(computer.calls(&id(5)), 2);
+        std::fs::remove_dir_all(computer.folder(&id(5))).unwrap();
+        computer.header(&id(5));
+        std::fs::copy(&backup, computer.transcript(&id(5))).unwrap();
+        computer.restart();
+        assert_eq!(computer.look(None), 1, "the restored conversation is read");
+        computer.write(&id(5), vec![step("msg_after", computer.now - 500)]).await;
+        assert_eq!(computer.look(None), 1);
+        assert_eq!(computer.calls(&id(5)), 3, "what's said after the restore counts");
+
+        // One brought from another computer, with a history of its own.
+        computer.header("ses_brought");
+        computer.write("ses_brought", vec![step("msg_there", computer.now - 2000)]).await;
+        assert_eq!(computer.look(None), 1);
+        assert_eq!(computer.calls("ses_brought"), 1);
+
+        // Gone, told by the watch or found missing.
+        for (gone, told) in [("ses_brought", true), ("ses_fixture0009", false)] {
+            assert!(computer.remembered(gone));
+            std::fs::remove_dir_all(computer.folder(gone)).unwrap();
+            let changed = told.then(|| BTreeSet::from([gone.to_owned()]));
+            assert_eq!(computer.look(changed.as_ref()), 0);
+            assert!(!computer.remembered(gone));
+        }
+        assert_eq!(computer.look(None), 0);
+    }
+
+    #[tokio::test]
+    async fn a_saved_record_that_cant_be_read_is_read_again() {
+        let computer = Computer::with(3).await;
+        computer.look(None);
+        let db = computer.service.open().unwrap();
+        db.execute("UPDATE state SET body='{\"stamp\":' WHERE key='scan/rust-transcript-v1/ses_fixture0001'", [])
+            .unwrap();
+        assert_eq!(computer.look(None), 1, "that conversation, and the others go on");
+        assert_eq!(computer.look(None), 0);
+        assert_eq!(computer.calls(&id(1)), 1);
+    }
+
+    /// A transcript held open by its writer, which has written a step to its files that SQLite
+    /// doesn't show readers yet: its shared memory is as before the step until `show`.
+    #[cfg(unix)]
+    struct Writing {
+        _writer: Connection,
+        memory: PathBuf,
+        shown: Vec<u8>,
+    }
+
+    #[cfg(unix)]
+    impl Writing {
+        /// The start of the shared memory: how much of the WAL readers see, said twice.
+        const SEEN: usize = 136;
+
+        fn begin(computer: &Computer, id: &str) -> Self {
+            let writer = Connection::open(computer.transcript(id)).unwrap();
+            writer.execute_batch("PRAGMA wal_autocheckpoint=0; UPDATE message SET artifacts=NULL").unwrap();
+            let memory = computer.folder(id).join("messages-v1.sqlite-shm");
+            let before = std::fs::read(&memory).unwrap()[..Self::SEEN].to_vec();
+            let body = step("msg_second", computer.now - 1000).to_string();
+            writer
+                .execute(
+                    "INSERT INTO message(position,id,body,insight) SELECT MAX(position)+1,'msg_second',?1,?1 FROM message",
+                    [body],
+                )
+                .unwrap();
+            let shown = std::fs::read(&memory).unwrap()[..Self::SEEN].to_vec();
+            assert_ne!(before, shown);
+            let this = Self { _writer: writer, memory, shown };
+            this.put(&before);
+            this
+        }
+        fn put(&self, seen: &[u8]) {
+            use std::os::unix::fs::FileExt;
+            let memory = std::fs::File::options().write(true).open(&self.memory).unwrap();
+            memory.write_all_at(seen, 0).unwrap();
+        }
+        fn show(&self) {
+            self.put(&self.shown);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_step_being_saved_as_its_conversation_is_read_is_counted() {
+        let computer = Computer::with(2).await;
+        computer.look(None);
+        let writing = Writing::begin(&computer, &id(1));
+        let (notices, taken) = tokio::sync::mpsc::unbounded_channel();
+        let follower = tokio::spawn(computer.service.clone().fold_notices(taken));
+        let opened = || computer.service.transcripts_opened.load(Relaxed);
+        let before = opened();
+        let until = async |done: &dyn Fn() -> bool, what: &str| {
+            let end = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !done() {
+                assert!(tokio::time::Instant::now() < end, "{what}");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        // The writer's one notice comes while the step is still to be shown, and nothing after it.
+        let path = PathBuf::from(id(1)).join("messages-v1.sqlite-wal");
+        notices.send(kuvo_os::watch::Notice::Changed { paths: vec![path] }).unwrap();
+        until(&|| !computer.service.unsettled.lock().unwrap().is_empty() && opened() == before + 1, "the look at the change").await;
+        assert_eq!(computer.calls(&id(1)), 1);
+        writing.show();
+        until(&|| computer.calls(&id(1)) == 2, "the step was never counted").await;
+        until(&|| computer.service.unsettled.lock().unwrap().is_empty(), "it's looked at again and again").await;
+        assert_eq!(opened(), before + 2, "one more look");
+        assert_eq!(computer.look(None), 0);
+        follower.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_dated_ahead_of_the_clock_settles_after_one_more_look() {
+        let mut computer = Computer::with(2).await;
+        computer.look(None);
+        let writing = Writing::begin(&computer, &id(1));
+        writing.show();
+        let wal = std::fs::File::options().write(true).open(computer.folder(&id(1)).join("messages-v1.sqlite-wal")).unwrap();
+        wal.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600)).unwrap();
+        assert_eq!(computer.look(None), 1);
+        assert_eq!(computer.look(None), 0, "not yet");
+        computer.now += 2000;
+        assert_eq!(computer.look(None), 1, "one more look");
+        for _ in 0..3 {
+            computer.now += 2000;
+            assert_eq!(computer.look(None), 0);
+        }
+        computer.restart();
+        assert_eq!(computer.look(None), 0);
+    }
+}
+
+/// The coding agents' own logs, more of them than were once kept in mind, each written on without
+/// anything to count: read once for that, also after a restart.
+#[tokio::test]
+async fn logs_written_on_without_usage_are_read_once() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let logs = home.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(&home, "Fixture".into(), false, None)
+        .await
+        .unwrap()
+        .start(None)
+        .unwrap();
+    let limits = super::super::limits::Service::new(
+        home.clone(),
+        super::super::settings::Service::new(home.clone(), setup.handle()),
+        Default::default(),
+        "Fixture".into(),
+        "fixture".into(),
+    );
+    let root = native_index::Root::fixture(
+        logs.clone(),
+        super::super::native_logs::Kind::Claude,
+        "claude-code",
+    );
+    let at = Timestamp::now();
+    let paths = (0..600).map(|n| logs.join(format!("thread-{n:03}.jsonl"))).collect::<Vec<_>>();
+    for (n, path) in paths.iter().enumerate() {
+        let usage = json!({"timestamp":at.to_string(),"sessionId":format!("thread-{n}"),"message":{"id":format!("call-{n}"),"model":"claude-opus-4-6","usage":{"input_tokens":10,"output_tokens":5}}});
+        std::fs::write(path, format!("{usage}\n")).unwrap();
+    }
+    let service = Service::new(home.clone(), "Fixture".into(), "fixture".into(), "fixture");
+    let scan = |service: &Service| {
+        service.fold_native(native_index::Change::Scan(root.clone()), &limits).unwrap();
+    };
+    service.fold_native(native_index::Change::Roster(vec![root.clone()]), &limits).unwrap();
+    scan(&service);
+    for path in &paths {
+        let mut log = std::fs::File::options().append(true).open(path).unwrap();
+        writeln!(log, "{}", json!({"text":"progress"})).unwrap();
+    }
+    scan(&service);
+    for service in [service, Service::new(home.clone(), "Fixture".into(), "fixture".into(), "fixture")] {
+        service.fold_native_files(&root, paths.clone(), &limits, at.as_millisecond() + 1).unwrap();
+        assert_eq!(service.native_observations.lock().unwrap().len(), 0, "a log was read again");
+    }
+}

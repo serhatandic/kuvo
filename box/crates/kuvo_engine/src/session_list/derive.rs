@@ -628,8 +628,8 @@ fn decorate(
                 if *at {
                     decor.entry(up.to_owned()).or_default().at_work = Some(true);
                 }
-                // Hidden subagents would otherwise put their dot on the delegated root.
-                if unread && super::unfollowed(&row.row.session, row.facts.kind) {
+                // Hidden subagents would otherwise put their dot on another agent's conversation.
+                if unread && super::another_agents(&row.row.session, row.facts.kind) {
                     decor.entry((*id).to_owned()).or_default().quiet_child = true;
                 }
                 break;
@@ -666,6 +666,10 @@ fn decorate(
         crate::start_session::ask_starter(base.get(id)?.row.session.notes())
     };
     for (key, ask) in asks {
+        // An offer shows in its chat and in the bell alone.
+        if ask.offer {
+            continue;
+        }
         // Posted questions stay on the conversation's own stream. Count
         // them as needing attention when the turn ends. Permissions and
         // other blocking requests still take precedence during the turn.
@@ -749,7 +753,7 @@ fn decorate(
         let Some(row) = base.get(session) else { continue };
         let entry = decor.entry(session.clone()).or_default();
         entry.asked = Some(ask.at);
-        entry.unread_ask = super::unfollowed(&row.row.session, row.facts.kind)
+        entry.unread_ask = super::another_agents(&row.row.session, row.facts.kind)
             && ask.at > row.row.session.time.viewed.unwrap_or_default();
         entry.child_ask = !direct.contains_key(session.as_str());
         needs.push((session.clone(), ask.at, json!(ask.asks)));

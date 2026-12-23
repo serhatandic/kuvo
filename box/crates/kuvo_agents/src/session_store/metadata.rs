@@ -296,11 +296,13 @@ impl SessionStore {
     /// Puts the conversation on `model` from its next turn, as the bridge does: a model of
     /// another maker's measures its context anew, and the conversation says it switched. A
     /// subagent's model is its agent's to pick, and one whose agent isn't `connected` isn't
-    /// picked. `None` when it isn't here; otherwise the model it was on, when it changed.
+    /// picked. `said`: a line the conversation shows of who switched it, where it wasn't its person.
+    /// `None` when it isn't here; otherwise the model it was on, when it changed.
     pub async fn select_model(
         &self,
         id: &str,
         model: Value,
+        said: Option<String>,
         connected: bool,
     ) -> io::Result<Option<Option<Value>>> {
         let invalid = |words: &str| io::Error::new(ErrorKind::InvalidInput, words.to_owned());
@@ -389,7 +391,14 @@ impl SessionStore {
         if let Some(previous) = &previous {
             row["previous"] = previous.clone();
         }
-        self.write_messages(id, vec![row]).await?;
+        let mut rows = vec![row];
+        if let Some(said) = said {
+            rows.push(serde_json::json!({
+                "type": "system", "id": Self::make_id("msg")?,
+                "time": {"created": crate::turn_projection::now()}, "text": said,
+            }));
+        }
+        self.write_messages(id, rows).await?;
         Ok(Some(Some(previous.unwrap_or(Value::Null))))
     }
 
@@ -482,7 +491,7 @@ impl SessionStore {
     }
 
     /// Read on every client up to `idle` (ms; none: where its last turn ended): `time.viewed`,
-    /// which never goes back. An individual open also follows replies, even mid-turn.
+    /// which never goes back.
     pub async fn view(&self, id: &str, idle: Option<u64>) -> io::Result<Viewed> {
         let Some(header) = self.read(id).await? else {
             return Ok(Viewed::Gone);
@@ -490,17 +499,11 @@ impl SessionStore {
         let time = header.fields.get("time");
         let at = |key: &str| time.and_then(|time| time.get(key)).and_then(Value::as_u64);
         let viewed = at("viewed").unwrap_or(0);
-        let follow = idle.is_none() && header.needs_follow();
-        let idle = idle.or_else(|| at("idle")).filter(|idle| *idle > viewed);
-        if idle.is_none() && !follow {
+        let Some(idle) = idle.or_else(|| at("idle").max(at("replied"))).filter(|idle| *idle > viewed) else {
             return Ok(Viewed::Unchanged);
-        }
+        };
         let changed = self
             .change_header(id, move |header| {
-                if follow {
-                    header.insert("userFollows".into(), true.into());
-                }
-                let Some(idle) = idle else { return };
                 let time = header.entry("time").or_insert_with(|| Value::Object(Map::new()));
                 if let Some(time) = time.as_object_mut() {
                     let viewed = time.get("viewed").and_then(Value::as_u64).unwrap_or(0);
@@ -508,11 +511,7 @@ impl SessionStore {
                 }
             })
             .await?;
-        Ok(match (changed, idle) {
-            (false, _) => Viewed::Gone,
-            (true, None) => Viewed::Unchanged,
-            (true, Some(idle)) => Viewed::Read { idle },
-        })
+        Ok(if changed { Viewed::Read { idle } } else { Viewed::Gone })
     }
 
     /// Read the start of a long turn without paging back through its steps.
@@ -608,7 +607,7 @@ impl SessionStore {
                     .or_insert_with(|| Value::Object(Map::new()))
                     .as_object_mut()
                     .ok_or_else(unreadable)?;
-                if matches!(key.as_str(), "startedSessions" | "answeredSessions" | "sendResults" | "toolResults") {
+                if super::STEP_MARKS.contains(&key.as_str()) {
                     let starts = kuvo
                         .entry(key)
                         .or_insert_with(|| Value::Object(Map::new()))

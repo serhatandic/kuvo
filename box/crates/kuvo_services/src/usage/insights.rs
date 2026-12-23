@@ -182,10 +182,16 @@ pub struct Service {
     caught_up: Arc<std::sync::atomic::AtomicBool>,
     // A read-only scan confirms freshness without making the durable index dirty.
     local_counted: Arc<std::sync::atomic::AtomicI64>,
-    // Recent no-op file observations, tied to the durable checkpoint they extend.
+    // No-op file observations not written yet, tied to the durable checkpoint they extend.
     observed_stamps: Arc<Mutex<BTreeMap<String, (TranscriptCheckpoint, TranscriptCheckpoint)>>>,
+    // The transcripts to look at once more, with their stamp and when it was first seen
+    // (`Service::settled`), and word that one was added.
+    unsettled: Arc<Mutex<BTreeMap<String, (String, i64)>>>,
+    look_again: Arc<tokio::sync::Notify>,
+    #[cfg(test)]
+    transcripts_opened: Arc<std::sync::atomic::AtomicUsize>,
     // A maker can stream words without new usage. Observe its cursor in memory
-    // until the next real change can commit that cursor together with its data.
+    // until a fold that writes anyway, or looks at everything, writes it too.
     native_observations: Arc<Mutex<native_index::Observations>>,
     engine_observations:
         Arc<Mutex<BTreeMap<String, (Option<Value>, super::engine_index::Checkpoint)>>>,
@@ -230,6 +236,10 @@ impl Service {
             caught_up: Arc::default(),
             local_counted: Arc::default(),
             observed_stamps: Arc::default(),
+            unsettled: Arc::default(),
+            look_again: Arc::default(),
+            #[cfg(test)]
+            transcripts_opened: Arc::default(),
             native_observations: Arc::default(),
             engine_observations: Arc::default(),
             account_scans: Arc::default(),
@@ -637,9 +647,14 @@ impl Service {
             let mut open = true;
             while open {
                 if pending.is_empty() {
-                    match notices.recv().await {
-                        Some(notice) => pending.add(notice),
-                        None => break,
+                    let settles = service.settles_in(kuvo_store::now_ms());
+                    tokio::select! {
+                        notice = notices.recv() => match notice {
+                            Some(notice) => pending.add(notice),
+                            None => break,
+                        },
+                        () = service.look_again.notified() => continue,
+                        () = timer_fires::sleep(Timer::UsageInsightsSettle, settles.unwrap_or_default()), if settles.is_some() => {}
                     }
                 }
                 // File writes arrive in bursts (SQLite WALs and metadata). Batch a burst,
@@ -654,12 +669,15 @@ impl Service {
                         }
                     }
                 }
+                let again = service.settling(kuvo_store::now_ms());
+                pending.changed.extend(again.keys().cloned());
                 if pending.is_empty() {
                     continue;
                 }
                 let Batch { changed, rescan } = std::mem::take(&mut pending);
-                let service = service.clone();
+                let worker = service.clone();
                 let scan = tokio::task::spawn_blocking(move || {
+                    let service = worker;
                     let _gate = service.hold();
                     let mut db = service.open().map_err(|e| e.to_string())?;
                     let now = kuvo_store::now_ms();
@@ -693,6 +711,7 @@ impl Service {
                         },
                     }
                 };
+                service.looked_again(&again);
                 if !matches!(result, Ok(Ok(()))) {
                     eprintln!("Couldn't fold Insights updates: {result:?}");
                 }
@@ -712,8 +731,7 @@ impl Batch {
         use kuvo_os::watch::Notice;
         match notice {
             Notice::Changed { paths } => {
-                // (SQLite's shared memory beside a transcript changes as it's read.)
-                for path in paths.iter().filter(|path| !is_shared_memory(path)) {
+                for path in &paths {
                     if let Some(id) = path.iter().next().and_then(|part| part.to_str()) {
                         self.changed.insert(id.to_owned());
                     }
@@ -730,12 +748,6 @@ impl Batch {
     fn is_empty(&self) -> bool {
         !self.rescan && self.changed.is_empty()
     }
-}
-
-fn is_shared_memory(path: &std::path::Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with("-shm"))
 }
 
 /// Keep the wire-compatible compact record and its SQL projection together.

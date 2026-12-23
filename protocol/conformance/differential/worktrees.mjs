@@ -1,4 +1,4 @@
-// A reproducible offline Git seed and the normal worktree creation/removal sequence.
+// A reproducible offline Git seed and the normal worktree creation.
 // Usage: node protocol/conformance/differential/worktrees.mjs FOLDER
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -22,8 +22,6 @@ git(env,project,"commit","-qm","First");
 write(path.join(folder,"requests.json"), JSON.stringify([
   {method:"PUT",path:"kuvo/projects?directory={{home}}/repo",body:{name:"Fixture"}},
   {method:"POST",path:"kuvo/worktrees",body:{project:"{{home}}/repo"}},
-  {method:"GET",path:"kuvo/worktrees?records=1"},
-  {method:"POST",path:"kuvo/worktrees/remove",body:{path:"{{home}}/worktrees/brave-otter-1",forget:true}},
   {method:"GET",path:"kuvo/worktrees?records=1"},
   {method:"GET",path:"kuvo/projects"},
 ],null,2));

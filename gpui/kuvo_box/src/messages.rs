@@ -205,17 +205,38 @@ impl UserMessage {
         serde_json::from_value(wake).ok()
     }
 
-    /// The proposal it answers, as its card was then (`kuvo.proposal`).
-    pub fn proposal(&self) -> Option<crate::asks::ProposalRecord> {
-        let kept = self.metadata.as_ref()?.get("kuvo")?.get("proposal")?.clone();
+    /// Your answer to a question (`kuvo.yourAnswer`): drawn as a message of yours.
+    pub fn your_answer(&self) -> Option<YourAnswer> {
+        let kept = self.metadata.as_ref()?.get("kuvo")?.get("yourAnswer")?.clone();
         serde_json::from_value(kept).ok()
     }
 
     /// Whether it's drawn as a card rather than as your words: another agent wrote it, it's the
     /// box's note of a lead's sessions' news, or it's a wake-up.
     pub fn is_letter(&self) -> bool {
+        // (Its news is for apps that don't draw your answers as yours.)
+        if self.your_answer().is_some() { return false; }
         !self.news().is_empty() || self.unread_news().is_some() || self.parts().mail.is_some() || self.wake().is_some()
     }
+}
+
+/// What you answered a question, as its box words it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct YourAnswer {
+    /// What was asked.
+    pub title: String,
+    /// What you said.
+    pub words: String,
+    /// The question again, to answer differently: none where it can't be changed (any more).
+    #[serde(default)]
+    pub change: Option<Box<crate::asks::Question>>,
+}
+
+/// A line where an agent asked something you've answered since: `answer` is that message.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AskedHere {
+    pub line: String,
+    pub answer: String,
 }
 
 /// A wake-up's message, as its box marks it: what its card shows, and the whole note.
@@ -322,6 +343,12 @@ pub struct Step {
 }
 
 impl Step {
+    /// What it asked that's answered further down (`kuvo.asked`).
+    pub fn asked(&self) -> Vec<AskedHere> {
+        let asked = self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")?.get("asked")).cloned();
+        asked.and_then(|asked| serde_json::from_value(asked).ok()).unwrap_or_default()
+    }
+
     /// The group chat its words were posted to, as its box marked them (`kuvo.posted`): a bot's
     /// answer to one of its groups. None for any other step, and from a box that marks none.
     pub fn posted(&self) -> Option<Posted> {
@@ -393,7 +420,7 @@ pub enum Content {
     /// says them for a tool that isn't the engine's own. The next page read can add a failed
     /// step's `failure`, a session it started or answered, a send's result or reply, or the
     /// scheduled time of a wake-up. See "Tool steps" in PROTOCOL.md.
-    Tool { id: String, name: String, state: Value, integration: Option<String>, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult>, reply: Option<SendReply>, wake_at: Option<i64>, cancel_summary: Option<String>, queue_number: Option<u64> },
+    Tool { id: String, name: String, state: Value, integration: Option<String>, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult>, reply: Option<SendReply>, wake_at: Option<i64>, cancel_summary: Option<String>, queue_number: Option<u64>, you_answered: Option<String>, not_done: Option<String> },
     Other { kind: String, raw: Value },
 }
 
@@ -490,6 +517,8 @@ impl<'de> Deserialize<'de> for Content {
                 reply: raw.get("sendReply").cloned().and_then(|reply| serde_json::from_value::<SendReply>(reply).ok()).filter(|reply| !reply.text.trim().is_empty()),
                 wake_at: raw.get("wakeAt").and_then(Value::as_i64).filter(|at| *at > 0),
                 cancel_summary: raw.get("cancelSummary").and_then(Value::as_str).map(str::to_owned),
+                you_answered: raw.get("youAnswered").and_then(Value::as_str).map(str::to_owned),
+                not_done: raw.get("notDone").and_then(Value::as_str).map(str::to_owned),
                 queue_number: raw.get("queueNumber").and_then(Value::as_u64)
                     .or_else(|| {
                         (matches!(raw["name"].as_str(), Some("kuvo-browser_queue_add" | "kuvo_queue_add" | "queue_add"))
@@ -552,6 +581,16 @@ impl<'de> Deserialize<'de> for Message {
 }
 
 impl Message {
+    /// The card it's the record of, as it was answered, or left unanswered (`kuvo.proposal`).
+    pub fn proposal(&self) -> Option<crate::asks::ProposalRecord> {
+        let metadata = match self {
+            Message::User(user) => user.metadata.as_ref(),
+            Message::Synthetic(note) => note.metadata.as_ref(),
+            _ => None,
+        };
+        serde_json::from_value(metadata?.get("kuvo")?.get("proposal")?.clone()).ok()
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Message::User(m) => &m.id,
@@ -1073,7 +1112,7 @@ impl Conversation {
                 *previous = name.to_owned();
             } else {
                 step.content.push(Content::Tool {
-                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), integration: None, title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None, cancel_summary: None, queue_number: None,
+                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), integration: None, title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None, cancel_summary: None, queue_number: None, you_answered: None, not_done: None,
                 });
             }
             return Applied::Changed;

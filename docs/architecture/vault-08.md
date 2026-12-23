@@ -148,9 +148,12 @@ elsewhere.
   waits for that copy before answering. One use binds the conversation to the item id, changed
   stamp and revision. Commands check the same version under the value reader's writer lock.
   When no item matches, older clients still get the `note` pointing to Give… under Waiting for You. Both answer routes refuse an item of another kind. Only a person's answer answers an ask: a call
-  that stops first is told it stopped, never that nothing was given. A bot's item request is
-  posted immediately. Its tool gets the request ID and the owner delivers the answer through
-  the same durable reply path as after a restart. Commands still wait for permission.
+  that stops first is told it stopped, never that nothing was given. A conversation's request
+  for an item is posted at once. One to use an item waits a minute, in case the person is right there;
+  then the call returns without the item, and the same call finds its own request again. Both stay
+  until answered, withdrawn or their conversation or bot is deleted, also after a restart. The owner
+  delivers a later answer to the conversation as a message; a yes is kept only in memory, for the
+  identical call, once.
 - The Backup row and the import and restore steps are offered only to the app on the same computer. A
   page from an older box keeps its older shape (Website Sign-ins, SSH Keys, Other Saved Items), which
   the app still draws.

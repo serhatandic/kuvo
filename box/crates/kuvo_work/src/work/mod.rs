@@ -52,6 +52,8 @@ enum Follow { Asks, Oversight, Changes }
 enum OpenAsk {
     Vault(kuvo_services::vault::VaultWaiting),
     Work(Value),
+    /// What an agent proposes: no work depends on it, so its notice makes no sound.
+    Offer(Value),
 }
 
 impl OpenAsk {
@@ -59,7 +61,7 @@ impl OpenAsk {
     fn key(&self) -> (&str, &str, i64) {
         match self {
             Self::Vault(ask) => (&ask.id, &ask.session, ask.at.min(i64::MAX as u64) as i64),
-            Self::Work(ask) => (
+            Self::Work(ask) | Self::Offer(ask) => (
                 ask["id"].as_str().unwrap_or_default(),
                 ask["session"].as_str().unwrap_or_default(),
                 ask["at"].as_i64().unwrap_or_default(),
@@ -101,6 +103,8 @@ pub struct Work {
     /// Calls to the computers this one's leads have sessions on, once the peers run.
     calls: std::sync::Arc<std::sync::OnceLock<kuvo_peers::remote_work::WorkHandle>>,
     group_chats: std::sync::Arc<std::sync::OnceLock<std::sync::Weak<dyn crate::group_chats::GroupChatService>>>,
+    /// This computer's settings, for its agents' tools.
+    agent_settings: std::sync::Arc<std::sync::OnceLock<kuvo_services::settings::AgentSettings>>,
     /// The Work Queue's link for the sessions its tools start, once the queue runs.
     links: std::sync::Arc<std::sync::OnceLock<crate::queue::StartLink>>,
     /// What this box told you lately (`run/notices/told.json`).
@@ -137,6 +141,7 @@ impl Work {
             added: std::sync::Arc::new(std::sync::Mutex::new(Some(added))),
             calls: std::sync::Arc::default(),
             group_chats: Default::default(),
+            agent_settings: Default::default(),
             links: std::sync::Arc::default(),
             notices,
             limits: None,
@@ -312,6 +317,14 @@ impl Work {
         }))
     }
 
+    /// What its agents offer (a skill, a setting), told the same way, without a sound.
+    pub fn follow_offers(&self) -> Option<tokio::task::JoinHandle<()>> {
+        let (proposals, _) = self.proposing.clone()?;
+        Some(tokio::spawn(self.clone().tell_open_asks(proposals.waiting(), move |_| {
+            proposals.offers().into_iter().map(OpenAsk::Offer).collect()
+        })))
+    }
+
     async fn tell_open_asks<T: Send + Sync>(
         self,
         mut waiting: tokio::sync::watch::Receiver<T>,
@@ -319,6 +332,8 @@ impl Work {
     ) {
         let work = self;
         let mut told = std::collections::BTreeMap::<String, String>::new();
+        let (soon, seldom) = (std::time::Duration::from_secs(2), std::time::Duration::from_secs(5 * 60));
+        let mut again = soon;
         loop {
             let open = read(&waiting.borrow_and_update());
             told.retain(|id, session| {
@@ -342,6 +357,13 @@ impl Work {
                 let notice = match ask {
                     OpenAsk::Vault(ask) => news.vault_notice(ask).await,
                     OpenAsk::Work(ask) => news.work_notice(ask, &work.work_asks.words(ask).0).await,
+                    OpenAsk::Offer(ask) => match &work.proposing {
+                        Some((proposals, _)) => match proposals.asks(ask["id"].as_str().unwrap_or_default()).await {
+                            Some(asks) => news.work_notice(ask, &asks).await.map(crate::notices::Notice::without_sound),
+                            None => None,
+                        },
+                        None => None,
+                    },
                 };
                 if let Some(notice) = notice
                     && matches!(work.notices.keep_at(notice, false, at, |_| None), Some(Ok(_)))
@@ -350,11 +372,12 @@ impl Work {
                 }
             }
             // At startup the restored request may precede the agent's session
-            // directory. Retry only publication, not the ask or its time.
+            // directory. Retry only publication, not the ask or its time, and ever less often: some
+            // have no notice at all.
             let untold = open.iter().any(|ask| !told.contains_key(ask.key().0));
             tokio::select! {
-                changed = waiting.changed() => if changed.is_err() { return; },
-                _ = tokio::time::sleep(std::time::Duration::from_secs(2)), if untold => {},
+                changed = waiting.changed() => if changed.is_err() { return; } else { again = soon; },
+                _ = tokio::time::sleep(again), if untold => again = (again * 2).min(seldom),
             }
         }
     }

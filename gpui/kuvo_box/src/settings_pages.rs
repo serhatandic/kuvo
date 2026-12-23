@@ -121,6 +121,9 @@ pub struct Group {
     pub note: Option<String>,
     #[serde(default, deserialize_with = "crate::accounts::readable")]
     pub rows: Vec<Row>,
+    /// With no heading of its own, still a card of its own, never part of the one before it.
+    #[serde(default)]
+    pub apart: bool,
 }
 
 /// Words on a page, after its groups.
@@ -312,6 +315,24 @@ pub struct Form {
     /// Who asked for what it adds.
     #[serde(default)]
     pub from: Option<From>,
+    /// `destructive`: it takes something away for good, so it's asked as a confirmation is.
+    #[serde(default)]
+    pub style: Option<String>,
+}
+
+impl Form {
+    pub fn destroys(&self) -> bool {
+        self.style.as_deref() == Some("destructive")
+    }
+
+    /// The choice picked in one of its fields that says what sending the form comes to then (its
+    /// button's words, its note): the form's own words are for when none does.
+    pub fn picked<'a>(&'a self, values: &serde_json::Map<String, Value>) -> Option<&'a Choice> {
+        self.fields.iter().filter(|field| field.is_shown(values)).find_map(|field| {
+            let value = values.get(&field.id).and_then(Value::as_str)?;
+            field.choices.iter().find(|choice| choice.id == value && (choice.submit.is_some() || choice.note.is_some()))
+        })
+    }
 }
 
 /// What a form's field is drawn as; one this client doesn't know is `Unknown` (its title is drawn,
@@ -377,6 +398,9 @@ pub struct Field {
     /// A `choice`'s picks of several, drawn under it while one of its choices is chosen.
     #[serde(default)]
     pub many: Option<Many>,
+    /// A `choice`'s: `rows`, each on a line of its own with what it comes to at its end.
+    #[serde(default)]
+    pub look: Option<String>,
 }
 
 impl Field {
@@ -645,6 +669,83 @@ pub struct Choice {
     /// The service it is, where it's one (a coding agent): a client draws its mark beside it.
     #[serde(default)]
     pub mark: Option<String>,
+    /// (Drawn on a line of its own.) What picking it comes to, at its end.
+    #[serde(default)]
+    pub aside: Option<String>,
+    /// Absent: it can be picked.
+    #[serde(default)]
+    pub can: Option<Can>,
+    /// (A form's.) The form's button and its note while this one is picked.
+    #[serde(default)]
+    pub submit: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl Choice {
+    pub fn can_be_picked(&self) -> bool {
+        !matches!(self.can, Some(Can::No(_)))
+    }
+}
+
+/// How what a row tells of stands: still going on, or done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum State {
+    Going,
+    Done,
+    /// (One a newer box says that this client doesn't know: nothing is drawn for it.)
+    #[serde(other)]
+    Other,
+}
+
+/// A list an `open` row opens as a page of its own, to pick several from: sent with the row's
+/// action `action` as `{"trees": [ids]}`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Picks {
+    pub title: String,
+    #[serde(default)]
+    pub line: Option<String>,
+    pub action: String,
+    /// The words before its button with none picked, and with some (`{size}`: what they take).
+    #[serde(default)]
+    pub none: String,
+    #[serde(default)]
+    pub some: String,
+    /// The button's words with none picked, and with some (`{n}`: how many).
+    pub button: String,
+    #[serde(default, rename = "buttonSome")]
+    pub button_some: String,
+    #[serde(default, deserialize_with = "crate::accounts::readable")]
+    pub items: Vec<PickItem>,
+}
+
+/// One of them.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PickItem {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub line: Option<String>,
+    /// Absent: it can be picked.
+    #[serde(default)]
+    pub can: Option<Can>,
+    #[serde(default)]
+    pub state: Option<State>,
+    /// How much it takes, in bytes: none while it isn't measured.
+    #[serde(default)]
+    pub value: Option<u64>,
+    #[serde(default)]
+    pub aside: Option<String>,
+    /// How much it takes is still being measured.
+    #[serde(default)]
+    pub measuring: bool,
+}
+
+impl PickItem {
+    pub fn can_be_picked(&self) -> bool {
+        !matches!(self.can, Some(Can::No(_)))
+    }
 }
 
 /// One of a `meter` row's windows.
@@ -670,13 +771,20 @@ pub struct Window {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Lines { pub min: usize, pub max: usize }
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Folder { pub choose: String, pub clear: String, pub prompt: String, pub message: String }
+pub struct Folder {
+    pub choose: String,
+    pub clear: String,
+    pub prompt: String,
+    pub message: String,
+    /// Its row's one button, which chooses another: the folder is then said in the row's line,
+    /// and there's no field to type it in.
+    #[serde(default)]
+    pub button: Option<String>,
+}
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Search { pub placeholder: String, pub empty: String }
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Suggestion { pub value: f64, pub title: String }
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct ConfirmBelow { pub value: f64, pub confirm: Confirm }
 
 /// One part of a `meter` row's whole (what Kuvo keeps on a computer): its name, how much, its words,
 /// and what it's made of.
@@ -708,6 +816,13 @@ impl Unit {
         if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_owned() } else { text }
     }
     pub fn display(&self, value: f64) -> String { format!("{} {}", self.number(value), self.name) }
+}
+
+/// `bytes` in words, to a tenth, as a box says a size: "5.2 GB".
+pub fn file_size(bytes: u64) -> String {
+    let unit = |step: usize| Unit { name: ["bytes", "KB", "MB", "GB", "TB"][step].into(), factor: 1000_f64.powi(step as i32), decimals: 1, rounding: Rounding::Nearest };
+    let step = (0..4).find(|step| (bytes as f64 / unit(*step).factor * 10.).round() < 10_000.).unwrap_or(4);
+    unit(step).display(bytes as f64)
 }
 
 /// A row, with its kind's fields (those of other kinds are left empty).
@@ -749,8 +864,6 @@ pub struct Row {
     pub unit: Option<Unit>,
     #[serde(default)]
     pub suggestions: Vec<Suggestion>,
-    #[serde(default, rename = "confirmBelow")]
-    pub confirm_below: Option<ConfirmBelow>,
     #[serde(default)]
     pub placeholder: Option<String>,
     #[serde(default)]
@@ -767,6 +880,14 @@ pub struct Row {
     /// A `meter`'s parts of a whole, instead of windows.
     #[serde(default, deserialize_with = "crate::accounts::readable")]
     pub parts: Vec<Part>,
+    /// What those parts are of, where they aren't all of it: the rest of its bar is free.
+    #[serde(default)]
+    pub whole: Option<f64>,
+    #[serde(default)]
+    pub state: Option<State>,
+    /// An `open` row's: the list it opens, to pick several from.
+    #[serde(default)]
+    pub pick: Option<Picks>,
     #[serde(default)]
     pub section: Option<String>,
     #[serde(default)]
@@ -803,6 +924,9 @@ pub struct Row {
     /// thing it is.
     #[serde(default)]
     pub icon: Option<String>,
+    /// Its icon by itself, in no tile.
+    #[serde(default, rename = "plainIcon")]
+    pub plain_icon: bool,
     /// The bot it's about, drawn by its face before its title.
     #[serde(default)]
     pub face: Option<Face>,
@@ -812,6 +936,9 @@ pub struct Row {
     /// Quiet words at its end, before its control.
     #[serde(default)]
     pub aside: Option<String>,
+    /// They aren't known yet: how much it takes is being measured.
+    #[serde(default)]
+    pub measuring: bool,
     /// A list's item: which of the list's filters it's under.
     #[serde(default)]
     pub filter: Option<String>,
@@ -1004,6 +1131,15 @@ impl BoxClient {
         self.get(&format!("kuvo/settings/tabs/{}", segment(tab)))
     }
 
+    /// The same, where its answer comes by itself later ([`crate::transport::Transport::later`]).
+    pub fn settings_tab_later(&self, tab: &str) -> Option<impl Future<Output = Result<Tab>> + use<>> {
+        let answer = self.later(&Request::get(format!("kuvo/settings/tabs/{}", segment(tab))))?;
+        Some(async move {
+            let answer = answer.recv().await.map_err(|_| Error::Unreachable("The connection closed.".into()))?;
+            crate::client::decode(&answer?)
+        })
+    }
+
     /// Follows a computer's Settings tab: whole as it is now, then whole again as it changes.
     pub fn follow_settings_tab(&self, tab: &str) -> Follow<Followed<Tab>> {
         let events = format!("kuvo/settings/tabs/{}/events", segment(tab));
@@ -1036,12 +1172,7 @@ impl BoxClient {
 
     /// Changes the row `row` to `value`, from the revision (`was`) it was read at.
     pub fn change_setting_at(&self, section: &str, row: &str, was: &str, value: Value) -> Result<Changed> {
-        self.change_setting_confirmed_at(section, row, was, value, false)
-    }
-
-    pub fn change_setting_confirmed_at(&self, section: &str, row: &str, was: &str, value: Value, confirmed: bool) -> Result<Changed> {
-        let mut body = json!({ "row": row, "value": value, "was": was });
-        if confirmed { body["confirmed"] = json!(true); }
+        let body = json!({ "row": row, "value": value, "was": was });
         let request = Request { method: "PATCH".into(), path: page_route(section), headers: Vec::new(), body: Some(body) };
         changed(self, &request)
     }
@@ -1237,13 +1368,11 @@ mod row_metadata_tests {
         let row: Row = serde_json::from_value(json!({
             "id":"budget", "title":"Budget", "kind":"number", "value":2000000000,
             "unit":{"name":"GB","factor":1000000000,"decimals":2,"rounding":"nearest"}, "suggestions":[{"value":1000000000,"title":"1 GB"}],
-            "confirmBelow":{"value":1500000000,"confirm":{"title":"Keep less?","body":"Old copies go.","button":"Keep"}},
             "folder":{"choose":"Choose…","clear":"Default","prompt":"Choose","message":"Choose a folder."},
             "lines":{"min":3,"max":8},"search":{"placeholder":"Find","empty":"Nothing for {query}"}
         })).unwrap();
         assert_eq!(row.unit.as_ref().unwrap().name,"GB");
         assert_eq!(row.suggestions[0].title,"1 GB");
-        assert_eq!(row.confirm_below.unwrap().confirm.body,"Old copies go.");
         assert_eq!(row.folder.unwrap().prompt,"Choose");
         assert_eq!(row.lines.unwrap().min,3);
         assert_eq!(row.search.unwrap().empty,"Nothing for {query}");

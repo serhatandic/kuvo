@@ -309,7 +309,7 @@ pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) ->
     let Ok(known) = facts(ctx).await else {
         return json!({"ready":false,"fields":[]});
     };
-    check_form(
+    let (mut answer, name) = check_form(
         &known,
         if action["id"] == "edit" {
             id.strip_prefix("skill-")
@@ -317,8 +317,11 @@ pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) ->
             None
         },
         values,
-    )
-    .0
+    );
+    if ctx.for_agent {
+        answer["saves"] = json!({"name":name});
+    }
+    answer
 }
 
 fn install(values: &Value) -> (Value, String, String) {
@@ -468,3 +471,15 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     }
     Ok(())
 }
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub(super) const MARKS: &[Marked] = &[
+    asks("skill-*", None),
+    asks("skills", Some("add")),
+    asks("skill-*", Some("edit")),
+    asks("skill-*", Some("remove")),
+    asks("trash-*", Some("restore")),
+    asks("install", Some("install")),
+    asks("places", Some("add")),
+    asks("place-*", Some("remove")),
+];

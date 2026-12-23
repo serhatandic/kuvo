@@ -650,7 +650,7 @@ impl RenderOnce for DiffView {
             let sign_color = ensure_minimum_contrast(sign_color, row_bg, if wash.is_some() { APCA_MUTED } else { APCA_FAINT });
             let plain_color = ensure_minimum_contrast(c.syntax.plain, row_bg, APCA_MUTED);
             let numbers = if self.prose {
-                div().when_some(wash, |d, wash| d.bg(wash)).w(crate::proposal::SIDE + space::S5).pl(crate::proposal::SIDE).text_color(sign_color).child(sign)
+                div().when_some(wash, |d, wash| d.bg(wash)).w(crate::ask::SIDE + space::S5).pl(crate::ask::SIDE).text_color(sign_color).child(sign)
             } else {
                 div()
                 .flex()

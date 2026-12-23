@@ -596,9 +596,9 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// The conversation put on `model` from its next turn, as a client's picker does. False
-    /// when it isn't here.
-    fn select_model<'a>(&'a self, _id: &'a str, _model: Value) -> AgentCall<'a, bool> {
+    /// The conversation put on `model` from its next turn, as a client's picker does; `said`, a line
+    /// it shows of who did. False when it isn't here.
+    fn select_model<'a>(&'a self, _id: &'a str, _model: Value, _said: Option<String>) -> AgentCall<'a, bool> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
@@ -629,9 +629,10 @@ pub trait AgentSessionSource: Send + Sync {
     }
 
     /// Deliver a waiting message at the next step where the agent supports
-    /// steering, otherwise after its turn. Never interrupt a running tool.
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, _now: bool, _retry: bool) -> AgentCall<'a, ()> {
-        self.set_delivery(id, item, false)
+    /// steering, otherwise after its turn. Never interrupt a running tool. Whether it begins a
+    /// turn: false where one is under way that goes on, true too while a stopped one still ends.
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, _retry: bool) -> AgentCall<'a, bool> {
+        Box::pin(async move { self.set_delivery(id, item, false).await.map(|()| now) })
     }
 
     /// What the box holds in the conversation's line (a Stop held them): none of them starts
@@ -648,6 +649,9 @@ pub trait AgentSessionSource: Send + Sync {
 
     /// What the agents' line asks before it goes on by itself after a turn (`LineGate`).
     fn use_line_gate(&self, _gate: LineGate) {}
+
+    /// Where each turn enters its folder before it starts, and is until it ends.
+    fn use_folders(&self, _folders: kuvo_store::folders::Folders) {}
 
     /// The answer to a line that asked: its next message goes (`goes`), or waits. False if it
     /// doesn't wait for one (any more).
@@ -705,6 +709,18 @@ pub trait AgentSessionSource: Send + Sync {
     /// Whether the conversation's transcript has this message.
     fn has_message<'a>(&'a self, _id: &'a str, _message: &'a str) -> AgentCall<'a, bool> {
         Box::pin(async { Ok(false) })
+    }
+
+    /// Keeps a line of Kuvo Code's own in the conversation without a turn for it, so its agent isn't
+    /// woken. Told again under the same `message`, it's kept once. False when it isn't here.
+    fn keep_line<'a>(
+        &'a self,
+        _id: &'a str,
+        _message: &'a str,
+        _text: String,
+        _metadata: Value,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
     /// One of Kuvo Code's marks on a row of the conversation (`metadata.kuvo.<key>`), told to its
@@ -787,6 +803,12 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Whether something the conversation left running ended, and its agent is still to go on with
+    /// it in a turn of its own.
+    fn completion_waits(&self, _id: &str) -> bool {
+        false
+    }
+
     /// Told as what any conversation left running changes.
     fn left_running_changes(&self) -> Option<watch::Receiver<u64>> {
         None
@@ -812,6 +834,7 @@ impl crate::Engine {
     pub fn with_agent_sessions(self, source: Arc<dyn AgentSessionSource>) -> Self {
         let events = source.events();
         let lines = source.line_changes();
+        source.use_folders(self.folders.clone());
         let _ = self.queues.agents.set(source.clone());
         let _ = self.agent_sessions.0.set(source.clone());
         if let Some(events) = events {

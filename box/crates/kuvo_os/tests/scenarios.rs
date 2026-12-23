@@ -493,6 +493,30 @@ fn an_exited_process_is_stale_even_before_its_parent_reaps_it() {
 
 #[cfg(unix)]
 #[test]
+fn a_child_thats_only_stopped_hasnt_exited() {
+    let mut spec = Spawn::new("/bin/sleep", Environment::new());
+    spec.args.push("600".into());
+    let mut child = spec.spawn().unwrap();
+    let id = child.identity().clone();
+    let signal = |name: &str| {
+        let sent = std::process::Command::new("/bin/kill").args([name, &id.pid.to_string()]).status().unwrap();
+        assert!(sent.success());
+    };
+    let status = || String::from_utf8(std::process::Command::new("/bin/ps").args(["-o", "stat=", "-p", &id.pid.to_string()]).output().unwrap().stdout).unwrap();
+    signal("-STOP");
+    bounded(|| status().starts_with('T'), "the child isn't stopped yet");
+    assert!(!child.has_exited().unwrap());
+    assert_eq!(id.state(), ProcessState::Live);
+    signal("-CONT");
+    bounded(|| !status().starts_with('T'), "the child doesn't go on");
+    assert!(!child.has_exited().unwrap());
+    signal("-KILL");
+    bounded(|| child.has_exited().unwrap(), "the child didn't end");
+    child.wait().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn process_group_gets_term_before_a_forced_stop() {
     let temp = scratch();
     let mut spec = Spawn::new("/bin/sh", Environment::new());

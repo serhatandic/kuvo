@@ -162,6 +162,8 @@ pub enum Command<'a> {
         app: Option<&'a OsString>,
         media: Option<&'a OsString>,
     },
+    /// Restart Kuvo on a computer whose Kuvo doesn't answer, as the app's installer asks it.
+    Restart { root: &'a OsString },
     #[cfg(target_os = "macos")]
     InstallMedia {
         source: &'a OsString,
@@ -317,6 +319,10 @@ impl<'a> Command<'a> {
             [Some("uninstall-windows"), ..] => Err(Refusal::Usage(UNINSTALL_WINDOWS_USAGE)),
             #[cfg(windows)]
             [Some("remove-app")] => Ok(Self::RemoveApp),
+            #[cfg(unix)]
+            [Some("restart"), Some(name)] if one_name(name) => Ok(Self::Restart { root: &args[1] }),
+            #[cfg(windows)]
+            [Some(FRESH_INSTALL), Some("restart"), _, Some(name)] if one_name(name) => Ok(Self::Restart { root: &args[3] }),
             #[cfg(any(target_os = "linux", windows))]
             [Some(FRESH_INSTALL), Some(verb), _, _] => Ok(Self::InstallFresh {
                 verb: match *verb {
@@ -551,6 +557,11 @@ fn rehome(args: &[OsString]) -> Result<Command<'_>, Refusal> {
     Ok(Command::Rehome { root, action })
 }
 
+/// Whether it's a folder's name alone: a home's, in the account's home folder.
+fn one_name(name: &str) -> bool {
+    std::path::Path::new(name).file_name() == Some(std::ffi::OsStr::new(name))
+}
+
 fn install_status(args: &[OsString]) -> Result<Command<'_>, Refusal> {
     let invalid = || Refusal::Usage(INSTALL_STATUS_USAGE);
     let mut words = args.iter().filter(|word| *word != "--status");
@@ -667,6 +678,10 @@ mod tests {
                 "install --status --root .kuvo-code",
                 r#"InstallStatus { root: ".kuvo-code", app: None, media: None }"#,
             ),
+            #[cfg(unix)]
+            ("restart .kuvo-code", r#"Restart { root: ".kuvo-code" }"#),
+            #[cfg(windows)]
+            ("install-windows restart release .kuvo-code", r#"Restart { root: ".kuvo-code" }"#),
         ] {
             assert_eq!(parsed(line), Ok(expected.to_owned()), "{line}");
         }
@@ -687,6 +702,8 @@ mod tests {
             "mcp extra",
             "route --other",
             "box",
+            "restart",
+            "restart a/b",
         ] {
             assert_eq!(parsed(line), Err(Refusal::Plain(USAGE.into())), "{line}");
         }

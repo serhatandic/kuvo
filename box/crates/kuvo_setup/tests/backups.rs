@@ -1580,7 +1580,7 @@ fn a_backup_taken_while_the_queue_changes_restores_it_as_it_was() {
 }
 
 #[tokio::test]
-async fn a_wipe_backup_holds_group_chats_and_peer_delivery_for_review() {
+async fn a_wipe_backup_holds_group_chats_peer_delivery_and_proposals_for_review() {
     use kuvo_setup::backup::WipeExport;
     let scratch = tempfile::tempdir().unwrap();
     let home = directory(scratch.path(), "source");
@@ -1597,14 +1597,18 @@ async fn a_wipe_backup_holds_group_chats_and_peer_delivery_for_review() {
     // A newer journal must survive backup and restore as opaque data too.
     write(&home, journal, br#"{"kuvo":2,"future":"delivery"}"#);
     write(&home, "group_chats/peer/.kuvo-write-draft", b"unpublished");
+    // (It may have been answered since: a restore never shows it as waiting again.)
+    let proposal = "run/proposals/prp_a1.json";
+    write(&home, proposal, br#"{"version":1,"id":"prp_a1","session":"ses_a","kind":"skill"}"#);
     let backup = service(&home);
     backup.export_before_wipe(&store, WipeExport {
         source: &source, id: &id, at: AT, key: &key, projects: &[], attachment_hashes: None,
     }, &authority(), || Ok(())).unwrap();
     backup.verify_for_wipe(&store, &source, &key, &id, || Ok(())).unwrap();
     let result = service(&target).restore(&store, &source, &key, &id, &authority()).unwrap();
-    assert_eq!(result.held, [format!("home/{group_chat}"), format!("home/{journal}")]);
-    for name in [group_chat, journal] {
+    let held: std::collections::BTreeSet<_> = result.held.iter().cloned().collect();
+    assert_eq!(held, [group_chat, journal, proposal].map(|name| format!("home/{name}")).into());
+    for name in [group_chat, journal, proposal] {
         assert!(!target.join(name).exists());
         assert_eq!(
             fs::read(target.join(format!("backup/recovered/{id}/home/{name}"))).unwrap(),
