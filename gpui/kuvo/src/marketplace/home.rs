@@ -768,7 +768,7 @@ impl MarketplaceView {
         let shows = || format!("market-picture-{}", slug(picture.unwrap_or_default()));
         match read {
             Some(Logo::Ready(image)) if logo => return frame.debug_selector(shows).bg(c.art.logo_plate).child(img(image).size(px(size * 0.66)).object_fit(gpui::ObjectFit::Contain)).into_any_element(),
-            Some(Logo::Ready(image)) => return frame.debug_selector(shows).child(img(image).size_full().object_fit(gpui::ObjectFit::Cover)).into_any_element(),
+            Some(Logo::Ready(image)) => return frame.debug_selector(shows).child(img(image).size_full().rounded(radius::NAV).object_fit(gpui::ObjectFit::Cover)).into_any_element(),
             // (Nothing first and then a letter would be two changes for one picture.)
             Some(Logo::Reading) => return frame.into_any_element(),
             _ => {}
@@ -834,8 +834,11 @@ impl MarketplaceView {
             .start_slot(tile)
             .description_element(line)
             .on_click(cx.listener(move |this, _, window, cx| this.open_row(&pressed, window, cx)));
+        // (The name comes first: whoever made it takes at most about a third of the row.)
+        let room = self.width.get() - SIDES * 2.;
+        let maker_room = (if self.narrow() { room } else { room.min(MAX_W) / 2. } * 0.35).min(180.);
         if let Some(by) = row.by.clone().filter(|by| !by.is_empty()) {
-            drawn = drawn.title_extra(div().max_w(px(180.)).truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(by));
+            drawn = drawn.title_extra(div().max_w(px(maker_room)).truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(by));
         }
         for part in end {
             drawn = drawn.end_slot(part);

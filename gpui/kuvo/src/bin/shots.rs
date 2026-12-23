@@ -6262,6 +6262,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.hold_settings_tabs(screen.slug.ends_with("-reading"));
             },
             "thinking-replies" => thinking_replies(&stand_in),
+            "bots-add-menu" => stand_in.bot_import(),
             _ if screen.slug.starts_with("chief-") => chief_setup(&stand_in, screen.slug),
             "tooltip-rail-dot" => stand_in.set_bot_now("bot_inbox", serde_json::json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. })),
             "tooltip-bot-mark" => stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. })),
@@ -8709,6 +8710,10 @@ fn main() -> anyhow::Result<()> {
                     cx.update_window(any, |_, window, _| window.refresh())?;
                     cx.run_until_parked();
                 }
+            }
+            // (The rows' shapes come only once a read is slow.)
+            if screen.slug == "market-loading" {
+                cx.advance_clock(std::time::Duration::from_millis(250));
             }
             // Catch the working label at the bright part of its pulse.
             if screen.slug == "group-chat-live" {

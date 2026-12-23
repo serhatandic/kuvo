@@ -385,13 +385,11 @@ impl MarketplaceView {
         let mut out = Vec::new();
         if let Some(listed) = listed {
             out.push(
-                Button::new("market-found-back", listed)
-                    .ghost()
-                    .hanging()
-                    .icon(IconName::ChevronLeft)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                div()
+                    .flex()
+                    .child(Button::new("market-found-back", listed).ghost().hanging().icon(IconName::ChevronLeft).on_click(cx.listener(|this, _, _, cx| {
                         this.close_read(cx);
-                    }))
+                    })))
                     .into_any_element(),
             );
         }
@@ -425,7 +423,7 @@ impl MarketplaceView {
         if let Some(others) = others {
             let more = others.text.clone();
             let see = Button::new("market-found-others", others.title).ghost().hanging().size(ButtonSize::Small).opens().on_click(cx.listener(move |this, _, window, cx| this.look_at(more.clone(), window, cx)));
-            facts.push(self.fact("Also there", see.into_any_element(), cx));
+            facts.push(self.fact("Also there", div().flex().child(see).into_any_element(), cx));
         }
         out.push(div().flex().flex_col().children(facts).into_any_element());
         match (&offer.text, failed, reading) {

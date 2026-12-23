@@ -184,7 +184,7 @@ enum Sheet {
 
 /// The page's widest; two columns down to this width, one below it.
 const MAX_W: f32 = 880.;
-const TWO_COLUMNS: f32 = 620.;
+const TWO_COLUMNS: f32 = 700.;
 /// The room either side of it.
 const SIDES: f32 = 48.;
 
