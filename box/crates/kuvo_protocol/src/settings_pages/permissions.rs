@@ -205,12 +205,16 @@ fn modes(whose: &str, there: &str) -> Vec<Value> {
     }).collect()
 }
 
-/// How sessions start on every computer (`mode`; none where that couldn't be read), and on those
-/// that are different.
-fn start(computers: &[Computer], mode: Option<&str>) -> Value {
+/// How sessions start on every computer (`mode`; none where that couldn't be read: `why`), and on
+/// those that are different.
+fn start(computers: &[Computer], mode: Option<&str>, why: Option<&str>) -> Value {
     let alone = computers.len() < 2;
     let Some(mode) = mode else {
-        return titled(START, "New Sessions Start In", vec![json!({ "id": START, "title": "How new sessions start couldn’t be read.", "kind": "status", "tone": "warning" })]);
+        let mut row = json!({ "id": START, "title": "How new sessions start couldn’t be read", "kind": "status", "tone": "warning" });
+        if let Some(why) = why {
+            row["line"] = why.into();
+        }
+        return titled(START, "New Sessions Start In", vec![row]);
     };
     let (whose, there) = if alone { ("", "") } else { (" on all your computers", " there") };
     let mut rows = vec![json!({ "id": START, "title": "New sessions start in", "kind": "choice", "look": "rows", "can": true,
@@ -301,7 +305,8 @@ fn rules(rules: Rules, agents: Option<&[Agent]>) -> Value {
 /// The page. `mode`: how sessions start on every computer; none where it couldn't be read.
 /// `agents`: those set up on any of the computers; none where that couldn't be read.
 pub fn page(computers: &[Computer], mode: Option<&str>, own: Rules, agents: Option<&[Agent]>) -> Value {
-    super::page(SECTION, TITLE, vec![start(computers, mode), rules(own, agents)])
+    let why = if let Rules::Unread(why) = own { Some(why) } else { None };
+    super::page(SECTION, TITLE, vec![start(computers, mode, why), rules(own, agents)])
 }
 
 /// What an agent may do on this page by itself (`marks`): each gives agents more power, or less.

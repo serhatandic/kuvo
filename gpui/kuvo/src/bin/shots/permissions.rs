@@ -40,7 +40,7 @@ const SHOTS: &[Shot] = &[
     ("different", SIZE, &[(585., 450.)]),
     ("its-menu", SIZE, &[(1058., 570.)]),
     ("add", SIZE, &[(600., 702.)]),
-    ("add-kinds", SIZE, &[(600., 702.), (760., 330.)]),
+    ("add-kinds", SIZE, &[(600., 702.), (469., 321.)]),
     ("not-saved", SIZE, &[(530., 265.)]),
 ];
 
