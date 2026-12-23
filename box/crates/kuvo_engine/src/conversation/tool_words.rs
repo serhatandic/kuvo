@@ -90,7 +90,7 @@ static REASONS: LazyLock<RegexSet> = LazyLock::new(|| {
 });
 
 /// Whether a failed step never ran, or was stopped, as its error says.
-pub(super) fn never_ran(error: &Value) -> Option<&'static str> {
+pub(super) fn refusal_or_stop(error: &Value) -> Option<&'static str> {
     let said = error.as_str().or_else(|| error["message"].as_str()).unwrap_or_default();
     match (REASONS.matches(&said.to_lowercase()).iter().next(), error["type"] == "aborted") {
         (Some(0 | 2), _) => Some("not allowed"),
