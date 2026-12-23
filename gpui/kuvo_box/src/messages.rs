@@ -814,6 +814,13 @@ pub struct Conversation {
 pub struct ReadParts(HashMap<String, (String, Parts)>);
 
 impl ReadParts {
+    /// While opening a saved page, keep only parts that still belong to that page.
+    pub(crate) fn retain_for(&mut self, messages: &[Message]) {
+        self.0.retain(|id, (text, _)| messages.iter().any(|message| {
+            matches!(message, Message::User(user) if user.id == *id && user.text == *text && !user.is_box_note() && user.kept_parts().is_none())
+        }));
+    }
+
     /// Of `messages`, yours and other agents' whose parts are still to be read from their box (none
     /// kept with them, none read yet, not the box's own notes): their ids and texts. One that ran one
     /// of the engine's commands is among them: its box keeps it as typed, by its id.

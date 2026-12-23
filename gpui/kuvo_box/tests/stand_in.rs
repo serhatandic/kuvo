@@ -365,6 +365,65 @@ fn a_conversation_on_a_computer_thats_away_opens_at_its_last_copy() {
     assert!(had[0].is_empty() && !had[1].is_empty() && had[1..].iter().all(|page| *page == had[1]), "{had:?}");
 }
 
+// The app only reaches the owner through its nearest computer. The first copy has the parts
+// of an older phone message. Later copies name the rows they have in common with it.
+#[test]
+fn a_computer_coming_back_keeps_the_parts_of_unchanged_messages() {
+    let computer = "a".repeat(43);
+    let events = format!("kuvo/peer-session/{computer}/ses_codex/events");
+    let given = std::sync::Mutex::new(kuvo_wire::page::Given::default());
+    let reads = std::sync::atomic::AtomicUsize::new(0);
+    let stand_in = StandInBox::start(move |seen| match seen.route() {
+        "kuvo/info" => Answer::json(200, mac_info(json!([current_features().as_array().unwrap().clone(), vec![json!("sessions.open")]].concat()))),
+        "kuvo/sessions/ses_codex/open" => {
+            let n = reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let away = n < 2;
+            let mut answer = json!({
+                "workingTitle": "Working…",
+                "on": { "id": computer, "name": "Mini", "away": away, "actions": ["open"] },
+                "data": [user("msg_edit", if away { PHONED } else { "Edited" }, 2.0), user("msg_phone", PHONED, 1.0)],
+                "parts": [],
+            });
+            // This row disappears from the saved page. On its return the parts lookup is
+            // unavailable, so it must fall back to its text, as any new message would.
+            if n != 1 {
+                answer["data"].as_array_mut().unwrap().push(user("msg_back", PHONED, 0.5));
+            }
+            if away {
+                answer["away"] = json!({ "computer": { "id": computer, "name": "Mini" }, "lastSeen": 1.0 });
+            } else {
+                answer["place"] = json!("agents");
+                answer["running"] = json!(false);
+            }
+            given.lock().unwrap().answer(&mut answer, "ses_codex", had_by(seen));
+            if n == 0 {
+                answer["parts"] = json!(["msg_phone", "msg_edit", "msg_back"].map(|id| json!({
+                    "id": id, "text": PHONED, "parts": { "words": "Hello", "phone": true }
+                })));
+            }
+            Answer::json(200, answer)
+        }
+        _ => Answer::json(404, json!({"message": "Not found."})),
+    });
+    let _events = stand_in.stream_for(&events);
+    let (_home, _serve, client) = this_mac(&stand_in);
+    client.connect().unwrap();
+    let _guard = guard("the conversation didn't come back");
+    let follow = client.follow_conversation("ses_codex", at_once());
+    loop {
+        let ConversationUpdate::Conversation(chat) = follow.next_blocking().unwrap() else { panic!("the conversation") };
+        if chat.away.is_some() {
+            continue;
+        }
+        let [Message::User(back), Message::User(phone), Message::User(edited)] = chat.messages.as_slice() else { panic!("the three messages") };
+        assert_eq!((phone.parts().words.as_str(), phone.parts().phone), ("Hello", true));
+        assert_eq!((edited.parts().words.as_str(), edited.parts().phone), ("Edited", false));
+        assert_eq!((back.parts().words.as_str(), back.parts().phone), (PHONED, false));
+        break;
+    }
+    assert!(pages_had(&stand_in)[1..].iter().all(|page| !page.is_empty()));
+}
+
 /// The page a read of a conversation says it has.
 fn had_by(seen: &Seen) -> &str {
     seen.path.split("since=").nth(1).unwrap_or_default().split('&').next().unwrap_or_default()

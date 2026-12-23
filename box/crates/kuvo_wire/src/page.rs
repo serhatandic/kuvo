@@ -134,18 +134,8 @@ pub fn whole(answer: &mut Value, had: Option<&Page>) -> Result<Option<Page>, Mis
         let had = had.filter(|had| since == had.name).ok_or(Missing)?;
         let data = fields.get_mut("data").and_then(Value::as_array_mut).ok_or(Missing)?;
         let had: Vec<Value> = serde_json::from_str(&had.rows).map_err(|_| Missing)?;
-        let mut left = MOST;
-        let mut rows = put_back(std::mem::take(data), &had, &mut left)?;
-        for row in &mut rows {
-            // (A row of its own has an id and a type; one that goes on from another, only these.)
-            let Some(of) = row.get("of").and_then(Value::as_u64).filter(|_| row.get("row").is_some()) else { continue };
-            let before = had.get(of as usize).and_then(|had| had["content"].as_array()).ok_or(Missing)?;
-            let mut changed = row["row"].take();
-            let content = changed["content"].as_array_mut().ok_or(Missing)?;
-            *content = put_back(std::mem::take(content), before, &mut left)?;
-            *row = changed;
-        }
-        *data = rows;
+        let mut left = MOST - 2; // The brackets around the rows.
+        *data = put_back(std::mem::take(data), &had, &mut left, Items::Rows)?;
     }
     let rows = fields.get("data").filter(|rows| rows.is_array());
     let page = named.as_ref().and_then(Value::as_str).zip(rows)
@@ -174,17 +164,23 @@ fn length(value: &Value) -> usize {
     serde_json::to_writer(&mut count, value).map_or(usize::MAX, |()| count.0)
 }
 
+enum Items {
+    Rows,
+    Blocks,
+}
+
 /// `left` is how many bytes more the page may take: counted before each is copied, as an answer
 /// may name the same long row again and again.
-fn put_back(items: Vec<Value>, had: &[Value], left: &mut usize) -> Result<Vec<Value>, Missing> {
-    let mut take = |value: &Value| -> Result<(), Missing> {
-        *left = left.checked_sub(length(value)).ok_or(Missing)?;
+fn put_back(items: Vec<Value>, had: &[Value], left: &mut usize, kind: Items) -> Result<Vec<Value>, Missing> {
+    fn take(left: &mut usize, value: &Value, first: bool) -> Result<(), Missing> {
+        let comma = usize::from(!first);
+        *left = left.checked_sub(comma).and_then(|n| n.checked_sub(length(value))).ok_or(Missing)?;
         Ok(())
-    };
+    }
     let mut whole = Vec::with_capacity(had.len() + 1);
-    for item in items {
-        match &item {
-            Value::Array(range) => {
+    for mut item in items {
+        match (&item, &kind, item["of"].as_u64()) {
+            (Value::Array(range), _, _) => {
                 let [Some(from), Some(to)] = [0, 1].map(|n| range.get(n).and_then(Value::as_u64)) else { return Err(Missing) };
                 let kept = usize::try_from(from).ok().zip(usize::try_from(to).ok())
                     .and_then(|(from, to)| had.get(from..=to))
@@ -192,12 +188,22 @@ fn put_back(items: Vec<Value>, had: &[Value], left: &mut usize) -> Result<Vec<Va
                     .filter(|kept| whole.len() + kept.len() <= had.len() + MOST_NEW)
                     .ok_or(Missing)?;
                 for row in kept {
-                    take(row)?;
+                    take(left, row, whole.is_empty())?;
                     whole.push(row.clone());
                 }
             }
+            (_, Items::Rows, Some(of)) if item.get("row").is_some() => {
+                let of = usize::try_from(of).map_err(|_| Missing)?;
+                let before = had.get(of).and_then(|row| row["content"].as_array()).ok_or(Missing)?;
+                let mut row = item["row"].take();
+                // Count the row with empty brackets, then each block as it goes back in.
+                let blocks = std::mem::take(row["content"].as_array_mut().ok_or(Missing)?);
+                take(left, &row, whole.is_empty())?;
+                row["content"] = Value::Array(put_back(blocks, before, left, Items::Blocks)?);
+                whole.push(row);
+            }
             _ => {
-                take(&item)?;
+                take(left, &item, whole.is_empty())?;
                 whole.push(item);
             }
         }
@@ -348,17 +354,39 @@ mod tests {
         assert_eq!(unlike, json!({"data": rows}));
     }
 
+    #[test]
+    fn a_changed_row_that_fits_the_page_needs_no_second_read() {
+        let mut given = Given::default();
+        let (_, had) = read(&mut given, &[step(0, &["Kept"])], None);
+        // One block kept, one new. Together they fit, but the new one wouldn't fit twice.
+        let mut answer = json!({"data": [step(0, &["Kept", &"x".repeat(MOST / 2)])]});
+        given.answer(&mut answer, "ses_one", &had.name);
+        assert_eq!(answer["data"][0]["row"]["content"][0], json!([0, 0]));
+        let page = whole(&mut answer, Some(&had)).unwrap().unwrap();
+        assert!(page.rows.len() < MOST);
+        assert_eq!(answer["data"][0]["content"][1]["text"].as_str().unwrap().len(), MOST / 2);
+
+        // The row and both blocks count, with just enough room down to the last comma.
+        let before = [step(0, &["Kept"])];
+        let row = step(0, &["Kept", "New"]);
+        let delta = changed_row(&[Row::of(&before[0])], &Row::of(&row), row.clone());
+        let mut left = length(&row);
+        assert_eq!(put_back(vec![delta.clone()], &before, &mut left, Items::Rows), Ok(vec![row.clone()]));
+        assert_eq!(left, 0);
+        assert_eq!(put_back(vec![delta], &before, &mut { length(&row) - 1 }, Items::Rows), Err(Missing));
+    }
+
     /// A few bytes can name a long row any number of times: it stops at the page's limit.
     #[test]
     fn an_answer_that_names_a_long_row_again_and_again_stops_at_the_pages_limit() {
         let long = [step(0, &[&"x".repeat(MOST / 8)])];
         let mut left = MOST;
-        assert_eq!(put_back(vec![json!([0, 0]); 7], &long, &mut left).map(|rows| rows.len()), Ok(7));
+        assert_eq!(put_back(vec![json!([0, 0]); 7], &long, &mut left, Items::Rows).map(|rows| rows.len()), Ok(7));
         assert!(left < MOST / 8);
-        assert_eq!(put_back(vec![json!([0, 0]); 8], &long, &mut { MOST }), Err(Missing));
+        assert_eq!(put_back(vec![json!([0, 0]); 8], &long, &mut { MOST }, Items::Rows), Err(Missing));
         // The blocks of its rows count towards the same.
         let block = long[0]["content"].as_array().unwrap();
-        assert_eq!(put_back(vec![json!([0, 0])], block, &mut left), Err(Missing));
+        assert_eq!(put_back(vec![json!([0, 0])], block, &mut left, Items::Blocks), Err(Missing));
     }
 
     #[test]
