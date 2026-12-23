@@ -1038,6 +1038,7 @@ pub async fn run(
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
     work.propose_bots();
+    work.propose_moves();
     let agent_settings = archives.for_agents();
     agent_settings.register(&proposals);
     work.attach_agent_settings(agent_settings.clone());
@@ -1541,6 +1542,7 @@ pub async fn run(
         )?;
     }
     agent_settings.attach(&dispatcher);
+    work.attach_routes(&dispatcher);
     if let Some(browser_tools) = browser_tools {
         browser_tools.attach(&dispatcher);
     }

@@ -107,6 +107,8 @@ pub struct Work {
     group_chats: std::sync::Arc<std::sync::OnceLock<std::sync::Weak<dyn crate::group_chats::GroupChatService>>>,
     /// This computer's settings, for its agents' tools.
     agent_settings: std::sync::Arc<std::sync::OnceLock<kuvo_services::settings::AgentSettings>>,
+    /// This computer's own routes, for what its agents' tools do as the app does.
+    routes: std::sync::Arc<std::sync::OnceLock<kuvo_server::WeakDispatcher>>,
     /// The Work Queue's link for the sessions its tools start, once the queue runs.
     links: std::sync::Arc<std::sync::OnceLock<crate::queue::StartLink>>,
     /// What this box told you lately (`run/notices/told.json`).
@@ -147,6 +149,7 @@ impl Work {
             calls: std::sync::Arc::default(),
             group_chats: Default::default(),
             agent_settings: Default::default(),
+            routes: Default::default(),
             links: std::sync::Arc::default(),
             notices,
             limits: None,

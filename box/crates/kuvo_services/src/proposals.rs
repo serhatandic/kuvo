@@ -59,6 +59,11 @@ pub trait ProposalKind: Send + Sync {
     fn view<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<View, String>>;
     /// The person said yes. A refusal is shown on the card, which stays to try again.
     fn apply<'a>(&'a self, payload: &'a Value, answer: Answer) -> Later<'a, Result<Done, Refusal>>;
+    /// What was said yes to goes on after its answer (`Done::then`): a step of it, after a restart
+    /// too. `Some`: it isn't over, so it's kept with this payload and this comes again soon.
+    fn go_on<'a>(&'a self, _payload: &'a Value) -> Later<'a, Option<Value>> {
+        Box::pin(async { None })
+    }
     /// The person takes back what was done at once (`Proposals::done_at_once`).
     fn undo<'a>(&'a self, _payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async { Err(Refusal::new(StatusCode::NOT_FOUND, NO_UNDO)) })
@@ -246,6 +251,26 @@ pub struct Done {
     pub rows: Vec<Row>,
     /// What the agent reads.
     pub told: String,
+    pub then: Then,
+}
+
+/// What comes after the answer is in its conversation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Then {
+    #[default]
+    Nothing,
+    /// It goes on: the kind follows it to its end (`ProposalKind::go_on`).
+    GoesOn,
+    /// It's only begun then, by `ProposalKind::go_on`, and nobody is woken by the answer: it takes
+    /// the conversation away.
+    Begins,
+}
+
+impl Then {
+    fn is_nothing(&self) -> bool {
+        *self == Self::Nothing
+    }
 }
 
 /// Who proposes: its conversation (the root one, for a subagent), and a bot's name.
@@ -369,6 +394,8 @@ struct Answered {
     /// Its line stays, and no agent is told: nobody answered, or none had asked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     left: bool,
+    #[serde(default, skip_serializing_if = "Then::is_nothing")]
+    then: Then,
 }
 
 struct Inner {
@@ -381,6 +408,8 @@ struct Inner {
     /// Held to change the kept records.
     writing: Mutex<()>,
     answered: Arc<Notify>,
+    /// An answer whose doing goes on has been told.
+    going: Arc<Notify>,
 }
 
 #[derive(Clone)]
@@ -396,6 +425,7 @@ impl Proposals {
             applying: Mutex::default(),
             writing: Mutex::default(),
             answered: Arc::default(),
+            going: Arc::default(),
         }));
         proposals.changed();
         proposals
@@ -425,6 +455,18 @@ impl Proposals {
                     () = answered.notified() => {},
                     () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkOfferEnd, ends.unwrap_or_default()), if ends.is_some() => {},
                     () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkLateAnswer, TELL_AGAIN), if pending => {},
+                }
+            }
+        });
+        // (On its own: a step can take a while, and no answer waits for it.)
+        let (kept, going) = (Arc::downgrade(&self.0), self.0.going.clone());
+        tokio::spawn(async move {
+            loop {
+                let Some(inner) = kept.upgrade() else { return };
+                let since = Self(inner).go_on().await;
+                tokio::select! {
+                    () = going.notified() => {},
+                    () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkLateAnswer, again_after(since.unwrap_or_default())), if since.is_some() => {},
                 }
             }
         });
@@ -591,7 +633,7 @@ impl Proposals {
             if let Some(open) = done.open { shown["open"] = json!(open); }
             record.answered = Some(Answered {
                 accepted: true, line: done.line, told: done.told, at: now_ms(),
-                card: kept_card(&record, &View { look: done.look, ..View::default() }, shown), delivered: false, left: false,
+                card: kept_card(&record, &View { look: done.look, ..View::default() }, shown), delivered: false, left: false, then: Then::Nothing,
             });
             {
                 let _writing = proposals.0.writing.lock().expect("proposals");
@@ -685,6 +727,7 @@ impl Proposals {
                 card: kept_card(&record, &view, json!({ "words": record.declined_words, "again": "Show Again" })),
                 delivered: false,
                 left: false,
+                then: Then::Nothing,
             }
         } else {
             let kind = self.kind(&record.kind).ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, UNREAD))?;
@@ -714,6 +757,8 @@ impl Proposals {
             let base = view.base.clone();
             let keep = Keep { proposals: self.clone(), id: record.id.clone(), revision: record.revision.clone() };
             let done = kind.apply(&record.payload, Answer { session: record.session.clone(), picked, edited, base, request, keep }).await.inspect_err(|_| self.changed())?;
+            // (As the kind kept it meanwhile (`Keep::payload`): what goes on is followed by that.)
+            if let Some(now) = self.open().into_iter().find(|now| now.id == record.id) { record.payload = now.payload; }
             let mut shown = json!({ "words": done.words });
             if let Some(open) = done.open { shown["open"] = json!(open); }
             if let Some(title) = done.title { record.title = title; }
@@ -721,7 +766,7 @@ impl Proposals {
                 view = View { line: done.brief.or(view.line), look: view.look, rows: done.rows, ..View::default() };
             }
             let card = kept_card(&record, &view, shown);
-            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered: false, left }
+            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered: false, left, then: done.then }
         };
         record.answered = Some(answered);
         {
@@ -778,7 +823,7 @@ impl Proposals {
             }
             let line = format!("{}: {}, no answer in 3 days.", record.title, record.declined_words.to_lowercase());
             let card = kept_card(&record, &view, json!({ "words": format!("{}: no answer in 3 days", record.declined_words), "again": "Show Again" }));
-            record.answered = Some(Answered { accepted: false, told: line.clone(), line, at: now, card, delivered: false, left: true });
+            record.answered = Some(Answered { accepted: false, told: line.clone(), line, at: now, card, delivered: false, left: true, then: Then::Nothing });
             if let Err(error) = self.write(&record) {
                 eprintln!("A proposal nobody answered couldn't be ended: {error}");
             }
@@ -906,7 +951,7 @@ impl Proposals {
                     card: Some(&answered.card),
                     group: record.group.as_deref(),
                 };
-                told = if answered.left { wake.keep_unanswered(answer).await.is_ok() } else { wake.tell_answer(answer).await.is_ok() };
+                told = if answered.left || answered.then == Then::Begins { wake.keep_unanswered(answer).await.is_ok() } else { wake.tell_answer(answer).await.is_ok() };
             }
             let _writing = self.0.writing.lock().expect("proposals");
             // (Opened again meanwhile: it waits on the person, not on this. Or gone with its
@@ -914,22 +959,54 @@ impl Proposals {
             if !self.kept().iter().any(|now| now.id == record.id && now.revision == record.revision) {
                 continue;
             }
-            let keep_for = if !told { TELL_FOR } else if answered.accepted { 0 } else { REOPEN_FOR };
+            let goes_on = told && !answered.then.is_nothing();
+            let keep_for = if !told { TELL_FOR } else if goes_on { i64::MAX } else if answered.accepted { 0 } else { REOPEN_FOR };
             if age >= keep_for {
                 self.remove(&record.id);
             } else if told && !answered.delivered {
                 record.answered = Some(Answered { delivered: true, ..answered });
                 let _ = self.write(&record);
+                if goes_on { self.0.going.notify_one(); }
             }
             pending |= !told && age < TELL_FOR;
         }
         pending
+    }
+
+    /// A step of each thing that goes on after its answer, dropped once it's over. How long ago the
+    /// latest of those left was answered.
+    async fn go_on(&self) -> Option<i64> {
+        let mut latest = None;
+        for mut record in self.kept() {
+            let Some(answered) = record.answered.as_ref().filter(|answered| answered.delivered && !answered.then.is_nothing()) else { continue };
+            let age = now_ms() - answered.at;
+            // (Its kind isn't there yet as Kuvo starts.)
+            let left = match self.kind(&record.kind) {
+                Some(kind) => kind.go_on(&record.payload).await,
+                None => Some(record.payload.clone()),
+            }.filter(|_| age < TELL_FOR);
+            let _writing = self.0.writing.lock().expect("proposals");
+            // (Gone with its conversation meanwhile.)
+            if !self.kept().iter().any(|now| now.id == record.id) { continue; }
+            let Some(payload) = left else { self.remove(&record.id); continue };
+            latest = Some(latest.map_or(age, |latest: i64| latest.min(age)));
+            if payload != record.payload {
+                record.payload = payload;
+                if let Err(error) = self.write(&record) { eprintln!("What goes on after an answer couldn't be kept: {error}"); }
+            }
+        }
+        latest
     }
 }
 
 const ANSWERED_SINCE: &str = "The user answered the one before while this was being made, so it wasn't put in its place. Go by their answer: it comes as a message, or its card says what's left to do.";
 
 const UNREAD: &str = "Kuvo can't show this yet. It appears here once Kuvo has finished starting on this computer.";
+
+/// When what goes on after an answer is looked at again: soon at first, then less and less often.
+fn again_after(age: i64) -> Duration {
+    Duration::from_millis(u64::try_from(age / 10).unwrap_or_default()).clamp(TELL_AGAIN, Duration::from_secs(60))
+}
 
 /// When an open one ends by itself.
 fn ends_at(record: &Record) -> i64 {
