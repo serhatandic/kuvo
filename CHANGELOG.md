@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A bot’s face now shows only what the bot itself is doing. While only its sessions work, it rests, and “1 at work” with the green dot says so. A session that needs you still shows on its bot.
 - A dash, accented letter or emoji near a colon no longer stops a Codex reply. If Kuvo stops reading a reply, your next message can continue the same conversation.
 - If Kuvo restarts as Codex accepts an answer, the question and your answer stay together in the conversation.
 - Agents now know whether you’re at one of your computers, away since when, or that Kuvo can’t tell. While you’re away they carry on with what doesn’t need you and collect their questions. An agent can also ask to be woken once when you’re back, shown among its wake-ups as “When you’re back”. Kuvo looks only at when a computer was last used and whether it’s locked, never at which app you use or what for, and that stays between your own computers.

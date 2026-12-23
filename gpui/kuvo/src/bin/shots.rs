@@ -2165,6 +2165,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "calm-bots-compact", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "calm-reply", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "bots-sidebar-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    // Bots whose sessions work while they rest, and one whose session needs you: wide, and folded to faces.
+    Screen { slug: "bots-resting-sessions-work", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
+    Screen { slug: "bots-resting-sessions-work-compact", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
     Screen { slug: "bots-sessions-unreachable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     // A bot on studio-mini, off for three hours: when it was last seen.
     Screen { slug: "bots-computer-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
@@ -6699,7 +6702,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1318);
+    assert_eq!(screens(&[]).count(), 1320);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -6780,7 +6783,7 @@ fn main() -> anyhow::Result<()> {
                     "sidebar-wide" => 420.,
                     "sidebar-narrow-sessions" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
-                    "sidebar-narrow-bots" | "bots-compact-states" | "calm-bots-compact" | "sidebar-search-results" | "sidebar-search-empty" => kuvo::sidebar::COMPACT_WIDTH,
+                    "sidebar-narrow-bots" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" | "sidebar-search-results" | "sidebar-search-empty" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
                 change(Change::SidebarWidth(width), cx);
@@ -8073,6 +8076,14 @@ fn main() -> anyhow::Result<()> {
                     { "type": "tool", "id": "calm_t2", "name": "shell", "state": { "status": "completed", "input": { "command": "cargo bench export" }, "content": [] } },
                     { "type": "text", "text": "The export reads every order twice. The second read isn’t needed, and removing it takes the export from 41 to 6 seconds.\n\n# What’s slow\n\nEach page asks for its orders, then `totals.rs` asks for the same orders again to add them up. With 80 pages that’s 160 reads.\n\n## The fix\n\n1. Add up the totals while the pages are read.\n2. Keep the old path for exports already running.\n3. Delete it next release.\n\n### What I checked\n\nTotals match on all 212 past exports. **One rounding difference** of 0.01 was already there." }
                 ] }));
+            },
+            "bots-resting-sessions-work" | "bots-resting-sessions-work-compact" => {
+                use serde_json::json;
+                // (Mira's session thinks, Release Captain's asks, and Inbox Keeper thinks itself.)
+                stand_in.set_bot_now("bot_mira", json!({ "working": 1, "asking": 0, "thinking": 1, "state": "idle", "since": NOW - 90_000. }));
+                stand_in.set_bot_now("bot_inbox", json!({ "working": 1, "asking": 0, "thinking": 1, "state": "thinking", "since": NOW - 90_000. }));
+                stand_in.set_bot_now("bot_release", json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 60_000. }));
+                stand_in.set_bot_now("bot_docs", json!({ "working": 0, "asking": 0, "state": "idle", "finished": NOW - 3_600_000., "since": NOW - 3_600_000. }));
             },
             "bots-sidebar-states" | "bots-compact-states" => {
                 use serde_json::json;

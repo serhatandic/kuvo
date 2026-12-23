@@ -1,13 +1,14 @@
 {
  "about": [
   "Which state a bot is in (PROTOCOL.md, \"What a bot is doing now\", `bots.state`): the box's rule in box/crates/kuvo_work/src/bots/now.rs,",
-  "whose tests hold it to these. `counts` is what its sessions come to (at work, waiting on you, thinking, blocked, and `unseen`, when the",
-  "newest turn you haven't read ended); or, in its place, `sessions` (the bot's sessions' facts, as the session list says them) and `seen`",
+  "whose tests hold it to these. The state is the bot's own work, never its sessions': those are only counted (`working`), and change its state",
+  "just where one waits on you. `counts` is what its sessions come to (at work, waiting on you, thinking, blocked, `own`, what its own",
+  "conversation's turn does: `working` or `thinking`, and `unseen`, when the newest turn you haven't read ended); or, in its place, `sessions` (the bot's sessions' facts, as the session list says them) and `seen`",
   "(when you last saw each bot, ms, `POST kuvo/bots/<id>/seen`), which `counts` makes them from for `bot`: a turn that ended then or before",
   "isn't unseen. Only the bot's own conversation (`kind` bot) blocks it, where its last turn stopped and it isn't running: a session it",
   "started that stopped is no news of the bot's (its own row says it, #5749), and a retry under way is at work. `rest` is its `paused` and next wake-up (`wakes`,",
   "seconds), `at` now (ms) and `before` what the box last said of it. `expect.now` is its `now` in `kuvo/bots`: the first state that holds of",
-  "needsYou, thinking (every one at work thinks), working, blocked, done, asleep (paused, or its next wake-up more than 12 hours away) and",
+  "needsYou, thinking and working (its own turn), blocked (with nothing at work), done, asleep (paused, or its next wake-up more than 12 hours away) and",
   "idle, and since when (`at` for a state new since `before`, `before`'s for the same, and for done when the turn ended). `expect.turns`:",
   "when its state changes with nothing else changing (its next wake-up comes within 12 hours, ms), else null. A client adds `offline`",
   "itself; it works none of this out."
@@ -42,6 +43,95 @@
    }
   },
   {
+   "name": "only a session it started thinks: the bot rests, one at work",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_ada": {"kind": "bot", "bot": "bot_ada", "updated": 900, "atWork": false},
+    "ses_work": {"kind": "project", "bot": "bot_ada", "running": true, "atWork": true, "thinking": true}
+   },
+   "seen": {},
+   "rest": {},
+   "at": 1000,
+   "before": {"state": "idle", "since": 950},
+   "expect": {
+    "now": {"working": 1, "asking": 0, "thinking": 1, "state": "idle", "since": 950},
+    "turns": null
+   }
+  },
+  {
+   "name": "only a subagent of its conversation still works: the bot rests",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_ada": {"kind": "bot", "bot": "bot_ada", "running": true, "atWork": true, "childOnly": true}
+   },
+   "seen": {},
+   "rest": {},
+   "at": 1000,
+   "expect": {
+    "now": {"working": 1, "asking": 0, "state": "idle", "since": 1000},
+    "turns": null
+   }
+  },
+  {
+   "name": "the bot thinks while a session it started runs a tool: thinking",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_ada": {"kind": "bot", "bot": "bot_ada", "running": true, "atWork": true, "thinking": true},
+    "ses_work": {"kind": "project", "bot": "bot_ada", "running": true, "atWork": true}
+   },
+   "seen": {},
+   "rest": {},
+   "at": 1000,
+   "expect": {
+    "now": {"working": 2, "asking": 0, "thinking": 1, "state": "thinking", "since": 1000},
+    "turns": null
+   }
+  },
+  {
+   "name": "a session it started waits on you: needs you, whatever the bot does",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_ada": {"kind": "bot", "bot": "bot_ada", "updated": 900, "atWork": false},
+    "ses_work": {"kind": "project", "bot": "bot_ada", "running": true, "atWork": true, "asked": 950}
+   },
+   "seen": {},
+   "rest": {},
+   "at": 1000,
+   "expect": {
+    "now": {"working": 0, "asking": 1, "state": "needsYou", "since": 1000},
+    "turns": null
+   }
+  },
+  {
+   "name": "its own turn ended while a session it started goes on: done, as with nothing at work",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_ada": {"kind": "bot", "bot": "bot_ada", "updated": 900, "unread": 900, "atWork": false},
+    "ses_work": {"kind": "project", "bot": "bot_ada", "running": true, "atWork": true}
+   },
+   "seen": {},
+   "rest": {},
+   "at": 1000,
+   "expect": {
+    "now": {"working": 1, "asking": 0, "state": "done", "since": 900},
+    "turns": null
+   }
+  },
+  {
+   "name": "paused with a session it started at work: asleep",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_work": {"kind": "project", "bot": "bot_ada", "running": true, "atWork": true}
+   },
+   "seen": {},
+   "rest": {"paused": true},
+   "at": 1000,
+   "expect": {
+    "now": {"working": 1, "asking": 0, "state": "asleep", "since": 1000},
+    "turns": null
+   }
+  },
+  {
    "name": "nothing at work, waiting, blocked or unread, no wake-up: idle",
    "counts": {
     "working": 0,
@@ -64,6 +154,7 @@
   {
    "name": "one waiting on you comes first, whatever else its sessions do",
    "counts": {
+    "own": "thinking",
     "working": 2,
     "asking": 1,
     "thinking": 2,
@@ -91,6 +182,7 @@
   {
    "name": "at work comes before blocked",
    "counts": {
+    "own": "thinking",
     "working": 2,
     "asking": 0,
     "thinking": 2,
@@ -141,8 +233,9 @@
    }
   },
   {
-   "name": "every one at work thinking: thinking",
+   "name": "the bot itself thinking: thinking",
    "counts": {
+    "own": "thinking",
     "working": 2,
     "asking": 0,
     "thinking": 2
@@ -163,8 +256,9 @@
    }
   },
   {
-   "name": "one of two at work thinking: working",
+   "name": "the bot itself at work beside a session that thinks: working",
    "counts": {
+    "own": "working",
     "working": 2,
     "asking": 0,
     "thinking": 1
@@ -187,6 +281,7 @@
   {
    "name": "at work comes before a turn you haven't read",
    "counts": {
+    "own": "working",
     "working": 1,
     "asking": 0,
     "unseen": 950
@@ -387,6 +482,7 @@
   {
    "name": "at work with its next wake-up far off: working",
    "counts": {
+    "own": "working",
     "working": 1,
     "asking": 0
    },
@@ -408,6 +504,7 @@
   {
    "name": "thinking while paused: thinking",
    "counts": {
+    "own": "thinking",
     "working": 1,
     "asking": 0,
     "thinking": 1
@@ -430,6 +527,7 @@
   {
    "name": "the same state as before: since then",
    "counts": {
+    "own": "working",
     "working": 1,
     "asking": 0
    },
@@ -454,6 +552,7 @@
   {
    "name": "another state than before: since now",
    "counts": {
+    "own": "working",
     "working": 1,
     "asking": 0
    },
@@ -776,7 +875,7 @@
    }
   },
   {
-   "name": "its own conversation stopped while a session it started is at work: working",
+   "name": "its own conversation stopped while a session it started is at work: not blocked, the bot rests",
    "bot": "bot_ada",
    "sessions": {
     "ses_conv": {
@@ -811,7 +910,7 @@
      "asking": 0,
      "blocked": 1,
      "blockedBy": "error",
-     "state": "working",
+     "state": "idle",
      "since": 1800000000000
     },
     "turns": null
@@ -851,7 +950,7 @@
    }
   },
   {
-   "name": "a stop you've seen in a session still at work on what it left running: working, not blocked",
+   "name": "a stop you've seen in a session still at work on what it left running: the bot rests, not blocked",
    "bot": "bot_ada",
    "sessions": {
     "ses_work": {
@@ -877,7 +976,7 @@
     "now": {
      "working": 1,
      "asking": 0,
-     "state": "working",
+     "state": "idle",
      "since": 1800000000000
     },
     "turns": null
