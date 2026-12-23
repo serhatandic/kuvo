@@ -228,6 +228,12 @@ impl BotEngine {
         source.left_running(session).await.ok().flatten()
     }
 
+    /// Whether something the conversation left running ended, and its agent is still to go on with
+    /// it in a turn of its own.
+    pub fn completion_waits(&self, session: &str) -> bool {
+        self.engine.agent_sessions.get().is_some_and(|source| source.completion_waits(session))
+    }
+
     /// Told as what any of their conversations left running changes.
     pub fn left_running_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         self.engine.agent_sessions.get()?.left_running_changes()

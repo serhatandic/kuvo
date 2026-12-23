@@ -1,5 +1,6 @@
 //! A conversation hears of the sessions it started (PROTOCOL.md, "Work"): as one finishes what it
-//! asked of it (once for each request, `turns::Request`), fails or asks for something, the box
+//! asked of it (`turns::Request`: at its first turn's end, with what still runs, and once more as
+//! nothing does), fails or asks for something, the box
 //! writes to it, as a wake-up does, so it never checks on them. Those
 //! that come close together go as one message, kept in `run/work/wakes.json` until they're sent,
 //! so none is lost to the box starting again; `run/work/told.json` says what each starter was
@@ -7,6 +8,7 @@
 
 pub mod background;
 mod catchup;
+mod due;
 mod held;
 mod led;
 pub mod lines;
@@ -37,6 +39,7 @@ use super::{
     unanswering::{ModelRef, error_of, hold_words},
 };
 use lines::{STOPPED_OPENING, wake_line_shown, wake_text};
+use due::Due;
 use told::{AskLine, ENGINE, Folded, Kept, Note, Tried, Unread, Waiting, now};
 use turns::{BeganBy, LastReply};
 
@@ -160,6 +163,12 @@ struct Inner {
     settling: Mutex<HashSet<String>>,
     // A session's finish looked at one look at a time, each after the one before.
     finishing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    // Requests told of and still to finish: those a later look at is set for, and since when
+    // nothing of what they left running goes on.
+    watching: Mutex<HashMap<String, tokio::time::Instant>>,
+    over_since: Mutex<HashMap<String, tokio::time::Instant>>,
+    changing: AtomicBool,
+    started: tokio::time::Instant,
     // A bot's sessions nobody is told of, shown to their bot once what they left running is over.
     // Whether what happened while the box was down has been looked at: until then, what it hears
     // doesn't move when it last heard of everything.
@@ -209,6 +218,10 @@ impl Watcher {
             looking: Mutex::default(),
             settling: Mutex::default(),
             finishing: Mutex::default(),
+            watching: Mutex::default(),
+            over_since: Mutex::default(),
+            changing: AtomicBool::new(false),
+            started: tokio::time::Instant::now(),
             caught: AtomicBool::new(false),
             over: AtomicBool::new(false),
             stopped: tokio_util::sync::CancellationToken::new(),
@@ -230,6 +243,7 @@ impl Watcher {
         let engine = self.work().list.engine().clone();
         // (What the coding agents' conversations do, in the engine's words.)
         let mut events = engine.agent_events();
+        let mut left_running = engine.work_engine().left_running_changes();
         tokio::spawn(async move {
             let _over = Over(self.inner.clone());
             let before = self.kept().told().await;
@@ -259,6 +273,16 @@ impl Watcher {
                     starter = added.recv() => match starter {
                         Some(starter) => self.soon(&starter, GATHER),
                         None => return,
+                    },
+                    // (What one left running may end with no turn after it.)
+                    changed = async {
+                        match &mut left_running {
+                            Some(changes) => changes.changed().await,
+                            None => std::future::pending().await,
+                        }
+                    } => match changed {
+                        Ok(()) => self.left_running_changed(),
+                        Err(_) => left_running = None,
                     },
                     event = async {
                         match &mut events {
@@ -866,8 +890,9 @@ impl Watcher {
         }
     }
 
-    /// A turn of a session someone started ended well. Its starter hears once for each request of
-    /// theirs (`turns::Request`), with the report and what still runs when the turn ends.
+    /// A turn of a session someone started ended well. Its starter hears of each request of theirs
+    /// (`turns::Request`) as its first turn ends, with what still runs then, and once more, with
+    /// all it said since, at the first end with nothing left running (`due`).
     async fn finish(
         &self,
         engine: &BotEngine,
@@ -987,11 +1012,9 @@ impl Watcher {
             return false;
         }
         self.kept().let_go_of(id).await;
-        let running = background::Running::left_by(engine, id)
-            .await
-            .map(|work| work.words())
-            .unwrap_or_default();
-        let line = self.work().finished_line(session, earlier.report(), &running);
+        let running = background::Running::left_by(engine, id).await.map(|work| work.words());
+        let line = self.work().finished_line(session, earlier.report(), running.as_deref().unwrap_or_default());
+        let open = running.is_some().then(|| earlier.open(&was, false));
         self.tell(starter, line, false).await;
         if let Some(bot) = works_for(session) {
             self.work().records.note_oversight(bot, id, "finished");
@@ -1002,7 +1025,7 @@ impl Watcher {
                 at: Some(now()),
                 // (A finish told: a failure after it is news again.)
                 failure: Some(String::new()),
-                ..Note::answering(Some(*earlier))
+                ..Note::told_of(Some(*earlier), open)
             },
         ).await;
         true
@@ -1047,7 +1070,7 @@ impl Watcher {
         let unread_long = last.is_none()
             && waited
                 .as_ref()
-                .is_some_and(|waited| now().saturating_sub(waited.at) > UNREAD_MOST);
+                .is_some_and(|waited| was.open.is_none() && now().saturating_sub(waited.at) > UNREAD_MOST);
         let under_way = last.as_ref().is_some_and(|last| last.under_way)
             || request.as_ref().is_some_and(|request| !request.ended);
         if (last.is_none() && !unread_long) || (under_way && (request.is_some() || waited.is_some())) {
@@ -1071,37 +1094,66 @@ impl Watcher {
         if request.is_none() && waited.is_none() {
             return self.note_told(id, only(reply)).await;
         }
-        // A turn the user had with it is theirs: nothing to tell, unless a finish of the request
-        // is still pending. That one keeps its own report.
-        let yours = last
-            .as_ref()
-            .is_some_and(|last| last.began.kind == BeganBy::You);
-        if yours && waited.is_none() {
-            return self.note_told(id, only(reply)).await;
-        }
         let (asked, order) = match (&waited, &request) {
             (Some(waited), _) => (waited.asked, waited.asked_order.clone()),
             (None, Some(request)) => (request.at, request.order.clone()),
             (None, None) => (None, None),
         };
-        // A scheduled continuation is part of the request. Commands and helpers are
-        // reported alongside the reply, even if they never end.
+        // A scheduled continuation is part of the request.
+        let since = waited.as_ref().map_or(now(), |waited| waited.at);
         if !unread_long && self.own_wake_holds(id, asked).await {
-            let since = waited.as_ref().map_or(now(), |waited| waited.at);
             return self.wait_for(id, since, asked, order).await;
         }
+        let running = background::Running::left_by(engine, id).await;
+        // Something it left running ended as its turn did: what it says of that is still to come.
+        if running.is_none()
+            && !unread_long
+            && engine.completion_waits(id)
+            && now().saturating_sub(since) < UNREAD_MOST
+        {
+            return self.wait_for(id, since, asked, order).await;
+        }
+        let open = was.open.as_ref();
+        // A turn the user had with it is theirs: it's told of only as the request's end.
+        let yours = last
+            .as_ref()
+            .is_some_and(|last| last.began.kind == BeganBy::You);
+        if let Some(request) = &request {
+            match self.due(engine, id, request, open, running.as_ref(), yours).await {
+                Due::Now => {}
+                Due::At(at) => {
+                    let after = Duration::from_millis(at.saturating_sub(now()));
+                    match open {
+                        Some(_) => {
+                            self.kept().let_go_of(id).await;
+                            self.look_at_open(id, after);
+                        }
+                        None => self.wait_for(id, since, asked, order).await,
+                    }
+                    return self.note_told(id, only(reply)).await;
+                }
+                Due::Never => {
+                    let answered = Note { reply, ..Note::answering(Some(request.clone())) };
+                    return self.note_told(id, answered).await;
+                }
+            }
+        }
         self.kept().let_go_of(id).await;
-        let running = background::Running::left_by(engine, id)
-            .await
-            .map(|work| work.words())
-            .unwrap_or_default();
+        self.inner.over_since.lock().expect("over since").remove(id);
+        let words = running.as_ref().map(|work| work.words()).unwrap_or_default();
         let report = match &request {
-            Some(request) => request.report(),
+            Some(request) => request
+                .report()
+                .or_else(|| open.and_then(|open| open.upto.as_ref()).map(|_| due::NOTHING_MORE.to_owned())),
             None => last
                 .as_ref()
                 .and_then(|last| turns::final_message(turns::latest_turn(&last.whole))),
         };
-        let line = self.work().finished_line(session, report, &running);
+        let line = self.work().finished_line(session, report, &words);
+        let open = request
+            .as_ref()
+            .filter(|_| running.is_some())
+            .map(|request| request.open(&was, false));
         // (Its starter hears of it only this way: send_message doesn't reach it.)
         self.tell(starter, line, false).await;
         // One of a bot's sessions done: for clients to show it seeing that, once, as it's told.
@@ -1114,7 +1166,7 @@ impl Watcher {
                 reply,
                 at: Some(now()),
                 failure: Some(String::new()),
-                ..Note::answering(request)
+                ..Note::told_of(request, open)
             },
         ).await;
     }
@@ -1168,7 +1220,7 @@ impl Watcher {
             return self.note_told(id, noted(reply, turn)).await;
         }
         // The same failure again, in a turn no one asked for (a timer's), or at the same limit
-        // whoever asked (tried again at it, #5748): told once. What it was asked is answered by it.
+        // whoever asked (tried again at it, #5748): told once.
         let resume = engine.limit_resume(id, error).await;
         // (Nothing to say yet: what it was asked is still being worked on.)
         if matches!(resume, Some(kuvo_engine::LimitResume::WentOn)) {
@@ -1192,8 +1244,8 @@ impl Watcher {
             if resume.is_some() {
                 return self.note_told(id, noted(reply, turn)).await;
             }
-            let request = self.request_now(engine, id, starter, last).await;
-            return self.note_told(id, Note { reply, turn, ..Note::answering(request) }).await;
+            let open = self.open_after_failure(engine, id, starter, last).await;
+            return self.note_told(id, Note { open, ..noted(reply, turn) }).await;
         }
         // (A request of the starter's before the one that failed, done before it began: its own
         // report first.)
@@ -1206,32 +1258,33 @@ impl Watcher {
             // Neither a request ID nor a finish time: even a first request stays unanswered.
             return self.note_told(id, Note { failure: Some(failure), ..noted(reply, turn) }).await;
         }
-        // (Its failure answers the request it worked on: what it does by itself after that isn't
-        // told as its finish.)
-        let request = self.request_now(engine, id, starter, last).await;
+        // (Its failure doesn't answer the request it worked on: once it goes on, whoever set it
+        // going, that's finished with its report.)
+        let open = self.open_after_failure(engine, id, starter, last).await;
         self.note_told(
             id,
             Note {
-                reply,
                 at: Some(at),
-                turn,
                 failure: Some(failure),
-                ..Note::answering(request)
+                open,
+                ..noted(reply, turn)
             },
         ).await;
     }
 
-    /// The id of the request of `starter`'s that `session` works on now, as its conversation
-    /// `last` says: what a failure or a stop told of it answers.
-    pub(super) async fn request_now(
+    /// The request of `starter`'s that `session` works on now, as its conversation `last` says,
+    /// still to finish though its turn failed; none for one answered already.
+    async fn open_after_failure(
         &self,
         engine: &BotEngine,
         session: &str,
         starter: &str,
         last: Option<&LastReply>,
-    ) -> Option<turns::Request> {
+    ) -> Option<told::Open> {
         let was = self.kept().session_told(session).await;
-        turns::request_of(engine, session, starter, last?, &was).await
+        let request = turns::request_of(engine, session, starter, last?, &was).await?;
+        let answered = request.reopened.is_none() && was.answered(&request.id, request.at, false);
+        (!answered).then(|| request.open(&was, true))
     }
 
     /// A failed session's line: why, in its engine's words (the event's own, else read from its

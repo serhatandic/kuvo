@@ -154,8 +154,8 @@ impl Work {
     }
 
     /// Who's to hear that the user stopped `data`: its starter, when it follows its finishes and
-    /// still waits on it (a turn under way, a usage limit, its finish held or not sent yet, a wake-up
-    /// of its own, or a question); none for one stopped already and not set going since. `known`:
+    /// still waits on it (a turn under way, a usage limit, its finish held, not sent yet or still to
+    /// come after an earlier report, a wake-up of its own, or a question); none for one stopped already and not set going since. `known`:
     /// what it has going, as found already. Asked before it's stopped.
     async fn lead_waiting_on(
         &self,
@@ -173,7 +173,8 @@ impl Work {
             return None;
         }
         let told = kept.told().await.unwrap_or_default();
-        let held = [&told["waiting"][id], &told["held"][id]]
+        // (Told of, and still to finish: its final report is waited on.)
+        let held = [&told["waiting"][id], &told["held"][id], &told["sessions"][id]["open"]]
             .iter()
             .any(|kept| super::truthy(kept));
         let address = format!("(address {id})");

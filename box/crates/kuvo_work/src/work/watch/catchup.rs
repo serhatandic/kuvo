@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::{
     Watcher,
+    due::AFTER_START,
     held::{AGAIN, FIRST_LOOK},
     is_archived, started_by,
     told::{ENGINE, Note, heard_of, now},
@@ -133,6 +134,10 @@ impl Watcher {
                 if waited.from == ENGINE {
                     self.look_while_waiting(&id, FIRST_LOOK);
                 }
+            }
+            // (What a request told of left running may have ended meanwhile.)
+            for id in self.kept().all_open().await {
+                self.look_at_open(&id, AFTER_START);
             }
             if caught || self.inner.over() {
                 break;

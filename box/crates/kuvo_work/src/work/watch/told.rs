@@ -108,6 +108,28 @@ pub struct SessionTold {
     pub request_at: Option<u64>,
     #[serde(default, rename = "requestTold", skip_serializing_if = "Option::is_none")]
     pub request_told: Option<u64>,
+    /// The request that was told of and is still to finish: what it left running goes on, or its
+    /// turn failed. None once its final report, or a stop, answered it. (An older box drops it and
+    /// takes the request for one not told of yet; a request one marked answered while its work went
+    /// on stays answered.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<Open>,
+}
+
+/// A request its starter heard of that isn't finished (`SessionTold::open`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Open {
+    /// The newest of the starter's messages it was told of with (its id), and when the first one
+    /// not answered yet was written.
+    pub request: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    /// The turn's end the last report went up to: what's said after it is still to be sent. None
+    /// while only a failure was told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upto: Option<String>,
+    /// When the last report was sent, or the first failure.
+    pub at: u64,
 }
 
 impl SessionTold {
@@ -122,6 +144,10 @@ impl SessionTold {
     /// request was written answered it, unless one waits now.
     /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn answered(&self, request: &str, asked: Option<u64>, held: bool) -> bool {
+        // (While one told of is still to finish, when it was told says nothing of another.)
+        if let Some(open) = &self.open {
+            return open.request != request && self.request.as_deref() == Some(request);
+        }
         match &self.request {
             Some(told) => told == request,
             None => {
@@ -145,9 +171,19 @@ pub struct Note {
     pub request: Option<String>,
     pub reopened: Option<String>,
     pub request_at: Option<u64>,
+    /// Its request told of, and still to finish.
+    pub open: Option<Open>,
 }
 
 impl Note {
+    /// What telling of `request` notes: still to finish as `open` says, or answered.
+    pub fn told_of(request: Option<super::turns::Request>, open: Option<Open>) -> Self {
+        match open {
+            Some(open) => Self { open: Some(open), ..Self::default() },
+            None => Self::answering(request),
+        }
+    }
+
     /// What answering `request` notes: its id, when it was written, and the late answer that
     /// re-opened it.
     pub fn answering(request: Option<super::turns::Request>) -> Self {
@@ -773,6 +809,11 @@ impl Kept {
                 its.at = note.at.or(its.at);
                 its.turn = note.turn.or(its.turn);
                 its.failure = note.failure.or(its.failure);
+                // (Answered, nothing of it is still to come.)
+                if note.request.is_some() {
+                    its.open = None;
+                }
+                its.open = note.open.or(its.open.take());
                 // A new request answered: when it was written and answered, and the re-opening of
                 // the one before left behind it.
                 if note.request.is_some() && note.request != its.request {
@@ -872,6 +913,30 @@ impl Kept {
             .into_iter()
             .map(|(id, each)| Some((id, serde_json::from_value(each).ok()?)));
         parsed.flatten().collect()
+    }
+
+    /// The sessions with a request told of that's still to finish (`SessionTold::open`).
+    pub async fn all_open(&self) -> Vec<String> {
+        self.io(|kept| {
+            let told = kept.told_now().unwrap_or_default();
+            let sessions = told["sessions"].as_object().into_iter().flatten();
+            sessions.filter(|(_, its)| its["open"].is_object()).map(|(id, _)| id.clone()).collect()
+        })
+        .await
+    }
+
+    /// `session`'s request that was told of, no longer to finish: it's gone from here.
+    pub async fn close(&self, session: &str) {
+        let session = session.to_owned();
+        self.save(move |kept| {
+            let forget = |told: &mut Value| {
+                if let Some(its) = told["sessions"][session.as_str()].as_object_mut() {
+                    its.shift_remove("open");
+                }
+            };
+            kept.change_told_now(forget, None, now());
+        })
+        .await;
     }
 
     /// `session`'s finish noted as waiting.

@@ -108,7 +108,10 @@ impl Work {
         let reply = reply.unwrap_or_else(|| "(It ended without a reply.)".into());
         let left = match running {
             [] => String::new(),
-            running => format!("\n(Still running: {}. See Activity to stop it.)", running.join(", ")),
+            running => format!(
+                "\n(Still running: {}. You'll get its final report once that ends. See Activity to stop it.)",
+                running.join(", ")
+            ),
         };
         format!("[Session finished] {named}{}:\n{reply}{left}", self.since_line(session))
     }
