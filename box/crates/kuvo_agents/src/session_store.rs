@@ -892,8 +892,9 @@ impl SessionStore {
         Ok(done.flatten())
     }
 
-    /// As a turn of a bot's conversation ends (`crate::bot_memory::at_end`), `failed` or not.
-    pub(crate) async fn memory_at_end(&self, id: &str, home: &Path, failed: bool) -> io::Result<()> {
+    /// As a turn of a bot's conversation ends (`crate::bot_memory::at_end`), `failed` or not, and
+    /// `done` or not (one the user stopped is neither).
+    pub(crate) async fn memory_at_end(&self, id: &str, home: &Path, failed: bool, done: bool) -> io::Result<()> {
         let (home, session) = (home.to_owned(), id.to_owned());
         self.mutate_existing(id, move |folder| {
             let Some(header) = read_header(folder, &session)? else {
@@ -904,7 +905,7 @@ impl SessionStore {
             };
             let mut agent = read_agent(folder)?;
             let named = |since| memory_named_since(folder, since);
-            if crate::bot_memory::at_end(&mut agent, &bot, failed, &named)? {
+            if crate::bot_memory::at_end(&mut agent, &bot, failed, done, &named)? {
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
             }
             Ok(())

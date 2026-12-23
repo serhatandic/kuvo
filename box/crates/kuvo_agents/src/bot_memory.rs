@@ -260,7 +260,8 @@ pub(crate) fn at_start(
 /// As a turn of a bot's conversation ends: what's in `MEMORY.md` now is what the bot knows (its
 /// own edits are in its conversation), unless it changed outside it before this turn or during it,
 /// or this turn, which was to say a change, `failed`: that's said with its next message. And the
-/// ask to sort what was brought over, made, unless it failed. Whether `agent` changed.
+/// ask to sort what was brought over, made, unless it failed. The ask to tidy is made once the turn is
+/// `done`: neither failed nor stopped. Whether `agent` changed.
 ///
 /// An edit is the bot's own if a tool call of its naming the file ended as the file was last
 /// written or after (`named(ms)`: whether one ended at `ms` or later). Where that isn't known, it's
@@ -269,6 +270,7 @@ pub(crate) fn at_end(
     agent: &mut Map<String, Value>,
     folder: &Path,
     failed: bool,
+    done: bool,
     named: &dyn Fn(u64) -> io::Result<bool>,
 ) -> io::Result<bool> {
     let Some(state) = agent.get_mut(STATE).and_then(Value::as_object_mut) else {
@@ -308,7 +310,7 @@ pub(crate) fn at_end(
             kuvo_store::files::remove_file_synced(&flag)?;
         }
     }
-    tidy::ends(folder, state, failed);
+    tidy::ends(folder, state, done);
     Ok(*state != before)
 }
 

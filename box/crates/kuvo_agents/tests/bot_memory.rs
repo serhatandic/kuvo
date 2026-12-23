@@ -47,6 +47,8 @@ struct Script {
     summarise: bool,
     /// Its next turn fails, after what it did.
     fail: bool,
+    /// The user stops its next turn, after what it did.
+    stop: bool,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -112,14 +114,21 @@ impl Thread for StandThread {
                 TurnKind::Prompt(prompt) => prompt.text.clone(),
                 _ => String::new(),
             };
-            let (remember, outside, summarise, fail) = {
+            let (remember, outside, summarise, outcome) = {
                 let mut script = script.lock().unwrap();
                 script.prompts.push(text);
                 script.instructions.push(input.instructions.clone());
                 script.bot.push(input.bot);
-                (script.remember.take(), script.outside.take(), std::mem::take(&mut script.summarise), std::mem::take(&mut script.fail))
+                let outcome = if std::mem::take(&mut script.fail) {
+                    Outcome::Failed(TurnError { kind: "error".into(), message: "The connection was lost.".into(), status: None, limit: None })
+                } else if std::mem::take(&mut script.stop) {
+                    Outcome::Interrupted
+                } else {
+                    Outcome::Succeeded
+                };
+                (script.remember.take(), script.outside.take(), std::mem::take(&mut script.summarise), outcome)
             };
-            tokio::spawn(run(sink, remember, outside, summarise, fail));
+            tokio::spawn(run(sink, remember, outside, summarise, outcome));
             let turn: Arc<dyn ActiveTurn> = Arc::new(StandTurn);
             Ok(turn)
         })
@@ -131,7 +140,7 @@ async fn run(
     remember: Option<(PathBuf, String)>,
     outside: Option<(PathBuf, String)>,
     summarise: bool,
-    fail: bool,
+    outcome: Outcome,
 ) {
     let say = |event| EventEnvelope {
         position: None,
@@ -179,7 +188,7 @@ async fn run(
     }
     let _ = sink
         .event(say(TurnEvent::Finished(TurnResult {
-            outcome: if fail { Outcome::Failed(TurnError { kind: "error".into(), message: "The connection was lost.".into(), status: None, limit: None }) } else { Outcome::Succeeded },
+            outcome,
             took_prompt: true,
             missed: Vec::new(),
         })))
@@ -453,7 +462,7 @@ async fn a_memory_over_8_kb_is_cut_at_a_lines_end_and_the_bot_is_told() {
     assert!(text.starts_with(&format!("{body}\n")), "cut at a line's end");
     assert!(body.len() > kuvo_agents::bot_memory::LIMIT - 80, "as much as fits");
     assert!(instructions.contains(
-        "</memory>\n\nIt's longer than Kuvo Code loads, so only its first 8 KB is here. Move details into files in memory/"
+        "</memory>\n\nIt's longer than Kuvo Code loads, so only its first 8 KB is here; the rest is in the file."
     ));
     // Nothing is deleted.
     assert_eq!(std::fs::read_to_string(case.memory("bot_long")).unwrap(), text);
@@ -605,7 +614,10 @@ async fn a_bot_isnt_asked_to_tidy_a_memory_kuvo_couldnt_copy_first() {
     let there = folder.join(kuvo_agents::bot_memory::tidy::COPIES);
     std::fs::write(&there, "the bot's own").unwrap();
     case.send(&id, "hello").await;
-    assert_eq!(case.last().0, "hello");
+    let (prompt, instructions, _) = case.last();
+    assert_eq!(prompt, "hello");
+    assert!(instructions.contains("so only its first 8 KB is here"), "{instructions}");
+    assert!(!instructions.contains("Move details"), "nor told to by what says it's cut: {instructions}");
     assert_eq!(std::fs::read_to_string(&there).unwrap(), "the bot's own");
     std::fs::remove_file(&there).unwrap();
     // A link's contents are elsewhere: tidying could change what isn't in the copy.
@@ -649,4 +661,20 @@ async fn a_turn_that_fails_while_tidying_leaves_the_copy_of_the_whole_memory() {
     assert_eq!(copies(&folder), [whole, half]);
     case.send(&id, "four").await;
     assert!(!case.last().0.contains(GROWN), "once that turn went, not again");
+}
+
+#[tokio::test]
+async fn a_turn_the_user_stops_doesnt_count_as_having_tidied() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_ada", AgentKind::Claude.provider(), Some("bot_ada"));
+    let folder = case.root.join("bots/bot_ada");
+    std::fs::write(folder.join("MEMORY.md"), notes(20_000)).unwrap();
+    case.with(|script| script.stop = true);
+    case.send(&id, "one").await;
+    assert!(case.last().0.contains(GROWN));
+    case.send(&id, "two").await;
+    assert!(case.last().0.contains(GROWN), "asked again: {}", case.last().0);
+    assert_eq!(copies(&folder), [memory_in(&folder)], "the same copy does");
+    case.send(&id, "three").await;
+    assert!(!case.last().0.contains(GROWN), "once a turn went");
 }

@@ -92,7 +92,7 @@
   "memory": "# ⟦name⟧'s memory\n\nWhat ⟦name⟧ would get wrong without it: lessons, know-how that's hard to find again, how things are set up, and what the user prefers and why. Nothing yet.\n",
   "memoryWords": {
     "loaded": "Your memory, ⟦file⟧, as it was when this conversation started:",
-    "cut": "It's longer than Kuvo Code loads, so only its first ⟦limit⟧ is here. Move details into files in memory/, each named in one line in MEMORY.md, until it fits.",
+    "cut": "It's longer than Kuvo Code loads, so only its first ⟦limit⟧ is here; the rest is in the file.",
     "changed": "Your memory, ⟦file⟧, was changed outside this conversation since you last saw it. It now reads:",
     "list": "# What Claude Code saved, brought over\n\nWhat Claude Code saved for this bot before Kuvo Code kept one memory for every agent. Each line names a file in this folder.",
     "pointer": "- [What Claude Code saved before](memory/claude-code.md): its memories, brought over into memory/.",

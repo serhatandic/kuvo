@@ -27,7 +27,7 @@ The words a bot is told about it are `instructions` and `memoryWords` in
 A conversation is a bot's when its header says `kuvo.bot` and that bot's folder names it
 (`bots/<id>/session`). As each of its turns starts, the box puts `MEMORY.md` at the end of Kuvo
 Code's instructions for it, up to `LIMIT` (8 KB), cut at a line's end; a longer one is cut and the
-bot is told to move details into `memory/`. Nothing is deleted.
+bot is told so. Nothing is deleted.
 
 What the conversation was given is kept with it (`kuvoMemory` in its `agent.json`): its
 instructions stay the same while it goes on, so it's given `MEMORY.md` once, not with every
@@ -84,13 +84,15 @@ counted, as it stays. It's asked ahead of a message it got anyway, never in a tu
 not in the turn that sorts what was brought over.
 
 First the memory is copied whole to `memory-copies/<ms>/`, written beside it and there under its
-name only once it reads back the same. Where that can't be done (a disk error, a link in it, over
-16 MB), the bot isn't asked. It's told where the copy is, so it can bring something back. The copies
-go wherever the bot goes and are in the backups; those older than 30 days go when a new one is kept.
+name only once it reads back the same, every byte its own (`verified_copy`). Where that can't be done
+(a disk error, a link in it, over 16 MB), the bot isn't asked, and nothing else tells it to shorten its
+memory. It's told where the copy is, so it can bring something back. The copies go wherever the bot
+goes and are in the backups, every file of them. Together they hold up to 64 MB: past that the oldest
+go, never the newest.
 
 As that turn ends, what the memory holds is kept in `memory-tidied`, and lowered when it shrinks
 later. The bot is asked again only when it's over the limit and half as big again as that. A turn
-that failed asks again with the next message; the copy from before it stays.
+that failed or that the user stopped asks again with the next message; the copy from before it stays.
 
 ## Read and changed on the bot's page (`box/crates/kuvo_work/src/bots/memory.rs`)
 
