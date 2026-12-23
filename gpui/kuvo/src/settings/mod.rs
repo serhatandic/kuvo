@@ -188,6 +188,7 @@ impl Draft {
                 (_, Value::Bool(on)) => Some(if *on { "On" } else { "Off" }.to_owned()),
                 (Control::Menu { choices, .. }, _) => choices.iter().find_map(|(title, _, _, act, _)| (act.as_ref() == Some(&self.act)).then(|| title.clone())),
                 (Control::Segments(choices), _) => choices.iter().find_map(|(title, act, _)| (act.as_ref() == Some(&self.act)).then(|| title.clone())),
+                (Control::Options(picks), Value::String(id)) => picks.iter().find(|pick| pick.id == *id).map(|pick| pick.title.clone()),
                 (Control::ModelChoice { choices, .. }, Value::String(id)) => choices.iter().find(|choice| choice.id == *id).map(|choice| choice.title.clone()),
                 (_, Value::Number(n)) => Some(at.unit.as_ref().zip(n.as_f64()).map_or_else(|| n.to_string(), |(unit, n)| unit.display(n))),
                 _ => None,
@@ -195,6 +196,11 @@ impl Draft {
             if let Some(value) = proposed {
                 row.detail = format!("Pending change to {value}");
             }
+        }
+        // (Options stay where they are: what was picked is said under them.)
+        if matches!(row.control, Control::Options(_)) {
+            row.detail = if retrying { line.retrying.clone().unwrap_or_else(|| line.words.clone()) } else { format!("{}. Not saved", row.detail) };
+            return row.without_changes();
         }
         row.control = if retrying {
             Control::Busy(line.retrying.clone().unwrap_or_else(|| line.words.clone()))
@@ -1411,6 +1417,7 @@ impl SettingsView {
                 rows::Control::ModelChoice { shown, .. } => Some(shown.clone()),
                 rows::Control::Themes { shown, .. } => Some(shown.clone()),
                 rows::Control::Segments(choices) => choices.iter().find(|(_, _, chosen)| *chosen).map(|(label, ..)| label.clone()),
+                rows::Control::Options(picks) => picks.iter().find(|pick| pick.chosen).map(|pick| pick.title.clone()),
                 _ => None,
             },
             _ => None,

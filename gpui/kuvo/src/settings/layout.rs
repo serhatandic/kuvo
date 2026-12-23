@@ -25,7 +25,6 @@ const fn tab(id: &'static str, title: &'static str, icon: IconName, sections: &'
 pub(crate) const TABS: &[Tab] = &[
     tab("overview", "Overview", IconName::Computer, &["computer"], "running restart version devices connect macos allows helper"),
     tab("agents", "Agents", IconName::Bot, &["conversations"], "summarize"),
-    tab("permissions", "Permissions", IconName::Shield, &["permissions"], "mode new sessions full access ask"),
     tab("projects", "Projects", IconName::Folder, &["worktrees"], "new projects folder"),
     tab("storage", "Storage", IconName::Drive, &["storage"], "disk full free space make room clean up worktrees put away worktree folder older versions downloads"),
     tab("advanced", "Advanced", IconName::Sliders, &[], ""),
@@ -47,7 +46,7 @@ pub const SHARED: &[(&str, &str)] = &[
     ("agents", "new-sessions"),
     ("agents", "git"),
     ("agents", "agents"),
-    ("permissions", "rules"),
+    ("permissions", "permissions"),
     ("vault", "vault"),
 ];
 

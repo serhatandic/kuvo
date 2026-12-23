@@ -194,15 +194,16 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
     assert!(shown(cx, "settings-tabs") && shown(cx, "row-storage"), "its Overview");
     assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Overview"));
     // Only the tab on screen asks the box anything.
-    assert!(stand_in.seen_at("GET", "kuvo/settings/tabs/permissions").is_empty());
-    for (tab, row) in [("advanced", "row-logs-folder"), ("permissions", "row-default-mode")] {
+    assert!(stand_in.seen_at("GET", "kuvo/settings/tabs/storage").is_empty());
+    for (tab, row) in [("advanced", "row-logs-folder"), ("storage", "row-worktree-folder")] {
         click(cx, &format!("settings-tab-{tab}"));
         assert!(shown(cx, row), "{tab} shows {row}");
     }
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Permissions"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Storage"));
     // Archived sessions are the sessions list's filter, skills Marketplace's; the browser's
-    // choices are General's, and its accounts are with every other computer's.
-    for gone in ["archived", "skills", "clock", "browser", "accounts"] {
+    // choices are General's, its accounts are with every other computer's, and what agents may do
+    // is one page for all of them.
+    for gone in ["archived", "skills", "clock", "browser", "accounts", "permissions"] {
         assert!(!shown(cx, &format!("settings-tab-{gone}")), "no {gone} tab");
     }
     // Back goes to the tab before; the Settings button keeps where it was.
@@ -321,14 +322,14 @@ fn the_picker_shows_another_computers_settings_and_leaves_the_window(cx: &mut Te
 fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Permissions");
+    section(&workspace, cx, "advanced");
     pick(&workspace, cx, "studio-mini");
     // Nothing was ever read from it: the box's quiet empty state, with Try Again (#994).
-    assert!(shown(cx, "settings-unreached") && shown(cx, "settings-unreached-retry") && !shown(cx, "row-default-mode"));
+    assert!(shown(cx, "settings-unreached") && shown(cx, "settings-unreached-retry") && !shown(cx, "row-logs-folder"));
     assert_eq!(title(&workspace, cx).as_deref(), Some("studio-mini"));
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.stale_line()).map(|(words, _)| words).as_deref(), Some("Can’t reach studio-mini yet"));
-    assert!(!shown(cx, "settings-tabs") && !shown(cx, "row-default-mode"), "none of its tabs are listed");
+    assert!(!shown(cx, "settings-tabs") && !shown(cx, "row-logs-folder"), "none of its tabs are listed");
     // Try Again asks the window's box to reach it again: Refreshing… while it's being reached,
     // never "tried" before that's over.
     click(cx, "settings-unreached-retry");
@@ -467,7 +468,8 @@ fn a_row_naming_a_section_its_computer_doesnt_show_is_no_link(cx: &mut TestAppCo
         let tomorrow = if key.is_empty() { "storage" } else { "advanced" };
         assert_eq!(lands(cx, "tomorrow"), format!("box/{key}/{tomorrow}"), "{name}");
         assert_eq!(shown(cx, "row-from-tomorrow"), !key.is_empty(), "{name}: opened where it's drawn");
-        assert_eq!(lands(cx, "permissions"), format!("box/{key}/permissions"), "{name}");
+        assert_eq!(lands(cx, "permissions"), "yours/permissions", "{name}: one page for all of them");
+        pick(&workspace, cx, name);
     }
 }
 
@@ -589,24 +591,6 @@ fn every_section_a_box_has_is_placed_on_purpose() {
     }
 }
 
-/// Permissions' first row is where new sessions' mode is changed, of the modes it can start in here
-/// (Full Access once it's confirmed in a conversation), and there's no row of its own for Full
-/// Access (#5210).
-#[gpui::test]
-fn new_sessions_mode_is_changed_on_permissions_first_row(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Permissions");
-    assert!(!shown(cx, "row-full-access"));
-    assert!(shown(cx, "row-default-mode-segment-1") && !shown(cx, "row-default-mode-segment-2"));
-    click(cx, "row-default-mode-segment-1");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/permissions");
-    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("default-mode"), json!("acceptEdits")));
-    assert!(!shown(cx, "settings-problem"));
-    section(&workspace, cx, "new-sessions");
-    assert!(!shown(cx, "row-default-mode"));
-}
-
 #[gpui::test]
 fn settings_model_rows_open_the_shared_picker_without_nested_controls(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -714,7 +698,7 @@ fn every_kind_of_row_is_drawn_from_the_boxs_description(cx: &mut TestAppContext)
     click(cx, "row-docs");
     assert_eq!(cx.opened_url().as_deref(), Some("https://www.kuvo.run/code/docs/settings/?utm_source=kuvo&utm_medium=app&utm_content=settings"));
     click(cx, "row-rules");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Permissions"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Permissions"));
 }
 
 
@@ -726,8 +710,8 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
-    // On This Mac's Permissions: what's elsewhere is found as well.
-    section(&workspace, cx, "Permissions");
+    // On This Mac's Projects: what's elsewhere is found as well.
+    section(&workspace, cx, "worktrees");
     click(cx, "settings-search");
     cx.simulate_input("recent kuvo");
     park(cx);
@@ -739,7 +723,7 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     }
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Advanced".to_owned(), "devbox › Advanced".to_owned()]);
     assert!(shown(cx, "found-here-advanced-logs-folder") && shown(cx, "found-key_devbox-advanced-logs-folder"));
-    assert!(!shown(cx, "row-default-mode") && !shown(cx, "settings-tabs"), "the page open gives way to the results");
+    assert!(!shown(cx, "row-worktrees") && !shown(cx, "settings-tabs"), "the page open gives way to the results");
     // Away, and on an older Kuvo: asked nothing, and each says so.
     for (key, name) in [("key_studio", "studio-mini"), ("key_old", "old-mini")] {
         assert!(shown(cx, &format!("search-no-answer-{key}")), "{name}");
@@ -758,19 +742,23 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     park(cx);
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()).first().map(String::as_str), Some("Appearance"));
     assert!(shown(cx, "found-row-theme"));
-    // A computer that couldn't answer says so; the others still show what they found.
-    devbox.settings_readable(false);
+    // Full Access is a choice under Permissions alone, found once; what macOS allows (Full Disk
+    // Access) is said on Overview.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("full access");
     park(cx);
-    // Full Access is a choice under Permissions alone; what macOS allows (Full Disk Access) is said
-    // on Overview.
-    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Overview".to_owned(), "This Mac › Permissions".to_owned()]);
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["Permissions".to_owned(), "This Mac › Overview".to_owned()]);
+    // A computer that couldn't answer says so; the others still show what they found.
+    devbox.settings_readable(false);
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("recent kuvo");
+    park(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Advanced".to_owned()]);
     assert!(shown(cx, "search-no-answer-key_devbox"));
     devbox.settings_readable(true);
     click(cx, "search-no-answer-key_devbox-action");
     assert!(!shown(cx, "search-no-answer-key_devbox"));
-    assert!(view.read_with(cx, |view, _| view.found_groups()).contains(&"devbox › Permissions".to_owned()));
+    assert!(view.read_with(cx, |view, _| view.found_groups()).contains(&"devbox › Advanced".to_owned()));
     // Nothing anywhere says so.
     click(cx, "settings-search");
     cx.simulate_keystrokes("cmd-a backspace");
@@ -780,7 +768,7 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     // Escape clears it: the page open again.
     cx.simulate_keystrokes("escape");
     park(cx);
-    assert!(shown(cx, "row-default-mode") && !shown(cx, "settings-nothing-found"));
+    assert!(shown(cx, "settings-tabs") && !shown(cx, "settings-nothing-found"));
 }
 
 /// Your computers changing while a search shows: one reached since is asked, and what the others
@@ -3733,7 +3721,7 @@ fn flow_new_session_picker_saves_model_and_thinking(cx: &mut TestAppContext) {
     let stand = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand.clone());
     section(&workspace, cx, "permissions");
-    click(cx, "row-default-mode-segment-1");
+    click(cx, "row-start-acceptEdits");
     let view = section(&workspace, cx, "new-sessions");
     assert!(view.read_with(cx, |view, _| view.page_words().contains("new sessions start with Claude Opus 5.5 · High")));
     assert!(!shown(cx, "row-thinking") && !shown(cx, "row-agent"));

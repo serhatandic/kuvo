@@ -802,6 +802,7 @@ type Opener = Rc<dyn Fn(&PopoverMenuHandle, &mut Window, &mut App)>;
 enum Trigger {
     Element(AnyElement),
     Button(Box<crate::Button>),
+    Row(Box<crate::ListRow>),
 }
 
 /// A dropdown: a trigger (usually a button) and the menu it opens from itself, by the rule in
@@ -836,6 +837,12 @@ impl PopoverMenu {
     /// A button trigger that also opens with Enter and Space.
     pub fn button<V: ManagedView>(id: impl Into<ElementId>, button: crate::Button, view: impl Fn(&mut Window, &mut App) -> Entity<V> + 'static) -> Self {
         Self::view_for(id.into(), Trigger::Button(Box::new(button)), view)
+    }
+
+    /// A row of a card that's pressed whole and opens it (one that asks which first, before it adds
+    /// it): it fills its card, and opens with Enter and Space too.
+    pub fn row(id: impl Into<ElementId>, row: crate::ListRow, menu: impl Fn(&mut Window, &mut App) -> Entity<Menu> + 'static) -> Self {
+        Self::view_for(id.into(), Trigger::Row(Box::new(row)), menu).fill()
     }
 
     fn view_for<V: ManagedView>(id: ElementId, trigger: Trigger, view: impl Fn(&mut Window, &mut App) -> Entity<V> + 'static) -> Self {
@@ -891,20 +898,23 @@ impl RenderOnce for PopoverMenu {
         let open = handle.view();
         let builder = self.menu.clone();
         let toggle = handle.clone();
-        let trigger = match self.trigger {
-            Trigger::Button(button) => {
-                let (handle, build) = (handle.clone(), self.menu.clone());
-                button.on_click(move |event, window, cx| {
-                    if event.is_keyboard() {
-                        if handle.is_open() {
-                            handle.close(window, cx);
-                        } else {
-                            build(&handle, window, cx);
-                        }
-                        cx.stop_propagation();
+        // (A press of the pointer is the wrapper's, below.)
+        let by_key = {
+            let (handle, build) = (handle.clone(), self.menu.clone());
+            move |event: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                if event.is_keyboard() {
+                    if handle.is_open() {
+                        handle.close(window, cx);
+                    } else {
+                        build(&handle, window, cx);
                     }
-                }).into_any_element()
+                    cx.stop_propagation();
+                }
             }
+        };
+        let trigger = match self.trigger {
+            Trigger::Button(button) => button.on_click(by_key).into_any_element(),
+            Trigger::Row(row) => row.on_click(by_key).into_any_element(),
             Trigger::Element(element) => element,
         };
         let placement = match (self.above, self.align_right) {

@@ -312,6 +312,11 @@ fn accounts(cx: &App) -> impl IntoElement {
                 .end_slot(value("On"))
                 .on_click(|_, _, _| {})
                 .into_any_element(),
+            // A choice whose words matter among other rows, what someone typed, and what adds one more.
+            ListRow::option("a-option-ask", "Ask First", true).description("Asks before it changes files or runs commands.").on_click(|_, _, _| {}).into_any_element(),
+            ListRow::option("a-option-full", "Full Access", false).description("Never asks.").on_click(|_, _, _| {}).into_any_element(),
+            ListRow::new("a-typed", "git push").mono_title().description("When an agent runs it").end_slot(value("Always ask")).into_any_element(),
+            ListRow::add("a-add", "Add a Command, File or Website…").on_click(|_, _, _| {}).into_any_element(),
             ListRow::new("a-delete", "Delete Bot…")
                 .start_slot(kuvo_ui::Icon::new(IconName::Trash).color(c.danger))
                 .description("Reached with Tab, as a row that's pressed whole can be")

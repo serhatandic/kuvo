@@ -28,7 +28,6 @@ const TABS: &[(&str, &[&str])] = &[
     ("overview", &["computer"]),
     ("accounts", &["accounts", "usage"]),
     ("agents", &["conversations"]),
-    ("permissions", &["permissions"]),
     ("projects", &["worktrees"]),
     ("vault", &["vault"]),
     ("storage", &["storage"]),
@@ -36,7 +35,7 @@ const TABS: &[(&str, &[&str])] = &[
 ];
 
 /// The sections drawn on no tab: on a topic, or elsewhere in the app.
-const OFF_TABS: &[&str] = &["clock", "instructions", "activity", "models", "new-sessions", "git", "agents", "browser", "rules", "archived", "skills", "mcp", "every-account"];
+const OFF_TABS: &[&str] = &["clock", "instructions", "activity", "models", "new-sessions", "git", "agents", "browser", "permissions", "archived", "skills", "mcp", "every-account"];
 
 /// Accounts (each computer's own, as a box tells older apps), Models and Usage in `kuvo/settings`:
 /// the sections it describes besides the rest.

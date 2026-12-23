@@ -21,10 +21,6 @@ const STATES: &[(&str, &str, f32)] = &[
     ("agents-main-older", "yours/agents", 1500.),
     ("agents-cant", "yours/agents", 1500.),
     ("agents-older", "yours/agents", 1500.),
-    ("permissions", "yours/permissions", 900.),
-    ("permissions-changed", "yours/permissions", 900.),
-    ("permissions-older", "yours/permissions", 900.),
-    ("computer-permissions", "box//permissions", 700.),
     ("before", "box//overview", 900.),
     ("before-many", "box//overview", 900.),
     ("away", "box/key_devbox/overview", 900.),
@@ -71,8 +67,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
                     said.cant.insert("new-model".into(), "devbox isn’t signed in to Claude Code, so Kuvo picks the model there.".into());
                     said.cant.insert("title-model".into(), "devbox and studio-mini can’t use it, so titles there use the session’s model.".into());
                 }
-                "agents-older" | "permissions-older" => said.older = vec!["old-mini".into()],
-                "permissions-changed" => drop(said.changed.insert("when-shell".into(), ("devbox".into(), "at 21:40".into(), json!("deny")))),
+                "agents-older" => said.older = vec!["old-mini".into()],
                 "before" => said.before = had(&[("default model", "Claude Sonnet 4.5", false), ("branch prefix", "“work/”", false)]),
                 "before-many" => said.before = had(&[("default model", "Claude Sonnet 4.5", false), ("branch prefix", "“work/”", false), ("search engine", "DuckDuckGo", false), ("permissions", "3 rules for agents", true)]),
                 "away" | "away-saved" => {

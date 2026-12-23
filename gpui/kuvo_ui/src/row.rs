@@ -717,6 +717,11 @@ pub struct ListRow {
     muted: bool,
     danger: bool,
     tab_stop: bool,
+    mono: bool,
+    /// One of a few choices, and whether it's the one picked.
+    option: Option<bool>,
+    /// It adds to its card.
+    adds: bool,
 }
 
 impl ListRow {
@@ -749,7 +754,32 @@ impl ListRow {
             muted: false,
             danger: false,
             tab_stop: false,
+            mono: false,
+            option: None,
+            adds: false,
         }
+    }
+
+    /// One of a few choices in a card of other rows, by the radio at its start: pressed whole, and
+    /// reached with Tab. (Choices alone in their card are [`crate::option_list`]'s.)
+    pub fn option(id: impl Into<ElementId>, title: impl Into<SharedString>, selected: bool) -> Self {
+        let mut row = Self::new(id, title).spacing(RowSpacing::Dense).tab_stop();
+        row.option = Some(selected);
+        row
+    }
+
+    /// The last row of a card that adds one to it ("Add a Command…"): a plus and quiet words,
+    /// pressed whole. One that asks which first is a [`crate::PopoverMenu::row`]'s trigger.
+    pub fn add(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
+        let mut row = Self::new(id, title).spacing(RowSpacing::Dense).muted(true).tab_stop();
+        row.adds = true;
+        row
+    }
+
+    /// Its title as it's typed (a command, a file, an address): in the code font.
+    pub fn mono_title(mut self) -> Self {
+        self.mono = true;
+        self
     }
 
     /// What it does can't be undone (Delete…): its title in the danger colour.
@@ -955,6 +985,14 @@ impl RenderOnce for ListRow {
         let group: SharedString = format!("list-row-{selector}").into();
         let hovered = self.shown == Some(RowState::Hovered);
         let last = self.card.is_some_and(|(_, last)| last);
+        let name = self.title.clone();
+        // (A radio and a plus take a status mark's room, so the words after them line up.)
+        let mark = |mark: AnyElement| div().flex().items_center().justify_center().size(space::S5).child(mark).into_any_element();
+        let start_slot = match (self.start_slot, self.option) {
+            (Some(start), _) => Some(start),
+            (None, Some(selected)) => Some(mark(crate::option_card::radio(selected, c.accent, cx).into_any_element())),
+            (None, None) => self.adds.then(|| mark(Icon::new(IconName::Plus).size(IconSize::Nav).color(c.icon).into_any_element())),
+        };
         let words = match (self.body, self.value) {
             (Some(body), _) => div().flex_1().min_w_0().child(body),
             (None, Some(value)) => div()
@@ -978,7 +1016,7 @@ impl RenderOnce for ListRow {
                             .items_center()
                             .gap(space::S2)
                             .min_w_0()
-                            .child(div().min_w_0().when(!self.wrap_title, |d| d.truncate()).text_ui(TypeSize::Body).medium().text_color(if self.danger { c.danger } else if self.muted { c.text_muted } else { c.text }).child(self.title))
+                            .child(div().min_w_0().when(!self.wrap_title, |d| d.truncate()).map(|d| if self.mono { d.text_mono(TypeSize::Body) } else { d.text_ui(TypeSize::Body).when(!self.adds, |d| d.medium()) }).text_color(if self.danger { c.danger } else if self.muted { c.text_muted } else { c.text }).child(self.title))
                             .children(self.title_extra.into_iter().map(|e| div().flex().flex_none().items_center().child(e))),
                     )
                 })
@@ -1033,7 +1071,7 @@ impl RenderOnce for ListRow {
             .py(room)
             .when(on_page && !washed, |d| d.pb(space::S1))
             .when(ruled && leads.is_none(), |d| d.border_b_1().border_color(c.border))
-            .children(self.start_slot.map(|start| div().flex().flex_none().items_center().child(start)))
+            .children(start_slot.map(|start| div().flex().flex_none().items_center().child(start)))
             .child(words)
             .children(end)
             .children(toggle)
@@ -1074,8 +1112,13 @@ impl RenderOnce for ListRow {
         if let Some(handler) = self.on_click {
             row = row.cursor_pointer().when(!on_page, |d| d.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed))).on_click(move |e, w, cx| handler(e, w, cx));
         }
-        if self.tab_stop {
+        if self.tab_stop && pressable {
             row = row.tab_index(0).focus_visible(move |s| s.bg(hover));
+        }
+        if let Some(selected) = self.option {
+            row = row.role(gpui::Role::RadioButton).aria_label(name).aria_toggled(selected.into());
+        } else if self.adds {
+            row = row.role(gpui::Role::Button).aria_label(name);
         }
         row
     }

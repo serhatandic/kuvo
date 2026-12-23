@@ -230,7 +230,7 @@ impl Notices {
                     ]);
                     row.notice = Some((format!("Another computer chose {shown} while your change was waiting."), Tone::Warning));
                 } else {
-                    row.control = Control::Menu {
+                    row.control = Control::Menu { lines: Vec::new(),
                         shown: Some(shown.into()),
                         choices: Show::ALL
                             .into_iter()

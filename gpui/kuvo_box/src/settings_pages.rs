@@ -693,6 +693,12 @@ pub struct Choice {
     /// (Drawn on a line of its own.) What picking it comes to, at its end.
     #[serde(default)]
     pub aside: Option<String>,
+    /// (A row's.) What's asked before it's picked.
+    #[serde(default)]
+    pub confirm: Option<Confirm>,
+    /// In a menu: a line drawn above it, setting it apart.
+    #[serde(default)]
+    pub divider: bool,
     /// Absent: it can be picked.
     #[serde(default)]
     pub can: Option<Can>,
@@ -898,6 +904,12 @@ pub struct Row {
     pub busy: Option<String>,
     #[serde(default, deserialize_with = "crate::accounts::readable")]
     pub choices: Vec<Choice>,
+    /// A `choice`'s: `rows` has them one under the other, each with its line.
+    #[serde(default)]
+    pub look: Option<String>,
+    /// Its title is what someone typed (a command, a file).
+    #[serde(default)]
+    pub mono: bool,
     #[serde(default)]
     pub lines: Option<Lines>,
     #[serde(default)]

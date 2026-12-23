@@ -5,7 +5,6 @@
 
 use std::hash::{Hash, Hasher};
 
-use kuvo_protocol::approval::{ACTIONS as WHEN, EFFECTS, engine_default};
 use kuvo_protocol::settings_pages::clock::{self, OWN_CLOCK};
 use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer};
 use kuvo_protocol::settings_pages::{advanced, browser, everywhere, instructions, new_sessions, sections};
@@ -130,6 +129,9 @@ impl Settings {
                 if !offered.into_iter().any(|each| each["id"] == json!(action) && each.get("form").is_some()) {
                     return Some(refused(404, "That isn’t offered now."));
                 }
+                if *section == "permissions" {
+                    return Some((200, super::permissions::Permissions::check(&body["values"])));
+                }
                 // Fixed empty-form response: section validation is tested on the service. (Storage's
                 // only form is a question, with nothing to fill in.)
                 (200, json!({"ready": *section == "storage", "fields": []}))
@@ -137,7 +139,7 @@ impl Settings {
             ("POST", [section, id, action]) => {
                 let Some(page) = self.page(section, name, here) else { return Some(refused(404, "This computer has no settings by that name.")) };
                 let Some(at) = find(&page, id) else { return Some(refused(404, "That isn’t on this page now.")) };
-                let Some(offered) = at["actions"].as_array().into_iter().flatten().chain(at.get("add")).find(|each| each["id"] == json!(action)) else { return Some(refused(404, "That isn’t offered now.")) };
+                let Some(offered) = at["actions"].as_array().into_iter().flatten().flat_map(|each| std::iter::once(each).chain(each["menu"].as_array().into_iter().flatten())).chain(at.get("add")).find(|each| each["id"] == json!(action)) else { return Some(refused(404, "That isn’t offered now.")) };
                 if let Some(why) = offered["can"]["why"].as_str() {
                     return Some(refused(403, why));
                 }
@@ -160,7 +162,13 @@ impl Settings {
                     self.computer.opened_panes.retain(|opened| Some(opened.as_str()) != action.strip_prefix("open-"));
                     return Some(refused(409, &computer::nobody_at(name)));
                 }
-                if *section == "updates" { self.updates.act(id, action) } else { self.act(id, action) }
+                match *section {
+                    "updates" => self.updates.act(id, action),
+                    "permissions" => if let Err(refusal) = self.permissions.act(&self.approval, action, &body["values"]) {
+                        return Some(refusal);
+                    },
+                    _ => self.act(id, action),
+                }
                 (200, self.page(section, name, here)?)
             }
             _ => return None,
@@ -171,7 +179,7 @@ impl Settings {
     /// order: those it has pages for, This Computer's titled for who asks ("This Mac" to the app
     /// beside it); then a test's own.
     fn sections(&self, name: &str, here: bool) -> Value {
-        let mut has = vec!["clock", "instructions", "activity", "new-sessions", "permissions", "rules", "browser", "computer", "updates"];
+        let mut has = vec!["clock", "instructions", "activity", "new-sessions", "permissions", "browser", "computer", "updates"];
         if self.agent_settings.on {
             has.push("agents");
         }
@@ -265,7 +273,7 @@ impl Settings {
             }
         }
         let theirs = match section {
-            "rules" => "permissions",
+            "permissions" => "permissions",
             "models" | "new-sessions" | "git" | "agents" | "browser" => "choices",
             _ => return,
         };
@@ -284,8 +292,7 @@ impl Settings {
             "instructions" => Some(self.instructions_page()),
             "new-sessions" => Some(self.new_sessions_page()),
             "advanced" => Some(Self::advanced_page()),
-            "permissions" => Some(self.permissions()),
-            "rules" => Some(self.rules()),
+            "permissions" => Some(stamped(self.permissions.page(&self.approval))),
             "away" => Some(self.away_page()),
             "browser" => Some(self.browser_page()),
             "updates" => Some(self.updates.page()),
@@ -332,41 +339,6 @@ impl Settings {
         stamped(clock::page(&clock::Clock { name, zone: self.zone.as_deref().unwrap_or(OWN_ZONE), set: self.zone.is_some(), offset: None, carried: false, missing_rules: false }))
     }
 
-    fn permissions(&self) -> Value {
-        let approval = &self.approval;
-        // The mode new sessions start in, picked here or in a conversation's mode menu (Full
-        // Access offered once it's confirmed in one).
-        let rows = vec![
-            row(kuvo_protocol::approval::default_mode_row(approval.full_access, Some(&approval.default))),
-        ];
-        json!({ "id": "permissions", "title": "Permissions", "groups": [{ "id": "approval", "title": "Approval", "rows": rows }] })
-    }
-
-    /// What agents may do without asking, on every computer.
-    fn rules(&self) -> Value {
-        let when: Vec<Value> = WHEN
-            .iter()
-            .map(|(id, title, line)| {
-                let own = self.when.get(*id).cloned();
-                let default = engine_default(id);
-                let mut choices: Vec<Value> = EFFECTS.iter().map(|(effect, name)| if *effect == default { json!({ "id": effect, "title": format!("{name} (Default)") }) } else { json!({ "id": effect, "title": name }) }).collect();
-                if let Some(own) = own.as_deref().filter(|own| !EFFECTS.iter().any(|(effect, _)| effect == own)) {
-                    choices.push(json!({ "id": own, "title": "Set by a Newer Engine" }));
-                }
-                let mut made = json!({ "id": format!("when-{id}"), "title": title, "kind": "choice", "value": own.unwrap_or_else(|| default.to_owned()), "choices": choices, "can": true });
-                if let Some(line) = line {
-                    made["line"] = json!(line);
-                }
-                row(made)
-            })
-            .collect();
-        json!({ "id": "rules", "title": "What Agents May Do",
-            "groups": [
-                { "id": "when", "title": "When the Agent Wants To", "note": kuvo_protocol::approval::ACTIONS_NOTE, "rows": when },
-            ],
-            "notes": [{ "words": kuvo_protocol::approval::NOT_ON_THE_PAGE, "tone": "quiet" }] })
-    }
-
     fn browser_page(&self) -> Value {
         stamped(browser::page(&self.browser))
     }
@@ -391,11 +363,11 @@ impl Settings {
                 let picked = value.as_str().unwrap_or_default().to_owned();
                 if which == "agent" { self.new_agent = picked } else { self.new_thinking = picked }
             }
-            ("permissions", "default-mode") => {
+            ("permissions", id) => {
                 if !fits_choice() {
                     return Some(refused(400, "Pick one of its choices."));
                 }
-                self.approval.default = value.as_str().unwrap_or(kuvo_protocol::approval::FIRST).to_owned();
+                self.permissions.change(&mut self.approval, id, value.as_str().unwrap_or_default());
             }
             ("instructions", "instructions") => match value.as_str() {
                 Some(text) if text.trim().chars().count() <= 20_000 => self.instructions = text.trim().to_owned(),
@@ -406,16 +378,6 @@ impl Settings {
                 Some(allowed) => self.approval.other_computers = allowed,
                 None => return Some(refused(400, "A switch is on or off.")),
             },
-            ("rules", when) if when.starts_with("when-") => {
-                if !fits_choice() {
-                    return Some(refused(400, "That isn’t one of its choices."));
-                }
-                let action = &when[5..];
-                match value.as_str() {
-                    Some(effect) if effect != engine_default(action) => self.when.insert(action.to_owned(), effect.to_owned()),
-                    _ => self.when.remove(action),
-                };
-            }
             ("browser", "search-engine") => {
                 if !fits_choice() {
                     return Some(refused(400, "That isn’t a search engine the browser knows."));

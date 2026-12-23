@@ -6,7 +6,7 @@ use kuvo_box::areas::Level;
 use kuvo_box::settings_pages::{Action, Can, Kind, Page, Row as Described, State, Tone as Said};
 use serde_json::{Value, json};
 
-use super::rows::{Act, At, Block, Chip, Control, FlowDrawn, Layout, Leading, Meter, MenuPick, Part, Push, Row, SheetOn, Step, Style, TitleAction, Tone, Trouble};
+use super::rows::{Act, At, Block, Chip, Control, FlowDrawn, Layout, Leading, Meter, MenuPick, Part, Pick, Push, Row, SheetOn, Step, Style, TitleAction, Tone, Trouble};
 
 /// This app's own sheets a row may offer by name (the Vault's, on its own computer).
 pub const SHEETS: [&str; 2] = ["vault-import", "vault-export"];
@@ -286,13 +286,18 @@ pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
     // What can be changed from here says so (`can: true`); one that doesn't has nothing to change.
     let can = described.can == Some(Can::Yes);
     let at = At::of(drawing.section, described);
-    let change = |value: Value| Act::Change { at: at.clone(), value, asked: false };
+    // (What a choice asks first is asked whichever way it's picked: from the row, or by Undo.)
+    let change = |value: Value| {
+        let asks = described.choices.iter().find(|choice| value == choice.id.as_str()).and_then(|choice| choice.confirm.clone());
+        Act::Change { at: At { confirm: asks.or_else(|| at.confirm.clone()), ..at.clone() }, value, asked: false }
+    };
     let mut why = why;
     // (A change on its way from here, and what the box says the row is doing itself.)
     let sending = drawing.busy.iter().find(|(busy, _)| *busy == key).map(|(_, words)| words.clone());
     let busy = described.busy.clone().or_else(|| sending.clone());
     // An account's actions as the box places them (`settings.tabs`): buttons, and the rest in its
     // "…" menu; what the row itself is doing (Updating…) beside them, its buttons kept.
+    let adds = layout_of(described) == Some("add") && described.kind == Kind::Actions && described.actions.len() == 1;
     let placed = described.kind == Kind::Actions && described.actions.iter().any(|action| action.placement.is_some());
     // (A field keeps what's typed while its change goes, and a whole by its parts its bar: each
     // says it's busy in itself. A choice or a switch stays as it is until the box answers: drawn
@@ -331,10 +336,12 @@ pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
                 let shown = described.shown.clone().or_else(|| described.chosen().map(|choice| choice.title.clone())).or_else(|| described.words().map(str::to_owned)).unwrap_or_default();
                 if can && (described.id == "new-model" || described.choices.iter().any(|choice| choice.model.is_some())) {
                     Control::ModelChoice { shown, choices: described.choices.clone(), chosen: described.words().unwrap_or_default().to_owned(), at: at.clone() }
+                } else if described.look.as_deref() == Some("rows") {
+                    Control::Options(described.choices.iter().map(|choice| Pick { id: choice.id.clone(), title: choice.title.clone(), line: choice.line.clone(), act: (can && choice.can_be_picked()).then(|| change(json!(choice.id))), chosen: Some(choice.id.as_str()) == described.words() }).collect())
                 } else if can && segmented(described) {
                     Control::Segments(described.choices.iter().map(|choice| (choice.title.clone(), Some(change(json!(choice.id))), Some(choice.id.as_str()) == described.words())).collect())
                 } else if can {
-                    Control::Menu { shown: Some(shown), choices: described.choices.iter().map(|choice| (choice.title.clone(), choice.line.clone(), choice.mark.clone(), Some(change(json!(choice.id))), Some(choice.id.as_str()) == described.words())).collect() }
+                    Control::Menu { shown: Some(shown), lines: described.choices.iter().enumerate().filter_map(|(ix, choice)| choice.divider.then_some(ix)).collect(), choices: described.choices.iter().map(|choice| (choice.title.clone(), choice.line.clone(), choice.mark.clone(), Some(change(json!(choice.id))), Some(choice.id.as_str()) == described.words())).collect() }
                 } else {
                     Control::Text(shown)
                 }
@@ -384,6 +391,7 @@ pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
                     (true, true, false) => Control::Buttons(vec![Push::new(said.replace, Act::Replacing { row: described.id.clone(), on: true }), Push::new(said.remove, change(Value::Null))]),
                 }
             }
+            Kind::Actions if adds => Control::Steps(described.actions.iter().map(|action| step(described, action, drawing)).collect()),
             Kind::Actions => {
                 // One that can't be done from here says why under the row, in the box's words.
                 if why.is_none() {
@@ -398,7 +406,7 @@ pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
                     // from here is still listed, and can't be picked.
                     1 | 2 => Control::Buttons(pushes),
                     3 if answers => Control::Buttons(pushes),
-                    _ => Control::Menu { shown: None, choices: pushes.into_iter().map(|push| (push.label, None, None, push.act, false)).collect() },
+                    _ => Control::Menu { shown: None, lines: Vec::new(), choices: pushes.into_iter().map(|push| (push.label, None, None, push.act, false)).collect() },
                 }
             }
             Kind::Meter if !described.windows.is_empty() => Control::Windows(
@@ -459,6 +467,10 @@ pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
         why = Some(verified_elsewhere(&action.title));
     }
     let mut drawn = Row::new(key, described.title.clone(), described.line.clone().unwrap_or_default(), control).warning(described.tone == Said::Warning).why(why);
+    drawn.mono = described.mono;
+    if adds {
+        drawn.layout = Layout::Add;
+    }
     // An action's row with a size: the size before its buttons.
     if described.kind == Kind::Actions
         && let (Some(unit), Some(value)) = (&described.unit, described.value.as_ref().and_then(Value::as_f64))

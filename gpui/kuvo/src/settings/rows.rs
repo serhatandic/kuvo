@@ -41,7 +41,7 @@ pub const YOURS: &[Listed] = &[
     listed("accounts", "Accounts", IconName::Key, "", "sign in sign out plan subscription provider api key coding agents add account limits"),
     listed("agents", "Agents", IconName::Bot, "", "instructions every session use the work queue items status archive inactive merged pull request default model thinking subagents titles branch commit"),
     listed("vault", "Vault", IconName::Hand, "", "sign-ins keys passwords secrets activity"),
-    listed("permissions", "Permissions", IconName::Shield, "", "allow ask don't allow rules commands files what agents may do"),
+    listed("permissions", "Permissions", IconName::Shield, "", "allow ask never always rules commands files websites mode new sessions full access what agents may do"),
 ];
 
 /// The icon a box names for a section (PROTOCOL.md: a set every client has); one this app
@@ -315,8 +315,10 @@ pub enum Control {
     /// (words, a quieter line, what picking one does, or none where it can't be picked from here,
     /// and whether it's it).
     /// Each choice: its title, a line under it, the mark of the service it's for, what picking it
-    /// does, and whether it's the one picked.
-    Menu { shown: Option<String>, choices: Vec<(String, Option<String>, Option<String>, Option<Act>, bool)> },
+    /// does, and whether it's the one picked. `lines`: the places a line is drawn above.
+    Menu { shown: Option<String>, choices: Vec<(String, Option<String>, Option<String>, Option<Act>, bool)>, lines: Vec<usize> },
+    /// A choice whose words matter, across its card: one under the other, each with its line.
+    Options(Vec<Pick>),
     /// A choice among models the box describes (`settings.tabs`), from the model picker: what's
     /// shown (the box's words), its choices, the one chosen, and where a pick goes.
     ModelChoice { shown: String, choices: Vec<kuvo_box::settings_pages::Choice>, chosen: String, at: At },
@@ -351,6 +353,17 @@ pub enum Control {
     /// A thing in a list: what it offers now (buttons), what asks first (a "…" menu), and its
     /// switch, last, at the edge.
     Thing { buttons: Vec<Push>, menu: Vec<Push>, switch: Option<(bool, Option<Act>)>, busy: Option<String> },
+}
+
+/// One of a choice's options, a row of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    pub id: String,
+    pub title: String,
+    pub line: Option<String>,
+    /// None: it can't be picked now.
+    pub act: Option<Act>,
+    pub chosen: bool,
 }
 
 /// A button that may open a menu (its picks) instead of doing one thing, and how it looks.
@@ -420,6 +433,8 @@ pub enum Layout {
     Above,
     /// A card of its own with words, its buttons under them (a list with nothing in it yet).
     Alone,
+    /// The row that adds one to its card, pressed whole: its one step (a menu, or what it does).
+    Add,
 }
 
 /// A flow the box leads for a row, as drawn under it.
@@ -533,11 +548,13 @@ pub struct Row {
     pub chips: Vec<Chip>,
     /// The first of a group with no heading that's a card of its own all the same.
     pub apart: bool,
+    /// Its title is what someone typed: in the code font.
+    pub mono: bool,
 }
 
 impl Row {
     pub fn new(key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, control: Control) -> Row {
-        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), said: None, tone: Tone::Quiet, why: None, control, badge: None, notice: None, notice_act: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false }
+        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), said: None, tone: Tone::Quiet, why: None, control, badge: None, notice: None, notice_act: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false, mono: false }
     }
 
     pub(super) fn leading(mut self, leading: Leading) -> Row {
@@ -590,9 +607,13 @@ impl Row {
                 off(&mut act);
                 Control::Switch { on, act }
             }
-            Control::Menu { shown, mut choices } => {
+            Control::Menu { shown, mut choices, lines } => {
                 choices.iter_mut().for_each(|choice| off(&mut choice.3));
-                Control::Menu { shown, choices }
+                Control::Menu { shown, choices, lines }
+            }
+            Control::Options(mut picks) => {
+                picks.iter_mut().for_each(|pick| off(&mut pick.act));
+                Control::Options(picks)
             }
             Control::ModelChoice { shown, .. } => Control::Text(shown),
             Control::Buttons(mut buttons) => {
@@ -649,6 +670,7 @@ impl Row {
             Control::Buttons(buttons) => any(buttons),
             Control::Field { save, .. } => save.changes_computer(),
             Control::Segments(choices) => choices.iter().any(|choice| on(&choice.1)),
+            Control::Options(picks) => picks.iter().any(|pick| on(&pick.act)),
             Control::Opens(act) => act.changes_computer(),
             Control::Steps(steps) => steps.iter().any(|step| on(&step.act) || step.picks.iter().any(|pick| on(&pick.act))),
             Control::Thing { buttons, menu, switch, .. } => any(buttons) || any(menu) || switch.as_ref().is_some_and(|(_, act)| on(act)),
@@ -745,12 +767,12 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             let default = "Default text editor";
             let mut choices = vec![(default.to_owned(), None, None, Some(Act::Yours(Change::Editor(None))), picked.is_none())];
             choices.extend(facts.editors.iter().map(|editor| (editor.name.clone(), None, None, Some(Act::Yours(Change::Editor(Some(editor.id.clone())))), picked == Some(editor))));
-            let editor = Row::new("row-editor", "Open code and text in", format!("From Files, for a file on {}.", crate::launch::in_words(crate::launch::HERE)), Control::Menu { shown: Some(picked.map_or(default, |editor| &editor.name).to_owned()), choices });
+            let editor = Row::new("row-editor", "Open code and text in", format!("From Files, for a file on {}.", crate::launch::in_words(crate::launch::HERE)), Control::Menu { lines: Vec::new(), shown: Some(picked.map_or(default, |editor| &editor.name).to_owned()), choices });
             use crate::yours::PanelStart;
             let start = facts.yours.panel.starts_with;
             let panel = Row::new(
                 "row-panel-start", "Side panel starts with", "When the side panel opens.",
-                Control::Menu {
+                Control::Menu { lines: Vec::new(),
                     shown: Some(start.title().into()),
                     choices: PanelStart::ALL.iter().map(|each| (each.title().into(), None, None, Some(Act::Yours(Change::PanelStart(*each))), *each == start)).collect(),
                 },
@@ -759,7 +781,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             let key = facts.yours.general.send_with;
             let send = Row::new(
                 "row-send-with", "Send with", if cfg!(target_os = "macos") { "The other one adds a line. ⇧Return adds one too." } else { "The other one adds a line. Shift+Enter adds one too." },
-                Control::Menu { shown: Some(key.title().into()), choices: SendWith::ALL.iter().map(|each| (each.title().into(), None, None, Some(Act::Yours(Change::SendWith(*each))), *each == key)).collect() },
+                Control::Menu { lines: Vec::new(), shown: Some(key.title().into()), choices: SendWith::ALL.iter().map(|each| (each.title().into(), None, None, Some(Act::Yours(Change::SendWith(*each))), *each == key)).collect() },
             );
             let mut groups = vec![Block::Group("Writing".into(), String::new(), vec![send]), Block::Group("Opening".into(), String::new(), vec![editor, panel])];
             let mac = cfg!(target_os = "macos");
@@ -814,7 +836,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 "row-text-size",
                 "Text size",
                 "",
-                Control::Menu {
+                Control::Menu { lines: Vec::new(),
                     shown: Some(now.text_size.ui().label().to_owned()),
                     choices: TextSize::ALL.iter().map(|size| (size.ui().label().to_owned(), None, None, Some(Act::Yours(Change::TextSize(*size))), *size == now.text_size)).collect(),
                 },
@@ -866,7 +888,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             let now = &facts.yours.notifications;
             let kind = |key: &str, title: &str, detail: &str, kind: NoticeKind| {
                 let picked = now.show(kind);
-                Row::new(key, title, detail, Control::Menu { shown: Some(picked.title().into()), choices: Show::offered(kind).iter().map(|show| (show.title().into(), None, None, Some(Act::Yours(Change::Notify(kind, *show))), *show == picked)).collect() })
+                Row::new(key, title, detail, Control::Menu { lines: Vec::new(), shown: Some(picked.title().into()), choices: Show::offered(kind).iter().map(|show| (show.title().into(), None, None, Some(Act::Yours(Change::Notify(kind, *show))), *show == picked)).collect() })
             };
             let mut kinds = vec![
                 kind("row-notify-finished", "A session finishes", "Or stops on an error.", NoticeKind::Finished),
@@ -931,7 +953,7 @@ fn auto_archive(archive: &Reading<UsageSettings>, busy: &[(String, String)]) -> 
         "auto-archive-days",
         "Auto-archive inactive sessions",
         "After this many days without activity. Never a session that’s working, waiting on you or pinned.",
-        working("auto-archive-days").unwrap_or(Control::Menu {
+        working("auto-archive-days").unwrap_or(Control::Menu { lines: Vec::new(),
             shown: Some(day_words(days)),
             choices: [None, Some(7), Some(14), Some(30), Some(90)]
                 .into_iter()

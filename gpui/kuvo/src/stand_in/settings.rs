@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 pub mod agents;
 pub mod every_account;
 mod pages;
+pub mod permissions;
 pub mod storage;
 pub mod tabs;
 pub mod updates;
@@ -79,8 +80,8 @@ pub struct Settings {
     /// New sessions' agent and thinking here ("automatic": none chosen).
     new_agent: String,
     new_thinking: String,
-    /// Your own rule for what the agent does without asking, by kind (`when-<kind>`).
-    when: BTreeMap<String, String>,
+    /// How sessions start on your computers, and your own rules (`kuvo/settings/permissions`).
+    pub permissions: permissions::Permissions,
     /// What's said of the choices that count on every computer, as a test set it.
     pub everywhere: Everywhere,
     /// Sections a test added to `kuvo/settings`: each one's line there, and its page.
@@ -338,7 +339,7 @@ impl Default for Settings {
             instructions: String::new(),
             new_agent: "automatic".into(),
             new_thinking: "automatic".into(),
-            when: BTreeMap::new(),
+            permissions: permissions::Permissions::default(),
             everywhere: Everywhere::default(),
             more_sections: Vec::new(),
             usage_groups: Vec::new(),

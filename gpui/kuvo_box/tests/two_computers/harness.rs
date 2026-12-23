@@ -425,6 +425,13 @@ impl TwoComputers {
         BoxClient::new(LocalServer::recorded(self.b.home.clone(), Speaker::App, "B"))
     }
 
+    /// B's new worktrees go in a folder named `trees-of-b`: a setting only B has.
+    pub fn trees_of_b(&self) {
+        let b = self.on_b();
+        let row = until("B's Storage", Duration::from_secs(30), || b.settings_page("storage").ok()?.row("worktrees-folder").filter(|row| row.busy.is_none()).cloned());
+        b.change_setting("storage", &row, serde_json::json!(self.b.home.join("trees-of-b"))).expect("B's folder for worktrees");
+    }
+
     /// One integration on both, each with a token of its own, entered in the app on that computer
     /// (nothing answers at its address, and entering a token there asks it nothing): its id.
     pub fn integration_tokens(&self, on_a: &str, on_b: &str) -> &'static str {

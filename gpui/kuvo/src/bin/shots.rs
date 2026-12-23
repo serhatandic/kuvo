@@ -60,6 +60,8 @@ mod every_account;
 mod everywhere;
 #[path = "shots/updates.rs"]
 mod every_updates;
+#[path = "shots/permissions.rs"]
+mod every_permission;
 
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
@@ -4593,9 +4595,9 @@ fn runs_on_open(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
     let landing = w.landing().clone();
     landing.update(cx, |composer, cx| composer.open_runs_on(window, cx));
 }
-/// devbox's settings, under Computers › devbox: its Permissions.
+/// devbox's settings, under Computers › devbox: its Agents.
 fn computer_settings(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    settings(w, &kuvo::settings::box_key("key_devbox", "permissions"), window, cx);
+    settings(w, &kuvo::settings::box_key("key_devbox", "agents"), window, cx);
 }
 fn this_mac(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     settings(w, "computer", window, cx);
@@ -9454,6 +9456,7 @@ fn main() -> anyhow::Result<()> {
     everywhere::shots(&mut cx, &only, &out)?;
     every_account::shots(&mut cx, &only, &out)?;
     every_updates::shots(&mut cx, &only, &out)?;
+    every_permission::shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     live_line::shots(&mut cx, &only, &out)?;
@@ -9968,7 +9971,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     }
                     if slug == "settings-mac-machine" {
                         home.workspace().clone().update(cx, |workspace, cx| {
-                            workspace.show_setting(&kuvo::settings::box_key("key_devbox", "permissions"), window, cx);
+                            workspace.show_setting(&kuvo::settings::box_key("key_devbox", "agents"), window, cx);
                         });
                     }
                     if slug == "insights-needs-update" {

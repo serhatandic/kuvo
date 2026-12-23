@@ -64,7 +64,7 @@ fn a_tab_shows_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) 
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = this_computer(&workspace, cx);
     stand_in.hold_settings_tabs(true);
-    click(cx, "settings-tab-permissions");
+    click(cx, "settings-tab-advanced");
     // Asked: one quiet line in place of all of it, and none of its parts.
     assert!(rows(&view, cx).is_empty(), "nothing of it yet: {:?}", rows(&view, cx));
     assert_eq!(view.read_with(cx, |view, _| view.page_words()).trim(), "Reading…");
@@ -78,11 +78,11 @@ fn a_tab_shows_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) 
     stand_in.hold_settings_tabs(false);
     cx.run_until_parked();
     assert!(!rows(&view, cx).is_empty(), "the whole tab");
-    assert!(rows(&view, cx).iter().any(|row| row == "row-default-mode"));
+    assert!(rows(&view, cx).iter().any(|row| row == "row-logs-folder"));
     assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Reading…"));
     // One answer for the tab: its section isn't asked for by itself.
-    assert_eq!(stand_in.seen_at("GET", "kuvo/settings/tabs/permissions").len(), 1);
-    assert!(stand_in.seen_at("GET", "kuvo/settings/permissions").is_empty());
+    assert_eq!(stand_in.seen_at("GET", "kuvo/settings/tabs/advanced").len(), 1);
+    assert!(stand_in.seen_at("GET", "kuvo/settings/advanced").is_empty());
 }
 
 /// A computer that hasn't answered keeps the original request even on Try Again.
@@ -209,7 +209,7 @@ fn a_slow_refresh_keeps_every_open_page_and_joins_the_read(cx: &mut TestAppConte
     stand_in.with_vault(|v| v.topic("slow"));
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = this_computer(&workspace, cx);
-    for tab in ["overview", "agents", "permissions", "projects", "storage", "advanced", "vault"] {
+    for tab in ["overview", "agents", "projects", "storage", "advanced", "vault"] {
         view.update(cx, |view, cx| view.set_place(&format!("box//{tab}"), cx));
         cx.run_until_parked();
         assert!(view.read_with(cx, |view, _| view.section() == tab), "selected {tab}");

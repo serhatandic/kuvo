@@ -54,15 +54,9 @@ fn until(cx: &mut VisualTestContext, what: &str, within: Duration, check: impl F
 fn a_setting_only_on_b_is_found_from_as_page_and_opens_on_bs(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let two = TwoComputers::start();
-    // Full Access is confirmed on A only. B's local default-mode setting still explains
-    // that it must first be confirmed in a conversation, words that aren't on A's page.
     let client = two.app();
-    client.allow_full_access().expect("confirm Full Access on A");
-    let b = two.b_from_a();
-    let line = "Full Access is offered once you've confirmed it in one.";
-    let here = client.settings_page("permissions").expect("A's Permissions");
-    assert!(here.groups.iter().flat_map(|group| &group.rows).any(|row| row.id == "default-mode" && row.line.as_deref().is_some_and(|text| !text.contains(line))), "A has confirmed Full Access");
-    harness::until("B's local default mode", Duration::from_secs(30), || b.settings_page("permissions").ok().filter(|page| page.groups.iter().flat_map(|group| &group.rows).any(|row| row.id == "default-mode" && row.line.as_deref().is_some_and(|text| text.ends_with(line)))));
+    let line = "trees-of-b";
+    two.trees_of_b();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -76,31 +70,30 @@ fn a_setting_only_on_b_is_found_from_as_page_and_opens_on_bs(cx: &mut TestAppCon
     });
     cx.simulate_resize(size(px(1280.), px(1000.)));
     let view = host.read_with(cx, |host, _| host.settings.clone());
-    // The app on A, A's Permissions open.
+    // The app on A, A's Storage open.
     view.update(cx, |view, cx| {
         view.set_computers(Reading::Ready(computers), cx);
-        view.set_place("box//permissions", cx);
+        view.set_place("box//storage", cx);
         view.shown(cx);
     });
-    until(cx, "A's Permissions", Duration::from_secs(30), |cx| view.read_with(cx, |view, _| view.page_rows().iter().any(|row| row == "row-default-mode")));
+    until(cx, "A's Storage", Duration::from_secs(30), |cx| view.read_with(cx, |view, _| view.page_rows().iter().any(|row| row == "row-worktrees-folder")));
 
     let search = cx.debug_bounds("settings-search").expect("the search");
     cx.simulate_click(search.center(), Modifiers::default());
-    cx.simulate_input("offered once");
-    let found = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.page_rows().into_iter().find(|row| row == &format!("found-{}-permissions-default-mode", two.b.key)));
-    until(cx, "B's default mode among what's found", Duration::from_secs(30), |cx| found(cx).is_some());
-    assert!(view.read_with(cx, |view, _| view.found_groups()).contains(&format!("{b_name} › Permissions")));
-    assert!(!view.read_with(cx, |view, _| view.page_rows()).iter().any(|row| row.starts_with("found-here-permissions-")), "not on A");
+    cx.simulate_input(line);
+    let found = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.page_rows().into_iter().find(|row| row == &format!("found-{}-storage-worktrees-folder", two.b.key)));
+    until(cx, "B's folder among what's found", Duration::from_secs(30), |cx| found(cx).is_some());
+    assert!(view.read_with(cx, |view, _| view.found_groups()).contains(&format!("{b_name} › Storage")));
+    assert!(!view.read_with(cx, |view, _| view.page_rows()).iter().any(|row| row.starts_with("found-here-storage-")), "not on A");
 
-    // Opened: B's Permissions, at its default-mode row.
+    // Opened: B's Storage, at that row.
     let row = found(cx).unwrap();
     let at = cx.debug_bounds(Box::leak(row.clone().into_boxed_str())).expect("the result drawn");
     cx.simulate_click(at.center(), Modifiers::default());
-    until(cx, "B's Permissions, with its local default mode", Duration::from_secs(30), |cx| view.read_with(cx, |view, _| view.place() == format!("box/{}/permissions", two.b.key) && view.page_words().contains(line)));
+    until(cx, "B's Storage, with its folder", Duration::from_secs(30), |cx| view.read_with(cx, |view, _| view.place() == format!("box/{}/storage", two.b.key) && view.page_words().contains(line)));
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), b_name);
     assert!(!view.read_with(cx, |view, _| view.is_searching()));
-    // At its row: the default-mode row is drawn.
-    until(cx, "B's default-mode row on screen", Duration::from_secs(10), |cx| cx.debug_bounds("row-default-mode").is_some());
+    until(cx, "its row on screen", Duration::from_secs(10), |cx| cx.debug_bounds("row-worktrees-folder").is_some());
 }
 
 fn click(cx: &mut VisualTestContext, selector: &str) {

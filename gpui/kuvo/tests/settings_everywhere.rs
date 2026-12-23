@@ -5,7 +5,7 @@
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::settings::SettingsView;
-use kuvo::stand_in::settings::Away;
+use kuvo::stand_in::settings::{Away, permissions::Its};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
@@ -14,6 +14,10 @@ use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
 
 const NOW: f64 = 1_794_650_000_000.0;
+
+/// The rows of the stand-in's two rules, `git push` and `npm test`.
+const PUSH: &str = "row-rule-c2hlbGwgZ2l0IHB1c2ggKg";
+const TESTS: &str = "row-rule-c2hlbGwgbnBtIHRlc3QgKg";
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.executor().allow_parking();
@@ -68,18 +72,17 @@ fn what_counts_on_every_computer_is_on_its_topic_and_this_computers(cx: &mut Tes
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-key_devbox");
-    click(cx, "settings-tab-permissions");
-    assert!(shown(cx, "row-default-mode") && !shown(cx, "row-when-shell"), "only how sessions start is a computer's own");
-    for (topic, row) in [("general", "row-search-engine"), ("agents", "row-new-model"), ("permissions", "row-when-shell")] {
+    assert!(!shown(cx, "settings-tab-permissions"), "how sessions start there is on the one page for all of them");
+    for (topic, row) in [("general", "row-search-engine"), ("agents", "row-new-model"), ("permissions", PUSH)] {
         click(cx, "settings-computer-key_devbox");
         click(cx, &format!("setting-{topic}"));
         assert!(shown(cx, row), "{topic} has {row}");
         assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.computer_name()), "This Mac", "{topic}");
     }
-    click(cx, "row-when-shell-menu");
-    click(cx, "menu-item-Don't Allow");
-    assert_eq!(changes(&stand_in, "rules"), [(json!("when-shell"), json!("deny"))]);
-    assert!(changes(&devbox, "rules").is_empty(), "devbox gets it from its setup, not from this app");
+    click(cx, &format!("{PUSH}-menu"));
+    click(cx, "menu-item-Never allow");
+    assert_eq!(changes(&stand_in, "permissions"), [(json!(&PUSH[4..]), json!("deny"))]);
+    assert!(changes(&devbox, "permissions").is_empty(), "devbox gets it from its setup, not from this app");
 }
 
 /// Another computer's change is said under its row, and Undo there chooses what it was, from the
@@ -88,21 +91,21 @@ fn what_counts_on_every_computer_is_on_its_topic_and_this_computers(cx: &mut Tes
 fn a_change_made_on_another_computer_says_so_and_undo_puts_it_back(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_everywhere(|said| {
-        said.changed.insert("when-shell".into(), ("devbox".into(), "at 21:40".into(), json!("deny")));
-        said.waits.insert("when-edit".into(), ("studio-mini".into(), false));
+        said.changed.insert(PUSH[4..].into(), ("devbox".into(), "at 21:40".into(), json!("deny")));
+        said.waits.insert("start".into(), ("studio-mini".into(), false));
     });
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "setting-permissions");
     let words = settings(&workspace, cx).read_with(cx, |view, _| view.page_words());
-    assert!(words.contains("devbox changed this at 21:40. It was Don't Allow."), "{words}");
+    assert!(words.contains("devbox changed this at 21:40. It was Never allow."), "{words}");
     assert!(words.contains("Your other computers use it once studio-mini is back."), "{words}");
-    assert!(shown(cx, "row-when-shell-said") && shown(cx, "row-when-edit-said"));
-    assert!(!shown(cx, "row-when-edit-undo") && !shown(cx, "row-when-read-said"), "only a change has Undo");
-    click(cx, "row-when-shell-undo");
-    let sent = stand_in.seen_at("PATCH", "kuvo/settings/rules");
-    assert_eq!(changes(&stand_in, "rules"), [(json!("when-shell"), json!("deny"))]);
+    assert!(shown(cx, &format!("{PUSH}-said")) && shown(cx, "row-start-said"));
+    assert!(!shown(cx, "row-start-undo") && !shown(cx, &format!("{TESTS}-said")), "only a change has Undo");
+    click(cx, &format!("{PUSH}-undo"));
+    let sent = stand_in.seen_at("PATCH", "kuvo/settings/permissions");
+    assert_eq!(changes(&stand_in, "permissions"), [(json!(&PUSH[4..]), json!("deny"))]);
     assert!(sent[0].body.as_ref().is_some_and(|body| body["was"].as_str().is_some_and(|was| !was.is_empty())), "from its revision");
-    assert!(!shown(cx, "row-when-shell-undo"), "as it was");
+    assert!(!shown(cx, &format!("{PUSH}-undo")), "as it was");
 }
 
 /// A computer whose Kuvo is too old to take these choices is named once on a topic, however many of
@@ -174,4 +177,73 @@ fn what_a_computer_had_different_is_named_once(cx: &mut TestAppContext) {
     click(cx, "row-before-use-them-everywhere");
     assert_eq!(stand_in.seen_at("POST", "kuvo/settings/computer/before/use").len(), 1);
     assert!(!shown(cx, "row-before"));
+}
+
+/// How sessions start is picked from its rows, Full Access only after its question; one computer
+/// can start them differently, from the menu of those that don't, and go back to the others' way.
+#[gpui::test]
+fn how_sessions_start_is_picked_for_all_and_for_one_computer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.settings(|settings| settings.permissions.computers = vec![Its::new("key_mac", "This Mac"), Its::new("key_studio", "studio-mini")]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "setting-permissions");
+    let view = settings(&workspace, cx);
+    // The one picked already asks nothing; another is sent at once.
+    click(cx, "row-start-askFirst");
+    assert!(changes(&stand_in, "permissions").is_empty());
+    click(cx, "row-start-acceptEdits");
+    assert_eq!(changes(&stand_in, "permissions"), [(json!("start"), json!("acceptEdits"))]);
+    // Full Access asks first, and nothing changes when it's left.
+    click(cx, "row-start-fullAccess");
+    assert_eq!(view.read_with(cx, |view, _| view.confirm_words()).map(|(title, _, button)| (title, button)), Some(("Let new sessions on all your computers do anything?".into(), "Start in Full Access".into())));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(changes(&stand_in, "permissions").len(), 1);
+    click(cx, "row-start-fullAccess");
+    click(cx, "confirm-go");
+    assert_eq!(changes(&stand_in, "permissions")[1..], [(json!("start"), json!("fullAccess"))]);
+    // One that starts them differently has a row, and leaves the menu.
+    click(cx, "row-different");
+    assert!(shown(cx, "menu-item-This Mac"));
+    click(cx, "menu-item-studio-mini");
+    let own = "row-start:key_studio";
+    assert!(shown(cx, own));
+    click(cx, "row-different");
+    assert!(shown(cx, "menu-item-This Mac") && !shown(cx, "menu-item-studio-mini"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    click(cx, &format!("{own}-menu"));
+    click(cx, "menu-item-Ask First");
+    assert_eq!(changes(&stand_in, "permissions")[2..], [(json!("start:key_studio"), json!("askFirst"))]);
+    click(cx, &format!("{own}-menu"));
+    click(cx, "menu-item-Same as the Others");
+    assert!(!shown(cx, own));
+}
+
+/// A rule is added in its sheet, sent once it says which; its row changes it, and takes it away.
+#[gpui::test]
+fn a_rule_is_added_changed_and_removed(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "setting-permissions");
+    click(cx, "row-add");
+    assert!(shown(cx, "settings-form-which-shell") && !shown(cx, "settings-form-which-read"));
+    click(cx, "settings-form-submit");
+    assert!(shown(cx, "settings-form-which-shell"), "nothing to add yet");
+    click(cx, "settings-form-which-shell-field");
+    cx.simulate_input("cargo publish");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    click(cx, "settings-form-effect-deny");
+    click(cx, "settings-form-submit");
+    assert!(!shown(cx, "settings-form-which-shell"), "added");
+    let row = format!("row-{}", kuvo_protocol::settings_pages::permissions::rule_id("shell", "cargo publish *"));
+    let view = settings(&workspace, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.row_title(&row)).as_deref(), Some("cargo publish"));
+    click(cx, &format!("{row}-menu"));
+    click(cx, "menu-item-Always ask");
+    assert_eq!(changes(&stand_in, "permissions"), [(json!(&row[4..]), json!("ask"))]);
+    click(cx, &format!("{row}-menu"));
+    click(cx, "menu-item-Remove");
+    assert!(!shown(cx, &row) && shown(cx, PUSH), "only it");
 }
