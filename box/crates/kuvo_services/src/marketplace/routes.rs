@@ -341,10 +341,16 @@ impl MarketplaceService {
         (skill_revision(&update.skill) != skill_revision(skill)).then_some(update)
     }
 
-    /// The catalog's current offer, where it differs from what's installed.
+    /// Whether an installed skill is the catalog's of that name: added from it, or one that says
+    /// the same. Any other is the person's own, and the catalog's never takes its place.
+    fn is_listed(skill: &InstalledSkill, listed: &CatalogSkill) -> bool {
+        skill.origin == "catalog" || skill.source.is_none() && says_the_same(&skill.files, &listed.files)
+    }
+
+    /// The catalog's current offer, where it says something else than what was added from it.
     fn catalog_update(skill: &InstalledSkill, listed: &CatalogSkill) -> Option<AvailableUpdate> {
-        let offered = Self::offer_skill(listed);
-        (skill_revision(&offered) != skill_revision(skill)).then_some(AvailableUpdate { version: listed.version.clone(), skill: offered })
+        (skill.origin == "catalog" && !says_the_same(&skill.files, &listed.files))
+            .then(|| AvailableUpdate { version: listed.version.clone(), skill: Self::offer_skill(listed) })
     }
 
     /// The newer version known for an installed skill.
@@ -552,6 +558,18 @@ impl MarketplaceService {
         (builtins, folders)
     }
 
+    /// This computer's own skill folders but those of a skill removed everywhere. (Its own by a
+    /// removed shared one's name stays: only the shared one is gone.)
+    fn not_removed(&self, state: &Installations, folders: Vec<FolderSkill>) -> Vec<FolderSkill> {
+        let gone: HashSet<&str> = state.removed_skills.as_deref().into_iter().flatten()
+            .filter(|r| r.restored != Some(true)).map(|r| r.name.as_str()).collect();
+        let kept: HashSet<PathBuf> = self.installations.kept_own(state).into_iter().map(|s| s.folder).collect();
+        folders.into_iter().filter(|f| {
+            let base = f.folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            kept.contains(&f.folder) || !gone.contains(f.id.as_str()) && !gone.contains(base.as_str())
+        }).collect()
+    }
+
     fn skills_here(&self) -> Result<SkillsHere, String> {
         if !self.config.owns_settings() { return Err("This computer’s skills couldn’t be read.".into()); }
         let settings = match self.config.read_settings() {
@@ -614,13 +632,21 @@ impl MarketplaceService {
         // integration: read again for it.)
         let late = apps.iter().any(checklist::settling);
 
-        let cat_ids: HashSet<&str> = cat.skills.iter().map(|s| s.id.as_str()).collect();
+        let (builtins, folders) = self.discover_skills().await;
+        let folders = self.not_removed(&state, folders);
+
+        // One skill, one row: by a name the catalog has too, what the person has comes first.
         let inst_map: HashMap<&str, &InstalledSkill> = state.skills.iter().map(|s| (s.name.as_str(), s)).collect();
-        let mut skill_cards: Vec<Value> = cat.skills.iter().map(|s| {
-            let mut v = json!({ "id": s.id, "title": s.title, "category": s.category, "summary": s.summary, "version": s.version, "origin": "catalog", "installed": inst_map.contains_key(s.id.as_str()) });
-            if let Some(inst) = inst_map.get(s.id.as_str()) {
+        let listed: Vec<(&CatalogSkill, Option<&InstalledSkill>)> = cat.skills.iter().filter_map(|s| match inst_map.get(s.id.as_str()) {
+            Some(inst) => Self::is_listed(inst, s).then_some((s, Some(*inst))),
+            None => (!folders.iter().any(|f| f.id == s.id)).then_some((s, None)),
+        }).collect();
+        let cat_ids: HashSet<&str> = listed.iter().map(|(s, _)| s.id.as_str()).collect();
+        let mut skill_cards: Vec<Value> = listed.iter().map(|(s, inst)| {
+            let mut v = json!({ "id": s.id, "title": s.title, "category": s.category, "summary": s.summary, "version": s.version, "origin": "catalog", "installed": inst.is_some() });
+            if let Some(inst) = inst {
                 if let Some(ver) = &inst.version { v["installedVersion"] = json!(ver); }
-                if known && Self::catalog_update(*inst, s).is_some() {
+                if known && Self::catalog_update(inst, s).is_some() {
                     v["actions"] = json!([{ "id": "update", "title": "Update" }]);
                 }
             } else if known { v["actions"] = json!([{ "id": "add", "title": "Install" }]); }
@@ -628,7 +654,7 @@ impl MarketplaceService {
         }).collect();
 
         for s in &state.skills {
-            if s.origin == "catalog" && cat_ids.contains(s.name.as_str()) { continue; }
+            if cat_ids.contains(s.name.as_str()) { continue; }
             let mut card = card_skill(s, Some(&state));
             card["title"] = json!(opt(&card, "name").unwrap_or(&s.name));
             card["summary"] = json!(str_at(&card, "description"));
@@ -641,16 +667,9 @@ impl MarketplaceService {
             skill_cards.push(card);
         }
 
-        let (builtins, folders) = self.discover_skills().await;
-        let rem_names: HashSet<&str> = state.removed_skills.as_deref().into_iter().flatten()
-            .filter(|r| r.restored != Some(true)).map(|r| r.name.as_str()).collect();
-        // (Its own by a removed shared one's name stays listed: only the shared one is gone.)
-        let kept: HashSet<PathBuf> = self.installations.kept_own(&state).into_iter().map(|s| s.folder).collect();
         let mut occupied: HashSet<String> = inst_map.keys().chain(cat_ids.iter()).map(|s| (*s).to_owned()).collect();
         for f in folders {
-            let base = f.folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let removed = rem_names.contains(f.id.as_str()) || rem_names.contains(base.as_str());
-            if (removed && !kept.contains(&f.folder)) || !occupied.insert(f.id.clone()) { continue; }
+            if !occupied.insert(f.id.clone()) { continue; }
             let own = owned_skill_path(&self.home, &self.skills.skills_dir, &f.folder);
             let mut card = json!({
                 "id": f.id, "title": f.title, "summary": f.summary, "location": f.folder.to_string_lossy(),
@@ -1266,7 +1285,12 @@ impl MarketplaceService {
             different = Some(format!("{} keeps its own {id}. Agents there use that one.", self.computer_name));
         }
         let skill = state.skills.iter().find(|x| x.name == id);
-        let listed = self.catalog.catalog().skills.into_iter().find(|x| x.id == id);
+        // (By a name the catalog has too, the person's own is the one opened.)
+        let listed = self.catalog.catalog().skills.into_iter().find(|x| x.id == id)
+            .filter(|l| skill.map_or_else(
+                || !self.not_removed(&state, stored_skills(&self.home, &self.skills.skills_dir, None)).iter().any(|f| f.id == id),
+                |s| Self::is_listed(s, l),
+            ));
         if skill.is_some() || listed.is_some() {
             let info = skill.cloned().unwrap_or_else(|| Self::offer_skill(listed.as_ref().unwrap()));
             let mut card = card_skill(&info, skill.map(|_| &state));
@@ -1279,6 +1303,7 @@ impl MarketplaceService {
                 if sk.source.is_none() && sk.origin != "catalog" { actions.push(json!({ "id": "edit", "title": "Edit", "form": edit_form(&title, &skill_text(sk)) })); }
             } else { actions.push(json!({ "id": "add", "title": "Install Skill" })); }
             card["title"] = json!(title);
+            if listed.is_some() { card["origin"] = json!("catalog"); }
             if let Some(sum) = summary { card["summary"] = json!(sum); }
             card["category"] = json!(listed.as_ref().map_or(YOUR_SKILLS, |l| l.category.as_str()));
             card["files"] = json!(skill_md_first(&info.files));
@@ -1526,6 +1551,31 @@ fn github_source_body(source: &crate::skills::store::SkillSource, r#ref: Option<
         given["ref"] = json!(r#ref);
     }
     given
+}
+
+/// Whether two skills say the same: the same files, their `SKILL.md`s compared by what they say, as
+/// a name in quotes is the same name.
+fn says_the_same(one: &[SkillFile], other: &[SkillFile]) -> bool {
+    fn files(files: &[SkillFile]) -> std::collections::BTreeMap<&str, String> {
+        files.iter().map(|f| (f.path.as_str(), if f.path == "SKILL.md" { skill_file_text(f).map(|t| said(&t)) } else { None }.unwrap_or_else(|| f.data.clone()))).collect()
+    }
+    files(one) == files(other)
+}
+
+/// A `SKILL.md`'s name and description as they're read, over the rest as it's written.
+fn said(text: &str) -> String {
+    let (about, text) = (skill_about(text), text.replace("\r\n", "\n"));
+    let mut lines = text.trim().lines();
+    let mut rest = Vec::new();
+    if text.trim_start().starts_with("---") {
+        let mut skipped = false;
+        for line in lines.by_ref().skip(1).take_while(|line| line.trim() != "---") {
+            if !line.starts_with(' ') { skipped = line.split_once(':').is_some_and(|(key, _)| matches!(key.trim(), "name" | "description")); }
+            if !skipped && !line.trim().is_empty() { rest.push(line.trim_end()); }
+        }
+    }
+    let body: Vec<&str> = lines.map(str::trim_end).collect();
+    format!("{:?}\n{:?}\n{}\n---\n{}", about.name, about.description, rest.join("\n"), body.join("\n").trim())
 }
 
 fn skill_file_text(file: &SkillFile) -> Option<String> {
@@ -2075,7 +2125,9 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                 let offered = MarketplaceService::offer_skill(&listed);
                 if opt(&b, "version") != Some(listed.version.as_str()) || opt(&b, "revision") != Some(skill_revision(&offered).as_str()) {
                     no(409, "Review the current version before installing it.")
-                } else if s.files_on_this_box(&id) { no(409, "A local skill already uses that name.") }
+                } else if s.files_on_this_box(&id) || st.skills.iter().any(|had| had.name == id && !MarketplaceService::is_listed(had, &listed)) {
+                    no(409, "You have a skill of your own with this name. It stays as it is.")
+                }
                 else { s.save("save-skill", json!({ "skill": offered, "was": b.get("was") }), &[]).await }
             } else if let Some(rem) = removal_for(&st, &id) && let Some(bi) = &rem.builtin {
                 let avail = builtin_available(bi);
