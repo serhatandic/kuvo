@@ -29,12 +29,32 @@ struct Agent {
     store: SessionStore,
     directory: Arc<ResidentPeers>,
     running: watch::Sender<Arc<BTreeSet<String>>>,
+    observed: watch::Sender<BTreeSet<String>>,
     messages: mpsc::UnboundedSender<(String, Value)>,
     tick: AtomicU64,
 }
 impl Agent {
     fn tick(&self) -> u64 {
         self.tick.fetch_add(1, Ordering::SeqCst)
+    }
+    fn start(&self, session: &str) {
+        self.running.send_modify(|ids| {
+            Arc::make_mut(ids).insert(session.into());
+        });
+    }
+    fn end(&self, session: &str) {
+        self.running.send_modify(|ids| {
+            Arc::make_mut(ids).remove(session);
+        });
+    }
+    // Let the resident read the delivered prompt before publishing the
+    // running turn. Synchronize on the transcript read, never a sleep.
+    async fn wait_for_read(&self, prompt: &str) {
+        self.observed
+            .subscribe()
+            .wait_for(|ids| ids.contains(prompt))
+            .await
+            .unwrap();
     }
     async fn deliver(
         &self,
@@ -47,6 +67,7 @@ impl Agent {
         let row = json!({"type":"user","id":prompt,"text":text,"time":{"created":self.tick()},"metadata":metadata});
         // The scripted agent starts a new turn after finishing the old
         // one, exactly as the native input queue does for a busy session.
+        self.end(id);
         self.store
             .write_messages(
                 id,
@@ -73,7 +94,7 @@ impl AgentSessionSource for Agent {
                 .await?
                 .into_iter()
                 .map(|h| kuvo_engine::AgentSessionRow {
-                    running: true,
+                    running: self.running.borrow().contains(h.id()),
                     header: h.into_fields(),
                 })
                 .collect())
@@ -104,9 +125,6 @@ impl AgentSessionSource for Agent {
                     metadata: n.metadata,
                 })
                 .await?;
-            self.running.send_modify(|ids| {
-                Arc::make_mut(ids).insert(id.clone());
-            });
             let mut local = (*self.directory.reader().view().local).clone();
             local
                 .ownership
@@ -154,12 +172,15 @@ impl AgentSessionSource for Agent {
     }
     fn after<'a>(&'a self, id: &'a str, msg: &'a str, limit: u32) -> AgentCall<'a, Vec<Value>> {
         Box::pin(async move {
-            Ok(self
+            let page = self
                 .store
                 .message_page(id, Some(msg.into()), limit, MessageOrder::OldestFirst)
                 .await?
-                .unwrap()
-                .messages)
+                .unwrap();
+            if page.messages.is_empty() {
+                self.observed.send_if_modified(|ids| ids.insert(msg.into()));
+            }
+            Ok(page.messages)
         })
     }
     fn has_message<'a>(&'a self, id: &'a str, msg: &'a str) -> AgentCall<'a, bool> {
@@ -360,7 +381,8 @@ impl Machine {
             directory: peers.clone(),
             messages: tx,
             tick: AtomicU64::new(kuvo_store::now_ms_u64()),
-            running: watch::channel(Arc::new(ids.into_iter().collect())).0,
+            running: watch::channel(Arc::default()).0,
+            observed: watch::channel(BTreeSet::new()).0,
         });
         let engine = Engine::new(root.to_owned(), Default::default())
             .unwrap()
@@ -477,7 +499,7 @@ impl Machine {
         .await;
         assert_eq!(answer["status"], "accepted");
     }
-    async fn take(&mut self, session: &str) -> Value {
+    async fn landed(&mut self, session: &str) -> Value {
         let (id, row) = timeout(Duration::from_secs(15), self.messages.recv())
             .await
             .unwrap_or_else(|_| {
@@ -494,6 +516,11 @@ impl Machine {
             })
             .unwrap();
         assert_eq!(id, session, "{row}");
+        row
+    }
+    async fn take(&mut self, session: &str) -> Value {
+        let row = self.landed(session).await;
+        self.agent.start(session);
         row
     }
     async fn call(&self, session: &str, name: &str, args: Value) -> ToolReceipt {
@@ -526,11 +553,13 @@ impl Machine {
         serde_json::from_str(&answer.text).unwrap()
     }
     async fn open(&self, purpose: &str, members: Value) -> GroupChatRef {
+        self.agent.end(LEAD);
         let n = self.agent.tick();
         self.agent.store.write_messages(LEAD,vec![
             json!({"type":"idle","id":format!("idl_{n}"),"time":{"created":n}}),
             json!({"type":"user","id":format!("msg_{n}"),"text":purpose,"time":{"created":self.agent.tick()}})
         ]).await.unwrap();
+        self.agent.start(LEAD);
         self.call(
             LEAD,
             "group_chat_open",
@@ -553,7 +582,9 @@ impl Machine {
         .await;
     }
     async fn say(&mut self, session: &str, text: &str) -> Value {
-        let row = self.take(session).await;
+        let row = self.landed(session).await;
+        self.agent.wait_for_read(row["id"].as_str().unwrap()).await;
+        self.agent.start(session);
         self.call(session, "group_chat_say", json!({"text":text})).await;
         row
     }
@@ -615,6 +646,50 @@ async fn machines() -> (Machine, Machine, tokio::task::JoinHandle<()>) {
     let bridge = forward(one.unwrap(), two.unwrap());
     tokio::join!(a.ready(), b.ready());
     (a, b, bridge)
+}
+
+#[tokio::test]
+async fn slow_local_and_remote_speakers_report_their_actual_turn_outcome() {
+    timeout(LIMIT, async {
+        let (mut a, mut b, relay) = machines().await;
+        let r = a
+            .open("Can we ship?", json!([{"session":BUILD},{"session":NEON}]))
+            .await;
+        a.plan(sources()).await;
+        for (session, source) in [(BUILD, "a"), (NEON, "b")] {
+            a.ask(json!({"session":session}), need(source)).await;
+            let speaker = if session == BUILD { &mut a } else { &mut b };
+            let row = speaker.landed(session).await;
+            let prompt = row["id"].as_str().unwrap();
+            speaker.agent.wait_for_read(prompt).await;
+            speaker.agent.start(session);
+            let n = speaker.agent.tick();
+            speaker.agent.store.write_messages(session, vec![json!({
+                "type":"idle","id":format!("idl_{n}"),"time":{"created":n},"outcome":"failed"
+            })]).await.unwrap();
+            speaker.agent.end(session);
+
+            let saved = a
+                .wait_saved(&r, |chat| {
+                    chat.grant
+                        .as_ref()
+                        .is_some_and(|g| g.key.member == chat.leader_id())
+                })
+                .await;
+            let question = saved.agenda[0]
+                .needs
+                .iter()
+                .find(|o| o.need.source == source && o.need.stage == Stage::Gather)
+                .unwrap();
+            assert_eq!(
+                question.settled,
+                Some(Disposition::Unavailable(Settlement::Failed))
+            );
+        }
+        relay.abort();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -862,16 +937,21 @@ fn design_critique_recovers_draft_and_prompt_then_a_mention_supersedes_the_propo
         assert!(a.messages.try_recv().is_err());
         a.send(&r, "Review the layout.", json!([])).await;
         a.send(&r, "Review the layout.", json!([])).await;
-        let row = a.take(LEAD).await;
+        let row = a.landed(LEAD).await;
         let key: GrantKey =
             serde_json::from_value(row["metadata"]["kuvo"]["groupChatGrant"].clone()).unwrap();
+        a.agent.wait_for_read(&key.prompt).await;
         assert_eq!(key.member, MemberId::Bot("bot_ivy".into()));
         assert_eq!(a.saved(&r).messages.len(), 1);
         (a.home, key)
     });
     run_cold(async {
         let mut a = Machine::boot(home, true, false).await.0;
+        // The previous resident confirmed delivery, but the held turn
+        // only starts after the replacement has reattached to the prompt.
+        a.agent.wait_for_read(&original.prompt).await;
         assert_eq!(a.saved(&r).grant.unwrap().key, original);
+        a.agent.start(LEAD);
         a.call(LEAD,"group_chat_plan",json!({"points":[{"id":"p","question":"Accessible?","sources":[{"id":"a","role":"Critic"}]}]})).await;
         a.take(LEAD).await;
         a.call(
@@ -955,6 +1035,7 @@ impl Machine {
     async fn complete(&self, session: &str) {
         let n = self.agent.tick();
         self.agent.store.write_messages(session,vec![json!({"id":format!("idl_{n}"),"type":"idle","time":{"created":n},"outcome":"completed"})]).await.unwrap();
+        self.agent.end(session);
     }
 }
 
@@ -1040,7 +1121,6 @@ async fn leader_moves_during_a_builder_turn_and_finishes_on_the_original_host() 
         }
         b.agent.store.begin(NewSession{id:LEAD.into(),title:Some("Ivy".into()),directory:b.home.path().join("chats").display().to_string(),
             agent:None,model:json!({"providerID":"claude-code","id":"second"}),permissions:None,metadata:Default::default()}).await.unwrap();
-        b.agent.running.send_modify(|ids|{Arc::make_mut(ids).insert(LEAD.into());});
         a.peers.local(old).await;
         b.peers.local(new).await;
         let mut reader=a.peers.reader();
