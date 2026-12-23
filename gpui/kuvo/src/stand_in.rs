@@ -4177,11 +4177,19 @@ impl State {
 
 /// A followed answer read as it comes: each string sent is a piece of it; it ends once its sender's
 /// gone (the stand-in let it go, or what followed it closed it).
-struct Pieces {
+pub(crate) struct Pieces {
     receiver: Receiver<String>,
     piece: Vec<u8>,
     at: usize,
     sse: bool,
+}
+
+#[cfg(test)]
+impl Pieces {
+    /// A followed route's lines, as they come.
+    pub(crate) fn lines(receiver: Receiver<String>) -> Pieces {
+        Pieces { receiver, piece: Vec::new(), at: 0, sse: false }
+    }
 }
 
 impl Read for Pieces {

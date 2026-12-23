@@ -2,10 +2,10 @@
 //! Extend the desktop stand-in with the protocol's frozen group chat fixtures.
 use crate::{
     area::Area,
-    stand_in::{Replies, StandIn},
+    stand_in::{Pieces, Replies, StandIn},
     workspace::Workspace,
 };
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use kuvo_box::{
     BoxClient, Result,
     transport::{Closer, Request, Response, Stream, Transport},
@@ -16,7 +16,8 @@ use kuvo_ui::{
     theme::TextSize,
 };
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, mpsc};
 
 #[derive(Clone)]
 struct Host {
@@ -953,4 +954,108 @@ fn a_result_without_work_has_no_who_does_what(cx: &mut TestAppContext) {
     select_everything(&chat, cx);
     let text = copied(cx);
     assert!(!text.is_empty() && !text.contains("No work"), "{text}");
+}
+
+/// A chat's computer as its feed is: each follower gets pages from where it began to follow, the
+/// first hundred messages at most.
+#[derive(Clone)]
+struct Feeding(Arc<Mutex<Fed>>);
+struct Fed {
+    detail: Value,
+    messages: u64,
+    followers: BTreeMap<u64, (u64, mpsc::Sender<String>)>,
+    opened: u64,
+}
+impl Fed {
+    fn page(&self, after: u64) -> String {
+        let through = self.messages.min(after + 100);
+        let rows: Vec<Value> = (after + 1..=through)
+            .map(|n| json!({"sequence":n,"at":n,"timeWords":"Now","kind":"speech","author":neon(),"text":format!("Message {n}")}))
+            .collect();
+        let mut detail = self.detail.clone();
+        detail["sequence"] = self.messages.into();
+        detail["summary"]["revision"] = self.messages.into();
+        detail["page"] = json!({"after":after,"through":through,"more":through < self.messages,"messages":rows});
+        detail.to_string()
+    }
+}
+impl Feeding {
+    fn writes_one(&self) {
+        let mut fed = self.0.lock().unwrap();
+        fed.messages += 1;
+        for (after, follower) in fed.followers.values() {
+            let _ = follower.send(fed.page(*after));
+        }
+    }
+}
+fn after(request: &Request) -> u64 {
+    request.path.rsplit_once("&after=").unwrap().1.parse().unwrap()
+}
+impl Transport for Feeding {
+    fn send(&self, r: &Request) -> Result<Response> {
+        if let Some(answer) = kuvo_box::line::by_routes::send(r) {
+            return answer;
+        }
+        assert_eq!(r.route(), "kuvo/group_chats/group_chat_search");
+        let body = self.0.lock().unwrap().page(after(r)).into_bytes();
+        kuvo_protocol::check_answer("GET", &r.path, 200, "application/json", &body).unwrap();
+        Ok(Response { status: 200, body, content_type: Some("application/json".into()) })
+    }
+    fn open(&self, r: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
+        let me = self.clone();
+        if let Some(line) = kuvo_box::line::by_routes::open(r, hold, Arc::new(move |r: &Request, hold: &dyn Fn(Closer) -> bool| me.open(r, hold))) {
+            return line;
+        }
+        assert_eq!(r.route(), "kuvo/group_chats/group_chat_search/events");
+        let (tell, told) = mpsc::channel();
+        let mut fed = self.0.lock().unwrap();
+        let (from, id) = (after(r), fed.opened);
+        tell.send(fed.page(from)).unwrap();
+        fed.followers.insert(id, (from, tell));
+        fed.opened += 1;
+        let all = self.0.clone();
+        let closer = Closer::new(move || drop(all.lock().unwrap().followers.remove(&id)));
+        drop(fed);
+        if !hold(closer.clone()) {
+            closer.close();
+        }
+        Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(Pieces::lines(told)), closer })
+    }
+    fn streams(&self) -> bool {
+        true
+    }
+    fn here(&self) -> bool {
+        true
+    }
+    fn describe(&self) -> String {
+        "Studio".into()
+    }
+}
+
+#[gpui::test]
+fn a_chat_of_more_than_a_hundred_messages_goes_on_showing_new_ones(cx: &mut TestAppContext) {
+    let feed = Feeding(Arc::new(Mutex::new(Fed { detail: Host::new().state.lock().unwrap().detail.clone(), messages: 101, followers: BTreeMap::new(), opened: 0 })));
+    let client = BoxClient::new(feed.clone());
+    let group_chat = serde_json::from_value(json!({"host":"keyA","id":"group_chat_search"})).unwrap();
+    let data = cx.new(|_| super::projection::Projection::new(client, group_chat, true, true));
+    data.update(cx, |data, cx| data.read(cx));
+    for count in 101..=102 {
+        if count > 101 {
+            feed.writes_one();
+        }
+        // (Its feed comes on threads of its own.)
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            let (shown, ready, problem) = data.read_with(cx, |data, _| (data.messages.len(), data.ready, data.problem.clone()));
+            assert_eq!(problem, None);
+            if shown == count && ready {
+                break;
+            }
+            assert!(std::time::Instant::now() < until, "{shown} of {count} messages");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    let words = data.read_with(cx, |data, _| data.messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>());
+    assert_eq!(words, (1..=102).map(|n| format!("Message {n}")).collect::<Vec<_>>());
 }

@@ -24,7 +24,7 @@ pub(crate) const NEW: &str = "new-group-chat";
 pub(crate) fn key(group_chat: &Reference) -> String {
     format!("group_chat:{}:{}", group_chat.id, group_chat.host)
 }
-fn reference(key: &str) -> Option<Reference> {
+pub(crate) fn reference(key: &str) -> Option<Reference> {
     let (id, host) = key.strip_prefix("group_chat:")?.split_once(':')?;
     Some(Reference {
         id: id.into(),
