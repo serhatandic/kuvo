@@ -200,25 +200,38 @@ pub fn sweep_abandoned_claims(path: &Path) -> io::Result<usize> {
     Ok(removed)
 }
 
+/// A lock on an open file, let go when it's dropped. It's unlocked, not only closed: a program
+/// being started just then has a copy of every open file until it execs, and closing this one alone
+/// would leave the lock held till then, so the holder's own next try would find it busy.
+#[derive(Debug)]
+#[must_use = "the lock is let go when this is dropped"]
+pub struct FileLock(File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Kernel-held lock for Rust-only writers. The lock file remains after release.
-pub fn try_file_lock(path: &Path) -> io::Result<File> {
+pub fn try_file_lock(path: &Path) -> io::Result<FileLock> {
     let file = open_lock(path)?;
     file.try_lock().map_err(io::Error::from)?;
-    Ok(file)
+    Ok(FileLock(file))
 }
 
 /// Wait for all readers of a retiring resource to leave it.
-pub fn file_lock(path: &Path) -> io::Result<File> {
+pub fn file_lock(path: &Path) -> io::Result<FileLock> {
     let file = open_lock(path)?;
     file.lock()?;
-    Ok(file)
+    Ok(FileLock(file))
 }
 
 /// Hold a published resource open while readers are still using it.
-pub fn try_shared_file_lock(path: &Path) -> io::Result<File> {
+pub fn try_shared_file_lock(path: &Path) -> io::Result<FileLock> {
     let file = open_lock(path)?;
     file.try_lock_shared().map_err(io::Error::from)?;
-    Ok(file)
+    Ok(FileLock(file))
 }
 
 fn open_lock(path: &Path) -> io::Result<File> {

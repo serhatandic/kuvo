@@ -480,7 +480,7 @@ pub struct HeldPack {
     pub size: usize,
     file: File,
     folder: PathBuf,
-    _lease: Option<File>,
+    _lease: Option<kuvo_store::locks::FileLock>,
 }
 
 impl HeldPack {

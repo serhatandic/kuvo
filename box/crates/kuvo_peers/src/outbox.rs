@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use kuvo_store::locks::FileLock;
 use kuvo_wire::{keys, mail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -209,7 +210,7 @@ pub struct Outbox {
     sending: PathBuf,
     replies: PathBuf,
     tries: HashMap<String, u64>,
-    _writer: File,
+    _writer: FileLock,
 }
 
 impl Outbox {
@@ -889,7 +890,7 @@ fn envelope(value: Value) -> mail::Envelope {
 /// become a positive delivery receipt.
 pub struct Receipts {
     path: PathBuf,
-    _writer: File,
+    _writer: FileLock,
     clock: (u64, u64),
 }
 
@@ -981,7 +982,7 @@ impl Receipts {
     }
 }
 
-fn lock(path: &Path) -> Result<File, Error> {
+fn lock(path: &Path) -> Result<FileLock, Error> {
     kuvo_store::locks::try_file_lock(path).map_err(|source| storage(path, source))
 }
 
