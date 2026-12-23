@@ -33,9 +33,9 @@ pub trait WorktreeGit: Send + Sync {
         root: &'a Path,
         mark: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;
-    /// What a person can have written in the worktree at `root` that Git ignores (`.env`, notes),
-    /// by its first name there.
-    fn beside<'a>(&'a self, root: &'a Path) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>>;
+    /// What's in the worktree at `root` that Git ignores and nothing makes again (`.env`, notes), by
+    /// its first name there. None where that can't be told.
+    fn beside<'a>(&'a self, root: &'a Path) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>>;
     /// The same, of what was kept as `id` of a worktree of `project` that was put away.
     fn kept_beside<'a>(
         &'a self,
@@ -43,7 +43,7 @@ pub trait WorktreeGit: Send + Sync {
         project: &'a Path,
         id: &'a str,
         snapshot: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>>;
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>>;
 }
 
 /// The file in a worktree's own Git folder that says Kuvo made it: its text is also in Kuvo's record.

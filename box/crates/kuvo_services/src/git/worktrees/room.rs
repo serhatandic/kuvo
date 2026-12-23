@@ -189,7 +189,6 @@ impl Owner {
         if lately && !(rule.or_merged && super::auto::is_merged(&tree).await) {
             return Err(Stays::for_now("Its files changed not long ago."));
         }
-        put_away::others_work(git, &tree.root, &survey).await?;
         // (After it was looked through: whatever changes from here on is another, or found below.)
         let goes = match (&tree.named, &tree.mark) {
             (Some(named), Some(mark)) if !rule.keep && tree.taken_over != Some(true) => {
@@ -318,9 +317,26 @@ impl Owner {
         }
     }
 
-    /// The worktree is where it was, and nothing says it was to go.
+    /// The worktree is where it was, and nothing says it was to go. What was kept of it goes last, and
+    /// only once the whole worktree is at its place.
     async fn undo(&self, moving: &Moving) {
-        if !not_there(&moving.aside) {
+        // (Its folder is deleted only once the worktrees here no longer have it. So where they do, it's
+        // whole. Where they don't, the row that says it's put away can be one nobody can read now, and
+        // what's set aside half deleted: nothing of it is touched.)
+        let whole = read(&self.home)
+            .is_ok_and(|records| records.worktrees.iter().any(|tree| tree.root == moving.root && tree.mark == moving.mark));
+        if !whole {
+            eprintln!("A worktree was put away and its row can't be read: {} stays as it is.", moving.aside.display());
+            return;
+        }
+        if not_there(&moving.aside) {
+            if left_empty(&moving.root) {
+                // (Someone took it away meanwhile: what was kept may be all there is.)
+                eprintln!("A worktree is gone from its place: what was kept of it stays as {}.", moving.id);
+                let _ = change(&self.home, |records| records.over(moving)).await;
+                return;
+            }
+        } else {
             // (Something can have made its folder again meanwhile, empty.)
             let _ = std::fs::remove_dir(&moving.root);
             if !not_there(&moving.root) || rename(&moving.aside, &moving.root).is_err() {
@@ -515,8 +531,6 @@ impl Owner {
         match moving.to {
             To::Gone => self.finish(moving).await,
             To::Away if away => self.finish(moving).await,
-            // (It can be put away in a row that can't be read: then what was kept is all there is.)
-            To::Away if !records.all_read("restorable") && not_there(&moving.aside) => {}
             To::Away => self.undo(moving).await,
             To::Back => {
                 let git = Git { low: false };

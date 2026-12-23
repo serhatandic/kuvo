@@ -221,14 +221,17 @@ test("session Delete and Delete All confirm which worktrees and saved changes go
   const clean = await confirm("ses_live");
   assert.deepEqual(clean, { title: "Delete “Keep the launch”?", message: "Its worktree is deleted too.", label: "Delete" });
   assert.equal((await confirm("ses_goneTree")).message, "The changes kept to restore its worktree are deleted too.");
-  // What someone wrote that Git ignores is named where it's all there is to lose; not what a tool made.
-  write(path.join(live, ".git", "info", "exclude"), ".env\nnotes/\nnode_modules/\n*.log\n");
-  for (const file of ["node_modules/left/index.js", "build.log"]) write(path.join(live, file), "Made\n");
+  // What Git ignores is named too; not what a tool makes again.
+  write(path.join(live, ".git", "info", "exclude"), ".env\nnotes/\nnode_modules/\n*.log\n*.pyc\n");
+  for (const file of ["node_modules/left/index.js", "made.pyc"]) write(path.join(live, file), "Made\n");
   assert.deepEqual(await confirm("ses_live"), clean);
   for (const file of [".env", "notes/today.md"]) write(path.join(live, file), "Mine\n");
   assert.equal((await confirm("ses_live")).message, "Its worktree is deleted too, with files that aren’t in Git: “.env” and “notes”.");
   write(path.join(live, "draft.md"), "Hasn't been committed.");
+  assert.equal((await confirm("ses_live")).message, "Its worktree is deleted too, with changes that weren’t committed and files that aren’t in Git: “.env” and “notes”.");
+  for (const file of [".env", "notes"]) fs.rmSync(path.join(live, file), { recursive: true });
   assert.equal((await confirm("ses_live")).message, "Its worktree and changes that weren’t committed are deleted too.");
+  write(path.join(live, "research.log"), "Mine\n");
   const stale = await request(record, "DELETE", "kuvo/sessions/ses_live", {
     was: { archived: false, updated: 1, confirm: clean },
   }, headers);
@@ -240,7 +243,7 @@ test("session Delete and Delete All confirm which worktrees and saved changes go
   assert.equal(both.status, 200, both.text);
   assert.deepEqual(both.json, {
     title: "Delete 3 sessions?",
-    message: "Their messages and undo snapshots go too. The worktree they were in is deleted too, with changes that weren’t committed. The changes kept to restore their worktree go too. This can’t be undone.",
+    message: "Their messages and undo snapshots go too. The worktree they were in is deleted too, with changes that weren’t committed and files that aren’t in Git: “research.log”. The changes kept to restore their worktree go too. This can’t be undone.",
     label: "Delete",
   });
   // Each one as it was read too, where that's asked for: to send back, with the words its menu says,
@@ -288,6 +291,7 @@ test("deleting a session whose worktree is put away names only what's nowhere el
     clean: [kept(head, same, same), "This can’t be undone."],
     ignored: [kept(head, same, same), "The files kept to restore its worktree, which aren’t in Git, are deleted too: “.env”."],
     changed: [kept(head, `${changed}^{tree}`, same), "The changes kept to restore its worktree are deleted too."],
+    mixed: [kept(head, `${changed}^{tree}`, same), "The changes kept to restore its worktree are deleted too, with files that aren’t in Git: “.env”."],
     staged: [kept(head, same, `${changed}^{tree}`), "The changes kept to restore its worktree are deleted too."],
     loose: [kept(loose, same, same), "Commits of its worktree that are on no branch are deleted too."],
     both: [kept(loose, `${changed}^{tree}`, same), "The changes kept to restore its worktree are deleted too, with commits that are on no branch."],
@@ -300,6 +304,7 @@ test("deleting a session whose worktree is put away names only what's nowhere el
   write(path.join(home, "box", "worktrees.json"), JSON.stringify({ formatVersion: 1, worktrees: [], restorable }));
   // (Also there: a file Git has, kept for how it was written.)
   for (const file of [".env", "file"]) write(path.join(home, "box/put-away/kept-ignored/files", file), "Mine\n");
+  write(path.join(home, "box/put-away/kept-mixed/files/.env"), "Mine\n");
   const record = await start();
   for (const [name, [, message]] of Object.entries(cases)) {
     const reply = await request(record, "GET", `kuvo/sessions/ses_${name}/actions`, undefined, headers);

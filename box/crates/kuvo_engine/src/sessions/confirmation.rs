@@ -114,19 +114,28 @@ impl Only {
         !self.uncommitted && !self.loose && self.beside.is_empty()
     }
 
-    /// What Git ignores, named where it's all there is to lose: " .env, notes and 2 more".
-    fn named(&self) -> Option<String> {
-        if self.uncommitted || self.loose || self.beside.is_empty() {
-            return None;
-        }
+    /// What Git ignores, by name: “.env”, “notes” and 2 more.
+    fn names(&self) -> Option<String> {
         let names: Vec<_> = self.beside.iter().map(|name| format!("“{name}”")).collect();
-        Some(match names.as_slice() {
-            [one] => one.clone(),
-            [one, two] => format!("{one} and {two}"),
-            [one, two, three] => format!("{one}, {two} and {three}"),
-            [one, two, rest @ ..] => format!("{one}, {two} and {} more", rest.len()),
-            [] => unreachable!("it has some"),
-        })
+        match names.as_slice() {
+            [one, two, rest @ ..] if rest.len() > 1 => Some(format!("{one}, {two} and {} more", rest.len())),
+            names => listed(names),
+        }
+    }
+
+    /// All of it: changes that weren’t committed, commits that are on no branch and files that aren’t in Git: “.env”.
+    fn all(&self) -> Option<String> {
+        let mut all = Vec::new();
+        all.extend(self.uncommitted.then(|| "changes that weren’t committed".to_owned()));
+        all.extend(self.loose.then(|| "commits that are on no branch".to_owned()));
+        all.extend(self.names().map(|names| format!("files that aren’t in Git: {names}")));
+        listed(&all)
+    }
+
+    /// The end of a sentence about what was kept of worktrees that says the first of it already.
+    fn more(&self) -> String {
+        let more = Self { uncommitted: false, loose: self.uncommitted && self.loose, beside: self.beside.clone(), as_is: None };
+        more.all().map(|more| format!(", with {more}")).unwrap_or_default()
     }
 
     /// The commit `head` is on no branch, here or as last heard from elsewhere, and has no tag.
@@ -145,9 +154,12 @@ impl Only {
         let status = ["status", "--porcelain", "--untracked-files=normal"];
         let status = crate::start_session::git(Path::new(root), &status).await;
         let beside = match &engine.worktree_git {
-            Some(git) => git.beside(Path::new(root)).await.into_iter().collect(),
-            None => BTreeSet::new(),
+            Some(git) => git.beside(Path::new(root)).await,
+            None => None,
         };
+        // (What can't be told isn't in the words: then they don't name all of it.)
+        let as_is = as_is.filter(|_| beside.is_some());
+        let beside = beside.into_iter().flatten().collect();
         Self { uncommitted: status.is_none_or(|status| !status.is_empty()), loose: Self::loose(root, "HEAD").await, beside, as_is }
     }
 
@@ -163,10 +175,12 @@ impl Only {
             files.len() == 3 && files.iter().all(|tree| *tree == files[0])
         });
         let beside = match &engine.worktree_git {
-            Some(git) => git.kept_beside(&engine.home, Path::new(&tree.project), id, snapshot).await.into_iter().collect(),
-            None => BTreeSet::new(),
+            Some(git) => git.kept_beside(&engine.home, Path::new(&tree.project), id, snapshot).await,
+            None => None,
         };
-        Self { uncommitted: !same, loose: Self::loose(&tree.project, head).await, beside, as_is: Some(id.clone()) }
+        let as_is = beside.is_some().then(|| id.clone());
+        let beside = beside.into_iter().flatten().collect();
+        Self { uncommitted: !same, loose: Self::loose(&tree.project, head).await, beside, as_is }
     }
 
     /// Of every worktree `sessions` are in, several at a time: there can be a hundred.
@@ -195,6 +209,14 @@ struct Worktrees {
     lost: Only,
     kept: usize,
     kept_lost: Only,
+}
+
+fn listed(each: &[String]) -> Option<String> {
+    match each {
+        [] => None,
+        [one] => Some(one.clone()),
+        [first @ .., last] => Some(format!("{} and {last}", first.join(", "))),
+    }
 }
 
 fn title(session: &Session) -> String {
@@ -337,22 +359,21 @@ fn describe(
     let (title, message) = if count == 1
         && let [session] = deleting
     {
-        let message = if worktrees.live > 0 && let Some(names) = worktrees.lost.named() {
-            format!("Its worktree is deleted too, with files that aren’t in Git: {names}.")
-        } else if worktrees.live == 0 && worktrees.kept > 0 && let Some(names) = worktrees.kept_lost.named() {
-            format!("The files kept to restore its worktree, which aren’t in Git, are deleted too: {names}.")
-        } else {
-            match (worktrees.live, &worktrees.lost, worktrees.kept, &worktrees.kept_lost) {
-            (1.., Only { uncommitted: true, loose: true, .. }, ..) => "Its worktree is deleted too, with changes that weren’t committed and commits that are on no branch.",
-            (1.., Only { uncommitted: true, .. }, ..) => "Its worktree and changes that weren’t committed are deleted too.",
-            (1.., Only { loose: true, .. }, ..) => "Its worktree and commits that are on no branch are deleted too.",
-            (1.., ..) => "Its worktree is deleted too.",
-            (_, _, 1.., Only { uncommitted: true, loose: true, .. }) => "The changes kept to restore its worktree are deleted too, with commits that are on no branch.",
-            (_, _, 1.., Only { uncommitted: true, .. }) => "The changes kept to restore its worktree are deleted too.",
-            (_, _, 1.., _) => "Commits of its worktree that are on no branch are deleted too.",
-            _ => UNDO,
+        let (lost, kept) = (&worktrees.lost, &worktrees.kept_lost);
+        let message = if worktrees.live > 0 {
+            match (lost, lost.all()) {
+                (_, None) => "Its worktree is deleted too.".to_owned(),
+                (Only { uncommitted, loose, .. }, Some(all)) if uncommitted != loose && lost.beside.is_empty() => format!("Its worktree and {all} are deleted too."),
+                (_, Some(all)) => format!("Its worktree is deleted too, with {all}."),
             }
-            .to_owned()
+        } else if worktrees.kept > 0 {
+            match kept {
+                Only { uncommitted: true, .. } => format!("The changes kept to restore its worktree are deleted too{}.", kept.more()),
+                Only { loose: true, .. } => format!("Commits of its worktree that are on no branch are deleted too{}.", kept.more()),
+                _ => format!("The files kept to restore its worktree, which aren’t in Git, are deleted too: {}.", kept.names().unwrap_or_default()),
+            }
+        } else {
+            UNDO.to_owned()
         };
         (title(session), message)
     } else {
@@ -363,21 +384,15 @@ fn describe(
             } else {
                 " The worktrees they were in are deleted too"
             });
-            message.push_str(&match &worktrees.lost {
-                lost if let Some(names) = lost.named() => format!(", with files that aren’t in Git: {names}."),
-                Only { uncommitted: true, loose: true, .. } => ", with changes that weren’t committed and commits that are on no branch.".to_owned(),
-                Only { uncommitted: true, .. } => ", with changes that weren’t committed.".to_owned(),
-                Only { loose: true, .. } => ", with commits that are on no branch.".to_owned(),
-                _ => ".".to_owned(),
-            });
+            message.push_str(&worktrees.lost.all().map(|all| format!(", with {all}.")).unwrap_or_else(|| ".".to_owned()));
         }
         if worktrees.kept > 0 {
             let their = if worktrees.kept == 1 { "their worktree" } else { "their worktrees" };
-            message.push_str(&match &worktrees.kept_lost {
-                lost if let Some(names) = lost.named() => format!(" The files kept to restore {their}, which aren’t in Git, go too: {names}."),
-                Only { uncommitted: true, loose: true, .. } => format!(" The changes kept to restore {their} go too, with commits that are on no branch."),
-                Only { uncommitted: true, .. } => format!(" The changes kept to restore {their} go too."),
-                _ => format!(" Commits of {their} that are on no branch go too."),
+            let kept = &worktrees.kept_lost;
+            message.push_str(&match kept {
+                Only { uncommitted: true, .. } => format!(" The changes kept to restore {their} go too{}.", kept.more()),
+                Only { loose: true, .. } => format!(" Commits of {their} that are on no branch go too{}.", kept.more()),
+                _ => format!(" The files kept to restore {their}, which aren’t in Git, go too: {}.", kept.names().unwrap_or_default()),
             });
         }
         message.push(' ');

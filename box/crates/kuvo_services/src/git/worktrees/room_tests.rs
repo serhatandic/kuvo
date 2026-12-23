@@ -1267,6 +1267,55 @@ async fn whats_kept_stays_while_its_row_cant_be_read() {
     here.assert_settled();
 }
 
+/// The same with its folder half deleted: that isn't put back as if it were whole, and what was kept
+/// of it stays.
+#[tokio::test]
+async fn a_folder_half_deleted_is_never_taken_for_the_whole_worktree() {
+    let mut here = Here::new().await;
+    work(&here.root);
+    let before = whole(&here.root);
+    at_step(&here, Step::Recorded, async |_| {}).await;
+    let aside = here.records().moving[0].aside.clone();
+    std::fs::remove_file(aside.join(".env")).unwrap();
+    std::fs::remove_dir_all(aside.join("notes")).unwrap();
+    let file = here.home.path().join("box/worktrees.json");
+    let good = std::fs::read(&file).unwrap();
+    let mut bad: Value = serde_json::from_slice(&good).unwrap();
+    bad["restorable"][0]["head"] = json!(7);
+    std::fs::write(&file, bad.to_string()).unwrap();
+    here.restarted();
+    here.owner.recover().await;
+    assert!(!here.root.exists(), "half of it isn't it");
+    assert!(here.refs().contains("refs/kuvo/worktrees/one-"));
+    assert_eq!(kuvo_store::files::list_of(&here.home.path().join("box/put-away")).len(), 1);
+
+    std::fs::write(&file, good).unwrap();
+    here.restarted();
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(whole(&here.root), before);
+    here.assert_settled();
+}
+
+/// New files count too, and before anything is written: it can go because the disk is almost full.
+#[tokio::test]
+async fn too_much_thats_new_stays_and_nothing_of_it_is_written() {
+    let here = Here::new().await;
+    let objects = || git_in(&here.project, &["count-objects", "-v"]);
+    let before = objects();
+    for (place, size) in [("film.mov", 60), ("data/film.mov", 41)] {
+        write(&here.root.join(place), "");
+        std::fs::File::options().write(true).open(here.root.join(place)).unwrap().set_len(size * 1024 * 1024).unwrap();
+    }
+    let said = here.away().await.unwrap_err();
+    assert_eq!(said, "“film.mov” holds 60 MB that Git doesn’t keep, and Kuvo keeps at most 100 MB.");
+    assert_eq!(objects(), before);
+    here.assert_settled();
+    std::fs::remove_file(here.root.join("data/film.mov")).unwrap();
+    here.away().await.unwrap();
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(std::fs::metadata(here.root.join("film.mov")).unwrap().len(), 60 * 1024 * 1024);
+}
+
 /// `out` can be anyone's: it's left out only where a tool's own file in it says what it is.
 #[tokio::test]
 async fn a_builds_name_alone_leaves_nothing_out() {
@@ -1288,34 +1337,22 @@ async fn a_builds_name_alone_leaves_nothing_out() {
     assert!(told.contains("(`web/build`, `web/out`)"), "{told}");
 }
 
-/// A repository in what Git ignores, also in what's left out: with work of its own the worktree
-/// stays. A plain clone is no reason to.
+/// A repository in what Git ignores, also in what's left out: what's in it can be nowhere else, so
+/// the worktree stays, whatever the repository says of itself.
 #[tokio::test]
-async fn work_in_another_repository_that_git_ignores_keeps_it_here() {
+async fn another_repository_that_git_ignores_keeps_it_here() {
     let here = Here::new().await;
     for place in ["notes/tool", "node_modules/tool"] {
         let inner = here.root.join(place);
         std::fs::create_dir_all(inner.parent().unwrap()).unwrap();
         git_in(&here.root, &["clone", "-q", here.project.to_str().unwrap(), inner.to_str().unwrap()]);
-        let own = &format!("The Git repository in it at “{place}” has work of its own.");
-        write(&inner.join("mine.txt"), "mine\n");
-        stays(&here, own).await;
-        git_in(&inner, &["add", "."]);
-        git_in(&inner, &["stash", "-q"]);
-        stays(&here, own).await;
-        git_in(&inner, &["stash", "drop", "-q"]);
-        git_in(&inner, &["commit", "-q", "--allow-empty", "-m", "mine"]);
-        stays(&here, own).await;
-        // Only a tag has it, and no remote has that.
-        git_in(&inner, &["tag", "mine"]);
-        git_in(&inner, &["reset", "-q", "--hard", "origin/HEAD"]);
-        stays(&here, own).await;
-        git_in(&inner, &["tag", "-d", "mine"]);
+        // (Which that repository ignores, and doesn't mention.)
+        write(&inner.join(".env"), "KEY=1\n");
+        stays(&here, &format!("another Git repository in it, at “{place}”")).await;
+        assert_eq!(std::fs::read_to_string(inner.join(".env")).unwrap(), "KEY=1\n");
+        std::fs::remove_dir_all(&inner).unwrap();
     }
     here.away().await.unwrap();
-    here.go_on(&here.root).await.unwrap();
-    git_in(&here.root.join("notes/tool"), &["status"]);
-    assert!(!here.root.join("node_modules").exists());
 }
 
 /// What the delete dialog names: what someone wrote that Git ignores, here and kept.
@@ -1323,21 +1360,27 @@ async fn work_in_another_repository_that_git_ignores_keeps_it_here() {
 async fn what_someone_wrote_that_git_ignores_is_named() {
     let here = Here::new().await;
     write(&here.root.join("node_modules/left/index.js"), "installed\n");
-    write(&here.root.join("build.log"), "made\n");
+    write(&here.project.join(".git/info/exclude"), ".DS_Store\n*.tsbuildinfo\n");
     write(&here.root.join("data/.DS_Store"), "made\n");
+    write(&here.root.join("web/app.tsbuildinfo"), "made\n");
     let git = super::Git;
     use kuvo_engine::WorktreeGit;
-    assert_eq!(git.beside(&here.root).await, [""; 0]);
+    assert_eq!(git.beside(&here.root).await.unwrap(), [""; 0]);
     write(&here.root.join(".env"), "KEY=1\n");
     write(&here.root.join("web/.env"), "KEY=1\n");
     write(&here.root.join("notes/deep/today.txt"), "mine\n");
+    write(&here.root.join("research.log"), "mine\n");
     // (Not what Git doesn't ignore: that's a change nobody committed.)
     write(&here.root.join("draft.txt"), "mine\n");
-    assert_eq!(git.beside(&here.root).await, [".env", "notes", "web/.env"]);
+    let mine = [".env", "notes", "research.log", "web/.env"];
+    assert_eq!(git.beside(&here.root).await.unwrap(), mine);
     here.away().await.unwrap();
     let saved = here.records().restorable.remove(0);
     let (id, snapshot) = (saved.id.unwrap(), saved.snapshot.unwrap());
-    assert_eq!(git.kept_beside(here.home.path(), &here.project, &id, &snapshot).await, [".env", "notes", "web/.env"]);
+    assert_eq!(git.kept_beside(here.home.path(), &here.project, &id, &snapshot).await.unwrap(), mine, "just what's named is kept");
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(git.beside(&here.root).await.unwrap(), mine);
+    assert!(!here.root.join("web/app.tsbuildinfo").exists());
 }
 
 /// From a backup, which holds the records and not what Git ignored: it comes back without that, and

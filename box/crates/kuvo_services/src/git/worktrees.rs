@@ -370,7 +370,7 @@ impl kuvo_engine::WorktreeGit for Git {
         Box::pin(super::put_away::seen_as_is(project, root, mark))
     }
 
-    fn beside<'a>(&'a self, root: &'a Path) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>> {
+    fn beside<'a>(&'a self, root: &'a Path) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>> {
         Box::pin(super::put_away::beside(root))
     }
 
@@ -380,7 +380,7 @@ impl kuvo_engine::WorktreeGit for Git {
         project: &'a Path,
         id: &'a str,
         snapshot: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>> {
         Box::pin(super::put_away::kept_beside(home, project, id, snapshot))
     }
 }

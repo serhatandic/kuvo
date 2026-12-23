@@ -40,8 +40,6 @@ pub(crate) struct Survey {
     pub(crate) newest: SystemTime,
     /// What it takes on the disk.
     pub(crate) bytes: u64,
-    /// The repositories in it, by place: in what Git ignores, also in what's left out.
-    repositories: Vec<PathBuf>,
 }
 
 /// What Git ignores in a worktree: files, and folders it ignores whole.
@@ -89,7 +87,20 @@ enum LeftOut {
     Output,
 }
 
-fn left_out(folder: &Path) -> Option<LeftOut> {
+/// The one list of what's made again: what isn't in it is kept, and named before it's deleted.
+/// `itself`: Git ignores this very folder, and not only one it's in. (`out` in someone's ignored
+/// notes is theirs: only one Git ignores by itself is a build's.)
+fn left_out(folder: &Path, itself: bool) -> Option<LeftOut> {
+    made_by(folder).filter(|what| *what == LeftOut::Packages || itself)
+}
+
+/// A file that a system or a tool makes again by itself, where Git ignores it: left out the same way.
+fn made_again(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    matches!(&*name, ".DS_Store" | "Thumbs.db" | ".eslintcache") || [".pyc", ".tsbuildinfo"].iter().any(|ending| name.ends_with(ending))
+}
+
+fn made_by(folder: &Path) -> Option<LeftOut> {
     const PACKAGES: [&str; 18] = [
         "node_modules", "bower_components", "DerivedData", "__pycache__", ".dart_tool", ".gradle",
         ".mypy_cache", ".next", ".nox", ".nuxt", ".parcel-cache", ".pytest_cache", ".ruff_cache", ".svelte-kit", ".tox",
@@ -144,7 +155,6 @@ pub(super) fn walk(root: &Path, names: &Ignored, now: SystemTime, whole: bool) -
         left_out: Vec::new(),
         newest: top.modified().unwrap_or(SystemTime::UNIX_EPOCH),
         bytes: 0,
-        repositories: Vec::new(),
     };
     // (A time that's still to come says nothing.)
     let latest = now + Duration::from_secs(86_400);
@@ -163,15 +173,10 @@ pub(super) fn walk(root: &Path, names: &Ignored, now: SystemTime, whole: bool) -
             let is_git = entry.file_name().to_str().is_some_and(|name| name.eq_ignore_ascii_case(".git"));
             let own = is_git && place.components().count() == 1;
             let ignored = all_ignored || names.0.contains(&place);
-            // (An ignored repository is kept whole, as the files it is. A `.git` that's a file leads
-            // to one elsewhere, which could change meanwhile.)
-            let kept_whole = ignored && info.is_dir() && skipped.is_none();
-            if is_git && !own && !kept_whole && skipped != Some(LeftOut::Packages) {
+            // (Wherever it is: what's in it can be nowhere else, and that isn't Kuvo's to find out.)
+            if is_git && !own {
                 let inside = place.parent().unwrap_or(&place).display();
                 return Err(Stays::until_changed(format!("There’s another Git repository in it, at “{inside}”.")));
-            }
-            if is_git && !own {
-                found.repositories.push(place.parent().unwrap_or(&place).to_owned());
             }
             if single(&info) || linked.insert(inode(&info)) {
                 found.bytes += on_disk(&info);
@@ -185,9 +190,7 @@ pub(super) fn walk(root: &Path, names: &Ignored, now: SystemTime, whole: bool) -
             }
             let skipped = match skipped {
                 None if ignored && info.is_dir() => {
-                    // (`out` in someone's ignored notes is theirs: only one Git ignores by itself is a build's.)
-                    let itself = names.0.contains(&place);
-                    let skipped = left_out(&entry.path()).filter(|what| *what == LeftOut::Packages || itself);
+                    let skipped = left_out(&entry.path(), names.0.contains(&place));
                     if skipped.is_some() {
                         found.left_out.push(place.clone());
                     }
@@ -195,7 +198,8 @@ pub(super) fn walk(root: &Path, names: &Ignored, now: SystemTime, whole: bool) -
                 }
                 skipped => skipped,
             };
-            if skipped.is_none() {
+            let again = ignored && !info.is_dir() && made_again(&entry.file_name());
+            if skipped.is_none() && !again {
                 found.entries.insert(place.clone(), described(&info));
             }
             if info.is_dir() && (whole || skipped.is_none()) {
@@ -333,32 +337,6 @@ pub(crate) async fn registered(git: Git, project: &Path, root: &Path) -> Option<
     })
 }
 
-/// The most repositories in one worktree that are looked through.
-const MOST_REPOSITORIES: usize = 100;
-
-/// Refused where a repository in the worktree at `root` has work that's nowhere else.
-pub(crate) async fn others_work(git: Git, root: &Path, survey: &Survey) -> Result<(), Stays> {
-    let stays = |place: &Path, what: &str| Stays::until_changed(format!("The Git repository in it at “{}” {what}.", place.display()));
-    for (looked, place) in survey.repositories.iter().enumerate() {
-        if looked == MOST_REPOSITORIES {
-            return Err(Stays::until_changed("There are more Git repositories in it than Kuvo looks through."));
-        }
-        let at = root.join(place);
-        // (Changes, and whatever a branch, a tag or its stash holds that no remote has.)
-        for args in [
-            &["status", "--porcelain", "--untracked-files=normal"][..],
-            &["rev-list", "--max-count=1", "HEAD", "--all", "--not", "--remotes"],
-        ] {
-            match git.own(&at, args).await {
-                Ok(found) if found.is_empty() => {}
-                Ok(_) => return Err(stays(place, "has work of its own")),
-                Err(_) => return Err(stays(place, "can’t be read")),
-            }
-        }
-    }
-    Ok(())
-}
-
 /// The worktree Kuvo marked with `mark`, exactly as it is, in one word: another word once anything
 /// in it changed, was staged or committed. (Not what's left out: that's nobody's work.)
 pub(crate) async fn as_is(git: Git, root: &Path, state: &State, survey: &Survey, mark: &str) -> Result<String, Stays> {
@@ -384,57 +362,56 @@ pub(crate) async fn seen_as_is(project: &Path, root: &Path, mark: &str) -> Optio
     as_is(git, root, &state, &survey, mark).await.ok()
 }
 
-/// What tools write beside a person's own files: never named as theirs.
-fn by_a_tool(name: &OsStr) -> bool {
-    let name = name.to_string_lossy();
-    matches!(&*name, ".DS_Store" | "Thumbs.db" | "desktop.ini" | ".eslintcache" | ".git")
-        || [".log", ".pyc", ".tsbuildinfo", ".swp"].iter().any(|ending| name.ends_with(ending))
+/// Whether anything that isn't left out is at `path` or in it. (What can't be looked at is: nobody
+/// knows what it is.)
+fn someones(path: &Path, itself: bool) -> bool {
+    match fs::symlink_metadata(path) {
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+        Ok(info) if !info.is_dir() => !path.file_name().is_some_and(made_again),
+        Ok(_) => {
+            left_out(path, itself).is_none()
+                && fs::read_dir(path).map_or(true, |mut entries| entries.any(|entry| entry.map_or(true, |entry| someones(&entry.path(), false))))
+        }
+    }
 }
 
-/// Whether a file someone can have written is at `path` or in it.
-fn someones(path: &Path) -> bool {
-    let Ok(info) = fs::symlink_metadata(path) else { return false };
-    if path.file_name().is_none_or(by_a_tool) {
-        return false;
-    }
-    if !info.is_dir() {
-        return true;
-    }
-    // (One that can't be listed is named too: nobody knows what's in it.)
-    left_out(path).is_none() && fs::read_dir(path).map_or(true, |mut entries| entries.any(|entry| entry.map_or(true, |entry| someones(&entry.path()))))
-}
-
-/// What someone can have written in the worktree at `root` that Git ignores (`.env`, notes).
-pub(crate) async fn beside(root: &Path) -> Vec<String> {
-    let git = Git { low: false };
-    let Ok(ignored) = Ignored::read(git, root).await else { return Vec::new() };
+/// What's in the worktree at `root` that Git ignores and nothing makes again (`.env`, notes): just
+/// what would be kept of it. None where that can't be told.
+pub(crate) async fn beside(root: &Path) -> Option<Vec<String>> {
+    let ignored = Ignored::read(Git { low: false }, root).await.ok()?;
     let root = root.to_owned();
-    let found = move || ignored.0.iter().filter(|place| someones(&root.join(place))).map(|place| place.display().to_string()).collect();
-    super::on_own_thread(false, found).await.unwrap_or_default()
+    let found = move || ignored.0.iter().filter(|place| someones(&root.join(place), true)).map(|place| place.display().to_string()).collect();
+    super::on_own_thread(false, found).await.ok()
 }
 
 /// The same, of what was kept as `id` of a worktree that was put away: what `snapshot` doesn't have.
-pub(crate) async fn kept_beside(home: &Path, project: &Path, id: &str, snapshot: &str) -> Vec<String> {
+pub(crate) async fn kept_beside(home: &Path, project: &Path, id: &str, snapshot: &str) -> Option<Vec<String>> {
     let files = super::folder(home, id).join(super::FILES);
     let git = Git { low: false };
-    let tree = git.own(project, &["ls-tree", "-r", "-t", "--name-only", "-z", snapshot]).await.unwrap_or_default();
+    let tree = git.own(project, &["ls-tree", "-r", "-t", "--name-only", "-z", snapshot]).await.ok()?;
     let tree: BTreeSet<_> = tree.split(|byte| *byte == 0).filter(|name| !name.is_empty()).map(from_git).collect();
-    let found = move || {
+    let found = move || -> io::Result<_> {
         let (mut found, mut folders) = (Vec::new(), vec![PathBuf::new()]);
         while let Some(at) = folders.pop() {
-            for entry in fs::read_dir(files.join(&at)).into_iter().flatten().flatten() {
+            let entries = match fs::read_dir(files.join(&at)) {
+                // (A backup doesn't hold them.)
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                entries => entries?,
+            };
+            for entry in entries {
+                let entry = entry?;
                 let place = at.join(entry.file_name());
                 if !tree.contains(&place) {
-                    found.extend(someones(&entry.path()).then(|| place.display().to_string()));
-                } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    found.extend(someones(&entry.path(), true).then(|| place.display().to_string()));
+                } else if entry.file_type()?.is_dir() {
                     folders.push(place);
                 }
             }
         }
         found.sort();
-        found
+        Ok(found)
     };
-    super::on_own_thread(false, found).await.unwrap_or_default()
+    super::on_own_thread(false, found).await.ok()?.ok()
 }
 
 /// Where the worktree of `project` at `root` stands. Refused where it isn't one Git made for that

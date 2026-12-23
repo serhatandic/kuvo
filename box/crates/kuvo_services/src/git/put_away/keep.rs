@@ -10,7 +10,7 @@ use std::{
     time::SystemTime,
 };
 
-/// The most that's copied of what Git doesn't hold. A worktree with more stays.
+/// The most that's kept of what Git doesn't have: also what it's given then, as new files. A worktree with more stays.
 const MOST_KEPT: u64 = 100 * 1024 * 1024;
 
 const NOTE: &str = "kept.json";
@@ -90,6 +90,7 @@ pub(crate) async fn keep(
     let to = folder(home, id);
     let kept = async {
         kuvo_store::files::create_private_dirs(&to).map_err(|error| Stays::failed(&to, &error))?;
+        fits(git, root, &to, survey).await?;
         let kept = commit(git, root, &to, state).await?;
         rest(git, project, root, &to, state, survey).await?;
         git.write(root, &["update-ref", reference, &kept.commit], &[]).await.map_err(|error| not_kept(&error))?;
@@ -100,6 +101,48 @@ pub(crate) async fn keep(
         let _ = fs::remove_dir_all(&to);
     }
     kept
+}
+
+/// Refused where Git doesn't have more of it than is kept, or there's no room to keep and compare it:
+/// before anything of it is written, as it can go because the disk is almost full.
+async fn fits(git: Git, root: &Path, to: &Path, survey: &Survey) -> Result<(), Stays> {
+    let listed = async |args: &[&str]| -> Result<BTreeSet<PathBuf>, Stays> {
+        let listed = git.own(root, args).await.map_err(|error| not_kept(&error))?;
+        Ok(listed.split(|byte| *byte == 0).filter(|name| !name.is_empty()).map(from_git).collect())
+    };
+    let (known, modified) = (listed(&["ls-files", "-z"]).await?, listed(&["ls-files", "--modified", "-z"]).await?);
+    let mut sizes = BTreeMap::new();
+    for (place, entry) in &survey.entries {
+        if !known.contains(place) || modified.contains(place) {
+            add(&mut sizes, place, entry.size);
+        }
+    }
+    within_most(&sizes)?;
+    // (Written twice at most, in Git and as it's compared; and all of the worktree is checked out once.)
+    let needed = sizes.values().sum::<u64>() + survey.entries.values().map(|entry| entry.size).sum::<u64>();
+    match kuvo_os::platform::available_space(to) {
+        Ok(free) if free < needed => Err(Stays::no_room()),
+        _ => Ok(()),
+    }
+}
+
+/// Counts `size` for what's at the top of the worktree there.
+fn add<'a>(sizes: &mut BTreeMap<&'a Path, u64>, place: &'a Path, size: u64) {
+    let top = place.iter().next().map_or(place, Path::new);
+    *sizes.entry(top).or_default() += size;
+}
+
+fn within_most(sizes: &BTreeMap<&Path, u64>) -> Result<(), Stays> {
+    if sizes.values().sum::<u64>() <= MOST_KEPT {
+        return Ok(());
+    }
+    let (top, size) = sizes.iter().max_by_key(|(_, size)| **size).expect("something is too large");
+    Err(Stays::until_changed(format!(
+        "“{}” holds {} that Git doesn’t keep, and Kuvo keeps at most {}.",
+        top.display(),
+        megabytes(*size),
+        megabytes(MOST_KEPT)
+    )))
 }
 
 /// Lets go of what was kept in [`folder`].
@@ -236,19 +279,10 @@ impl Rest {
             let same = self.same(place, entry).map_err(|error| Stays::failed(place, &error))?;
             if !same && entry.kind != Kind::Other {
                 copies.push((place, entry));
-                let top = place.iter().next().map_or(place.as_path(), Path::new);
-                *sizes.entry(top).or_default() += entry.size;
+                add(&mut sizes, place, entry.size);
             }
         }
-        if sizes.values().sum::<u64>() > MOST_KEPT {
-            let (top, size) = sizes.iter().max_by_key(|(_, size)| **size).expect("something is too large");
-            return Err(Stays::until_changed(format!(
-                "“{}” holds {} that Git doesn’t keep, and Kuvo keeps at most {}.",
-                top.display(),
-                megabytes(*size),
-                megabytes(MOST_KEPT)
-            )));
-        }
+        within_most(&sizes)?;
         let files = self.to.join(FILES);
         fs::create_dir(&files).map_err(|error| Stays::failed(&files, &error))?;
         for (place, entry) in copies {
