@@ -825,6 +825,9 @@ impl Bots {
         if let Some(vault) = files.vault.get() {
             vault.withdraw_bot(&intent.id).map_err(io::Error::other)?;
         }
+        if let Some(proposals) = files.proposals.get() {
+            proposals.forget_bot(&intent.id);
+        }
         let mut left = json!({"id": intent.id, "session": intent.session,
             "groups": intent.groups, "conversation": intent.conversation});
         let still = self.leave_behind(&mut left).await;

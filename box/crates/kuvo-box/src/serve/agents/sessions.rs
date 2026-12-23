@@ -124,12 +124,12 @@ impl kuvo_engine::AttachmentSource for AttachmentInventory {
 
 impl Inventory {
     /// The conversation put on `model`, said on the agents' feed where it changed; false for
-    /// one not here.
-    async fn select_model(&self, id: &str, model: Value) -> io::Result<bool> {
+    /// one not here. `said`: a line it shows of who changed it.
+    async fn select_model(&self, id: &str, model: Value, said: Option<String>) -> io::Result<bool> {
         let (Some(runs), Some(agents)) = (&self.running, &self.agents) else {
             return Err(io::ErrorKind::Unsupported.into());
         };
-        let Some(changed) = runs.select_model(id, model.clone(), agents).await? else {
+        let Some(changed) = runs.select_model(id, model.clone(), said, agents).await? else {
             return Ok(false);
         };
         if let Some(previous) = changed {
@@ -226,10 +226,8 @@ impl Inventory {
             }
         }
         let gone = runs.delete_idle(id.to_owned(), updated, sides, self.held().await?, decided).await?;
-        if let (Some(gone), Some(feed)) = (&gone, self.feed()) {
-            for one in gone {
-                feed.emit_from("session.deleted", serde_json::json!({ "sessionID": one }), directories.remove(one).flatten());
-            }
+        for one in gone.iter().flatten() {
+            self.tell_deleted(one, directories.remove(one).flatten(), false);
         }
         Ok(gone)
     }
@@ -260,10 +258,23 @@ impl Inventory {
                 }
             }
         }?;
-        if deleted && let Some(feed) = self.feed() {
-            feed.emit_from("session.deleted", serde_json::json!({ "sessionID": id }), directory);
+        if deleted {
+            self.tell_deleted(id, directory, moved);
         }
         Ok(deleted)
+    }
+
+    /// A conversation is gone from here: told to the clients, and to what follows the
+    /// conversations on this computer (its queue, its asks). One that only moved to another
+    /// computer isn't over, so nothing here ends what it left.
+    fn tell_deleted(&self, id: &str, directory: Option<String>, moved: bool) {
+        let data = serde_json::json!({ "sessionID": id });
+        if !moved && let Some(hub) = self.events.get() {
+            hub.send(AgentEvent { session: id.to_owned(), kind: "session.deleted", data: data.clone(), sequence: None });
+        }
+        if let Some(feed) = self.feed() {
+            feed.emit_from("session.deleted", data, directory);
+        }
     }
 }
 
@@ -300,6 +311,43 @@ fn no_model() -> io::Error {
     )
 }
 
+impl Inventory {
+    /// This computer's conversations. `every`: an error where one can't be read, rather than leaving
+    /// it out.
+    async fn rows(&self, every: bool) -> io::Result<Vec<AgentSessionRow>> {
+        let active = self.running.as_ref().map(SessionRuns::running);
+        let saved = if every { self.store.every_header().await? } else { self.store.headers().await? };
+        let kept = saved.iter().map(|saved| saved.id().to_owned()).collect();
+        let mut rows: Vec<_> = saved
+            .into_iter()
+            .map(|saved| {
+                let running = active
+                    .as_ref()
+                    .is_some_and(|active| active.contains(saved.id()));
+                AgentSessionRow {
+                    header: saved.into_fields(),
+                    running,
+                }
+            })
+            .collect();
+        // (And OpenCode's older ones, as its database has them: none of them is running.)
+        if let Some(history) = &self.opencode {
+            let older = if every { history.every(kept).await } else { history.listed(kept).await };
+            match older {
+                Ok(older) => rows.extend(older.into_iter().map(|header| AgentSessionRow {
+                    header,
+                    running: false,
+                })),
+                Err(error) if every => return Err(error),
+                Err(error) => {
+                    eprintln!("Kuvo could not read OpenCode's conversations: {error}")
+                }
+            }
+        }
+        Ok(rows)
+    }
+}
+
 impl AgentSessionSource for Inventory {
     fn native_opencode_ids(&self) -> kuvo_engine::AgentCall<'_, BTreeSet<String>> {
         Box::pin(async {
@@ -320,36 +368,7 @@ impl AgentSessionSource for Inventory {
     }
 
     fn inventory(&self) -> AgentSessionRead<'_> {
-        Box::pin(async move {
-            let active = self.running.as_ref().map(SessionRuns::running);
-            let saved = self.store.headers().await?;
-            let kept = saved.iter().map(|saved| saved.id().to_owned()).collect();
-            let mut rows: Vec<_> = saved
-                .into_iter()
-                .map(|saved| {
-                    let running = active
-                        .as_ref()
-                        .is_some_and(|active| active.contains(saved.id()));
-                    AgentSessionRow {
-                        header: saved.into_fields(),
-                        running,
-                    }
-                })
-                .collect();
-            // (And OpenCode's older ones, as its database has them: none of them is running.)
-            if let Some(history) = &self.opencode {
-                match history.listed(kept).await {
-                    Ok(older) => rows.extend(older.into_iter().map(|header| AgentSessionRow {
-                        header,
-                        running: false,
-                    })),
-                    Err(error) => {
-                        eprintln!("Kuvo could not read OpenCode's conversations: {error}")
-                    }
-                }
-            }
-            Ok(rows)
-        })
+        Box::pin(self.rows(false))
     }
 
     fn listing(&self) -> AgentListingRead<'_> {
@@ -408,7 +427,7 @@ impl AgentSessionSource for Inventory {
 
     fn worktree_inventory(&self) -> AgentSessionRead<'_> {
         Box::pin(async move {
-            let mut rows = self.inventory().await?;
+            let mut rows = self.rows(true).await?;
             // A holder may outlive a resident whose native runtime could not
             // recover the turn. Do not treat the missing runtime as idle.
             let home = kuvo_store::home::Home::new(self.home.clone())?;
@@ -952,10 +971,10 @@ impl AgentSessionSource for Inventory {
         Box::pin(async move { self.store.kuvo_instructions(id).await })
     }
 
-    fn select_model<'a>(&'a self, id: &'a str, model: Value) -> AgentCall<'a, bool> {
+    fn select_model<'a>(&'a self, id: &'a str, model: Value, said: Option<String>) -> AgentCall<'a, bool> {
         Box::pin(async move {
             self.taken(id).await?;
-            Inventory::select_model(self, id, model).await
+            Inventory::select_model(self, id, model, said).await
         })
     }
 
@@ -973,7 +992,7 @@ impl AgentSessionSource for Inventory {
         })
     }
 
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool) -> AgentCall<'a, ()> {
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool) -> AgentCall<'a, bool> {
         Box::pin(async move {
             self.runs()?
                 .advance_line_retry(id.to_owned(), item.to_owned(), now, retry)
@@ -1074,6 +1093,29 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn keep_line<'a>(&'a self, id: &'a str, message: &'a str, text: String, metadata: Value) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.taken(id).await?;
+            if self.store.has_message(id, message).await? {
+                return Ok(true);
+            }
+            let at = u64::try_from(kuvo_store::now_ms()).unwrap_or_default();
+            let row = serde_json::json!({ "type": "synthetic", "id": message, "time": { "created": at }, "text": text, "metadata": metadata });
+            if !self.store.write_messages(id, vec![row]).await? {
+                return Ok(false);
+            }
+            if let Some(feed) = self.feed() {
+                let directory = self.store.read(id).await?.and_then(|header| header.directory().map(str::to_owned));
+                feed.emit_from(
+                    "session.synthetic",
+                    serde_json::json!({ "sessionID": id, "text": text, "metadata": metadata }),
+                    directory,
+                );
+            }
+            Ok(true)
+        })
+    }
+
     fn mark_row<'a>(
         &'a self,
         id: &'a str,
@@ -1161,6 +1203,12 @@ impl AgentSessionSource for Inventory {
         }
     }
 
+    fn use_folders(&self, folders: kuvo_store::folders::Folders) {
+        if let Some(runs) = &self.running {
+            runs.use_folders(folders);
+        }
+    }
+
     fn go_on<'a>(&'a self, id: &'a str, goes: bool) -> AgentCall<'a, bool> {
         Box::pin(async move { self.runs()?.go_on(id, goes).await })
     }
@@ -1189,6 +1237,10 @@ impl AgentSessionSource for Inventory {
             let work = self.store.background().left_running(id);
             work.map(serde_json::to_value).transpose().map_err(io::Error::other)
         })
+    }
+
+    fn completion_waits(&self, id: &str) -> bool {
+        self.store.background().completion_waits(id)
     }
 
     fn left_running_changes(&self) -> Option<watch::Receiver<u64>> {
@@ -1609,7 +1661,7 @@ pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessi
                 .into_owned();
             let model = call.body["model"].clone();
             if !inventory
-                .select_model(&id, model)
+                .select_model(&id, model, None)
                 .await
                 .map_err(super::refuse)?
             {
@@ -1675,6 +1727,54 @@ mod tests {
         assert_eq!(reply.data["id"], serde_json::json!(key.client_id(true)));
         assert_eq!(reply.data["sessionID"], serde_json::json!(key.session));
     }
+    /// A worktree put away: it comes back with `folder` in it, or doesn't, with `why`.
+    struct PutAway {
+        folder: std::path::PathBuf,
+        why: std::sync::Mutex<Option<&'static str>>,
+    }
+
+    impl kuvo_store::folders::Keeper for PutAway {
+        fn bring_back<'a>(&'a self, folder: &'a std::path::Path) -> std::pin::Pin<Box<dyn Future<Output = std::io::Result<()>> + Send + 'a>> {
+            Box::pin(async move {
+                assert_eq!(folder, self.folder);
+                match *self.why.lock().unwrap() {
+                    Some(why) => Err(std::io::Error::other(why)),
+                    None => std::fs::create_dir_all(folder),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn undo_and_redo_bring_a_worktree_back_before_they_touch_its_files() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = Home::new(scratch.path().to_owned()).unwrap();
+        let store = SessionStore::new(scratch.path().join("agents/sessions"));
+        let folder = scratch.path().join("tree");
+        let header = serde_json::json!({"id":"ses_old","time":{"created":1},"location":{"directory":folder}});
+        store.create(header.as_object().unwrap().clone()).await.unwrap();
+        let said = serde_json::json!({"id":"msg_one","type":"user","text":"Go","time":{"created":2}});
+        store.write_messages("ses_old", vec![said]).await.unwrap();
+        let runtime = kuvo_agents::runtime::Runtime::for_home(&home);
+        let (agents, _) = ResidentAgents::start(runtime, HashMap::<AgentKind, Arc<dyn kuvo_agents::roster::Factory>>::new()).await.unwrap();
+        let runs = SessionRuns::start(agents, store, scratch.path().to_owned(), ConfigLocation::Machine);
+        let away = Arc::new(PutAway { folder: folder.clone(), why: std::sync::Mutex::new(Some("Its project’s folder is gone.")) });
+        let (folders, keeper): (kuvo_store::folders::Folders, Arc<dyn kuvo_store::folders::Keeper>) = (Default::default(), away.clone());
+        folders.kept_by(&keeper);
+        runs.use_folders(folders);
+        // It can't come back: said, and nothing is put where it was.
+        for refused in [runs.stage_revert("ses_old".into(), "msg_one".into()).await.map(drop), runs.clear_revert("ses_old".into()).await] {
+            assert_eq!(refused.unwrap_err().to_string(), "Its project’s folder is gone.");
+        }
+        assert!(!folder.exists());
+        *away.why.lock().unwrap() = None;
+        runs.stage_revert("ses_old".into(), "msg_one".into()).await.unwrap();
+        assert!(folder.is_dir());
+        std::fs::remove_dir_all(&folder).unwrap();
+        runs.clear_revert("ses_old".into()).await.unwrap();
+        assert!(folder.is_dir());
+    }
+
     #[tokio::test]
     async fn an_answer_is_not_published_before_its_question() {
         let scratch = tempfile::tempdir().unwrap();

@@ -321,6 +321,10 @@ impl Transport for Via {
             let _ = nearest.send(&Request::post(format!("kuvo/computers/{}/connect", crate::paths::segment(target)), json!({})));
         }
     }
+    fn later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
+        self.current().ok()?.0.later(request)
+    }
+
     fn send(&self, request: &Request) -> Result<Response> {
         let (route, _) = self.current()?;
         route.send(request).map_err(|error| self.reach_error(route.as_ref(), error))
@@ -438,6 +442,10 @@ impl OwnerPeer {
 
 impl Transport for OwnerPeer {
     fn open_intent(&self) { if let Some(peer) = self.current() { peer.open_intent(); } }
+    fn later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
+        self.current()?.later(request)
+    }
+
     fn send(&self, request: &Request) -> Result<Response> {
         self.reached()?.send(request)
     }

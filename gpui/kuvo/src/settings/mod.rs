@@ -20,6 +20,7 @@ mod plan_notices;
 pub mod form;
 pub mod keyboard;
 pub mod layout;
+mod picking;
 pub(crate) mod page;
 mod rows;
 mod search;
@@ -59,7 +60,7 @@ fn unanswered(error: &kuvo_box::Error) -> bool {
 
 /// What's said when you didn't confirm it was you: nothing was sent.
 pub(crate) fn not_confirmed() -> kuvo_box::Error {
-    kuvo_box::Error::Refused(kuvo_box::Refusal { status: 403, message: "It wasn’t confirmed, so nothing was done.".into(), title: None, reason: None, older_box: false, action: None, until: None })
+    kuvo_box::Error::Refused(kuvo_box::Refusal { status: 403, message: "It wasn’t confirmed, so nothing was done.".into(), title: None, reason: None, field: None, older_box: false, action: None, until: None })
 }
 use sign_in::SignIn;
 
@@ -211,15 +212,6 @@ struct Confirm {
     calm: bool,
 }
 
-/// Counts a tab asked for whole until its answer is taken (or its ask dropped).
-struct OnTheirWay(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-impl Drop for OnTheirWay {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 /// The Settings area: its sidebars and its pages.
 pub struct SettingsView {
     /// Your computers' view: a computer's Overview is its page, and Add a Computer and Plans are
@@ -255,9 +247,6 @@ pub struct SettingsView {
     overview_confirmed: bool,
     /// The tab open that hasn't been read yet, and how its wait stands.
     tab_wait: Option<(String, Waiting)>,
-    /// How many tabs asked for whole are on their way on threads of their own (for tests, which
-    /// wait for them).
-    tabs_asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// The tab open, followed while it's shown (where the box streams).
     tab_follow: Option<(String, Follow<Followed<kuvo_box::settings_pages::Tab>>)>,
     /// Rows whose change was answered, busy until the whole tab is read again.
@@ -337,6 +326,11 @@ pub struct SettingsView {
     /// The confirm asks for the keyboard as it opens (Escape cancels it).
     confirm_focus: FocusHandle,
     focus_confirm: bool,
+    /// The list open to pick from, over the page it's from; what stays under it; and whether it's
+    /// yet to have the keyboard (Escape goes back).
+    picking: Option<picking::Picking>,
+    picks_foot: Option<picking::Foot>,
+    focus_picks: bool,
     /// The app's updater, and how it stood when last drawn (Updates).
     updates: Option<(Entity<Updates>, crate::updates::Facts)>,
     /// The editors on this Mac General offers (read as Settings opens).
@@ -482,6 +476,9 @@ enum Item {
     Keys { row: keyboard::KeyRow, first: bool, last: bool },
     Permissions(Vec<PermissionWarning>),
     Note { key: String, words: String, busy: bool, warning: bool },
+    /// The page of a list to pick from: its way back, its title and line, then each of them.
+    PickHead { back: String, title: String, line: String },
+    Pick { item: kuvo_box::settings_pages::PickItem, on: bool, first: bool, last: bool },
     /// A section that isn't here yet, or a computer that isn't reached: its name, and why.
     Aside { key: &'static str, icon: IconName, title: String, words: String },
     /// Nothing read from the computer shown to show here: the box's empty state, with Try Again.
@@ -561,7 +558,6 @@ impl SettingsView {
             tabs_read: Default::default(),
             overview_confirmed: false,
             tab_wait: None,
-            tabs_asked: Default::default(),
             tab_follow: None,
             awaiting_tab: Vec::new(),
             fresh: Default::default(),
@@ -603,6 +599,9 @@ impl SettingsView {
             codes: HashMap::new(),
             confirm_focus: cx.focus_handle(),
             focus_confirm: false,
+            picking: None,
+            picks_foot: None,
+            focus_picks: false,
             updates: None,
             shortcuts: shortcuts::read(cx),
             editors: Vec::new(),
@@ -1041,7 +1040,9 @@ impl SettingsView {
     /// alone is the computer shown's.
     pub fn set_place(&mut self, key: &str, cx: &mut Context<Self>) {
         let before = self.place();
-        self.scrolled.insert(before.clone(), self.list.logical_scroll_top());
+        // (A list open to pick from goes with any move, what was picked with it.)
+        let top = self.picking.take().map_or_else(|| self.list.logical_scroll_top(), |picking| picking.from());
+        self.scrolled.insert(before.clone(), top);
         if let Some(id) = key.strip_prefix("yours/") {
             self.side = Side::Yours;
             self.yours = id.to_owned();
@@ -1247,6 +1248,20 @@ impl SettingsView {
                     blocks.insert(at, old_sign_ins::block(said));
                     blocks
                 }
+                // COMPAT(2027-06-23): a box from before Storage could make room. What it takes there is
+                // still worth seeing; the old ways to clear it are gone from this app.
+                Some(Reading::Ready(page)) if entry.id == "storage" && self.client.as_ref().is_some_and(|client| !client.advertises("settings.room")) => {
+                    let mut page = page.clone();
+                    page.groups.iter_mut().for_each(|group| group.rows.retain(|row| row.kind == kuvo_box::settings_pages::Kind::Meter));
+                    page.groups.retain(|group| !group.rows.is_empty());
+                    for group in &mut page.groups {
+                        (group.title, group.note, group.apart) = (None, None, true);
+                    }
+                    page.notes = Vec::new();
+                    let mut blocks = vec![rows::note("note-storage-older", format!("Freeing space here needs a newer Kuvo. {} updates by itself.", self.computer_name()), false)];
+                    blocks.extend(described::blocks(&page, &self.drawing(&entry.id)));
+                    blocks
+                }
                 Some(Reading::Ready(page)) => described::blocks(page, &self.drawing(&entry.id)),
                 Some(Reading::Failed(why)) => vec![Block::Note { key: format!("note-page-{}", entry.id), words: format!("{} couldn’t be read: {why}", entry.title), busy: false, warning: true }],
                 _ => vec![rows::note(&format!("note-page-{}", entry.id), format!("Reading {}…", entry.title), true)],
@@ -1443,7 +1458,12 @@ impl SettingsView {
         // read before.
         let silent = embed && !self.elsewhere() && self.unchecked(cx).is_some();
         let wake = line.as_ref().filter(|line| self.away() && !self.open_has_data() && line.state == "wake");
-        let head = (self.side == Side::Computer && (self.shows_page() || embed || wake.is_some()) && !searching).then(|| Head {
+        // (Its computer went away meanwhile: its page says so, and nothing can be picked there.)
+        if searching || self.elsewhere() && !self.fresh.writes() {
+            self.picking = None;
+        }
+        let picks = self.picking_items();
+        let head = (picks.is_none() && self.side == Side::Computer && (self.shows_page() || embed || wake.is_some()) && !searching).then(|| Head {
             name: name.clone(),
             // (What it runs, beside its name; a computer from Kuvo says nothing more.)
             kind: if self.shown_computer().is_some_and(|computer| computer.sandbox.is_some()) { String::new() } else { self.computer_kind().to_owned() },
@@ -1469,6 +1489,7 @@ impl SettingsView {
         match (&self.standing, entry) {
             // While searching, what's found on all of them (`search.rs`).
             _ if searching => items = self.found_items(),
+            _ if let Some(picks) = picks => items = picks,
             _ if silent => {}
             _ if let Some(line) = wake => {
                 if line.retry.is_none() {
@@ -1516,7 +1537,7 @@ impl SettingsView {
                                 // first on its page, under the page's name.
                                 let own_heading = rows.first().is_some_and(|row| row.layout == rows::Layout::Heading);
                                 let in_card = rows.iter().any(|row| row.layout == rows::Layout::Beside);
-                                let separate_card = rows.first().is_some_and(|row| matches!(row.account_layout, Some(rows::AccountLayout::Program { .. } | rows::AccountLayout::Banner)));
+                                let separate_card = rows.first().is_some_and(|row| row.apart || matches!(row.account_layout, Some(rows::AccountLayout::Program { .. } | rows::AccountLayout::Banner)));
                                 let (label, joins) = match label {
                                     label if !label.is_empty() || !words.is_empty() || own_heading || separate_card || !in_card => (label, false),
                                     _ => match items.last_mut() {
@@ -1804,14 +1825,13 @@ impl SettingsView {
                 }
             } else if let Some(Draft { act: Act::Change { .. }, .. }) = self.drafts.get(&key)
                 && let Some((client, _)) = self.computer_client(&key)
-                && let Some(Draft { act: Act::Change { at, value, asked }, .. }) = self.drafts.remove(&key)
+                && let Some(Draft { act: Act::Change { at, value, .. }, .. }) = self.drafts.remove(&key)
             {
                 // A value edit needs no open sheet. Let it finish even if another
                 // computer's page is now selected. The next open re-reads that tab.
-                let confirmed = asked && at.below(&value);
                 let name = format!("draft-{key}");
-                self.run_on(client, name, move |client| client.change_setting_confirmed_at(
-                    &at.section, &at.row, &at.revision, value, confirmed
+                self.run_on(client, name, move |client| client.change_setting_at(
+                    &at.section, &at.row, &at.revision, value
                 ), move |this, result, _| {
                     match result {
                         Ok(Changed::Done(_)) => {}
@@ -2019,12 +2039,6 @@ impl SettingsView {
     /// tests).
     pub fn row_changes(&self, key: &str) -> Option<bool> {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(Row::changes)
-    }
-
-    /// Whether a tab asked for whole hasn't answered yet (for tests: tabs are read on threads of
-    /// their own, which a test waits for).
-    pub fn tabs_on_their_way(&self) -> bool {
-        self.tabs_asked.load(std::sync::atomic::Ordering::SeqCst) > 0
     }
 
     /// Whether Try Again is under way on the page shown.
@@ -2328,8 +2342,8 @@ impl SettingsView {
         self.tasks.insert("tab-follow".into(), task);
     }
 
-    /// Asks for the tab whole, once: on a thread of its own, so a computer that's slow to answer
-    /// holds nothing up (the page draws its wait meanwhile).
+    /// Asks for the tab whole, once: behind the window, so a computer that's slow to answer holds
+    /// nothing up (the page draws its wait meanwhile).
     fn ask_tab(&mut self, tab: String, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         self.start_waiting(&tab, cx);
@@ -2338,16 +2352,12 @@ impl SettingsView {
             self.pending.insert(name.clone());
             self.watch_slow(cx);
         }
-        let (sender, answer) = async_channel::bounded(1);
         let asked = tab.clone();
-        self.tabs_asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let on_their_way = OnTheirWay(self.tabs_asked.clone());
-        std::thread::spawn(move || {
-            let _ = sender.send_blocking(client.settings_tab(&asked));
-        });
         let task = cx.spawn(async move |this, cx| {
-            let _on_their_way = on_their_way;
-            let Ok(read) = answer.recv().await else { return };
+            let read = match client.settings_tab_later(&asked) {
+                Some(later) => later.await,
+                None => cx.background_executor().spawn(async move { client.settings_tab(&asked) }).await,
+            };
             this.update(cx, |this, cx| {
                 if this.pending.remove(&name) && this.pending.is_empty() {
                     this.waiting_since = None;
@@ -2666,16 +2676,16 @@ impl SettingsView {
     /// What a row's control asked for.
     pub fn act(&mut self, act: Act, cx: &mut Context<Self>) {
         self.problem = None;
-        if self.on_standby() && act.changes_computer() && !matches!(&act, Act::Save { .. }) {
+        if self.on_standby() && act.changes_computer() && !matches!(&act, Act::Save { .. } | Act::Picks(_)) {
             // Resolve confirmations and field input first, just as for a connected page.
             let asks = match &act {
-                Act::Change { at, value, asked: false } => at.asks_for(value).is_some(),
+                Act::Change { at, asked: false, .. } => at.confirm.is_some(),
                 Act::Do { confirm: Some(_), asked: false, .. } => true,
                 _ => false,
             };
             if !asks {
                 let row = match &act {
-                    Act::Change { at, .. } | Act::Do { at, .. } | Act::Folder { at, .. } | Act::Form { at, .. } | Act::Code { at, .. } => Some(described::key(&at.row)),
+                    Act::Change { at, .. } | Act::Do { at, .. } | Act::Folder { at, .. } | Act::Form { at, .. } | Act::Code { at, .. } | Act::Send { at, .. } => Some(described::key(&at.row)),
                     Act::SignIn { account, .. } | Act::AddAgent { account, .. } => Some(described::key(&format!("account-{account}"))),
                     _ => None,
                 };
@@ -2688,21 +2698,15 @@ impl SettingsView {
         }
         match act {
             Act::Change { at, value, asked } => {
-                if let (false, Some(asks)) = (asked, at.asks_for(&value)) {
-                    let button = if at.below(&value) { match (&at.unit, value.as_f64()) {
-                        (Some(unit), Some(value)) => format!("{} {}", asks.button, unit.display(value)),
-                        (None, Some(value)) if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 => format!("{} {}", asks.button, value as i64),
-                        _ => format!("{} {}", asks.button, value),
-                    }} else { asks.button };
-                    self.ask(asks.title, asks.body, button, Act::Change { at, value, asked: true });
+                if let (false, Some(asks)) = (asked, at.confirm.clone()) {
+                    self.ask(asks.title, asks.body, asks.button, Act::Change { at, value, asked: true });
                 } else {
                     let key = described::key(&at.row);
                     self.set_busy(&key, "Saving…");
                     let to = at.clone();
-                    let confirmed = asked && at.below(&value);
                     self.run(
                         key.clone(),
-                        move |client| client.change_setting_confirmed_at(&to.section, &to.row, &to.revision, value, confirmed),
+                        move |client| client.change_setting_at(&to.section, &to.row, &to.revision, value),
                         move |this, done, cx| {
                             this.done_at(&key, &at.section);
                             this.take_changed(&at.section, &at.row, done, cx);
@@ -2773,6 +2777,31 @@ impl SettingsView {
                         cx,
                     );
                 }
+            }
+            Act::Picks(row) => return self.open_picks(row, cx),
+            Act::Send { at, action, values } => {
+                let key = described::key(&at.row);
+                let words = self.action_said(&at.section, &at.row, &action).and_then(|said| said.busy_words.clone()).unwrap_or_else(|| "Working…".into());
+                self.set_busy(&key, &words);
+                let to = at.clone();
+                self.run(
+                    key.clone(),
+                    move |client| client.setting_form_at(&to.section, &to.row, &to.revision, &action, &values),
+                    move |this, done, cx| {
+                        this.done_at(&key, &at.section);
+                        let done = match done {
+                            Ok(kuvo_box::settings_pages::Sent::Changed(changed)) => Ok(changed),
+                            Ok(kuvo_box::settings_pages::Sent::Refused { message, .. }) => {
+                                this.problem = Some(message);
+                                this.done(&key);
+                                return;
+                            }
+                            Err(error) => Err(error),
+                        };
+                        this.take_changed(&at.section, &at.row, done, cx);
+                    },
+                    cx,
+                );
             }
             Act::Form { at, action, form } => self.open_form(at, action, (*form).clone(), cx),
             Act::Code { at, action } => {

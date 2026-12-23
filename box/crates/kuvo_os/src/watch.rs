@@ -196,23 +196,33 @@ struct Worker {
 
 impl Worker {
     async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Command>) {
-        while let Some(command) = inbox.recv().await {
+        let mut next = None;
+        while let Some(command) = match next.take() {
+            Some(command) => Some(command),
+            None => inbox.recv().await,
+        } {
             let configure = match command {
                 Command::Open {
                     folder,
                     recursive,
                     reply,
                 } => {
-                    if !reply.is_closed() {
-                        let (worker, result) = tokio::task::spawn_blocking(move || {
-                            let result = self.open(folder, recursive);
-                            (self, result)
-                        })
-                        .await
-                        .expect("watch worker");
-                        self = worker;
-                        let _ = reply.send(result);
+                    // (Those asked for together, as while Kuvo starts, share one new stream.)
+                    let mut asked = vec![(folder, recursive, reply)];
+                    while let Ok(command) = inbox.try_recv() {
+                        let Command::Open { folder, recursive, reply } = command else {
+                            next = Some(command);
+                            break;
+                        };
+                        asked.push((folder, recursive, reply));
                     }
+                    asked.retain(|(_, _, reply)| !reply.is_closed());
+                    self = tokio::task::spawn_blocking(move || {
+                        self.open(asked);
+                        self
+                    })
+                    .await
+                    .expect("watch worker");
                     false
                 }
                 Command::Close { folder, id, at } => {
@@ -236,8 +246,7 @@ impl Worker {
                 Command::Event(backend, event) => self.report(backend, event),
                 Command::Retire(handover) => {
                     if let Some(stream) = self.retiring.remove(&handover) {
-                        // (Ending a stream waits for its thread.)
-                        let _ = tokio::task::spawn_blocking(move || drop(stream)).await;
+                        end(stream);
                     }
                     false
                 }
@@ -254,40 +263,50 @@ impl Worker {
         let _ = tokio::task::spawn_blocking(move || drop(self)).await;
     }
 
-    fn open(&mut self, folder: PathBuf, recursive: bool) -> io::Result<Subscription> {
-        let needs_setup = self
-            .entries
-            .get(&folder)
-            .is_none_or(|entry| recursive && !entry.recursive);
-        if needs_setup {
-            if let Some(entry) = self.entries.get_mut(&folder) {
-                entry.recursive = true;
-            } else {
-                self.next_id += 1;
-                let (notices, _) = broadcast::channel(128);
-                let (backend, _) = state_watch::channel(Backend::Native);
-                self.entries.insert(
-                    folder.clone(),
-                    Entry {
-                        id: self.next_id,
-                        notices,
-                        backend,
-                        prefer_native: !self.force_poll && !requires_polling(&folder),
-                        recursive,
-                        subscribers: 0,
-                        expiry: 0,
-                    },
-                );
+    /// Watch each folder asked for, the streams configured once for them all, and answer.
+    fn open(&mut self, asked: Vec<(PathBuf, bool, oneshot::Sender<io::Result<Subscription>>)>) {
+        let mut needs_setup = false;
+        for (folder, recursive, _) in &asked {
+            match self.entries.get_mut(folder) {
+                Some(entry) if *recursive && !entry.recursive => entry.recursive = true,
+                Some(_) => continue,
+                None => {
+                    self.next_id += 1;
+                    let (notices, _) = broadcast::channel(128);
+                    let (backend, _) = state_watch::channel(Backend::Native);
+                    self.entries.insert(
+                        folder.clone(),
+                        Entry {
+                            id: self.next_id,
+                            notices,
+                            backend,
+                            prefer_native: !self.force_poll && !requires_polling(folder),
+                            recursive: *recursive,
+                            subscribers: 0,
+                            expiry: 0,
+                        },
+                    );
+                }
             }
+            needs_setup = true;
+        }
+        if needs_setup {
             self.configure();
         }
+        for (folder, recursive, reply) in asked {
+            let _ = reply.send(self.subscription(folder, recursive));
+        }
+    }
+
+    fn subscription(&mut self, folder: PathBuf, recursive: bool) -> io::Result<Subscription> {
+        let commands = self.commands.upgrade().ok_or_else(worker_stopped)?;
         let entry = self
             .entries
             .get_mut(&folder)
             .ok_or_else(|| io::Error::other("could not watch folder"))?;
         entry.subscribers += 1;
         Ok(Subscription {
-            commands: self.commands.upgrade().ok_or_else(worker_stopped)?,
+            commands,
             folder,
             id: entry.id,
             rx: entry.notices.subscribe(),
@@ -481,7 +500,9 @@ impl Worker {
             // (A burst of changes keeps two at most: the one before covers the moment the newest
             // started; older ones are long covered.)
             while self.retiring.len() > 2 {
-                self.retiring.pop_first();
+                if let Some((_, stream)) = self.retiring.pop_first() {
+                    end(stream);
+                }
             }
             let commands = self.commands.clone();
             tokio::spawn(async move {
@@ -559,6 +580,9 @@ impl Worker {
                             continue;
                         }
                         let relative = path.strip_prefix(folder).expect("a folder above the path");
+                        if is_shared_memory(relative) {
+                            continue;
+                        }
                         // ReadDirectoryChangesW watches a directory's contents,
                         // not its own metadata. A recursively watched ancestor
                         // also reports metadata changes to the logical root:
@@ -644,6 +668,23 @@ impl Worker {
             }
         });
     }
+}
+
+/// Ends a stream a newer one took over from, beside the registry: it waits for macOS's file
+/// watcher, seconds when that's busy, and a folder asked for meanwhile waited with it.
+fn end(stream: RecommendedWatcher) {
+    tokio::task::spawn_blocking(move || drop(stream));
+}
+
+/// SQLite's shared memory beside a database (`history.sqlite-shm`): it changes as the database is
+/// read and holds no content. Told as a change, each reader's own look asked for another.
+fn is_shared_memory(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix("-shm"))
+        .is_some_and(|database| {
+            [".db", ".sqlite", ".sqlite3"].iter().any(|kind| database.ends_with(kind))
+        })
 }
 
 fn mode(recursive: bool) -> RecursiveMode {
@@ -1220,6 +1261,55 @@ mod report_tests {
         assert_eq!(told(&mut sibling), ["failed"]);
         assert!(told(&mut polled).is_empty());
         assert_eq!(registry.watched(), [Path::new("/home/ada/project/docs")]);
+    }
+
+    /// Kuvo asks for dozens of folders as it starts. Each once got a stream of its own from macOS,
+    /// and waited for an older one to end: many seconds while its file watcher was busy.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn folders_asked_for_together_change_the_stream_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut registry = Registry::new();
+        let mut watching = Vec::new();
+        for round in 0..2 {
+            let (mut asked, mut answers) = (Vec::new(), Vec::new());
+            for n in 0..20 {
+                let folder = temp.path().canonicalize().unwrap().join(format!("{round}-{n}"));
+                std::fs::create_dir(&folder).unwrap();
+                let (reply, answer) = oneshot::channel();
+                asked.push((folder, false, reply));
+                answers.push(answer);
+            }
+            registry.worker.open(asked);
+            for answer in answers {
+                let watch = answer.await.unwrap().unwrap();
+                assert_eq!(watch.backend(), Backend::Native);
+                watching.push(watch);
+            }
+        }
+        assert_eq!(registry.watched().len(), 40);
+        assert_eq!(registry.worker.handovers, u64::from(cfg!(target_os = "macos")));
+    }
+
+    /// Reading a thousand databases (a look at everything) writes each one's shared memory. Told,
+    /// they'd fill a folder's 128 waiting notices, which means looking at everything again.
+    #[test]
+    fn reading_databases_is_no_change() {
+        let mut registry = Registry::new();
+        let mut sessions = registry.watch("/home/ada/sessions", Backend::Native);
+        let mut shared = registry.watch("/home/ada/sessions/posix-shm", Backend::Native);
+        let data = EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content));
+        for n in 0..1000 {
+            registry.event(data, &[&format!("/home/ada/sessions/ses_{n}/messages-v1.sqlite-shm")]);
+        }
+        assert!(sessions.try_recv().is_err(), "a read was told as a change");
+        registry.event(data, &["/home/ada/sessions/ses_1/messages-v1.sqlite-wal"]);
+        assert_eq!(told(&mut sessions), ["changed ses_1/messages-v1.sqlite-wal"]);
+        // Any other name of that ending is a file like any other.
+        registry.event(data, &["/home/ada/sessions/ses_1/config.test-shm"]);
+        assert_eq!(told(&mut sessions), ["changed ses_1/config.test-shm"]);
+        registry.event(EventKind::Remove(RemoveKind::Folder), &["/home/ada/sessions/posix-shm"]);
+        assert_eq!(told(&mut sessions), ["changed posix-shm"]);
+        assert_eq!(told(&mut shared), ["failed"]);
     }
 
     /// The cost of telling one change to ~200 watched folders, as on a busy Mac mini (#5260).

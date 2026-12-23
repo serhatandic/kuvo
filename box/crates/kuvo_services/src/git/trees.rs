@@ -329,7 +329,7 @@ pub(super) fn check_source_worktrees(root: &Path) -> Result<(), &'static str> {
         Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
         Ok(_) => {
             return Err(
-                "This folder uses Git data kept elsewhere. Remove its worktree in Settings first.",
+                "This folder is itself a Git worktree of another project, so it can’t be deleted here.",
             );
         }
         Err(_) => return Err("Couldn’t check the source folder’s Git worktrees."),
@@ -340,7 +340,7 @@ pub(super) fn check_source_worktrees(root: &Path) -> Result<(), &'static str> {
             if entries.next().is_none() {
                 Ok(())
             } else {
-                Err("This source folder has linked Git worktrees. Remove them in Settings first.")
+                Err("This source folder has linked Git worktrees. Put them away in Settings › Storage first, or remove them with Git.")
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

@@ -53,7 +53,8 @@ pub(super) async fn found(ctx: &Context, listed: &Value, query: &str) -> Vec<Val
     }
     // (Archived sessions are found by the sessions list's own search; skills and servers aren't
     // listed here.)
-    let sections: Vec<Section> = Section::ALL.into_iter().filter(|section| !matches!(section, Section::Archived | Section::Skills | Section::Mcp)).collect();
+    let sections: Vec<Section> = Section::ALL.into_iter()
+        .filter(|section| !matches!(section, Section::Archived | Section::Skills | Section::Mcp) && !(ctx.for_agent && *section == Section::Vault)).collect();
     let mut reading = ctx.clone();
     reading.searching = true;
     let reading = &reading;

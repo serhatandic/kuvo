@@ -235,3 +235,15 @@ fn pane_words(id: &str) -> &'static str {
         _ => "Full Disk Access",
     }
 }
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::does("keep-awake", None),
+    super::marks::does("awake-on-battery", None),
+    super::marks::asks("state", Some("restart")),
+    super::marks::never("state", Some("stop"), "Only the person stops Kuvo, as nothing here could start it again: Settings › this computer › Stop Kuvo."),
+    super::marks::asks("version", Some("update")),
+    super::marks::asks("agents-update", None),
+    super::marks::never("devices", None, "Which devices reach this computer is the person’s to change, in Computers."),
+    super::marks::asks("allows-*", Some("open-*")),
+];

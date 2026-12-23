@@ -12,11 +12,13 @@ impl AskCard {
 
     pub(super) fn folder_field(&self, cx: &mut Context<Self>) -> Option<Entity<TextField>> {
         let asked = self.folder_asked()?.clone();
-        Some(cx.new(|cx| {
+        let field = cx.new(|cx| {
             let mut field = TextField::new(cx).within("the folder").in_frame();
             field.set_text(asked.path, cx);
             field
-        }))
+        });
+        self.fold_on_escape(&field, cx);
+        Some(field)
     }
 
     /// `answer` with the folder as it's written; none, and the card says why, where it's empty.
@@ -27,7 +29,7 @@ impl AskCard {
         }
         let folder = field.read(cx).text().trim().to_owned();
         if folder.is_empty() {
-            self.failed = Some("Pick a folder first.".into());
+            self.failed = Some("Pick a folder first.".to_owned().into());
             self.failed_for = self.place.shown().map(str::to_owned);
             cx.notify();
             return None;
@@ -35,20 +37,19 @@ impl AskCard {
         Some(answer.in_folder(folder))
     }
 
-    pub(super) fn folder_row(&self, permission: &Permission, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn folder_row(&self, permission: &Permission, cx: &mut Context<Self>) -> Option<(String, kuvo_ui::TextInput)> {
         let (asked, field) = (permission.folder.as_ref()?, self.folder.as_ref()?);
         let mut input = kuvo_ui::TextInput::new(field).selector(self.named("ask-folder"));
         // (Another computer's folders can't be browsed from here.)
         if self.client.here() {
             input = input.trailing(
-                Button::new("ask-folder-choose", "Choose…")
+                Button::new(SharedString::from(self.named("ask-folder-choose")), "Choose…")
                     .size(ButtonSize::Small)
-                    .disabled(self.answering.is_some())
+                    .disabled(self.answering.is_some() || self.is_taken_back())
                     .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
             );
         }
-        let label = div().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(asked.label.clone());
-        Some(div().flex().flex_col().gap(space::S1).child(label).child(input).into_any_element())
+        Some((asked.label.clone(), input))
     }
 
     fn choose_folder(&mut self, cx: &mut Context<Self>) {

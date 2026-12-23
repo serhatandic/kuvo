@@ -102,3 +102,10 @@ pub fn page(config: &Value) -> Value {
         .collect();
     made("git", "Git", groups)
 }
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::does("branch-prefix", None),
+    super::marks::asks("commit-instructions", None),
+    super::marks::asks("pull-request-instructions", None),
+];

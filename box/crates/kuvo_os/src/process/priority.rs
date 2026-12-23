@@ -44,6 +44,21 @@ pub fn lower_this_thread() {
     }
 }
 
+/// How busy this computer's processors were in the last minute: 1.0 is all of them. None where the
+/// system doesn't say.
+pub fn load() -> Option<f64> {
+    #[cfg(unix)]
+    {
+        let mut averages = [0.0];
+        // SAFETY: room for the one average asked for.
+        let read = unsafe { libc::getloadavg(averages.as_mut_ptr(), 1) };
+        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+        (read == 1).then(|| averages[0] / cores as f64)
+    }
+    #[cfg(not(unix))]
+    None
+}
+
 /// A short background subprocess using Tokio's piped I/O and kill-on-drop.
 /// Like the owned process group's background starts, it yields to interactive work.
 pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {

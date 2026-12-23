@@ -68,10 +68,10 @@ enum Owner {
 }
 
 fn owner(ctx: &Context) -> Option<Owner> {
-    if let Some(pairing) = ctx.request.caller.pairing() {
+    if let Some(pairing) = ctx.asker().caller.pairing() {
         return Some(Owner::Paired(pairing.key));
     }
-    let client = ctx.request.headers.get("x-kuvo-sign-in-client")?.to_str().ok()?;
+    let client = ctx.asker().headers.get("x-kuvo-sign-in-client")?.to_str().ok()?;
     (client.len() == 32 && client.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
         .then(|| Owner::Client(client.to_owned()))
 }
@@ -159,7 +159,7 @@ impl SignIns {
 /// Whether the one asking is the app beside this box: a page that returns here finishes by itself.
 pub(super) fn from_app_here(ctx: &Context) -> bool {
     matches!(
-        &ctx.request.caller,
+        &ctx.asker().caller,
         kuvo_server::Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::App | kuvo_server::LocalOrigin::Mac, .. })
     )
 }

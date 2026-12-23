@@ -1018,6 +1018,10 @@ impl Render for FormSheet {
         let ready = self.is_ready();
         // (Nothing here can be changed from this app: its one reason, once, and nothing to send.)
         let all_locked = self.all_locked();
+        // (The one picked may say what sending it comes to: its button's words, its note.)
+        let picked = self.form.picked(&values);
+        let submit = picked.and_then(|choice| choice.submit.clone()).unwrap_or_else(|| self.form.submit.clone());
+        let picked_note = picked.and_then(|choice| choice.note.clone());
         let footer_note = if all_locked { self.form.fields.first().and_then(why_of) } else { self.form.note.clone() };
         let footer_note = footer_note.filter(|note| !note.is_empty());
         let from = self.form.from.clone().map(|from| {
@@ -1052,6 +1056,29 @@ impl Render for FormSheet {
                 .child(div().pt(px(2.)).child(Icon::new(icon).size(IconSize::Nav).color(tone)))
                 .child(div().flex_1().min_w_0().child(words))
         });
+        // It takes something away for good: asked as every such question is (`ConfirmDialog`), what
+        // to pick between its words and its buttons.
+        if self.form.destroys() {
+            let fields: Vec<_> = self.form.fields.iter().filter(|field| field.is_shown(&values)).cloned().collect();
+            let note = picked_note.or(footer_note);
+            return kuvo_ui::Modal::new("settings-form", self.form.title.clone())
+                .width(kuvo_ui::ModalWidth::Medium)
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.cancel(cx);
+                    }
+                    tab_moves_focus(event, window, cx);
+                }))
+                .occlude()
+                .children(self.form.line.clone().map(|line| div().debug_selector(|| "settings-form-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line)))
+                .children(fields.iter().map(|field| self.field(field, &values, cx)))
+                .children(note.map(|note| div().debug_selector(|| "settings-form-note".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(note)))
+                .when_some(refused, |d, refused| d.footer_top(refused))
+                .button(Button::new("settings-form-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel(cx))))
+                .button(Button::new("settings-form-submit", submit).destructive().loading(self.sending).disabled(!ready).on_click(cx.listener(|this, _, _, cx| this.submit(cx))));
+        }
         let modal = kuvo_ui::Modal::new("settings-form", self.form.title.clone())
             .bars()
             .w(px(540.))
@@ -1089,7 +1116,7 @@ impl Render for FormSheet {
             )
         };
         modal.button(Button::new("settings-form-cancel", if all_locked { "Close" } else { "Cancel" }).on_click(cx.listener(|this, _, _, cx| this.cancel(cx))))
-            .when(!all_locked, |d| d.button(Button::new("settings-form-submit", self.form.submit.clone()).primary().disabled(!ready).on_click(cx.listener(|this, _, _, cx| this.submit(cx)))))
+            .when(!all_locked, |d| d.button(Button::new("settings-form-submit", submit).primary().disabled(!ready).on_click(cx.listener(|this, _, _, cx| this.submit(cx)))))
     }
 }
 
@@ -1200,6 +1227,24 @@ impl FormSheet {
                     cx,
                 );
                 div().flex().child(control).into_any_element()
+            }
+            // Each on a line of its own, what it comes to at its end.
+            FieldKind::Choice if field.look.as_deref() == Some("rows") => {
+                let chosen = values.get(&id).and_then(Value::as_str).unwrap_or_default();
+                let count = field.choices.len();
+                kuvo_ui::option_list(cx)
+                    .children(field.choices.iter().enumerate().map(|(ix, choice)| {
+                        let (id, pick) = (id.clone(), choice.id.clone());
+                        let off = disabled || !choice.can_be_picked();
+                        kuvo_ui::OptionCard::row(format!("settings-form-{id}-{pick}"), choice.title.clone(), ix + 1 == count)
+                            .first(ix == 0)
+                            .description(choice.line.clone().unwrap_or_default())
+                            .when_some(choice.aside.clone(), |card, aside| card.title_end(aside))
+                            .selected(choice.id == chosen)
+                            .disabled(off)
+                            .on_click(cx.listener(move |this, _, _, cx| this.pick(&id, Value::String(pick.clone()), cx)))
+                    }))
+                    .into_any_element()
             }
             // More choices than fit side by side (a model): a menu, as a choice row's.
             // (And any whose choices have lines, which a segment can't show.)

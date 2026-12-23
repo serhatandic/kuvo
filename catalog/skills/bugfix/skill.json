@@ -1,0 +1,7 @@
+{
+  "id": "bugfix",
+  "title": "Fix a bug at its cause",
+  "category": "Code",
+  "summary": "Find where a bug starts, question the design behind it, then fix it there.",
+  "version": "1.0.0"
+}

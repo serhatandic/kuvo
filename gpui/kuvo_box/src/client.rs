@@ -445,6 +445,11 @@ impl BoxClient {
         self.transport.send(&said(request))
     }
 
+    /// The answer to `request` where it comes by itself later ([`Transport::later`]).
+    pub(crate) fn later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
+        self.transport.later(&said(request))
+    }
+
     /// Opens a followed route (what it is read first). `hold` gets what closes it, before its answer
     /// comes (see [`Transport::open`]).
     pub fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {

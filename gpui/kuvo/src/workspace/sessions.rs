@@ -95,18 +95,13 @@ impl Workspace {
         if self.area != Area::Sessions {
             return;
         }
-        // Tell the owner about the opening even before a first reply. A list update
-        // clearing a reply we just read doesn't need another request.
-        let Some(facts) = self.listing.facts(session) else { return };
-        let unread = facts.unread;
+        let Some(unread) = self.listing.facts(session).and_then(|facts| facts.unread) else { return };
         let computer = self.listing.computer_of(session).map(|on| on.id.clone());
-        if self.read_told.as_ref().is_some_and(|(on, id, last)| {
-            on == &computer && id == session && (unread.is_none() || unread == *last)
-        }) {
+        let told = (computer, session.clone(), unread);
+        if self.read_told.as_ref() == Some(&told) {
             return;
         }
         let Some(client) = self.client_for(session) else { return };
-        let told = (computer, session.clone(), unread);
         self.read_told = Some(told.clone());
         let id = told.1.clone();
         let read = move || client.read_session(&id);
@@ -157,6 +152,20 @@ impl Workspace {
         }).detach();
         cx.subscribe_in(view, window, |this, _, _: &crate::conversation::OpenVault, window, cx| {
             this.show_setting("Vault", window, cx);
+        }).detach();
+        cx.subscribe_in(view, window, |this, view, open: &crate::conversation::OpenMade, window, cx| match &open.0 {
+            crate::proposal::Opens::Skill(name) => {
+                this.marketplace.update(cx, |view, cx| view.open_skill_page(name, window, cx));
+                this.show_area(Area::Marketplace, window, cx);
+            }
+            // (Where a session in it starts. The lists name another computer's by its key too.)
+            crate::proposal::Opens::Project(directory) => {
+                let project = match view.read(cx).computer() {
+                    Some(computer) => format!("{computer}:{directory}"),
+                    None => directory.clone(),
+                };
+                this.new_session(Some(project), window, cx);
+            }
         }).detach();
         let computer_key = self.place_key.clone();
         let workspace = cx.entity().downgrade();

@@ -65,6 +65,8 @@ fn verb_of(tool: &str) -> &'static str {
     match tool {
         "stop_session" | "stop_work" => "stop",
         "compact_session" => "summary",
+        "switch_model" => "switch",
+        "resume_session" => "resume",
         "answer_ask" => "answer",
         "start_session" => "start",
         _ => "list",
@@ -76,6 +78,8 @@ pub(crate) fn tool_of(name: &str) -> Option<Tool> {
         "list_sessions" => Tool::ListSessions,
         "stop_session" => Tool::StopSession,
         "compact_session" => Tool::CompactSession,
+        "switch_model" => Tool::SwitchModel,
+        "resume_session" => Tool::ResumeSession,
         "answer_ask" => Tool::AnswerAsk,
         "start_session" => Tool::StartSession,
         "list_models" => Tool::ListModels,
@@ -278,7 +282,7 @@ impl Work {
         )
     }
 
-    /// stop_session, compact_session or answer_ask for a session that isn't here: on the computer
+    /// stop_session, compact_session, switch_model, resume_session or answer_ask for a session that isn't here: on the computer
     /// it's on, or, where nothing says which, on each that takes calls (kept for those away, in
     /// case it's there).
     pub async fn elsewhere_tool(

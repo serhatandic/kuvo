@@ -209,6 +209,70 @@ fn an_items_chip_in_parentheses_drops_them(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, _| view.selected_text()), "Next up #234 Dark mode for the settings page, then the rest.");
 }
 
+/// The user's (12-22, beta.101): "**Bot page (#6607)**" in a table showed its ** and no bold,
+/// the chip's words having been written into the Markdown before it was read. A reply reads as
+/// it's written wherever an item is named: at the start, middle or end of bold, italic, struck,
+/// linked and quoted words, in paragraphs, headings, lists and tables, with and without
+/// parentheses. In code and inside a link it stays the words it is.
+#[gpui::test]
+fn an_item_named_in_formatted_words_leaves_them_formatted(cx: &mut TestAppContext) {
+    const REPLY: &str = "**Bot page (#231)** and **#232 leads**, *ends on #233* and ~~#234~~.\n\n\
+        **#235** is first, then _(#236)_ in [the #237 notes](https://kuvo.run) and `#237`.\n\n\
+        > **Quoted #238**\n\n\
+        ## Heading **(#239)**\n\n\
+        - **In a list #240**\n- *#241 starts it*\n\n\
+        | **Work (#242)** | State |\n|---|---|\n| ~~Settings #243~~ | **#244** done |";
+    let stand_in = with_turn(json!([text(REPLY)]));
+    for number in 231..=244 {
+        stand_in.work_item_fixture(&format!("wqi_{number}"), json!({ "owner": SESSION, "title": format!("Title {number}"), "status": "todo" }), None);
+    }
+    let mentions: Vec<_> = REPLY.match_indices('#').filter_map(|(start, _)| {
+        let number = REPLY.get(start + 1..start + 4)?.parse::<u64>().ok()?;
+        Some(json!({ "start": start, "end": start + 4, "number": number }))
+    }).collect();
+    stand_in.work_queue_mention_fixture(REPLY, json!(mentions));
+    let (_, view, cx) = open(cx, stand_in);
+    for number in (231..=244).filter(|number| *number != 237) {
+        assert!(bounds(cx, &format!("item-chip-{number}")).is_some(), "item {number}'s chip");
+    }
+    assert!(bounds(cx, "item-chip-237").is_none(), "none inside a link or code");
+
+    let words: Vec<String> = view.read_with(cx, |view, _| {
+        let units = view.units();
+        let (_, units) = units.iter().find(|(key, _)| key.as_ref() == "msg_turn").expect("the reply's row");
+        units.iter().map(|unit| kuvo_ui::markdown::plain_items(&unit.text)).collect()
+    });
+    // (A paragraph or table naming three or more shows their numbers alone.)
+    assert_eq!(words, [
+        "Bot page #231 and #232 leads, ends on #233 and #234.",
+        "#235 Title 235 is first, then #236 Title 236 in the #237 notes and #237.",
+        "Quoted #238 Title 238",
+        "Heading #239 Title 239",
+        "In a list #240 Title 240",
+        "#241 Title 241 starts it",
+        "Work #242", "State",
+        "Settings #243", "#244 done",
+    ]);
+
+    // Copied across messages it keeps its formatting round the items.
+    view.update_in(cx, |view, window, cx| assert!(view.select_text("What's", "done", window, cx)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-c");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text()).expect("copied");
+    for formatted in [
+        "**Bot page #231** and **#232 leads**, *ends on #233* and ~~#234~~.",
+        "**#235 Title 235** is first, then *#236 Title 236* in [the #237 notes](https://kuvo.run) and `#237`.",
+        "**Quoted #238 Title 238**",
+        "## Heading **#239 Title 239**",
+        "- **In a list #240 Title 240**",
+        "- *#241 Title 241 starts it*",
+        "**Work #242**\tState",
+        "~~Settings #243~~\t**#244** done",
+    ] {
+        assert!(copied.contains(formatted), "{formatted:?} isn't in {copied:?}");
+    }
+}
+
 /// The user's flicker (11-22, beta.42): an item's chips in a conversation were one element to the
 /// window, sharing one hover, so pointing at one opened a card under every chip of that item, and
 /// the cards blinked off and on while the pointer rested there. Chips now differ from row to row,

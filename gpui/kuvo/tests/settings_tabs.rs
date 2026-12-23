@@ -3,12 +3,6 @@
 //! part. Nothing shows for a moment, then one quiet "Reading…"; no answer for a while, Try Again;
 //! a tab read before stays as it was while its computer is away, its changes off. Accounts,
 //! Models and Usage are drawn from the pages the box describes, in its words.
-//!
-//! The tabs are read on threads of their own (a computer slow to answer holds nothing up), so
-//! these wait for them on the clock of the wall, and move the window's clock only to pass its
-//! moments.
-
-use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
@@ -21,7 +15,6 @@ use kuvo_ui::{Appearance, Theme};
 const NOW: f64 = 1_794_650_000_000.0;
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
-    cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -54,19 +47,6 @@ fn settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity
     workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).settings().cloned())).expect("Settings")
 }
 
-/// Lets the threads a tab is read on answer, without moving the window's clock, until `check`.
-fn until(cx: &mut VisualTestContext, what: &str, check: impl Fn(&mut VisualTestContext) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        cx.run_until_parked();
-        if check(cx) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "waited for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 fn rows(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> Vec<String> {
     view.read_with(cx, |view, _| view.page_rows())
 }
@@ -76,7 +56,8 @@ fn this_computer(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> E
     click(cx, "rail-settings");
     click(cx, "settings-computer-here");
     let view = settings(workspace, cx);
-    until(cx, "its Overview", |cx| rows(&view, cx).iter().any(|row| row == "row-state"));
+    cx.run_until_parked();
+    assert!(rows(&view, cx).iter().any(|row| row == "row-state"), "its Overview");
     view
 }
 
@@ -101,7 +82,8 @@ fn a_tab_shows_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) 
     assert!(rows(&view, cx).is_empty());
     // Its answer: all its sections together, in the box's words.
     stand_in.hold_settings_tabs(false);
-    until(cx, "the whole tab", |cx| !rows(&view, cx).is_empty());
+    cx.run_until_parked();
+    assert!(!rows(&view, cx).is_empty(), "the whole tab");
     let cards: Vec<String> = view.read_with(cx, |view, _| view.page_cards()).into_iter().map(|(heading, _)| heading).collect();
     assert!(cards.iter().any(|heading| heading == "Coding Agents") && !cards.iter().any(|heading| heading == "Notices"), "{cards:?}");
     assert!(rows(&view, cx).iter().any(|row| row == "row-account-agents-claude-code") && !rows(&view, cx).iter().any(|row| row == "row-underTenPercent"));
@@ -130,10 +112,11 @@ fn a_tab_with_no_answer_offers_try_again(cx: &mut TestAppContext) {
     assert!(bounds(cx, "settings-tab-unanswered").is_some() && bounds(cx, "settings-tab-unanswered-retry").is_some(), "Try Again");
     assert!(rows(&view, cx).is_empty());
     click(cx, "settings-tab-unanswered-retry");
-    until(cx, "asked again", |_| stand_in.seen_at("GET", "kuvo/settings/tabs/browser").len() == 2);
+    assert_eq!(stand_in.settings_tabs_held(), ["kuvo/settings/tabs/browser"; 2], "asked again");
     assert!(bounds(cx, "settings-tab-unanswered").is_none(), "waiting again");
     stand_in.hold_settings_tabs(false);
-    until(cx, "the tab", |cx| rows(&view, cx).iter().any(|row| row == "row-search-engine"));
+    cx.run_until_parked();
+    assert!(rows(&view, cx).iter().any(|row| row == "row-search-engine"), "the tab");
 }
 
 /// Another computer away: the tab read from it before stays as it was, under the line that says
@@ -147,7 +130,8 @@ fn an_away_computers_tab_stays_whole_with_its_line_and_its_changes_off(cx: &mut 
     click(cx, "settings-computer-key_devbox");
     let view = settings(&workspace, cx);
     click(cx, "settings-tab-browser");
-    until(cx, "devbox's Browser", |cx| rows(&view, cx).iter().any(|row| row == "row-tidies"));
+    cx.run_until_parked();
+    assert!(rows(&view, cx).iter().any(|row| row == "row-tidies"), "devbox's Browser");
     assert_eq!(devbox.seen_at("GET", "kuvo/settings/tabs/browser").len(), 1, "read whole");
     assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-tidies")), Some(true));
     // Away now.
@@ -157,7 +141,8 @@ fn an_away_computers_tab_stays_whole_with_its_line_and_its_changes_off(cx: &mut 
     });
     computers.iter_mut().filter(|computer| computer.key == "key_devbox").for_each(|computer| computer.reach = "away".into());
     view.update(cx, |view, cx| view.set_computers(kuvo::areas::Reading::Ready(computers), cx));
-    until(cx, "the line", |cx| view.read_with(cx, |view, _| view.stale_line()).is_some());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.stale_line()).is_some(), "the line");
     let kept = rows(&view, cx);
     assert!(kept.iter().any(|row| row == "row-tidies") && kept.iter().any(|row| row == "row-search-engine"), "the tab as it was: {kept:?}");
     assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-tidies")), Some(false), "its changes off");

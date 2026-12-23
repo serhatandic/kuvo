@@ -11,7 +11,9 @@ mod own;
 mod receipts;
 mod group_chats;
 mod sessions;
+mod settings;
 mod show;
+mod skills;
 mod start;
 
 use http::StatusCode;
@@ -37,9 +39,13 @@ pub const AGENT_TOOLS: &[&str] = &[
     "stop_session",
     "stop_command",
     "compact_session",
+    "switch_model",
+    "resume_session",
     "answer_ask",
     "group_pass",
     "group_hand_out",
+    "settings_read",
+    "settings_change",
     "list_models",
     "make_project",
     "list_projects",
@@ -56,6 +62,8 @@ pub const AGENT_TOOLS: &[&str] = &[
     "show_file",
     "mark_final",
     "show_widget",
+    "skill_read",
+    "skill_propose",
 ];
 
 pub(super) fn said(text: impl Into<String>) -> Said {
@@ -218,6 +226,7 @@ impl Work {
                         "list_agents"
                             | "read_conversation"
                             | "list_sessions"
+                            | "settings_read"
                             | "list_models"
                             | "list_projects"
                             | "plan_limits"
@@ -226,6 +235,7 @@ impl Work {
                             | "show_file"
                             | "show_widget"
                             | "mark_final"
+                            | "skill_read"
                     );
                     // Group chats bind retries to the actual native step. The host
                     // commits its receipt atomically with the group chat revision.
@@ -610,11 +620,13 @@ impl Work {
             }
         }
         if name == "set_job" && let Some(caller) = &caller
-            && !matches!(self.list.engine().delegation(&caller.session, "", None).await, kuvo_engine::group_turn::Delegation::Ordinary) {
-            return Ok(refused("A discussion or report cannot change your job."));
+            && !self.list.engine().can_change_job(&caller.session).await {
+            return Ok(refused("Only the user can change your job: ask them, and change it when they answer."));
         }
         let here = self.own_name_here();
         Ok(match name {
+            "settings_read" => self.settings_read_tool(args).await,
+            "settings_change" => self.settings_change_tool(caller.as_ref(), args).await,
             "use_limit_reset" => self.use_reset(caller.as_ref(), args).await,
             "list_models" | "list_projects" => match self.computer_of(args.get("computer")) {
                 Err(why) => refused(why),
@@ -709,6 +721,8 @@ impl Work {
                 }
                 Some(caller) => self.notify_user_tool(caller, args).await,
             },
+            "skill_read" => self.skill_read_tool(args).await,
+            "skill_propose" => self.skill_propose_tool(caller.as_ref(), args).await,
             "list_agents" => self.list_agents_tool(&finder, caller.as_ref(), args).await,
             "send_message" => {
                 self.send_message_tool(Some(&finder), caller.as_ref(), args, operation, source)
@@ -722,7 +736,7 @@ impl Work {
                 None => refused("Only a conversation on this computer makes projects here."),
                 Some(caller) => self.make_project_tool(caller, args).await,
             },
-            "list_sessions" | "stop_session" | "stop_command" | "compact_session" | "answer_ask" => {
+            "list_sessions" | "stop_session" | "stop_command" | "compact_session" | "switch_model" | "resume_session" | "answer_ask" => {
                 let (Some(caller), Some(engine)) = (&caller, &engine) else {
                     return Ok(refused(
                         "Only a conversation on this computer has sessions of its own.",
@@ -773,6 +787,8 @@ impl Work {
                         self.compact_session_tool(engine, &caller.session, args)
                             .await
                     }
+                    "switch_model" => self.switch_model_tool(engine, &caller.session, &caller.name, &here, args).await,
+                    "resume_session" => self.resume_session_tool(engine, &caller.session, args).await,
                     _ => {
                         let mut resolved = args.clone();
                         resolved.insert("session".into(), json!(session));

@@ -46,10 +46,189 @@ pub enum Ask {
     /// Anything else it waits on you for (a form a card can't take, an MCP server's), answered where
     /// it was asked; `dismiss`: whether it can be put away unanswered from here; `of`: where it is
     /// among the asks, in its box's words.
-    Other { id: String, session: String, title: String, message: String, dismiss: bool, #[serde(default)] of: Option<String>, #[serde(default)] group: Option<String> },
+    Other {
+        id: String,
+        session: String,
+        title: String,
+        message: String,
+        dismiss: bool,
+        #[serde(default)]
+        of: Option<String>,
+        #[serde(default)]
+        group: Option<String>,
+        /// Asked by a tool that went on: its answer will arrive as a message.
+        #[serde(default)]
+        posted: bool,
+        /// What an agent proposes (`sessions.asks.proposals`): the card to draw instead of
+        /// `message`. None where this client can't read it, whose `message` then says so.
+        #[serde(default, deserialize_with = "proposal_read")]
+        proposal: Option<Box<Proposal>>,
+        #[serde(default, deserialize_with = "shown_read")]
+        shown: Option<Box<Shown>>,
+    },
     /// A kind this client doesn't know yet (a newer box's): left out, the rest still read.
     #[serde(other)]
     Unknown,
+}
+
+/// What every ask says in the same way, as its box words it: a card is drawn from this alone, but
+/// for what's special to its kind (a command, fields, answers to pick).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Shown {
+    pub title: String,
+    /// Who asks and why, or what it is, under the title.
+    #[serde(default)]
+    pub line: Option<String>,
+    /// What it's about, only for its icon: a word this app doesn't know draws the plain one.
+    pub about: String,
+    /// Something stands still until it's answered.
+    pub waits: bool,
+    /// Since when it waits (ms).
+    #[serde(default)]
+    pub at: Option<f64>,
+    #[serde(default)]
+    pub from: Option<From>,
+    /// The session it's asked in, where that isn't the conversation it shows in.
+    #[serde(default, rename = "in")]
+    pub place: Option<Place>,
+    /// What an answer does, or where it goes.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// When it ends by itself (ms).
+    #[serde(default)]
+    pub until: Option<f64>,
+    /// Its buttons, where it has no choices of its own.
+    #[serde(default)]
+    pub yes: Option<String>,
+    #[serde(default)]
+    pub no: Option<String>,
+}
+
+/// A session, by its id and its title.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Place {
+    pub session: String,
+    pub title: String,
+}
+
+/// Who asks: a bot, or the coding agent `provider` is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct From {
+    pub name: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub bot: Option<String>,
+}
+
+/// (One this client can't read is as good as none: the ask still shows.)
+fn shown_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Box<Shown>>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
+}
+
+/// Something an agent proposes, which the person's answer on its card makes so: what it is, what
+/// it would be, and what its buttons say.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Proposal {
+    /// What it's about ("skill"): only for its icon.
+    pub kind: String,
+    /// What's shown, sent back with the answer: one to something older is refused.
+    pub version: String,
+    #[serde(default)]
+    pub line: Option<String>,
+    /// Goes ahead; none where it can't any more.
+    #[serde(default)]
+    pub accept: Option<String>,
+    #[serde(default)]
+    pub reject: Option<String>,
+    /// Shows all of the texts to change, where only what differs is shown first.
+    #[serde(default)]
+    pub edit: Option<String>,
+    /// There's nothing to answer until the person changes a text; what's said then.
+    #[serde(default)]
+    pub by_hand: Option<String>,
+    #[serde(default)]
+    pub destructive: bool,
+    /// What to know before saying yes.
+    #[serde(default)]
+    pub warning: Option<String>,
+    /// What has changed since it was proposed.
+    #[serde(default)]
+    pub note: Option<String>,
+    pub changes: Vec<Proposed>,
+}
+
+impl Proposal {
+    /// Which proposal it is, whatever has changed around it since.
+    pub fn revision(&self) -> &str {
+        self.version.split('.').next().unwrap_or_default()
+    }
+}
+
+/// One thing a proposal sets.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Proposed {
+    pub key: String,
+    pub title: String,
+    #[serde(default)]
+    pub style: ProposedStyle,
+    #[serde(default)]
+    pub was: Option<String>,
+    #[serde(default)]
+    pub now: Option<String>,
+    #[serde(default)]
+    pub patch: Option<String>,
+    #[serde(default)]
+    pub editable: bool,
+    /// It stays as it is: shown only with all of the texts.
+    #[serde(default)]
+    pub same: bool,
+    /// It's this bot's (its part of a split), drawn with its face.
+    #[serde(default)]
+    pub bot: Option<String>,
+    /// Under what it says ("After Mira").
+    #[serde(default)]
+    pub small: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProposedStyle {
+    /// The card's own title.
+    Title,
+    Text,
+    Markdown,
+    /// `patch`, the lines that differ.
+    Diff,
+    /// A short value, and how a newer box's is drawn.
+    #[default]
+    #[serde(other)]
+    Line,
+}
+
+/// A proposal once it's answered, as its conversation keeps it (`kuvo.proposal` on the answer).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ProposalRecord {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub changes: Vec<Proposed>,
+    /// What came of it ("Added. …", "Not added").
+    pub words: String,
+    /// What it opens ("skill:release-checklist").
+    #[serde(default)]
+    pub open: Option<String>,
+    /// Turned down: the button that opens it again.
+    #[serde(default)]
+    pub again: Option<String>,
+}
+
+fn proposal_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Box<Proposal>>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
 }
 
 impl Ask {
@@ -89,6 +268,62 @@ impl Ask {
         }
     }
 
+    /// How its card says it.
+    pub fn shown(&self) -> Shown {
+        let told = match self {
+            Ask::Permission(permission) => &permission.shown,
+            Ask::Question(question) | Ask::Browser(question) => &question.shown,
+            Ask::Vault(vault) => &vault.shown,
+            Ask::Elicitation(request) => &request.shown,
+            Ask::Other { shown, .. } => shown,
+            Ask::Unknown => &None,
+        };
+        told.as_deref().cloned().unwrap_or_else(|| self.shown_before())
+    }
+
+    /// The same, of what a box from before `shown` says.
+    // COMPAT(2027-03-11): goes with the app's other old-box fallbacks.
+    fn shown_before(&self) -> Shown {
+        let of = |title: &str, line: Option<&String>, about: &str, waits: bool| Shown { title: title.to_owned(), line: line.cloned(), about: about.to_owned(), waits, ..Shown::default() };
+        let buttons = |shown: Shown, no: &str, yes: &str| Shown { no: Some(no.to_owned()), yes: Some(yes.to_owned()), ..shown };
+        match self {
+            Ask::Permission(permission) => {
+                let about = if permission.command.is_some() {
+                    "command"
+                } else if !permission.files.is_empty() {
+                    "files"
+                } else if permission.folder.is_some() || permission.posted {
+                    "folder"
+                } else {
+                    "permission"
+                };
+                of(&permission.title, permission.message.as_ref(), about, !permission.posted)
+            }
+            Ask::Question(question) => {
+                let shown = match question.questions.as_slice() {
+                    [asked] => of(&asked.question, asked.title.as_ref().or(Some(&question.title)), "question", !question.posted),
+                    several => of(&format!("{} questions", several.len()), None, "question", !question.posted),
+                };
+                buttons(shown, "Skip", "Answer")
+            }
+            Ask::Browser(question) => buttons(of(&question.title, None, "page", true), "I Can’t Now", "Enter"),
+            Ask::Vault(vault) => {
+                let title = vault.suggested_title.as_ref().unwrap_or(&vault.title);
+                Shown { note: vault.note.clone(), ..of(title, vault.message.as_ref(), "vault", !vault.posted) }
+            }
+            Ask::Elicitation(request) => {
+                let link = matches!(request.request, IntegrationRequest::Url { .. });
+                let shown = of(&request.title, Some(&request.message), "integration", true);
+                if link { buttons(shown, "Don’t Open", "Open Link") } else { buttons(shown, "Don’t Send", "Send") }
+            }
+            Ask::Other { title, message, posted, proposal, .. } => match proposal {
+                Some(proposal) => of(title, proposal.line.as_ref(), if proposal.destructive { "delete" } else { &proposal.kind }, !posted),
+                None => Shown { no: Some("Don’t Answer".into()), ..of(title, Some(message), "other", !posted) },
+            },
+            Ask::Unknown => Shown::default(),
+        }
+    }
+
     /// The answers its keys give, as its box marks them (#5617); none
     /// for an ask that has none.
     pub fn keys(&self) -> Option<&Keys> {
@@ -113,6 +348,8 @@ pub struct Integration {
     pub dismiss: bool,
     pub of: Option<String>,
     pub group: Option<String>,
+    #[serde(default, deserialize_with = "shown_read")]
+    pub shown: Option<Box<Shown>>,
     #[serde(flatten)]
     pub request: IntegrationRequest,
 }
@@ -172,6 +409,8 @@ pub struct Permission {
     /// The group chat whose turn asks it (its id), where one does: shown and answered there too.
     #[serde(default)]
     pub group: Option<String>,
+    #[serde(default, deserialize_with = "shown_read")]
+    pub shown: Option<Box<Shown>>,
 }
 
 /// The folder a permission asks for: what it's for, and the one offered (a full path there).
@@ -246,6 +485,8 @@ pub struct Vault {
     /// The group chat whose turn asks it (its id), where one does: shown and answered there too.
     #[serde(default)]
     pub group: Option<String>,
+    #[serde(default, deserialize_with = "shown_read")]
+    pub shown: Option<Box<Shown>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -318,6 +559,8 @@ pub struct Question {
     /// The group chat whose turn asks it (its id), where one does: shown and answered there too.
     #[serde(default)]
     pub group: Option<String>,
+    #[serde(default, deserialize_with = "shown_read")]
+    pub shown: Option<Box<Shown>>,
 }
 
 /// One of a question's: what it asks, its choices, whether it takes several, words of your own,
@@ -335,6 +578,9 @@ pub struct Asked {
     pub multiple: bool,
     pub custom: bool,
     pub required: bool,
+    /// The answer you gave, where it's shown again to change.
+    #[serde(default)]
+    pub picked: Option<String>,
     /// Where it is among its ask's questions, in its box's words ("Question 2 of 3", #5617): none
     /// where it's alone.
     #[serde(default)]
@@ -373,6 +619,15 @@ pub enum Answer {
     },
     /// A question put away unanswered.
     Dismiss { dismiss: bool },
+    /// A proposal's `once` or `reject`, to the `version` shown, with the texts the person changed.
+    Proposal {
+        answer: &'static str,
+        version: String,
+        #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+        edited: serde_json::Map<String, Value>,
+    },
+    /// One turned down, opened again.
+    Again { answer: &'static str },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -398,6 +653,20 @@ impl Answer {
             Answer::Permission { answer, message, item, .. } => Answer::Permission { answer, message, item, folder: Some(picked) },
             other => other,
         }
+    }
+
+    /// A proposal goes ahead as it's shown, with the texts changed on its card.
+    pub fn accept(version: &str, edited: serde_json::Map<String, Value>) -> Answer {
+        Answer::Proposal { answer: "once", version: version.to_owned(), edited }
+    }
+
+    /// Not now.
+    pub fn turn_down(version: &str) -> Answer {
+        Answer::Proposal { answer: "reject", version: version.to_owned(), edited: Default::default() }
+    }
+
+    pub fn again() -> Answer {
+        Answer::Again { answer: "again" }
     }
 
     pub fn dismiss() -> Answer {
@@ -555,5 +824,31 @@ mod tests {
         let answers = Answer::questions([("q0".into(), vec!["pg".into()], false), ("q1".into(), vec!["a".into(), "b".into()], true)]);
         assert_eq!(serde_json::to_value(answers).unwrap(), json!({ "answers": { "q0": "pg", "q1": ["a", "b"] } }));
         assert_eq!(serde_json::to_value(Answer::dismiss()).unwrap(), json!({ "dismiss": true }));
+    }
+}
+
+#[cfg(test)]
+mod shown_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn read(ask: Value) -> Shown {
+        serde_json::from_value::<Asks>(json!({ "asks": [ask] })).unwrap().asks[0].shown()
+    }
+
+    /// What a box says of its ask is what shows; one from before says it with what it has, and one
+    /// that can't be read is no worse than none.
+    #[test]
+    fn an_ask_says_what_its_box_says_or_what_an_older_one_would() {
+        let mut ask = json!({ "id": "per", "kind": "permission", "session": "ses", "title": "Allow running this command?", "message": null, "command": "npm test", "choices": [] });
+        let before = read(ask.clone());
+        assert_eq!((before.title.as_str(), before.about.as_str(), before.waits, before.from), ("Allow running this command?", "command", true, None));
+        ask["shown"] = json!({ "title": "Run this command?", "line": "Codex says: “To check it”", "about": "command", "waits": false, "at": 7,
+            "from": { "name": "Codex", "provider": "codex-cli" }, "later": true });
+        let now = read(ask.clone());
+        assert_eq!((now.title.as_str(), now.line.as_deref(), now.waits, now.at), ("Run this command?", Some("Codex says: “To check it”"), false, Some(7.)));
+        assert_eq!(now.from.unwrap().provider.as_deref(), Some("codex-cli"));
+        ask["shown"] = json!({ "title": 4 });
+        assert_eq!(read(ask).title, "Allow running this command?");
     }
 }

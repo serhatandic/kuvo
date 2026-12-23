@@ -1,0 +1,741 @@
+//! What an agent proposes for the person to approve: a skill, a setting, later other things. The
+//! agent's tool returns at once; the proposal is kept (`run/proposals/<id>.json`) until the person
+//! answers its card in that conversation, also after a restart, for three days: no work depends on
+//! it, so it then ends by itself, with a line there and nobody woken. The answer
+//! goes to the conversation as a message, which carries the card as it was answered: that's the
+//! record the conversation keeps. One turned down, or left, can be opened again from there for a month.
+//!
+//! A proposal says nothing of what it's about: its `ProposalKind` words the card as things are now
+//! and carries it out. Only the card's own answer does (`Proposals::reply`, from the app or a
+//! paired computer): nothing an agent can call reaches `ProposalKind::apply`.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use http::StatusCode;
+use kuvo_engine::{Engine, ExternalAsk, ExternalAskKind, ExternalCard, ExternalDecision, ExternalWaiting, LateAnswer};
+use kuvo_server::{DispatchRequest, Refusal};
+use kuvo_store::now_ms;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::sync::{Notify, watch};
+
+/// The records' version. A newer one is left as it is, for the version that wrote it.
+const VERSION: u32 = 1;
+/// How long a card waits for its kind to say how things are now.
+const VIEW: Duration = Duration::from_secs(10);
+/// How often an answer its conversation couldn't take is tried again, and for how long.
+const TELL_AGAIN: Duration = Duration::from_secs(2);
+const TELL_FOR: i64 = 7 * 24 * 60 * 60 * 1000;
+/// How long one turned down can be opened again.
+const REOPEN_FOR: i64 = 30 * 24 * 60 * 60 * 1000;
+/// How long one waits for the person.
+const LIFE: i64 = 3 * 24 * 60 * 60 * 1000;
+/// The longest one sleep towards that end: a timer stands still while the computer sleeps.
+const LOOK: Duration = Duration::from_secs(60 * 60);
+/// The most of a card its record in the conversation carries; a larger one leaves out its texts.
+const RECORD_BYTES: usize = 64 * 1024;
+
+const GONE: &str = "That's been answered, or it isn't asked any more.";
+const CHANGED: &str = "This has changed since you opened it. Look at it again, then answer.";
+const BUSY: &str = "Your answer is being carried out.";
+const OLDER_APP: &str = "This version of Kuvo can't show it. Open this conversation in an up-to-date Kuvo to read and answer it.";
+
+pub type Later<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// One kind of thing agents propose. Registered once, as Kuvo starts.
+pub trait ProposalKind: Send + Sync {
+    /// What the card shows, as things are now. Words where that can't be said now: the card says
+    /// them, and can only be turned down.
+    fn view<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<View, String>>;
+    /// The person said yes. A refusal is shown on the card, which stays to try again.
+    fn apply<'a>(&'a self, payload: &'a Value, answer: Answer) -> Later<'a, Result<Done, Refusal>>;
+}
+
+/// What a card shows of its proposal.
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    /// What it is or where it goes, in a line under the title ("New skill").
+    pub line: Option<String>,
+    /// The button that carries it out ("Add", "Save"). None: it can't be carried out any more, and
+    /// `stale` says why.
+    pub verb: Option<String>,
+    /// What's shown is how things are: there's nothing to say yes or no to until the person
+    /// changes a text by hand.
+    pub by_hand: bool,
+    /// Whether `changes` holds only what differs, so all of the text is behind a button.
+    pub only_changes: bool,
+    pub destructive: bool,
+    /// What the person should know before they say yes.
+    pub warning: Option<String>,
+    pub changes: Vec<Change>,
+    /// What it asks, where that says more than its title ("Delete 14 archived sessions?"), and the
+    /// line under that.
+    pub asks: Option<(String, String)>,
+    /// What it asks where the card isn't seen, in a notice ("Add the skill Release notes?").
+    pub notice: Option<String>,
+    /// What a yes does, where the button doesn't say it all.
+    pub note: Option<String>,
+    /// What has changed since it was proposed.
+    pub stale: Option<String>,
+    /// Differs whenever what it's about does: an answer to an older one is refused.
+    pub base: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    /// The card's own title, as a field.
+    Title,
+    /// A short value on its own line.
+    #[default]
+    Line,
+    /// Plain text over more lines.
+    Text,
+    Markdown,
+    /// `patch`, the lines that change.
+    Diff,
+}
+
+/// One thing a proposal sets.
+#[derive(Clone, Debug, Default)]
+pub struct Change {
+    pub key: String,
+    pub title: String,
+    pub style: Style,
+    pub was: Option<String>,
+    pub now: Option<String>,
+    /// A unified diff, with its counted lines.
+    pub patch: Option<String>,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+    /// Whether the person can change `now` before they say yes.
+    pub editable: bool,
+    /// It stays as it is: shown only with the whole text.
+    pub same: bool,
+}
+
+/// The person's yes.
+pub struct Answer {
+    /// What they changed on the card, by change key.
+    pub edited: BTreeMap<String, String>,
+    /// The `View::base` they saw.
+    pub base: String,
+    /// Their own request.
+    pub request: DispatchRequest,
+}
+
+/// What came of it.
+pub struct Done {
+    /// The conversation's line, for the session list and an app without the card ("You added the
+    /// skill release-notes.").
+    pub line: String,
+    /// What the answered card says ("Added. Every agent uses it from its next message.").
+    pub words: String,
+    /// Its title now, where the person changed it.
+    pub title: Option<String>,
+    /// What the answered card opens ("skill:release-notes"), where a client knows how.
+    pub open: Option<String>,
+    /// What the agent reads.
+    pub told: String,
+}
+
+/// Who proposes: its conversation (the root one, for a subagent), and a bot's name.
+#[derive(Clone, Debug, Default)]
+pub struct Asker {
+    pub session: String,
+    pub bot: Option<String>,
+    pub name: Option<String>,
+}
+
+pub struct Draft {
+    pub kind: &'static str,
+    /// What it's about ("skill:release-notes"). The same conversation's open proposal about the
+    /// same thing is replaced.
+    pub key: String,
+    /// What the card and the session list say.
+    pub title: String,
+    /// The conversation's line once it's turned down ("The skill release-notes wasn't added.").
+    pub declined: String,
+    /// What its folded card says then ("Not added").
+    pub declined_words: String,
+    /// It only shows how things are, so its conversation isn't waiting on the person.
+    pub quiet: bool,
+    /// Why, in the agent's words.
+    pub reason: Option<String>,
+    /// The kind's own. Never sent to a client or an agent, and never a secret.
+    pub payload: Value,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Proposed {
+    pub id: String,
+    pub replaced: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    version: u32,
+    id: String,
+    /// New each time it's proposed again.
+    revision: String,
+    session: String,
+    at: u64,
+    kind: String,
+    key: String,
+    title: String,
+    declined: String,
+    declined_words: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quiet: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
+    payload: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answered: Option<Answered>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Answered {
+    accepted: bool,
+    line: String,
+    told: String,
+    at: i64,
+    /// The card as it was answered, for its conversation to keep.
+    card: Value,
+    /// Its conversation has it. (One turned down is kept on, to open again.)
+    #[serde(default)]
+    delivered: bool,
+    /// Nobody answered: it ended by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    left: bool,
+}
+
+struct Inner {
+    folder: PathBuf,
+    kinds: Mutex<HashMap<&'static str, Arc<dyn ProposalKind>>>,
+    engine: std::sync::OnceLock<Engine>,
+    waiting: watch::Sender<Arc<Vec<ExternalWaiting>>>,
+    /// Proposals whose yes is being carried out: neither answered again nor replaced meanwhile.
+    applying: Mutex<HashSet<String>>,
+    /// Held to change the kept records.
+    writing: Mutex<()>,
+    answered: Arc<Notify>,
+}
+
+#[derive(Clone)]
+pub struct Proposals(Arc<Inner>);
+
+impl Proposals {
+    pub fn new(home: &std::path::Path) -> Self {
+        let proposals = Self(Arc::new(Inner {
+            folder: home.join("run/proposals"),
+            kinds: Mutex::default(),
+            engine: std::sync::OnceLock::new(),
+            waiting: watch::channel(Arc::default()).0,
+            applying: Mutex::default(),
+            writing: Mutex::default(),
+            answered: Arc::default(),
+        }));
+        proposals.changed();
+        proposals
+    }
+
+    pub fn register(&self, kind: &'static str, how: Arc<dyn ProposalKind>) {
+        self.0.kinds.lock().expect("proposal kinds").insert(kind, how);
+        self.changed();
+    }
+
+    /// Answers are told through `engine` from here on, those kept from before a restart too.
+    pub fn attach_engine(&self, engine: Engine) {
+        if self.0.engine.set(engine.clone()).is_err() {
+            return;
+        }
+        // (The engine holds these for its cards: held weakly here, between rounds.)
+        let (kept, answered) = (Arc::downgrade(&self.0), self.0.answered.clone());
+        tokio::spawn(async move {
+            loop {
+                let Some(inner) = kept.upgrade() else { return };
+                let proposals = Self(inner);
+                proposals.end_left(now_ms()).await;
+                let pending = proposals.tell_answers(&engine).await;
+                let ends = proposals.next_end();
+                drop(proposals);
+                tokio::select! {
+                    () = answered.notified() => {},
+                    () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkOfferEnd, ends.unwrap_or_default()), if ends.is_some() => {},
+                    () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkLateAnswer, TELL_AGAIN), if pending => {},
+                }
+            }
+        });
+    }
+
+    pub fn waiting(&self) -> watch::Receiver<Arc<Vec<ExternalWaiting>>> {
+        self.0.waiting.subscribe()
+    }
+
+    /// Something the open cards show has changed: they're read again.
+    pub fn changed(&self) {
+        let open = self.open().iter().filter(|record| !record.quiet).map(|record| ExternalWaiting {
+            posted: true,
+            id: record.id.clone(),
+            session: record.session.clone(),
+            at: record.at,
+            kind: ExternalAskKind::Proposal,
+        }).collect();
+        self.0.waiting.send_replace(Arc::new(open));
+    }
+
+    /// Kept for the person to answer. The agent goes on.
+    pub async fn propose(&self, asker: Asker, draft: Draft) -> Result<Proposed, String> {
+        let group = match self.0.engine.get() {
+            Some(engine) => engine.turn_group(&asker.session).await.map(|group| group.id),
+            None => None,
+        };
+        let unsaved = |error: std::io::Error| format!("Couldn't keep the proposal: {error}");
+        let made = {
+            let _writing = self.0.writing.lock().expect("proposals");
+            let same = self.open().into_iter().find(|record| {
+                record.session == asker.session && record.kind == draft.kind && record.key == draft.key
+                    && !self.is_applying(&record.id)
+            });
+            let replaced = same.is_some();
+            let id = same.map_or_else(|| random("prp_"), |same| same.id);
+            self.write(&Record {
+                version: VERSION,
+                id: id.clone(),
+                revision: random(""),
+                session: asker.session,
+                at: u64::try_from(now_ms()).unwrap_or_default(),
+                kind: draft.kind.into(),
+                key: draft.key,
+                title: draft.title,
+                declined: draft.declined,
+                declined_words: draft.declined_words,
+                quiet: draft.quiet,
+                reason: draft.reason.filter(|reason| !reason.trim().is_empty()),
+                bot: asker.bot,
+                name: asker.name,
+                group,
+                payload: draft.payload,
+                answered: None,
+            }).map_err(unsaved)?;
+            Proposed { id, replaced }
+        };
+        self.changed();
+        self.0.answered.notify_one();
+        Ok(made)
+    }
+
+    /// The open proposals of `sessions`, as their cards.
+    pub async fn cards(&self, sessions: &[String]) -> Vec<ExternalAsk> {
+        let mut cards = Vec::new();
+        for record in self.open().into_iter().filter(|record| sessions.contains(&record.session)) {
+            let view = self.view(&record).await;
+            match serde_json::from_value(card(&record, view)) {
+                Ok(card) => cards.push(ExternalAsk { at: record.at, card: ExternalCard::Proposal(card) }),
+                Err(error) => eprintln!("A proposal's card couldn't be made: {error}"),
+            }
+        }
+        cards
+    }
+
+    /// The person's answer on the card. A yes is carried out before this returns, so what stops it
+    /// is said on the card; it goes on if their app goes away meanwhile.
+    pub async fn reply(
+        &self,
+        session: &str,
+        id: &str,
+        decision: ExternalDecision,
+        given: &Value,
+        request: &DispatchRequest,
+    ) -> Result<(), Refusal> {
+        if !self.0.applying.lock().expect("proposals").insert(id.to_owned()) {
+            return Err(Refusal::new(StatusCode::CONFLICT, BUSY));
+        }
+        let claim = Claim(self.clone(), id.to_owned());
+        // (Read once it's claimed: from here on it isn't replaced. One being replaced right now is
+        // finished first.)
+        let record = {
+            let _writing = self.0.writing.lock().expect("proposals");
+            self.open().into_iter().find(|record| record.id == id && record.session == session)
+        }.ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, GONE))?;
+        let (seen, request) = (given.clone(), request.clone());
+        let proposals = self.clone();
+        tokio::spawn(async move {
+            let _claim = claim;
+            proposals.carry_out(record, decision, &seen, request).await
+        }).await.unwrap_or_else(|_| Err(Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "That couldn't be finished. Try again.")))
+    }
+
+    async fn carry_out(&self, mut record: Record, decision: ExternalDecision, given: &Value, request: DispatchRequest) -> Result<(), Refusal> {
+        let seen = given["version"].as_str();
+        let stale = || {
+            self.changed();
+            Refusal::new(StatusCode::CONFLICT, CHANGED)
+        };
+        let at = now_ms();
+        let answered = if decision == ExternalDecision::Reject {
+            // (An older app sends no version: it dismisses what it shows.)
+            if seen.is_some_and(|seen| !seen.starts_with(&format!("{}.", record.revision))) {
+                return Err(stale());
+            }
+            let view = self.view(&record).await.unwrap_or_default();
+            Answered {
+                accepted: false,
+                line: record.declined.clone(),
+                told: format!("{} The user said not now. Go on without it, and don't propose it again unless they ask.", record.declined),
+                at,
+                card: kept_card(&record, &view, json!({ "words": record.declined_words, "again": "Show Again" })),
+                delivered: false,
+                left: false,
+            }
+        } else {
+            let kind = self.kind(&record.kind).ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, UNREAD))?;
+            let mut view = self.view(&record).await.map_err(|why| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, why))?;
+            if view.verb.is_none() || seen != Some(token(&record, &view.base).as_str()) {
+                return Err(stale());
+            }
+            let edited = edited(&view, &given["edited"])?;
+            if view.by_hand && edited.is_empty() {
+                return Err(Refusal::new(StatusCode::BAD_REQUEST, "There's no change to save yet."));
+            }
+            for change in &mut view.changes {
+                if let Some(text) = edited.get(&change.key) {
+                    change.now = Some(text.clone());
+                    change.same = false;
+                    // (It's their text now, not the lines the agent changed.)
+                    if change.style == Style::Diff { change.style = Style::Text; }
+                    (change.patch, change.additions, change.deletions) = (None, None, None);
+                }
+            }
+            let base = view.base.clone();
+            let done = kind.apply(&record.payload, Answer { edited, base, request }).await.inspect_err(|_| self.changed())?;
+            let mut shown = json!({ "words": done.words });
+            if let Some(open) = done.open { shown["open"] = json!(open); }
+            if let Some(title) = done.title { record.title = title; }
+            let card = kept_card(&record, &view, shown);
+            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered: false, left: false }
+        };
+        record.answered = Some(answered);
+        {
+            let _writing = self.0.writing.lock().expect("proposals");
+            self.write(&record).map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Your answer couldn't be kept: {error}")))?;
+        }
+        self.changed();
+        self.0.answered.notify_one();
+        Ok(())
+    }
+
+    /// One turned down, open again: the person changed their mind.
+    pub fn reopen(&self, session: &str, id: &str) -> Result<(), Refusal> {
+        {
+            let _writing = self.0.writing.lock().expect("proposals");
+            let kept = self.kept();
+            let mut record = kept.iter().find(|record| record.id == id && record.session == session)
+                .filter(|record| record.answered.as_ref().is_none_or(|answered| !answered.accepted))
+                .cloned()
+                .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "This can't be opened again. Ask for it in the chat."))?;
+            // (Open again already, from another computer say.)
+            if record.answered.take().is_none() {
+                return Ok(());
+            }
+            if kept.iter().any(|other| other.answered.is_none() && (&other.session, &other.kind, &other.key) == (&record.session, &record.kind, &record.key)) {
+                return Err(Refusal::new(StatusCode::CONFLICT, "There's a newer one in this chat."));
+            }
+            record.revision = random("");
+            record.at = u64::try_from(now_ms()).unwrap_or_default();
+            self.write(&record).map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't open it again: {error}")))?;
+        }
+        self.changed();
+        self.0.answered.notify_one();
+        Ok(())
+    }
+
+    /// Ends those the person left for three days. One that only shows how things are just goes.
+    async fn end_left(&self, now: i64) {
+        let mut ended = false;
+        for record in self.open().into_iter().filter(|record| ends_at(record) <= now) {
+            if !self.0.applying.lock().expect("proposals").insert(record.id.clone()) {
+                continue;
+            }
+            let _claim = Claim(self.clone(), record.id.clone());
+            let view = self.view(&record).await.unwrap_or_default();
+            let _writing = self.0.writing.lock().expect("proposals");
+            // (Answered, proposed again or gone meanwhile.)
+            let Some(mut record) = self.open().into_iter().find(|now| now.id == record.id && now.revision == record.revision) else { continue };
+            ended = true;
+            if record.quiet {
+                self.remove(&record.id);
+                continue;
+            }
+            let line = format!("{}: {}, no answer in 3 days.", record.title, record.declined_words.to_lowercase());
+            let card = kept_card(&record, &view, json!({ "words": format!("{}: no answer in 3 days", record.declined_words), "again": "Show Again" }));
+            record.answered = Some(Answered { accepted: false, told: line.clone(), line, at: now, card, delivered: false, left: true });
+            if let Err(error) = self.write(&record) {
+                eprintln!("A proposal nobody answered couldn't be ended: {error}");
+            }
+        }
+        if ended {
+            self.changed();
+        }
+    }
+
+    /// How long until the next one ends, or is looked at again.
+    fn next_end(&self) -> Option<Duration> {
+        let next = self.open().iter().map(ends_at).min()?;
+        Some(Duration::from_millis(u64::try_from(next - now_ms()).unwrap_or_default()).clamp(TELL_AGAIN, LOOK))
+    }
+
+    /// The open ones the person is told of, as the bell has them.
+    pub fn offers(&self) -> Vec<Value> {
+        self.open().iter().filter(|record| !record.quiet)
+            .map(|record| json!({ "id": record.id, "session": record.session, "at": record.at, "group": record.group }))
+            .collect()
+    }
+
+    /// What an open one asks, said without its card.
+    pub async fn asks(&self, id: &str) -> Option<String> {
+        let record = self.open().into_iter().find(|record| record.id == id)?;
+        let view = self.view(&record).await.unwrap_or_default();
+        Some(view.notice.or(view.asks.map(|(asks, _)| asks)).unwrap_or(record.title))
+    }
+
+    /// A deleted conversation's own proposals go with it. (A bot's stay: its conversation can be
+    /// moving, and `forget_bot` ends them.)
+    pub fn forget_session(&self, session: &str) {
+        self.forget(|record| record.bot.is_none() && record.session == session);
+    }
+
+    /// The same for a deleted bot's.
+    pub fn forget_bot(&self, bot: &str) {
+        self.forget(|record| record.bot.as_deref() == Some(bot));
+    }
+
+    fn forget(&self, theirs: impl Fn(&Record) -> bool) {
+        {
+            let _writing = self.0.writing.lock().expect("proposals");
+            for record in self.kept().iter().filter(|record| theirs(record)) {
+                self.remove(&record.id);
+            }
+        }
+        self.changed();
+    }
+
+    fn remove(&self, id: &str) {
+        let _ = std::fs::remove_file(self.0.folder.join(format!("{id}.json")));
+    }
+
+    fn kind(&self, name: &str) -> Option<Arc<dyn ProposalKind>> {
+        self.0.kinds.lock().expect("proposal kinds").get(name).cloned()
+    }
+
+    async fn view(&self, record: &Record) -> Result<View, String> {
+        let kind = self.kind(&record.kind).ok_or(UNREAD)?;
+        tokio::time::timeout(VIEW, kind.view(&record.payload)).await
+            .unwrap_or_else(|_| Err("This computer couldn't check how things are now.".into()))
+    }
+
+    fn is_applying(&self, id: &str) -> bool {
+        self.0.applying.lock().expect("proposals").contains(id)
+    }
+
+    /// Every kept proposal this version can read. One it can't is left as it is.
+    fn kept(&self) -> Vec<Record> {
+        let mut kept: Vec<Record> = kuvo_store::files::list_of(&self.0.folder).into_iter()
+            .filter(|name| name.to_str().is_some_and(|name| name.starts_with("prp_") && name.ends_with(".json")))
+            .filter_map(|name| kuvo_store::files::read_json::<Record>(&self.0.folder.join(name)).ok().flatten())
+            .filter(|record| record.version == VERSION)
+            .collect();
+        kept.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+        kept
+    }
+
+    fn open(&self) -> Vec<Record> {
+        self.kept().into_iter().filter(|record| record.answered.is_none()).collect()
+    }
+
+    fn write(&self, record: &Record) -> std::io::Result<()> {
+        kuvo_store::files::create_private_dirs(&self.0.folder)?;
+        let text = serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?;
+        kuvo_store::files::write_secret(&self.0.folder.join(format!("{}.json", record.id)), &text)
+    }
+
+    /// Tells each answer to its conversation, then drops it. Whether some still wait.
+    async fn tell_answers(&self, engine: &Engine) -> bool {
+        let mut pending = false;
+        for mut record in self.kept() {
+            let Some(answered) = record.answered.clone() else { continue };
+            let age = now_ms() - answered.at;
+            let mut told = answered.delivered;
+            if !told && let Some(wake) = engine.agents_wake_engine() {
+                let answer = LateAnswer {
+                    session: &record.session,
+                    ask: &record.id,
+                    again: &record.revision,
+                    asked: json!(record.at),
+                    told: &answered.told,
+                    line: &answered.line,
+                    card: Some(&answered.card),
+                    group: record.group.as_deref(),
+                };
+                told = if answered.left { wake.keep_unanswered(answer).await.is_ok() } else { wake.tell_answer(answer).await.is_ok() };
+            }
+            let _writing = self.0.writing.lock().expect("proposals");
+            // (Opened again meanwhile: it waits on the person, not on this. Or gone with its
+            // conversation.)
+            if !self.kept().iter().any(|now| now.id == record.id && now.revision == record.revision) {
+                continue;
+            }
+            let keep_for = if !told { TELL_FOR } else if answered.accepted { 0 } else { REOPEN_FOR };
+            if age >= keep_for {
+                self.remove(&record.id);
+            } else if told && !answered.delivered {
+                record.answered = Some(Answered { delivered: true, ..answered });
+                let _ = self.write(&record);
+            }
+            pending |= !told && age < TELL_FOR;
+        }
+        pending
+    }
+}
+
+const UNREAD: &str = "Kuvo can't show this yet. It appears here once Kuvo has finished starting on this computer.";
+
+/// When an open one ends by itself.
+fn ends_at(record: &Record) -> i64 {
+    let given = std::env::var("KUVO_TEST_OFFER_LIFE_MS").ok().filter(|_| cfg!(debug_assertions)).and_then(|life| life.parse().ok());
+    i64::try_from(record.at).unwrap_or(i64::MAX).saturating_add(given.unwrap_or(LIFE))
+}
+
+struct Claim(Proposals, String);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.0.0.applying.lock().expect("proposals").remove(&self.1);
+    }
+}
+
+/// What an answer says it saw: this proposal, and what it's about as it was then.
+fn token(record: &Record, base: &str) -> String {
+    let hash = Sha256::digest(base.as_bytes());
+    let short: String = hash.iter().take(8).map(|byte| format!("{byte:02x}")).collect();
+    format!("{}.{short}", record.revision)
+}
+
+/// The texts the person changed on the card.
+fn edited(view: &View, given: &Value) -> Result<BTreeMap<String, String>, Refusal> {
+    let refuse = |words: &str| Refusal::new(StatusCode::BAD_REQUEST, words);
+    let given = match given {
+        Value::Null => return Ok(BTreeMap::new()),
+        Value::Object(given) => given,
+        _ => return Err(refuse("Send the changed texts by their keys.")),
+    };
+    let mut edited = BTreeMap::new();
+    for (key, text) in given {
+        let text = text.as_str().ok_or_else(|| refuse("Send the changed texts by their keys."))?;
+        let change = view.changes.iter().find(|change| change.key == *key && change.editable)
+            .ok_or_else(|| refuse("That can't be changed on the card."))?;
+        if change.now.as_deref() != Some(text) {
+            edited.insert(key.clone(), text.to_owned());
+        }
+    }
+    Ok(edited)
+}
+
+fn shown(changes: &[Change]) -> Vec<Value> {
+    changes.iter().map(|change| filled(json!({
+        "key": change.key, "title": change.title, "editable": change.editable,
+        "style": match change.style {
+            Style::Title => "title", Style::Line => "line", Style::Text => "text",
+            Style::Markdown => "markdown", Style::Diff => "diff",
+        },
+        "was": change.was, "now": change.now, "patch": change.patch,
+        "additions": change.additions, "deletions": change.deletions, "same": change.same.then_some(true),
+    }))).collect()
+}
+
+/// The answered card, as its conversation keeps it (`kuvo.proposal` on the answer's message), with
+/// what came of it.
+fn kept_card(record: &Record, view: &View, came: Value) -> Value {
+    let mut card = filled(json!({
+        "id": record.id, "kind": record.kind, "title": view.asks.as_ref().map_or(&record.title, |(asks, _)| asks),
+        "line": view.asks.as_ref().map(|(_, line)| line).or(view.line.as_ref()),
+        "changes": shown(&view.changes).into_iter().filter(|change| change["same"] != true).collect::<Vec<_>>(),
+    }));
+    if let (Some(card), Value::Object(came)) = (card.as_object_mut(), came) {
+        card.extend(came);
+    }
+    if card.to_string().len() > RECORD_BYTES {
+        card["changes"] = json!([]);
+    }
+    card
+}
+
+/// A refusal of one of the card's texts: the card says it, and puts the person there.
+pub fn refused_text(key: &str, words: impl Into<String>) -> Refusal {
+    Refusal::json(StatusCode::CONFLICT, json!({ "message": words.into(), "field": key }))
+}
+
+fn card(record: &Record, view: Result<View, String>) -> Value {
+    let (view, unread) = match view {
+        Ok(view) => (view, None),
+        Err(why) => (View::default(), Some(why)),
+    };
+    let message = match &view.line {
+        Some(line) => format!("{line}\n\n{OLDER_APP}"),
+        None => OLDER_APP.to_owned(),
+    };
+    filled(json!({
+        "id": record.id, "session": record.session, "kind": "other", "posted": true,
+        "title": record.title, "message": message, "dismiss": true, "group": record.group,
+        "shown": filled(json!({
+            "title": view.asks.as_ref().map_or(&record.title, |(asks, _)| asks),
+            "line": view.asks.as_ref().map(|(_, line)| line).or(view.line.as_ref()), "why": record.reason, "waits": false, "note": view.note,
+            "about": if view.destructive { "delete" } else { record.kind.as_str() },
+        })),
+        "proposal": filled(json!({
+            "kind": record.kind,
+            "version": token(record, &view.base),
+            "line": view.line, "reason": record.reason,
+            "accept": view.verb, "reject": (!view.by_hand).then_some("Not Now"),
+            "byHand": view.by_hand.then_some("Changed by you"),
+            "edit": (!view.by_hand && view.verb.is_some() && view.changes.iter().any(|change| change.editable)).then_some("Edit Text"),
+            "destructive": view.destructive, "warning": view.warning,
+            "note": unread.or(view.stale),
+            "changes": shown(&view.changes),
+        })),
+    }))
+}
+
+/// Without the fields there's nothing to say for.
+fn filled(mut value: Value) -> Value {
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|_, field| !field.is_null());
+    }
+    value
+}
+
+fn random(prefix: &str) -> String {
+    let mut bytes = [0u8; 12];
+    let _ = getrandom::fill(&mut bytes);
+    let letters = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let id: String = bytes.iter().map(|byte| letters[usize::from(*byte) % 62] as char).collect();
+    format!("{prefix}{id}")
+}
+
+#[cfg(test)]
+mod tests;

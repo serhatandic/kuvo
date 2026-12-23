@@ -266,11 +266,12 @@ pub fn note(name: &str, state: &Value) -> Option<Note> {
         "schedule_wake_up" => note_schedule_wake_up(input),
         "cancel_wake_up" => None,
         "watch_for_change" => note_watch(input),
+        "settings_change" => note_from_fields(input, &["reason"]),
         "notify_user" => note_from_fields(input, &["body", "message", "text", "note"]),
         "read_conversation" => None,
         "start_session" => note_from_fields(input, &["prompt", "message", "text", "task"]),
-        "stop_session" | "stop_command" | "compact_session" | "list_sessions" | "list_agents" | "list_wake_ups"
-        | "list_models" | "list_projects" | "plan_limits" | "use_limit_reset" | "queue_labels"
+        "stop_session" | "stop_command" | "compact_session" | "switch_model" | "resume_session" | "list_sessions" | "list_agents" | "list_wake_ups"
+        | "settings_read" | "list_models" | "list_projects" | "plan_limits" | "use_limit_reset" | "queue_labels"
         | "vault_items" => None,
         _ => note_unknown(state, input),
     }

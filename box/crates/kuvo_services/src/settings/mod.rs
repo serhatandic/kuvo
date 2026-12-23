@@ -4,6 +4,8 @@ mod activity;
 mod advanced;
 mod agents;
 mod archived;
+mod by_agents;
+pub use by_agents::{AgentSettings, Asked, Wanted};
 mod claude;
 mod computer;
 mod kit;
@@ -13,6 +15,7 @@ mod model_settings;
 mod new_sessions;
 mod pages;
 mod permissions;
+mod proposed;
 mod removal;
 pub use removal::while_stopped as removal_while_stopped;
 mod search;
@@ -39,10 +42,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::CHANGED_SINCE;
 use kit::*;
+use kuvo_protocol::settings_pages::marks::{Marked, asks, does, never};
 
 /// The resident serves the pages, the vault's forms. Your Servers'
 /// sign-ins are its flows (`settings.flows`, advertised with the box's routes).
-pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.vault", "claude-code", "remove-kuvo"];
+pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.room", "settings.vault", "claude-code", "remove-kuvo"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -143,7 +147,8 @@ struct Settings {
     archive_forward: Arc<dyn ArchiveForward>,
     turns: [Mutex<()>; Section::ALL.len()],
     changed: watch::Sender<u64>,
-    checks: crate::git::worktrees::Checks,
+    worktrees: crate::git::Worktrees,
+    old_sessions: storage::Lookup,
     measurement: Arc<sizes::Measurement>,
     /// Your Servers' sign-ins under way, and those that ended a moment ago.
     mcp_sign_ins: mcp_sign_in::SignIns,
@@ -176,13 +181,8 @@ impl Settings {
             Section::NewSessions => vec![kuvo_store::new_sessions::FILE, kuvo_store::new_sessions::APPROVALS, "run/engine.json"],
             Section::Agents => vec!["run/engine.json", kuvo_store::subagents::FILE],
             Section::Browser => vec!["browser/settings.json", "browser/keeps-agent-tabs"],
-            Section::Worktrees => vec![
-                "box/work.json",
-                "box/worktrees.json",
-                "box/projects.json",
-                "run/engine.json",
-            ],
-            Section::Storage => vec!["box/worktrees.json", "run/storage-sizes.json", "artifacts/settings.json"],
+            Section::Worktrees => vec!["box/work.json"],
+            Section::Storage => vec!["box/worktrees.json", "box/projects.json", "run/storage-sizes.json"],
             Section::Computer => vec![
                 "run/engine.json",
                 "run/serve.json",
@@ -221,7 +221,7 @@ impl Settings {
                 | Section::NewSessions
                 | Section::Models
                 | Section::Agents
-                | Section::Worktrees
+                | Section::Storage
                 | Section::Mcp
                 | Section::Skills
         ) {
@@ -311,6 +311,11 @@ struct Context {
     /// Bound each independent read for a whole-tab answer.
     tab_read: bool,
     whole_tab: bool,
+    /// Asked by an agent's tool (`by_agents.rs`): a search leaves the Vault out, and this setup's
+    /// usage settings are sent to its main computer from any of its computers.
+    for_agent: bool,
+    /// The request a person said yes to a card with: the change is made as theirs (`asker`).
+    person: Option<DispatchRequest>,
 }
 
 impl Context {
@@ -341,7 +346,14 @@ impl Context {
             searching: false,
             tab_read: false,
             whole_tab: false,
+            for_agent: false,
+            person: None,
         }
+    }
+
+    /// Whose request a change is: the person's yes on a card, else what asked for the page.
+    fn asker(&self) -> &DispatchRequest {
+        self.person.as_ref().unwrap_or(&self.request)
     }
 
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
@@ -369,7 +381,7 @@ impl Context {
             body: body
                 .map(|body| serde_json::to_vec(&body).expect("JSON value").into())
                 .unwrap_or_default(),
-            caller: self.request.caller.clone(),
+            caller: self.asker().caller.clone(),
         };
         let mut extensions = http::Extensions::new();
         if path.starts_with("kuvo/vault") {
@@ -609,16 +621,6 @@ async fn changed(
         let rule: Rule = serde_json::from_value(row.clone())
             .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         rule.fits(&given["value"]).map_err(bad)?;
-        if let Some((value, limit)) = given["value"]
-            .as_f64()
-            .zip(row["confirmBelow"]["value"].as_f64())
-            && value < limit
-            && given["confirmed"] != true
-        {
-            return Err(bad(row["confirmBelow"]["confirm"]["body"]
-                .as_str()
-                .unwrap_or_default()));
-        }
         ctx.change(section, row, &given).await
     };
     let changed = match changed {
@@ -682,6 +684,11 @@ pub trait ArchiveForward: Send + Sync {
 #[derive(Clone)]
 pub struct ArchiveHandle(Arc<Settings>);
 impl ArchiveHandle {
+    /// These pages for the agents' tools.
+    pub fn for_agents(&self) -> AgentSettings {
+        AgentSettings::new(self.0.clone())
+    }
+
     fn local_context(&self, dispatcher: Dispatcher) -> Context {
         Context::with_request(
             self.0.clone(),
@@ -756,6 +763,7 @@ pub fn register(
     sessions: kuvo_engine::LocalSessions,
     agent_feed: Option<kuvo_agents::feed::Feed>,
     archive_forward: Arc<dyn ArchiveForward>,
+    worktrees: crate::git::Worktrees,
 ) -> ArchiveHandle {
     claude::register(routes, home.clone(), account.clone(), is_mac);
     let config_file = crate::config::ConfigPaths::for_home(&home, is_mac).config_file;
@@ -774,7 +782,8 @@ pub fn register(
         archive_forward,
         turns: std::array::from_fn(|_| Mutex::new(())),
         changed: watch::channel(0).0,
-        checks: Default::default(),
+        worktrees,
+        old_sessions: storage::Lookup::default(),
         measurement: Arc::new(sizes::Measurement::default()),
         mcp_sign_ins: Default::default(),
         removal: Default::default(),
@@ -907,7 +916,7 @@ pub fn register(
                 }
                 let given = body::<patch_kuvo_settings_section::Spec>(
                     &call.request.body,
-                    "Send a row, its value and revision, and confirmed only as true or false.",
+                    "Send a row, its value and its revision.",
                 )?;
                 Ok(typed(mutate(ctx, section, id, None, given).await?))
             }

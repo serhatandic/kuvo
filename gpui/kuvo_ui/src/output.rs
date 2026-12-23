@@ -493,11 +493,13 @@ pub struct DiffView {
     flush: bool,
     /// Its lines coloured as code in this language.
     language: Option<SharedString>,
+    /// Words rather than code: wrapped, without line numbers.
+    prose: bool,
 }
 
 impl DiffView {
     pub fn new(id: impl Into<ElementId>, lines: Rc<Vec<DiffLine>>) -> Self {
-        Self { id: id.into(), lines, title: None, counts: None, whole: false, on_toggle: None, folding: None, selectable: None, flush: false, language: None }
+        Self { id: id.into(), lines, title: None, counts: None, whole: false, on_toggle: None, folding: None, selectable: None, flush: false, language: None, prose: false }
     }
 
     /// Shown whole but for its long unchanged stretches, each folded to a row that opens it (a
@@ -522,6 +524,12 @@ impl DiffView {
     /// Flush with the view it's in, without the well around it (a Changes tab's files).
     pub fn flush(mut self) -> Self {
         self.flush = true;
+        self
+    }
+
+    /// What changes in a text people read: its lines wrap, and have only their sign before them.
+    pub fn prose(mut self) -> Self {
+        self.prose = true;
         self
     }
 
@@ -641,16 +649,20 @@ impl RenderOnce for DiffView {
             };
             let sign_color = ensure_minimum_contrast(sign_color, row_bg, if wash.is_some() { APCA_MUTED } else { APCA_FAINT });
             let plain_color = ensure_minimum_contrast(c.syntax.plain, row_bg, APCA_MUTED);
-            let numbers = div()
+            let numbers = if self.prose {
+                div().when_some(wash, |d, wash| d.bg(wash)).w(crate::ask::SIDE + space::S5).pl(crate::ask::SIDE).text_color(sign_color).child(sign)
+            } else {
+                div()
                 .flex()
                 .when_some(wash, |d, wash| d.bg(wash))
                 .child(number(line.old, line_number_color))
                 .child(number(line.new, line_number_color))
-                .child(div().w(px(16.)).flex_none().text_center().text_color(sign_color).child(sign));
+                .child(div().w(px(16.)).flex_none().text_center().text_color(sign_color).child(sign))
+            };
             let code = div().w_full().min_h(TypeSize::Small.line_height()).pr(space::S3).when_some(wash, |d, wash| d.bg(wash)).text_color(plain_color).child({
-                let text = capped(&line.text).into_owned();
+                let text = if self.prose { line.text.clone() } else { capped(&line.text).into_owned() };
                 let text_runs = language.as_ref().map(|language| crate::code_block::runs_on(&text, language, &c.syntax, row_bg));
-                let text = SelectableText::new((id.clone(), SharedString::from(format!("line-{ix}"))), text).selectable(selectable.as_ref().map(|sel| sel.unit(&[ix as u32]))).horizontal_scroll(Some(scroll.clone()));
+                let text = SelectableText::new((id.clone(), SharedString::from(format!("line-{ix}"))), text).selectable(selectable.as_ref().map(|sel| sel.unit(&[ix as u32]))).horizontal_scroll((!self.prose).then(|| scroll.clone()));
                 match text_runs {
                     Some(text_runs) => text.runs(text_runs),
                     None => text,
@@ -658,6 +670,9 @@ impl RenderOnce for DiffView {
             });
             (numbers.into_any_element(), code.into_any_element())
         }).collect();
+        // (Words wrap, so each line's sign is beside it rather than in a column that stays put.)
+        let (wrapped, rows) = if self.prose { (rows, Vec::new()) } else { (Vec::new(), rows) };
+        let wrapped = wrapped.into_iter().map(|(sign, words)| div().w_full().flex().items_stretch().child(div().flex_none().flex().child(sign)).child(div().flex_1().min_w_0().child(words)));
         let (gutters, codes): (Vec<AnyElement>, Vec<AnyElement>) = rows.into_iter().unzip();
         let header = self.title.clone().map(|title| {
             div()
@@ -681,7 +696,8 @@ impl RenderOnce for DiffView {
             .when(flush, |d| d.rounded(px(0.)).border_0().bg(gpui::transparent_black()))
             .debug_selector(move || selector)
             .children(header)
-            .child(
+            .when(self.prose, |d| d.child(div().w_full().py(space::S1).text_mono(TypeSize::Small).children(wrapped)))
+            .when(!self.prose, |d| d.child(
                 div()
                     .flex()
                     .w_full()
@@ -704,7 +720,7 @@ impl RenderOnce for DiffView {
                             .restrict_scroll_to_axis()
                             .child(div().flex().flex_col().flex_none().min_w_full().py(space::S1).children(codes)),
                     ),
-            )
+            ))
             .children(more)
             .children(fold_button(self.id, button, self.on_toggle, cx))
     }

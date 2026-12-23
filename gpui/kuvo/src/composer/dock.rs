@@ -61,6 +61,18 @@ pub trait Transcript: Render + Sized {
     fn menu(view: &Entity<Self>, window: &mut Window, cx: &mut App) -> Entity<Menu>;
 }
 
+/// Tab and Shift-Tab move through a chat: its messages' lines and buttons, what it asks, and its
+/// composer's. From the message being written only Shift-Tab does, to what's right over it: what
+/// asks the person something (`cards`), else the line there. Tab is its own.
+pub fn tab(composer: &Entity<super::Composer>, cards: &[Entity<crate::ask_card::AskCard>], event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) {
+    if crate::ask_card::Beside::enter(event, cards, composer, window, cx) {
+        return;
+    }
+    if event.keystroke.modifiers.shift || !gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window) {
+        crate::settings::form::tab_moves_focus(event, window, cx);
+    }
+}
+
 /// The transcript: one selection over all its rows (drag, double and triple click, shift-click,
 /// ⌘A and ⌘C, a right-click's Copy), Escape letting a finished selection go. `list` is its rows;
 /// `scroll` moves them as a drag nears an edge.

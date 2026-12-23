@@ -581,7 +581,7 @@ fn a_picker_opened_before_its_conversation_is_found_lists_the_models_once_it_is(
 fn a_picker_whose_conversation_cant_be_found_says_why_in_its_boxs_words(cx: &mut TestAppContext) {
     let (view, cx) = opened_before_its_found(cx);
     let words = "mini-local isn’t answering. Kuvo Code shows its conversations again when it’s back.";
-    let refusal = kuvo_box::Refusal { status: 503, message: words.into(), title: None, reason: None, older_box: false, action: None, until: None };
+    let refusal = kuvo_box::Refusal { status: 503, message: words.into(), title: None, reason: None, field: None, older_box: false, action: None, until: None };
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Failed(kuvo_box::Error::Refused(refusal)), cx));
     cx.run_until_parked();
     assert_eq!(empty_words(cx, &view).as_deref(), Some(words), "its box's words, not that it's still being found");
@@ -911,22 +911,13 @@ fn a_session_opened_while_its_computer_is_away_still_has_its_model_control(cx: &
     assert!(!shown(cx, "composer-status"), "no context reading has ever been received");
 }
 
-/// Keep the test scheduler alive until the Accounts worker has sent its answer
-/// and the window has handled it, including any follow-up read.
+/// Where Settings is, its tab read.
 fn accounts_place(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
     let settings = workspace.read_with(cx, |workspace, cx| {
         workspace.area_view(kuvo::area::Area::Settings)?.read(cx).settings().cloned()
     })?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        let waiting = settings.read_with(cx, |view, _| view.tabs_on_their_way());
-        cx.run_until_parked();
-        if !waiting && !settings.read_with(cx, |view, _| view.tabs_on_their_way()) {
-            return Some(settings.read_with(cx, |view, _| view.place()));
-        }
-        assert!(std::time::Instant::now() < deadline, "the Accounts tab never answered");
-        std::thread::yield_now();
-    }
+    cx.run_until_parked();
+    Some(settings.read_with(cx, |view, _| view.place()))
 }
 
 /// A bot's model on a computer where its agent isn't signed in (#5533): the chip names it and says
@@ -1225,38 +1216,70 @@ fn on_claude(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, 
     (workspace, cx)
 }
 
+/// At rest there's a button and nothing else; "Nothing new" is said beside it and goes away.
 #[gpui::test]
-fn the_line_under_the_models_asks_their_agent_and_marks_what_it_brought_without_moving(cx: &mut TestAppContext) {
+fn asking_for_the_models_again_takes_no_room_and_nothing_new_goes_away_by_itself(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_look(look(None, None, json!([])));
     let (_, cx) = on_claude(cx, stand_in.clone());
-    let (line, picker) = (bounds(cx, "model-look").unwrap(), bounds(cx, "model-picker").unwrap());
-    assert!(shown(cx, "model-look-title") && !shown(cx, "model-look-action") && !shown(cx, "model-look-detail"));
+    // (Once it has come up into its place.)
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let (list, picker) = (bounds(cx, "model-list").unwrap(), bounds(cx, "model-picker").unwrap());
+    assert!(shown(cx, "model-look-refresh") && !shown(cx, "model-look") && !shown(cx, "model-look-refresh-note"));
     assert!(stand_in.seen_at("POST", "kuvo/models/look").is_empty(), "opening it asks no agent");
 
-    // Pressed: under way, and not to press twice.
+    // By its key, from the search: under way, and not to press twice.
     stand_in.set_look_pressed(look(Some(json!({ "tone": "busy", "title": "Asking" })), None, json!([])));
-    click(cx, "model-look-refresh");
+    cx.simulate_keystrokes("cmd-r");
+    cx.run_until_parked();
     let asked = stand_in.seen_at("POST", "kuvo/models/look");
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].body, Some(json!({ "provider": "claude-code" })));
-    assert!(shown(cx, "model-look-spinner"));
+    assert!(shown(cx, "model-look-refresh-turning") && shown(cx, "model-look-refresh-note") && !shown(cx, "model-look"));
     click(cx, "model-look-refresh");
+    cx.simulate_keystrokes("cmd-r");
+    cx.run_until_parked();
     assert_eq!(stand_in.seen_at("POST", "kuvo/models/look").len(), 1);
 
-    // It ends: the box says so, and nothing else is asked.
+    stand_in.set_look(look(Some(json!({ "tone": "quiet", "title": "Nothing. Checked {ago}.", "short": "Nothing", "since": NOW + 1. })), Some(NOW + 1.), json!([])));
+    until(cx, "how it ended", |cx| shown(cx, "model-look-refresh-note") && !shown(cx, "model-look-refresh-turning"));
+    assert!(!shown(cx, "model-look"));
+    cx.executor().advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    assert!(!shown(cx, "model-look-refresh-note"));
+    assert_eq!((bounds(cx, "model-list"), bounds(cx, "model-picker")), (Some(list), Some(picker)));
+}
+
+/// What the person can act on gets a line, its room taken from the list.
+#[gpui::test]
+fn a_line_at_the_foot_says_what_a_look_brought_without_moving_the_picker(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_look(look(None, None, json!([])));
+    let (_, cx) = on_claude(cx, stand_in.clone());
+    let (list, picker) = (bounds(cx, "model-list").unwrap(), bounds(cx, "model-picker").unwrap());
     let found = json!({ "tone": "plain", "title": "Found", "detail": "Out too", "action": { "id": "update", "label": "Update", "providers": ["claude-code"] } });
     stand_in.set_look(look(Some(found), Some(NOW + 1.), json!([{ "providerID": "claude-code", "id": "opus", "at": NOW + 1. }])));
-    until(cx, "how it ended", |cx| shown(cx, "model-look-detail") && !shown(cx, "model-look-spinner"));
+    until(cx, "what it brought", |cx| shown(cx, "model-look-detail"));
     assert!(shown(cx, "model-new-claude-code/opus") && !shown(cx, "model-new-claude-code/sonnet"));
+    let line = bounds(cx, "model-look").unwrap();
+    assert_eq!(bounds(cx, "model-picker"), Some(picker), "the picker stays where it is");
+    assert_eq!(bounds(cx, "model-list").unwrap().origin, list.origin);
+    assert!(line.top() >= bounds(cx, "model-list").unwrap().bottom());
     click(cx, "model-look-action");
     assert_eq!(stand_in.seen_at("POST", "kuvo/agents/api/kuvo/updates/claude-code").len(), 1);
 
     let failed = json!({ "tone": "warning", "title": "Failed", "detail": "A long reason ".repeat(20), "action": { "id": "update", "label": "Try Again", "providers": ["claude-code"] } });
     stand_in.set_look(look(Some(failed), None, json!([])));
     until(cx, "the failure", |cx| !shown(cx, "model-new-claude-code/opus"));
-    assert!(shown(cx, "model-look-action"));
     assert_eq!((bounds(cx, "model-look"), bounds(cx, "model-picker")), (Some(line), Some(picker)), "nothing moves as it changes");
+
+    // An agent that couldn't be asked is asked again from its line.
+    let silent = json!({ "tone": "warning", "title": "Silent", "action": { "id": "look", "label": "Try Again", "providers": ["claude-code"] } });
+    stand_in.set_look(look(Some(silent), Some(NOW + 2.), json!([])));
+    until(cx, "no answer", |cx| !shown(cx, "model-look-detail"));
+    click(cx, "model-look-action");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/models/look").len(), 1);
 }
 
 /// Get It takes the early version alone; Update takes the newest.
@@ -1281,7 +1304,7 @@ fn news_from_before_the_picker_opened_is_no_news_and_a_new_model_is_marked_until
     let new = json!([{ "providerID": "claude-code", "id": "opus", "at": NOW - 1. }]);
     stand_in.set_look(look(Some(news.clone()), Some(NOW - 1.), new.clone()));
     let (_, cx) = on_claude(cx, stand_in.clone());
-    assert!(shown(cx, "model-look-title") && !shown(cx, "model-look-detail"));
+    assert!(shown(cx, "model-look-refresh") && !shown(cx, "model-look"));
     assert!(!shown(cx, "model-new-claude-code/opus"));
     // What still needs the person stays, whenever the picker opens.
     stand_in.set_look(look(Some(news), None, new));
@@ -1289,24 +1312,24 @@ fn news_from_before_the_picker_opened_is_no_news_and_a_new_model_is_marked_until
 }
 
 #[gpui::test]
-fn a_computer_that_cant_look_for_models_has_no_line_and_one_thats_offline_says_so(cx: &mut TestAppContext) {
+fn a_computer_that_cant_look_for_models_has_no_refresh_and_one_thats_offline_says_so(cx: &mut TestAppContext) {
     let older = StandIn::at(Replies::Never, NOW);
     let (_, older_cx) = on_claude(cx, older.clone());
-    assert!(!shown(older_cx, "model-look"));
+    assert!(!shown(older_cx, "model-look-refresh"));
     assert!(older.seen_at("GET", "kuvo/models/look").is_empty());
 
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_look(look(None, None, json!([])));
     let (_, cx) = on_claude(cx, stand_in.clone());
-    let line = bounds(cx, "model-look");
+    let picker = bounds(cx, "model-picker");
     stand_in.set_down(true);
     click(cx, "model-look-refresh");
     // Not reached: said with how old the list is, and it can be pressed again.
-    assert!(shown(cx, "model-look-detail") && !shown(cx, "model-look-spinner"));
-    assert_eq!(bounds(cx, "model-look"), line);
+    assert!(shown(cx, "model-look-detail") && !shown(cx, "model-look-refresh-turning"));
+    assert_eq!(bounds(cx, "model-picker"), picker);
     stand_in.set_down(false);
-    click(cx, "model-look-refresh");
-    assert!(!shown(cx, "model-look-detail"));
+    click(cx, "model-look-action");
+    assert!(!shown(cx, "model-look"));
 }
 
 #[gpui::test]
