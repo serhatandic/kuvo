@@ -157,19 +157,21 @@ pub(crate) fn save_day(
     tx.commit()?;
     Ok(())
 }
-pub fn reprice(db: &Connection, pricing: &Pricing, now: i64) -> Result<()> {
-    let mut q = db.prepare("SELECT user_key,day,slot,model,counts FROM cursor_use WHERE day>=?")?;
-    let mut rows = q.query([now - 35 * DAY])?;
+/// Prices the uses of one model again. How many that was.
+pub fn reprice(db: &Connection, model: &str, pricing: &Pricing, since: i64) -> Result<usize> {
+    let mut again = 0;
+    let mut q = db.prepare("SELECT user_key,day,slot,counts FROM cursor_use INDEXED BY cursor_use_asks WHERE model=? AND day>=?")?;
+    let mut rows = q.query(params![model, since])?;
     while let Some(row) = rows.next()? {
         let user: String = row.get(0)?;
         let day: i64 = row.get(1)?;
         let at: i64 = row.get(2)?;
-        let model: String = row.get(3)?;
-        let counts: Counts = serde_json::from_str(&row.get::<_, String>(4)?)?;
-        let (cost, unknown) = priced(&model, &counts, pricing);
+        let counts: Counts = serde_json::from_str(&row.get::<_, String>(3)?)?;
+        let (cost, unknown) = priced(model, &counts, pricing);
         db.execute("UPDATE cursor_use SET cost=?,unknown=? WHERE user_key=? AND day=? AND slot=? AND model=?",params![cost,unknown,user,day,at,model])?;
+        again += 1;
     }
-    Ok(())
+    Ok(again)
 }
 pub fn known(db: &Connection, provider: &str, user: &str) -> Result<Option<i64>> {
     Ok(db

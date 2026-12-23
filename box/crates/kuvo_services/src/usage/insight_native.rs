@@ -151,15 +151,18 @@ impl Service {
         let mut affected = BTreeSet::new();
         let mut db = self.open()?;
         let mut dirty = false;
-        let (pricing, fallback, _) = {
+        // (Also with no file to read: the usage history is priced by the lists of now.)
+        {
             let _gate = self.hold();
-            self.price_index(&mut db, now)?
-        };
+            self.price_index(&mut db, now)?;
+        }
         let mut failed = false;
         for path in files {
             let _gate = self.hold();
             // (The index may have moved to its new path since it was opened, #5574.)
             self.current(&mut db)?;
+            // (For each file: a list that came since the last one has priced the rest already.)
+            let (pricing, fallback, _) = self.price_index(&mut db, now)?;
             let before = db.total_changes();
             let mut observations = self
                 .native_observations
