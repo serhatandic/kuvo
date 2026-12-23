@@ -468,6 +468,13 @@ fn a_bots_notes_on_b_are_read_from_a_and_a_save_never_replaces_what_b_wrote_sinc
     assert_eq!(on_disk(), format!("{head}One on A\nTwo\nThree on B\n"));
 }
 
+/// What B says of bots, as an install has it.
+fn bot_words_on_b(two: &TwoComputers) {
+    let words = concat!(env!("CARGO_MANIFEST_DIR"), "/../../box/resources/shared/bot-words.json");
+    std::fs::create_dir_all(two.b.home.join("bin")).unwrap();
+    std::fs::copy(words, two.b.home.join("bin/bot-words.json")).unwrap();
+}
+
 /// B's own app changes the bot's job while it's being edited on A.
 #[test]
 fn a_bots_job_on_b_saved_from_a_never_replaces_what_changed_there_since() {
@@ -475,6 +482,7 @@ fn a_bots_job_on_b_saved_from_a_never_replaces_what_changed_there_since() {
     let two = TwoComputers::start();
     let id = "bot_vpsmanager1";
     a_bot_on_b(&two, id, "ses_botvpsmanager1");
+    bot_words_on_b(&two);
     let (remote, there) = (two.b_from_a(), two.on_b());
     let job = || there.bots_said().unwrap().bots.into_iter().find(|bot| bot.id == id).unwrap().job_details;
     let save = |client: &BoxClient, text: &str, base: &str| client.change_job(id, text, Some(base)).unwrap();
@@ -510,9 +518,7 @@ fn a_bots_page_on_b_costs_the_relay_less_and_notes_that_didnt_change_arent_sent_
     for note in &notes {
         std::fs::write(folder.join(note["file"].as_str().unwrap()), note["text"].as_str().unwrap()).unwrap();
     }
-    let words = concat!(env!("CARGO_MANIFEST_DIR"), "/../../box/resources/shared/bot-words.json");
-    std::fs::create_dir_all(two.b.home.join("bin")).unwrap();
-    std::fs::copy(words, two.b.home.join("bin/bot-words.json")).unwrap();
+    bot_words_on_b(&two);
     let remote = two.b_from_a();
     // (Counted as the app's own link carries it; whatever else goes over it meanwhile counts too.)
     let costs = |what: &str, ask: &dyn Fn()| {

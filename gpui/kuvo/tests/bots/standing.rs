@@ -140,7 +140,7 @@ fn a_job_saved_to_a_sleeping_computer_waits_for_it_though_another_bot_is_shown(c
     let page = bot(&workspace, cx, "bot_mira");
     asleep(&local, &owner, false);
     look_again(&workspace, cx);
-    assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), [json!({"jobDetails":"Keep the guide up to date."})]);
+    assert_eq!(bodies(&owner, "PATCH", "kuvo/bots/bot_docs"), [json!({"jobDetails":"Keep the guide up to date.","jobBase":""})]);
     assert!(local.seen_at("PATCH", "kuvo/bots/bot_docs").is_empty() && local.seen_at("PATCH", "kuvo/bots/bot_mira").is_empty());
     assert_eq!(page.read_with(cx, |page, _| page.bot().map(|bot| bot.id.clone())).as_deref(), Some("bot_mira"));
 }
@@ -181,7 +181,7 @@ fn an_empty_page_never_says_theres_nothing_while_its_computer_is_away(cx: &mut T
     let local = StandIn::at(Replies::Never, NOW);
     let owner = on_devbox(&local);
     owner.set_bot_memory("bot_docs", None);
-    owner.set_bot_work("bot_docs", vec![json!({ "session": "ses_guide", "title": "Update the guide", "state": "finished", "started": NOW - 3_600_000. })]);
+    owner.set_bot_work("bot_docs", vec![json!({ "session": "ses_guide", "title": "Update the guide", "folder": "/home/sam/guide", "state": "finished", "started": NOW - 3_600_000. })]);
     let (workspace, cx) = open(cx, local.clone());
     let page = docs(&workspace, cx);
     let none = |page: &Entity<BotsView>, cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.lines_said());

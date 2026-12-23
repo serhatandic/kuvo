@@ -478,7 +478,7 @@ fn its_job_and_look_change_through_the_box(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     let instructions = "Tag it and wait for the build.\nPost the notes.\nCheck the changelog.\nTell the forum.\nClose the milestone.";
-    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_release"), vec![job_patch, json!({ "jobDetails": instructions })]);
+    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_release"), vec![job_patch, json!({ "jobDetails": instructions, "jobBase": "" })]);
     assert_eq!(name_and_job(&page, cx), ("Release Captain".into(), "Ships a beta every Thursday".into(), instructions.into()));
 
     // The look: a colour and a shape among those the box offers; its face is kept.
@@ -551,14 +551,14 @@ fn settings_that_couldnt_be_read_say_so_once_and_loading_ones_all_say_it(cx: &mu
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     let held = page(&workspace, cx).update(cx, |page, _| page.hold_offers());
+    stand_in.bot_offers_fail(true);
     let page = bot(&workspace, cx, "bot_mira");
     click(cx, "bot-tab-settings");
     assert!(shown(cx, "bot-model-busy") && shown(cx, "bot-personality-busy"));
-    stand_in.bot_offers_fail(true);
     drop(held);
     cx.run_until_parked();
     assert!(shown(cx, "offers-failed") && !shown(cx, "bot-model-detail") && !shown(cx, "bot-personality-detail"));
-    assert_eq!(page.read_with(cx, |page, _| page.lines_said()), ["Couldn’t load models, personalities and avatars."]);
+    assert_eq!(page.read_with(cx, |page, _| page.lines_said()), ["Couldn’t load personalities and avatars."]);
 }
 
 #[gpui::test]
