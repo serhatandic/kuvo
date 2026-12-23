@@ -366,6 +366,9 @@ pub struct Workspace {
     /// elsewhere: marked in the sidebar until opened.
     unsent: HashSet<String>,
     collapsed: HashSet<String>,
+    /// Sessions whose sub-sessions show under them, as `collapsed` remembers the projects folded:
+    /// each with whether "Show all" was pressed.
+    unfolded: HashMap<String, bool>,
     /// COMPAT(2027-03-11): Chats had no page in the first releases.
     all_chats: bool,
     /// "Needs You" lists every session waiting on you, past its first few ("N more").
@@ -775,6 +778,7 @@ impl Workspace {
             _runs_on_follow: None,
             unsent: HashSet::new(),
             collapsed: HashSet::new(),
+            unfolded: HashMap::new(),
             all_chats: false,
             all_needs: false,
             pages: HashMap::new(),

@@ -29,7 +29,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Rows and lists
 
-- `NavRow`: a sidebar row (an icon or mark, a label, an end), selected, under the keyboard, with a second line (`detail`) where a search or "Needs you" says more.
+- `NavRow`: a sidebar row (an icon or mark, a label, an end), selected, under the keyboard, with a second line (`detail`) where a search or "Needs you" says more. `fold` puts the arrow that folds what's under it in its mark's place (a session's sub-sessions), with a small button's press area; give it while the pointer or the keyboard is on the row, and where no mark rests on an open or unfolded one.
 - `SectionHeader`: a sidebar section's header, its actions under the pointer.
 - `ListRow`: a row of a page or a card (its start, title, description, end, toggle, opens). Use `status_mark` to align icons, dots and spinners. Use `wrap_title` when a warning or instruction needs to stay readable beside a button, and `leads` for something tall under it (a sign-in's form), so its icon and buttons stay beside its title.
 - `column_row`, `pressable_column_row`, `column`: a table's row, its first cell taking the room left and fixed-width columns lining up row to row (an account's limits, the Work Queue); `column_row_of`/`pressable_column_row_of` with `ColumnRowHeight::Tall` for a row that leads a group with a mark or a meter (Insights, the Work Queue), `Dense` for a tight line in a tree (the Files tree), and `Large` for a row with a thumbnail (the Library's list). `selectable_column_row` / `selectable_column_row_of` for a list where one row is picked to show more of it (an agent's plans in its usage card, a file in the tree): the selected one keeps its fill. Shown on the gallery's Tables page.
@@ -67,7 +67,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - Use `limits::provider_stack` for the overlapping provider marks on a group of subagents.
 - `ring`: a share as a ring.
 - `WorkingLine`: the one line under a conversation while its agent works, in every kind of chat: a mark (the bot's own body, or the `Worker`'s provider logo), what it's doing in words, how long once that's over a minute, and the turn's `StepCount`. Always one row of one height: change what's in it, never add a row beside it. Its words, and when they may change, are the box's. A finished turn leaves only its `StepCount`, which opens the steps.
-- `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects, files) leads with it.
+- `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects and sessions, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
 - `bot_row`: a bot or a group chat in the sidebar, a 40 px face (or two of its members') and its two lines. `bot_lines` lays those out: the name with a computer or a time beside it, and under them the subtitle with the status mark at its end.
 - `Avatar`, `AvatarFrame`: someone or something with no face of its own; the frame that holds a face. Bot faces are in `bot`.

@@ -288,6 +288,7 @@ impl Workspace {
     /// The Library's "Show in conversation": the conversation, brought to the message once it's there.
     pub fn open_session_at(&mut self, session: &str, message: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.opening_session = None;
+        self.unfold_to(session);
         // A side chat (a notice of its ask, say) opens beside its conversation, in its tab.
         if let Some(main) = self.listing.facts(session).and_then(|facts| facts.side_of.clone()).filter(|main| main != session) {
             self.open_session_at(&main, None, window, cx);
