@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import path from "node:path";
+import zlib from "node:zlib";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -450,7 +451,9 @@ test("a missing conversation chunk fails the reply and keeps the previous comple
     return false;
   });
   try {
-    await assert.rejects(read("messages?limit=10"), /aborted|reset|socket hang up/i);
+    const cut = await read("messages?limit=10");
+    assert.equal(cut.status, 503, cut.text);
+    assert.deepEqual(cut.json, { message: "The conversation’s computer isn’t answering." });
     assert.ok(dropped, "the relay must have dropped a body part after the first");
     assert.deepEqual(fs.readFileSync(cached), before);
   } finally { unwatch(); }
@@ -463,9 +466,14 @@ test("an owner whose conversation event source breaks reports failure, not end",
   const pair = await conversationPair(t);
   await livePage(pair.read);
   let headed = false, body = false, terminal;
+  const flowed = [];
   const unwatch = await watchParts(pair, part => {
     headed ||= part.status === 200;
-    body ||= Boolean(part.body) && Buffer.from(part.body, "base64").toString().includes("First event");
+    // (Its events come on one zlib stream, or each as it is from an earlier release.)
+    if (part.flowing) flowed.push(Buffer.from(part.body, "base64"));
+    body ||= Boolean(part.body) && (part.flowing
+      ? zlib.inflateSync(Buffer.concat(flowed), { finishFlush: zlib.constants.Z_SYNC_FLUSH })
+      : Buffer.from(part.body, "base64")).toString().includes("First event");
     if (part.end || part.failed) terminal = part;
     return false;
   });

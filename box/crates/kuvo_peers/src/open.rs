@@ -204,12 +204,16 @@ pub(crate) async fn whole(reply: Reply) -> Result<Value, Reply> {
     let read = http_body_util::Limited::new(reply.body, MOST_PAGE)
         .collect()
         .await;
-    let Ok(bytes) = read else {
-        return Err(unreadable(if status == StatusCode::OK {
-            "The conversation’s newest page is too long to open at once."
-        } else {
-            "The conversation’s computer isn’t answering."
-        }));
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            // (Any other is one cut off on its way.)
+            return Err(unreadable(if error.is::<http_body_util::LengthLimitError>() {
+                "The conversation’s newest page is too long to open at once."
+            } else {
+                "The conversation’s computer isn’t answering."
+            }));
+        }
     };
     let said = serde_json::from_slice::<Value>(&bytes.to_bytes()).ok();
     if status == StatusCode::OK {
