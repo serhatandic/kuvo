@@ -6,7 +6,7 @@ pub mod identity;
 pub mod install;
 mod locale;
 pub mod manager;
-mod settings;
+pub(crate) mod settings;
 pub mod tools;
 
 pub fn register(routes: &mut kuvo_server::Registry, home: &std::path::Path) {

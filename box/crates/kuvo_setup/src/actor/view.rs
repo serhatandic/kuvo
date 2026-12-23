@@ -198,6 +198,7 @@ pub(super) fn make_view(
         marketplace: marketplace::accepted(link, lease.waiting_for_skills()),
         vault_catalog: vault_catalog::accepted(link),
         usage: UsageSetup::accepted(link),
+        choices: crate::choices::SetupChoices::accepted(link),
     })
 }
 
