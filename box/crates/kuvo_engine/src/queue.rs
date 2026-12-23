@@ -731,6 +731,9 @@ impl Queue {
         !self.waiting.is_empty()
     }
 
+    /// Whether it goes on by itself after the limit or cap it's held at, and when where that's known.
+    pub(crate) fn limit_until(&self) -> Option<Option<u64>> { self.limit_stop.as_ref()?.goes_on() }
+
     /// Stopped at a usage limit, whether or not it has reset since.
     pub(crate) fn waits_at_limit(&self) -> bool { self.limit_stop.is_some() }
 

@@ -30,10 +30,12 @@ pub use crate::routes::{
 impl GroupChatSummary {
     /// The mark beside it in a list, from what its computer last said of it.
     pub fn mark(&self) -> Option<crate::bot_words::Mark> {
-        let asking = self.state == GroupChatState::AwaitingPurpose;
+        let waiting = self.waiting == Some(true);
+        let first = self.state == GroupChatState::AwaitingPurpose;
         crate::bot_words::Chat {
-            asking,
-            working: !asking && self.state != GroupChatState::Resting,
+            asking: first || self.waits_for_you.as_ref().and_then(|n| n.as_u64()).is_some_and(|n| n > 0),
+            working: !first && !waiting && self.state != GroupChatState::Resting,
+            waiting,
             unread: self.unread,
             away: self.freshness != Freshness::Fresh,
         }
@@ -228,4 +230,6 @@ pub enum ClientCommand {
     Stop(crate::routes::post_kuvo_group_chats_id_stop::Request),
     Viewed(crate::routes::post_kuvo_group_chats_id_viewed::Request),
     Answer(crate::routes::post_kuvo_group_chats_id_answer::Request),
+    GoOn(crate::routes::post_kuvo_group_chats_id_go_on::Request),
+    Lead(crate::routes::post_kuvo_group_chats_id_lead::Request),
 }

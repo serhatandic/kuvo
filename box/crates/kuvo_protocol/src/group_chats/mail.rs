@@ -42,6 +42,12 @@ pub struct Invitation {
     pub work_source: Option<WorkSource>,
 }
 
+/// A usage limit Kuvo goes on after by itself, and when, if that's known.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limit {
+    pub until: Option<u64>,
+}
+
 /// Produced by the voice follower when that exact turn ended, or by the host
 /// where the person went on without it. Never from the time that passed.
 /// Public words travel only via GroupChatSay.
@@ -159,6 +165,13 @@ pub enum MailKind {
     Settle {
         key: GrantKey,
         outcome: Settlement,
+    },
+    // That conversation stopped at its usage limit and goes on by itself, or went on. `n` counts
+    // them for one turn: an older one says nothing any more.
+    Limited {
+        key: GrantKey,
+        n: u64,
+        limit: Option<Limit>,
     },
     // Host sends the immutable informational result to each member owner.
     Result {

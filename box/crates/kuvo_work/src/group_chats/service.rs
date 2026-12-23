@@ -52,6 +52,8 @@ pub(super) fn target(command: &ClientCommand) -> Reply<(&str, &str, Option<Group
         ClientCommand::Stop(c) => (&c.operation, &c.group_chat),
         ClientCommand::Viewed(c) => (&c.operation, &c.group_chat),
         ClientCommand::Answer(c) => (&c.operation, &c.group_chat),
+        ClientCommand::GoOn(c) => (&c.operation, &c.group_chat),
+        ClientCommand::Lead(c) => (&c.operation, &c.group_chat),
     };
     Ok((&link.host, operation, Some(view::reference(link)?)))
 }
@@ -356,7 +358,7 @@ impl GroupChats {
                                 .await?;
                         }
                         let through = page.through;
-                        self.0.voice.prompt(grant, page).await?;
+                        self.noting_limits(&key, self.0.voice.prompt(grant, page)).await?;
                         self.submit(
                             group_chat.group_chat.clone(),
                             Command::Delivered {

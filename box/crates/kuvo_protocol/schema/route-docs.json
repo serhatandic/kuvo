@@ -760,6 +760,14 @@
       "area": "group_chats",
       "description": "Answer one of the detail’s `asks` by its ID: a question with `text`, handing out the work with `yes`. `yes: false` leaves it as it is. The first answer counts, and a later one is refused."
     },
+    "POST kuvo/group_chats/:id/go-on": {
+      "area": "group_chats",
+      "description": "Go on without the member the detail’s `waiting` names, by that wait’s ID. One that’s over meanwhile changes nothing."
+    },
+    "POST kuvo/group_chats/:id/lead": {
+      "area": "group_chats",
+      "description": "Make one of `leaders` the leader, with the wait’s ID where the chat waits for the present one."
+    },
     "GET kuvo/groups": {
       "area": "groups",
       "description": "Each group's last message carries timeWords and timeShort beside time (seconds), and `line`, its words in one plain line after who said them; a meeting carries nextWords and nextShort."

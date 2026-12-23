@@ -172,6 +172,9 @@ impl Projection {
             words
         } else if let Some(wait) = &d.wait {
             format!("{} · {} · {}", d.status, wait.reason, wait.computer.name)
+        } else if let Some(waiting) = self.waits(d) {
+            let (who, why) = waiting_words(d, waiting);
+            format!("{who} {why}")
         } else if d.summary.state == GroupChatState::Resting {
             d.summary.attention.clone().unwrap_or_default()
         } else {
@@ -183,6 +186,11 @@ impl Projection {
     pub(super) fn said(&self, d: &GroupChatDetail) -> Option<(LineWords, Look, u32)> {
         let activity = self.line.clone().filter(|activity| activity.line.is_some() && d.wait.is_none())?;
         Some(crate::entries::said_line(activity, None)).filter(|(_, look, _)| *look != Look::Start)
+    }
+
+    /// Who the chat waits for, unless their turn has just begun or says what it does.
+    pub(super) fn waits<'a>(&self, d: &'a GroupChatDetail) -> Option<&'a Waiting> {
+        d.waiting.as_ref().filter(|waiting| d.wait.is_none() && !waiting.why_words.is_empty() && self.said(d).is_none())
     }
 
     /// Whether anything is said under the messages: at rest only what went wrong is, and what
@@ -203,17 +211,20 @@ impl Projection {
             .when(!stale && d.wait.is_some(), |row| row.debug_selector(|| "group-chat-wait".into()))
             .role(gpui::Role::Status)
             .aria_label(text.clone());
-        if !stale && !idle  && !attention {
-            // (Whose turn it is, by its own face; between turns, a plain one.)
-            let speaker = d.speaker.as_ref().and_then(|speaker| person(d, speaker));
-            let said = speaker.zip(self.said(d)).map(|(speaker, (words, look, nods))| {
+        if !stale && !idle && !attention {
+            // (Whose turn it is, or who it waits for, by its own face; between turns, a plain one.)
+            let waiting = self.waits(d);
+            let speaker = waiting.map(|w| &w.member).or(d.speaker.as_ref()).and_then(|speaker| person(d, speaker));
+            let line = if let Some(waiting) = waiting {
+                let (who, why) = waiting_words(d, waiting);
+                WorkingLine::new("working-row", worker(speaker), Look::Shut, LineWords { verb: who.into(), object: why.into(), strong: true, ..LineWords::default() })
+            } else if let Some((speaker, (words, look, nods))) = speaker.zip(self.said(d)) {
                 WorkingLine::new("working-row", worker(Some(speaker)), look, words).named(Some(speaker.name.clone().into())).nods(nods)
-            });
-            let line = said.unwrap_or_else(|| {
+            } else {
                 let look = if speaker.is_some() && d.wait.is_none() { Look::Work } else { Look::Start };
                 let words = LineWords { running: look == Look::Work, ..LineWords::plain(text) };
                 WorkingLine::new("working-row", worker(speaker), look, words)
-            });
+            };
             // (A line for each who speaks: another's steps are no news of this one's.)
             let whose = speaker.map_or_else(String::new, |speaker| format!("{:?}", speaker.member));
             return row.child(div().id(SharedString::from(whose)).child(line)).into_any_element();
@@ -236,4 +247,10 @@ impl Projection {
             .on_retry(move |_, _, cx| view.update(cx, |v, cx| v.read(cx)))
             .into_any_element()
     }
+}
+
+/// "Waiting for Neon", and "since 12:58 · it answers after its current task".
+fn waiting_words(d: &GroupChatDetail, waiting: &Waiting) -> (String, String) {
+    let name = person(d, &waiting.member).map_or("a member", |p| p.name.as_str());
+    (format!("Waiting for {name}"), format!("since {} · {}", waiting.since_words, waiting.why_words))
 }

@@ -354,6 +354,27 @@ const MINUTE: f64 = 60_000.0;
 const HOUR: f64 = 60.0 * MINUTE;
 const DAY: f64 = 24.0 * HOUR;
 
+/// What the stand-in's group chat waits for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum GroupWaits {
+    /// The session, which has work of its own first.
+    Task,
+    /// The session's computer.
+    Computer,
+    /// The session's usage limit.
+    Limit,
+    /// The session, whose turn shows what it does.
+    Turn,
+    /// Its leader, where one other bot could lead.
+    Leader,
+    /// Its leader, where you choose from more.
+    Leaders,
+    /// A new leader: its own couldn't go on.
+    FailedLeader,
+    /// The computer it's kept on.
+    Host,
+}
+
 impl StandIn {
     /// The stand-in with its sample sessions, as they'd be `now` (ms since 1970).
     pub fn new(replies: Replies) -> StandIn {
@@ -2184,6 +2205,59 @@ impl StandIn {
         ]});
         detail["summary"]["activity"] = "Mira: Neon, can we search both without a connection?".into();
         self.state().live_group_chat = Some(detail);
+    }
+
+    /// The same chat, waiting.
+    pub fn waiting_group_chat(&self, what: GroupWaits) {
+        self.live_group_chat();
+        let mut state = self.state();
+        let Some(detail) = &mut state.live_group_chat else { return };
+        if what != GroupWaits::Turn {
+            for over in ["speaker", "line"] {
+                detail.as_object_mut().unwrap().remove(over);
+            }
+        }
+        let bot = |id: &str, name: &str, color: &str, shape: &str| {
+            let mut member = detail["members"][0].clone();
+            member["person"]["member"] = json!({"bot":id});
+            member["person"]["name"] = name.into();
+            member["person"]["look"] = json!({"color":color,"shape":shape,"face":"calm"});
+            member
+        };
+        let docs = bot("bot_docs", "Docs Keeper", "violet", "gem");
+        let mut away = bot("bot_wren", "Wren", "green", "bloom");
+        away["person"]["computer"] = json!({"key":"keyLab","name":"lab","freshness":"unavailable","notice":"lab is offline"});
+        let members = detail["members"].as_array_mut().unwrap();
+        match what {
+            GroupWaits::Leader | GroupWaits::FailedLeader => members.push(docs),
+            GroupWaits::Leaders => members.extend([docs, away]),
+            _ => {}
+        }
+        let leaders = json!([{"bot":"bot_docs"}]);
+        let session = |why: &str, words: &str| json!({"id":"turn_4","kind":"turn","member":{"session":"ses_neon"},"leads":false,
+            "since":125,"sinceWords":"12:58","why":why,"whyWords":words,"goOn":true,"leaders":[]});
+        detail["summary"]["waiting"] = (what != GroupWaits::Turn).into();
+        detail["waiting"] = match what {
+            GroupWaits::Task => session("queued", "it answers after its current task"),
+            GroupWaits::Computer | GroupWaits::Host => session("offline", "Atlas is offline"),
+            GroupWaits::Limit => session("limit", "at its limit until 15:00"),
+            GroupWaits::Turn => session("noReply", "no reply yet"),
+            GroupWaits::Leader | GroupWaits::Leaders => json!({"id":"turn_4","kind":"turn","member":{"bot":"bot_mira"},"leads":true,
+                "since":125,"sinceWords":"13:02","why":"noReply","whyWords":"no reply yet","goOn":false,"leaders":leaders}),
+            GroupWaits::FailedLeader => Value::Null,
+        };
+        if what == GroupWaits::FailedLeader {
+            detail.as_object_mut().unwrap().remove("waiting");
+            detail["summary"].as_object_mut().unwrap().remove("waiting");
+            detail["summary"]["state"] = "resting".into();
+            detail["summary"]["attention"] = "Mira couldn’t go on: its sign-in has expired.".into();
+            detail["rest"] = json!({"reason":"failed","at":126,"member":{"bot":"bot_mira"},"leaders":leaders});
+            detail["actions"]["stop"] = false.into();
+        }
+        if what == GroupWaits::Host {
+            detail["summary"]["freshness"] = "unavailable".into();
+            detail["summary"]["notice"] = "Studio is offline.".into();
+        }
     }
 
     /// The same chat at rest after its result: what it leaves to the person is asked, then

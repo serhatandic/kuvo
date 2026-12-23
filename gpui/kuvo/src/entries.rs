@@ -508,6 +508,7 @@ pub(crate) fn said_line(activity: Activity, steps: Option<usize>) -> (LineWords,
             verb: line.verb.into(),
             object: line.object.into(),
             running: line.running,
+            strong: false,
             note: line.note.map(Into::into),
             timed: line.timed.and_then(|words| timed(words, line.since, line.from)),
         };

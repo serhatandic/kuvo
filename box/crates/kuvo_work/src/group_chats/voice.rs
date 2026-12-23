@@ -114,7 +114,9 @@ impl GroupChatVoice {
         let mut changed = source.message_changes().ok_or(GroupChatError::Unsupported)?;
         let session = &key.conversation;
         let mut cursor = key.prompt.clone();
-        loop {
+        // It stopped at a usage limit, and Kuvo goes on with it by itself.
+        let mut held = false;
+        'read: loop {
             // The prompt is saved before the agent starts, including during
             // recovery. Only the transcript can tell us how this turn ended.
             changed.borrow_and_update();
@@ -122,8 +124,29 @@ impl GroupChatVoice {
             if page.is_empty() && !source.has_message(session, &cursor).await? {
                 return Ok(Settlement::Unavailable);
             }
-            for row in &page {
+            for (i, row) in page.iter().enumerate() {
                 match row["type"].as_str() {
+                    Some("idle") if row["outcome"] == "failed" && kuvo_protocol::usage_limit::scope(&row["error"]).is_some() => {
+                        // What came after it says whether it went on.
+                        if page[i + 1..].iter().any(|row| row["type"] == "user") {
+                            held = true;
+                            continue;
+                        }
+                        let bots = self.engine.work_engine();
+                        held = tokio::select! {
+                            resume = bots.limit_resume(session, &row["error"]) => resume.is_some(),
+                            _ = changed.changed() => continue 'read,
+                        };
+                        if !held {
+                            return Ok(Settlement::Failed);
+                        }
+                    }
+                    Some("user") if held => {
+                        if !kuvo_engine::group_turn::goes_on(row) {
+                            return Ok(Settlement::Failed);
+                        }
+                        held = false;
+                    }
                     Some("idle") => {
                         return Ok(match row["outcome"].as_str() {
                             Some("failed") => Settlement::Failed,
@@ -179,6 +202,21 @@ impl Voice for GroupChatVoice {
 
     fn follow(&self, key: GrantKey) -> Pending<'_, Settlement> {
         Box::pin(self.settle(key))
+    }
+
+    fn limited(&self, key: GrantKey, was: Option<Limit>) -> Pending<'_, Option<Limit>> {
+        Box::pin(async move {
+            let bots = self.engine.work_engine();
+            let mut changes = bots.limit_changes();
+            loop {
+                changes.borrow_and_update();
+                let now = bots.limit_until(&key.conversation).await.map(|until| Limit { until });
+                if now != was {
+                    return Ok(now);
+                }
+                changes.changed().await.map_err(unavailable)?;
+            }
+        })
     }
 
     fn cancel(&self, key: GrantKey) -> Pending<'_, ()> {
@@ -586,6 +624,50 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(settled.unwrap(), Settlement::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_goes_on_after_a_limit_is_still_the_groups_turn() {
+        let (_root, _peers, work, _agent, store) = setup().await;
+        let voice = work.group_chat_voice(store.clone());
+        let computer = work.group_chat_computer().unwrap();
+        let key = GrantKey {
+            group_chat: GroupChatRef { host: computer.clone(), id: "group_chat_test".parse().unwrap() },
+            revision: 1,
+            grant: "speak".into(),
+            member: MemberId::Session("ses_existing".into()),
+            computer,
+            conversation: "ses_existing".into(),
+            prompt: "msg_speak".into(),
+        };
+        let say = json!({"text":"Ready."});
+        let stop = |id: &str, at: u64| json!({"type":"idle","id":id,"outcome":"failed","time":{"created":at},
+            "error":{"type":"provider.usage-limit","message":"Limit reached"}});
+        store.write_messages("ses_existing", vec![
+            json!({"type":"idle","id":"idl_before","outcome":"succeeded","time":{"created":1}}),
+            json!({"type":"user","id":key.prompt,"time":{"created":2},"metadata":{"kuvo":{"groupChatGrant":key,"informationOnly":true}}}),
+            stop("idl_limit", 3),
+            json!({"type":"user","id":"msg_on","time":{"created":4},"text":"[Continue]",
+                "metadata":{"kuvo":{"note":{"from":"Kuvo","line":""},"goesOn":true}}}),
+            step("group_chat_say", &say, 5),
+        ]).await.unwrap();
+        let bound = work.bind_group_chat_call("group_chat_say", say.as_object().unwrap(), Some("ses_existing")).await.unwrap();
+        assert_eq!(bound.grant.as_ref(), Some(&key));
+        store.write_messages("ses_existing", vec![
+            json!({"type":"idle","id":"idl_end","outcome":"succeeded","time":{"created":6}})
+        ]).await.unwrap();
+        let follow = |key: GrantKey| tokio::time::timeout(std::time::Duration::from_secs(5), voice.follow(key));
+        assert_eq!(follow(key.clone()).await.unwrap().unwrap(), Settlement::NoReply);
+
+        // Something else came after the limit: the group's turn is over.
+        let other = GrantKey { prompt: "msg_other".into(), grant: "other".into(), ..key };
+        store.write_messages("ses_existing", vec![
+            json!({"type":"user","id":other.prompt,"time":{"created":7},"metadata":{"kuvo":{"groupChatGrant":other,"informationOnly":true}}}),
+            stop("idl_limit2", 8),
+            json!({"type":"user","id":"msg_you","text":"Do this instead","time":{"created":9}}),
+            json!({"type":"idle","id":"idl_you","outcome":"succeeded","time":{"created":10}}),
+        ]).await.unwrap();
+        assert_eq!(follow(other).await.unwrap().unwrap(), Settlement::Failed);
     }
 
     #[tokio::test]

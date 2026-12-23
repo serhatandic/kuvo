@@ -240,6 +240,54 @@ impl GroupChat {
         self.settle_down(RestReason::Stopped, None);
     }
 
+    /// The person goes on without whoever `waiting` names. Settled meanwhile, it changes nothing.
+    fn go_on(&mut self, waiting: &str) -> Reply<()> {
+        if let Some(g) = self.grant.as_ref().filter(|g| g.key.grant == waiting) {
+            require(g.key.member != self.leader_id(), "Choose who leads instead.")?;
+            return self.settle(&g.key.clone(), Settlement::Skipped);
+        }
+        let joining = self.members.iter()
+            .find(|m| m.invited_at.is_some() && m.admission.operation == waiting)
+            .and_then(|m| Some((m.name.clone(), m.admission.member.clone()?)));
+        if let Some((name, member)) = joining && self.reserved.iter().any(|r| r.member == member) {
+            // It can still join and be asked later.
+            self.post(MessageKind::Notice, Some(member.clone()), format!("You went on without {name}."));
+            self.release(&member, Settlement::Skipped);
+        }
+        Ok(())
+    }
+
+    /// Who could lead instead: bots that joined and are thought to be there.
+    pub(super) fn leaders(&self) -> impl Iterator<Item = &MemberId> {
+        self.members.iter()
+            .filter(|m| m.admission.status == Admission::Joined && m.unavailable.is_none())
+            .filter_map(|m| m.admission.member.as_ref())
+            .filter(|id| matches!(id, MemberId::Bot(bot) if *bot != self.leader))
+    }
+
+    /// The person has another bot lead from here. What was agreed, asked and handed out stays.
+    fn lead(&mut self, member: MemberId, waiting: Option<&str>) -> Reply<()> {
+        let old = self.leader_id();
+        let turn = self.grant.as_ref().filter(|g| g.key.member == old).map(|g| g.key.grant.clone());
+        if member == old || waiting.is_some_and(|w| self.grant.as_ref().is_none_or(|g| g.key.grant != w)) {
+            return Ok(());
+        }
+        require(self.leaders().any(|id| *id == member), "Choose a bot that’s in this group chat.")?;
+        let MemberId::Bot(leader) = &member else { return Err(GroupChatError::Missing) };
+        self.leader.clone_from(leader);
+        let text = format!("You made {} the leader.", self.name_of(&member));
+        self.post(MessageKind::Notice, Some(member), text);
+        // What the old one left undone is the new one's: its turn, or what it stopped at.
+        let stuck = self.rest.as_ref().is_some_and(|r| {
+            matches!(r.reason, RestReason::NoAnswer | RestReason::Failed | RestReason::Unavailable)
+        });
+        if turn.is_some() {
+            self.cancel_grant();
+        }
+        self.leader_due |= turn.is_some() || stuck;
+        Ok(())
+    }
+
     pub(super) fn settle_down(&mut self, reason: RestReason, member: Option<MemberId>) {
         self.state = GroupChatState::Resting;
         self.rest = Some(Rest { reason, at: self.updated_at, member });
@@ -982,6 +1030,14 @@ impl GroupChat {
                 self.viewed_through = self.viewed_through.max(through);
                 None
             }
+            ClientCommand::GoOn(c) if c.group_chat == group_chat => {
+                self.go_on(&c.waiting)?;
+                None
+            }
+            ClientCommand::Lead(c) if c.group_chat == group_chat => {
+                self.lead(MemberId::Bot(c.leader), c.waiting.as_deref())?;
+                None
+            }
             ClientCommand::Answer(c) if c.group_chat == group_chat => {
                 self.answer(host, &c.ask, c.yes, c.text)?.map(Into::into)
             }
@@ -1110,6 +1166,13 @@ impl GroupChat {
                     Command::Admitted(r) => self.admitted(r)?,
                     Command::Delivered { key, through } => self.delivered(&key, through)?,
                     Command::Settled { key, outcome } => self.settle(&key, outcome)?,
+                    Command::Limited { key, n, limit } => {
+                        if self.grant.as_ref().is_some_and(|g| g.key == key)
+                            && self.limited.as_ref().is_none_or(|l| l.grant != key.grant || l.n < n)
+                        {
+                            self.limited = Some(Limited { grant: key.grant, n, limit });
+                        }
+                    }
                     Command::Evidence { operation, outcome } => self.evidence(&operation, outcome),
                     Command::Delivery(d) => self.delivery(d)?,
                     Command::Task(task) => work::report(self, task)?,
@@ -1131,6 +1194,8 @@ pub(super) fn client_operation(c: &ClientCommand) -> &str {
         ClientCommand::Viewed(c) => &c.operation,
         ClientCommand::Stop(c) => &c.operation,
         ClientCommand::Answer(c) => &c.operation,
+        ClientCommand::GoOn(c) => &c.operation,
+        ClientCommand::Lead(c) => &c.operation,
     }
 }
 
@@ -1173,6 +1238,7 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         reserved: vec![],
         leader_due: false,
         grant: None,
+        limited: None,
         requests: vec![],
         checks: vec![],
         results: vec![],

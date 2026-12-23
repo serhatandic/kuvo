@@ -7,7 +7,7 @@ use kuvo_box::mentions::{BotFace, Mention};
 use std::{rc::Rc, sync::{Arc, Mutex}};
 use kuvo_ui::{PickerItem, PickerList, chat_list::ChatListState, selection::SelectionState};
 
-fn member_id(p: &Person) -> &str {
+pub(super) fn member_id(p: &Person) -> &str {
     match &p.member {
         Member::Bot(id) => &id.bot,
         Member::Session(id) => &id.session,
@@ -59,6 +59,8 @@ pub(super) struct Chat {
     viewed: u64,
     sending: Option<ClientCommand>,
     stopping: Option<ClientCommand>,
+    /// Going on without someone, or with another leader.
+    pub(super) moving: Option<ClientCommand>,
     /// What the chat asks you, over the message box.
     pub(super) asks: Entity<AskCard>,
     beside: Beside,
@@ -131,6 +133,7 @@ impl Chat {
             viewed: 0,
             sending: None,
             stopping: None,
+            moving: None,
             asks,
             beside: Default::default(),
             answering,
@@ -150,7 +153,7 @@ impl Chat {
         Some(self.data.read(cx).detail.as_ref()?.summary.name.clone())
     }
     pub fn keep(&self, cx: &App) -> bool {
-        !self.message(cx).is_empty() || self.composer.read(cx).replying_to().is_some() || self.sending.is_some() || self.stopping.is_some() || self.error.is_some()
+        !self.message(cx).is_empty() || self.composer.read(cx).replying_to().is_some() || self.sending.is_some() || self.stopping.is_some() || self.moving.is_some() || self.error.is_some()
     }
     pub fn show(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == self.shown {
@@ -317,6 +320,18 @@ impl Chat {
         }
         self.write(ClientCommand::Send(send), cx);
     }
+    pub(super) fn go_on(&mut self, cx: &mut Context<Self>) {
+        let data = self.data.read(cx);
+        let Some(waiting) = data.detail.as_ref().and_then(|d| d.waiting.as_ref()) else { return };
+        let go = GoOn { group_chat: data.group_chat.clone(), operation: BoxClient::new_id(), waiting: waiting.id.clone() };
+        self.write(ClientCommand::GoOn(go), cx);
+    }
+    pub(super) fn lead(&mut self, leader: String, cx: &mut Context<Self>) {
+        let data = self.data.read(cx);
+        let waiting = data.detail.as_ref().and_then(|d| Some(d.waiting.as_ref()?.id.clone()));
+        let lead = Lead { group_chat: data.group_chat.clone(), operation: BoxClient::new_id(), leader, waiting };
+        self.write(ClientCommand::Lead(lead), cx);
+    }
     fn stop(&mut self, cx: &mut Context<Self>) {
         let data = self.data.read(cx);
         if data.ready && data.detail.as_ref().is_some_and(|d| d.actions.stop) && self.stopping.is_none() {
@@ -340,6 +355,7 @@ impl Chat {
                 self.list.jump_to_latest();
             }
             ClientCommand::Stop(_) => self.stopping = Some(command.clone()),
+            ClientCommand::GoOn(_) | ClientCommand::Lead(_) if self.moving.is_none() => self.moving = Some(command.clone()),
             _ => return,
         }
         self.retry = None;
@@ -359,10 +375,12 @@ impl Chat {
         }
     }
     fn take(&mut self, operation: &str) -> Option<ClientCommand> {
-        for slot in [&mut self.sending, &mut self.stopping, &mut self.retry] {
+        for slot in [&mut self.sending, &mut self.stopping, &mut self.moving, &mut self.retry] {
             let id = match slot.as_ref() {
                 Some(ClientCommand::Send(c)) => &c.operation,
                 Some(ClientCommand::Stop(c)) => &c.operation,
+                Some(ClientCommand::GoOn(c)) => &c.operation,
+                Some(ClientCommand::Lead(c)) => &c.operation,
                 _ => continue,
             };
             if id == operation {
@@ -378,6 +396,8 @@ impl Chat {
                 let id = match &command {
                     ClientCommand::Send(c) => &c.operation,
                     ClientCommand::Stop(c) => &c.operation,
+                    ClientCommand::GoOn(c) => &c.operation,
+                    ClientCommand::Lead(c) => &c.operation,
                     _ => return,
                 };
                 if self.take(id).is_some() {
@@ -524,6 +544,8 @@ impl Chat {
             Some(format!("Stop requested. Waiting for {}.", d.summary.host_name))
         } else if self.sending.is_some() {
             Some(format!("Waiting for {} to confirm your message.", d.summary.host_name))
+        } else if self.moving.is_some() {
+            Some(format!("Waiting for {} to go on.", d.summary.host_name))
         } else if self.answering.lock().unwrap().iter().any(|given| !given.confirmed) {
             Some(format!("Waiting for {} to confirm your answer.", d.summary.host_name))
         } else {

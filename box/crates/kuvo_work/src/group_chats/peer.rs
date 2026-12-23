@@ -526,8 +526,7 @@ impl GroupChats {
         let weak = Arc::downgrade(&self.0);
         let voice = self.0.voice.clone();
         tokio::spawn(async move {
-            let outcome = voice
-                .follow(key.clone())
+            let outcome = noting_limits(&weak, &voice, &key, voice.follow(key.clone()))
                 .await
                 .unwrap_or(Settlement::Failed);
             let Some(inner) = weak.upgrade() else { return };
@@ -546,6 +545,45 @@ impl GroupChats {
             group_chats.0.network.book.lock().unwrap().following.remove(&id);
         });
         Ok(())
+    }
+
+    /// Whether the computer of `grant` has it, to be answered when that conversation gets to it.
+    pub(super) fn arrived(&self, grant: &Grant) -> bool {
+        let key = &grant.key;
+        key.computer == self.here() || self.0.network.book.lock().unwrap().sent.values().any(|j| {
+            j.acknowledged && j.peer == key.computer && matches!(&j.mail.body, MailKind::Grant { grant, .. } if &grant.key == key)
+        })
+    }
+
+    pub(super) async fn noting_limits<T>(&self, key: &GrantKey, work: Pending<'_, T>) -> Reply<T> {
+        noting_limits(&Arc::downgrade(&self.0), &self.0.voice, key, work).await
+    }
+
+    /// What this computer last said of that turn's limit, and how often.
+    fn last_limit(&self, key: &GrantKey) -> (u64, Option<Limit>) {
+        if key.group_chat.host == self.here() {
+            return self.0.actor.watch(&key.group_chat).ok()
+                .and_then(|chat| chat.borrow().limited.clone())
+                .filter(|l| l.grant == key.grant)
+                .map_or((0, None), |l| (l.n, l.limit));
+        }
+        let book = self.0.network.book.lock().unwrap();
+        book.sent.values()
+            .filter_map(|j| match &j.mail.body {
+                MailKind::Limited { key: of, n, limit } if of == key => Some((*n, limit.clone())),
+                _ => None,
+            })
+            .max_by_key(|(n, _)| *n)
+            .unwrap_or_default()
+    }
+
+    async fn say_limit(&self, key: &GrantKey, n: u64, limit: Option<Limit>) -> Reply<()> {
+        let (host, key) = (key.group_chat.host.clone(), key.clone());
+        if host == self.here() {
+            self.submit(key.group_chat.clone(), Command::Limited { key, n, limit }).await.map(drop)
+        } else {
+            self.enqueue(host, digest(&("limited", &key, n))?, MailKind::Limited { key, n, limit })
+        }
     }
 
     pub(super) async fn incoming(&self, sender: String, mail: GroupChatMail) -> Reply<()> {
@@ -798,6 +836,7 @@ impl GroupChats {
                 Cancel { .. }
                 | Result { .. }
                 | Settle { .. }
+                | Limited { .. }
                 | CheckTask { .. }
                 | StartTask { .. }
                 | TaskReport { .. },
@@ -896,7 +935,7 @@ impl GroupChats {
                 if cancelled(&self.0.network.book.lock().unwrap(), key) {
                     return Err(GroupChatError::Conflict);
                 }
-                self.0.voice.prompt(grant.clone(), page.clone()).await?;
+                self.noting_limits(key, self.0.voice.prompt(grant.clone(), page.clone())).await?;
                 if cancelled(&self.0.network.book.lock().unwrap(), key) {
                     self.0.voice.cancel(key.clone()).await?;
                     return Err(GroupChatError::Conflict);
@@ -920,6 +959,12 @@ impl GroupChats {
                     },
                 )
                 .await?;
+                Ok(ack)
+            }
+            Limited { key, n, limit } if key.computer == sender && key.group_chat.host == self.here() => {
+                self.require_owner(&key.member, sender)?;
+                let limited = Command::Limited { key: key.clone(), n: *n, limit: limit.clone() };
+                self.submit(key.group_chat.clone(), limited).await?;
                 Ok(ack)
             }
             CheckTask { part } | StartTask { part } => {
@@ -985,6 +1030,33 @@ impl GroupChats {
             }
             _ => Err(GroupChatError::Conflict),
         }
+    }
+}
+/// Does `work` for that turn, and says meanwhile when its conversation stops at a usage limit it
+/// goes on after by itself.
+async fn noting_limits<T>(
+    chats: &std::sync::Weak<service::Inner>,
+    voice: &Arc<dyn Voice>,
+    key: &GrantKey,
+    mut work: Pending<'_, T>,
+) -> Reply<T> {
+    let (mut n, mut was) = match chats.upgrade() {
+        Some(inner) => GroupChats(inner).last_limit(key),
+        None => return Err(GroupChatError::Unsupported),
+    };
+    let mut readable = true;
+    loop {
+        let limit = tokio::select! {
+            done = &mut work => return done,
+            limit = voice.limited(key.clone(), was.clone()), if readable => limit,
+        };
+        let (Ok(limit), Some(inner)) = (limit, chats.upgrade()) else {
+            readable = false;
+            continue;
+        };
+        n += 1;
+        readable = GroupChats(inner).say_limit(key, n, limit.clone()).await.is_ok();
+        was = limit;
     }
 }
 const INITIAL_RETRY: Duration = Duration::from_secs(15);

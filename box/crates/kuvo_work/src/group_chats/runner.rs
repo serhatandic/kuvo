@@ -600,6 +600,18 @@ mod tests {
         fn prompts(&self) -> usize {
             self.group_chat().outbox.iter().filter(|d| matches!(d.effect, Effect::Prompt(_))).count()
         }
+        /// Who it waits for, as its page says it at `now`, with `away` out of reach.
+        fn waiting(&self, away: &str, arrived: bool) -> Option<view::WaitingFor> {
+            let place = |id: &str, _: Option<&String>| {
+                let state = if id == away { "unavailable" } else { "fresh" };
+                serde_json::from_value(json!({"id":id,"name":id,"freshness":state})).unwrap()
+            };
+            let facts = view::Facts { now: self.now, zone: jiff::tz::TimeZone::UTC, arrived };
+            view::waiting_for(&self.group_chat(), place, &facts)
+        }
+        fn why(&self, away: &str, arrived: bool) -> String {
+            self.waiting(away, arrived).unwrap().why_words
+        }
         async fn next(&mut self) -> (Arc<GroupChat>, Delivery) {
             tokio::time::timeout(Duration::from_secs(1), self.mail.recv())
                 .await
@@ -1147,6 +1159,91 @@ mod tests {
         assert_eq!(s.grant().since, 1000);
         s.act("group_chat_say", json!({"text":"It holds."})).await;
         s.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_names_who_and_why_and_you_can_go_on_without_them() {
+        let mut s = Script::new();
+        let noon = 1_798_027_080_000; // 11:58 UTC
+        s.now = noon;
+        s.open(json!([{"session":"builder"},{"session":"review"}])).await;
+        s.plan(json!([{"id":"b","role":"Reviewer","essential":true}])).await;
+        s.ask("review", &need("b")).await;
+        let asked = s.grant();
+        s.now += 3 * 3_600_000;
+        let waiting = s.waiting("", false).unwrap();
+        assert_eq!((waiting.id.as_str(), waiting.leads, waiting.go_on), (asked.key.grant.as_str(), false, true));
+        assert_eq!(waiting.since_words, "11:58");
+        assert!(waiting.leaders.is_empty());
+        assert_eq!(s.why("", false), "on its way to B");
+        assert_eq!(s.why("", true), "it answers after its current task");
+        assert_eq!(s.why("B", true), "B is offline");
+        s.send(Command::Delivered { key: asked.key.clone(), through: 0 }).await;
+        assert_eq!(s.why("", true), "no reply yet");
+        // At a limit it goes on after by itself: a wait, and an older word about it is void.
+        let limited = |n, until: Option<u64>| Command::Limited {
+            key: asked.key.clone(), n, limit: until.map(|until| Limit { until: Some(until) }),
+        };
+        s.send(limited(1, Some(s.now + 3_600_000))).await;
+        assert_eq!(s.why("", true), "at its limit until 15:58");
+        s.send(limited(3, None)).await;
+        s.send(limited(2, Some(s.now + 7_200_000))).await;
+        assert_eq!(s.why("", true), "no reply yet");
+        s.restart().await;
+        assert_eq!(s.grant(), asked);
+
+        let on = s.client("go-on", json!({"operation":"on","waiting":asked.key.grant}));
+        let late = s.call("group_chat_say", json!({"text":"Here now."}));
+        s.send(on).await;
+        let went = s.group_chat();
+        assert_eq!(went.messages.last().unwrap().text, "You went on without review.");
+        let leader = went.grant.clone().unwrap();
+        assert_eq!(leader.key.member, went.leader_id());
+        assert_eq!(went.agenda[0].needs[0].settled, None, "the question stays open");
+        // Pressed again, on another computer: it's settled, so nothing more happens.
+        s.send(s.client("go-on", json!({"operation":"again","waiting":asked.key.grant}))).await;
+        assert_eq!(s.grant(), leader);
+        assert_eq!(s.group_chat().messages, went.messages);
+        assert!(s.actor.submit(s.key.clone(), late, s.now).await.is_err());
+        assert_eq!(s.group_chat().messages, went.messages);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_bot_leads_only_once_you_choose_it_and_the_old_leader_loses_its_turn() {
+        let mut s = Script::new();
+        s.open(json!([{"bot":"extra"},{"session":"builder"}])).await;
+        let old = s.grant();
+        let waiting = s.waiting("", true).unwrap();
+        assert!(waiting.leads && !waiting.go_on);
+        assert_eq!(json!(waiting.leaders), json!([{"bot":"extra"}]));
+        s.now += 3 * 24 * 3_600_000;
+        s.restart().await;
+        assert_eq!(s.grant(), old, "no time that passes chooses for you");
+
+        let late = s.call("group_chat_plan", json!({"points":[{"id":"p","question":"Ready?","sources":sources()}]}));
+        s.send(s.client("lead", json!({"operation":"lead","leader":"extra","waiting":old.key.grant}))).await;
+        assert!(s.actor.submit(s.key.clone(), late, s.now).await.is_err());
+        s.restart().await;
+        let led = s.group_chat();
+        assert_eq!(led.leader, "extra");
+        assert_eq!(led.messages.last().unwrap().text, "You made extra the leader.");
+        assert_eq!((s.grant().kind, s.grant().key.member), (GrantKind::Plan, MemberId::Bot("extra".into())));
+        // Its own computer was away and still said it: whoever leads now stays.
+        s.send(Command::Settled { key: old.key.clone(), outcome: Settlement::Failed }).await;
+        s.send(s.client("lead", json!({"operation":"twice","leader":"lead","waiting":old.key.grant}))).await;
+        assert_eq!(s.group_chat().leader, "extra");
+
+        // A leader that ended without a word leaves a rest another one can take up.
+        s.settle(Settlement::NoReply).await;
+        s.rests(RestReason::NoAnswer);
+        s.send(s.client("lead", json!({"operation":"back","leader":"lead"}))).await;
+        assert_eq!(s.grant().key.member, MemberId::Bot("lead".into()));
+        s.plan(sources()).await;
+        s.finish().await;
+        let asked = s.prompts();
+        s.send(s.client("lead", json!({"operation":"after","leader":"extra"}))).await;
+        assert_eq!(s.prompts(), asked, "after a result, a new leader waits for a message");
+        assert_eq!(s.group_chat().state, GroupChatState::Resting);
     }
 
     #[tokio::test(start_paused = true)]

@@ -56,6 +56,10 @@ pub trait Voice: Send + Sync {
     ) -> Pending<'_, AdmissionReceipt>;
     fn prompt(&self, grant: Grant, page: ReadPage) -> Pending<'_, ()>;
     fn follow(&self, key: GrantKey) -> Pending<'_, Settlement>;
+    /// Ends once its conversation's usage limit isn't as it was.
+    fn limited(&self, _key: GrantKey, _was: Option<Limit>) -> Pending<'_, Option<Limit>> {
+        Box::pin(std::future::pending())
+    }
     fn cancel(&self, key: GrantKey) -> Pending<'_, ()>;
     fn inform(
         &self,
@@ -83,6 +87,11 @@ pub enum Command {
     Settled {
         key: GrantKey,
         outcome: Settlement,
+    },
+    Limited {
+        key: GrantKey,
+        n: u64,
+        limit: Option<Limit>,
     },
     Evidence {
         operation: Evidence,

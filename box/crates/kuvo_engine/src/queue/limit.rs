@@ -120,6 +120,12 @@ impl LimitStop {
         self.cap.is_none() && self.resets_at.is_some_and(|reset| reset <= now)
     }
 
+    /// Whether what it holds goes on by itself, and when where that's known.
+    pub(super) fn goes_on(&self) -> Option<Option<u64>> {
+        (!self.releasing && (self.cap.is_some() || self.resets_at.is_some() || self.check_at().is_some()))
+            .then_some(self.resets_at)
+    }
+
     /// When a try goes by itself where its reset isn't known; none for an account that may cost
     /// money to try, which waits for the person.
     pub(super) fn check_at(&self) -> Option<u64> {
@@ -957,7 +963,7 @@ async fn go_on_note(engine: &Engine, target: super::Target<'_>, session: &str, t
         delivery: super::Delivery::Queue,
         send_now: false,
         files: Vec::new(),
-        metadata: Some(serde_json::json!({ "kuvo": { "note": { "from": "Kuvo", "line": "" } } })),
+        metadata: Some(serde_json::json!({ "kuvo": { "note": { "from": "Kuvo", "line": "" }, "goesOn": true } })),
     };
     if hold_at_cap(engine, target, session).await? {
         engine.queues.keep_for_turn(session, &prompt, None, None, None, true).await?;

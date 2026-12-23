@@ -252,8 +252,16 @@ impl GroupChats {
         let mut reader = self.0.reader.clone();
         if group_chat.host == self.here() {
             let mut rx = self.0.actor.watch(&group_chat)?;
+            let mut deliveries = self.delivery_changes();
+            let weak = Arc::downgrade(&self.0);
             let project = move |chat: &GroupChat, reader: &kuvo_peers::setup_lists::Reader| {
-                let mut detail = view::detail(chat, reader, after)?;
+                let group_chats = GroupChats(weak.upgrade().ok_or(GroupChatError::Unsupported)?);
+                let facts = view::Facts {
+                    now: reader.now() as u64,
+                    zone: group_chats.0.native.as_ref().map_or_else(jiff::tz::TimeZone::system, |n| n.zone()),
+                    arrived: chat.grant.as_ref().is_some_and(|grant| group_chats.arrived(grant)),
+                };
+                let mut detail = view::detail(chat, reader, after, &facts)?;
                 if for_client {
                     view::detail_faces(&mut detail, reader);
                 }
@@ -267,6 +275,7 @@ impl GroupChats {
                         _=tx.closed()=>break,
                         r=rx.changed()=>if r.is_err(){break},
                         r=reader.changed()=>if r.is_err(){break},
+                        r=deliveries.changed()=>if r.is_err(){break},
                     }
                     let Ok(detail) = project(&rx.borrow_and_update(), &reader) else {
                         break;
@@ -279,6 +288,7 @@ impl GroupChats {
                             && old.summary.host_name == detail.summary.host_name
                             && old.members == detail.members
                             && old.wait == detail.wait
+                            && old.waiting == detail.waiting
                             && old.actions == detail.actions
                     };
                     if !unchanged {

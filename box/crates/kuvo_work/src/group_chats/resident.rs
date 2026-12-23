@@ -62,6 +62,12 @@ pub(super) struct Native {
     proposals: Mutex<Vec<Arc<Verified>>>,
 }
 
+impl Native {
+    pub(super) fn zone(&self) -> jiff::tz::TimeZone {
+        kuvo_store::time_labels::display_zone(&self.home)
+    }
+}
+
 // Async permission reads finish before entering the synchronous reducer.
 // Scope the facts to this exact proposal and discard them after submission.
 // They are never sufficient to authorize a dispatch.

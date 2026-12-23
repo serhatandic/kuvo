@@ -203,6 +203,14 @@ pub struct Answered {
     pub at: u64,
 }
 
+/// `n` counts what was said of this turn's limit. Its last word is the one that counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limited {
+    pub grant: String,
+    pub n: u64,
+    pub limit: Option<Limit>,
+}
+
 /// Actor allocates a deterministic delivery ID and persists intent. Only
 /// the appropriate adapter changes status after an acknowledgement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,6 +267,8 @@ pub struct GroupChat {
     /// Something new happened that the leader hasn't had a turn for.
     pub leader_due: bool,
     pub grant: Option<Grant>,
+    /// The live turn's conversation stopped at a usage limit.
+    pub limited: Option<Limited>,
     pub requests: Vec<RequestFloor>,
     pub checks: Vec<Check>,
     pub results: Vec<Recorded>,

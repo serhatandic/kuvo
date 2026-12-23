@@ -9,7 +9,7 @@ use kuvo_box::messages::{Content, Message as Drawn, Step, Time, UserMessage};
 use kuvo_ui::{
     chat_list::chat_list,
     markdown,
-    menu::{Menu, MenuEntry},
+    menu::{Menu, MenuEntry, PopoverMenu},
     selection::{self, Lead, SelectableText, SelectionState, Unit, UnitId},
 };
 use std::rc::Rc;
@@ -180,7 +180,7 @@ impl Chat {
         let data = self.data.read(cx);
         let Some(d) = &data.detail else { return div().into_any_element() };
         let body = if row.key == STATUS {
-            data.status(d, cx)
+            self.status(d, view, cx)
         } else if let Some(m) = row.message.as_ref().filter(|_| row.result.is_none()) {
             let author = m.author.as_ref().and_then(|id| person(d, id));
             let drawn = row
@@ -282,6 +282,60 @@ impl Chat {
         };
         let selector = row.key.clone();
         entries::frame(i, &row.key, div().debug_selector(move || selector).child(body).into_any_element(), row.key == STATUS)
+    }
+
+    /// What the chat does, with the way on without whoever it waits for. While their turn shows what
+    /// it does, that comes under the pointer.
+    fn status(&self, d: &GroupChatDetail, view: &Entity<Self>, cx: &App) -> AnyElement {
+        const GROUP: &str = "group-chat-status-row";
+        let data = self.data.read(cx);
+        let way = self.way_on(d, view).filter(|_| data.fresh());
+        let quiet = data.waits(d).is_none() && d.summary.attention.is_none();
+        // (In a narrow window the way on goes under the words, in line with them.)
+        line()
+            .group(GROUP)
+            .w_full()
+            .when(!quiet, |v| v.flex_wrap())
+            .child(div().when(quiet, |v| v.flex_1()).when(!quiet, |v| v.flex_auto()).min_w_0().child(data.status(d, cx)))
+            .children(way.map(|way| div().flex_none().when(!quiet, |v| v.pl(S6)).when(quiet, |v| v.invisible().group_hover(GROUP, |v| v.visible())).child(way)))
+            .into_any_element()
+    }
+
+    /// Go on without a member, or with another leader where that's who is missing.
+    fn way_on(&self, d: &GroupChatDetail, view: &Entity<Self>) -> Option<AnyElement> {
+        let waiting = d.waiting.as_ref();
+        let small = |id: &'static str, words: String| Button::new(id, words).outlined().size(ButtonSize::Small).disabled(self.moving.is_some());
+        if waiting.is_some_and(|w| w.go_on) {
+            let chat = view.clone();
+            return Some(small("group-chat-go-on", "Go On Without It".into()).on_click(move |_, _, cx| chat.update(cx, |v, cx| v.go_on(cx))).into_any_element());
+        }
+        let leaders = waiting.map(|w| &w.leaders).or_else(|| d.rest.as_ref()?.leaders.as_ref())?;
+        let bots: Vec<&Person> = d.members.iter().map(|m| &m.person).filter(|p| matches!(&p.member, Member::Bot(b) if b.bot != d.summary.leader)).collect();
+        let could: Vec<&Person> = bots.iter().copied().filter(|p| leaders.contains(&p.member)).collect();
+        let first = could.first()?;
+        if bots.len() == 1 {
+            let (chat, bot) = (view.clone(), chat::member_id(first).to_owned());
+            let button = small("group-chat-lead", format!("Let {} Lead", first.name));
+            return Some(button.on_click(move |_, _, cx| chat.update(cx, |v, cx| v.lead(bot.clone(), cx))).into_any_element());
+        }
+        let rows: Vec<(Person, bool)> = bots.iter().map(|p| ((*p).clone(), could.contains(p))).collect();
+        let chat = view.clone();
+        let menu = move |_: &mut Window, cx: &mut App| {
+            cx.new(|cx| {
+                rows.iter().fold(Menu::new(cx).header("Who leads from here?"), |menu, (person, could)| {
+                    let (drawn, chat, bot) = (person.clone(), chat.clone(), chat::member_id(person).to_owned());
+                    let away = computer_notice(&person.computer).filter(|_| !could);
+                    menu.entry(
+                        MenuEntry::new(person.name.clone())
+                            .leading(move || bot_face(chat::member_id(&drawn), bot_look(&drawn), S6))
+                            .description(away.unwrap_or_else(|| role(person)))
+                            .disabled(!could)
+                            .on_select(move |_, cx| chat.update(cx, |v, cx| v.lead(bot.clone(), cx))),
+                    )
+                })
+            })
+        };
+        Some(PopoverMenu::button("group-chat-leaders", small("group-chat-choose-leader", "Choose a New Leader".into()), menu).above().align_right().into_any_element())
     }
 
     /// Whether its last row says what the chat does.

@@ -590,7 +590,9 @@ sent to the box that lists `to`.
   `asks` is what the chat asks the person, in the shape of a conversation’s asks: the questions its
   results leave to them (`question:<result>:<n>`), then who does what (`split:<result>`).
   `POST kuvo/group_chats/:id/answer` answers one, from any computer. A question’s answer is also a
-  message of the person, with the question as `answers`.
+  message of the person, with the question as `answers`. `waiting` says who the chat waits for
+  before anything goes on, since when and why (`sending`, `offline`, `queued`, `noReply`, or
+  `limit` with `until`).
 - **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
   another box takes its turn in its own conversation there, and only words travel: the home tells
   that conversation the chat's new lines once per turn id and sends back its answer. A bot busy

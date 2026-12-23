@@ -336,6 +336,102 @@ fn an_answer_that_waits_for_the_chats_computer_isnt_asked_again(cx: &mut TestApp
     assert!(cx.debug_bounds("group-chat-command-error").is_some());
 }
 
+#[gpui::test]
+fn a_chat_says_who_it_waits_for_and_why(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let mut state = host.state.lock().unwrap();
+        let d = &mut state.detail;
+        d["summary"]["state"] = "discussing".into();
+        d["summary"]["waiting"] = true.into();
+        d["summary"]["waitsForYou"] = 0.into();
+        d["status"] = "Neon is answering…".into();
+        d["members"].as_array_mut().unwrap().push(fixture()["members"][1].clone());
+        d["waiting"] = json!({"id":"turn_2","kind":"turn","member":{"session":"ses_neon"},"leads":false,"since":124,"sinceWords":"12:58",
+            "why":"queued","whyWords":"it answers after its current task","goOn":true,"leaders":[]});
+        d["page"] = page(&[("question", mira(), "Which titles?")]);
+        state.directory["list"]["groupChats"][0] = d["summary"].clone();
+    }
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    assert!(cx.debug_bounds("bot-avatar-waits").is_some(), "nobody works, so the list has no green");
+    click(cx, "group-group_chat_search");
+    let words = |cx: &mut VisualTestContext| {
+        let chat = active(&workspace, cx);
+        chat.read_with(cx, |chat, cx| {
+            let data = chat.data.read(cx);
+            data.status_words(data.detail.as_ref().unwrap())
+        })
+    };
+    assert_eq!(words(cx), "Waiting for Neon since 12:58 · it answers after its current task");
+    assert!(cx.debug_bounds("working-row").is_some());
+    click(cx, "group-chat-go-on");
+    assert_eq!(host.writes("kuvo/group_chats/group_chat_search/go-on")[0]["waiting"], "turn_2");
+    // Its turn began: it's at work, until it says nothing for a while.
+    let say = |why: &str, words: &str| {
+        let mut state = host.state.lock().unwrap();
+        state.detail["waiting"]["why"] = why.into();
+        state.detail["waiting"]["whyWords"] = words.into();
+    };
+    say("noReply", "");
+    reread(&workspace, cx);
+    assert_eq!(words(cx), "Neon is answering…");
+    say("noReply", "no reply yet");
+    reread(&workspace, cx);
+    assert_eq!(words(cx), "Waiting for Neon since 12:58 · no reply yet");
+}
+
+/// The leader is missing: another bot can lead, and which one is yours to say.
+#[gpui::test]
+fn you_choose_who_leads_when_the_leader_is_missing(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let bot = |id: &str, name: &str| {
+        let mut member = fixture()["members"][0].clone();
+        member["person"]["member"] = json!({"bot":id});
+        member["person"]["name"] = name.into();
+        member
+    };
+    {
+        let mut state = host.state.lock().unwrap();
+        let d = &mut state.detail;
+        d["summary"]["state"] = "discussing".into();
+        d["summary"]["waitsForYou"] = 0.into();
+        d["members"].as_array_mut().unwrap().push(bot("bot_docs", "Docs Keeper"));
+        d["waiting"] = json!({"id":"turn_3","kind":"turn","member":{"bot":"bot_mira"},"leads":true,"since":124,"sinceWords":"13:02",
+            "why":"noReply","whyWords":"no reply yet","goOn":false,"leaders":[{"bot":"bot_docs"}]});
+        d["page"] = page(&[("question", mira(), "Which titles?")]);
+    }
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Dark);
+    click(cx, "group-group_chat_search");
+    click(cx, "group-chat-lead");
+    let led = || host.writes("kuvo/group_chats/group_chat_search/lead");
+    assert_eq!((&led()[0]["leader"], &led()[0]["waiting"]), (&json!("bot_docs"), &json!("turn_3")));
+    // With more than one, you pick.
+    {
+        let mut state = host.state.lock().unwrap();
+        state.detail["members"].as_array_mut().unwrap().push(bot("bot_wren", "Wren"));
+        state.detail["waiting"]["leaders"] = json!([{"bot":"bot_docs"},{"bot":"bot_wren"}]);
+    }
+    reread(&workspace, cx);
+    assert!(cx.debug_bounds("group-chat-lead").is_none());
+    click(cx, "group-chat-choose-leader");
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    assert_eq!(led().last().unwrap()["leader"], "bot_wren");
+    // At rest because the leader couldn't go on, it's offered all the same.
+    {
+        let mut state = host.state.lock().unwrap();
+        let d = &mut state.detail;
+        d.as_object_mut().unwrap().remove("waiting");
+        d["summary"]["state"] = "resting".into();
+        d["summary"]["attention"] = "Mira couldn’t go on: its sign-in has expired.".into();
+        d["rest"] = json!({"reason":"failed","at":126,"member":{"bot":"bot_mira"},"leaders":[{"bot":"bot_docs"}]});
+        d["members"].as_array_mut().unwrap().pop();
+    }
+    reread(&workspace, cx);
+    click(cx, "group-chat-lead");
+    assert_eq!((&led().last().unwrap()["leader"], led().last().unwrap().get("waiting")), (&json!("bot_docs"), None));
+}
+
 fn active(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<super::Chat> {
     workspace.read_with(cx, |w, cx| {
         let area = w.area_view(Area::Bots).unwrap().read(cx);

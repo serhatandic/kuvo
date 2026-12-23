@@ -48,12 +48,13 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // nothing is due, and a message takes it up again. `status` says what goes on, empty at rest. Host location stays fixed on moves.
     // `activity` is the last message in one plain line after who said it ("Mira: It passed."),
     // or the chat's status before there is one. `waitsForYou` counts the `asks` of its detail.
+    // `waiting`: nobody works, it waits for a member who hasn't begun.
     let summary = json!({"object":{
         "groupChat":group_chat,"hostName":"string","leader":"string","name":"string",
         "otherMembers?":{"list":member},"sessionProviders?":{"map":"string"},
         "revision":"number","state":state,"end?":end,"activityAt":"number",
         "activity":"string","timeWords":"string","unread":"bool","attention?":"string","status":"string",
-        "waitsForYou?":"number",
+        "waitsForYou?":"number","waiting?":"bool",
         "freshness":freshness,"notice?":"string"
     }});
     let list = json!({"object":{
@@ -121,6 +122,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "posted":"bool","shown":shown,"proposal":proposal
         }}}
     ]});
+    // `waiting` is who the chat waits for and why, from what's confirmed: never from the time that
+    // passed. `goOn` says it can go on without them, `leaders` who could lead instead of a leader.
+    // `whyWords` is empty while a turn has only just begun: `status` says that.
     // Host actor supplies purpose, ordered admissions, floor, wait, stage
     // and available actions. Serving computer masks stale actions/speakers. `line` is what the
     // speaker's turn does now (`activity`: PROTOCOL.md, "What a turn is doing"), where it runs on
@@ -136,7 +140,13 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "wait?":{"object":{"reason":"string","neededBy":"number","computer":computer}},
         "rest?":{"object":{
             "reason":choices(&["result","answered","stopped","noAnswer","failed","unavailable","earlier"]),
-            "at":"number","member?":member,"words?":"string"
+            "at":"number","member?":member,"words?":"string","leaders?":{"list":member}
+        }},
+        "waiting?":{"object":{
+            "id":"string","kind":choices(&["turn","joining"]),"member":member,"leads":"bool",
+            "since":"number","sinceWords":"string",
+            "why":choices(&["sending","offline","queued","noReply","limit"]),"whyWords":"string","until?":"number",
+            "goOn":"bool","leaders":{"list":member}
         }},
         "page?":page,"result?":result,"results":{"list":result},"deliveries":{"list":receipt},
         "asks?":{"list":ask},
@@ -177,6 +187,14 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         (
             "kuvo/group_chats/:id/answer",
             json!({"operation":"string","groupChat":group_chat,"ask":"string","yes":"bool","text?":"string"}),
+        ),
+        (
+            "kuvo/group_chats/:id/go-on",
+            json!({"operation":"string","groupChat":group_chat,"waiting":"string"}),
+        ),
+        (
+            "kuvo/group_chats/:id/lead",
+            json!({"operation":"string","groupChat":group_chat,"leader":"string","waiting?":"string"}),
         ),
     ] {
         answers.routes.push(serde_json::from_value::<Route>(json!({

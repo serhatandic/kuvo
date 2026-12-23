@@ -15,9 +15,9 @@ pub use kuvo_protocol::group_chats::{
 pub use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsCandidatesStatus200CandidatesItemPerson as Person, GetKuvoGroupChatsCandidatesStatus200CandidatesItemPersonMember as Member,
     GetKuvoGroupChatsIdStatus200MembersItem as Participant, GetKuvoGroupChatsIdStatus200PageMessagesItem as Message, GetKuvoGroupChatsIdStatus200Result as GroupChatResult,
-    GetKuvoGroupChatsStatus200ComputersItem as Computer,
+    GetKuvoGroupChatsIdStatus200Waiting as Waiting, GetKuvoGroupChatsIdStatus200WaitingWhy as Why, GetKuvoGroupChatsStatus200ComputersItem as Computer,
     GetKuvoGroupChatsStatus200ComputersItemFreshness as Freshness, GetKuvoGroupChatsStatus200GroupChatsItemGroupChat as Reference,
-    PostKuvoGroupChatsIdAnswerRequest as AnswerAsk, PostKuvoGroupChatsIdSendRequest as SendMessage, PostKuvoGroupChatsIdStopRequest as Stop,
+    PostKuvoGroupChatsIdAnswerRequest as AnswerAsk, PostKuvoGroupChatsIdGoOnRequest as GoOn, PostKuvoGroupChatsIdLeadRequest as Lead, PostKuvoGroupChatsIdSendRequest as SendMessage, PostKuvoGroupChatsIdStopRequest as Stop,
     PostKuvoGroupChatsIdViewedRequest as Viewed, PostKuvoGroupChatsRequest as Create,
 };
 
@@ -97,7 +97,7 @@ impl BoxClient {
     }
 
     pub fn group_chat_command(&self, command: &ClientCommand) -> Result<ClientReceipt> {
-        use ClientCommand::{Answer, Create, Send, Stop, Viewed};
+        use ClientCommand::{Answer, Create, GoOn, Lead, Send, Stop, Viewed};
         use serde_json::json;
         let (request, operation) = match command {
             Create(c) => (Request::post("kuvo/group_chats", json!(c)), &c.operation),
@@ -105,6 +105,8 @@ impl BoxClient {
             Stop(c) => (Request::post(format!("kuvo/group_chats/{}/stop", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
             Viewed(c) => (Request::post(format!("kuvo/group_chats/{}/viewed", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
             Answer(c) => (Request::post(format!("kuvo/group_chats/{}/answer", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
+            GoOn(c) => (Request::post(format!("kuvo/group_chats/{}/go-on", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
+            Lead(c) => (Request::post(format!("kuvo/group_chats/{}/lead", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
         };
         let receipt: ClientReceipt = self.value(&request)?;
         if receipt.operation != *operation {

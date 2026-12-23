@@ -14,9 +14,12 @@ use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsIdStatus200Result as ResultCard, GetKuvoGroupChatsIdStatus200ResultNote as Note,
     GetKuvoGroupChatsIdStatus200ResultNoteStatus as Saved,
     GetKuvoGroupChatsIdStatus200ResultTasksItem as Part, GetKuvoGroupChatsIdStatus200Wait as Waiting,
+    GetKuvoGroupChatsIdStatus200WaitingKind as WaitingKind,
     GetKuvoGroupChatsStatus200ComputersItem as Computer,
 };
 pub(super) use kuvo_protocol::routes::types::{
+    GetKuvoGroupChatsIdStatus200Waiting as WaitingFor,
+    GetKuvoGroupChatsIdStatus200WaitingWhy as Why,
     GetKuvoGroupChatsStatus200ComputersItemFreshness as Freshness,
     GetKuvoGroupChatsStatus200GroupChatsItemGroupChat as Link,
 };
@@ -239,12 +242,102 @@ fn rest_words(group_chat: &GroupChat) -> Option<String> {
     Some(format!("{what} A message takes it up again."))
 }
 
+/// Its turn has begun there.
+fn delivered(group_chat: &GroupChat, grant: &Grant) -> bool {
+    group_chat.outbox.iter().any(|d| d.id == grant.key.grant && d.status == DeliveryStatus::Accepted)
+}
+fn limit<'a>(group_chat: &'a GroupChat, grant: &Grant) -> Option<&'a Limit> {
+    group_chat.limited.as_ref().filter(|l| l.grant == grant.key.grant)?.limit.as_ref()
+}
+
+/// Nobody works: whoever has the turn hasn't begun, or stopped at a usage limit.
+fn waits(group_chat: &GroupChat) -> bool {
+    group_chat.grant.as_ref().is_some_and(|grant| !delivered(group_chat, grant) || limit(group_chat, grant).is_some())
+}
+
+pub(super) const AFTER_ITS_TASK: &str = "it answers after its current task";
+
+/// Who it waits for and why, from what's confirmed. How long it takes says nothing by itself.
+pub(super) fn waiting_for(group_chat: &GroupChat, lookup: impl Fn(&str, Option<&String>) -> Computer, facts: &Facts) -> Option<WaitingFor> {
+    let moment = |at| kuvo_store::time_labels::card_moment(at, facts.now, &facts.zone).map(|t| t.words).unwrap_or_default();
+    let place = |m: &Member| lookup(m.admission.computer.as_deref().unwrap_or(""), m.computer_name.as_ref());
+    let away = |c: &Computer| c.freshness == Freshness::Unavailable;
+    if let Some(grant) = &group_chat.grant {
+        let id = &grant.key.member;
+        let computer = place(group_chat.member(id)?);
+        let limit = limit(group_chat, grant).filter(|l| l.until.is_none_or(|until| until > facts.now));
+        let until = limit.and_then(|l| l.until);
+        let (why, words) = if away(&computer) {
+            (Why::Offline, format!("{} is offline", computer.name))
+        } else if limit.is_some() {
+            (Why::Limit, until.map_or_else(|| "at its usage limit".into(), |at| format!("at its limit until {}", moment(at))))
+        } else if delivered(group_chat, grant) {
+            (Why::NoReply, "no reply yet".into())
+        } else if facts.arrived {
+            (Why::Queued, AFTER_ITS_TASK.into())
+        } else {
+            (Why::Sending, format!("on its way to {}", computer.name))
+        };
+        let leads = *id == group_chat.leader_id();
+        return Some(WaitingFor {
+            id: grant.key.grant.clone(),
+            kind: WaitingKind::Turn,
+            member: pick(id),
+            leads,
+            since: grant.since.into(),
+            since_words: moment(grant.since),
+            why,
+            why_words: words,
+            until: until.map(Into::into),
+            go_on: !leads,
+            leaders: if leads { group_chat.leaders().map(pick).collect() } else { vec![] },
+        });
+    }
+    let (m, since) = group_chat.reserved.iter()
+        .filter_map(|r| group_chat.member(&r.member))
+        .find_map(|m| Some((m, m.invited_at?)))?;
+    let computer = place(m);
+    let (why, words) = if away(&computer) {
+        (Why::Offline, format!("{} is offline", computer.name))
+    } else {
+        (Why::Sending, "it hasn’t joined yet".into())
+    };
+    Some(WaitingFor {
+        id: m.admission.operation.clone(),
+        kind: WaitingKind::Joining,
+        member: pick(m.admission.member.as_ref()?),
+        leads: false,
+        since: since.into(),
+        since_words: moment(since),
+        why,
+        why_words: words,
+        until: None,
+        go_on: true,
+        leaders: vec![],
+    })
+}
+
+/// What only this computer's service knows of a chat.
+pub struct Facts {
+    pub now: u64,
+    pub zone: jiff::tz::TimeZone,
+    /// The live turn's computer has it.
+    pub arrived: bool,
+}
+
 /// What goes on, in one sentence. Whose turn it is names them.
 fn doing(group_chat: &GroupChat) -> String {
     let Some(grant) = &group_chat.grant else {
         return status(group_chat).into();
     };
-    let name = group_chat.member(&grant.key.member).map_or("A member", |m| &m.name);
+    let member = group_chat.member(&grant.key.member);
+    let name = member.map_or("A member", |m| &m.name);
+    if waits(group_chat) {
+        return match member.and_then(|m| m.computer_name.as_ref()) {
+            Some(computer) => format!("Waiting for {name} on {computer}"),
+            None => format!("Waiting for {name}"),
+        };
+    }
     match grant.kind {
         GrantKind::Speak | GrantKind::Mention => format!("{name} is answering…"),
         GrantKind::Plan => format!("{name} is planning…"),
@@ -291,7 +384,8 @@ pub fn summary(group_chat: &GroupChat, host_name: String, now: u64) -> GroupChat
         activity: last_line(group_chat).unwrap_or_else(|| status(group_chat).into()),
         time_words: when(activity_at, now),
         unread: last.is_some_and(|m| m.sequence > group_chat.viewed_through),
-        waits_for_you: Some(asks::waiting(group_chat).len()).filter(|n| *n > 0).map(Into::into),
+        waits_for_you: Some(asks::waiting(group_chat).len().into()),
+        waiting: Some(waits(group_chat)),
         attention: rest_words(group_chat),
         status: if group_chat.state == GroupChatState::Resting { String::new() } else { doing(group_chat) },
         freshness: Freshness::Fresh,
@@ -398,7 +492,7 @@ pub fn page(group_chat: &GroupChat, after: u64) -> (&[Message], bool) {
     (&rest[..count], count < rest.len())
 }
 
-pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<GroupChatDetail> {
+pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts) -> Reply<GroupChatDetail> {
     let computers = computers(reader);
     let lookup = |key: &str, name: Option<&String>| {
         computers
@@ -412,7 +506,7 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
                 notice: Some("Computer unavailable".into()),
             })
     };
-    let now = reader.now() as u64;
+    let now = facts.now;
     let view = reader.view();
     let members = group_chat
         .members
@@ -545,7 +639,13 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
             at: rest.at.into(),
             member: rest.member.as_ref().map(pick),
             words: rest_words(group_chat),
+            leaders: match rest.reason {
+                RestReason::NoAnswer | RestReason::Failed | RestReason::Unavailable => Some(group_chat.leaders().map(pick).collect::<Vec<_>>())
+                    .filter(|l| !l.is_empty()),
+                _ => None,
+            },
         }),
+        waiting: waiting_for(group_chat, lookup, facts),
         wait,
         page: Some(Page {
             after: after.into(),
@@ -583,6 +683,13 @@ pub fn stale(d: &mut GroupChatDetail, c: &Computer) {
     d.speaker = None;
     d.speaker_prompt = None;
     d.line = None;
+    if let Some(waiting) = &mut d.waiting {
+        waiting.go_on = false;
+        waiting.leaders.clear();
+    }
+    if let Some(rest) = &mut d.rest {
+        rest.leaders = None;
+    }
     d.actions = Actions {
         send: false,
         stop: d.summary.state != GroupChatState::Resting,
