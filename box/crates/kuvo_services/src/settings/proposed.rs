@@ -171,7 +171,7 @@ impl AgentSettings {
             Err(refusal) => {
                 let words = sent(refusal).await?;
                 let line = format!("You said yes to {}.", title.trim_end_matches('…'));
-                return Ok(Done { told: format!("{line} {words} settings_read says later how it is."), words, title: None, look: None, open: None, brief: None, line });
+                return Ok(Done { told: format!("{line} {words} settings_read says later how it is."), words, line, ..Done::default() });
             }
         };
         if action.is_none() {
@@ -186,10 +186,10 @@ impl AgentSettings {
                 Some(after) => format!("{line} It was {}, and is now {}.", words(&row), words(after)),
                 None => line.clone(),
             };
-            return Ok(Done { words: "Changed.".into(), title: None, look: None, open: None, brief: None, line, told });
+            return Ok(Done { words: "Changed.".into(), line, told, ..Done::default() });
         }
         let line = format!("You said yes to {}.", title.trim_end_matches('…'));
-        Ok(Done { told: format!("{line} It's done, or under way where it takes a while: settings_read says how it is now."), words: "Done, or under way.".into(), title: None, look: None, open: None, brief: None, line })
+        Ok(Done { told: format!("{line} It's done, or under way where it takes a while: settings_read says how it is now."), words: "Done, or under way.".into(), line, ..Done::default() })
     }
 }
 

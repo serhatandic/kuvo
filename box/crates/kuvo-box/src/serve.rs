@@ -987,6 +987,7 @@ pub async fn run(
     .with_limits(limits.clone())
     .with_work_asks(work_asks.clone())
     .with_proposals(proposals.clone(), resident_marketplace.service.clone())
+    .with_suggestions(usage_settings.clone())
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
     work.propose_bots();

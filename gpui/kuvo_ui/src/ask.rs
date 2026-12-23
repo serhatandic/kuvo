@@ -827,11 +827,13 @@ pub struct AskRow {
     picked: Option<bool>,
     on_toggle: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
     end: Option<AnyElement>,
+    came: Option<Tone>,
+    on_press: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 impl AskRow {
     pub fn new(id: impl Into<SharedString>, face: impl IntoElement, title: impl Into<SharedString>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), face: face.into_any_element(), title: title.into(), words: words.into(), small: None, picked: None, on_toggle: None, end: None }
+        Self { id: id.into(), face: face.into_any_element(), title: title.into(), words: words.into(), small: None, picked: None, on_toggle: None, end: None, came: None, on_press: None }
     }
 
     pub fn small(mut self, small: impl Into<SharedString>) -> Self {
@@ -843,6 +845,18 @@ impl AskRow {
     pub fn picked(mut self, picked: bool, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.picked = Some(picked);
         self.on_toggle = Some(Rc::new(on_toggle));
+        self
+    }
+
+    /// What came of it, where its pick was: made, or not.
+    pub fn came(mut self, tone: Tone) -> Self {
+        self.came = Some(tone);
+        self
+    }
+
+    /// Opens to all it sets, by a press on it or on the arrow at its end.
+    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_press = Some(Rc::new(press));
         self
     }
 
@@ -860,14 +874,28 @@ impl RenderOnce for AskRow {
         let out = self.picked == Some(false);
         let words = if out { c.text_faint } else { c.text };
         let check = self.picked.zip(self.on_toggle).map(|(picked, toggle)| Checkbox::new(SharedString::from(format!("{}-in", self.id)), picked).on_change(move |on, window, cx| toggle(on, window, cx)));
+        let mark = self.came.map(|tone| {
+            let icon = if tone == Tone::Success { IconName::Check } else { IconName::Warning };
+            Icon::new(icon).size(IconSize::Nav).color(tone.color(cx))
+        });
+        let arrow = self.on_press.clone().map(|press| {
+            crate::Button::icon_only(SharedString::from(format!("{}-open", self.id)), IconName::ChevronRight, "Open").accessible_name(format!("Open {}", self.title)).size(crate::ButtonSize::Small)
+                .on_click(move |_, window, cx| press(window, cx))
+        });
+        let hover = c.hover;
+        let id = SharedString::from(format!("{}-row", self.id));
         div()
+            .id(id)
             .debug_selector(move || selector)
+            .when_some(self.on_press, |d, press| d.cursor_pointer().hover(move |s| s.bg(hover)).on_click(move |_, window, cx| press(window, cx)))
             .px(SIDE)
             .py(px(10.))
             .flex()
             .items_center()
             .gap(space::S3)
-            .children(check.map(|check| div().flex_none().child(check)))
+            // (A press on its pick is only that.)
+            .children(check.map(|check| div().id("in").flex_none().on_click(|_, _, cx| cx.stop_propagation()).child(check)))
+            .children(mark.map(|mark| div().flex_none().child(mark)))
             .child(div().flex_none().when(out, |d| d.opacity(0.45)).child(self.face))
             .child(
                 div()
@@ -879,6 +907,7 @@ impl RenderOnce for AskRow {
                     .children(self.small.map(|small| div().text_ui(TypeSize::Caption).text_color(if out { c.text_faint } else { c.text_muted }).child(small))),
             )
             .children(self.end.map(|end| div().flex_none().child(end)))
+            .children(arrow.map(|arrow| div().flex_none().child(arrow)))
     }
 }
 

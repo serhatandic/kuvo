@@ -354,3 +354,85 @@ fn a_change_that_was_changed_since_offers_no_undo(cx: &mut TestAppContext) {
     desk.click("changed-prp_job-open");
     assert_eq!(desk.workspace.read_with(desk.cx, |workspace, _| workspace.area()), kuvo::area::Area::Bots);
 }
+
+/// A suggested bot is a line under the answer: no card until it's asked for, and a no is said there
+/// and can be taken back.
+#[gpui::test]
+fn a_suggested_bot_is_one_line_until_the_person_wants_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.suggested_bot(CHAT, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    let line = "changed-prp_suggest";
+    assert!(desk.shows(&format!("{line}-undo")) && desk.shows(&format!("{line}-show")) && !desk.shows("proposal-accept"));
+    desk.click(&format!("{line}-undo"));
+    desk.read();
+    assert!(desk.shows(&format!("{line}-undo")) && !desk.shows(&format!("{line}-show")), "only its Undo is left");
+    desk.click(&format!("{line}-undo"));
+    desk.read();
+    desk.click(&format!("{line}-show"));
+    desk.read();
+    assert!(desk.shows("proposal-accept"), "its card");
+    assert!(desk.shows(line) && !desk.shows(&format!("{line}-undo")) && !desk.shows(&format!("{line}-show")), "the line has said its part");
+    let sent: Vec<Value> = desk.stand_in.seen_at("POST", &format!("kuvo/sessions/{CHAT}/asks/prp_suggest")).into_iter().map(|seen| seen.body.unwrap()).collect();
+    assert_eq!(sent, vec![json!({ "answer": "undo" }), json!({ "answer": "undo" }), json!({ "answer": "show" })]);
+}
+
+/// A team is one card with a row each: one left out isn't in the yes, whose words count along. A
+/// row opens to all of its bot, and Back returns; what's written there goes with that bot.
+#[gpui::test]
+fn a_team_is_one_card_and_the_yes_is_for_those_left_in(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::BotTeam);
+    for row in ["bot_digest", "bot_review", "bot_deps"] {
+        assert!(desk.shows(&format!("proposal-row-{row}")) && desk.shows(&format!("proposal-row-{row}-in")), "{row}");
+    }
+    assert!(!desk.shows("proposal-back"));
+    desk.click("proposal-row-bot_deps-in");
+    assert!(desk.shows("proposal-row-bot_deps"), "left out, and still there to take in again");
+    assert!(!desk.shows("proposal-back"), "a press on its tick opens nothing");
+
+    desk.click("proposal-row-bot_review");
+    assert!(desk.shows("proposal-back") && !desk.shows("proposal-row-bot_digest"));
+    for part in ["proposal-bot_review/name", "proposal-bot_review/when", "proposal-bot_review/wake:0", "proposal-accept"] {
+        assert!(desk.shows(part), "{part}");
+    }
+    desk.write("bot_review/name", "Reviewer");
+    desk.click("proposal-back");
+    assert!(desk.shows("proposal-row-bot_digest") && !desk.shows("proposal-back"));
+    desk.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "1.a", "edited": { "bot_review/name": "Reviewer" }, "picked": ["bot_digest", "bot_review"] })]);
+}
+
+/// With all of them left out there's nothing to say yes to. Escape goes back from one before it
+/// puts the card away.
+#[gpui::test]
+fn a_team_with_nobody_left_in_has_no_yes(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::BotTeam);
+    for row in ["bot_digest", "bot_review", "bot_deps"] { desk.click(&format!("proposal-row-{row}-in")); }
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), Vec::<Value>::new());
+    desk.click("proposal-row-bot_digest-in");
+    desk.click("proposal-row-bot_digest");
+    desk.cx.simulate_keystrokes("escape");
+    desk.cx.run_until_parked();
+    assert!(desk.shows("proposal-row-bot_digest") && !desk.shows("proposal-back"));
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "1.a", "picked": ["bot_digest"] })]);
+}
+
+/// Two of three are made: their rows say so, and Try Again is for the missing one alone. Once all
+/// are, each row in the chat follows its bot.
+#[gpui::test]
+fn a_team_made_in_part_tries_only_the_missing_one_again(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::BotTeamPart);
+    assert!(!desk.shows("proposal-row-bot_digest-in") && !desk.shows("proposal-row-bot_deps-in"));
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "1.b", "picked": ["bot_deps"] })]);
+    desk.read();
+    assert!(desk.shows("proposed-prp_release-bot_digest") && !desk.shows("proposed-prp_release-bot_digest-open"), "not listed yet");
+    desk.stand_in.team_works(NOW);
+    desk.workspace.update_in(desk.cx, |workspace, _, cx| workspace.read_bots_at_once(cx));
+    desk.cx.run_until_parked();
+    desk.click("proposed-prp_release-bot_deps-open");
+    assert_eq!(desk.workspace.read_with(desk.cx, |workspace, _| workspace.area()), kuvo::area::Area::Bots);
+}

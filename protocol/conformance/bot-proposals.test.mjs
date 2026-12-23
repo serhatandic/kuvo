@@ -374,6 +374,132 @@ test("turned down, no bot is made and the agent is told; edited on the card, tha
   assert.deepEqual([bot.name, bot.jobDetails], ["Harbor", "Only read the board."]);
 });
 
+const TEAM = [
+  { name: "Scout", job: JOB, wakes: [{ when: "2026-01-05T09:00", every: "weekdays", note: "Look at the board" }] },
+  { name: "Harbor", job: "# Dependencies\n\nRead what each new version changes." },
+  { name: "Lagoon", job: "Answer what people ask about the release." },
+];
+const named = (rows, name) => rows.find(row => row.title === name);
+
+test("a team is one card: the yes is for those left in, and one of them can be proposed again alone", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  const [twice] = await d.agent(["bot_propose", { bots: [TEAM[0], TEAM[0]] }]);
+  assert.deepEqual([twice.isError, (await d.cards()).length], [true, 0], "two with one name");
+  const [asked] = await d.agent(["bot_propose", { bots: TEAM }]);
+  assert.equal(asked.isError, false, asked.text);
+  const first = await d.card();
+  assert.deepEqual([first.title, first.proposal.accept, first.proposal.accepts], ["3 new bots", "Create 3 Bots", ["Create 1 Bot", "Create 2 Bots", "Create 3 Bots"]]);
+  const rows = first.proposal.rows;
+  assert.deepEqual(rows.map(row => [row.title, row.picked, row.words]), [
+    ["Scout", true, "Watch the release board and tell me what slipped."],
+    ["Harbor", true, "Read what each new version changes."],
+    ["Lagoon", true, "Answer what people ask about the release."],
+  ]);
+  assert.equal(named(rows, "Scout").small, "Starts now, then weekdays at 09:00");
+  assert.equal(by(named(rows, "Scout").changes, "job").now, JOB, "all of it, once it's opened");
+  for (const { name, job } of TEAM) {
+    const read = first.proposal.changes.find(change => change.title === name)?.now;
+    assert.ok(read?.includes(job), "an app from before the rows shows every job too");
+  }
+
+  // One proposed again alone: its row says something else, the others and every bot's id stay.
+  assert.equal((await d.agent(propose({ name: "Harbor", job: "Only read the changelogs." })))[0].isError, false);
+  const card = await d.card();
+  assert.equal(card.id, first.id, "the same card");
+  assert.deepEqual(card.proposal.rows.map(row => [row.id, row.title]), rows.map(row => [row.id, row.title]));
+  assert.equal(by(named(card.proposal.rows, "Harbor").changes, "job").now, "Only read the changelogs.");
+  assert.match(card.shown.note, /^Changed Harbor\./);
+
+  const [scout, harbor, lagoon] = card.proposal.rows.map(row => row.id);
+  const yes = over => d.answer(card, { answer: "once", version: card.proposal.version, ...over });
+  assert.equal((await yes({ picked: [] })).status, 400, "nobody left in");
+  assert.equal((await yes({ picked: ["bot_other"] })).status, 400);
+  const same = await yes({ picked: [scout, lagoon], edited: { [`${lagoon}/name`]: "scout" } });
+  assert.deepEqual([same.status, same.json?.field], [409, `${lagoon}/name`], same.text);
+  assert.deepEqual(d.bots(), [], "nothing is made before all of it can be");
+
+  const made = await yes({ picked: [scout, lagoon], edited: { [`${lagoon}/name`]: "Answers" } });
+  assert.equal(made.status, 200, made.text);
+  assert.deepEqual(d.bots().sort(), [scout, lagoon].sort(), "not the one left out");
+  assert.equal((await d.bot(lagoon)).name, "Answers");
+  const kept = await d.record("Created.");
+  assert.deepEqual([kept.title, kept.rows.map(row => [row.title, row.open])], ["2 bots created", [["Scout", `bot:${scout}`], ["Answers", `bot:${lagoon}`]]]);
+  for (const id of [scout, lagoon]) assert.equal((await d.begun(await d.bot(id))).length, 1, "each began on its job");
+  await until(() => d.box.agents.prompts().some(prompt => prompt.includes("Created Scout") && prompt.includes("left out Harbor")), "The agent never heard.", 30000);
+  assert.ok(!d.bots().includes(harbor));
+});
+
+test("a team made in part says which are there, and Try Again makes only the others", { timeout: 300000 }, async t => {
+  const d = await desk(t);
+  const { lab, resident } = await add(d, "Lab");
+  const labs = () => fs.readdirSync(path.join(lab.home, "bots")).filter(name => name.startsWith("bot_") && !name.startsWith("bot_primary"));
+  let asked;
+  await until(async () => ([asked] = await d.agent(["bot_propose", { bots: [TEAM[0], { ...TEAM[1], computer: "Lab" }] }]), !asked.isError), () => `Never proposed: ${asked?.text}`, 90000, 500);
+  await resident.stop();
+  const away = await until(async () => { const now = await d.card(); return named(now.proposal.rows, "Harbor").failed && now; }, "Lab was never said to be away.", 120000, 500);
+  assert.deepEqual([away.proposal.accept, "picked" in named(away.proposal.rows, "Harbor")], ["Create 1 Bot", false]);
+  const partly = await d.yes(away);
+  assert.equal(partly.status, 409, partly.text);
+  assert.match(partly.text, /Harbor couldn’t be made: Lab is offline\./);
+  const [scout] = d.bots();
+  const left = await d.card();
+  assert.equal(left.title, "1 of 2 bots created");
+  assert.deepEqual(left.proposal.rows.map(row => [row.title, row.made ?? false, row.open]), [["Scout", true, `bot:${scout}`], ["Harbor", false, undefined]]);
+  const [refused] = await d.agent(propose({ job: "Something else." }));
+  assert.match(refused.text, /Scout is there already/);
+
+  const back = lab.start();
+  await back.ready();
+  const again = await until(async () => { const now = await d.card(); return now.proposal.accept && now; }, "Lab never came back.", 120000, 500);
+  assert.equal(again.proposal.accept, "Try Again");
+  const done = await d.yes(again);
+  assert.equal(done.status, 200, done.text);
+  assert.deepEqual([d.bots(), labs().length], [[scout], 1]);
+  assert.equal((await d.record("Created.")).title, "2 bots created");
+  assert.equal((await d.begun(await d.bot(scout))).length, 1, "the first began once");
+});
+
+test("a suggested bot is one line, once a week at most, and never again once the person said no", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  const kept = "kuvo/agents/api/kuvo/usage/settings";
+  const now = async () => (await d.call("GET", kept, undefined, app)).json.data.settings.botSuggestions;
+  const aWeekLater = async () => assert.equal((await d.call("PUT", kept, { botSuggestions: { ...await now(), at: 1 } }, app)).status, 200);
+  const suggest = (over = {}) => d.agent(propose({ suggest: "You’ve asked this three Mondays in a row.", ...over }));
+  const press = (id, answer) => d.call("POST", `${ASKS}/${id}`, { answer }, app, 30000);
+  const switched = async on => {
+    const row = (await d.call("GET", "kuvo/settings/conversations", undefined, app)).json.groups.flatMap(group => group.rows).find(row => row.id === "suggest-bots");
+    const saved = await d.call("PATCH", "kuvo/settings/conversations", { row: row.id, was: row.revision, value: on }, app);
+    assert.equal(saved.status, 200, saved.text);
+    return row.value;
+  };
+  assert.equal(await switched(false), true, "on until it's switched off");
+  assert.match((await suggest())[0].text, /switched suggestions off/);
+  assert.equal(await switched(true), false);
+
+  assert.match((await suggest())[0].text, /^Shown as one line/);
+  assert.deepEqual(await d.cards(), [], "no card");
+  const [line] = await d.step();
+  assert.deepEqual([line.words, line.undo, line.show], ["You’ve asked this three Mondays in a row.", "No, Thanks", "Show Me"]);
+  assert.match((await suggest({ name: "Other", job: "Something else." }))[0].text, /in the last week/);
+
+  assert.equal((await press(line.id, "undo")).status, 200);
+  assert.deepEqual(await d.undos(), [{ id: line.id, past: "Kuvo won’t suggest this again", undo: "Undo" }]);
+  assert.deepEqual((await now()).not, ["Watch the release board and tell me what slipped."]);
+  assert.notEqual((await press(line.id, "show")).status, 200);
+  await aWeekLater();
+  assert.match((await suggest())[0].text, /doesn't want a bot suggested for:\n- Watch the release board/);
+  assert.equal((await press(line.id, "undo")).status, 200);
+  assert.deepEqual([(await now()).not, await d.undos()], [[], [{ id: line.id }]], "taken back");
+
+  assert.equal((await press(line.id, "show")).status, 200);
+  assert.deepEqual(await d.undos(), []);
+  const card = await d.card();
+  assert.deepEqual([card.title, card.proposal.accept], ["Scout", "Create"]);
+  assert.deepEqual(d.bots(), [], "only Create makes it");
+  assert.equal((await d.yes(card)).status, 200);
+  assert.equal(d.bots().length, 1);
+});
+
 test("a bot is changed and paused at once, and the person can undo it until something else changes it", { timeout: 240000 }, async t => {
   const d = await desk(t);
   await d.agent(propose({ wakes: [{ when: "+1d", every: "1d", note: "Look" }] }));

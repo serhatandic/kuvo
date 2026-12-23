@@ -1208,10 +1208,11 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 here.external_asks.as_ref().ok_or_else(gone)?.reopen(&session, &ask)?;
                 return Ok(RouteReply::json::<200>(reply::Status200 {}));
             }
-            // (Something an agent did at once: its step offers this.)
-            if given["answer"] == "undo" {
+            // (Something an agent did at once, or offered: its step has these.)
+            if given["answer"] == "undo" || given["answer"] == "show" {
                 crate::consent::live(&here, &call.request.caller, &call.cancel, [&session, &session])?;
-                here.external_asks.as_ref().ok_or_else(gone)?.undo(&session, &ask).await?;
+                let asks = here.external_asks.as_ref().ok_or_else(gone)?;
+                if given["answer"] == "show" { asks.show(&session, &ask).await? } else { asks.undo(&session, &ask).await? }
                 return Ok(RouteReply::json::<200>(reply::Status200 {}));
             }
             // (An answer in the chat, by its message: the person changes it.)

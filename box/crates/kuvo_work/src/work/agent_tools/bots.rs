@@ -8,7 +8,8 @@ use http::StatusCode;
 use kuvo_engine::folded;
 use kuvo_peers::{calls::BOTS_FEATURE, directory::Member};
 use kuvo_server::Refusal;
-use kuvo_services::proposals::{Answer, Asker, AtOnce, Change, Done, Draft, Later, Named, ProposalKind, Style, View, refused_text};
+use kuvo_services::proposals::{Answer, Asker, AtOnce, Change, Done, Draft, Later, Named, Offered, ProposalKind, Row, Style, View, refused_text};
+use kuvo_setup::bot_suggestions::{self, Suggestions};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -19,9 +20,13 @@ use super::{
 use crate::work::{Work, unanswering};
 
 pub const KIND: &str = "bot";
+/// The title of the line that suggests one.
+const SUGGESTED: &str = "A bot could do this";
 const NOT_HERE: &str = "Bots can't be changed from this computer.";
 const NEW_BOT: &str = "Tell the user so in words: they can make it in New Bot (+ beside Bots)";
 const GONE: &str = "It’s deleted already.";
+/// How many bots one card can propose.
+const MOST: usize = 8;
 
 /// Why one of the bots' doings didn't come about.
 struct Failed {
@@ -38,6 +43,85 @@ impl Failed {
 
 fn not_created(name: &str) -> Named {
     Named { title: name.into(), declined: format!("The bot {name} wasn’t created."), declined_words: "Not created".into() }
+}
+
+/// The bots an open card would make.
+fn members(payload: &Value) -> Vec<Value> {
+    match payload["do"].as_str() {
+        Some("make") => vec![payload.clone()],
+        Some("team") => payload["members"].as_array().cloned().unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn name_in(member: &Value) -> String {
+    folded(member["plan"]["name"].as_str().unwrap_or_default())
+}
+
+/// "Mira, Digest and Scout".
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    }
+}
+
+/// How a team's card is called, and what's said once it's put away: also after some were made.
+fn not_created_team(members: &[Value]) -> Named {
+    let names = |made: bool| -> Vec<String> {
+        members.iter().filter(|member| member["out"] != true && (member["made"] == true) == made).filter_map(|member| member["plan"]["name"].as_str().map(str::to_owned)).collect()
+    };
+    let (made, not) = (names(true), names(false));
+    let all = made.len() + not.len();
+    if made.is_empty() {
+        return Named { title: format!("{all} new bots"), declined: format!("The bots {} weren’t created.", listed(&not)), declined_words: "Not created".into() };
+    }
+    let were = if not.len() == 1 { "wasn’t" } else { "weren’t" };
+    Named {
+        title: format!("{} of {all} bots created", made.len()),
+        declined: format!("You created {}. {} {were} created.", listed(&made), listed(&not)),
+        declined_words: format!("{} {were} created", listed(&not)),
+    }
+}
+
+/// The first line a job says something in, without its list's mark; a heading only where there's
+/// nothing else.
+fn first_line(job: &str) -> String {
+    let said = |heading: bool| job.lines().filter(|line| line.trim_start().starts_with('#') == heading)
+        .map(|line| line.trim_start_matches(['#', '-', '*', '>', ' ', '\t']).trim()).find(|line| !line.is_empty());
+    said(false).or_else(|| said(true)).unwrap_or_default().to_owned()
+}
+
+/// Whose model a bot uses, within a sentence ("your Claude account").
+fn account_of(plan: &Value) -> String {
+    let account = kuvo_services::account_names::work_title(plan["model"]["providerID"].as_str().unwrap_or_default(), "", None);
+    if account.is_empty() { usual(plan["modelWords"].as_str().unwrap_or_default()).to_owned() } else { format!("your {account} account") }
+}
+
+/// Which bots of a team aren't made, and why: those with one reason, together.
+fn not_made(failures: &[(String, String)]) -> Option<String> {
+    let mut whys: Vec<(&str, Vec<String>)> = Vec::new();
+    for (name, why) in failures {
+        match whys.iter_mut().find(|(each, _)| each == why) {
+            Some((_, names)) => names.push(name.clone()),
+            None => whys.push((why, vec![name.clone()])),
+        }
+    }
+    (!whys.is_empty()).then(|| whys.iter().map(|(why, names)| format!("{} couldn’t be made: {why}", listed(names))).collect::<Vec<_>>().join(" "))
+}
+
+/// One new bot, as its card says it.
+struct NewBot {
+    name: String,
+    look: Value,
+    accepted: bool,
+    /// What's different from how it was proposed before, by the lines' keys.
+    different: Vec<String>,
+    /// Why it can't be made now.
+    stops: Option<String>,
+    taken: bool,
+    changes: Vec<Change>,
 }
 
 fn not_deleted(name: &str) -> Named {
@@ -155,9 +239,12 @@ impl Work {
                 if !open.is_empty() || !undos.is_empty() {
                     let mut now: Vec<Value> = work.all_bots().iter().map(|row| json!([row["id"], row["name"]])).collect();
                     for payload in &open {
-                        let ends = work.limit_of(payload);
-                        limit = limit.into_iter().chain(ends).min();
-                        now.push(json!([work.holds(payload).await, work.offline(payload), ends]));
+                        now.push(json!(work.holds(payload).await));
+                        for member in members(payload) {
+                            let ends = work.limit_of(&member);
+                            limit = limit.into_iter().chain(ends).min();
+                            now.push(json!([work.offline(&member), ends]));
+                        }
                     }
                     now.extend(undos.iter().map(|payload| json!(work.change_past(payload))));
                     if seen.as_ref() != Some(&now) { proposals.changed(); }
@@ -298,48 +385,91 @@ impl Work {
     pub(super) async fn bot_propose_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
         let Some((proposals, _)) = &self.proposing else { return refused(NOT_HERE) };
         let Some(caller) = own(caller) else { return refused("Only a conversation on this computer can propose a bot here.") };
-        let there = match self.computer_of(args.get("computer")) {
-            Ok(there) => there,
-            Err(why) => return refused(why),
+        let suggest = match text(args, "suggest") {
+            None => None,
+            Some(why) => match self.may_suggest(args.get("new_subject") == Some(&json!(true))) {
+                Ok(_) => Some(why),
+                Err(why) => return said(why),
+            },
         };
-        // (Proposed before in this conversation, by this name or the one it replaces: the same card,
-        // and the same bot.)
-        let before = proposals.open_with(&caller.session, KIND).into_iter().filter(|open| open.payload["do"] == "make").find(|open| {
-            let name = folded(open.payload["plan"]["name"].as_str().unwrap_or_default());
-            [text(args, "replaces"), text(args, "name")].into_iter().flatten().any(|given| folded(given) == name)
-        });
-        // (Said yes to, and cut short: only that bot is still made from it.)
-        if let Some(name) = before.as_ref().map(|before| &before.payload).filter(|before| before["accepted"] == true).and_then(|before| before["plan"]["name"].as_str()) {
-            return refused(format!("The user already said yes to {name}, and creating it was cut short: its card finishes it. Tell them to press Create there again; change it after that with bot_change."));
-        }
-        let mut given = args.clone();
-        for field in ["id", "look"] {
-            given.remove(field);
-            if let Some(kept) = before.as_ref().map(|before| before.payload["plan"][field].clone()).filter(|kept| !kept.is_null()) {
-                given.insert(field.into(), kept);
+        let mut given: Vec<Map<String, Value>> = match args.get("bots") {
+            None | Some(Value::Null) => vec![args.clone()],
+            Some(bots) => match bots.as_array().and_then(|bots| bots.iter().map(|bot| bot.as_object().cloned()).collect::<Option<Vec<_>>>()) {
+                Some(bots) if (1..=MOST).contains(&bots.len()) => bots,
+                Some(_) => return refused(format!("Propose 1 to {MOST} bots at once.")),
+                None => return refused("Give each of the bots as an object, with a name and a job."),
+            },
+        };
+        let named = |given: &Map<String, Value>| -> Vec<String> { [text(given, "replaces"), text(given, "name")].into_iter().flatten().map(folded).collect() };
+        for (at, one) in given.iter().enumerate() {
+            let name = text(one, "name").map(folded);
+            if name.is_some() && given[..at].iter().any(|other| text(other, "name").map(folded) == name) {
+                return refused("Give each bot a name of its own.");
             }
         }
-        for not_there in ["computer", "replaces", "why"] {
-            given.remove(not_there);
+        // (Proposed before in this conversation, by one of these names or the one it replaces: the
+        // same card, and the same bots.)
+        let before = proposals.open_with(&caller.session, KIND).into_iter().find(|open| {
+            members(&open.payload).iter().any(|member| given.iter().any(|one| named(one).contains(&name_in(member))))
+        });
+        // (Said yes to, and cut short: only those bots are still made from it.)
+        if let Some(before) = before.as_ref().filter(|before| before.payload["accepted"] == true) {
+            let left: Vec<String> = members(&before.payload).iter().filter(|member| member["made"] != true && member["out"] != true)
+                .filter_map(|member| member["plan"]["name"].as_str().map(str::to_owned)).collect();
+            return refused(format!("The user already said yes to {}, and creating it was cut short: its card finishes it. Tell them to press the button there again; change it after that with bot_change.", listed(&left)));
         }
-        let plan = match self.bots_do(there.as_ref(), Some(caller), "plan", given).await {
-            Ok(plan) => plan,
-            Err(Failed { why, .. }) => return refused(match &there {
-                Some(peer) => format!("{why} {NEW_BOT}, with {} under Runs on.", name_of(peer)),
-                None => why,
-            }),
+        let kept = before.as_ref().map(|before| members(&before.payload)).unwrap_or_default();
+        // (Some of a team are there already, and the rest couldn't be made.)
+        if let Some(there) = kept.iter().find(|member| member["made"] == true && given.iter().any(|one| named(one).contains(&name_in(member)))) {
+            return refused(format!("{} is there already: change it with bot_change, and propose only the others again.", there["plan"]["name"].as_str().unwrap_or_default()));
+        }
+        // (One of a team, proposed again alone: the others stay as they are.)
+        let others = (args.get("bots").is_none_or(Value::is_null) && kept.len() > 1).then(|| kept.clone());
+        let mut made = Vec::new();
+        for one in &mut given {
+            let was = kept.iter().find(|member| named(one).contains(&name_in(member)));
+            let mut now = match self.planned(caller, one, was).await {
+                Ok(now) => now,
+                Err(why) if made.is_empty() && kept.len() < 2 && args.get("bots").is_none_or(Value::is_null) => return refused(why),
+                Err(why) => return refused(format!("{}: {why}", text(one, "name").unwrap_or("A bot"))),
+            };
+            if let Some(was) = was {
+                now["changed"] = json!(changed_keys(was, &now));
+            } else if before.is_some() {
+                now["changed"] = json!(["name"]);
+            }
+            made.push((was.map(name_in), now));
+        }
+        if let Some(mut team) = others {
+            for (was, now) in made.drain(..) {
+                if let Some(place) = team.iter_mut().find(|member| Some(name_in(member)) == was) { *place = now; }
+            }
+            for member in &mut team {
+                if !given.iter().any(|one| named(one).contains(&name_in(member))) && let Some(member) = member.as_object_mut() { member.remove("changed"); }
+            }
+            made = team.into_iter().map(|member| (None, member)).collect();
+        } else {
+            made.splice(0..0, kept.iter().filter(|member| member["made"] == true).map(|member| (None, member.clone())));
+        }
+        let mut made: Vec<Value> = made.into_iter().map(|(_, member)| member).collect();
+        for (at, one) in made.iter().enumerate() {
+            if made[..at].iter().any(|other| name_in(other) == name_in(one)) {
+                return refused("Another bot on that card has this name already.");
+            }
+        }
+        let from = json!({ "session": caller.session, "at": kuvo_store::now_ms(), "asker": caller.bot.is_some().then_some(&caller.name) });
+        let mut payload = if made.len() == 1 { made.remove(0) } else { json!({ "members": made }) };
+        payload["do"] = json!(if payload["members"].is_array() { "team" } else { "make" });
+        for (key, value) in from.as_object().into_iter().flatten() { payload[key.as_str()] = value.clone(); }
+        let Named { title, declined, declined_words } = match payload["members"].as_array() {
+            Some(members) => not_created_team(members),
+            None => not_created(payload["plan"]["name"].as_str().unwrap_or_default()),
         };
-        let name = plan["name"].as_str().unwrap_or_default().to_owned();
-        let mut payload = json!({ "do": "make", "session": caller.session, "plan": plan, "at": kuvo_store::now_ms(),
-            "asker": caller.bot.is_some().then_some(&caller.name) });
-        if let Some(peer) = &there {
-            payload["computer"] = json!({ "key": kuvo_wire::keys::encode(&peer.key), "name": name_of(peer) });
-        }
-        if let Some(before) = &before { payload["changed"] = json!(changed_keys(before, &payload)); }
-        let Named { title, declined, declined_words } = not_created(&name);
+        let first = members(&payload).first().and_then(|member| member["plan"]["id"].as_str()).unwrap_or_default().to_owned();
         let draft = Draft {
             kind: KIND,
-            key: format!("bot:{}", payload["plan"]["id"].as_str().unwrap_or_default()),
+            // (The card it's in place of is found by its key.)
+            key: before.as_ref().map_or_else(|| format!("bot:{first}"), |before| before.key.clone()),
             title,
             declined,
             declined_words,
@@ -347,6 +477,7 @@ impl Work {
             reason: text(args, "why").map(str::to_owned),
             payload,
         };
+        if let Some(why) = suggest { return self.suggest(caller, proposals, why, draft).await; }
         // (Making the plan took a while: the person may have answered the one before meanwhile.)
         let made = match &before {
             Some(before) => proposals.propose_instead(asker(caller), draft, before).await,
@@ -359,6 +490,106 @@ impl Work {
             )),
             Err(why) => refused(why),
         }
+    }
+
+    /// Whether a bot may be suggested now, or what the agent hears instead.
+    fn may_suggest(&self, new_subject: bool) -> Result<Suggestions, String> {
+        const NOT_NOW: &str = "Not shown, and don't mention it:";
+        let kept = self.suggestions.as_ref().and_then(|settings| settings.bot_suggestions())
+            .ok_or_else(|| format!("{NOT_NOW} Kuvo can't tell just now whether the user wants suggestions."))?;
+        if kept.off { return Err(format!("{NOT_NOW} the user switched suggestions off.")); }
+        if kuvo_store::now_ms_u64() < kept.at.saturating_add(bot_suggestions::APART_MS) {
+            return Err(format!("{NOT_NOW} one was suggested in the last week."));
+        }
+        if !kept.not.is_empty() && !new_subject {
+            return Err(format!("Not shown yet. The user doesn't want a bot suggested for:\n- {}\nIf this is one of those, leave it and don't mention it. If not, call this again with new_subject.", kept.not.join("\n- ")));
+        }
+        Ok(kept)
+    }
+
+    /// One line under the answer, which the person can turn into the card or say no to.
+    async fn suggest(&self, caller: &Caller, proposals: &kuvo_services::proposals::Proposals, why: &str, draft: Draft) -> Said {
+        const LATER: &str = "Not shown, and don't mention it: Kuvo couldn't keep it just now.";
+        let Some(settings) = &self.suggestions else { return said(LATER) };
+        // (Making the plan took a while: another may have been shown meanwhile, or one turned down.)
+        let mut kept = match self.may_suggest(true) {
+            Ok(kept) => kept,
+            Err(why) => return said(why),
+        };
+        // (Counted first: with their main computer away nothing is shown, not one from each computer.)
+        kept.at = kuvo_store::now_ms_u64();
+        if !matches!(settings.set_bot_suggestions(&kept).await, Ok(true)) { return said(LATER); }
+        let bots = members(&draft.payload);
+        let jobs: Vec<String> = bots.iter().map(|bot| first_line(bot["plan"]["job"]["details"].as_str().unwrap_or_default())).collect();
+        let step = proposals.done_at_once(asker(caller), AtOnce {
+            kind: KIND,
+            title: SUGGESTED.into(),
+            words: kuvo_peers::calls::plain(why, 200),
+            look: bots.first().map(|bot| bot["plan"]["look"].clone()),
+            undo: "No, Thanks",
+            show: Some("Show Me"),
+            changes: Vec::new(),
+            open: None,
+            payload: json!({ "do": "suggest", "what": jobs.join(" "), "card": {
+                "payload": draft.payload, "key": draft.key, "title": draft.title, "declined": draft.declined, "declinedWords": draft.declined_words,
+            } }),
+        });
+        match step {
+            Ok(step) => {
+                let mut answer = said("Shown as one line under your answer, with Show Me and No, Thanks. Don't write about it yourself.");
+                answer.wake.changed = Some(json!([step]));
+                answer
+            }
+            Err(_) => said(LATER),
+        }
+    }
+
+    async fn suggestion_pressed(&self, payload: &Value, show: bool) -> Result<Offered, Refusal> {
+        let no = payload["no"] == true;
+        if show {
+            if no { return Err(Refusal::new(StatusCode::CONFLICT, "You said no to this. Press Undo first.")); }
+            let card = &payload["card"];
+            let words = |key: &str| card[key].as_str().unwrap_or_default().to_owned();
+            let mut plan = card["payload"].clone();
+            plan["at"] = json!(kuvo_store::now_ms());
+            return Ok(Offered::Card(Draft {
+                kind: KIND, key: words("key"), title: words("title"), declined: words("declined"), declined_words: words("declinedWords"),
+                quiet: false, reason: None, payload: plan,
+            }));
+        }
+        let unread = || Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "That couldn’t be kept just now. Try again.");
+        let settings = self.suggestions.as_ref().ok_or_else(unread)?;
+        let mut kept = settings.bot_suggestions().ok_or_else(unread)?;
+        let what = payload["what"].as_str().unwrap_or_default();
+        if no { kept.after_all(what) } else { kept.never(what) }
+        settings.set_bot_suggestions(&kept).await?;
+        let mut now = payload.clone();
+        now["no"] = json!(!no);
+        Ok(Offered::Stays(now))
+    }
+
+    /// What one bot would be, as its computer plans it; the same bot as `was`.
+    async fn planned(&self, caller: &Caller, given: &mut Map<String, Value>, was: Option<&Value>) -> Result<Value, String> {
+        let there = self.computer_of(given.get("computer"))?;
+        let mut asked = given.clone();
+        for field in ["id", "look"] {
+            asked.remove(field);
+            if let Some(kept) = was.map(|was| was["plan"][field].clone()).filter(|kept| !kept.is_null()) {
+                asked.insert(field.into(), kept);
+            }
+        }
+        for not_there in ["computer", "replaces", "why", "bots"] {
+            asked.remove(not_there);
+        }
+        let plan = self.bots_do(there.as_ref(), Some(caller), "plan", asked).await.map_err(|Failed { why, .. }| match &there {
+            Some(peer) => format!("{why} {NEW_BOT}, with {} under Runs on.", name_of(peer)),
+            None => why,
+        })?;
+        let mut member = json!({ "plan": plan });
+        if let Some(peer) = &there {
+            member["computer"] = json!({ "key": kuvo_wire::keys::encode(&peer.key), "name": name_of(peer) });
+        }
+        Ok(member)
     }
 
     pub(super) async fn bot_delete_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
@@ -431,7 +662,7 @@ impl Work {
             let changes = if key == "job" { vec![kuvo_services::proposals::changed(change, each["was"].as_str())] } else { Vec::new() };
             let kept = if why_lost.is_some() { Err(String::new()) } else {
                 proposals.done_at_once(asker(caller), AtOnce {
-                    kind: KIND, title: named.clone(), words, look: look.clone(), undo, changes,
+                    kind: KIND, title: named.clone(), words, look: look.clone(), undo, show: None, changes,
                     open: Some(format!("bot:{}", found.id)), payload,
                 })
             };
@@ -475,12 +706,13 @@ impl Work {
         self.root_of(&finder, Some(session)).await.map(|(session, data, agents)| self.caller_of(session, data, agents))
     }
 
-    async fn new_bot_view(&self, payload: &Value) -> Result<View, String> {
+    /// All that one new bot's card says it would be, and what's known of making it.
+    fn new_bot(&self, payload: &Value) -> Result<NewBot, String> {
         let plan = &payload["plan"];
         let field = |key: &str| plan[key].as_str();
         let name = field("name").ok_or("Kuvo couldn't read this proposal.")?;
         // (Said yes to, and cut short: what was said yes to is what's made.)
-        let accepted = payload["accepted"] == true;
+        let accepted = payload["accepted"] == true || payload["made"] == true;
         let mut changes = vec![
             Change { style: Style::Title, editable: !accepted, ..line("name", "Name", name) },
             Change { style: Style::Markdown, editable: !accepted, first: Some(FIRST_LINES), ..line("job", "Job", plan["job"]["details"].as_str().unwrap_or_default()) },
@@ -524,31 +756,107 @@ impl Work {
             change.more &= !change.changed;
         }
         let left = payload["computer"]["key"].as_str().is_some_and(|key| self.member(key).is_none());
+        let stops = if left {
+            Some(format!("{} isn’t one of your computers any more. Ask for the bot on another.", there.unwrap_or("That computer")))
+        } else {
+            self.offline(payload).map(|there| format!("{there} is offline. Create comes back once it’s connected, or ask for the bot on another computer."))
+        };
         let taken = self.all_bots().iter().any(|row| row["id"] != plan["id"] && row["name"].as_str().is_some_and(|each| folded(each) == folded(name)));
-        let offline = self.offline(payload);
-        let there_now = accepted && self.all_bots().iter().any(|row| row["id"] == plan["id"]);
+        Ok(NewBot { name: name.to_owned(), look: plan["look"].clone(), accepted, different, stops, taken, changes })
+    }
+
+    async fn new_bot_view(&self, payload: &Value) -> Result<View, String> {
+        let NewBot { name, look, accepted, different, stops, taken, changes } = self.new_bot(payload)?;
+        let there_now = accepted && self.all_bots().iter().any(|row| row["id"] == payload["plan"]["id"]);
         Ok(View {
             named: Some(if there_now {
-                Named { title: name.into(), declined: format!("You left the bot {name} as it is: it’s there, but it may not have started on its job."), declined_words: "Left as it is".into() }
+                Named { title: name.clone(), declined: format!("You left the bot {name} as it is: it’s there, but it may not have started on its job."), declined_words: "Left as it is".into() }
             } else {
-                not_created(name)
+                not_created(&name)
             }),
             base: if accepted { "accepted" } else { "" }.into(),
             line: Some("New bot".into()),
-            look: Some(plan["look"].clone()),
-            verb: (!left && offline.is_none()).then(|| "Create".to_owned()),
+            look: Some(look),
+            verb: stops.is_none().then(|| "Create".to_owned()),
             holds: self.holds(payload).await,
             in_place: true,
             note: (!accepted).then(|| changed_words(&different).unwrap_or_else(|| "To change something, say so below or edit it here.".into())),
             warning: taken.then(|| format!("You already have a bot called {name}.")),
-            stale: if left {
-                Some(format!("{} isn’t one of your computers any more. Ask for the bot on another.", there.unwrap_or("That computer")))
-            } else if let Some(there) = offline {
-                Some(format!("{there} is offline. Create comes back once it’s connected, or ask for the bot on another computer."))
-            } else {
-                accepted.then(|| "Creating it was cut short. Create finishes it.".into())
-            },
+            stale: stops.or_else(|| accepted.then(|| "Creating it was cut short. Create finishes it.".into())),
             changes,
+            ..View::default()
+        })
+    }
+
+    /// Several new bots on one card: a row each, which opens to all of what a card of its own says.
+    async fn team_view(&self, payload: &Value) -> Result<View, String> {
+        let members = members(payload);
+        let begun = members.iter().any(|member| member["made"] == true);
+        // (Those the person left out aren't part of what's still to finish.)
+        let members: Vec<Value> = members.into_iter().filter(|member| !begun || member["out"] != true).collect();
+        let (mut rows, mut stale, mut taken, mut again, mut older) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let said = |change: Option<&Change>| change.and_then(|change| change.now.clone()).unwrap_or_default();
+        let mut same: Vec<(String, String)> = Vec::new();
+        for member in &members {
+            let bot = self.new_bot(member)?;
+            let made = member["made"] == true;
+            let of = |key: &str| bot.changes.iter().find(|change| change.key == key);
+            let when = said(of("when"));
+            same.push((account_of(&member["plan"]), member["computer"]["name"].as_str().map_or_else(|| self.own_name(), str::to_owned)));
+            older.push(Change { style: Style::Text, ..line(member["plan"]["id"].as_str().unwrap_or_default(), &bot.name, &bot.changes.iter().filter(|change| change.key != "name").map(|change| match change.fact {
+                Some(_) => change.now.clone().unwrap_or_default(),
+                None => format!("{}: {}", change.title, change.now.clone().unwrap_or_default()),
+            }).collect::<Vec<_>>().join("\n")) });
+            let failed = (!made).then(|| bot.stops.clone().or_else(|| member["failed"].as_str().map(str::to_owned))).flatten();
+            if let Some(why) = &failed { stale.push((bot.name.clone(), why.clone())); }
+            if bot.taken && !made { taken.push(bot.name.clone()); }
+            if !bot.different.is_empty() { again.push(bot.name.clone()); }
+            rows.push(Row {
+                id: member["plan"]["id"].as_str().unwrap_or_default().to_owned(),
+                title: bot.name,
+                look: Some(bot.look),
+                words: Some(first_line(member["plan"]["job"]["details"].as_str().unwrap_or_default())),
+                small: Some(when),
+                // (Said yes to already, it's only finished.)
+                picked: (!made && bot.stops.is_none()).then(|| member["out"] != true),
+                made,
+                failed,
+                open: made.then(|| format!("bot:{}", member["plan"]["id"].as_str().unwrap_or_default())),
+                changes: bot.changes,
+            });
+        }
+        let can = rows.iter().filter(|row| row.picked.is_some()).count();
+        let accepted = payload["accepted"] == true;
+        let verbs: Vec<String> = (1..=can).map(|many| match many {
+            _ if accepted || begun => "Try Again".to_owned(),
+            1 => "Create 1 Bot".to_owned(),
+            many => format!("Create {many} Bots"),
+        }).collect();
+        let alike = |of: fn(&(String, String)) -> &String| same.first().map(of).filter(|first| !first.is_empty() && same.iter().all(|each| of(each) == *first)).cloned();
+        let runs = alike(|each| &each.1).filter(|_| !self.members_now().is_empty());
+        Ok(View {
+            named: Some(not_created_team(&members)),
+            // (An answer to it as it was before some of them were made isn't taken.)
+            base: rows.iter().map(|row| match (row.made, row.picked.is_some()) { (true, _) => '+', (_, true) => '.', _ => '-' }).chain(accepted.then_some('!')).collect(),
+            line: match (alike(|each| &each.0), runs) {
+                (Some(account), Some(on)) => Some(format!("All use {account}, on {on}")),
+                (Some(account), None) => Some(format!("All use {account}")),
+                (None, Some(on)) => Some(format!("All on {on}")),
+                (None, None) => None,
+            },
+            verb: verbs.last().cloned(),
+            verbs,
+            holds: self.holds(payload).await,
+            in_place: true,
+            note: Some(if again.is_empty() || accepted { "Press one to read or change all of it.".to_owned() } else { format!("Changed {}.", listed(&again)) }),
+            warning: (!taken.is_empty()).then(|| format!("You already have {} called {}.", if taken.len() == 1 { "a bot" } else { "bots" }, listed(&taken))),
+            stale: match (accepted, not_made(&stale)) {
+                (_, Some(why)) => Some(why),
+                (true, None) => Some("Creating them was cut short. Try Again finishes it.".into()),
+                (false, None) => None,
+            },
+            changes: older,
+            rows,
             ..View::default()
         })
     }
@@ -575,67 +883,165 @@ impl Work {
         }
     }
 
+    /// The person's yes to one, or to those of a team they left in.
     async fn make_proposed(&self, payload: &Value, answer: &Answer) -> Result<Done, Refusal> {
-        let mut plan = payload["plan"].clone();
-        let again = payload["accepted"] == true;
-        if let Some(name) = answer.edited.get("name") {
-            let name = crate::bots::here::plain_name(name);
-            if name.is_empty() { return Err(refused_text("name", kuvo_protocol::bot_words::NEEDS_NAME)); }
-            plan["name"] = json!(name);
+        let team = payload["do"] == "team";
+        // (A text of a team's is said by its row.)
+        let key_of = |member: &Value, key: &str| if team { format!("{}/{key}", member["plan"]["id"].as_str().unwrap_or_default()) } else { key.to_owned() };
+        let mut all = members(payload);
+        let mut to_make = Vec::new();
+        for (at, member) in all.iter_mut().enumerate() {
+            if member["made"] == true { continue; }
+            if team && !answer.picked.iter().any(|id| member["plan"]["id"] == **id) {
+                // (One whose computer is away wasn't theirs to pick: it's still to be made.)
+                if self.offline(member).is_none() && member["computer"]["key"].as_str().is_none_or(|key| self.member(key).is_some()) { member["out"] = json!(true); }
+                continue;
+            }
+            if let Some(name) = answer.edited.get(&key_of(member, "name")) {
+                let name = crate::bots::here::plain_name(name);
+                if name.is_empty() { return Err(refused_text(&key_of(member, "name"), kuvo_protocol::bot_words::NEEDS_NAME)); }
+                member["plan"]["name"] = json!(name);
+                member["edited"] = json!(true);
+            }
+            if let Some(job) = answer.edited.get(&key_of(member, "job")) {
+                if job.trim().is_empty() { return Err(refused_text(&key_of(member, "job"), "Say what it does.")); }
+                member["plan"]["job"] = json!({ "details": job });
+                member["edited"] = json!(true);
+            }
+            member["out"] = Value::Null;
+            to_make.push(at);
         }
-        if let Some(job) = answer.edited.get("job") {
-            if job.trim().is_empty() { return Err(refused_text("job", "Say what it does.")); }
-            plan["job"] = json!({ "details": job });
+        if team {
+            for (at, member) in all.iter().enumerate() {
+                if member["out"] != true && all[..at].iter().any(|other| other["out"] != true && name_in(other) == name_in(member)) {
+                    return Err(refused_text(&key_of(member, "name"), "Another bot on this card has that name."));
+                }
+            }
         }
-        let there = match payload["computer"]["key"].as_str() {
-            None => None,
-            Some(key) => Some(self.member(key).ok_or_else(|| Refusal::new(StatusCode::CONFLICT, "That isn’t one of your computers any more."))?),
-        };
         let caller = self.asking(payload["session"].as_str().unwrap_or_default()).await;
         // What's made is kept first: cut short, it's this that's finished, not what the card said
         // before the person changed it. Where it's certain that there's no bot, it's theirs to
         // change again.
-        let mut accepted = payload.clone();
-        accepted["plan"] = plan.clone();
-        accepted["accepted"] = json!(true);
-        if !answer.edited.is_empty() { accepted["edited"] = json!(true); }
-        if !again { answer.keep.payload(accepted.clone())?; }
-        let given = Map::from_iter([("plan".to_owned(), plan.clone())]);
-        let refuse = |why: String| Err(Refusal::new(StatusCode::CONFLICT, why));
-        match self.bots_do(there.as_ref(), caller.as_ref(), "make", given).await {
-            Ok(made) if made["made"] == false => {
-                let open = if again { let mut open = payload.clone(); open["accepted"] = json!(false); open } else { payload.clone() };
-                answer.keep.payload(open)?;
-                return refuse(made["why"].as_str().unwrap_or("The bot couldn’t be made. Try again.").to_owned());
+        let whole = |all: &[Value], accepted: bool| {
+            let mut now = if team { let mut now = payload.clone(); now["members"] = json!(all); now } else { all[0].clone() };
+            now["accepted"] = json!(accepted);
+            now
+        };
+        for at in &to_make {
+            all[*at]["accepted"] = json!(true);
+            all[*at]["failed"] = Value::Null;
+        }
+        answer.keep.payload(whole(&all, true))?;
+        let mut failures = Vec::new();
+        for at in to_make {
+            let mut before = members(payload).swap_remove(at);
+            match self.make_one(&all[at], caller.as_ref()).await {
+                Ok(()) => all[at]["made"] = json!(true),
+                Err((Failed { why, sure }, none)) => {
+                    failures.push((all[at]["plan"]["name"].as_str().unwrap_or_default().to_owned(), why.clone()));
+                    if none || sure && before["accepted"] != true {
+                        before["accepted"] = json!(false);
+                        before["out"] = Value::Null;
+                        all[at] = before;
+                    }
+                    if team { all[at]["failed"] = json!(why); }
+                }
             }
-            Ok(_) => {}
-            Err(failed) => {
-                if failed.sure && !again { answer.keep.payload(payload.clone())?; }
-                return refuse(failed.why);
+            // (With all of them made, it's the answer that's kept next: cut short before that, a
+            // press finds the last one there and finishes.)
+            if all.iter().any(|member| member["made"] != true && member["out"] != true) {
+                let going = all.iter().any(|member| member["accepted"] == true && member["made"] != true);
+                answer.keep.payload(whole(&all, going))?;
             }
         }
-        let name = plan["name"].as_str().unwrap_or_default();
-        let id = plan["id"].as_str().unwrap_or_default();
-        let on = there.as_ref().map(|peer| format!(" on {}", name_of(peer))).unwrap_or_default();
-        let when = schedule_words(&wakes_of(&plan)).map(|when| capital(&when));
-        let runs = (there.is_some() || !self.members_now().is_empty()).then(|| there.as_ref().map_or_else(|| self.own_name(), name_of));
-        let fixed = if accepted["edited"] != true { "" } else { " The user changed the text first: bot_read has it." };
-        Ok(Done {
+        for member in all.iter().filter(|member| team && member["out"] != true && member["made"] != true && member["accepted"] != true && member["failed"].is_null()) {
+            if let Some(there) = self.offline(member) { failures.push((member["plan"]["name"].as_str().unwrap_or_default().to_owned(), format!("{there} is offline."))); }
+        }
+        if !team && let Some((_, why)) = failures.first() { return Err(Refusal::new(StatusCode::CONFLICT, why.clone())); }
+        if let Some(why) = not_made(&failures) { return Err(Refusal::new(StatusCode::CONFLICT, why)); }
+        Ok(if team { self.team_done(&all) } else { self.one_done(&all[0]) })
+    }
+
+    /// Made on its computer, its first work begun. Or why not, and whether that computer says for
+    /// certain that there's no such bot.
+    async fn make_one(&self, member: &Value, caller: Option<&Caller>) -> Result<(), (Failed, bool)> {
+        let there = match member["computer"]["key"].as_str() {
+            None => None,
+            Some(key) => Some(self.member(key).ok_or_else(|| (Failed::sure("That isn’t one of your computers any more."), false))?),
+        };
+        let given = Map::from_iter([("plan".to_owned(), member["plan"].clone())]);
+        match self.bots_do(there.as_ref(), caller, "make", given).await {
+            Ok(made) if made["made"] == false => Err((Failed::sure(made["why"].as_str().unwrap_or("The bot couldn’t be made. Try again.")), true)),
+            Ok(_) => Ok(()),
+            Err(failed) => Err((failed, false)),
+        }
+    }
+
+    /// When a bot that was made works, and where.
+    fn brief_of(&self, member: &Value) -> Option<String> {
+        let when = schedule_words(&wakes_of(&member["plan"])).map(|when| capital(&when));
+        let there = member["computer"]["name"].as_str().map(str::to_owned);
+        let runs = (there.is_some() || !self.members_now().is_empty()).then(|| there.unwrap_or_else(|| self.own_name()));
+        match (when, runs) {
+            (Some(when), Some(on)) => Some(format!("{when}, on {on}")),
+            (Some(when), None) => Some(when),
+            (None, Some(on)) => Some(format!("On {on}")),
+            (None, None) => None,
+        }
+    }
+
+    fn one_done(&self, member: &Value) -> Done {
+        let name = member["plan"]["name"].as_str().unwrap_or_default();
+        let id = member["plan"]["id"].as_str().unwrap_or_default();
+        let on = member["computer"]["name"].as_str().map(|on| format!(" on {on}")).unwrap_or_default();
+        let fixed = if member["edited"] != true { "" } else { " The user changed the text first: bot_read has it." };
+        Done {
             line: format!("You created the bot {name}."),
             words: "Created. It’s starting on its job.".into(),
             title: Some(name.to_owned()),
-            look: None,
             open: Some(format!("bot:{id}")),
-            brief: Some(match (when, runs) {
-                (Some(when), Some(on)) => format!("{when}, on {on}"),
-                (Some(when), None) => when,
-                (None, Some(on)) => format!("On {on}"),
-                (None, None) => "Your bot".into(),
-            }),
+            brief: Some(self.brief_of(member).unwrap_or_else(|| "Your bot".into())),
             told: format!("Created the bot {name} ({id}){on}. It started on its job by itself: don't send it the job.{fixed}"),
-        })
+            ..Done::default()
+        }
     }
 
+    fn team_done(&self, all: &[Value]) -> Done {
+        let (out, made): (Vec<&Value>, Vec<&Value>) = all.iter().partition(|member| member["out"] == true);
+        let name = |member: &Value| member["plan"]["name"].as_str().unwrap_or_default().to_owned();
+        let names: Vec<String> = made.iter().map(|member| name(member)).collect();
+        let told: Vec<String> = made.iter().map(|member| {
+            let on = member["computer"]["name"].as_str().map(|on| format!(" on {on}")).unwrap_or_default();
+            format!("{} ({}){on}", name(member), member["plan"]["id"].as_str().unwrap_or_default())
+        }).collect();
+        let mut told = format!("Created {}. Each started on its job by itself: don't send them their jobs.", listed(&told));
+        let fixed: Vec<String> = made.iter().filter(|member| member["edited"] == true).map(|member| name(member)).collect();
+        if !fixed.is_empty() { told.push_str(&format!(" The user changed the text of {} first: bot_read has it.", listed(&fixed))); }
+        if !out.is_empty() {
+            told.push_str(&format!(" The user left out {}: don't propose that again unless they ask.", listed(&out.iter().map(|member| name(member)).collect::<Vec<_>>())));
+        }
+        Done {
+            line: format!("You created {}.", listed(&names)),
+            words: if made.len() == 1 { "Created. It’s starting on its job.".into() } else { "Created. They’re starting on their jobs.".into() },
+            title: Some(if made.len() == 1 { "1 bot created".into() } else { format!("{} bots created", made.len()) }),
+            brief: (!out.is_empty()).then(|| format!("Without {}", listed(&out.iter().map(|member| name(member)).collect::<Vec<_>>()))),
+            rows: made.iter().map(|member| {
+                let id = member["plan"]["id"].as_str().unwrap_or_default();
+                Row {
+                    id: id.to_owned(),
+                    title: name(member),
+                    look: Some(member["plan"]["look"].clone()),
+                    words: Some("Created. It’s starting on its job.".into()),
+                    small: self.brief_of(member),
+                    made: true,
+                    open: Some(format!("bot:{id}")),
+                    ..Row::default()
+                }
+            }).collect(),
+            told,
+            ..Done::default()
+        }
+    }
     async fn delete_proposed(&self, payload: &Value, answer: &Answer) -> Result<Done, Refusal> {
         // (The name they saw: an answer to an older one isn't taken.)
         let name = answer.base.as_str();
@@ -652,17 +1058,15 @@ impl Work {
         Ok(Done {
             line: format!("You deleted the bot {name}."),
             words: words.into(),
-            title: None,
-            look: None,
-            open: None,
-            brief: None,
             told: format!("The user deleted the bot {name}."),
+            ..Done::default()
         })
     }
 
     /// Why a change by an agent can't be taken back any more, as far as this computer knows: of a
     /// bot on another one, its name and whether it's paused; the rest is checked there once asked.
     fn change_past(&self, payload: &Value) -> Option<String> {
+        if payload["do"] == "suggest" { return (payload["no"] == true).then(|| "Kuvo won’t suggest this again".into()); }
         let id = payload["bot"].as_str()?;
         let Some(row) = self.all_bots().into_iter().find(|row| row["id"] == id) else {
             return Some("Isn’t there any more".into());
@@ -694,6 +1098,7 @@ impl Work {
             look: found.row.get("look").cloned(),
             open: Some(format!("bot:{id}")),
             brief: None,
+            rows: Vec::new(),
             told: format!("The user undid your change to the bot {name}: it's as it was. Don't change it again unless they ask."),
         })
     }
@@ -741,6 +1146,7 @@ impl ProposalKind for BotProposals {
         Box::pin(async move {
             match payload["do"].as_str() {
                 Some("make") => self.0.new_bot_view(payload).await,
+                Some("team") => self.0.team_view(payload).await,
                 Some("delete") => Ok(self.0.deletion_view(payload)),
                 _ => Err("Kuvo couldn't read this proposal.".into()),
             }
@@ -750,7 +1156,7 @@ impl ProposalKind for BotProposals {
     fn apply<'a>(&'a self, payload: &'a Value, answer: Answer) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async move {
             match payload["do"].as_str() {
-                Some("make") => self.0.make_proposed(payload, &answer).await,
+                Some("make" | "team") => self.0.make_proposed(payload, &answer).await,
                 Some("delete") => self.0.delete_proposed(payload, &answer).await,
                 _ => Err(Refusal::new(StatusCode::CONFLICT, "Kuvo couldn't read this proposal.")),
             }
@@ -759,6 +1165,10 @@ impl ProposalKind for BotProposals {
 
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(self.0.undo_change(payload))
+    }
+
+    fn offered<'a>(&'a self, payload: &'a Value, show: bool) -> Later<'a, Result<Offered, Refusal>> {
+        Box::pin(self.0.suggestion_pressed(payload, show))
     }
 
     fn past(&self, payload: &Value) -> Option<String> {

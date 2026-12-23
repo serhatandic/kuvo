@@ -16,6 +16,10 @@ For a ready-made bot, pick a suggestion or click **Browse Marketplace** beside *
 
 Choose the model, personality and computer, then click **Create Bot**.
 
+For work that needs several bots, ask for a team. They come on one card: untick the ones you don't want, click one to read or change it, then create the rest together.
+
+When you ask an agent for something a bot could do by itself, a line under its answer may offer one, at most once a week. After **No, Thanks**, it isn't suggested again. To turn this off, open **Settings**, pick a computer, then **Agents › Conversations**, and turn off **Suggest bots**. It counts for all your computers.
+
 ## Change or delete a bot
 
 Ask Chief, or any other agent, for another name, job, personality or model, or to pause a bot. It's done at once, and a line in the chat says each change, with its own **Undo**. Deleting a bot always asks you first, on a card. You can do all of it on the bot's page too: click **Bot Settings** in its chat.

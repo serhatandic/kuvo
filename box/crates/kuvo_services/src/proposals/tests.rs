@@ -42,8 +42,18 @@ impl ProposalKind for Shelf {
                 return Err(Refusal::new(StatusCode::CONFLICT, why));
             }
             *self.note.lock().unwrap() = text.to_owned();
-            Ok(Done { line: "You saved the note.".into(), words: "Saved.".into(), title: None, look: None, open: None, brief: None, told: "Saved.".into() })
+            Ok(Done { line: "You saved the note.".into(), words: "Saved.".into(), told: "Saved.".into(), ..Done::default() })
         })
+    }
+
+    fn offered<'a>(&'a self, payload: &'a Value, show: bool) -> Later<'a, Result<Offered, Refusal>> {
+        Box::pin(async move {
+            Ok(if show { Offered::Card(Desk::draft("Milk")) } else { Offered::Stays(json!({ "no": payload["no"] != true })) })
+        })
+    }
+
+    fn past(&self, payload: &Value) -> Option<String> {
+        (payload["no"] == true).then(|| "Not again".into())
     }
 
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
@@ -52,7 +62,7 @@ impl ProposalKind for Shelf {
                 return Err(Refusal::new(StatusCode::CONFLICT, why));
             }
             *self.note.lock().unwrap() = payload["was"].as_str().unwrap().to_owned();
-            Ok(Done { line: "You undid the note.".into(), words: "Undone.".into(), title: None, look: None, open: None, brief: None, told: "Undone.".into() })
+            Ok(Done { line: "You undid the note.".into(), words: "Undone.".into(), told: "Undone.".into(), ..Done::default() })
         })
     }
 }
@@ -330,6 +340,7 @@ async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
         words: "Changed.".into(),
         look: None,
         undo: "Undo",
+        show: None,
         changes: Vec::new(),
         open: None,
         payload: json!({ "was": "old" }),
@@ -349,9 +360,37 @@ async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
 
     // It goes with its conversation.
     desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
-        kind: "note", title: "The note".into(), words: "Changed.".into(), look: None, undo: "Undo", changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
+        kind: "note", title: "The note".into(), words: "Changed.".into(), look: None, undo: "Undo", show: None, changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
     }).unwrap();
     assert_eq!(desk.proposals.undos().len(), 1);
     desk.proposals.forget_session("ses_a");
     assert!(desk.proposals.undos().is_empty());
+}
+
+/// What's only offered is a line: a no to it is said there and can be taken back, and it's asked on
+/// a card once the person wants to see it.
+#[tokio::test]
+async fn an_offer_waits_for_no_answer_and_opens_a_card_once_its_wanted() {
+    let desk = Desk::new();
+    let offered = desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
+        kind: "note", title: "A note".into(), words: "It could help.".into(), look: None, undo: "No, Thanks", show: Some("Show Me"), changes: Vec::new(), open: None, payload: json!({}),
+    }).unwrap();
+    assert_eq!((&offered["undo"], &offered["show"]), (&json!("No, Thanks"), &json!("Show Me")));
+    let id = offered["id"].as_str().unwrap();
+    assert!(desk.cards().await.is_empty());
+    let says = || desk.proposals.takes_back("ses_a");
+    assert_eq!(says(), [json!({ "id": id })]);
+    assert!(desk.proposals.undo("ses_a", id).await.is_ok());
+    assert_eq!(says(), [json!({ "id": id, "past": "Not again", "undo": "Undo" })]);
+    assert!(desk.proposals.undo("ses_a", id).await.is_ok());
+    assert_eq!(says(), [json!({ "id": id })]);
+    assert_eq!(desk.proposals.show("ses_b", id).await.unwrap_err().status(), StatusCode::NOT_FOUND);
+    assert!(desk.proposals.show("ses_a", id).await.is_ok());
+    assert_eq!(desk.cards().await.len(), 1);
+    assert!(says().is_empty(), "its line has nothing left to press");
+    // What was done at once can't be put on a card.
+    let done = desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
+        kind: "note", title: "The note".into(), words: "Changed.".into(), look: None, undo: "Undo", show: None, changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
+    }).unwrap();
+    assert!(desk.proposals.show("ses_a", done["id"].as_str().unwrap()).await.is_err());
 }

@@ -23,6 +23,7 @@ const PARTS: &[&str] = &[
     "notifications",
     "pauseCaps",
     kuvo_setup::activity_card::UNIT,
+    kuvo_setup::bot_suggestions::UNIT,
     kuvo_setup::ring_pins::UNIT,
 ];
 const LAYOUT: &[&str] = &[
@@ -173,6 +174,9 @@ fn checked(name: &str, value: &Value) -> Option<Value> {
     }
     if name == kuvo_setup::activity_card::UNIT {
         return kuvo_setup::activity_card::checked(value);
+    }
+    if name == kuvo_setup::bot_suggestions::UNIT {
+        return kuvo_setup::bot_suggestions::checked(value);
     }
     if name == kuvo_setup::ring_pins::UNIT {
         return kuvo_setup::ring_pins::checked(value);
@@ -405,6 +409,27 @@ impl Service {
             *self.pending_card.lock().expect("pending card") = Some(value);
         }
         Ok(())
+    }
+    /// Whether bots may be suggested, and what's kept of those that were. None while that can't be
+    /// read.
+    pub fn bot_suggestions(&self) -> Option<kuvo_setup::bot_suggestions::Suggestions> {
+        let settings = self.read(self.shared().as_ref()).ok()?;
+        match settings.units.get(kuvo_setup::bot_suggestions::UNIT) {
+            Some(unit) => serde_json::from_value(unit.value.clone()).ok(),
+            None => Some(Default::default()),
+        }
+    }
+
+    /// Keeps that for all their computers. Whether it's so already: false while it's on its way to
+    /// the main computer.
+    pub async fn set_bot_suggestions(&self, now: &kuvo_setup::bot_suggestions::Suggestions) -> Result<bool, Refusal> {
+        let value = json!(now);
+        if self.shared().is_none() {
+            self.route(Some(json!({ kuvo_setup::bot_suggestions::UNIT: value })), false).await?;
+            return Ok(true);
+        }
+        let (status, _) = self.setup.edit_usage_unit(kuvo_setup::bot_suggestions::UNIT, value, None).await?;
+        Ok(status == 200)
     }
     /// Only accepted preferences drive archival, never an optimistic proposal.
     pub fn auto_archive(&self) -> (Option<u64>, bool) {

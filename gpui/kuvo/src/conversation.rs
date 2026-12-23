@@ -213,7 +213,7 @@ pub struct ConversationView {
     reopening: Option<String>,
     reopen_failed: Rc<HashMap<String, String>>,
     /// What its agents did at once that can be taken back, as its box says it.
-    undos: Rc<HashMap<String, Option<String>>>,
+    undos: Rc<HashMap<String, kuvo_box::asks::TakesBack>>,
     made_bots: Rc<HashMap<String, Option<kuvo_box::bots::First>>>,
     /// Why what it asks couldn't be read (what was shown stays meanwhile).
     asks_failed: Option<String>,
@@ -1668,7 +1668,7 @@ impl ConversationView {
     pub fn take_asks(&mut self, asks: Asks, cx: &mut Context<Self>) {
         // (Some couldn't be read: said over the composer, with those that could still there.)
         self.asks_failed = asks.unreadable.clone();
-        self.undos = Rc::new(asks.undos.iter().map(|undo| (undo.id.clone(), undo.past.clone())).collect());
+        self.undos = Rc::new(asks.undos.iter().map(|undo| (undo.id.clone(), undo.clone())).collect());
         self.asks.update(cx, |card, cx| card.take(asks, cx));
         // What came of a proposal gives its place to its card while that's open again.
         for (ix, entry) in self.entries.iter().enumerate() {
@@ -1691,6 +1691,11 @@ impl ConversationView {
     /// Takes back what an agent did at once: its line then says how it is again.
     fn take_back(&mut self, id: &str, cx: &mut Context<Self>) {
         self.answer_record(id, kuvo_box::asks::Answer::undo(), cx);
+    }
+
+    /// Puts what an agent offered on a card, over the message box.
+    fn see_offer(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.answer_record(id, kuvo_box::asks::Answer::show(), cx);
     }
 
     fn answer_record(&mut self, id: &str, answer: kuvo_box::asks::Answer, cx: &mut Context<Self>) {
@@ -3074,6 +3079,10 @@ impl Render for ConversationView {
                         undo: Rc::new({
                             let view = list_view.downgrade();
                             move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.take_back(id, cx)).ok(); }
+                        }),
+                        see: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.see_offer(id, cx)).ok(); }
                         }),
                         show: Rc::new({
                             let view = list_view.downgrade();

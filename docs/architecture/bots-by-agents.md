@@ -44,6 +44,21 @@ and Chief's agent proposes the bot on a card, as anywhere else. The box says who
 offline, updating or older, while nobody is signed in there, or while its account is used up and
 another account has room. With no Chief it's a session too. What isn't known yet is `looking`, never a guess.
 
+**A team is one card.** `bot_propose` takes several `bots`, kept as `members` of one proposal, each with
+its own plan, id and look, and shown as a row each. The person may leave some out (`out`). Create makes
+them one after another and keeps after each what came of it (`made`, or why it `failed`), so a stop
+halfway or a computer that didn't answer leaves a card that says which are there, and Try Again makes
+only the others. One of them proposed again alone changes its row and leaves the rest. A team of one
+is an ordinary card.
+
+**A suggestion is one line.** `bot_propose` with `suggest` puts no card up: its step carries an offer
+(`AtOnce::show`) with Show Me and No, Thanks, and Show Me proposes the bot as it was planned. The
+box decides whether it's shown: once in seven days, never while it's switched off (a computer's Settings › Agents ›
+Conversations), and never for what the person said no to, which the agent is told before it may ask about
+something new. That's kept with the setup's display settings (`botSuggestions`,
+`kuvo_setup::bot_suggestions`), so all their computers count together, and with the main computer away
+nothing is shown.
+
 **Changes happen at once, with Undo.** What it was is kept in `run/proposals/und_*.json`, and the
 agent's step offers Undo, a line and an Undo for each field, so one goes back without the others. A line
 says itself when something changed that field since (`ProposalKind::past`). What it was, the change, and what it is now are read and written in the bot's

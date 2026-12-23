@@ -1558,7 +1558,7 @@
     },
     "POST kuvo/sessions/:id/asks/:ask": {
       "area": "sessions",
-      "description": "Answer one ask live where the session runs. For an integration, send `answer` (accept, decline or cancel) and, when accepting a form, typed `answers` by field key. For a proposal, send `answer` (once or reject) with the `version` its card said, and texts the person changed as `edited` by key; `field` on a refusal is the text it's about. `answer: again` opens one that was turned down; `answer: undo` takes back what an agent did at once, by the ID its step carries (`changed`)."
+      "description": "Answer one ask live where the session runs. For an integration, send `answer` (accept, decline or cancel) and, when accepting a form, typed `answers` by field key. For a proposal, send `answer` (once or reject) with the `version` its card said, texts the person changed as `edited` by key (`<row id>/<key>` for a row's), and the ids of the rows they left in as `picked` (all, without it); `field` on a refusal is the text it's about. `answer: again` opens one that was turned down; `answer: undo` takes back what an agent did at once, or says no to what it offered, by the ID its step carries (`changed`); `answer: show` puts that offer on a card."
     },
     "GET kuvo/sessions/:id/mentions": {
       "area": "sessions",

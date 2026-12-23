@@ -803,7 +803,13 @@ for details; `changed`, different from what the card said before: mark it until 
 `now` what it's told then: show them all before Create. The bot it made (`open`: `bot:<id>`) says in
 `kuvo/bots` how its first work goes (`first: {state, words, result?}`, `state` being `working`, `done` or
 `stopped`): show that on the answered card in place of `words`. Create may be pressed again after a lost answer: it's the same bot, as it was accepted the
-first time, so nothing on that card is `editable`. A client that doesn't know `proposal` shows the card's title and message, and
+first time, so nothing on that card is `editable`.
+Several things proposed together have `rows` (`{id, title, look?, words?, small?, picked?, made?, failed?,
+open?, changes?}`): draw those and not `changes`, which say the same to read for a client from before them.
+A row with `picked` can be left out, and `accepts` has the yes's words for one of them, for two and so on.
+Opened, a row shows its own `changes`. Answer with the ids left in as `picked` (all of them without it) and a
+row's changed text as `<id>/<key>`. When only some could be made, the card stays: those are `made`, with
+`open`, the others say why (`failed`), and the yes tries only them. The kept record has `rows` too. A client that doesn't know `proposal` shows the card's title and message, and
 dismissing it means not now.
 A project, a limit reset, a Vault request answered after its agent went on and a question that was
 skipped leave the same record, with no `changes`: draw one as a line with its title and `words`. `open`
@@ -826,6 +832,9 @@ asks say in `undos` (`{id, past?}`) which can still be taken back, for a month: 
 of `words`, without the button. A 409 says why it can't be undone and a 404 that it's undone or gone.
 Once undone, the conversation carries an answered card with the same `id` and `undone`: its `words` then
 stand where the change was said, and it isn't drawn a second time.
+One with `show` was only offered (a bot an agent suggests): nothing was done. `show` offers
+`{answer:"show"}`, which puts it on a card, and `undo` is the no. After a no its entry in `undos` has
+`past` and `undo` together: `undo` then takes the no back.
 If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
 Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys

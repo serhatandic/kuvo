@@ -924,7 +924,7 @@ impl AskCard {
         }
         if modifiers.modified() { return; }
         if key == "escape" {
-            self.fold(cx);
+            if !self.row_closed(cx) { self.fold(cx); }
             cx.stop_propagation();
             return;
         }

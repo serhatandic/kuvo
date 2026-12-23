@@ -35,6 +35,10 @@ pub enum Proposal {
     BotCutShort,
     /// A bot to delete.
     BotDelete,
+    /// Three bots at once.
+    BotTeam,
+    /// The same, once one of them couldn't be made.
+    BotTeamPart,
 }
 
 pub const DIGEST: &str = "Read what was merged in storefront, api and mobile-app since the last summary, and sum it up in ten lines or fewer. What changed for customers comes first.\nThen fixes, then everything else in one line.\nName who to ask about each change.\nSay so in one line when nothing changed.\nNever comment on or change anything in the repositories.";
@@ -72,6 +76,36 @@ fn bot_card(which: Proposal, base: Value) -> Value {
     card
 }
 
+/// Three new bots on one card; `part`: two of them made.
+fn team_card(part: bool, base: Value) -> Value {
+    let failed = "Dependency Watch couldn’t be made: studio-mini didn’t answer.";
+    let bots = [
+        ("bot_digest", "Digest", json!({ "color": "sky", "shape": "pebble", "face": "calm" }), DIGEST, "Starts now, then every Monday at 09:00", DIGEST_WAKE),
+        ("bot_review", "Review Buddy", json!({ "color": "violet", "shape": "round", "face": "calm" }), "Read each new pull request and draft comments for me to send.\nNever post one yourself.", "Starts now, then weekdays at 08:30", "Look for pull requests opened since yesterday, and draft comments as your job says."),
+        ("bot_deps", "Dependency Watch", json!({ "color": "amber", "shape": "gem", "face": "calm" }), "Find outdated packages worth updating, and say what each update would change for us.", "Starts now, then every Wednesday at 07:00", "Look for packages that have a newer version, as your job says."),
+    ];
+    let rows: Vec<Value> = bots.iter().enumerate().map(|(at, (id, name, look, job, when, wake))| {
+        let made = part && at < 2;
+        let mut row = json!({ "id": id, "title": name, "look": look, "words": job.lines().next(), "small": when, "changes": [
+            { "key": "name", "title": "Name", "style": "title", "now": name, "editable": !made },
+            { "key": "job", "title": "Job", "style": "markdown", "now": job, "editable": !made, "first": 2 },
+            fact("when", "time", when), fact("model", "model:claude-code", "Uses your Claude account with Opus 5.6"), fact("computer", "computer", "Runs on studio-mini"),
+            { "key": "wake:0", "title": "Told each time", "style": "text", "now": wake, "editable": false, "first": 2 },
+        ] });
+        if made { row["made"] = json!(true); row["open"] = json!(format!("bot:{id}")); } else { row["picked"] = json!(true); }
+        if part && !made { row["failed"] = json!("studio-mini didn’t answer."); }
+        row
+    }).collect();
+    let mut card = base;
+    card["proposal"]["kind"] = json!("bot");
+    card["proposal"]["accepts"] = if part { json!(["Try Again"]) } else { json!(["Create 1 Bot", "Create 2 Bots", "Create 3 Bots"]) };
+    card["proposal"]["changes"] = json!(bots.iter().map(|(id, name, _, job, ..)| json!({ "key": id, "title": name, "style": "text", "now": job, "editable": false })).collect::<Vec<_>>());
+    card["proposal"]["rows"] = json!(rows);
+    card["shown"] = json!({ "note": "Press one to read or change all of it." });
+    if part { card["proposal"]["version"] = json!("1.b"); card["proposal"]["note"] = json!(failed); }
+    card
+}
+
 fn field(key: &str, title: &str, style: &str, now: &str) -> Value {
     json!({ "key": key, "title": title, "style": style, "now": now, "editable": true })
 }
@@ -98,6 +132,8 @@ pub fn ask(which: Proposal, session: &str) -> Value {
     let texts = || vec![field("name", "Name", "title", "Release checklist"), field("description", "Used when", "text", USED), field("instructions", "Instructions", "markdown", RELEASE)];
     match which {
         Proposal::Bot | Proposal::BotChanged | Proposal::BotHeld | Proposal::BotCutShort => bot_card(which, base("Digest", "New bot", "Create", vec![])),
+        Proposal::BotTeam => team_card(false, base("3 new bots", "All use your Claude account, on studio-mini", "Create 3 Bots", vec![])),
+        Proposal::BotTeamPart => team_card(true, base("2 of 3 bots created", "All use your Claude account, on studio-mini", "Try Again", vec![])),
         Proposal::New => {
             let mut card = base("Release checklist", "New skill", "Add Skill", texts());
             card["proposal"]["edit"] = json!("Edit Text");
@@ -171,7 +207,7 @@ pub fn ask(which: Proposal, session: &str) -> Value {
 }
 
 /// `ask`'s proposal as its conversation keeps it once it's answered.
-pub fn record(ask: &Value, added: bool, edited: &Value) -> Value {
+pub fn record(ask: &Value, added: bool, edited: &Value, picked: &Value) -> Value {
     let proposal = &ask["proposal"];
     let new = proposal["line"] == "New skill";
     let mut title = ask["title"].clone();
@@ -185,7 +221,16 @@ pub fn record(ask: &Value, added: bool, edited: &Value) -> Value {
     }).collect();
     let mut kept = json!({ "id": ask["id"], "kind": proposal["kind"], "title": title, "line": proposal["line"], "changes": changes });
     if proposal["look"].is_object() { kept["look"] = proposal["look"].clone(); }
-    if added && proposal["kind"] == "bot" {
+    if added && proposal["rows"].is_array() {
+        let made: Vec<Value> = proposal["rows"].as_array().into_iter().flatten().filter(|row| picked.as_array().is_none_or(|picked| row["made"] == true || picked.contains(&row["id"]))).map(|row| {
+            let id = row["id"].as_str().unwrap_or_default();
+            json!({ "id": id, "title": edited.get(format!("{id}/name")).unwrap_or(&row["title"]), "look": row["look"], "words": "Created. It’s starting on its job.", "small": row["small"].as_str().and_then(|when| when.split_once("then ")).map(|(_, when)| when[..1].to_uppercase() + &when[1..]), "made": true, "open": format!("bot:{id}") })
+        }).collect();
+        kept["title"] = json!(format!("{} bots created", made.len()));
+        kept["changes"] = json!([]);
+        kept["words"] = json!("Created. They’re starting on their jobs.");
+        kept["rows"] = json!(made);
+    } else if added && proposal["kind"] == "bot" {
         kept["changes"] = json!([]);
         kept["line"] = json!("Every Monday at 09:00, on studio-mini");
         kept["words"] = json!("Created.");
@@ -210,6 +255,9 @@ impl State {
             self.told(session, Followed::Asks);
             return Some((200, json!({})));
         }
+        if ask == SUGGESTION {
+            return Some(self.suggestion_pressed(session, body["answer"] == "show"));
+        }
         if body["answer"] == "undo" {
             return Some(self.taken_back(session, ask));
         }
@@ -220,7 +268,7 @@ impl State {
             return Some((status, why));
         }
         let card = self.asks.get_mut(session).expect("its asks").remove(at);
-        let kept = record(&card, body["answer"] == "once", &body["edited"]);
+        let kept = record(&card, body["answer"] == "once", &body["edited"], &body["picked"]);
         self.proposals_kept.insert(ask.to_owned(), card);
         let id = self.id("msg");
         let mut message = user(&id, super::now_ms(), "[The user answered]");
@@ -228,6 +276,23 @@ impl State {
         self.messages.entry(session.to_owned()).or_default().push(message);
         self.told(session, Followed::Asks);
         Some((200, json!({})))
+    }
+
+    /// A suggested bot is put on its card, or the person says no to it, or takes that back.
+    fn suggestion_pressed(&mut self, session: &str, show: bool) -> (u16, Value) {
+        let undos = self.undos.entry(session.to_owned()).or_default();
+        let Some(at) = undos.iter().position(|undo| undo["id"] == SUGGESTION) else {
+            return (404, json!({ "message": "It isn’t here any more." }));
+        };
+        if show {
+            undos.remove(at);
+            let card = super::shown::complete(session, 0, ask(Proposal::Bot, session));
+            self.asks.entry(session.to_owned()).or_default().push(card);
+        } else {
+            undos[at] = if undos[at].get("past").is_some() { json!({ "id": SUGGESTION }) } else { json!({ "id": SUGGESTION, "past": "Kuvo won’t suggest this again", "undo": "Undo" }) };
+        }
+        self.told(session, Followed::Asks);
+        (200, json!({}))
     }
 
     /// An agent's change taken back: it's as it was, and its conversation says so.
@@ -268,13 +333,35 @@ pub fn change_lines() -> Vec<Value> {
     ]
 }
 
+const SUGGESTION: &str = "prp_suggest";
+
 impl StandIn {
+    /// `session` as a chat whose agent answered, and suggests a bot in a line under that.
+    pub fn suggested_bot(&self, session: &str, now: f64) {
+        let line = json!({
+            "id": SUGGESTION, "kind": "bot", "title": "A bot could do this", "look": { "color": "sky", "shape": "pebble", "face": "calm" },
+            "words": "You’ve asked this three Mondays in a row. It could be ready at 9:00.", "undo": "No, Thanks", "show": "Show Me", "changes": [],
+        });
+        let mut state = self.state();
+        state.undos.insert(session.to_owned(), vec![json!({ "id": SUGGESTION })]);
+        state.messages.insert(session.to_owned(), vec![
+            user("msg_suggest_u", now - 90_000., "What changed in our repositories last week?"),
+            json!({ "type": "assistant", "id": "msg_suggest_a", "time": { "created": now - 88_000., "completed": now - 30_000. }, "agent": "build", "finish": "stop", "content": [
+                { "type": "text", "text": "Customers can now pay with a saved card, and two checkout errors are fixed. The search page loads twice as fast." },
+                { "type": "tool", "id": "call_suggest", "name": "kuvo_bot_propose", "state": { "status": "completed", "input": {}, "content": [] }, "changed": [line] },
+            ] }),
+            json!({ "type": "idle", "id": "msg_suggest_i", "time": { "created": now - 30_000. }, "outcome": "succeeded" }),
+        ]);
+        state.asks.remove(session);
+        state.told(session, Followed::Asks);
+    }
+
     /// The open proposal of `session` ends by itself, as its box ends one left for three days, and the
     /// chat goes on.
     pub fn offer_left(&self, session: &str, now: f64) {
         let mut state = self.state();
         let card = state.asks.get_mut(session).expect("its asks").remove(0);
-        let mut kept = record(&card, false, &Value::Null);
+        let mut kept = record(&card, false, &Value::Null, &Value::Null);
         kept["words"] = json!("Not added: no answer in 3 days");
         state.proposals_kept.insert(card["id"].as_str().expect("its id").to_owned(), card);
         state.messages.entry(session.to_owned()).or_default().push(json!({ "type": "synthetic", "id": "msg_skill_left", "time": { "created": now - 20_000. },
@@ -293,6 +380,23 @@ impl StandIn {
         state.sync_bots();
     }
 
+    /// The three bots of a team are there, on their first work.
+    pub fn team_works(&self, now: f64) {
+        let firsts = [
+            json!({ "state": "done", "words": "Its first work is done.", "result": "Customers can now pay with a saved card, and two checkout errors are fixed." }),
+            json!({ "state": "working", "words": "Created. It’s on its first work." }),
+            json!({ "state": "stopped", "words": "Created, but its first work stopped. Its chat says why." }),
+        ];
+        let card = ask(Proposal::BotTeam, "");
+        let mut state = self.state();
+        for (row, first) in card["proposal"]["rows"].as_array().expect("its rows").iter().zip(firsts) {
+            let mut bot = super::bot_import::made_bot(row["id"].as_str().expect("its id"), row["title"].as_str().expect("its name"), row["look"].clone(), row["words"].as_str().expect("its job"), now);
+            bot["first"] = first;
+            state.bots.bots.push(bot);
+        }
+        state.sync_bots();
+    }
+
     /// `session` as a chat in which its agent proposed `which`, and it waits.
     pub fn proposing(&self, session: &str, which: Proposal, now: f64) {
         let (asked, said) = match which {
@@ -304,6 +408,7 @@ impl StandIn {
             Proposal::Bot | Proposal::BotCutShort => ("Every Monday morning, tell me what changed in our repositories", "None of your bots does this yet, so I'd make a new one."),
             Proposal::BotHeld => ("Make it Fridays at 16:00, and shorter", "None of your bots does this yet, so I'd make a new one."),
             Proposal::BotChanged => ("Make it Fridays at 16:00, and shorter", "Fridays at 16:00, five lines at most."),
+            Proposal::BotTeam | Proposal::BotTeamPart => ("Make me a team that looks after our repositories", "Three would cover it: one for what changed, one for reviews and one for packages."),
             Proposal::BotDelete => ("Delete Scout", "You can also pause it, and it stays."),
             Proposal::SettingDelete | Proposal::SettingGone => ("The disk is almost full. What can go?", "Your archived sessions take 4.2 GB."),
         };

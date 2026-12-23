@@ -153,6 +153,10 @@ impl ExternalAsks for VaultAsks {
         Box::pin(self.proposals.undo(session, id))
     }
 
+    fn show<'a>(&'a self, session: &'a str, id: &'a str) -> AskResult<'a, ()> {
+        Box::pin(self.proposals.show(session, id))
+    }
+
     fn takes_back(&self, session: &str) -> Vec<serde_json::Value> {
         self.proposals.takes_back(session)
     }
