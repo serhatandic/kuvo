@@ -332,12 +332,14 @@ export function forgetAgyAuth(home) {
  * A conversation on `provider`'s agent, as the box keeps it: its header and, with `messages`, its
  * rows (`{ type: "user", text }`, `{ type: "assistant", content }`; IDs are given where missing).
  */
-export function seedAcpSession(home, id, provider, { directory = home, model = "acp-test", variant, permissions, state, title = "ACP fixture", parent, metadata, created = 1, updated = 1, messages, agent = "build" } = {}) {
+export function seedAcpSession(home, id, provider, { directory = home, model = "acp-test", variant, permissions, state, title = "ACP fixture", parent, metadata, created = 1, updated = 1, messages, agent = "build", window } = {}) {
   const folder = path.join(home, "agents/sessions", id);
   write(path.join(folder, "session.json"), JSON.stringify({
     id, title, projectID: "fixture", agent, ...(permissions && { permissions }),
     ...(parent && { parentID: parent }), ...(metadata && { metadata }),
     location: { directory }, model: { providerID: provider, id: model, ...(variant && { variant }) },
+    // (Without it, the box adds how much its model holds once it has the agent's list.)
+    ...(window && { contextWindow: window }),
     time: { created, updated }, cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
   }));

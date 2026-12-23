@@ -9,7 +9,7 @@ import test from "node:test";
 import { boxBinary, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
-import { askFirst } from "./claude.mjs";
+import { askFirst, claudeEnvironment, result, seedSession } from "./claude.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
 const leadFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
@@ -311,7 +311,7 @@ test("a lead on another computer starts a session here as if it lived here, then
   // Its models, read from here.
   const models = await tool("list_models", { computer: "Lab" });
   assert.equal(models.isError, false, models.text);
-  assert.match(models.text, /antigravity\/acp-test \((?:acp-test|ACP Test)\)/);
+  assert.match(models.text, /antigravity\/acp-test \(ACP Test \(Antigravity\)\)/);
   // From here, the lead stops it as one of its own.
   assert.deepEqual(await until(async () => {
     const stopped = await tool("stop_session", { session: made.id });
@@ -328,7 +328,7 @@ test("a lead on another computer starts a session here as if it lived here, then
   // One it names that runs there, with the effort it asks.
   const named = await tool("start_session", { computer: "Lab", project: "api", title: "Named", task: "Go.", model: "antigravity/acp-test" });
   assert.equal(named.isError, false, named.text);
-  assert.match(named.text, /Started "Named" in api \(address ses_\w+\): (?:acp-test|ACP Test)\./);
+  assert.match(named.text, /Started "Named" in api \(address ses_\w+\): ACP Test \(Antigravity\)\./);
   const working = storedSessions(lab).find(each => each.title === "Named");
   assert.ok(working, "made on Lab");
   assert.deepEqual(working.model, { providerID: "antigravity", id: "acp-test" });
@@ -350,7 +350,9 @@ test("a lead on another computer starts a session here as if it lived here, then
 test("a lead on another computer hears each report of its session here: with its build running, and once more as it ends", { timeout: 180000, skip }, async t => {
   const work = { startedBy: "ses_lead", line: ["ses_lead"], wake: ["asks", "finished"], depth: 1 };
   const { studio, lab, tool } = await joined(t, ({ lab, studioKey }) => {
-    lab.agents.seed("ses_build", { title: "Build", directory: path.join(lab.home, "..", "app"), metadata: { kuvo: work } });
+    // (Claude Code there: an agent whose turn ends while its command goes on.)
+    lab.env.PATH = claudeEnvironment(boxBinary(), lab.home, lab.env, { turns: true }).PATH;
+    seedSession(lab.home, "ses_build", { directory: path.join(lab.home, "..", "app"), metadata: { kuvo: work } });
     write(path.join(lab.home, "run", "work", "homes.json"), JSON.stringify({ ses_lead: { key: studioKey, at: Date.now() } }));
   });
   let last;
@@ -359,20 +361,27 @@ test("a lead on another computer hears each report of its session here: with its
     return /On Lab/.test(last.text);
   }, () => `The lead never listed its sessions on Lab: ${JSON.stringify(last)}`, 60000, 500);
   // (Its agent goes on by itself as its build ends.)
-  const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
-  const tasks = (...tasks) => ({ ext: ["_x.ai/session/update", { update: { sessionUpdate: "background_tasks", tasks } }] });
-  lab.agents.script("Build it on Lab", [
-    tasks({ task_id: "bg1", status: "running", command: "cargo build", started_at: new Date().toISOString() }), words("Building on Lab."),
-    { own: { until: "lab-built", steps: [tasks(), words("Built on Lab."), { ext: ["_x.ai/session/prompt_complete", { promptId: "task-completed-1", stopReason: "end_turn" }] }] } },
-  ]);
+  const say = text => ({ type: "assistant", parent_tool_use_id: null, session_id: "$SESSION", message: { id: "say_" + text.length, role: "assistant", model: "opus", content: [{ type: "text", text }] } });
+  const system = (subtype, more) => ({ type: "system", subtype, session_id: "$SESSION", ...more });
+  const live = (...tasks) => system("background_tasks_changed", { tasks: tasks.map(task_id => ({ task_id, task_type: "local_bash", description: "In the background" })) });
+  write(path.join(lab.env.HOME, "claude-script.json"), JSON.stringify({
+    "Build it on Lab": [
+      { type: "assistant", parent_tool_use_id: null, session_id: "$SESSION", message: { id: "m_build", role: "assistant", model: "opus",
+        content: [{ type: "tool_use", id: "tool_build", name: "Bash", input: { command: "cargo build", run_in_background: true } }] } },
+      system("task_started", { task_id: "bg1", task_type: "local_bash", description: "In the background", tool_use_id: "tool_build", is_backgrounded: true }), live("bg1"),
+      say("Building on Lab."), result(["$UUID"]),
+      { background: [system("task_notification", { task_id: "bg1", status: "completed", tool_use_id: "tool_build", summary: "exit code 0" }), live()], afterFile: "lab-built" },
+    ],
+    "Claude Code reported these background task notifications:": [say("Built on Lab."), result(["$UUID"])],
+  }));
   const sent = await tool("send_message", { to: "ses_build", text: "Build it on Lab" });
   assert.equal(sent.isError, false, sent.text);
   const news = () => studio.agents.prompts().flatMap(text => text.split(/\n\n(?=\[Session )/))
     .filter(text => text.includes("[Session finished]") && text.includes("(address ses_build)"));
   const why = () => `Studio's lead heard: ${JSON.stringify(studio.agents.prompts()).slice(-1500)}\nLab:\n${runFiles(lab.home)}`;
   const first = await until(() => news()[0], why, 60000, 250);
-  assert.match(first, /:\nBuilding on Lab\.\n\(Still running: 1 background task\./);
-  lab.agents.go("lab-built");
+  assert.match(first, /:\nBuilding on Lab\.\n\(Still running: `cargo build`/);
+  write(path.join(lab.env.HOME, "lab-built"), "");
   const final = await until(() => news()[1], why, 60000, 250);
   assert.match(final, /:\nBuilt on Lab\.$/);
   await new Promise(resolve => setTimeout(resolve, 8000));

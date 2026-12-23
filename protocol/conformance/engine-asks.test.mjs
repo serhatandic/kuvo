@@ -320,7 +320,7 @@ test("what a session it started asks shows in the chat too, once the starter had
   const [chat, work, other] = ["ses_chat", "ses_fix", "ses_other"];
   for (const id of [chat, other]) here.agents.seed(id, { directory: here.home });
   here.agents.seed(work, { directory: here.home, title: "Fix the upload tests", metadata: { kuvo: { startedBy: chat } } });
-  here.agents.script("Ask about it", [question("q1", { id: "step", question: "Choose next step", options: [{ label: "Ship" }, { label: "Wait" }] }), words("Shipping.")]);
+  here.agents.script("Ask about it", [asksWhich("q1", "Choose next step", ["Ship", "Wait"]), words("Shipping.")]);
   const record = await here.start(undefined, { KUVO_TEST_STARTER_FIRST_MS: "2500" }).ready();
   const asks = async id => (await request(record, "GET", `kuvo/sessions/${id}/asks`, undefined, headers)).json.asks;
   const line = await openLine(record, "", `kuvo/sessions/${chat}/asks/events`, headers, 20000);

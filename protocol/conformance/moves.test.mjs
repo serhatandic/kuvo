@@ -331,8 +331,8 @@ test("a moving or moved conversation fences session actions and live ask replies
   const chats = path.join(here.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
   const moving = "ses_movingAction", gone = "ses_movedGone", stale = "ses_movedStale";
-  here.agents.seed(moving, { title: "Moving chat", directory: chats });
-  here.agents.seed(stale, { title: "Stale copy", directory: chats, permissions: askFirst });
+  here.agents.seed(moving, { title: "Moving chat", directory: chats, window: 1000000 });
+  here.agents.seed(stale, { title: "Stale copy", directory: chats, window: 1000000, permissions: askFirst });
   here.agents.script("Ask to edit", [
     { update: { sessionUpdate: "tool_call", toolCallId: "t_edit", kind: "edit",
       title: "Edit note.txt", status: "pending", rawInput: { path: path.join(chats, "note.txt") } } },
@@ -1874,7 +1874,7 @@ test("a second computer cannot take over a held incoming move", {
   assert.equal(agentSessionIds(here).length, 0);
 
   const local = "ses_alreadyHere", overwrite = "mov_localOverwrite";
-  here.agents.seed(local, { title: "Local original", directory: path.join(here.home, "chats") });
+  here.agents.seed(local, { title: "Local original", directory: path.join(here.home, "chats"), window: 1000000 });
   const kept = readJSON(path.join(agentFolder(here), local, "session.json"));
   const refused = await other({ ...offer, from: spare.key, id: overwrite, thing: local });
   assert.equal(refused.op, "refused");
@@ -1927,7 +1927,7 @@ test("incoming bundles keep independent conversations and import a repeated part
   const { main, member } = seedPeerSetup(here.home, relay.url);
   const ask = await moveMail(t, relay, main);
   const local = "ses_importIndependent", directory = path.join(here.home, "chats");
-  here.agents.seed(local, { title: "Original chat", directory });
+  here.agents.seed(local, { title: "Original chat", directory, window: 1000000 });
   const original = fs.readFileSync(path.join(agentFolder(here), local, "session.json"));
   const resident = await here.start().ready();
   await until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + local)).status === 200,
