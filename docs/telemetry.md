@@ -182,7 +182,7 @@ When an agent's turn ends, on the computer it ran on.
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 | `provider` | one of `anthropic`, `openai`, `google`, `xai`, `cursor`, `opencode`, `deepseek`, `openrouter`, `mistral`, `groq`, `amazon_bedrock`, `azure`, `github_copilot`, `moonshot`, `zai`, `alibaba`, `ollama`, `lmstudio`, `custom`, `other` |
 | `model` | a model on Kuvo's public price list, or `other` |
 | `started_by` | one of `user`, `bot`, `wake_up`, `agent`, `continuation` |
@@ -210,7 +210,7 @@ Once per turn for each kind of tool its agent used. Never arguments.
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 | `tool` | one of `read`, `edit`, `write`, `shell`, `search`, `list`, `web_fetch`, `web_search`, `browser`, `mcp`, `subagent`, `todo`, `ask`, `plan`, `notebook`, `image`, `kuvo`, `other` |
 | `calls` | a count, 0 to 10000000 |
 
@@ -228,7 +228,7 @@ When a turn's changes are taken back.
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 
 ### `ask_finished`
 
@@ -236,7 +236,7 @@ When an agent's question or request for permission is settled.
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 | `kind` | one of `question`, `permission` |
 | `outcome` | one of `answered`, `cancelled` |
 | `wait_ms` | milliseconds, 0 to 604800000 |
@@ -247,7 +247,7 @@ When a request for permission is decided, or once per turn for automatic decisio
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 | `decision` | one of `once`, `always`, `reject` |
 | `by` | one of `user`, `rule` |
 | `count` | a count, 0 to 10000000 |
@@ -258,7 +258,7 @@ Each step of signing an agent in or out.
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 | `step` | one of `started`, `succeeded`, `failed`, `signed_out` |
 | `method` | one of `browser`, `device_code`, `api_key` |
 | `plan` | one of `subscription`, `api_key` |
@@ -269,7 +269,7 @@ When an agent stops at a usage limit.
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 | `provider` | one of `anthropic`, `openai`, `google`, `xai`, `cursor`, `opencode`, `deepseek`, `openrouter`, `mistral`, `groq`, `amazon_bedrock`, `azure`, `github_copilot`, `moonshot`, `zai`, `alibaba`, `ollama`, `lmstudio`, `custom`, `other` |
 | `scope` | one of `provider`, `model` |
 
@@ -279,7 +279,7 @@ The next turn after a limit: whether you switched or waited.
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 | `choice` | one of `switched_model`, `switched_agent`, `waited` |
 | `after_ms` | milliseconds, 0 to 604800000 |
 
@@ -289,7 +289,7 @@ When a conversation is summarised to make room.
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 | `trigger` | one of `auto`, `manual` |
 | `tokens_before` | tokens, 0 to 10000000000 |
 | `tokens_after` | tokens, 0 to 10000000000 |
@@ -300,7 +300,7 @@ When an agent hands a task to another agent.
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 
 ### `agent_task_finished`
 
@@ -308,7 +308,7 @@ When that task ends.
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 | `status` | one of `completed`, `failed`, `cancelled` |
 | `duration_ms` | milliseconds, 0 to 604800000 |
 
@@ -318,7 +318,7 @@ When an agent's program ends during a turn.
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 
 ### `agent_recovered`
 
@@ -326,7 +326,7 @@ When that agent next starts and works.
 
 | Property | Values |
 |---|---|
-| `agent` | one of `claude`, `codex`, `cursor` (Grok Build), `antigravity`, `opencode` |
+| `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 | `recovery_ms` | milliseconds, 0 to 604800000 |
 
 ### `provider_changed`
