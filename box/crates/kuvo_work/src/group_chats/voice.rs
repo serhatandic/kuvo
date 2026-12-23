@@ -164,25 +164,37 @@ pub(super) async fn turn_end(engine: &Engine, session: &str, prompt: &str, share
                     let limited = row["id"].as_str().unwrap_or_default();
                     let bots = engine.work_engine();
                     let mut limits = bots.limit_changes();
+                    let ended = row["time"]["created"].as_u64().unwrap_or_default();
+                    let mut waited = false;
                     loop {
                         changed.borrow_and_update();
                         limits.borrow_and_update();
                         // What came after it says whether it went on.
-                        if source.after(session, limited, 128).await?.iter().any(|row| row["type"] == "user") {
+                        let next = source.after(session, limited, 128).await?;
+                        if next.iter().any(|row| row["type"] == "user") {
                             cursor = limited.to_owned();
                             held = true;
                             continue 'read;
                         }
-                        // Stopped as it waited, or waiting for you by now, it's over all the same.
-                        tokio::select! {
-                            resume = bots.limit_resume(session, &row["error"]) => if resume.is_none() {
+                        if next.is_empty() && !source.has_message(session, limited).await? {
+                            return Ok(Settlement::Unavailable);
+                        }
+                        if !bots.limit_goes_on(session, ended).await {
+                            // Stopped as it waited, or waiting for you by now, it's over all the same.
+                            if waited {
                                 return Ok(Settlement::Failed);
-                            },
-                            told = changed.changed() => {
-                                told.map_err(unavailable)?;
-                                continue;
+                            }
+                            tokio::select! {
+                                resume = bots.limit_resume(session, &row["error"]) => if resume.is_none() {
+                                    return Ok(Settlement::Failed);
+                                },
+                                told = changed.changed() => {
+                                    told.map_err(unavailable)?;
+                                    continue;
+                                }
                             }
                         }
+                        waited = true;
                         tokio::select! {
                             told = limits.changed() => told.map_err(unavailable)?,
                             told = changed.changed() => told.map_err(unavailable)?,
@@ -742,23 +754,30 @@ mod tests {
         assert_eq!(follow(other).await.unwrap().unwrap(), Settlement::Failed);
     }
 
+    // At its plan's limit, or at a cap of yours: until you stop it, or it's deleted.
     #[tokio::test]
-    async fn a_turn_you_stop_as_it_waits_for_a_limit_is_over() {
-        let (root, _peers, work, _agent, store) = setup().await;
-        let engine = work.group_chat_voice().engine;
+    async fn a_turn_that_waits_at_a_limit_is_over_once_nothing_goes_on_with_it() {
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-        std::fs::write(root.path().join("run/queues.json"), json!({"ses_existing":{"formatVersion":1,"heldBy":"limit",
-            "limitStop":{"message":"Limit reached","resetsAt":at + 3_600_000,"stoppedAt":at}}}).to_string()).unwrap();
-        store.write_messages("ses_existing", vec![
-            json!({"type":"user","id":"msg_task","text":"Build it","time":{"created":at - 1}}),
-            json!({"type":"idle","id":"idl_limit","outcome":"failed","time":{"created":at},"error":{"type":"provider.usage-limit","message":"Limit reached"}}),
-        ]).await.unwrap();
-        let end = turn_end(&engine, "ses_existing", "msg_task", false);
-        tokio::pin!(end);
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(300), &mut end).await.is_err());
-        assert!(engine.pause_for_user("ses_existing", false).await.is_ok());
-        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), end).await.unwrap();
-        assert_eq!(ended.unwrap(), Settlement::Failed);
+        let limit = json!({"message":"Limit reached","resetsAt":at + 3_600_000,"stoppedAt":at});
+        let cap = json!({"message":"Your cap","stoppedAt":at,"cap":{"account":"Codex","window":"week","percent":80}});
+        for (stop, deleted) in [(&limit, false), (&cap, false), (&limit, true)] {
+            let (root, _peers, work, _agent, store) = setup().await;
+            let engine = work.group_chat_voice().engine;
+            std::fs::write(root.path().join("run/queues.json"), json!({"ses_existing":{"formatVersion":1,"heldBy":"limit","limitStop":stop}}).to_string()).unwrap();
+            store.write_messages("ses_existing", vec![
+                json!({"type":"user","id":"msg_task","text":"Build it","time":{"created":at - 1}}),
+                json!({"type":"idle","id":"idl_limit","outcome":"failed","time":{"created":at},"error":{"type":"provider.usage-limit","message":"Limit reached"}}),
+            ]).await.unwrap();
+            let end = turn_end(&engine, "ses_existing", "msg_task", false);
+            tokio::pin!(end);
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(300), &mut end).await.is_err(), "{stop}");
+            if deleted {
+                assert!(store.delete("ses_existing").await.unwrap());
+            }
+            assert!(engine.pause_for_user("ses_existing", false).await.is_ok());
+            let ended = tokio::time::timeout(std::time::Duration::from_secs(5), end).await.unwrap().unwrap();
+            assert_eq!(ended, if deleted { Settlement::Unavailable } else { Settlement::Failed }, "{stop}");
+        }
     }
 
     #[tokio::test]

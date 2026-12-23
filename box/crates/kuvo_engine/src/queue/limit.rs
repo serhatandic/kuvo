@@ -108,6 +108,15 @@ pub(crate) async fn automatic_resume(engine: &Engine, session: &str, error: &Val
     decision.await
 }
 
+/// Whether a turn that ended at a limit at `ended`, and that the queue was to go on with, still
+/// goes on by itself: held for a reset, a try or a cap of yours, or let go since.
+pub(crate) async fn goes_on_still(engine: &Engine, session: &str, ended: u64) -> bool {
+    engine.queues.get(session).await.is_ok_and(|queue| match &queue.limit_stop {
+        Some(stop) => stop.releasing || stop.goes_on().is_some(),
+        None => queue.resumed.is_some_and(|resumed| resumed >= ended),
+    })
+}
+
 /// How long a message may wait at a limit and still go by itself when it resets.
 pub(crate) const OLD: u64 = 7 * 24 * 3_600_000;
 

@@ -1126,16 +1126,19 @@ mod tests {
         s.act("group_chat_say", json!({"text":"Then the switch."})).await;
         s.settle(Settlement::NoReply).await;
         assert_eq!(asked(&s), ["Hand out the work?"]);
-        // It stays while you talk of something else.
+        // It stays while you talk of something else, also once that's discussed.
         s.say_as_user("else", "Is it raining?", json!([])).await;
         assert_eq!(asked(&s), ["Hand out the work?"]);
-        s.act("group_chat_pass", json!({})).await;
+        let said = s.group_chat().messages.last().unwrap().sequence;
+        s.act("group_chat_plan", json!({"scopeMessage":said,"points":[{"id":"rain","question":"Is it raining?","sources":[]}]})).await;
+        assert_eq!(asked(&s), ["Hand out the work?"]);
+        s.act("group_chat_finish", json!({"summary":"It isn’t.","decided":[],"open":[]})).await;
         let id = asks::cards(&s.group_chat())[0]["id"].clone();
         s.send(s.client("answer", json!({"operation":"go","ask":id,"yes":true}))).await;
         assert!(asked(&s).is_empty());
         assert_eq!(s.group_chat().tasks().next().unwrap().status, TaskStatus::Pending);
         assert_eq!(s.group_chat().messages.last().unwrap().text, "You handed out the work.");
-        s.rests(RestReason::Answered);
+        s.rests(RestReason::Result);
     }
 
     #[tokio::test(start_paused = true)]

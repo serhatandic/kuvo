@@ -247,6 +247,11 @@ impl BotEngine {
         crate::queue::limit::automatic_resume(&self.engine, session, error).await
     }
 
+    /// Whether a turn that ended at a limit at `ended` goes on by itself, as its queue is now.
+    pub async fn limit_goes_on(&self, session: &str, ended: u64) -> bool {
+        crate::queue::limit::goes_on_still(&self.engine, session, ended).await
+    }
+
     /// Whether the conversation is held at a usage limit or cap it goes on after by itself: when,
     /// where that's known.
     pub async fn limit_until(&self, session: &str) -> Option<Option<u64>> {

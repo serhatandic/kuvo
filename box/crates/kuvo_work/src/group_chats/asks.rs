@@ -61,7 +61,9 @@ pub(super) fn waiting(chat: &GroupChat) -> Vec<Waits<'_>> {
         let answers = |m: &Message| first.clone().any(|(n, o)| m.answers.as_ref() == Some(&o.question) && r.answers.iter().any(|a| a.question == n));
         let hears = chat.state != GroupChatState::Resting
             && (chat.asked.iter().any(|a| chat.messages.iter().any(|m| m.sequence == a.message && answers(m)))
-                || chat.messages.iter().any(answers) && chat.agenda.iter().any(|p| p.recorded.is_none()));
+                || chat.messages.iter().filter(|m| answers(m)).any(|m| {
+                    chat.agenda.iter().any(|p| p.recorded.is_none() && p.scope_message.is_none_or(|of| of == m.sequence))
+                }));
         if !held && !hears {
             all.push(Waits::Work(r));
         }
