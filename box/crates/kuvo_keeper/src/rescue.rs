@@ -444,7 +444,7 @@ pub(crate) fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
 
 /// The caller has published run/off. Hold these guards while removing startup
 /// jobs so an in-flight installation cannot put a removed job back.
-pub fn fence_uninstall(home: &Home) -> io::Result<[fs::File; 3]> {
+pub fn fence_uninstall(home: &Home) -> io::Result<[locks::FileLock; 3]> {
     Ok([
         wait_lock(&home.run().join(".keeper.lock"))?,
         wait_lock(&home.run().join(".rescue-install.lock"))?,
@@ -452,7 +452,7 @@ pub fn fence_uninstall(home: &Home) -> io::Result<[fs::File; 3]> {
     ])
 }
 
-pub(crate) fn wait_lock(path: &Path) -> io::Result<fs::File> {
+pub(crate) fn wait_lock(path: &Path) -> io::Result<locks::FileLock> {
     use std::time::{Duration, Instant};
     let until = Instant::now() + Duration::from_secs(5);
     loop {

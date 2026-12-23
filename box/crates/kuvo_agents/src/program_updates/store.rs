@@ -18,7 +18,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use kuvo_store::{files, locks};
+use kuvo_store::{files, locks::{self, FileLock}};
 use sha2::{Digest, Sha256};
 
 use super::{FileStamp, file_stamp, versions::npm_global_prefix};
@@ -56,7 +56,7 @@ pub struct Staged {
 pub struct Lease {
     program_dir: PathBuf,
     version_name: String,
-    file: Option<File>,
+    file: Option<FileLock>,
 }
 
 impl Lease {
@@ -81,13 +81,8 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if let Some(file) = self.file.take() {
-            // On Unix a concurrent fork can temporarily inherit the lease's
-            // open file description even though it is closed on exec. Release
-            // our lock explicitly; closing only our descriptor can leave a
-            // retired version held until that unrelated child execs.
-            let _ = file.unlock();
-        }
+        // (Let go first: a version still leased isn't retired.)
+        drop(self.file.take());
         retire_if_unused(&self.program_dir, &self.version_name);
     }
 }
@@ -615,18 +610,11 @@ fn staged_location(executable: &Path) -> Option<(PathBuf, String)> {
     None
 }
 
-fn lock_exclusive(path: &Path) -> io::Result<File> {
+fn lock_exclusive(path: &Path) -> io::Result<FileLock> {
     if let Some(parent) = path.parent() {
         files::create_private_dirs(parent)?;
     }
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)?;
-    file.lock()?;
-    Ok(file)
+    locks::file_lock(path)
 }
 
 fn retry_windows(mut op: impl FnMut() -> io::Result<()>) -> io::Result<()> {

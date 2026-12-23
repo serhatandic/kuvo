@@ -880,7 +880,7 @@ pub fn taken_up(home: &Path) -> io::Result<()> {
 /// Held by the worker while it removes the Kuvo in `home`. (On Windows nothing in the folder may be
 /// open: the app's own lock says it there.)
 #[cfg(unix)]
-pub fn hold(home: &Path) -> io::Result<fs::File> {
+pub fn hold(home: &Path) -> io::Result<kuvo_store::locks::FileLock> {
     kuvo_store::locks::try_file_lock(&home.join(WORKING))
 }
 

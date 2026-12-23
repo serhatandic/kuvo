@@ -4,7 +4,6 @@
 //! unlinking a live kernel lock.
 //! Goes when all supported peers, clients and rollback releases use the replacement.
 use std::{
-    fs::File,
     io,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -87,7 +86,7 @@ fn clear_observations(home: &Home, name: &str) -> io::Result<()> {
 }
 
 pub(crate) struct Lease {
-    _file: File,
+    _file: locks::FileLock,
     home: Home,
     name: &'static str,
     record: Mutex<(Record, Instant)>,

@@ -274,7 +274,7 @@ struct Inner {
 
 struct NativeOwnership {
     _program: Option<crate::program_updates::store::Staged>,
-    _lock: fs::File,
+    _lock: kuvo_store::locks::FileLock,
 }
 
 #[derive(Default)]
