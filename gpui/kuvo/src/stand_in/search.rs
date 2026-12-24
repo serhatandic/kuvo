@@ -91,6 +91,11 @@ impl StandIn {
         self.state().search.chats_fail = fail;
     }
 
+    /// Its group chat, changed as `change` does.
+    pub fn change_group_chat(&self, change: impl FnOnce(&mut serde_json::Value)) {
+        self.state().live_group_chat.as_mut().map(change).expect("a group chat");
+    }
+
     pub fn set_search_fails(&self, fails: bool) {
         self.state().search.fails = fails;
     }

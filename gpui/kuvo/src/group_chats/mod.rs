@@ -91,8 +91,11 @@ impl GroupChats {
         let detail = chat.read(cx).data.read(cx).detail.as_ref()?;
         let Reading::Ready(bots) = area.read(cx).bots() else { return None };
         let ways = avatars::participants(&detail.summary, bots);
+        let c = &cx.theme().colors;
+        let rest = if chat.read(cx).members_open() { c.surface.blend(c.selected) } else { c.surface };
+        let behind = avatars::Behind { rest, hovered: rest.blend(c.hover), group: "group-chat-members".into() };
         let buttons = ways.into_iter().map(|places| {
-            let faces = avatars::faces("members", places, cx.theme().colors.surface, cx);
+            let faces = avatars::faces("members", places, &behind, cx);
             chat.update(cx, |v, cx| v.members(faces, cx))
         }).collect();
         Some((buttons, chat.read(cx).members_open()))
@@ -254,6 +257,14 @@ fn col() -> Div {
 }
 fn line() -> Div {
     div().flex().items_center().min_w_0().gap(S2)
+}
+/// How large the face or logo is that starts a row of the chat, whatever the row is: the room its
+/// mark has too, and with a [`line`]'s gap where every row's words start ([`WORDS`]).
+const FACE: Pixels = S6;
+const WORDS: Pixels = S8;
+/// What starts a row, in the room a face has.
+fn lead(what: Option<AnyElement>) -> Div {
+    div().w(FACE).flex_none().flex().items_center().justify_center().children(what)
 }
 fn label(words: impl Into<SharedString>) -> Div {
     div().text_ui(T::Small).medium().child(words.into())

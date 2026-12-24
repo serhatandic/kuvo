@@ -108,8 +108,8 @@ impl Chat {
         let actions = MessageActions::new(SharedString::from(format!("actions-{key}")), format!("row-{key}"), open, button.into_any_element());
         div()
             .relative()
-            .child(col().gap(S2).child(body).children(steps.map(|steps| div().min_w_0().pl(S8).child(steps))))
-            .child(div().absolute().left(S8).bottom(-entries::ACTIONS).h(entries::ACTIONS).child(actions))
+            .child(col().gap(S2).child(body).children(steps.map(|steps| div().min_w_0().pl(WORDS).child(steps))))
+            .child(div().absolute().left(WORDS).bottom(-entries::ACTIONS).h(entries::ACTIONS).child(actions))
             .into_any_element()
     }
 }

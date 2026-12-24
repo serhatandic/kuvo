@@ -347,11 +347,19 @@ pub struct WorkingLine {
     words: LineWords,
     nods: u32,
     steps: Option<StepCount>,
+    face: Option<Pixels>,
 }
 
 impl WorkingLine {
     pub fn new(id: impl Into<ElementId>, worker: Worker, look: Look, words: LineWords) -> Self {
-        Self { id: id.into(), worker, name: None, look, words, nods: 0, steps: None }
+        Self { id: id.into(), worker, name: None, look, words, nods: 0, steps: None, face: None }
+    }
+
+    /// Its face or logo is `size`, and its words a [`space::S2`] after it: as the rows it's among
+    /// have theirs, where several speak.
+    pub fn face(mut self, size: Pixels) -> Self {
+        self.face = Some(size);
+        self
     }
 
     /// Who it is, before the words: where several may speak. It stays as they change.
@@ -396,17 +404,21 @@ impl RenderOnce for WorkingLine {
             said.push_str(note);
         }
         let bot = matches!(self.worker, Worker::Bot { .. });
-        let square = if bot { FACE } else { LOGO };
+        let (square, drawn, gap) = match self.face {
+            Some(size) => (size, size, space::S2),
+            None if bot => (scaled(px(FACE)), scaled(px(FACE)), scaled(px(FACE_GAP))),
+            None => (scaled(px(LOGO)), scaled(px(LOGO - 1.)), space::S2),
+        };
         let logo = match (&body, &self.worker) {
             (None, Worker::Agent(provider)) => {
                 let color = if look == Look::Shut { c.text_faint } else { provider_mark_color(provider).unwrap_or(c.text) };
                 let path = provider_mark(provider).map_or("", |(_, path)| path);
-                Some(svg().path(path).size(scaled(px(LOGO - 1.))).flex_none().relative().top(scaled(px(DIP * dip))).text_color(color))
+                Some(svg().path(path).size(drawn).flex_none().relative().top(scaled(px(DIP * dip))).text_color(color))
             }
             _ => None,
         };
         let painted = line.clone();
-        let leads = div().relative().flex_none().size(scaled(px(square))).flex().items_center().justify_center().children(logo).child(
+        let leads = div().debug_selector(|| "working-face".into()).relative().flex_none().size(square).flex().items_center().justify_center().children(logo).child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {
@@ -473,7 +485,7 @@ impl RenderOnce for WorkingLine {
             .flex_none()
             .flex()
             .items_center()
-            .map(|d| if bot { d.gap(scaled(px(FACE_GAP))) } else { d.gap(space::S2) })
+            .gap(gap)
             .text_ui(TypeSize::Small)
             .text_color(c.text_muted)
             .child(leads)
@@ -483,7 +495,7 @@ impl RenderOnce for WorkingLine {
                     .max_w(relative(0.4))
                     .flex()
                     // (The row's own gap is the leading mark's: here it's as wide as before the dot.)
-                    .mr(space::S1_5 - if bot { scaled(px(FACE_GAP)) } else { space::S2 })
+                    .mr(space::S1_5 - gap)
                     .gap(space::S1_5)
                     .child(div().min_w_0().truncate().text_color(c.text).child(name))
                     .child(div().flex_none().text_color(c.text_faint).child("·"))

@@ -31,6 +31,8 @@ const SHOTS: &[Shot] = &[
     ("loading", SIZE, "launch"),
     ("not-searched", SIZE, "launch"),
     ("narrow", (640., 480.), "launch"),
+    ("group-chat", SIZE, "offline"),
+    ("group-chat-waits", SIZE, ""),
 ];
 
 fn stands(state: &str) -> StandIn {
@@ -46,6 +48,8 @@ fn stands(state: &str) -> StandIn {
     match state {
         "away" | "nothing-found-away" => mac.set_search_away(&["hetzner"]),
         "not-searched" => mac.set_search_fails(true),
+        "group-chat" => mac.live_group_chat(),
+        "group-chat-waits" => mac.rested_group_chat(0),
         "long-names" => {
             let long = "Fix the sign-up form wiping on a taken email when the previous invitation has expired and nobody was told";
             mac.set_facts("ses_signup", |facts| facts["title"] = json!(long));
