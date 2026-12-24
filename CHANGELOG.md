@@ -13,6 +13,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - **Never ask** for a command in Settings › Permissions also holds where an agent runs it from another folder or together with other commands you never want to be asked about, as in `cd site && npm test`.
 - A rule for a file or folder now holds whether an agent asks for it by its full path or by its path in the project, and with OpenCode for what it reads too.
 - Settings › Sessions has what every session goes by, on all your computers: one text of instructions for every coding agent, what new sessions start with, and what happens while you work. Your subagents are a page behind it.
+- What you choose for all your computers no longer comes undone when another computer changes something at the same moment, or when Kuvo stops halfway.
 - What you type in Settings and couldn’t be saved stays in its field, also when you leave the page and come back.
 - **Archive sessions nobody used** is one choice: never, or after 7, 14, 30 or 90 days, and sooner once their pull request is merged.
 - Archived sessions can be found again, whether you archived them or Kuvo did. The sidebar’s search finds them by name and by what was said in them, below the others and marked Archived, and **Archived** at the end of the sessions list opens them all. Writing in an archived session brings it back by itself, and archiving one offers **Undo**.

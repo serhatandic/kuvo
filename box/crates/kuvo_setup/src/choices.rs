@@ -75,7 +75,7 @@ pub(crate) fn only_own(fields: &Map<String, Value>, own: &str) -> bool {
 }
 
 /// Who made a choice (a computer, by its key), and when (Unix ms, by its clock).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Made {
     pub by: String,
     pub at: i64,
@@ -119,6 +119,11 @@ impl SetupChoices {
     pub fn primary(&self) -> bool {
         self.own == self.main
     }
+}
+
+/// A new name for a change, by which its maker asks how it stands ([`crate::SetupHandle::edit_status`]).
+pub fn operation() -> Result<String, crate::Error> {
+    crate::random::<16>().map(|bytes| kuvo_wire::keys::encode(&bytes))
 }
 
 /// `value` as `by` chose it at `at`.

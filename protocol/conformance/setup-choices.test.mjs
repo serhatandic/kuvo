@@ -190,7 +190,9 @@ test("a computer on an earlier Kuvo keeps its own choices until it updates, and 
     const page = (await studio("GET", "kuvo/settings/new-sessions", undefined, app)).json;
     return page.notes?.some(note => note.words === "Lab keeps its own choices until it updates.");
   }, "Nothing says that Lab keeps its own.", slow);
-  assert.notEqual((await rowOf(lab.ask, "new-sessions", "branch-prefix")).value, "sam/");
+  // (Before they were for the whole setup, the branch prefix was on the page for Git.)
+  const its = await rowOf(lab.ask, "new-sessions", "branch-prefix") ?? await rowOf(lab.ask, "git", "branch-prefix");
+  assert.notEqual(its.value, "sam/");
   // Updated, it takes them.
   await lab.process.stop();
   const updated = b.connect(await b.start(boxBinary()).ready());

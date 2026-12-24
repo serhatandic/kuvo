@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, io, path::{Path, PathBuf}, sync::Arc, time::Dur
 use kuvo_agents::{program_updates::notices, removed::EARLY};
 use kuvo_os::watch::{FileSet, WatchHub};
 use kuvo_protocol::settings_pages::updates::AgentUpdates;
-use kuvo_setup::{SetupHandle, choices::{self, SetupChoices}};
+use kuvo_setup::{SetupHandle, choices::{self, Made, SetupChoices}};
 use kuvo_store::{files, format::ObjectFormat, kuvo_updates, new_sessions, pins};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -57,7 +57,11 @@ struct Common {
     /// What each is here where the setup has never had one, so a later change is told from it.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     alone: Map<String, Value>,
-    /// Each choice made here that the main computer hasn't settled.
+    /// What's being taken from the setup: noted before this computer's files are written, so a value
+    /// found there after a stop in between is known as the setup's, never as a choice made here.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    taking: Map<String, Value>,
+    /// Each choice made here that the main computer hasn't settled, noted before it's sent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sent: BTreeMap<String, Sent>,
     /// Each choice another computer changed, until it's changed here.
@@ -68,15 +72,63 @@ struct Common {
     before: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Sent {
     value: Value,
     operation: String,
     /// The setup's copy here when it was sent: an accepted change comes with a later one.
     sequence: u64,
+    /// The choice it changed, as that copy had it (`first`: it had none), and the main computer then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    over: Option<Made>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    first: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    main: String,
     /// The main computer couldn't take it (an older Kuvo): sent again once this one starts again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     held: bool,
+}
+
+impl Common {
+    /// As `accepted` is looked at, `first` since this computer started, where `own` is in its files.
+    fn looks_at(&mut self, accepted: &SetupChoices, first: bool, own: &Map<String, Value>) {
+        if self.setup != accepted.setup {
+            *self = Self { setup: accepted.setup.clone(), before: std::mem::take(&mut self.before), ..Self::default() };
+        }
+        // (Refused by a main computer that may have been updated since.)
+        self.sent.retain(|_, sent| !(first && sent.held));
+        for (key, value) in std::mem::take(&mut self.taking) {
+            if own.get(&key) == Some(&value) {
+                self.sent.remove(&key);
+                self.agreed.insert(key, value);
+            }
+        }
+    }
+}
+
+impl Sent {
+    /// `accepted` is the copy it's decided on.
+    fn new(key: &str, value: Value, operation: String, accepted: &SetupChoices) -> Self {
+        let (over, first) = (accepted.made.get(key).cloned(), !accepted.fields.contains_key(key));
+        Self { value, operation, sequence: accepted.sequence, over, first, main: accepted.main.clone(), held: false }
+    }
+
+    /// Whether `accepted` is a copy from before this was accepted. A later copy can be one too, where
+    /// something else was changed just before: the main computer takes a change only over the very
+    /// choice it was made on, so a copy that still has that one is from before it.
+    fn is_after(&self, key: &str, accepted: &SetupChoices) -> bool {
+        if self.first || self.over.is_some() {
+            accepted.made.get(key) == self.over.as_ref()
+        } else {
+            accepted.sequence <= self.sequence // COMPAT(2026-12-24): one noted by an earlier Kuvo.
+        }
+    }
+
+    /// Whether another computer is the main one since: what the one before took can be lost with it.
+    fn can_be_lost(&self, accepted: &SetupChoices) -> bool {
+        !self.main.is_empty() && self.main != accepted.main
+    }
 }
 
 /// A choice another computer changed: who, when (Unix ms), and what it was here.
@@ -173,8 +225,9 @@ pub fn before_seen(home: &Path, seen: &[String]) -> io::Result<()> {
 pub async fn choose_for(home: &Path, setup: &SetupHandle, key: &str, value: Value) -> Result<(), kuvo_server::Refusal> {
     let failed = |error: String| kuvo_server::Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, format!("It couldn’t be saved: {error}"));
     let accepted = setup.choices().ok_or_else(|| failed("this computer has no others".into()))?;
-    let (_, receipt) = setup.choose(key, value.clone()).await?;
-    let sent = Sent { value, operation: receipt["operation"].as_str().unwrap_or_default().to_owned(), sequence: accepted.sequence, held: false };
+    let operation = choices::operation().map_err(|error| failed(error.to_string()))?;
+    let sent = Sent::new(key, value.clone(), operation.clone(), &accepted);
+    setup.choose(key, value, operation, None).await?;
     let (home, key) = (home.to_owned(), key.to_owned());
     off(move || change(&home, |common| {
         match accepted.fields.get(&key) {
@@ -217,6 +270,8 @@ struct Steps {
 /// A choice that can't be read isn't in `own`, and nothing happens to it.
 fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fate: impl Fn(&Sent) -> Fate) -> Steps {
     let mut steps = Steps::default();
+    // (The first look at a setup: what's here can be from long before it.)
+    let first_look = common.agreed.is_empty() && common.alone.is_empty();
     for (key, mine) in own {
         let theirs = accepted.fields.get(key);
         let agreed = common.agreed.get(key);
@@ -231,7 +286,7 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
         if let Some(sent) = common.sent.get(key).filter(|sent| &sent.value != mine) {
             let settled = match fate(sent) {
                 Fate::Waiting => false,
-                Fate::Accepted => accepted.sequence > sent.sequence,
+                Fate::Accepted => !sent.is_after(key, accepted) || sent.can_be_lost(accepted),
                 Fate::Stale | Fate::Declined => true,
             };
             if settled && theirs != Some(mine) {
@@ -249,7 +304,11 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
             match (fate(sent), theirs) {
                 (Fate::Waiting, _) => {}
                 // (Accepted, and the copy that says so is on its way.)
-                (Fate::Accepted, _) if accepted.sequence <= sent.sequence => {}
+                (Fate::Accepted, theirs) if theirs.is_none() || sent.is_after(key, accepted) => {
+                    if sent.can_be_lost(accepted) {
+                        steps.tell.insert(key.clone(), mine.clone());
+                    }
+                }
                 // Nobody else changed it. (Or somebody unpinned it here, and elsewhere it was only
                 // moved, or had its place said for it, meanwhile: it's still to be unpinned.)
                 (Fate::Stale, theirs) if theirs == agreed || theirs.is_none() || pin && *mine == json!(false) => {
@@ -258,21 +317,31 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
                 (_, Some(theirs)) if Some(theirs) != agreed || fate(sent) == Fate::Accepted => {
                     steps.take.insert(key.clone(), theirs.clone());
                 }
-                (Fate::Accepted, _) => {}
                 _ => steps.held.push(key.clone()),
             }
             continue;
         }
         // The setup's was chosen here, and nothing notes it as sent: this computer stopped just then. What's
         // here now came after it.
-        if theirs.is_some() && accepted.made.get(key).is_some_and(|made| made.by == accepted.own) {
+        if !(pin && first_look) && theirs.is_some() && accepted.made.get(key).is_some_and(|made| made.by == accepted.own) {
             steps.tell.insert(key.clone(), mine.clone());
+            continue;
+        }
+        if pin {
+            let before = agreed.or_else(|| common.alone.get(key));
+            // (Nobody pins or unpins but a person. One of two places it was given at once gives way.)
+            let chosen = before.map_or(!first_look && *mine == json!(false), |before| before != mine);
+            match theirs {
+                Some(theirs) if !chosen => steps.take.insert(key.clone(), theirs.clone()),
+                // Unpinned before this computer looked at the setup, which can have it: its copy may be on its way.
+                None if !chosen && *mine == json!(false) && !accepted.primary() => steps.alone.insert(key.clone(), mine.clone()),
+                _ => steps.tell.insert(key.clone(), mine.clone()),
+            };
             continue;
         }
         match (theirs, agreed) {
             // What's this computer's own, only it can say.
-            // (And nobody pins or unpins but a person.)
-            (None, _) if pin || choices::whose(key).is_some() => {
+            (None, _) if choices::whose(key).is_some() => {
                 steps.tell.insert(key.clone(), mine.clone());
             }
             // The setup has never had it: the main computer's choice starts it, and so does one
@@ -299,7 +368,7 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
             (Some(theirs), agreed) => {
                 steps.take.insert(key.clone(), theirs.clone());
                 // The first of the setup's to come here: it counts.
-                if agreed.is_none() && !mine.is_null() && !pin && choices::whose(key).is_none() {
+                if agreed.is_none() && !mine.is_null() && choices::whose(key).is_none() {
                     steps.before.insert(key.clone(), mine.clone());
                 }
             }
@@ -483,21 +552,17 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
     let (blocking, theirs) = (kept.clone(), accepted.clone());
     let (common, mut own) = off(move || (read(&blocking.paths.home), blocking.read(&theirs))).await?;
     let mut common = common.map_err(words)?;
-    let known = common.sent.clone();
-    if common.setup != accepted.setup {
-        common = Common { setup: accepted.setup.clone(), before: common.before, ..Default::default() };
-    }
-    // (Refused by a main computer that may have been updated since.)
-    common.sent.retain(|_, sent| !(first && sent.held));
+    let mut known = common.sent.clone();
+    common.looks_at(&accepted, first, &own);
     // (What was chosen here for another computer is followed until the setup has it.)
     let others = |key: &str| choices::whose(key).is_some_and(|whose| whose != kept.key);
     own.extend(common.sent.iter().filter(|(key, _)| others(key)).map(|(key, sent)| (key.clone(), sent.value.clone())));
     let mut fates = BTreeMap::new();
     for sent in common.sent.values() {
-        let fate = match setup.edit_status(&sent.operation).await.as_deref() {
-            Some("pending") => Fate::Waiting,
-            Some("committed") => Fate::Accepted,
-            Some("refresh") | None => Fate::Stale,
+        let fate = match setup.edit_status(&sent.operation).await.as_ref().map(Option::as_deref) {
+            Ok(Some("pending")) | Err(_) => Fate::Waiting,
+            Ok(Some("committed")) => Fate::Accepted,
+            Ok(Some("refresh") | None) => Fate::Stale,
             _ => Fate::Declined,
         };
         fates.insert(sent.operation.clone(), fate);
@@ -516,22 +581,51 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
         let (home, before) = (kept.paths.home.clone(), steps.before.clone());
         off(move || keep_before(&home, &before)).await?.map_err(words)?;
     }
+    // Noted before any of it is done: a stop at any moment from here leaves nothing to guess.
+    let mut sending = BTreeMap::new();
+    for (key, value) in std::mem::take(&mut steps.tell) {
+        let operation = choices::operation().map_err(|error| error.to_string())?;
+        sending.insert(key.clone(), Sent::new(&key, value, operation, &accepted));
+    }
+    if !steps.take.is_empty() || !sending.is_empty() {
+        let noted_sending = sending.clone();
+        let (home, taking, sending, looked, own) = (kept.paths.home.clone(), steps.take.clone(), sending.clone(), accepted.clone(), own.clone());
+        common = off(move || {
+            let mut noted = Common::default();
+            change(&home, |now| {
+                now.looks_at(&looked, first, &own);
+                now.taking = taking;
+                noted = now.clone();
+                now.sent.extend(sending);
+            }).map(|()| noted)
+        }).await?.map_err(words)?;
+        known = common.sent.clone();
+        known.extend(noted_sending);
+    }
     let mut taken = Map::new();
+    let mut taking = Map::new();
     if !steps.take.is_empty() {
         let (blocking, take, was) = (kept.clone(), steps.take.clone(), own.clone());
         match off(move || blocking.write(&take, &was)).await? {
             Ok(()) => taken = steps.take,
-            Err(error) => failed = Some(error),
+            // (Some of it can be written.)
+            Err(error) => (failed, taking) = (Some(error), steps.take),
         }
     }
     let mut sent = BTreeMap::new();
-    for (key, value) in steps.tell {
-        match setup.choose(&key, value.clone()).await {
-            Ok((_, receipt)) => {
-                let operation = receipt["operation"].as_str().unwrap_or_default().to_owned();
-                sent.insert(key, Sent { value, operation, sequence: accepted.sequence, held: false });
+    for (key, sending) in sending {
+        // (Another computer's own that left has no choice to be over.)
+        let over = choices::whose(&key).is_none().then_some(&accepted);
+        match setup.choose(&key, sending.value.clone(), sending.operation.clone(), over).await {
+            Ok(_) => { sent.insert(key, sending); }
+            Err(refusal) => {
+                failed = Some(format!("a change wasn't taken ({})", refusal.status()));
+                // (One that never left is decided again, on the copy there is by then. Its answer
+                // alone can be what got lost.)
+                if !matches!(setup.edit_status(&sending.operation).await, Ok(None)) {
+                    sent.insert(key, sending);
+                }
             }
-            Err(refusal) => failed = Some(format!("a change wasn't taken ({})", refusal.status())),
         }
     }
     let not_here: Vec<String> = own.keys().filter(|key| others(key)).cloned().collect();
@@ -574,6 +668,7 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
             next.before.extend(steps.before.into_iter().map(|(key, _)| key).filter(|key| !next.before.contains(key)).collect::<Vec<_>>());
             next.agreed.extend(steps.agreed);
             next.agreed.extend(taken);
+            next.taking = taking;
             next.alone.extend(steps.alone);
             next.alone.retain(|key, _| !next.agreed.contains_key(key));
             next.sent.extend(sent);
@@ -703,7 +798,7 @@ mod tests {
     }
 
     fn sent(value: Value, sequence: u64) -> Common {
-        Common { sent: BTreeMap::from([("model".into(), Sent { value, operation: "op".into(), sequence, held: false })]), ..common(json!({ "model": "a" })) }
+        Common { sent: BTreeMap::from([("model".into(), Sent { value, operation: "op".into(), sequence, ..Sent::default() })]), ..common(json!({ "model": "a" })) }
     }
 
     fn never(_: &Sent) -> Fate {
@@ -858,7 +953,7 @@ mod tests {
         }
         // Unpinned here while this computer was away, it's unpinned for all, however its place was
         // said or changed elsewhere meanwhile; a move that comes late gives way.
-        let late = |mine: Value| Common { sent: BTreeMap::from([("pin:bot_a".into(), Sent { value: mine, operation: "op".into(), sequence: 2, held: false })]), ..common(json!({})) };
+        let late = |mine: Value| Common { sent: BTreeMap::from([("pin:bot_a".into(), Sent { value: mine, operation: "op".into(), sequence: 2, ..Sent::default() })]), ..common(json!({})) };
         for (mine, tells) in [(json!(false), true), (json!(3), false)] {
             let own = map(json!({ "pin:bot_a": mine.clone() }));
             let made = steps(&own, &theirs, &late(mine), |_| Fate::Stale);
@@ -867,6 +962,98 @@ mod tests {
         // One that can't be read tells nothing and takes nothing.
         std::fs::write(home.path().join(pins::FILE), "{").unwrap();
         assert!(!kept.read(&theirs).keys().any(|key| choices::pinned(key).is_some()));
+    }
+
+    /// What a stop leaves behind says whether a value was taken or chosen here.
+    #[test]
+    fn what_was_only_taken_before_a_stop_never_counts_as_chosen_here() {
+        for (key, had, taken, later) in [("pin:bot_a", json!(4), json!(false), json!(9)), ("model", json!("a"), json!("b"), json!("c"))] {
+            let one = |value: &Value| Map::from_iter([(key.to_owned(), value.clone())]);
+            let copy = setup(false, 8, Value::Object(one(&later)));
+            let on_its_way = BTreeMap::from([(key.to_owned(), Sent { value: had.clone(), operation: "op".into(), ..Sent::default() })]);
+            // Written, and this computer stopped before it noted that; then it changed elsewhere again.
+            let mut stopped = Common { taking: one(&taken), sent: on_its_way, ..common(Value::Object(one(&had))) };
+            stopped.looks_at(&copy, true, &one(&taken));
+            assert_eq!(steps(&one(&taken), &copy, &stopped, never).take, one(&later), "{key}");
+            // Stopped before it was written: it's taken now.
+            let mut stopped = Common { taking: one(&taken), ..common(Value::Object(one(&had))) };
+            stopped.looks_at(&copy, true, &one(&had));
+            assert_eq!(steps(&one(&had), &copy, &stopped, never).take, one(&later), "{key}");
+        }
+    }
+
+    /// A computer that joins again, before the setup's choices came to it, has nothing to unpin.
+    #[test]
+    fn an_old_unpin_is_never_sent_by_a_computer_that_joins_again() {
+        let (gone, empty) = (map(json!({ "pin:bot_a": false, "model": null })), setup(false, 0, json!({})));
+        let back = setup(false, 5, json!({ "pin:bot_a": 7 }));
+        // To another setup, and to the one it was in.
+        for known in [Common { setup: "s".into(), ..Default::default() }, common(json!({ "pin:bot_a": false, "model": null }))] {
+            let look = steps(&gone, &empty, &known, never);
+            assert_eq!(look.tell, Map::new());
+            let known = Common { alone: look.alone, ..known };
+            assert_eq!(steps(&gone, &back, &known, never).take, back.fields);
+            // Unpinned here since, it's unpinned for all.
+            let pinned = Common { agreed: map(json!({ "pin:bot_a": 7 })), ..known };
+            assert_eq!(steps(&gone, &back, &pinned, never).tell, map(json!({ "pin:bot_a": false })));
+        }
+        // The main computer's own starts the setup.
+        assert!(steps(&gone, &setup(true, 0, json!({})), &Common::default(), never).tell.contains_key("pin:bot_a"));
+    }
+
+    /// The setup never had one before, and what comes first is a copy from before the main computer
+    /// took it.
+    #[test]
+    fn a_first_choice_is_kept_until_its_copy_comes_and_sent_again_where_it_got_lost() {
+        let copy = |sequence, main: &str, value: Option<&str>| SetupChoices {
+            main: main.into(),
+            made: value.map(|_| ("model".into(), Made { by: "here".into(), at: 1 })).into_iter().collect(),
+            ..setup(false, sequence, value.map_or(json!({}), |value| json!({ "model": value })))
+        };
+        let sent = Sent::new("model", json!("b"), "op".into(), &copy(5, "main", None));
+        let known = Common { setup: "s".into(), alone: map(json!({ "model": null })), sent: BTreeMap::from([("model".into(), sent)]), ..Common::default() };
+        let look = |mine: &str, accepted: SetupChoices| steps(&map(json!({ "model": mine })), &accepted, &known, |_| Fate::Accepted);
+        for mine in ["b", "c"] {
+            assert_eq!(look(mine, copy(6, "main", None)), Steps::default());
+            // That computer went away with it.
+            assert_eq!(look(mine, copy(9, "lab", None)).tell, map(json!({ "model": mine })));
+        }
+        assert_eq!(look("c", copy(7, "main", Some("b"))).tell, map(json!({ "model": "c" })));
+    }
+
+    /// Unpinned just before this computer stopped, with nothing noted yet of its being sent.
+    #[test]
+    fn unpinned_just_before_this_computer_stopped_it_stays_unpinned() {
+        let (own, theirs) = (map(json!({ "pin:bot_a": false })), setup(false, 3, json!({ "pin:bot_a": 0 })));
+        let looked = Common { alone: map(json!({ "model": null })), ..common(json!({})) };
+        let made = steps(&own, &theirs, &looked, never);
+        assert_eq!((made.tell, made.take), (own.clone(), Map::new()));
+        // A computer that only joins doesn't unpin it for the others.
+        assert_eq!(steps(&own, &theirs, &common(json!({})), never).take, theirs.fields);
+        // Pinned again elsewhere after they agreed that it isn't: that counts.
+        assert_eq!(steps(&own, &theirs, &common(json!({ "pin:bot_a": false })), never).take, theirs.fields);
+    }
+
+    /// The main computer took a change made here, and the copy that comes first is of something else
+    /// changed just before it: this one is neither given up for what it replaced nor sent again after.
+    #[test]
+    fn a_change_that_was_taken_is_kept_until_its_copy_comes_whatever_comes_before_it() {
+        let made = |by: &str, at: i64| Made { by: by.into(), at };
+        let copy = |sequence: u64, value: Value, by: Made| SetupChoices { made: BTreeMap::from([("pin:bot_a".into(), by)]), ..setup(false, sequence, json!({ "pin:bot_a": value })) };
+        let (own, over) = (map(json!({ "pin:bot_a": false })), made("main", 100));
+        let sent = Sent::new("pin:bot_a", json!(false), "op".into(), &copy(5, json!(0), over.clone()));
+        let known = Common { sent: BTreeMap::from([("pin:bot_a".into(), sent)]), ..common(json!({})) };
+        let look = |own: &Map<String, Value>, accepted: SetupChoices| steps(own, &accepted, &known, |_| Fate::Accepted);
+        assert_eq!(look(&own, copy(6, json!(0), over.clone())), Steps::default());
+        assert_eq!(look(&own, copy(7, json!(false), made("here", 200))).agreed, own);
+        // Changed again here meanwhile: that goes once the first has come, never over the older copy.
+        let again = map(json!({ "pin:bot_a": 9 }));
+        assert_eq!(look(&again, copy(6, json!(0), over.clone())), Steps::default());
+        assert_eq!(look(&again, copy(7, json!(false), made("here", 200))).tell, again);
+        // Changed elsewhere after it: that counts.
+        assert_eq!(look(&own, copy(8, json!(4), made("lab", 300))).take, map(json!({ "pin:bot_a": 4 })));
+        // The computer that took it isn't the main one any more, and nobody else has it.
+        assert_eq!(look(&own, SetupChoices { main: "lab".into(), ..copy(9, json!(0), over) }).tell, own);
     }
 
     #[test]
