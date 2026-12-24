@@ -31,8 +31,9 @@ impl Half {
 pub enum MarketEvent {
     /// A new session with these words typed, the cursor after them. Nothing is sent.
     Draft(String),
-    /// The same for a skill, which is for all your work: it starts in no project.
-    DraftSkill(String),
+    /// The same for what is for all your work (a skill to write, something to find): it starts in
+    /// no project.
+    DraftChat(String),
     /// A chat the box began, opened with these words in its message box.
     Chat { session: String, title: Option<String>, draft: String },
 }
@@ -700,7 +701,7 @@ impl MarketplaceView {
                 .child(
                     Empty::new("market-nothing", format!("Nothing called “{words}”."))
                         .then(then)
-                        .action(Button::new("market-ask-agent", "Ask an Agent to Find It").on_click(cx.listener(move |_, _, _, cx| cx.emit(MarketEvent::Draft(draft.clone()))))),
+                        .action(Button::new("market-ask-agent", "Ask an Agent to Find It").on_click(cx.listener(move |_, _, _, cx| cx.emit(MarketEvent::DraftChat(draft.clone()))))),
                 )
                 .into_any_element();
         }

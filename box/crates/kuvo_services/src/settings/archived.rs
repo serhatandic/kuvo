@@ -67,6 +67,33 @@ pub async fn read(ctx: &Context) -> Value {
     };
     merged(ctx, page)
 }
+
+/// Another computer's cards, its archived chats on one.
+/// COMPAT(2027-06-24): a Kuvo before chats were one archived group sends a card for each chat's
+/// folder, all titled "Chats".
+fn chats_as_one(groups: Value) -> Vec<Value> {
+    let mut cards: Vec<Value> = Vec::new();
+    let mut chats: Option<usize> = None;
+    for mut group in groups.as_array().cloned().unwrap_or_default() {
+        if group["id"].as_str().is_some_and(|id| id.starts_with("project-chat:")) {
+            if let Some(at) = chats {
+                let more = group["rows"][0]["items"].as_array_mut().map(std::mem::take).unwrap_or_default();
+                if let Some(items) = cards[at]["rows"][0]["items"].as_array_mut() {
+                    items.extend(more);
+                }
+                continue;
+            }
+            chats = Some(cards.len());
+            group["id"] = json!("project-chat:");
+            if let Some(row) = group["rows"].get_mut(0) {
+                row["id"] = json!("archived-chat:");
+            }
+        }
+        cards.push(group);
+    }
+    cards
+}
+
 fn merged(ctx: &Context, mut page: Value) -> Value {
     let view = ctx.settings.peers.view();
     let local = json!(view.roster.local());
@@ -106,10 +133,10 @@ fn merged(ctx: &Context, mut page: Value) -> Value {
             }
             row(source)
         };
-        for group in &peer.copy.groups {
-            let mut copied = serde_json::to_value(group).unwrap_or_default();
-            let id = format!("{key}:{}", group.id);
-            if group.id == "archive-controls" {
+        for mut copied in chats_as_one(serde_json::to_value(&peer.copy.groups).unwrap_or_default()) {
+            let own = copied["id"].as_str().unwrap_or_default().to_owned();
+            let id = format!("{key}:{own}");
+            if own == "archive-controls" {
                 let Some(source) = copied["rows"]
                     .as_array()
                     .into_iter()
@@ -244,4 +271,35 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
         _ => return Err(no_action()),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_earlier_kuvos_cards_for_each_archived_chat_are_one() {
+        let session = |id: &str| archived::Session { id: id.into(), title: None, was: json!({}), when: String::new(), menu: json!({}) };
+        let group = |kind: &str, directory: &str, title: &str, ids: &[&str]| archived::Group {
+            kind: kind.into(), directory: directory.into(), title: json!(title), sessions: ids.iter().map(|id| session(id)).collect(),
+        };
+        let page = archived::page(&[
+            group("chat", "/chats/a", "Chats", &["ses_a"]),
+            group("project", "/work/app", "App", &["ses_app"]),
+            group("chat", "/chats/b", "Chats", &["ses_b", "ses_c"]),
+        ], None);
+        let said = |groups: Value| chats_as_one(groups).iter().map(|card| {
+            let items = card["rows"][0]["items"].as_array().into_iter().flatten().map(|item| item["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+            (card["id"].as_str().unwrap().to_owned(), card["rows"][0]["id"].as_str().unwrap().to_owned(), items)
+        }).collect::<Vec<_>>();
+        let card = |id: &str, row: &str, items: &[&str]| (id.to_owned(), row.to_owned(), items.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>());
+        assert_eq!(said(page["groups"].clone()), [
+            card("archive-controls", "delete-all", &[]),
+            card("project-chat:", "archived-chat:", &["session-ses_a", "session-ses_b", "session-ses_c"]),
+            card("project-project:/work/app", "archived-project:/work/app", &["session-ses_app"]),
+        ]);
+        // One from a Kuvo that groups them itself stays as it is.
+        let now = archived::page(&[group("chat", "", "Chats", &["ses_a", "ses_b"])], None);
+        assert_eq!(chats_as_one(now["groups"].clone()), *now["groups"].as_array().unwrap());
+    }
 }

@@ -1559,10 +1559,14 @@ fn archived(
             Kind::Bot => Archive::Bot,
             _ => continue,
         };
-        let directory = facts.project.as_ref().unwrap_or(&facts.directory);
+        // (Chats have no folder in common, often one each: a computer's are one group.)
+        let directory = match kind {
+            Archive::Chat => "",
+            _ => facts.project.as_ref().unwrap_or(&facts.directory),
+        };
         if let Some(group) = groups
             .iter_mut()
-            .find(|group| group.kind == kind && &group.directory == directory)
+            .find(|group| group.kind == kind && group.directory == directory)
         {
             group.sessions.push(id.clone());
             continue;
@@ -1576,7 +1580,7 @@ fn archived(
                 .unwrap_or_else(|| base_name(directory).into())
         };
         groups.push(GetKuvoSessionsListStatus200ArchivedGroupsItem {
-            directory: directory.clone(),
+            directory: directory.to_owned(),
             kind,
             title,
             sessions: vec![id.clone()],

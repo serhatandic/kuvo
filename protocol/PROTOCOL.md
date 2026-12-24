@@ -1127,6 +1127,9 @@ the line with `tried=1` to show `retry`. The general offline list still omits st
   project, or `chats` or `pinned`. An opened one is asked for again when the list's own line changes
   (`updated`: its newest session's time, as order past the first few may have changed).
   Vectors: `vectors/session-lists.json`.
+- `archivedGroups` are the archived sessions, newest first in each: one group for a project (its
+  `directory`), and one for all of a computer's chats, whose `directory` is empty (a box from
+  before December 2026 sends one for each chat's folder).
 - A client calls a session its `displayTitle` and a project its `displayName`, never words of its
   own. `title` and `name` are what someone gave them, none until then: what a rename starts from,
   and never sent back from the display words. Both, `chats` and `pinned` are optional: an older box
@@ -2216,6 +2219,16 @@ A conversation's pasted pictures are listed as soon as they're found and recorde
 A row's `latest.hash` is null until recording finishes. Its ID, version and bytes already work,
 and the events stream sends the rows again with their hashes.
 
+
+### Usage settings from any computer
+
+PUT `kuvo/agents/api/kuvo/usage/settings` works on every computer. One that isn't the setup's main
+one sends the units it's given to it as one edit (`scopedOfflineEdit`, whose `fields` are all kept or none)
+and answers once the receipt (`offlineEditReceipt`) and the main computer's copy are back. If that computer
+is away or doesn't answer in 8 s, the edit is taken back and the PUT is refused (`503`), its message
+naming the computer; one whose Kuvo doesn't know the unit gives `409`. A unit changed meanwhile is in
+`stale`, and then none of them is kept. An agent's change (`settings_change`) isn't taken back: it's
+made once the main computer has it.
 
 ### User-set usage caps (`usage.pause-caps`)
 

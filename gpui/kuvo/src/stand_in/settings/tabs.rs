@@ -209,6 +209,11 @@ impl StandIn {
                 if let Some(why) = at["can"]["why"].as_str() {
                     return Some(answer(403, json!({ "message": why })));
                 }
+                if body["row"] == "archive"
+                    && let Some(why) = self.state().settings.archive_refused.clone()
+                {
+                    return Some(answer(503, json!({ "message": why })));
+                }
                 self.state().settings.choose(body["row"].as_str().unwrap_or_default(), &body["value"]);
                 Some(answer(200, self.page(id)))
             }

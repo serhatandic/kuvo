@@ -27,6 +27,20 @@ use crate::{
     seed::source::Selection,
 };
 
+/// What the main computer made of a change to the setup's settings sent from another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settled {
+    Kept,
+    /// Some of it was changed meanwhile, so nothing of this was.
+    Changed,
+    /// Its Kuvo doesn't know the setting yet.
+    Older,
+    /// It can't be reached: nothing changed.
+    Away,
+    /// It didn't say in time.
+    Unanswered,
+}
+
 impl SetupHandle {
     pub fn register(&self, routes: &mut Registry) {
         self.register_enrollment(routes);
@@ -463,6 +477,78 @@ impl SetupHandle {
     ) -> Result<(u16, Value), Refusal> {
         let operation = crate::choices::operation().map_err(refusal)?;
         self.edit_fields(crate::SharedKind::SetupUsageDisplay, serde_json::Map::from_iter([(unit.to_owned(), value)]), based, operation, |_| true).await
+    }
+
+    /// Changes these units of the setup's display settings from a member, all or none, and says what
+    /// the main computer made of it: one edit goes to it and one receipt comes back. Where that one
+    /// can't be reached, or doesn't answer in `within`, the edit is taken back, so it's never made
+    /// later unseen; with `later` it's kept, and made once the main computer has it.
+    pub async fn settle_usage_units(
+        &self,
+        units: serde_json::Map<String, Value>,
+        based: crate::UsageSetup,
+        within: std::time::Duration,
+        later: bool,
+    ) -> Result<Settled, Refusal> {
+        if !later && self.main_away() {
+            return Ok(Settled::Away);
+        }
+        let operation = crate::choices::operation().map_err(refusal)?;
+        let filed = crate::edits::filed_as(&based.id, &operation);
+        self.edit_fields(crate::SharedKind::SetupUsageDisplay, units, Some(based), operation, |_| true).await?;
+        let settled = tokio::select! {
+            answer = self.request(Command::AwaitEdit(filed.clone())) => Some(answer?),
+            () = tokio::time::sleep(within) => None,
+            () = self.main_goes_away(), if !later => None,
+        };
+        let settled = match settled {
+            None if later => return Ok(Settled::Unanswered),
+            None => self.request(Command::WithdrawEdit(filed)).await?,
+            Some(answer) => answer,
+        };
+        if settled.value["withdrawn"] == true {
+            return Ok(if self.main_away() { Settled::Away } else { Settled::Unanswered });
+        }
+        match settled.value["status"].as_str() {
+            Some("committed") => Ok(Settled::Kept),
+            Some("refresh" | "choice") => Ok(Settled::Changed),
+            Some("interrupted") if settled.value["message"] == crate::edits::NOT_EDITABLE => Ok(Settled::Older),
+            _ => Err(response_refusal(settled)),
+        }
+    }
+
+    /// The setup's main computer by name, for people.
+    pub fn main_name(&self) -> String {
+        let view = self.views.borrow();
+        let primary = view.manage.setup.as_ref().map(|facts| facts.primary.as_str());
+        view.setup["computers"].as_array().into_iter().flatten()
+            .find(|computer| computer["key"].as_str().is_some_and(|key| Some(key) == primary))
+            .and_then(|computer| computer["name"].as_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Your main computer")
+            .to_owned()
+    }
+
+    fn main_key(&self) -> Option<[u8; 32]> {
+        self.views.borrow().manage.setup.as_ref().and_then(|facts| kuvo_wire::keys::decode_exact::<32>(&facts.primary))
+    }
+
+    fn main_away(&self) -> bool {
+        self.main_key().zip(self.heard.get()).is_some_and(|(key, peers)| peers.view().away(&key))
+    }
+
+    async fn main_goes_away(&self) {
+        if let Some(mut peers) = self.heard.get().cloned() {
+            loop {
+                if self.main_away() {
+                    return;
+                }
+                if peers.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
+        std::future::pending().await
     }
 
     /// Makes one choice for every computer (`choices`), from this one, as `operation`

@@ -10,6 +10,7 @@ use kuvo::stand_in::marketplace::{Layout, Sample};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::models::StartIn;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
 
@@ -230,9 +231,17 @@ fn the_field_searches_both_halves_and_offers_an_agent_when_there_is_nothing(cx: 
     later(cx, 300);
     assert!(shown(cx, "market-nothing"));
     assert!(bodies(&stand_in, "POST", "kuvo/marketplace/look").iter().all(|body| body["first"] == json!(true)), "words are never looked up anywhere");
+    let place = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, _| workspace.landing_place());
+    let before = place(cx);
+    assert!(matches!(before, StartIn::Project(_)), "{before:?}");
     click(cx, "market-ask-agent");
+    assert_eq!(place(cx), StartIn::Chat, "what's found is for all your work");
     let typed = workspace.read_with(cx, |workspace, cx| workspace.landing().read(cx).field().read(cx).text().to_owned());
     assert!(typed.contains("“figma tokens”"), "{typed}");
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.dispatch_action(kuvo::NewSession);
+    cx.run_until_parked();
+    assert_eq!(place(cx), before, "an ordinary one starts where it did");
 }
 
 #[gpui::test]

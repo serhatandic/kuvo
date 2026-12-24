@@ -26,6 +26,19 @@ const PARTS: &[&str] = &[
     kuvo_setup::bot_suggestions::UNIT,
     kuvo_setup::ring_pins::UNIT,
 ];
+/// How long the main computer has to answer a change sent to it.
+const MAIN_ANSWERS: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// How settings are written here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Write {
+    /// One that changed since it was read is left out (`stale`); the others are kept.
+    EachAlone,
+    /// All of them or none.
+    Together,
+    /// What an app had before: only where nothing is kept yet.
+    Import,
+}
 const LAYOUT: &[&str] = &[
     "placed",
     "providerOrder",
@@ -517,53 +530,95 @@ impl Service {
         Ok(None)
     }
 
-    /// A member proposes the whole versioned unit, like a ring pin. Return the main
-    /// computer's accepted version so the next field can be saved against it.
+    /// Return the main computer's accepted version so the next field can be saved against it.
     async fn save_caps(&self, caps: super::caps::Caps, based: &Value) -> Result<Value, Refusal> {
         if !caps.valid() && self.shared().is_some_and(|s| !s.primary) {
             return Err(bad("These caps couldn’t be saved."));
         }
-        self.save_part("pauseCaps", json!(caps), based).await
+        self.save_parts(Map::from_iter([("pauseCaps".to_owned(), json!(caps))]), &json!({"pauseCaps": based}), false).await?
+            .ok_or_else(|| Refusal::new(StatusCode::CONFLICT, "Usage caps changed. Read them again."))
     }
 
-    /// Keeps one of the settings whole, on the setup's main computer from any of its computers.
-    pub(crate) async fn save_part(&self, part: &str, wanted: Value, based: &Value) -> Result<Value, Refusal> {
-        let stale = || Refusal::new(StatusCode::CONFLICT, if part == "pauseCaps" { "Usage caps changed. Read them again." } else { "Usage settings changed. Read them again." });
+    /// Keeps these settings, each whole and all of them or none, on the setup's main computer from
+    /// any of its computers. None: one of them isn't as `based` has it any more. With `later` (an
+    /// agent's change) one the main computer doesn't answer for is made once it has it; a person's
+    /// is taken back, and refused with its name.
+    pub(crate) async fn save_parts(&self, parts: Map<String, Value>, based: &Value, later: bool) -> Result<Option<Value>, Refusal> {
+        use kuvo_setup::Settled;
         let Some(shared) = self.shared().filter(|s| !s.primary) else {
-            let answer = self.route(Some(json!({part:wanted,"based":{part:based}})), false).await?;
-            if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|each| each == part)) {
-                return Err(stale());
-            }
-            return Ok(answer);
+            let mut body = parts;
+            body.insert("based".into(), based.clone());
+            let answer = self.write(Some(Value::Object(body)), Write::Together).await?;
+            return Ok(answer["data"].get("stale").is_none().then_some(answer));
         };
-        let version = self.read(Some(&shared))?.units.get(part).map(|u| u.stamp.version());
-        if json!(version) != *based {
-            return Err(stale());
+        let version = |settings: &Settings, part: &str| json!(settings.units.get(part).map(|unit| unit.stamp.version()));
+        let read = self.read(Some(&shared))?;
+        if parts.keys().any(|part| version(&read, part) != based[part]) {
+            return Ok(None);
         }
         let mut setup = self.setup.clone();
-        let id = shared.id.clone();
-        setup.edit_usage_unit(part, wanted.clone(), Some(shared)).await?;
-        let wait = async {
+        let (id, main) = (shared.id.clone(), setup.main_name());
+        let until = tokio::time::Instant::now() + MAIN_ANSWERS;
+        let refused = |status, message: String| Err(Refusal::new(status, message));
+        // (`sent`: it's kept to send on, or made there already.)
+        let sent = |message: String| Err(Refusal::json(StatusCode::CONFLICT, json!({"message": message, "sent": true})));
+        match setup.settle_usage_units(parts.clone(), shared, MAIN_ANSWERS, later).await? {
+            Settled::Kept => {}
+            Settled::Changed => return Ok(None),
+            Settled::Older => return refused(StatusCode::CONFLICT, kuvo_peers::needs_newer_kuvo(&main, "change this from here")),
+            Settled::Away => return refused(StatusCode::SERVICE_UNAVAILABLE, format!("Can’t reach {main}, so this wasn’t changed. Try again when {main} is on.")),
+            Settled::Unanswered if later => return sent("Sent to your main computer. Kuvo couldn’t confirm the change yet.".into()),
+            Settled::Unanswered => return refused(StatusCode::SERVICE_UNAVAILABLE, format!("{main} didn’t answer, so this may not have changed. Try again when {main} is on.")),
+        }
+        // Its copy follows its answer.
+        let copied = async {
             loop {
-                let Some(current) = setup.usage_setup().filter(|s| s.id == id) else {
-                    return Err(stale());
-                };
-                if let Some(unit) = self.read(Some(&current))?.units.get(part) {
-                    if unit.value == wanted {
-                        return self.route(None, false).await;
-                    }
-                    if json!(unit.stamp.version()) != *based {
-                        return Err(stale());
-                    }
+                let Some(current) = setup.usage_setup().filter(|s| s.id == id) else { return Ok(None) };
+                let now = self.read(Some(&current))?;
+                if parts.iter().all(|(part, wanted)| {
+                    version(&now, part) != based[part] || now.units.get(part).is_some_and(|unit| unit.value == *wanted)
+                }) {
+                    return self.route(None, false).await.map(Some);
                 }
                 if !setup.changed().await {
-                    return Err(stale());
+                    return Ok(None);
                 }
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(8), wait).await
-            // (`sent`: it's kept to send on, and is made whenever the main computer has it.)
-            .map_err(|_| Refusal::json(StatusCode::CONFLICT, json!({"message":"Sent to your main computer. Kuvo couldn’t confirm the change yet.","sent":true})))?
+        match tokio::time::timeout_at(until, copied).await {
+            Ok(answer) => answer,
+            Err(_) => sent(format!("{main} has the change. This computer hasn’t heard it back yet.")),
+        }
+    }
+
+    /// An app's change to these settings (`parts`, each whole, over `based` where it says).
+    async fn put(&self, body: Value) -> Result<Value, Refusal> {
+        let Some(shared) = self.shared().filter(|s| !s.primary) else {
+            return self.route(Some(body), false).await;
+        };
+        let settings = self.read(Some(&shared))?;
+        let (mut parts, mut based) = (Map::new(), Map::new());
+        for (name, mut value) in self.asked(&settings, &body, false)? {
+            let previous = settings.units.get(&name);
+            if let Some(previous) = previous {
+                value = preserving(&name, value, &previous.value, &body["knows"]);
+            }
+            let version = json!(previous.map(|unit| unit.stamp.version()));
+            based.insert(name.clone(), body["based"].get(&name).cloned().unwrap_or(version));
+            if previous.is_none_or(|previous| previous.value != value) {
+                parts.insert(name, value);
+            }
+        }
+        if parts.is_empty() {
+            return self.route(None, false).await;
+        }
+        let names: Vec<_> = parts.keys().cloned().collect();
+        if let Some(answer) = self.save_parts(parts, &Value::Object(based), false).await? {
+            return Ok(answer);
+        }
+        let mut answer = self.route(None, false).await?;
+        answer["data"]["stale"] = json!(names);
+        Ok(answer)
     }
 
     pub fn codex_fallback(&self) -> (Option<String>, bool) {
@@ -579,8 +634,7 @@ impl Service {
             .unwrap_or_default()
     }
     pub async fn set_codex_fallback(&self, value: Value) -> Result<Value, Refusal> {
-        self.route(Some(json!({"codexFallback":value})), false)
-            .await
+        self.put(json!({"codexFallback":value})).await
     }
     fn shared(&self) -> Option<kuvo_setup::UsageSetup> {
         self.setup.usage_setup()
@@ -678,6 +732,62 @@ impl Service {
         Ok(None)
     }
     pub(super) async fn route(&self, body: Option<Value>, import: bool) -> Result<Value, Refusal> {
+        self.write(body, if import { Write::Import } else { Write::EachAlone }).await
+    }
+
+    /// The settings `body` asks for, each as it would be kept.
+    fn asked(&self, settings: &Settings, body: &Value, import: bool) -> Result<Vec<(String, Value)>, Refusal> {
+        let parts = body.as_object().ok_or_else(|| {
+            bad(if import {
+                "Say what the settings were."
+            } else {
+                "Say which settings change, each whole."
+            })
+        })?;
+        let mut changes = vec![];
+        for (name, value) in parts {
+            if ["based", "knows"].contains(&name.as_str()) && !import {
+                continue;
+            }
+            if import && (settings.units.contains_key(name) || name == kuvo_setup::ring_pins::UNIT) {
+                continue;
+            }
+            if !PARTS.contains(&name.as_str()) {
+                if import {
+                    continue;
+                }
+                return Err(bad(&format!("There's no usage setting called {name}.")));
+            }
+            if !import && name == kuvo_setup::ring_pins::UNIT && body["based"].get(name).is_none() {
+                return Err(bad("Read the usage card before changing its ring."));
+            }
+            if name == "codexFallback"
+                && !value.is_null()
+                && !fallback_allowed(
+                    value,
+                    self.file.parent().map(|p| p.join("pricing")).as_deref(),
+                )
+            {
+                if import {
+                    continue;
+                }
+                return Err(bad(
+                    "This model's prices aren't available now. Choose another model or None.",
+                ));
+            }
+            let Some(value) = checked(name, value) else {
+                if import {
+                    continue;
+                }
+                return Err(bad(&format!("That isn't a {name} setting.")));
+            };
+            changes.push((name.clone(), value));
+        }
+        Ok(changes)
+    }
+
+    async fn write(&self, body: Option<Value>, how: Write) -> Result<Value, Refusal> {
+        let import = how == Write::Import;
         let _gate = self.gate.lock().await;
         let shared = self.shared();
         let mut settings = self.read(shared.as_ref())?;
@@ -687,57 +797,10 @@ impl Service {
             if shared.as_ref().is_some_and(|s| !s.primary) {
                 return Err(Refusal::new(
                     StatusCode::CONFLICT,
-                    "Change your setup's usage settings on its main computer.",
+                    "Your main computer has these settings already.",
                 ));
             }
-            let parts = body.as_object().ok_or_else(|| {
-                bad(if import {
-                    "Say what the settings were."
-                } else {
-                    "Say which settings change, each whole."
-                })
-            })?;
-            let mut changes = vec![];
-            if !import || !settings.imported {
-                for (name, value) in parts {
-                    if ["based", "knows"].contains(&name.as_str()) && !import {
-                        continue;
-                    }
-                    if import && (settings.units.contains_key(name) || name == kuvo_setup::ring_pins::UNIT) {
-                        continue;
-                    }
-                    if !PARTS.contains(&name.as_str()) {
-                        if import {
-                            continue;
-                        }
-                        return Err(bad(&format!("There's no usage setting called {name}.")));
-                    }
-                    if !import && name == kuvo_setup::ring_pins::UNIT && body["based"].get(name).is_none() {
-                        return Err(bad("Read the usage card before changing its ring."));
-                    }
-                    if name == "codexFallback"
-                        && !value.is_null()
-                        && !fallback_allowed(
-                            value,
-                            self.file.parent().map(|p| p.join("pricing")).as_deref(),
-                        )
-                    {
-                        if import {
-                            continue;
-                        }
-                        return Err(bad(
-                            "This model's prices aren't available now. Choose another model or None.",
-                        ));
-                    }
-                    let Some(value) = checked(name, value) else {
-                        if import {
-                            continue;
-                        }
-                        return Err(bad(&format!("That isn't a {name} setting.")));
-                    };
-                    changes.push((name, value));
-                }
-            }
+            let changes = if !import || !settings.imported { self.asked(&settings, &body, import)? } else { vec![] };
             let mut stale = vec![];
             let mut changed = vec![];
             let now = kuvo_store::now_ms_u64();
@@ -750,18 +813,18 @@ impl Service {
                 .unwrap_or(0);
             let by = self.setup.link_id().unwrap_or_else(|| self.unnamed.clone());
             for (name, mut value) in changes {
-                if let Some(previous) = settings.units.get(name) {
-                    if let Some(based) = body["based"].get(name)
+                if let Some(previous) = settings.units.get(&name) {
+                    if let Some(based) = body["based"].get(&name)
                         && *based != json!(previous.stamp.version())
                     {
                         stale.push(name);
                         continue;
                     }
-                    value = preserving(name, value, &previous.value, &body["knows"]);
+                    value = preserving(&name, value, &previous.value, &body["knows"]);
                     if !previous.stamp.imported && previous.value == value {
                         continue;
                     }
-                } else if body["based"].get(name).is_some_and(|v| !v.is_null()) {
+                } else if body["based"].get(&name).is_some_and(|v| !v.is_null()) {
                     stale.push(name);
                     continue;
                 }
@@ -778,6 +841,10 @@ impl Service {
                     },
                 );
                 changed.push(name);
+            }
+            if how == Write::Together && !stale.is_empty() {
+                settings = self.read(shared.as_ref())?;
+                changed.clear();
             }
             let save = !changed.is_empty() || import && !settings.imported;
             // In a shared setup the setup view's update wakes it once; here only the local file does.
@@ -1011,7 +1078,7 @@ pub fn register(routes: &mut Registry, service: Service, facts: Option<CapFacts>
                 shown_conversation(facts.as_ref(), &mut answer, &conversation, session).await;
                 return Ok(RouteReply::json::<200>(answer));
             }
-            service.route(Some(call.body), false).await.map(RouteReply::json::<200>)
+            service.put(call.body).await.map(RouteReply::json::<200>)
         }
     });
     routes.register::<Import, _, _>(Access::Any, move |call| {

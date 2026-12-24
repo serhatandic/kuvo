@@ -275,7 +275,7 @@ fn instruct(mac: &StandIn, words: &str) {
 
 fn sessions(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
     const TALL: (f32, f32) = (1280., 1000.);
-    let states: [(&str, (f32, f32), &[(f32, f32)]); 19] = [
+    let states: [(&str, (f32, f32), &[(f32, f32)]); 20] = [
         ("sessions-well", TALL, &[]),
         ("sessions-narrow", (760., 1000.), &[]),
         ("sessions-first", TALL, &[]),
@@ -288,6 +288,7 @@ fn sessions(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path)
         ("sessions-changed-elsewhere", TALL, &[]),
         ("sessions-cant-use-it", TALL, &[]),
         ("sessions-archive-unread", TALL, &[]),
+        ("sessions-archive-refused", TALL, &[]),
         ("sessions-older", TALL, &[]),
         ("subagents-well", SIZE, &[]),
         ("subagents-narrow", (760., 720.), &[]),
@@ -301,6 +302,7 @@ fn sessions(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path)
             "sessions-typing" => Some(|settings, cx| typed(settings, None, cx)),
             "sessions-not-saved" => Some(|settings, cx| typed(settings, Some(|mac| mac.set_down(true)), cx)),
             "sessions-changed-meanwhile" => Some(|settings, cx| typed(settings, Some(|mac| instruct(mac, "Answer in Turkish.")), cx)),
+            "sessions-archive-refused" => Some(|settings, cx| settings.draw_refused("archive", "Can’t reach studio-mini, so this wasn’t changed. Try again when studio-mini is on.", cx)),
             _ => None,
         };
         let place = if state.starts_with("subagents") { "yours/subagents" } else { "yours/agents" };

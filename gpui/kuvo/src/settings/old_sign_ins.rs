@@ -116,7 +116,7 @@ impl SettingsView {
             // again). One never read isn't offered: an older box, or not this Mac's.
             Err(error) => {
                 if started {
-                    self.problem = Some(kuvo_box::accounts::said(&error));
+                    self.problem = Some(kuvo_box::accounts::said(&error).into());
                 }
                 self.old_sign_ins.clone()
             }
@@ -158,7 +158,7 @@ impl SettingsView {
                 self.old_sign_ins = None;
                 self.run("old-sign-ins-dismiss", |client| client.dismiss_sign_ins_import(true), |this, done, cx| {
                     if let Err(error) = done {
-                        this.problem = Some(kuvo_box::accounts::said(&error));
+                        this.problem = Some(kuvo_box::accounts::said(&error).into());
                         this.read_old_sign_ins(cx);
                     }
                 }, cx);

@@ -1321,7 +1321,7 @@ pub(super) fn provisional_in(link: &crate::model::Link, key: &str) -> bool {
 
 #[cfg(test)]
 #[path = "marketplace_replication_tests.rs"]
-mod marketplace_replication_tests;
+pub(super) mod marketplace_replication_tests;
 
 #[cfg(test)]
 #[path = "older_computer_tests.rs"]

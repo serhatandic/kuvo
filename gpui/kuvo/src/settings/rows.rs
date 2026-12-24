@@ -539,6 +539,8 @@ pub struct Row {
     pub notice: Option<(String, Tone)>,
     /// What to do about it, in the notice (a choice whose account is signed out).
     pub notice_act: Option<Push>,
+    /// What the box last refused of it, under it until something else is pressed.
+    pub problem: Option<String>,
     pub flow: Option<FlowDrawn>,
     pub layout: Layout,
     /// Words before its control (an `actions` row's size), quieter.
@@ -559,7 +561,13 @@ pub struct Row {
 
 impl Row {
     pub fn new(key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, control: Control) -> Row {
-        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), said: None, tone: Tone::Quiet, why: None, control, badge: None, notice: None, notice_act: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false, mono: false }
+        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), said: None, tone: Tone::Quiet, why: None, control, badge: None, notice: None, notice_act: None, problem: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false, mono: false }
+    }
+
+    /// Whether it's drawn as a row with room under it for what was refused.
+    pub(super) fn says_problems(&self) -> bool {
+        !matches!(self.control, Control::Parts(_) | Control::Options(_) | Control::Field { save: Act::Filter, .. })
+            && !matches!(self.account_layout, Some(AccountLayout::Banner))
     }
 
     pub(super) fn leading(mut self, leading: Leading) -> Row {

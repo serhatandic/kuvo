@@ -60,6 +60,52 @@ fn holds(merged: &MergedList, told: &BTreeMap<String, Facts>, view: &View) {
     assert_eq!(merged.waiting_counts(view, NOW), view.waiting_counts(NOW));
 }
 
+/// Archived chats, each in a folder of its own, are one group for each computer, newest first: also
+/// another computer's on an earlier Kuvo, whose rows are grouped here.
+#[test]
+fn archived_chats_are_one_group_for_each_computer() {
+    let run = tempfile::tempdir().unwrap();
+    let member = Member { id: None, key: PEER, address: None, name: "Other".into(), kind: ComputerKind::Machine };
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members: vec![member] };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    let more = |place: &str, n: u64| json!({"directory": format!("/{place}/chat{n}"), "archived": true, "updated": n + 10});
+    let mut list = LocalList { epoch: "fixture".into(), seq: 1, needs_you: Some(vec![]), ..LocalList::default() };
+    for n in 0..9 {
+        list.sessions.insert(format!("ses_here{n}"), here("chat", "Here", more("here", n)));
+    }
+    view.local = Arc::new(Local { list: Some(list.clone()), ..(*view.local).clone() });
+    view.lists.insert(PEER, Arc::new(ListCopy {
+        at: NOW,
+        seen: NOW,
+        value: Lists {
+            sessions: (0..9).map(|n| there(&format!("ses_there{n}"), "There", more("there", n))).collect(),
+            projects: vec![], waiting: vec![], queues: vec![],
+            catalog: Catalog::default(),
+            agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
+        },
+    }));
+    let group = |place: &str, newest: u64| json!({
+        "directory": "", "kind": "chat", "title": "Chats",
+        "sessions": (0..=newest).rev().map(|n| format!("ses_{place}{n}")).collect::<Vec<_>>(),
+    });
+    let mut merged = MergedList::default();
+    let mut told = BTreeMap::new();
+    let mut said = |view: &View| {
+        let next = merged.next(view, NOW);
+        take(&mut told, &merged, next);
+        holds(&merged, &told, view);
+        serde_json::to_value(&merged.line().unwrap().archived_groups).unwrap()
+    };
+    assert_eq!(said(&view), json!([group("here", 8), group("there", 8)]));
+    // One more put away here, told as a change.
+    list.sessions.insert("ses_here9".into(), here("chat", "Here", more("here", 9)));
+    list.seq += 1;
+    view.local = Arc::new(Local { list: Some(list), ..(*view.local).clone() });
+    assert_eq!(said(&view), json!([group("here", 9), group("there", 8)]));
+}
+
 #[test]
 fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
     let run = tempfile::tempdir().unwrap();
