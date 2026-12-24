@@ -1349,3 +1349,133 @@ fn a_drag_on_a_hovered_cards_slider_pins_the_card(cx: &mut TestAppContext) {
     click(cx, "ring-1");
     assert!(!shown(cx, "ring-card"), "pinned: a click on its ring unpins and closes it");
 }
+
+/// Waits `ms`, a frame at a time, with the pointer where it is.
+fn wait(cx: &mut VisualTestContext, ms: u64) {
+    for _ in 0..ms / 20 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+}
+
+fn point_at(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// A press as a hand does it: the pointer moves by a pixel while the button is down, for longer than
+/// a card takes to close once left.
+fn press_slowly(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
+    let nudged = at + gpui::point(px(1.), px(1.));
+    point_at(cx, at);
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(nudged, gpui::MouseButton::Left, Modifiers::default());
+    wait(cx, 400);
+    cx.simulate_mouse_up(nudged, gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn both(cx: &mut VisualTestContext) -> bool {
+    shown(cx, "ring-card") && shown(cx, "more-rings-popover")
+}
+
+/// Goes to "+N", then to the first ring in its tray, and rests there until its card opens.
+fn open_from_tray(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    let more = bounds(cx, "more-rings").expect("+N").center();
+    point_at(cx, more);
+    wait(cx, 200);
+    let ring = bounds(cx, "ring-4").expect("the tray's first ring");
+    point_at(cx, ring.center());
+    wait(cx, 700);
+    assert!(both(cx), "its card, over the tray");
+    ring
+}
+
+/// A press in the card of a ring behind "+N" closed it and the tray, with the pointer still in the
+/// card, and did nothing.
+#[gpui::test]
+fn a_press_in_a_card_opened_from_the_tray_keeps_both_and_is_a_click(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx) = open(cx, UsageSample::CardsEveryKind);
+    open_from_tray(cx);
+    let refresh = bounds(cx, "ring-card-refresh").expect("its ↻").center();
+    press_slowly(cx, refresh);
+    assert!(both(cx), "both stay through the press");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/agents/api/kuvo/limits/refresh").len(), 1, "and it's a click");
+}
+
+/// The same for a ring in the row: the press on another account picks it.
+#[gpui::test]
+fn a_press_on_an_account_in_a_rings_card_keeps_it_open_and_picks_the_account(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    rest_on(cx, "ring-0");
+    let other = bounds(cx, "ledger-claude-$20-unselected").expect("the other account").center();
+    press_slowly(cx, other);
+    assert!(shown(cx, "ring-card"), "it stays through the press");
+    assert!(shown(cx, "ledger-claude-$20-selected"), "and it's a click");
+}
+
+/// A press on a ring in the tray, however long it's held, pins its card.
+#[gpui::test]
+fn a_press_on_a_ring_in_the_tray_pins_its_card(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsEveryKind);
+    let ring = open_from_tray(cx);
+    let at = ring.center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(at + gpui::point(px(1.), px(1.)), gpui::MouseButton::Left, Modifiers::default());
+    wait(cx, 400);
+    assert!(both(cx), "both stay through the press");
+    cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::default());
+    point_at(cx, gpui::point(px(900.), px(300.)));
+    wait(cx, 400);
+    assert!(both(cx), "pinned");
+}
+
+/// The tray and the card stay while the pointer is in either, moving or still, and both go once it
+/// has left them.
+#[gpui::test]
+fn the_tray_and_its_card_stay_until_the_pointer_leaves_both(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsEveryKind);
+    let ring = open_from_tray(cx);
+    let card = card_frame(cx).unwrap();
+    // In the card: over a limit, its name, its foot, its edge; then still for a long while.
+    for (x, y) in [(80., 60.), (20., 12.), (60., f32::from(card.size.height) - 12.), (330., 90.), (80., 61.)] {
+        point_at(cx, card.origin + gpui::point(px(x), px(y)));
+        wait(cx, 400);
+        assert!(both(cx), "in the card at {x}, {y}");
+    }
+    wait(cx, 3000);
+    assert!(both(cx), "still in the card");
+    // Back to the ring, then the tray's own edge: the card goes, the tray stays.
+    point_at(cx, ring.center());
+    wait(cx, 400);
+    assert!(both(cx), "back on the ring");
+    let tray = bounds(cx, "more-rings-popover").unwrap();
+    point_at(cx, gpui::point(tray.center().x, tray.bottom() + px(3.)));
+    wait(cx, 400);
+    assert!(!shown(cx, "ring-card") && shown(cx, "more-rings-popover"), "on the tray's edge");
+    // The ring again, then off both.
+    point_at(cx, ring.center());
+    wait(cx, 700);
+    assert!(both(cx), "its card again");
+    point_at(cx, gpui::point(px(900.), px(300.)));
+    wait(cx, 400);
+    assert!(!shown(cx, "ring-card") && !shown(cx, "more-rings-popover"), "both go");
+}
+
+/// Straight from "+N" onto the tray, beside its rings: it stays.
+#[gpui::test]
+fn the_tray_stays_while_the_pointer_is_beside_its_rings(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsEveryKind);
+    let more = bounds(cx, "more-rings").expect("+N").center();
+    point_at(cx, more);
+    wait(cx, 200);
+    let tray = bounds(cx, "more-rings-popover").expect("the tray");
+    point_at(cx, gpui::point(tray.center().x, tray.bottom() + px(3.)));
+    wait(cx, 400);
+    assert!(shown(cx, "more-rings-popover"), "on its edge");
+    point_at(cx, gpui::point(px(900.), px(300.)));
+    wait(cx, 400);
+    assert!(!shown(cx, "more-rings-popover"), "left");
+}

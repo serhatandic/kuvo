@@ -2221,6 +2221,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo Light is calmer: a soft off-white with a breath of warmth instead of white and blue-grey, a sidebar that sits closer to the page, a lighter selected row, and a clear amber for what waits on you.
 - In a narrow window the title at the top stays readable: what stands beside it, like “Group Chat”, a project’s name or some of a group chat’s faces, makes room before the title is cut. On Windows a group chat’s title could disappear altogether.
 - On a Work Queue item’s page, a note shows who wrote it: a bot’s face or a session’s agent logo stands before the name, and the sessions working on the item have theirs too. An item for a bot on another of your computers shows that bot’s face instead of a letter.
+- A usage card at the sidebar’s foot stays open while you press something in it, also one opened through **+2**, and what you press does its work.
 
 ## 0.7.2
 
