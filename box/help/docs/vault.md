@@ -1,7 +1,7 @@
 ---
 title: Vault
-description: Keep sign-ins, API keys, SSH keys, files and notes for your bots, choose who can use each one, and back it all up.
-updated: 2026-12-12
+description: Keep sign-ins, API keys, SSH keys, files and notes for your bots, choose who can use each one, and bring items in or take them out.
+updated: 2026-12-24
 ---
 
 The Vault keeps what your bots need to get into things: website sign-ins, API keys, SSH keys, files and secret notes. You choose which bots can use each one. Every item is copied, sealed, to each of your computers, so a bot can use it wherever it works.
@@ -20,7 +20,9 @@ Click **Add…** and pick what it is:
 - **File**: a file a bot needs, like a service account's key, up to about 700 KB.
 - **Note**: secret text, like recovery codes or a server's details.
 
-Under **Who can use it**, pick **My Bots**, **Only Some**, or **Nobody for Now**. To keep an item on one computer only, turn on **Only on** and that computer's name. Change any of this later with **Who Can Use It…** on the item.
+Under **Who can use it**, pick **My Bots**, **Only Some**, or **Nobody for Now**. To keep an item on one computer only, turn on **Only on** and that computer's name.
+
+To change who can use an item later, choose **Who Can Use It…** on it. Add a bot, all your bots or every agent, and pick **Without asking** or **Ask each time** for each. You can also pause that one item for all agents there.
 
 When Kuvo's browser sees you type a sign-in, it offers to save it to the Vault.
 
@@ -45,21 +47,21 @@ A notice and a notification name the bot and the item, never a value.
 
 ## Import from a password manager
 
-Click **Add…**, then **Import from a Password Manager…**. Kuvo reads an unencrypted export from 1Password (.1pux, .csv), Bitwarden or Vaultwarden (.json, .csv) and Proton Pass (.json, .zip):
+Click **Add…**, then **Import from a Password Manager…**. Kuvo reads an unencrypted export from 1Password (.1pux, .csv), Bitwarden or Vaultwarden (.json, .csv) and Proton Pass (.zip, .json, .csv):
 
 1. Drop the export file in the sheet, or choose it.
-2. Pick the sign-ins to add. Ones already in your Vault are marked, and what can't come over is listed.
+2. Pick the items to add. Ones already in your Vault are marked, and what can't come over is listed.
 3. Choose who can use them, and add them.
 
 The file is read only on this computer and isn't kept. Delete it afterwards: Kuvo offers to move it to the Trash.
 
-## Back up and restore
+## Export your items
 
-Under **Backup**, click **Back Up…**, choose a password and where to save the file. The backup holds every item, with who can use it, the ones kept on this computer only too. It doesn't hold integration tokens. Keep the file and its password somewhere safe: without the password nobody can open it, not even Kuvo.
+Under **Export**, click **Export…** to save your sign-ins, API keys, SSH keys and notes to a file in Bitwarden's format. Other password managers and Kuvo's own import can read it. Files in the Vault and integration tokens aren't included.
 
-To bring it back, on a new computer or after a lost disk, click **Restore…** (or **Restore a Backup…** in an empty Vault), choose the file and type its password. Kuvo shows what it would add first. Restoring never replaces an item you have: one that's already there is skipped.
+The file isn't encrypted, so anyone who has it can read your passwords and keys. Keep it somewhere safe, and delete it once you're done with it.
 
-Back up and restore from the app on the computer itself.
+Import and export from the app on the computer itself.
 
 ## What the Vault protects, and what it doesn't
 
