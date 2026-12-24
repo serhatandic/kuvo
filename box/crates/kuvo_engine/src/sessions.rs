@@ -719,6 +719,23 @@ async fn auto_archive_mark(
 }
 
 impl Engine {
+    /// Brings `session` back to the lists where it's archived, as Unarchive does: the person wrote
+    /// in it. What they wrote is taken already, so a failure here is only noted, and their next
+    /// message tries again.
+    pub async fn bring_back(&self, session: &str) {
+        let Ok(Some((_, header))) = self.agent_session(session).await else { return };
+        let Ok(read) = typed::<Session>(Value::Object(header)) else { return };
+        // (One an older OpenCode archived itself stays so.)
+        if !read.archived() || read.archived_by_engine() {
+            return;
+        }
+        let change = Map::from_iter([("archived".into(), json!(false))]);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        if change_info(self, session.to_owned(), change, Change::Archive, &cancel, None).await.is_err() {
+            eprintln!("Bringing {session} back from the archive after a message: it stays archived.");
+        }
+    }
+
     /// One owner sweep, using the kept inventory to avoid opening every conversation.
     pub async fn auto_archive_sessions(&self, list: &crate::LocalSessions, days: Option<u64>, merged: bool, peer_work: PeerWork) {
         if days.is_none() && !merged { return; }

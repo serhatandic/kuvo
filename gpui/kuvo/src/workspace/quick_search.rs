@@ -15,6 +15,8 @@ use crate::{area::Area, areas::Reading, sidebar};
 
 const PROMPT: &str = "Search bots and sessions";
 const LEADING: gpui::Pixels = px(20.);
+/// The most archived sessions found by name it lists, the newest: typing on narrows them.
+const ARCHIVED_MOST: usize = 20;
 
 fn leading_slot(selector: String, icon: impl IntoElement) -> gpui::Div {
     div()
@@ -54,6 +56,7 @@ struct Match {
     snippet: Option<String>,
     bot: Option<String>,
     provider: Option<String>,
+    archived: bool,
     target: Target,
 }
 
@@ -255,19 +258,21 @@ impl Workspace {
                     target: Target::Bot(format!("{kind}:{id}")),
                     bot: Some(id),
                     provider: None,
+                    archived: false,
                 })
             }));
         }
         let listing = self.listing();
-        let (named, found) =
-            sidebar::matched_sessions(listing, &search.query, false, &search.finds);
+        let (listed, archived) = sidebar::matched_sessions(listing, &search.query, &search.finds);
         results.extend(
-            named
+            listed.named
                 .into_iter()
+                .chain(archived.named.into_iter().take(ARCHIVED_MOST))
                 .map(|id| (id, None))
                 .chain(
-                    found
+                    listed.said
                         .into_iter()
+                        .chain(archived.said)
                         .map(|found| (found.session.clone(), Some(found.snippet.clone()))),
                 )
                 .map(|(id, snippet)| {
@@ -291,6 +296,7 @@ impl Workspace {
                         snippet,
                         bot: own_bot,
                         provider,
+                        archived: facts.is_some_and(|facts| facts.is_archived()),
                         target: Target::Session(id),
                     }
                 }),
@@ -356,7 +362,7 @@ impl Workspace {
             .map(|(index, result)| {
                 let (kind, key, icon) = match &result.target {
                     Target::Bot(key) => ("Bot", key, IconName::Bot),
-                    Target::Session(id) => ("Session", id, IconName::Message),
+                    Target::Session(id) => (if result.archived { "Archived" } else { "Session" }, id, IconName::Message),
                 };
                 let selector = format!("sidebar-search-result-{key}");
                 let leading = result.bot.as_deref().zip(bots);

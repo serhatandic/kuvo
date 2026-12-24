@@ -14,6 +14,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings › Sessions has what every session goes by, on all your computers: one text of instructions for every coding agent, what new sessions start with, and what happens while you work. Your subagents are a page behind it.
 - What you type in Settings and couldn’t be saved stays in its field, also when you leave the page and come back.
 - **Archive sessions nobody used** is one choice: never, or after 7, 14, 30 or 90 days, and sooner once their pull request is merged.
+- Archived sessions can be found again, whether you archived them or Kuvo did. The sidebar’s search finds them by name and by what was said in them, below the others and marked Archived, and **Archived** at the end of the sessions list opens them all. Writing in an archived session brings it back by itself, and archiving one offers **Undo**.
 - Ask an agent in any chat to change how the app looks, sounds and notifies: light or dark, themes, text size, what the sidebar shows, the key that sends. It's done at once where you are, with a line in the chat and **Undo**.
 - Agents can change the settings of your other computers too, and tidy up there: “Delete the old downloads on Lab”. Deleting still asks you first, on a card in the chat you're in.
 - When an agent changes several things after one request, their lines stand together in the chat.

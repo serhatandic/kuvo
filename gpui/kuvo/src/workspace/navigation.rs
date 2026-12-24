@@ -61,6 +61,7 @@ impl Workspace {
         self.finds.clear();
         self.find_failed = None;
         self.finds_for = query.clone();
+        self.found_afresh();
         self.find_task = None;
         self.finding = query.chars().count() >= SEARCHED_FROM;
         if self.finding {
@@ -137,9 +138,7 @@ impl Workspace {
     /// goes back to the search.
     pub fn walk(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let lines = sidebar::lines(self, cx);
-        // (Archived chats don't fold: their header isn't a stop there.)
-        let archived = self.archived_filter();
-        let walkable: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| line.walkable() && !(archived && matches!(line, Line::Header(_)))).map(|(ix, _)| ix).collect();
+        let walkable: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| line.walkable()).map(|(ix, _)| ix).collect();
         if walkable.is_empty() {
             return;
         }
@@ -186,11 +185,13 @@ impl Workspace {
                 self.toggle_project(&directory, cx);
             }
             // (Chats fold as a project does, from their header.)
-            Some(Line::Header("Chats")) if !self.archived_filter() => self.toggle_project(sidebar::CHATS, cx),
+            Some(Line::Header("Chats")) => self.toggle_project(sidebar::CHATS, cx),
             Some(Line::More(key) | Line::Fewer(key)) if key == sidebar::NEEDS => self.toggle_all_needs(cx),
             Some(Line::More(directory)) if self.project_list(&directory).is_some() => self.show_more(&directory, cx),
             Some(Line::More(directory)) => self.toggle_all(&directory, cx),
             Some(Line::Fewer(directory)) => self.show_fewer(&directory, cx),
+            Some(Line::Archived) => self.open_archived(true, window, cx),
+            Some(Line::MoreArchived { key, .. }) => self.show_more_archived(&key, cx),
             Some(Line::AllSubs(id)) => {
                 // (The keyboard goes on from the first one it adds, where this row was.)
                 self.walked = self.listing.sub_sessions(&id).get(sidebar::SHOWN).map(|sub| Line::Session { id: sub.clone(), section: "sub", nested: true }.key());
@@ -247,9 +248,11 @@ impl Workspace {
     }
 
     /// Escape: out of the list, to the search; in the search, its words cleared, or (with none) back
-    /// to the conversation or the landing view.
+    /// to the conversation or the landing view. Out of what's archived first, back to the sessions.
     pub fn leave_walk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.walked.take().is_some() {
+        if self.archived_filter() && self.search_is_empty() {
+            self.leave_archived(true, window, cx);
+        } else if self.walked.take().is_some() {
             window.focus(&self.search.focus_handle(cx), cx);
         } else if !self.search_text(cx).is_empty() {
             self.search.update(cx, |field, cx| field.set_text("", cx));

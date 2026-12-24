@@ -397,7 +397,7 @@ impl RenderOnce for NavRow {
                         .text_role(TextRole::RowDetail)
                         .text_color(detail_color)
                         .when(lines == 1, |d| d.truncate())
-                        .when(lines > 1, |d| d.line_clamp(lines))
+                        .when(lines > 1, |d| d.line_clamp(lines).text_ellipsis())
                         .child(detail),
                 ),
         };

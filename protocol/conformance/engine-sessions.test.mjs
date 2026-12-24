@@ -250,6 +250,41 @@ test("rename and archive keep session notes, and a subagent goes with its conver
   assert.deepEqual(here.agents.prompts(), []);
 });
 
+test("writing in an archived conversation brings it back, whoever archived it, and an agent's message doesn't", { timeout: 60000 }, async t => {
+  const archived = { "kuvo.archived": true };
+  const { here, record } = await onAgents(t, "archive-written-in", [
+    ["ses_byHand", { title: "By hand", metadata: archived }],
+    ["ses_byKuvo", { title: "By Kuvo", metadata: { ...archived, kuvo: { autoArchive: { activity: 1, pull: null } } } }],
+    ["ses_edited", { title: "Edited", metadata: archived, messages: [{ id: "msg_first", type: "user", text: "Say it." }] }],
+    ["ses_toldByAgent", { title: "Told", metadata: archived }],
+  ]);
+  // (Its wake-ups are held while it's archived.)
+  const held = path.join(here.home, "wakes/ses_byHand/paused");
+  write(held, "archived");
+  const list = async () => (await request(record, "GET", "kuvo/sessions/list", undefined, desktop)).json;
+  const isArchived = async id => (await list()).sessions[id]?.archived === true;
+  const grouped = async () => (await list()).archivedGroups.flatMap(group => group.sessions).sort();
+  await until(async () => (await grouped()).length === 4, "The archived conversations were never listed.");
+
+  for (const id of ["ses_byHand", "ses_byKuvo"]) {
+    const sent = await request(record, "POST", `kuvo/sessions/${id}/send`, { id: `msg_to${id.slice(4)}`, words: "Go on with this", delivery: "steer" }, desktop);
+    assert.equal(sent.status, 200, sent.text);
+    await until(async () => !await isArchived(id), `${id} stayed archived after a message.`);
+  }
+  assert.equal(fs.existsSync(held), false, "its wake-ups run again");
+  const edited = await request(record, "POST", "kuvo/agents/api/session/ses_edited/edit-resend", { messageID: "msg_first", id: "msg_again", text: "Say it again." }, desktop);
+  assert.equal(edited.status, 200, edited.text);
+  await until(async () => !await isArchived("ses_edited"), "An edited message left it archived.");
+
+  const told = { id: "msg_fromAgent", words: "For your notes", delivery: "steer" };
+  assert.equal((await request(record, "POST", "kuvo/sessions/ses_toldByAgent/send", told)).status, 200);
+  // Archived again, the same message asked again only gets its answer.
+  await request(record, "POST", "kuvo/sessions/ses_byHand/archive", { archived: true }, desktop);
+  const again = await request(record, "POST", "kuvo/sessions/ses_byHand/send", { id: "msg_tobyHand", words: "Go on with this", delivery: "steer" }, desktop);
+  assert.equal(again.status, 200, again.text);
+  await until(async () => (await grouped()).join() === "ses_byHand,ses_toldByAgent", async () => `Archived now: ${await grouped()}`);
+});
+
 test("concurrent session note writes keep each other's notes", { timeout: 45000 }, async t => {
   const id = "ses_notes";
   const initial = { pinned: "another owner’s note", kuvo: { approval: "auto", startedBy: "ses_first" } };

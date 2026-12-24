@@ -420,6 +420,15 @@ impl Workspace {
                         view.read(cx).bars().clone().update(cx, |bars, cx| bars.set_bot(bot, cx));
                     }
                 }
+                // The open one came back from the archive (written in, or taken back): the list shows
+                // it, in place of what's archived.
+                if self.archived_filter()
+                    && let Some(session) = self.opened().map(str::to_owned)
+                    && previous_listing.facts(&session).is_some_and(|facts| facts.is_archived())
+                    && self.listing.facts(&session).is_some_and(|facts| !facts.is_archived())
+                {
+                    self.show_listed(&session, cx);
+                }
                 // Sessions started here are in the list now: what their box said of them goes.
                 let listing = &self.listing;
                 self.started.retain(|session, _| listing.facts(session).is_none());

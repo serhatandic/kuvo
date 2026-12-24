@@ -46,6 +46,7 @@ use crate::this_kuvo::{Stands, ThisKuvo, ThisKuvoEvent, Unchecked};
 use crate::{NewSession, OpenFolder, ShowChanges, ShowFiles, ToggleAppearance, TogglePanel, ToggleSidebar, areas, landing, sidebar, time, title_bar};
 
 mod actions;
+mod archive;
 mod bots;
 mod computers;
 mod feedback;
@@ -62,8 +63,9 @@ use panels::{LayoutWidths, SidebarDrag};
 
 /// How long typing pauses before the box is asked to search conversations.
 const SEARCH_PAUSE: Duration = Duration::from_millis(300);
-/// How many conversations a search shows.
-const SEARCH_MOST: usize = 20;
+/// How many conversations a search shows: the most a box finds, as archived ones, listed below the
+/// rest, are among them.
+const SEARCH_MOST: usize = 50;
 /// How long before a box that couldn't say whether the first run's been had is asked again.
 const WELCOME_AGAIN: Duration = Duration::from_secs(2);
 /// Narrower than this, the area's sidebar folds away (the rail stays).
@@ -384,7 +386,9 @@ pub struct Workspace {
     sidebar_toggle_focus: FocusHandle,
     /// The sidebar's search, and what the box found in conversations for it (`finds_for`).
     search: Entity<TextField>,
+    /// Whether the sidebar lists what's archived, and how it does (see `workspace/archive.rs`).
     archived_filter: bool,
+    archive: archive::Archive,
     finds: Vec<Found>,
     finds_for: String,
     finding: bool,
@@ -786,6 +790,7 @@ impl Workspace {
             sidebar_toggle_focus: cx.focus_handle(),
             search,
             archived_filter: false,
+            archive: Default::default(),
             finds: Vec::new(),
             finds_for: String::new(),
             finding: false,

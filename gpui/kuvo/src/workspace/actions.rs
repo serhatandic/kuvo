@@ -13,28 +13,6 @@ impl Workspace {
         self.opened().is_some_and(|session| self.session_is_archived(session))
     }
 
-    pub fn archived_filter(&self) -> bool {
-        self.archived_filter
-    }
-
-    pub fn set_archived_filter(&mut self, on: bool, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.archived_filter == on {
-            return;
-        }
-        self.archived_filter = on;
-        self.walked = None;
-        self.session_menu.hovered_row = None;
-        self.card.hide();
-        self.session_menu.action_error = None;
-        self.session_menu.active_popover = None;
-        let placeholder = if on { "Search archived" } else { "Search" };
-        self.search.update(cx, |field, cx| {
-            field.set_placeholder(placeholder);
-            cx.notify();
-        });
-        cx.notify();
-    }
-
     pub fn session_menu(&self) -> &SessionMenu {
         &self.session_menu
     }
@@ -201,14 +179,14 @@ impl Workspace {
         }
     }
 
-    fn clear_row_target(&mut self, session: &str) {
+    pub(super) fn clear_row_target(&mut self, session: &str, cx: &App) {
         if self
             .walked
             .as_deref()
             .and_then(session_menu::session_from_row_key)
             == Some(session)
         {
-            self.walked = None;
+            self.walked = self.archived_beside(session, cx);
         }
         if self
             .session_menu
@@ -451,11 +429,7 @@ impl Workspace {
         let id = session.to_owned();
         if !self.live {
             match client.archive_session(&id, archived) {
-                Ok(_) => {
-                    self.clear_row_target(&id);
-                    self.session_menu.invalidate_session(&id);
-                    self.refresh_list_after_action(cx);
-                }
+                Ok(_) => self.archived(&id, archived, cx),
                 Err(error) => {
                     self.session_menu.action_error = Some(error.to_string().into());
                     cx.notify();
@@ -467,11 +441,7 @@ impl Workspace {
             let archive_id = id.clone();
             let result = cx.background_executor().spawn(async move { client.archive_session(&archive_id, archived) }).await;
             this.update(cx, |this, cx| match result {
-                Ok(_) => {
-                    this.clear_row_target(&id);
-                    this.session_menu.invalidate_session(&id);
-                    this.refresh_list_after_action(cx);
-                }
+                Ok(_) => this.archived(&id, archived, cx),
                 Err(error) => {
                     this.session_menu.action_error = Some(error.to_string().into());
                     cx.notify();
@@ -588,7 +558,8 @@ impl Workspace {
 
     pub fn finish_delete(&mut self, session: &str, return_to: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
         self.session_menu.active_popover = None;
-        self.clear_row_target(session);
+        self.clear_row_target(session, cx);
+        self.archive.forget(session);
         self.session_menu.remove_actions(session);
         self.composers.remove(session);
         self.started.remove(session);
@@ -710,6 +681,10 @@ impl Workspace {
             }
             "archive" if actions.actions.iter().any(|action| action.id == "archive") => {
                 self.archive_session(session, true, window, cx);
+            }
+            // (The same keys take an archived one back.)
+            "archive" if actions.actions.iter().any(|action| action.id == "unarchive") => {
+                self.archive_session(session, false, window, cx);
             }
             "delete" => {
                 if let Some(delete) = actions.actions.into_iter().find(|action| action.id == "delete") {

@@ -616,6 +616,7 @@ impl StandIn {
             facts["on"] = on(row, json!([]));
             listing["projects"][format!("{computer}:{directory}")] = facts;
         }
+        let mut elsewhere: Vec<(String, String, Value)> = Vec::new();
         for row in rows["sessions"].as_array().into_iter().flatten().filter(|r| r["here"] != true) {
             let id = row["id"].as_str().unwrap();
             if !listing["sessions"][id].is_null() { continue; }
@@ -629,8 +630,25 @@ impl StandIn {
                 facts["project"] = json!(project);
             }
             facts["on"] = on(row, row["actions"].as_array().map_or_else(|| json!(["open", "manage"]), |actions| json!(actions)));
+            if facts["archived"] == json!(true) && matches!(facts["kind"].as_str(), Some("project" | "chat" | "bot")) {
+                elsewhere.push((row["computer"]["id"].as_str().unwrap().to_owned(), id.to_owned(), facts.clone()));
+            }
             listing["sessions"][id] = facts;
         }
+        // (Each computer's archived sessions after this one's, newest first, as the box groups them.)
+        elsewhere.sort_by(|a, b| a.0.cmp(&b.0).then(b.2["updated"].as_f64().unwrap_or(0.).total_cmp(&a.2["updated"].as_f64().unwrap_or(0.))));
+        let mut groups: Vec<(String, Value)> = Vec::new();
+        for (computer, id, facts) in elsewhere {
+            let directory = facts["project"].as_str().or_else(|| facts["directory"].as_str()).unwrap_or_default().to_owned();
+            if let Some((_, group)) = groups.iter_mut().find(|(on, group)| *on == computer && group["directory"] == directory && group["kind"] == facts["kind"]) {
+                group["sessions"].as_array_mut().unwrap().push(json!(id));
+                continue;
+            }
+            let title = if facts["kind"] == "chat" { json!("Chats") } else { listing["projects"][&directory]["name"].clone() };
+            let title = if title.is_null() { json!(directory.rsplit('/').next()) } else { title };
+            groups.push((computer, json!({ "directory": directory, "title": title, "kind": facts["kind"], "sessions": [id] })));
+        }
+        listing["archivedGroups"].as_array_mut().unwrap().extend(groups.into_iter().map(|(_, group)| group));
         say_unread(&mut listing);
         if self.state().says_subs() { say_subs(&mut listing); }
         if !self.state().older_lists {
@@ -4246,6 +4264,17 @@ impl State {
         matches!(facts["kind"].as_str(), Some("project" | "chat"))
     }
 
+    /// A person wrote in `session`: archived, it's back in the lists.
+    fn bring_back(&mut self, session: &str) {
+        if self.engine_archived.contains(session) {
+            return;
+        }
+        let came = self.sessions.get_mut(session).and_then(Value::as_object_mut).is_some_and(|facts| facts.remove("archived").is_some());
+        if came {
+            self.list_changed();
+        }
+    }
+
     fn is_subagent(facts: &Value) -> bool {
         facts["kind"] == json!("subagent") || facts["parent"].is_string()
     }
@@ -6109,6 +6138,7 @@ impl StandIn {
                 if state.sends_fail {
                     return answer(503, json!({ "message": "The engine isn't answering. Try again in a moment." }));
                 }
+                state.bring_back(&session);
                 let body = request.body.clone().unwrap_or(Value::Null);
                 let words = body["words"].as_str().unwrap_or("").to_owned();
                 let id = body["id"].as_str().map(str::to_owned).unwrap_or_else(|| state.id("msg"));
@@ -6236,6 +6266,7 @@ impl StandIn {
                 messages.truncate(at);
                 messages.push(row);
                 state.running.remove(&session);
+                state.bring_back(&session);
                 state.emit("session.revert.committed", json!({ "sessionID": session, "to": message }));
                 state.list_changed();
                 drop(state);

@@ -55,8 +55,8 @@ pub const SHARED: &[(&str, &str)] = &[
     ("vault", "vault"),
 ];
 
-/// A computer's box sections drawn elsewhere in the app, not in Settings: archived sessions are
-/// the sessions list's filter; skills and servers are in Marketplace (the Agents tab points there).
+/// A computer's box sections drawn elsewhere in the app, not in Settings: archived sessions
+/// are behind the sessions list's last line, and its search finds them; skills and servers are in Marketplace (the Agents tab points there).
 /// What the Activity card shows is chosen on the card itself, and when a conversation is summarized
 /// on its Context line.
 /// The usage switches in older Accounts pages are superseded by Notifications. What computers that
