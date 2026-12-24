@@ -232,6 +232,12 @@ pub async fn run(
     run_at(folder, args, intent, env, limit, false).await
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often Git was started from this thread.
+    pub(super) static STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// [`run`], yielding to everything else on this computer where it's `low`.
 pub(super) async fn run_at(
     folder: &Path,
@@ -241,6 +247,8 @@ pub(super) async fn run_at(
     limit: Duration,
     low: bool,
 ) -> Result<std::process::Output, String> {
+    #[cfg(test)]
+    STARTED.with(|started| started.set(started.get() + 1));
     let at = folder.to_owned();
     let mut args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
     if kuvo_os::platform::Platform::current() == kuvo_os::platform::Platform::Wsl
