@@ -2325,6 +2325,9 @@ async fn a_saved_letter_retries_each_minute_until_its_recipient_replies() {
             .await
             .is_err()
     );
+    // The clock stands still only to jump ahead. While a socket or a file is on its way Tokio
+    // sees nothing to do, and a clock standing still would run every wait out at once.
+    tokio::time::resume();
     wire.send(sealed(json!({"at":1_059_000,"delivered":{"id":id,"ok":false,"why":"The engine is restarting.","retry":true}}), PEER_KEY, PEER_ADDRESS)).await;
     wire.send(sealed(
         json!({"at":1_059_000,"delivered":{"id":id,"ok":true}}),
@@ -2333,7 +2336,9 @@ async fn a_saved_letter_retries_each_minute_until_its_recipient_replies() {
     ))
     .await;
     clock.store(1_061_000, Ordering::Relaxed);
+    tokio::time::pause();
     tokio::time::advance(Duration::from_secs(58)).await;
+    tokio::time::resume();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(6), wire.mailed("letter"))
             .await
@@ -2345,7 +2350,9 @@ async fn a_saved_letter_retries_each_minute_until_its_recipient_replies() {
 
     wire.send(vec![0]).await;
     clock.store(1_122_000, Ordering::Relaxed);
+    tokio::time::pause();
     tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(6), wire.mailed("letter"))
             .await
