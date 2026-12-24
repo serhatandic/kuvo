@@ -1,4 +1,4 @@
-//! Settings › Keyboard: the app's own keymap, grouped by where its shortcuts work, one card per
+//! Help › Keyboard Shortcuts (`crate::shortcuts_sheet`): the app's own keymap, grouped by where its shortcuts work, one card per
 //! group, each shortcut a row with its keys as caps in a right-aligned column.
 //!
 //! The shortcuts can't be changed in the app (there is no user keymap), so nothing here offers to.
@@ -22,7 +22,7 @@ pub enum Keys {
 /// One line of a group: what it does, where (only if that isn't its group's place), and its keys.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyRow {
-    /// The row's key, for scrolling to it from the search.
+    /// What tests find it by.
     pub key: String,
     pub title: String,
     pub place: Option<String>,

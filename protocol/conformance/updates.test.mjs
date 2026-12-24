@@ -3721,7 +3721,7 @@ test("kuvo-install join installs a Linux computer from its Rust release, joins i
     joining.child.stdin.end(invite.json.code + "\n");
     const pair = (action, request) => ask("POST", "kuvo/computers/add/pairing",
       { ticket: invite.json.ticket, action, request }, { "x-kuvo-from": "app" });
-    await until(() => joining.log().includes("Approve there") || joining.child.exitCode !== null,
+    await until(() => joining.log().includes("Allow it there") || joining.child.exitCode !== null,
       () => joining.log(), 30_000);
     const pending = await pair("poll");
     assert.equal(pending.json.state, "request", pending.text + joining.log());

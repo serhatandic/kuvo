@@ -2204,7 +2204,6 @@ pub fn model_chip<V: 'static>(words: ChipWords, disabled: bool, handle: &kuvo_ui
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChipMode {
     Open,
-    Setting,
     Held,
     Said,
 }
@@ -2245,8 +2244,7 @@ fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _
     // (A model that can't run here says why where its effort was: the effort's no matter then.)
     let effort = words.unavailable.as_ref().map(|(said, _)| said.clone()).or_else(|| words.effort.clone());
     // In a tight row the name gives up its room first, then the effort (#975).
-    let setting = matches!(mode, ChipMode::Setting);
-    let chip = kuvo_ui::Button::new(if setting { "row-new-model-menu" } else { "model-chip" }, words.name.clone())
+    let chip = kuvo_ui::Button::new("model-chip", words.name.clone())
         .ghost()
         .size(kuvo_ui::ButtonSize::Small)
         .label_size(TypeSize::Small)
@@ -2264,12 +2262,7 @@ fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _
             _ if shown.holding().is_some() => chip.dot(c.warning),
             _ => chip,
         });
-    if said { chip.said() } else if setting { chip } else { chip.tooltip_keys("⇧⌘M") }
-}
-
-pub(crate) fn session_button(words: ChipWords, open: impl Fn(&mut Window, &mut App) -> Entity<ModelPicker> + 'static, cx: &App) -> AnyElement {
-    let trigger = chip_trigger(&words, ChipMode::Setting, &cx.theme().colors, cx);
-    kuvo_ui::menu::PopoverMenu::view("row-new-model-popover", trigger, open).align_right().into_any_element()
+    if said { chip.said() } else { chip.tooltip_keys("⇧⌘M") }
 }
 
 /// A setting's model, as a settings row draws a choice (Settings › Models, a bot's): what's chosen,

@@ -214,9 +214,9 @@ impl Service {
     }
 }
 
-/// The cheapest model that can decide a routine wake, from the models its provider lists.
-/// None when no such model is listed, so the wake stays full.
-pub(super) fn cheap_model(kind: AgentKind, provider_id: &str, models: &[Model]) -> Option<String> {
+/// The cheapest model of those its provider lists: it decides routine wakes and writes suggestions.
+/// None when no such model is listed.
+pub(crate) fn cheap_model(kind: AgentKind, provider_id: &str, models: &[Model]) -> Option<String> {
     let tokens: &[&str] = match kind {
         AgentKind::Claude => &["haiku"],
         AgentKind::Codex => &["mini", "nano", "small"],

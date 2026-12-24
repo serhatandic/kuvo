@@ -20,8 +20,6 @@ Logs stay on the computer that wrote them. Kuvo doesn't send them anywhere.
 
 Your computers reach each other through Kuvo's relay. What they send is end-to-end encrypted, so the relay passes it on without being able to read it. The relay also keeps which of your computers is the main one, and the highest Work Queue number given out, so two computers never use the same one.
 
-When you add a computer over SSH, Kuvo installs itself through your SSH connection.
-
 ## What leaves your computers
 
 - **To the coding agents' makers and model providers**: what you send an agent, and what it needs to answer, like the files it reads and what its commands print. This goes where the agent you picked sends it.
@@ -33,4 +31,4 @@ When you add a computer over SSH, Kuvo installs itself through your SSH connecti
 
 Kuvo shares anonymous usage counts: which features are used and how well they work, crash and failure counts (never their messages), and the domains of sites Kuvo's browser opens, never full addresses. They're tagged only with random IDs for each computer and your setup. Never your prompts, code, files, paths or names, and nothing from other tools' files. Our server sees the address a computer sends from, cuts off its last part, uses that for the country and roughly the region, keeps it with the events for 30 days, and never stores the whole address.
 
-Nothing is sent until Kuvo has shown you a short note about it, once, at the bottom right of the window. **Turn Off** there, or **Share anonymous usage** in **Settings › Privacy** at any time, stops it on all your computers. Debug builds, `DO_NOT_TRACK=1` and CI send nothing. The full list of what's sent is on [kuvo.run/privacy](https://kuvo.run/privacy#usage-data).
+Nothing is sent until Kuvo has shown you a short note about it, once, at the bottom right of the window. **Turn Off** there, or **Share anonymous usage** in **Settings › General** at any time, stops it on all your computers. Debug builds, `DO_NOT_TRACK=1` and CI send nothing. The full list of what's sent is on [kuvo.run/privacy](https://kuvo.run/privacy#usage-data).

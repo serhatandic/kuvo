@@ -254,13 +254,6 @@ impl ApprovalService {
                 "It couldn't be changed: the engine didn't take it. Try again.",
             ));
         }
-        // (The next new conversation here starts with it, a bot's pick too: never a subagent's.)
-        if !at.data["parentID"]
-            .as_str()
-            .is_some_and(|parent| !parent.is_empty())
-        {
-            self.approvals.remember(wanted).map_err(save_refusal)?;
-        }
         let at = self.session(&engine, id).await.unwrap_or(at);
         self.settle(&engine, &at).await;
         let at = self.session(&engine, id).await.unwrap_or(at);
@@ -345,9 +338,6 @@ impl ApprovalService {
                 || again.data["metadata"]["kuvo"].get("applied").is_some()
             {
                 continue;
-            }
-            if let Some(asked) = Approval::of(asked) {
-                self.approvals.remember(asked)?;
             }
             self.settle(engine, &again).await;
         }

@@ -3,6 +3,7 @@
 //! of its sessions, under one holder: conversations started the same way share it.
 
 mod antigravity;
+pub(crate) use antigravity::ASKS_KUVO as ANTIGRAVITY_ASKS;
 mod flavour;
 mod generate;
 pub(crate) mod local;

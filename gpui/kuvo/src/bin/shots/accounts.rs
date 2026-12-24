@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use gpui::{AppContext as _, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, px, size};
 use kuvo::Workspace;
+use kuvo::settings::SettingsView;
 use kuvo::stand_in::settings::every_account::{How, Own};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo_box::BoxClient;
@@ -145,7 +146,7 @@ fn computers(state: &str) -> StandIn {
 pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
     for Shot { state, size, presses } in SHOTS {
         let place = if *state == "needs-elsewhere" { "yours/general" } else { "yours/accounts" };
-        take(cx, only, out, &Page { slug: format!("every-accounts-{state}"), size: *size, presses, place, reading: *state == "reading" }, &|_| computers(state))?;
+        take(cx, only, out, &Page { slug: format!("every-accounts-{state}"), size: *size, presses, place, reading: *state == "reading", told: (*state == "installing").then_some(|settings, cx| settings.draw_busy("add-account", "Installing Grok Build…", cx)) }, &|_| computers(state))?;
     }
     Ok(())
 }
@@ -159,18 +160,23 @@ pub struct Page<'a> {
     pub place: &'a str,
     /// It's still being read: asked on a thread of its own, as the app does, and not heard from yet.
     pub reading: bool,
+    /// What the page is told that no computer says.
+    pub told: Option<fn(&mut SettingsView, &mut gpui::Context<SettingsView>)>,
 }
 
 /// Its pictures, light and dark, of a window over the computer `made`.
 pub fn take(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path, page: &Page, made: &dyn Fn(&mut gpui::App) -> StandIn) -> anyhow::Result<()> {
-    let Page { slug, size: (width, height), presses, place, reading } = page;
+    let Page { slug, size: (width, height), presses, place, reading, told } = page;
     let reading = *reading;
     if !only.is_empty() && !only.contains(slug) {
         return Ok(());
     }
     for appearance in [Appearance::Light, Appearance::Dark] {
         cx.update(|cx| Theme::set_appearance(appearance, cx));
-        let client = BoxClient::new(cx.update(|cx| made(cx)));
+        let mac = cx.update(|cx| made(cx));
+        // (Every real computer lists it.)
+        mac.show_vault();
+        let client = BoxClient::new(mac);
         let window = cx.open_window(size(px(*width), px(*height)), |window, cx| cx.new(|cx| Workspace::new(client, reading, window, cx)))?;
         let with = |cx: &mut HeadlessAppContext, does: &mut dyn FnMut(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>)| -> anyhow::Result<()> {
             cx.update_window(window.into(), |root, window, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| does(workspace, window, cx)))?;
@@ -206,8 +212,8 @@ pub fn take(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path,
                 })?;
                 cx.run_until_parked();
             }
-            if slug.ends_with("accounts-installing") {
-                with(cx, &mut |workspace, window, cx| super::settings(workspace, place, window, cx).update(cx, |settings, cx| settings.draw_busy("add-account", "Installing Grok Build…", cx)))?;
+            if let Some(told) = told {
+                with(cx, &mut |workspace, window, cx| super::settings(workspace, place, window, cx).update(cx, |settings, cx| told(settings, cx)))?;
             }
             for _ in 0..2 {
                 cx.advance_clock(Duration::from_secs(1));

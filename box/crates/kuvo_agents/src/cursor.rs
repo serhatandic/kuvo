@@ -6,6 +6,7 @@ mod generate;
 pub(crate) mod projection;
 mod settings;
 mod thread;
+pub(crate) use thread::ASKS_KUVO;
 mod worker;
 
 use std::{

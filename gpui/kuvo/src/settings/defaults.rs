@@ -1,59 +1,37 @@
-//! Draw the choices sessions start with together. Changes still go to each
-//! row with its own revision, including when the picker stays open.
+//! The model new sessions start with and how hard it thinks, as one choice: the picker has both. Each
+//! still changes by its own row, at that row's revision, including while the picker stays open.
 use super::{Reading, SettingsView, rows::{Act, At, Block, Control}};
-use crate::model_picker::{ChipWords, ModelPicker, SessionDefaults};
+use crate::model_picker::{ModelPicker, SessionDefaults};
 use gpui::{Context, Entity};
 use kuvo_box::settings_pages::{Can, Row};
 use std::rc::Rc;
 
-pub(super) fn combine(blocks: &mut Vec<Block>, saving: bool) {
-    let Some(models) = blocks.iter().position(|block| matches!(block, Block::Group(_, _, rows) if rows.iter().any(|row| row.key == "row-new-model" && matches!(row.control, Control::ModelChoice { .. })))) else { return };
-    let Some(sessions) = blocks.iter().position(|block| matches!(block, Block::Group(_, _, rows) if rows.iter().any(|row| row.key == "row-agent") && rows.iter().any(|row| row.key == "row-thinking"))) else { return };
-    let Block::Group(title, _, rows) = &mut blocks[models] else { return };
-    let mut model = rows.remove(rows.iter().position(|row| row.key == "row-new-model").unwrap());
-    // (A computer that suggests prompts has that model here too.)
-    let suggests = rows.iter().any(|row| row.key == "row-suggestion-model");
-    *title = if suggests { "Titles, Subagents and Suggestions" } else { "Session Titles and Subagents" }.into();
-    let Block::Group(_, note, rows) = &mut blocks[sessions] else { return };
-    model.title = "Default model".into();
-    if saving {
-        *note = "Checking which model will start…".into();
-    }
-    rows.retain(|row| !matches!(row.key.as_str(), "row-agent" | "row-thinking"));
-    rows.insert(0, model);
-    let words = std::mem::take(note);
-    let group = blocks.remove(sessions);
-    let at = models.min(sessions);
-    blocks.insert(at, group);
-    if !words.is_empty() {
-        blocks.insert(at + 1, Block::Note { key: "session-start".into(), words, busy: false, warning: false });
-    }
-}
+const SECTION: &str = "new-sessions";
+/// The level that's the model's own.
+const AUTOMATIC: &str = "automatic";
 
-/// The section drawn with `section` in the same words: how the model for new sessions thinks is said
-/// beside it, and which model starts is New Sessions' to say.
-pub(super) fn said_with(section: &str) -> Option<&'static str> {
-    match section {
-        "models" => Some("new-sessions"),
-        "new-sessions" => Some("models"),
-        _ => None,
+/// How hard it thinks is said and picked in the model's own control.
+pub(super) fn combine(blocks: &mut [Block]) {
+    for block in blocks {
+        if let Block::Group(_, _, rows) = block && rows.iter().any(|row| row.key == "row-new-model" && matches!(row.control, Control::ModelChoice { .. })) {
+            rows.retain(|row| row.key != "row-thinking");
+        }
     }
 }
 
 impl SettingsView {
     fn default_row(&self, id: &str) -> Option<&Row> {
-        let section = if id == "new-model" { "models" } else { "new-sessions" };
-        let Reading::Ready(page) = self.pages.get(section)? else { return None };
+        let Reading::Ready(page) = self.pages.get(SECTION)? else { return None };
         page.row(id)
     }
 
     pub(super) fn pick_default(&mut self, id: &str, value: &str, cx: &mut Context<Self>) {
         let Some(row) = self.default_row(id) else { return };
         if row.can != Some(Can::Yes) || row.words() == Some(value) { return }
-        let section = if id == "new-model" { "models" } else { "new-sessions" };
-        self.act(Act::Change { at: At::of(section, row), value: serde_json::json!(value), asked: false }, cx);
+        self.act(Act::Change { at: At::of(SECTION, row), value: serde_json::json!(value), asked: false }, cx);
     }
 
+    /// How hard it thinks, while a model is picked (the one used last thinks as it did).
     fn picker_defaults(&self) -> Option<SessionDefaults> {
         let thinking = self.default_row("thinking")?;
         Some(SessionDefaults {
@@ -61,20 +39,9 @@ impl SettingsView {
             thinking: thinking.words()?.to_owned(),
         })
     }
-
-    pub(super) fn session_chip(&self) -> Option<ChipWords> {
-        let chosen = self.default_row("new-model")?.chosen()?;
-        let thinking = self.default_row("thinking")?.chosen()?;
-        Some(ChipWords {
-            provider: chosen.model.as_ref().map(|model| model.provider_id.clone()),
-            name: chosen.title.clone(),
-            effort: Some(thinking.title.clone()),
-            ..Default::default()
-        })
-    }
 }
 
-/// Only the default model has a separate thinking setting, including when the model is automatic.
+/// Only the model for new sessions has a level beside it, once one is picked.
 pub(super) fn with_thinking(mut picker: ModelPicker, view: Entity<SettingsView>, cx: &mut Context<ModelPicker>) -> ModelPicker {
     let Some(defaults) = view.read(cx).picker_defaults() else { return picker };
     picker.set_defaults(defaults);

@@ -31,6 +31,9 @@ pub const BETAS: &str = "betas";
 pub const AGENT_UPDATES: &str = "agentUpdates";
 /// One computer's own: how it's kept awake (`keepsAwake`, and `awakeOnBattery` where it has one).
 pub const KEEP_AWAKE: &str = "keepAwake";
+/// The mode new sessions start in, on every computer; and, as one computer's own, there instead
+/// (null: as everywhere).
+pub const START: &str = "startMode";
 /// One computer's own: whether the others may start work there.
 pub const OTHER_COMPUTERS: &str = "otherComputers";
 
@@ -47,7 +50,7 @@ pub fn of_computer(name: &str, key: &str) -> String {
 /// The computer whose own `choice` is, by its key.
 pub fn whose(choice: &str) -> Option<&str> {
     let (name, key) = choice.split_once(':')?;
-    ([KEEP_AWAKE, OTHER_COMPUTERS].contains(&name) && kuvo_wire::keys::decode_exact::<32>(key).is_some()).then_some(key)
+    ([KEEP_AWAKE, OTHER_COMPUTERS, START].contains(&name) && kuvo_wire::keys::decode_exact::<32>(key).is_some()).then_some(key)
 }
 
 /// A standalone computer reports these from its own files each time it joins.
@@ -120,6 +123,10 @@ fn text(value: &Value, most: usize) -> bool {
     value.as_str().is_some_and(|text| text.chars().count() <= most && !text.chars().any(char::is_control))
 }
 
+fn mode(value: &Value) -> bool {
+    value.as_str().is_some_and(|mode| kuvo_protocol::approval::offered(mode).is_some())
+}
+
 fn small(value: &Value) -> bool {
     serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= MOST_BYTES)
 }
@@ -133,6 +140,7 @@ pub fn checked(key: &str, value: &Value) -> Option<Value> {
     if whose(key).is_some() {
         let fits = match key.split(':').next() {
             Some(KEEP_AWAKE) => value["keepsAwake"].is_boolean() && (value["awakeOnBattery"].is_null() || value["awakeOnBattery"].is_boolean()),
+            Some(START) => value.is_null() || mode(value),
             _ => value.is_boolean(),
         };
         return fits.then(|| value.clone());
@@ -145,6 +153,7 @@ pub fn checked(key: &str, value: &Value) -> Option<Value> {
         COMMIT_INSTRUCTIONS | PULL_REQUEST_INSTRUCTIONS => value.is_null() || written(value),
         SEARCH_ENGINE => value.is_null() || text(value, 40) && value != "",
         OFFERS_TO_SAVE | BETAS => value.is_null() || value.is_boolean(),
+        START => value.is_null() || mode(value),
         AGENT_UPDATES => value.is_null() || value.as_str().is_some_and(|id| AgentUpdates::parse(id).is_some()),
         PERMISSIONS => value.is_null() || value.as_array().is_some_and(|rules| {
             rules.len() <= MOST_RULES && rules.iter().all(Value::is_object) && small(value)
@@ -200,6 +209,8 @@ mod tests {
             (COMMIT_INSTRUCTIONS, json!("Short.\nNo prefixes."), json!("")),
             (&of_computer(KEEP_AWAKE, KEY), json!({ "keepsAwake": true, "awakeOnBattery": null }), json!(true)),
             (&of_computer(OTHER_COMPUTERS, KEY), json!(false), Value::Null),
+            (START, json!("acceptEdits"), json!("auto")),
+            (&of_computer(START, KEY), Value::Null, json!(true)),
         ] {
             assert_eq!(checked(key, &good), Some(good), "{key}");
             assert_eq!(checked(key, &bad), None, "{key}");

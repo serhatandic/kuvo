@@ -24,6 +24,17 @@ async function choose(ask, section, id, value) {
   return changed.json.groups.flatMap(group => group.rows).find(row => row.id === id);
 }
 
+/** The row on Permissions of the rule for the website `address`. */
+const site = address => "rule-" + Buffer.from("webfetch " + address).toString("base64url");
+
+/** Never lets an agent open the website `address`, as the sheet on Permissions sends it. */
+async function never(ask, address) {
+  const { form } = (await rowOf(ask, "permissions", "add")).actions[0];
+  const values = { does: "webfetch", "which-webfetch": address, effect: "deny" };
+  const added = await ask("POST", "kuvo/settings/permissions/add/add", { was: form.revision, values }, app);
+  assert.equal(added.status, 200, added.text);
+}
+
 const has = (ask, section, id, value, words) => until(async () => {
   const row = await rowOf(ask, section, id);
   return row?.value === value && row;
@@ -48,20 +59,24 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   const { computer, leases } = await bench(t);
   const [a, b] = [await computer("Studio"), await computer("Lab")];
   const studio = a.connect(await a.start().ready());
-  await choose(studio, "git", "branch-prefix", "sam/");
-  await choose(studio, "rules", "when-webfetch", "deny");
+  await choose(studio, "new-sessions", "branch-prefix", "sam/");
+  await never(studio, "example.com");
 
   // Lab, by itself so far, with choices of its own.
   const alone = b.start();
   const before = b.connect(await alone.ready());
-  await choose(before, "git", "branch-prefix", "lab/");
-  await choose(before, "permissions", "default-mode", "acceptEdits");
+  await choose(before, "new-sessions", "branch-prefix", "lab/");
+  await choose(before, "permissions", "start", "acceptEdits");
   await alone.stop();
   const lab = await joins(leases, studio, b);
 
-  await has(lab.ask, "git", "branch-prefix", "sam/", "The setup's branch prefix never came.");
-  await has(lab.ask, "rules", "when-webfetch", "deny", "The setup's rule never came.");
-  assert.equal((await rowOf(lab.ask, "permissions", "default-mode")).value, "acceptEdits", "how sessions start is each computer's own");
+  await has(lab.ask, "new-sessions", "branch-prefix", "sam/", "The setup's branch prefix never came.");
+  await has(lab.ask, "permissions", site("example.com"), "deny", "The setup's rule never came.");
+  // How sessions start stays as it was on Lab, in a row of its own there and on Studio.
+  await has(lab.ask, "permissions", "start", "askFirst", "Lab never said how sessions start on the others.");
+  await has(lab.ask, "permissions", "start:" + lab.key, "acceptEdits", "How Lab starts sessions didn't stay.");
+  await has(studio, "permissions", "start:" + lab.key, "acceptEdits", "Studio doesn't say that Lab is different.");
+  assert.equal((await lab.ask("GET", "kuvo/approval")).json.default, "acceptEdits");
   const card = await until(() => rowOf(lab.ask, "computer", "before"), "Nothing says what Lab had.", slow);
   assert.match(card.title, /branch prefix/);
   assert.doesNotMatch(card.title, /permissions/, "it had chosen no rule");
@@ -72,28 +87,28 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   const used = await lab.ask("POST", "kuvo/settings/computer/before/use", { was: card.revision }, app);
   assert.equal(used.status, 200, used.text);
   assert.equal(await rowOf(lab.ask, "computer", "before"), undefined);
-  const taken = await has(studio, "git", "branch-prefix", "lab/", "What Lab had never came to Studio.");
+  const taken = await has(studio, "new-sessions", "branch-prefix", "lab/", "What Lab had never came to Studio.");
   assert.equal(taken.said.words, "Lab changed this just now. It was “sam/”.");
-  assert.equal((await rowOf(lab.ask, "git", "branch-prefix")).value, "lab/");
+  assert.equal((await rowOf(lab.ask, "new-sessions", "branch-prefix")).value, "lab/");
 
   // Changed twice in a row, the last one counts, on both.
-  for (const value of ["first/", "sam/", "last/", "sam/"]) await choose(lab.ask, "git", "branch-prefix", value);
+  for (const value of ["first/", "sam/", "last/", "sam/"]) await choose(lab.ask, "new-sessions", "branch-prefix", value);
   await new Promise(done => setTimeout(done, 3000));
-  await has(lab.ask, "git", "branch-prefix", "sam/", "An earlier change came back over the last one.");
-  await has(studio, "git", "branch-prefix", "sam/", "Studio has an earlier change.");
+  await has(lab.ask, "new-sessions", "branch-prefix", "sam/", "An earlier change came back over the last one.");
+  await has(studio, "new-sessions", "branch-prefix", "sam/", "Studio has an earlier change.");
 
   // From Lab: Studio has it, says who changed it, and Undo there puts it back on both.
-  await choose(lab.ask, "git", "branch-prefix", "new/");
-  const changed = await has(studio, "git", "branch-prefix", "new/", "Lab's change never came to Studio.");
+  await choose(lab.ask, "new-sessions", "branch-prefix", "new/");
+  const changed = await has(studio, "new-sessions", "branch-prefix", "new/", "Lab's change never came to Studio.");
   assert.equal(changed.said.words, "Lab changed this just now. It was “sam/”.");
-  assert.equal((await rowOf(lab.ask, "git", "branch-prefix")).said, undefined, "nothing to say where it was made");
-  await choose(studio, "git", "branch-prefix", changed.said.undo.value);
-  await has(lab.ask, "git", "branch-prefix", "sam/", "Undo never came to Lab.");
+  assert.equal((await rowOf(lab.ask, "new-sessions", "branch-prefix")).said, undefined, "nothing to say where it was made");
+  await choose(studio, "new-sessions", "branch-prefix", changed.said.undo.value);
+  await has(lab.ask, "new-sessions", "branch-prefix", "sam/", "Undo never came to Lab.");
 
   // Changed by hand in a computer's own file, it's a choice made there.
   const own = file(b);
   fs.writeFileSync(own, fs.readFileSync(own, "utf8").replace('"sam/"', '"by-hand/"'));
-  await has(studio, "git", "branch-prefix", "by-hand/", "What was written by hand never came to Studio.");
+  await has(studio, "new-sessions", "branch-prefix", "by-hand/", "What was written by hand never came to Studio.");
 });
 
 test("three computers keep every choice while the main one is away, and agree once it's back", { timeout: 300000 }, async t => {
@@ -101,21 +116,21 @@ test("three computers keep every choice while the main one is away, and agree on
   const [a, b, c] = [await computer("Studio"), await computer("Lab"), await computer("Attic")];
   let main = a.start();
   let studio = a.connect(await main.ready());
-  await choose(studio, "git", "branch-prefix", "sam/");
+  await choose(studio, "new-sessions", "branch-prefix", "sam/");
   const lab = await joins(leases, studio, b);
   const attic = await joins(leases, studio, c);
-  for (const each of [lab, attic]) await has(each.ask, "git", "branch-prefix", "sam/", "The branch prefix never came.");
+  for (const each of [lab, attic]) await has(each.ask, "new-sessions", "branch-prefix", "sam/", "The branch prefix never came.");
 
   await main.stop();
   await choose(lab.ask, "browser", "search-engine", "duckDuckGo");
-  await choose(attic.ask, "rules", "when-webfetch", "deny");
+  await never(attic.ask, "example.com");
   // (Both change the same one too: one of them counts, on all three.)
-  const local = await choose(lab.ask, "git", "branch-prefix", "lab/");
+  const local = await choose(lab.ask, "new-sessions", "branch-prefix", "lab/");
   assert.equal(local.value, "lab/");
   assert.equal(local.said?.undo, undefined, "Lab's own edit cannot undo Studio's earlier change");
-  await choose(attic.ask, "git", "branch-prefix", "attic/");
+  await choose(attic.ask, "new-sessions", "branch-prefix", "attic/");
   const waits = await until(async () => {
-    const row = await rowOf(lab.ask, "git", "branch-prefix");
+    const row = await rowOf(lab.ask, "new-sessions", "branch-prefix");
     return row.said && row;
   }, "Lab never says that its choice waits.", slow);
   assert.equal(waits.value, "lab/", "it counts here at once");
@@ -125,15 +140,15 @@ test("three computers keep every choice while the main one is away, and agree on
   studio = a.connect(await main.ready());
   for (const ask of [studio, lab.ask, attic.ask]) {
     await has(ask, "browser", "search-engine", "duckDuckGo", "Lab's search engine isn't everywhere.");
-    await has(ask, "rules", "when-webfetch", "deny", "Attic's rule isn't everywhere.");
+    await has(ask, "permissions", site("example.com"), "deny", "Attic's rule isn't everywhere.");
   }
   const agreed = await until(async () => {
-    const all = await Promise.all([studio, lab.ask, attic.ask].map(async ask => (await rowOf(ask, "git", "branch-prefix")).value));
+    const all = await Promise.all([studio, lab.ask, attic.ask].map(async ask => (await rowOf(ask, "new-sessions", "branch-prefix")).value));
     return ["lab/", "attic/"].includes(all[0]) && all.every(value => value === all[0]) && all[0];
   }, "They never agreed on one.", slow, 200);
   const [lost, was] = agreed === "lab/" ? [attic.ask, "attic/"] : [lab.ask, "lab/"];
   const { said } = await until(async () => {
-    const row = await rowOf(lost, "git", "branch-prefix");
+    const row = await rowOf(lost, "new-sessions", "branch-prefix");
     return row.said && row;
   }, "The one whose choice gave way isn't told.", slow, 200);
   assert.match(said.words, /^(Lab|Attic) changed this /);
@@ -156,9 +171,9 @@ test("three computers keep every choice while the main one is away, and agree on
   const removed = await studio("POST", `kuvo/computers/${attic.key}/unlink`, { operation: Buffer.alloc(16, 61).toString("base64url") }, app);
   assert.ok([200, 202].includes(removed.status), removed.text);
   await until(async () => (await back("GET", "kuvo/setup")).json?.setup !== (await studio("GET", "kuvo/setup")).json?.setup, "Attic never left.", slow);
-  await choose(studio, "git", "branch-prefix", "after/");
-  await has(lab.ask, "git", "branch-prefix", "after/", "The change never came to Lab.");
-  assert.equal((await rowOf(back, "git", "branch-prefix")).value, agreed);
+  await choose(studio, "new-sessions", "branch-prefix", "after/");
+  await has(lab.ask, "new-sessions", "branch-prefix", "after/", "The change never came to Lab.");
+  assert.equal((await rowOf(back, "new-sessions", "branch-prefix")).value, agreed);
   assert.equal(await rowOf(lab.ask, "away", own), undefined);
 });
 
@@ -169,18 +184,18 @@ test("a computer on an earlier Kuvo keeps its own choices until it updates, and 
   const { computer, leases } = await bench(t);
   const [a, b] = [await computer("Studio"), await computer("Lab")];
   const studio = a.connect(await a.start().ready());
-  await choose(studio, "git", "branch-prefix", "sam/");
+  await choose(studio, "new-sessions", "branch-prefix", "sam/");
   const lab = await joins(leases, studio, b, boxBinary(previous));
   await until(async () => {
-    const page = (await studio("GET", "kuvo/settings/git", undefined, app)).json;
+    const page = (await studio("GET", "kuvo/settings/new-sessions", undefined, app)).json;
     return page.notes?.some(note => note.words === "Lab keeps its own choices until it updates.");
   }, "Nothing says that Lab keeps its own.", slow);
-  assert.notEqual((await rowOf(lab.ask, "git", "branch-prefix")).value, "sam/");
+  assert.notEqual((await rowOf(lab.ask, "new-sessions", "branch-prefix")).value, "sam/");
   // Updated, it takes them.
   await lab.process.stop();
   const updated = b.connect(await b.start(boxBinary()).ready());
-  await has(updated, "git", "branch-prefix", "sam/", "The updated computer never took them.");
-  await until(async () => !(await studio("GET", "kuvo/settings/git", undefined, app)).json.notes?.length, "The page still says so.", slow);
+  await has(updated, "new-sessions", "branch-prefix", "sam/", "The updated computer never took them.");
+  await until(async () => !(await studio("GET", "kuvo/settings/new-sessions", undefined, app)).json.notes?.length, "The page still says so.", slow);
 });
 
 test("a choice made while the main computer is on an earlier Kuvo counts here, and everywhere once it updates", { timeout: 300000, skip }, async t => {
@@ -191,9 +206,9 @@ test("a choice made while the main computer is on an earlier Kuvo counts here, a
   await main.stop();
   main = a.start(boxBinary(previous));
   await main.ready();
-  await choose(lab.ask, "git", "branch-prefix", "lab/");
+  await choose(lab.ask, "new-sessions", "branch-prefix", "lab/");
   const waits = await until(async () => {
-    const row = await rowOf(lab.ask, "git", "branch-prefix");
+    const row = await rowOf(lab.ask, "new-sessions", "branch-prefix");
     // (Away for a moment, until it's heard running an earlier one.)
     return row.said && !row.said.words.endsWith("is back.") && row;
   }, "Lab never says what its choice waits for.", slow);
@@ -201,5 +216,5 @@ test("a choice made while the main computer is on an earlier Kuvo counts here, a
   assert.equal(waits.said.words, "Your other computers use it once Studio updates.");
   await main.stop();
   const updated = a.connect(await a.start(boxBinary()).ready());
-  await has(updated, "git", "branch-prefix", "lab/", "The updated main computer never had it.");
+  await has(updated, "new-sessions", "branch-prefix", "lab/", "The updated main computer never had it.");
 });

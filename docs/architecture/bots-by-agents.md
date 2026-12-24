@@ -56,8 +56,8 @@ is an ordinary card.
 
 **A suggestion is one line.** `bot_propose` with `suggest` puts no card up: its step carries an offer
 (`AtOnce::show`) with Show Me and No, Thanks, and Show Me proposes the bot as it was planned. The
-box decides whether it's shown: once in seven days, never while it's switched off (a computer's Settings › Agents ›
-Conversations), and never for what the person said no to, which the agent is told before it may ask about
+box decides whether it's shown: once in seven days, never while it's switched off (Settings › Sessions ›
+Suggest bots), and never for what the person said no to, which the agent is told before it may ask about
 something new. The computer checks each job’s first line against saved refusals even when the agent
 reports a new subject. Switching suggestions off withdraws open offers. The preference and refusals
 are kept with the setup’s display settings (`botSuggestions`,

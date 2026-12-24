@@ -11,7 +11,7 @@ mod sign_in;
 
 use gpui::{Context, Task};
 use kuvo_box::BoxClient;
-use kuvo_box::plans::{Availability, Billing, Licence, Me, Rental, Subscription};
+use kuvo_box::plans::{Availability, Licence, Me, Rental, Subscription};
 
 use crate::areas::{Reading, reading};
 
@@ -27,6 +27,8 @@ pub struct Account {
     pub me: Option<Me>,
     pub subscriptions: Vec<Subscription>,
     pub licence: Option<Licence>,
+    /// Whether what's paid for is known: until it is, nobody is told they pay nothing.
+    pub billing: Reading<()>,
     /// Why who's signed in couldn't be read, in the box's words, while it's never been read.
     pub problem: Option<String>,
     holder_away: Option<HolderAway>,
@@ -53,7 +55,7 @@ type Read = (kuvo_box::Result<Availability>, kuvo_box::Result<Me>, Option<kuvo_b
 
 impl Account {
     pub fn new(client: BoxClient, live: bool) -> Account {
-        Account { client, live, supported: false, availability: Reading::NotYet, me: None, subscriptions: Vec::new(), licence: None, problem: None, holder_away: None, reading: None }
+        Account { client, live, supported: false, availability: Reading::NotYet, me: None, subscriptions: Vec::new(), licence: None, billing: Reading::NotYet, problem: None, holder_away: None, reading: None }
     }
 
     pub fn client(&self) -> &BoxClient {
@@ -111,8 +113,15 @@ impl Account {
             if out {
                 self.subscriptions.clear();
                 self.licence = None;
+                self.billing = Reading::NotYet;
             }
         }
+        // (Read once, a failure since keeps what was said.)
+        self.billing = match (&subscriptions, &licence) {
+            (Some(Ok(_)), Some(Ok(_))) => Reading::Ready(()),
+            (Some(Err(error)), _) | (_, Some(Err(error))) if !matches!(self.billing, Reading::Ready(())) => Reading::Failed(kuvo_box::accounts::said(error)),
+            _ => std::mem::replace(&mut self.billing, Reading::NotYet),
+        };
         if let Some(Ok(subscriptions)) = subscriptions {
             self.subscriptions = subscriptions;
         }
@@ -145,25 +154,6 @@ impl Account {
         match (licence.via.as_deref(), licence.subscription_id.as_deref()) {
             (Some("plan"), Some(id)) => Held::Included(id.to_owned()),
             (_, id) => Held::Own(id.map(str::to_owned)),
-        }
-    }
-
-    /// A plan's price as the box says it: "$49/mo".
-    pub fn plan_price(&self, plan: &str, billing: Billing) -> Option<String> {
-        let Reading::Ready(availability) = &self.availability else { return None };
-        availability.plan(plan)?.shown.as_ref()?.billed(billing).short_total(1).map(str::to_owned)
-    }
-
-    /// The licence's price on its own as the box says it: "$12 a month".
-    pub fn licence_price(&self, billing: Billing) -> Option<String> {
-        let Reading::Ready(availability) = &self.availability else { return None };
-        availability.licence_shown.as_ref().map(|shown| shown.price(billing).to_owned())
-    }
-
-    pub fn plan_name(&self, plan: &str) -> Option<String> {
-        match &self.availability {
-            Reading::Ready(availability) => availability.plan(plan).map(|offer| offer.price.name.clone()),
-            _ => None,
         }
     }
 

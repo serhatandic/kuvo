@@ -38,6 +38,9 @@ pub trait TurnPolicy: Send + Sync {
         })
     }
     fn remember(&self, _ask: &PermissionAsk) {}
+    fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     fn for_role(&self, _rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn TurnPolicy>> {
         None
     }
@@ -246,6 +249,20 @@ impl AskPort {
         }
         answer
     }
+
+    /// Counts that the person is asked, for Settings › Permissions. The ask never waits for it.
+    fn count(&self, ask: &PermissionAsk) {
+        let kinds = crate::permissions::kinds(ask);
+        let (Some(home), false) = (self.store.home(), kinds.is_empty()) else { return };
+        let (store, session) = (self.store.clone(), self.asks.session().to_owned());
+        tokio::spawn(async move {
+            let folder = store.read(&session).await.ok().flatten().and_then(|header| header.directory().map(str::to_owned)).unwrap_or_default();
+            let counted = tokio::task::spawn_blocking(move || kuvo_store::asked::count(&home, &folder, &kinds, jiff::Zoned::now().date())).await;
+            if let Err(error) = counted.map_err(io::Error::other).flatten() {
+                eprintln!("Kuvo could not count what an agent asked: {error}");
+            }
+        });
+    }
 }
 impl AskSink for AskPort {
     fn for_role(&self, rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
@@ -257,6 +274,9 @@ impl AskSink for AskPort {
     }
     fn after_turn(&self) -> Option<Arc<dyn AskSink>> {
         Some(Arc::new(AfterTurn(Some(self.policy.clone()))))
+    }
+    fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
+        self.policy.held()
     }
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         if self.asks.is_ended() {
@@ -317,6 +337,7 @@ impl AskSink for AskPort {
                 Err(_) => {}
             }
             let card = self.policy.card(ask.clone()).await?;
+            self.count(&ask);
             let asked = std::time::Instant::now();
             let (waiting, joined) = oneshot::channel();
             let answer = self.asks.permission_with_policy(card, self.policy.clone(), waiting);
@@ -430,6 +451,9 @@ impl AskSink for ResidentSink {
     }
     fn after_turn(&self) -> Option<Arc<dyn AskSink>> {
         self.port.after_turn()
+    }
+    fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
+        self.port.held()
     }
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         self.port.preflight(ask, native_plan)

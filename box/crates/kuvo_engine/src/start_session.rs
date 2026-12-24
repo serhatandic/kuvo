@@ -646,8 +646,8 @@ async fn create_as(
     if let Some(title) = title {
         body["title"] = json!(title);
     }
-    if let Some(model) = model {
-        body["model"] = model;
+    if let Some(model) = &model {
+        body["model"] = model.clone();
     }
     // A side chat is made only while its conversation stays here: not while it's being moved
     // (it would be left behind) or deleted (it would be left without it).
@@ -696,18 +696,6 @@ async fn create_as(
         let told = side_instructions(&main.title, &main.id);
         if !matches!(agents.set_instruction(id, SIDE, Some(told)).await, Ok(true)) {
             eprintln!("Kuvo could not tell side chat {id} which conversation it's beside.");
-        }
-    }
-    // (A side chat's mode is its own: it doesn't become the one new conversations start in.)
-    if group_chat.is_none() && parent.is_none() && side.is_none() && requested.is_some() {
-        let _turn = engine.turn("approval-settings").await;
-        if let Ok(latest) = disk::read::<Value>(&approval_file).await {
-            let mut updated = latest.filter(Value::is_object).unwrap_or_else(|| json!({}));
-            updated["last"] = json!(wanted);
-            if !updated["since"].is_number() {
-                updated["since"] = json!(disk::now());
-            }
-            let _ = disk::durable(approval_file, updated).await;
         }
     }
     let mut answer =
@@ -901,6 +889,11 @@ async fn create_as(
         if let Some(tree) = created_tree {
             answer["worktree"] = tree.record;
         }
+    }
+    if person && parent.is_none() && remote.is_none() && group_chat.is_none() && side.is_none()
+        && let Some(model) = &model
+    {
+        crate::models::used(engine, model).await;
     }
     Ok(answer)
 }
@@ -1224,7 +1217,7 @@ impl std::fmt::Display for Made {
 }
 
 /// The model a new conversation starts on here with none named: the configured default, else the
-/// preserved agent, then a signed-in coding agent before the engine's fallback.
+/// one used last, the preserved agent, then a signed-in coding agent before the engine's fallback.
 pub(crate) async fn starting_model(engine: &Engine) -> Option<Value> {
     crate::models::starting_here(engine, None, "").await.flatten()
 }
@@ -1362,14 +1355,6 @@ fn permissions(
             };
             rules.push(Permission::new(action, "*", effect));
         }
-        rules.extend(
-            local
-                .iter()
-                .filter(|rule| {
-                    !rule.denied() && rule.resource != "*" && rule.action != "external_directory"
-                })
-                .cloned(),
-        );
     } else if approval == Approval::FullAccess {
         rules.extend([
             Permission::new("external_directory", "*", "allow"),
@@ -1377,12 +1362,6 @@ fn permissions(
             Permission::new("read", "*.env", "allow"),
             Permission::new("read", "*.env.*", "allow"),
         ]);
-        rules.extend(
-            local
-                .iter()
-                .filter(|rule| rule.effect == "ask")
-                .map(|rule| Permission::new(&rule.action, &rule.resource, "allow")),
-        );
     }
     if let Some(project) = project {
         for folder in &project.folders {
@@ -1394,11 +1373,13 @@ fn permissions(
             ));
         }
     }
+    // (Your own hold in every mode.)
+    let person = kuvo_os::platform::person_home();
     rules.extend(
-        local
+        kuvo_store::agent_rules::held(local.iter().map(|rule| (rule.action.as_str(), rule.resource.as_str(), rule.effect.as_str())), person.as_deref())
             .into_iter()
-            .chain(inherited)
-            .filter(Permission::denied),
+            .map(|rule| Permission::new(&rule.action, &rule.resource, &rule.effect))
+            .chain(inherited.into_iter().filter(Permission::denied)),
     );
     rules
 }

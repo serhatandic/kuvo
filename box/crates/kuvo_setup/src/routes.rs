@@ -236,7 +236,7 @@ impl SetupHandle {
                     let answer = active
                         .answer(&input, setup.config_receipt_scope(), by)
                         .await
-                        .map_err(|e| Refusal::new(StatusCode::CONFLICT, e.to_string()))?;
+                        .map_err(code_refused)?;
                     typed::<post_kuvo_computers_add_pairing::Spec, 200>(answer)
                 }
             },
@@ -268,7 +268,7 @@ impl SetupHandle {
                         }
                         let value = offers.start(&answer.value, setup.config_receipt_scope(), by)
                             .await
-                            .map_err(|e| Refusal::new(StatusCode::CONFLICT, e.to_string()))?;
+                            .map_err(code_refused)?;
                         typed::<post_kuvo_computers_add_code::Spec, 201>(value)
                     } else {
                         Err(response_refusal(answer))
@@ -753,6 +753,17 @@ fn personality_app(caller: &Caller) -> Result<(), Refusal> {
             "Only Kuvo Code on this computer can do that.",
         ))
     }
+}
+
+/// Why a setup code couldn't be made or asked about. Not reaching the relay is told apart: a client
+/// asks again by itself then.
+fn code_refused(error: Error) -> Refusal {
+    let status = if crate::installer::short::unreached(&error) {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::CONFLICT
+    };
+    Refusal::new(status, error.to_string())
 }
 
 pub(crate) fn submitter(caller: &Caller) -> Result<Submitter, Refusal> {

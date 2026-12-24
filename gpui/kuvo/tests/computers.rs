@@ -137,98 +137,29 @@ fn another_computers_window_doesnt_call_it_this_mac_or_this_pc(cx: &mut TestAppC
     assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Ubuntu 24.04"));
 }
 
-/// Add a Machine, start to end: reached from the sidebar's row and the page's button; a host the
-/// box suggests fills the field; the box asks about the host's key, with its fingerprint; Trust
-/// goes on, the copy says how far it's got; done, the machine is one of your computers and its
-/// page opens. Only the address and the answer are sent: every word drawn is the box's.
+/// A computer being set up asks about its key on its own page, then says each step until it's done.
+/// Only the answer is sent: every word drawn is the box's.
 #[gpui::test]
-fn adding_a_machine_asks_about_its_key_then_shows_each_step_until_its_one_of_yours(cx: &mut TestAppContext) {
+fn a_computer_being_set_up_asks_about_its_key_then_says_each_step(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, page, cx) = open(cx, stand_in.clone());
-    click(cx, "settings-add-machine");
-    click(cx, "add-another");
-    assert!(shown(cx, "add-machine-page") && shown(cx, "add-ways") && shown(cx, "add-way-code") && shown(cx, "add-way-ssh") && !shown(cx, "add-form"));
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Add a Computer"));
-    click(cx, "add-way-ssh");
-    assert!(shown(cx, "add-form") && shown(cx, "add-hosts") && !shown(cx, "add-how"));
-    // Nothing typed: nothing to add, and nothing is sent.
-    click(cx, "add-machine");
-    assert!(stand_in.seen_at("POST", "kuvo/computers/add").is_empty());
-    // A host from the box's SSH config, picked.
-    click(cx, "add-host-mac-mini");
-    assert_eq!(page.read_with(cx, |page, cx| page.typed_host(cx)), "mac-mini");
-    assert!(!shown(cx, "add-host-mac-mini"), "what's typed already isn't suggested");
-    click(cx, "add-machine");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/add").last().and_then(|seen| seen.body.clone()), Some(serde_json::json!({ "destination": "mac-mini" })));
-    // The box asks: its question and the fingerprint, as it says them; the form gives way to the try.
-    assert!(shown(cx, "add-question") && !shown(cx, "add-form") && !shown(cx, "add-machine"));
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-computer-key_devbox");
+    stand_in.adding_at("devbox", "asking");
+    page.update(cx, |page, cx| page.read_adding(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "add-question"));
     let tried = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the try");
-    assert_eq!(tried.title, "Adding mac-mini…");
     let question = tried.question.expect("its question");
-    assert_eq!(question.title, "Is this mac-mini?");
+    assert_eq!((tried.title.as_str(), question.title.as_str()), ("Adding devbox…", "Is this devbox?"));
     assert_eq!(question.facts[1].value, "SHA256:Vq0bYJx3mD2Wc7PpN1tKfUo9sLhGe5RaZi8XwCnEyTM");
     assert!(shown(cx, "add-answer-cancel") && shown(cx, "add-answer-trust"));
     click(cx, "add-answer-trust");
-    assert_eq!(stand_in.seen_at("POST", &format!("kuvo/computers/add/{}/answer", tried.id)).last().and_then(|seen| seen.body.clone()), Some(serde_json::json!({ "answer": "trust", "at": question.at })));
-    // Copying: each step as the box says it stands, the one under way with how far it's got.
+    assert_eq!(sent(&stand_in, "POST", &format!("kuvo/computers/add/{}/answer", tried.id)), Some(serde_json::json!({ "answer": "trust", "at": question.at })));
     let tried = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the try");
     assert_eq!(tried.steps.iter().map(|step| step.state.as_str()).collect::<Vec<_>>(), ["done", "done", "now", "waiting", "waiting", "waiting"]);
     assert!(!shown(cx, "add-question") && shown(cx, "add-step-engine") && shown(cx, "add-try-cancel"));
-    assert!(!shown(cx, "settings-computer-key_added_mac-mini"));
-    // Done: it's one of your computers, and Show opens its page, with what the box offers for it.
-    stand_in.adding_goes_on();
-    page.update(cx, |page, cx| page.read_adding(cx));
-    cx.run_until_parked();
-    let tried = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the try");
-    assert_eq!((tried.state.as_str(), tried.title.as_str()), ("done", "mac-mini is one of your computers"));
-    assert!(shown(cx, "add-form"), "the form is back for another");
-    click(cx, "add-try-show");
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_added_mac-mini".into()));
-    assert!(shown(cx, "computer-page") && !shown(cx, "computer-missing"));
-}
-
-/// What can't be added is said in the box's words, where it's asked: an address that isn't one
-/// keeps what was typed to mend; a host that can't be reached fails with why, and Try Again asks
-/// again; Dismiss forgets it; Cancel on the question stops the try.
-#[gpui::test]
-fn a_machine_that_cant_be_added_says_why_and_can_be_tried_again(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_workspace, page, cx) = open(cx, stand_in.clone());
-    click(cx, "settings-add-machine");
-    click(cx, "add-another");
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Add);
-    click(cx, "add-way-ssh");
-    click(cx, "add-form");
-    cx.simulate_input("host:2222");
-    cx.simulate_keystrokes("enter");
-    assert_eq!(said(&page, cx, "add-problem").map(|(_, words)| words).as_deref(), Some("Give a host name, or user@host. For a port or an IPv6 address, add a Host for the machine to ~/.ssh/config and give its name."));
-    assert_eq!(page.read_with(cx, |page, cx| page.typed_host(cx)), "host:2222");
-    // Typing again clears what was said.
-    cx.simulate_keystrokes("cmd-a");
-    cx.simulate_input("nowhere.example");
-    assert!(!shown(cx, "add-problem"));
-    cx.simulate_keystrokes("enter");
-    let failed = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the try");
-    assert_eq!(failed.state, "failed");
-    assert!(shown(cx, "add-failure") && shown(cx, "add-form"), "what failed stays, with the form for another");
-    assert!(failed.failure.as_ref().is_some_and(|failure| failure.message.starts_with("Couldn’t reach nowhere.example.")));
-    click(cx, "add-try-again");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/add").len(), 3);
-    click(cx, "add-try-dismiss");
+    click(cx, "add-try-cancel");
     assert!(page.read_with(cx, |page, _| page.tries_drawn()).is_empty());
-    // Cancel on the box's question stops it: nothing was trusted, and the form is back.
-    // (What failed stays typed, to mend; the hosts suggested go with what's typed.)
-    assert_eq!(page.read_with(cx, |page, cx| page.typed_host(cx)), "nowhere.example");
-    click(cx, "add-form");
-    cx.simulate_keystrokes("cmd-a");
-    cx.simulate_input("gpu");
-    assert!(shown(cx, "add-host-gpu-box") && !shown(cx, "add-host-mac-mini"));
-    click(cx, "add-host-gpu-box");
-    click(cx, "add-machine");
-    click(cx, "add-answer-cancel");
-    assert!(page.read_with(cx, |page, _| page.tries_drawn()).is_empty() && shown(cx, "add-form"));
-    click(cx, "add-cancel");
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
 }
 
 /// Why a computer is behind is said on its page in the box's words (`behindReasons`), over what its
@@ -377,173 +308,211 @@ fn an_older_computer_is_said_to_be_in_the_boxs_words(cx: &mut TestAppContext) {
     assert_eq!(said(&page, cx, "notice-behind"), Some(("It’s older".into(), "What that means.".into())));
 }
 
-/// A box that doesn't add computers (a member of a setup) says so in its words: the field takes
-/// no typing, and nothing is sent.
+/// Add a Computer's title now, and the line under it.
+fn adding(page: &Entity<ComputersView>, cx: &mut VisualTestContext) -> (String, String) {
+    page.read_with(cx, |page, _| page.add_words())
+}
+
+/// Time passes on the page, and it asks what it asks then.
+fn after(page: &Entity<ComputersView>, seconds: f64, cx: &mut VisualTestContext) {
+    page.update(cx, |page, cx| page.set_now(NOW + seconds * 1000., cx));
+    cx.run_until_parked();
+}
+
+fn codes(stand_in: &StandIn) -> usize {
+    stand_in.seen_at("POST", "kuvo/computers/add/code").len()
+}
+
+/// The computers are read again.
+fn listed_again(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+}
+
+/// One that adds no computers (a member of a setup) says so, with its reason, and makes no code.
 #[gpui::test]
-fn a_box_that_doesnt_add_machines_says_where_to_add_them(cx: &mut TestAppContext) {
+fn a_computer_that_adds_none_says_where_to_add_them(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cannot_add("Add and remove computers from Studio.");
     let (_workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
-    click(cx, "add-another");
-    assert_eq!(said(&page, cx, "add-cannot"), Some(("Computers aren’t added from This Mac".into(), "Add and remove computers from Studio.".into())));
-    assert!(!shown(cx, "add-hosts"));
-    click(cx, "add-way-ssh");
-    assert!(!shown(cx, "add-hosts"));
-    click(cx, "add-form");
-    cx.simulate_input("studio");
-    assert_eq!(page.read_with(cx, |page, cx| page.typed_host(cx)), "");
-    click(cx, "add-machine");
-    assert!(stand_in.seen_at("POST", "kuvo/computers/add").is_empty());
-    assert!(stand_in.seen_at("POST", "kuvo/computers/add/code").is_empty(), "no code is asked for when it can't add");
+    assert!(shown(cx, "add-cannot") && !shown(cx, "add-ways") && !shown(cx, "add-again"));
+    assert_eq!(adding(&page, cx), ("Computers aren’t added from This Mac".into(), "Add and remove computers from Studio.".into()));
+    assert_eq!(codes(&stand_in), 0);
 }
 
-/// Add a Computer with a setup code: the main computer makes a short-lived, single-use code; the
-/// page shows the one-line install command (which never carries the code) and the code, each with
-/// Copy, waits with its expiry, and says when the server joins; the new computer is in the list.
+/// Add a Computer opens with a code: for a computer with a screen, and for a server's installer,
+/// whose command never carries it. The one who uses it is allowed by its number, and its page opens
+/// once it's really in the list.
 #[gpui::test]
-fn adding_by_setup_code_shows_the_command_and_code_then_updates_when_the_server_joins(cx: &mut TestAppContext) {
+fn a_computer_is_added_with_a_code_and_its_page_opens(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
-    click(cx, "add-another");
-    assert!(shown(cx, "add-way-code") && shown(cx, "add-way-ssh"));
-    assert!(shown(cx, "setup-code-ready") && shown(cx, "setup-code-command-copy") && shown(cx, "setup-code-value-copy") && shown(cx, "setup-code-status"));
-    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/add/code").len(), 1);
-    let (code, expires) = stand_in.setup_code_now().expect("the box made a setup code");
-    assert_eq!(expires, NOW + 15.0 * 60_000.0);
-    // The command reads the code from stdin; it never carries it as an argument.
-    click(cx, "setup-code-command-copy");
-    let command = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
-    assert_eq!(command, "curl -fsSL https://kuvo.run/install.sh | sh -s -- --server");
-    assert!(!command.contains(&code));
-    click(cx, "setup-code-value-copy");
-    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(code.as_str()));
-    assert!(code.len() == 14 && !shown(cx, "setup-code-long"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Add a Computer"));
+    assert!(shown(cx, "add-with-screen") && shown(cx, "add-server") && shown(cx, "add-code"));
+    assert_eq!(codes(&stand_in), 1);
+    let (code, _) = stand_in.setup_code_now().expect("a code");
+    let copied = |cx: &mut VisualTestContext, button: &str| {
+        click(cx, button);
+        cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
+    };
+    assert_eq!((code.len(), copied(cx, "add-code-copy")), (14, code.clone()));
+    let command = copied(cx, "add-command-copy");
+    assert!(command == "curl -fsSL https://kuvo.run/install.sh | sh -s -- --server" && !command.contains(&code));
+    assert!(copied(cx, "add-link").starts_with("https://"));
     stand_in.request_setup_approval("lokum");
-    page.update(cx, |page, cx| page.set_now(NOW + 2000., cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "setup-code-request") && shown(cx, "setup-code-deny"));
-    assert!(!shown(cx, "setup-code-value-copy") && !shown(cx, "setup-code-command-copy") && !shown(cx, "setup-code-long"));
-    click(cx, "setup-code-approve");
-    assert!(shown(cx, "setup-code-approved") && !shown(cx, "setup-code-joined"));
+    after(&page, 2., cx);
+    assert!(shown(cx, "add-request") && shown(cx, "add-number") && shown(cx, "add-deny") && !shown(cx, "add-ways") && !shown(cx, "add-join"));
+    assert_eq!(adding(&page, cx), ("lokum wants to join".into(), "Linux, from 203.0.113.8. Allow it only if its screen shows this number:".into()));
+    click(cx, "add-allow");
+    assert_eq!(adding(&page, cx), ("lokum is joining…".into(), "This takes about a minute. You can leave this page.".into()));
+    // Another one in the list isn't it.
     stand_in.server_joined("unrelated");
-    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
-    cx.run_until_parked();
-    assert!(!shown(cx, "setup-code-joined"));
-    // The server joins: the page says so, stops showing the code, and the computer is listed.
+    listed_again(&workspace, cx);
+    assert!(shown(cx, "add-joining"));
     stand_in.server_joined("lokum");
-    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "setup-code-joined") && !shown(cx, "setup-code-ready") && !shown(cx, "setup-code-value-copy") && !shown(cx, "setup-code-command-copy"));
-    assert!(shown(cx, "settings-computer-key_added_lokum"));
-    click(cx, "add-code-show");
+    listed_again(&workspace, cx);
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_added_lokum".into()));
-}
-
-#[gpui::test]
-fn denying_a_setup_code_hides_the_request_and_spent_code(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_, page, cx) = open(cx, stand_in.clone());
+    // Opened again, it's ready for the next one.
     click(cx, "settings-add-machine");
-    click(cx, "add-another");
-    stand_in.request_setup_approval("unknown");
-    page.update(cx, |page, cx| page.set_now(NOW + 2000., cx));
-    cx.run_until_parked();
-    click(cx, "setup-code-deny");
-    assert!(shown(cx, "setup-code-denied"));
-    assert!(!shown(cx, "setup-code-approve") && !shown(cx, "setup-code-value-copy"));
+    assert!(shown(cx, "add-code") && codes(&stand_in) == 2);
 }
 
+/// One that joins while another page shows doesn't take you there.
 #[gpui::test]
-fn a_setup_code_without_an_approval_ticket_is_never_offered(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.legacy_setup_codes(true);
-    let (_, _, cx) = open(cx, stand_in.clone());
-    click(cx, "settings-add-machine");
-    click(cx, "add-another");
-    assert!(shown(cx, "setup-code-unavailable"));
-    assert!(!shown(cx, "setup-code-value-copy") && !shown(cx, "setup-code-long"));
-    stand_in.legacy_setup_codes(false);
-    click(cx, "setup-code-unavailable-action");
-    assert!(shown(cx, "setup-code-value-copy") && !shown(cx, "setup-code-long"));
-}
-
-/// A setup code that ran out says so, hides what can't be used again, and can be made afresh.
-#[gpui::test]
-fn an_expired_setup_code_says_so_and_can_be_made_again(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, _page, cx) = open(cx, stand_in.clone());
-    click(cx, "settings-add-machine");
-    click(cx, "add-another");
-    assert!(shown(cx, "setup-code-ready") && !shown(cx, "setup-code-expired"));
-    let first = stand_in.setup_code_now().unwrap().0;
-    let later = NOW + 15.0 * 60_000.0 + 1000.0;
-    workspace.update_in(cx, |workspace, _, cx| workspace.set_now(later, cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "setup-code-expired") && !shown(cx, "setup-code-ready") && !shown(cx, "setup-code-value-copy") && !shown(cx, "setup-code-command-copy"));
-    stand_in.advance_clock(later - NOW);
-    click(cx, "setup-code-again");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/add/code").len(), 2);
-    assert!(shown(cx, "setup-code-ready") && !shown(cx, "setup-code-expired"));
-    assert_ne!(stand_in.setup_code_now().unwrap().0, first);
-}
-
-/// A fleet update doesn't pin the setup-code clock: after one while the code is live, time
-/// passing still moves the countdown to Expired.
-#[gpui::test]
-fn the_setup_code_countdown_reaches_expired_after_a_fleet_update(cx: &mut TestAppContext) {
+fn a_computer_that_joins_later_leaves_you_where_you_are(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
-    click(cx, "add-another");
-    assert!(shown(cx, "setup-code-ready") && !shown(cx, "setup-code-expired"));
-    page.update(cx, |page, cx| page.set_fleet(std::collections::HashMap::new(), cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "setup-code-ready"));
-    let later = NOW + 15.0 * 60_000.0 + 1000.0;
-    workspace.update_in(cx, |workspace, _, cx| workspace.set_now(later, cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "setup-code-expired") && !shown(cx, "setup-code-ready") && !shown(cx, "setup-code-value-copy"));
-}
-
-/// An Add update arriving while the joined screen shows keeps it, and doesn't make a new code.
-#[gpui::test]
-fn an_add_update_after_setup_code_approval_keeps_the_joined_screen(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, page, cx) = open(cx, stand_in.clone());
-    click(cx, "settings-add-machine");
-    click(cx, "add-another");
-    assert!(shown(cx, "setup-code-ready"));
     stand_in.request_setup_approval("lokum");
-    page.update(cx, |page, cx| page.set_now(NOW + 2000., cx));
-    cx.run_until_parked();
-    click(cx, "setup-code-approve");
+    after(&page, 2., cx);
+    click(cx, "add-allow");
+    click(cx, "settings-computer-here");
+    click(cx, "settings-add-machine");
+    assert!(shown(cx, "add-joining") && codes(&stand_in) == 1, "still said when you come back");
+    // It takes longer than it should: what to look at, and the way to start again.
+    after(&page, 200., cx);
+    let (title, line) = adding(&page, cx);
+    assert!(title == "lokum hasn’t joined yet" && line.starts_with("You allowed it at ") && shown(cx, "add-again"), "{line}");
+    click(cx, "settings-computer-here");
     stand_in.server_joined("lokum");
-    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "setup-code-joined") && !shown(cx, "setup-code-ready"));
-    // Another add try changes what `kuvo/computers/add` and its events say.
-    stand_in.adding_at("nowhere.example", "asking");
-    page.update(cx, |page, cx| page.read_adding(cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "setup-code-joined") && !shown(cx, "setup-code-ready"));
-    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/add/code").len(), 1, "no new code is made while joined");
+    listed_again(&workspace, cx);
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
+    assert!(shown(cx, "settings-computer-key_added_lokum"));
 }
 
-/// A setup code the main computer won't make is said in its words, and Try Again asks again.
+/// Not allowed: its code is spent, so the next one needs a new one.
 #[gpui::test]
-fn a_setup_code_that_cant_be_made_says_why_and_can_be_tried_again(cx: &mut TestAppContext) {
+fn a_computer_that_isnt_allowed_wasnt_added(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.setup_code_refused(Some("This computer can't reach your relay yet."));
-    let (_workspace, _page, cx) = open(cx, stand_in.clone());
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
-    click(cx, "add-another");
-    assert!(shown(cx, "setup-code-error") && !shown(cx, "setup-code-ready"));
+    stand_in.request_setup_approval("unknown");
+    after(&page, 2., cx);
+    click(cx, "add-deny");
+    assert!(shown(cx, "add-not-added") && !shown(cx, "add-allow") && !shown(cx, "add-code"));
+    assert_eq!(adding(&page, cx), ("unknown wasn’t added".into(), "That code no longer works.".into()));
+    assert_eq!(codes(&stand_in), 1, "a new one only when it's asked for");
+    click(cx, "add-again");
+    assert!(shown(cx, "add-code") && codes(&stand_in) == 2);
+}
+
+/// Allow that couldn't be sent leaves the choice, with why; one that came too late says so.
+#[gpui::test]
+fn a_choice_that_isnt_sent_can_be_made_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-add-machine");
+    stand_in.request_setup_approval("lokum");
+    after(&page, 2., cx);
+    stand_in.relay_away(true);
+    click(cx, "add-allow");
+    assert!(shown(cx, "add-request") && shown(cx, "add-problem") && shown(cx, "add-allow"));
+    stand_in.relay_away(false);
+    click(cx, "add-allow");
+    assert!(shown(cx, "add-joining"));
+    // The next one's code ends before it's allowed.
+    click(cx, "settings-computer-here");
+    page.update(cx, |page, cx| page.set_now(NOW + 200_000., cx));
+    click(cx, "settings-add-machine");
+    click(cx, "add-again");
+    stand_in.request_setup_approval("slow");
+    after(&page, 202., cx);
+    assert!(shown(cx, "add-request"));
+    after(&page, 2000., cx);
+    assert_eq!(adding(&page, cx), ("slow wasn’t added".into(), "That code no longer works.".into()));
+}
+
+/// The code renews itself before it ends, and the one before it works until then: whoever is just
+/// typing it is still asked about.
+#[gpui::test]
+fn the_code_renews_itself_and_the_one_before_it_still_works(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-add-machine");
+    let first = adding(&page, cx).0;
+    after(&page, 12. * 60., cx);
+    assert_eq!((codes(&stand_in), adding(&page, cx).0), (1, first.clone()));
+    let later = 13. * 60. + 1.;
+    stand_in.advance_clock(later * 1000.);
+    stand_in.request_setup_approval("typing");
+    stand_in.request_waits(true);
+    after(&page, later, cx);
+    assert_eq!(codes(&stand_in), 2);
+    assert_ne!(adding(&page, cx).0, first);
+    stand_in.request_waits(false);
+    after(&page, later + 2., cx);
+    assert_eq!(adding(&page, cx).0, "typing wants to join");
+    click(cx, "add-allow");
+    assert!(shown(cx, "add-joining"));
+}
+
+/// Offline, one more try goes before it's said; the code comes by itself once it's back.
+#[gpui::test]
+fn offline_a_code_comes_by_itself_once_its_back(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.relay_away(true);
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-add-machine");
+    let away = ("This Mac seems to be offline".to_owned(), "A code appears here once it’s back.".to_owned());
+    after(&page, 2., cx);
+    after(&page, 4., cx);
+    assert_eq!(adding(&page, cx), away);
+    let asked = codes(&stand_in);
+    after(&page, 6., cx);
+    assert_eq!(codes(&stand_in), asked, "not asked all the time");
+    stand_in.relay_away(false);
+    after(&page, 20., cx);
+    assert!(shown(cx, "add-code"));
+    // Away while a code shows: it couldn't be used, and the same one is back with it.
+    let code = adding(&page, cx).0;
+    stand_in.relay_away(true);
+    for seconds in [22., 24., 26.] {
+        after(&page, seconds, cx);
+    }
+    assert_eq!(adding(&page, cx), away);
+    stand_in.relay_away(false);
+    after(&page, 28., cx);
+    assert_eq!(adding(&page, cx).0, code);
+}
+
+/// A code that can't be made is said with why, and Try Again asks again; so is a computer whose
+/// Kuvo is too old for one.
+#[gpui::test]
+fn a_code_that_cant_be_made_says_why_and_can_be_tried_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.setup_code_refused(Some("There’s no room on its disk."));
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-add-machine");
+    assert_eq!(adding(&page, cx), ("This Mac couldn’t make a code".into(), "There’s no room on its disk.".into()));
     stand_in.setup_code_refused(None);
-    click(cx, "setup-code-error-action");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/add/code").len(), 2);
-    assert!(shown(cx, "setup-code-ready") && !shown(cx, "setup-code-error"));
+    stand_in.legacy_setup_codes(true);
+    click(cx, "add-again");
+    assert!(shown(cx, "add-failed") && !shown(cx, "add-code"), "one that nobody could be asked about is never shown");
+    stand_in.legacy_setup_codes(false);
+    click(cx, "add-again");
+    assert!(shown(cx, "add-code") && !shown(cx, "add-failed"));
 }
 
 /// This Mac and its other computers: each row says how it stands; a Mac that can't be reached and
@@ -760,24 +729,18 @@ fn this_computers_kuvo_waiting_for_its_release_updates_now_on_your_word(cx: &mut
     assert!(!shown(cx, "notice-update-action"), "nothing to press while it runs");
 }
 
-/// An older machine this box didn't set up over SSH: its page says so in the box's words, and its
-/// button opens Add a Machine at its address, adding nothing until you say.
+/// A machine that a computer from before can't update by itself: its page says so in its words, and
+/// its button opens Add a Computer.
 #[gpui::test]
-fn an_older_machine_to_set_up_over_ssh_opens_add_a_machine_at_its_address(cx: &mut TestAppContext) {
+fn an_older_machine_to_set_up_by_hand_opens_add_a_computer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.needs_set_up_over_ssh("key_devbox");
     let (_workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-key_devbox");
     assert_eq!(said(&page, cx, "notice-update").map(|(title, _)| title).as_deref(), Some("Kuvo on devbox needs an update"));
     click(cx, "notice-update-action");
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), kuvo::computers::Shown::Add);
-    assert_eq!(page.read_with(cx, |page, cx| page.typed_host(cx)), "devbox");
-    assert!(shown(cx, "add-form"));
-    assert!(stand_in.seen_at("POST", "kuvo/computers/add").is_empty());
-    click(cx, "settings-computer-here");
-    click(cx, "settings-add-machine");
-    assert!(shown(cx, "add-another") && shown(cx, "join-this"));
-    assert!(stand_in.setup_code_now().is_none());
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Add);
+    assert!(shown(cx, "add-code"));
 }
 
 /// What was sent last to `route`, as its body.
@@ -1026,34 +989,25 @@ fn a_computers_page_has_no_backup_row_even_from_a_computer_that_still_says_one(c
     assert!(stand_in.seen_at("GET", "kuvo/box/backups/status").is_empty(), "never asked");
 }
 
+/// Join Your Computers takes Add a Computer's place, as the same plain page, and Back brings it back.
+/// No new code is made meanwhile.
 #[gpui::test]
-fn desktop_join_opens_without_making_a_code(cx: &mut TestAppContext) {
+fn joining_other_computers_opens_from_add_a_computer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_, _, cx) = open(cx, stand_in.clone());
+    let (_, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
-    assert!(stand_in.setup_code_now().is_none());
-    click(cx, "join-this");
-    assert!(shown(cx, "join-request"));
+    let card = bounds(cx, "add-ways").expect("the code");
+    let head = bounds(cx, "add-title").unwrap();
+    click(cx, "add-join-go");
+    assert!(shown(cx, "join-request") && !shown(cx, "add-code"));
+    let (request, back, title) = (bounds(cx, "join-request").unwrap(), bounds(cx, "join-back").unwrap(), bounds(cx, "join-title").unwrap());
+    assert_eq!((request.right(), title.left()), (card.right(), card.left()), "as wide as the page before");
+    assert!(title.top() >= head.top() && title.top() <= head.bottom());
+    assert!(back.left() < card.left(), "Back's chevron is in line with the words, its room past them");
+    after(&page, 14. * 60., cx);
+    assert_eq!(codes(&stand_in), 1);
     click(cx, "join-back");
-    assert!(shown(cx, "add-another"));
-}
-
-/// 12-21: from its second step on it was a raised card in the middle of the page.
-#[gpui::test]
-fn joining_from_settings_stays_the_plain_page_it_starts_as(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_, _, cx) = open(cx, stand_in.clone());
-    click(cx, "settings-add-machine");
-    let page = bounds(cx, "other").expect("the first choice");
-    click(cx, "join-this");
-    let request = bounds(cx, "join-request").unwrap();
-    assert_eq!(request.right(), page.right(), "as wide as the step before");
-    let back = bounds(cx, "join-back").unwrap();
-    assert!(back.left() < page.left(), "Back's chevron is in line with the words, its room past them");
-    // Its first line is where the first step's was.
-    let title = bounds(cx, "join-title").unwrap().top();
-    click(cx, "join-back");
-    assert_eq!(bounds(cx, "join-title").unwrap().top(), title);
+    assert!(shown(cx, "add-title") && !shown(cx, "join-request"));
 }
 
 #[gpui::test]
@@ -1061,7 +1015,7 @@ fn desktop_join_requires_a_valid_code_and_confirmed_membership(cx: &mut TestAppC
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-add-machine");
-    click(cx, "join-this");
+    click(cx, "add-join-go");
     cx.simulate_input("K7QF-2MXD-AB2H");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -1073,39 +1027,39 @@ fn desktop_join_requires_a_valid_code_and_confirmed_membership(cx: &mut TestAppC
     // (In capitals and groups, as the other computer shows it, however it's typed.)
     assert_eq!(sent(&stand_in, "POST", "kuvo/computers/join").map(|body| body["code"].clone()), Some(serde_json::json!("K7QF-2MXD-AB2G")));
     assert!(shown(cx, "join-waiting"));
+    // It goes on while another page shows, and is what Add a Computer opens with.
+    let made = codes(&stand_in);
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("this", window, cx));
     cx.run_until_parked();
     click(cx, "settings-add-machine");
     assert!(shown(cx, "join-waiting"));
     stand_in.desktop_join_state("offline");
-    page.update(cx, |page,cx| page.set_now(NOW + 2000.,cx));
-    cx.run_until_parked();
-    assert!(shown(cx,"join-check") && !shown(cx,"join-show") && !shown(cx,"join-denied"));
+    after(&page, 2., cx);
+    assert!(shown(cx, "join-check") && !shown(cx, "join-show") && !shown(cx, "join-denied"));
     stand_in.desktop_join_state("approved");
     click(cx, "join-check");
-    assert!(shown(cx,"join-approved") && !shown(cx,"join-show"));
+    assert!(shown(cx, "join-approved") && !shown(cx, "join-show"));
     stand_in.desktop_join_state("joined");
-    page.update(cx, |page,cx| page.set_now(NOW + 4000.,cx));
-    cx.run_until_parked();
+    after(&page, 4., cx);
     click(cx, "join-show");
-    assert!(!shown(cx,"join-show"));
-    assert!(stand_in.setup_code_now().is_none());
+    assert!(!shown(cx, "join-show"));
+    assert_eq!(codes(&stand_in), made);
 }
 
+/// One that ended is said until it's put away; one that can't join isn't offered it.
 #[gpui::test]
 fn desktop_join_denied_expired_and_blocked(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, _, cx) = open(cx, stand_in.clone());
-    for state in ["denied","expired","blocked"] {
+    for state in ["denied", "expired", "blocked", "offline"] {
         stand_in.desktop_join_state(state);
         click(cx, "settings-add-machine");
-        if state == "blocked" {
-            click(cx, "join-this");
-            assert!(!shown(cx, "join-request"));
+        if matches!(state, "blocked" | "offline") {
+            assert!(shown(cx, "add-code") && !shown(cx, "add-join") && !shown(cx, "join-title"), "{state}");
         } else {
             assert!(shown(cx, &format!("join-{state}")));
             click(cx, "join-retry");
-            assert!(shown(cx,"join-request"));
+            assert!(shown(cx, "join-request"));
         }
         workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("this", window, cx));
         cx.run_until_parked();

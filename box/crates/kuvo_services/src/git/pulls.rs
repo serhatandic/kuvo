@@ -149,7 +149,6 @@ pub(super) async fn draft(
     home: &Path,
     directory: &Path,
     body: &Value,
-    is_mac: bool,
 ) -> Result<Value, Refusal> {
     let way = way(home, directory).await?;
     let log_range = way
@@ -228,16 +227,9 @@ pub(super) async fn draft(
             let mut prompt = format!(
                 "Write a pull request for the changes below. The first line is its title: under 72 characters, in the imperative mood. Then a blank line and a short description in Markdown: what changed and why, in a few bullet points, and anything a reviewer should check. Reply with the pull request alone: no preamble, no code fences.\n\n{summary}"
             );
-            let config = crate::config::ConfigPaths::for_home(home, is_mac);
-            if let crate::config::SettingsRead::Ok(settings) = config.read_settings()
-                && let Some(instructions) = settings
-                    .get("pull_request_instructions")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                prompt.push_str("\n\nAlso follow these instructions from the user:\n");
-                prompt.push_str(instructions);
+            if let Some(told) = kuvo_store::your_instructions::told(&kuvo_store::your_instructions::read(home)) {
+                prompt.push_str("\n\n");
+                prompt.push_str(&told);
             }
             answer["prompt"] = json!(prompt);
         }

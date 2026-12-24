@@ -59,7 +59,6 @@ pub const FEATURES: &[&str] = &[
 pub fn register(
     registry: &mut Registry,
     box_home: PathBuf,
-    is_mac: bool,
     engine: kuvo_engine::Engine,
     account: PathBuf,
     peers: kuvo_peers::setup_lists::Reader,
@@ -129,7 +128,7 @@ pub fn register(
             Ok(RouteReply::json_as_kept::<200>(json!({"project": project})))
         }
     });
-    routes::register(registry, box_home.clone(), is_mac, engine.folders());
+    routes::register(registry, box_home.clone(), engine.folders());
     let linked = LinkedTrees::default();
     let removal = Removal::new(box_home.clone(), account, engine, linked.clone(), peers, calls);
     removal.register(registry);

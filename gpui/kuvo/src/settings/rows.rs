@@ -3,7 +3,6 @@
 
 use kuvo_box::accounts::Side;
 use kuvo_box::areas::Level;
-use kuvo_box::settings::UsageSettings;
 use kuvo_box::settings_pages::{BadgeTone, Confirm as Asks, FlowState, Form, Row as Described};
 use kuvo_ui::IconName;
 use serde_json::Value;
@@ -32,16 +31,15 @@ const fn listed(id: &'static str, title: &'static str, icon: IconName, group: &'
 pub const YOURS: &[Listed] = &[
     // (Drawn by `crate::plans::account`, from the setup's account as the box holds it.)
     listed("account", "Kuvo Account", IconName::User, "", "kuvo account sign in sign out email sandbox sandboxes plan plans rent work licence license billing invoices payment"),
-    listed("general", "General", IconName::Settings, "", "open files editor code text side panel start browser history terminal time zone clock wake-ups tray menu bar"),
-    listed("appearance", "Appearance", IconName::Sun, "", "theme light dark system auto colours colors text size font bigger smaller larger zoom"),
-    listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts in app bell in front usage plan limits notices"),
-    listed("shortcuts", "Keyboard", IconName::Grid, "", "keys shortcuts"),
-    listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
+    listed("general", "General", IconName::Settings, "", "appearance theme light dark system auto colours colors text size font bigger smaller larger zoom sidebar hide show send return enter open files editor code search engine browser time zone clock schedules tray menu bar privacy anonymous usage analytics crash reports"),
+    listed("notifications", "Notifications", IconName::Bell, "", "notify sound badge dock finished waits asks alerts allow bell usage plan limits notices"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install"),
     listed("accounts", "Accounts", IconName::Key, "", "sign in sign out plan subscription provider api key coding agents add account limits"),
-    listed("agents", "Agents", IconName::Bot, "", "instructions every session use the work queue items status archive inactive merged pull request default model thinking subagents titles branch commit"),
+    listed("agents", "Sessions", IconName::Message, "", "agents instructions commit pull request new sessions default model thinking branch names suggest what to write next bots archive old merged"),
+    // (A page behind Sessions' row for them: `layout::behind`.)
+    listed("subagents", "Subagents", IconName::Bot, "", "agents helpers reviewer claude code"),
     listed("vault", "Vault", IconName::Hand, "", "sign-ins keys passwords secrets activity"),
-    listed("permissions", "Permissions", IconName::Shield, "", "allow ask don't allow rules commands files what agents may do"),
+    listed("permissions", "Permissions", IconName::Shield, "", "allow ask never always rules commands files websites mode new sessions full access what agents may do"),
 ];
 
 /// The icon a box names for a section (PROTOCOL.md: a set every client has); one this app
@@ -118,14 +116,8 @@ pub enum Act {
     Analytics(bool),
     Tray(bool),
     ReadTray,
-    /// Sessions working from the Work Queue on or off, for all your computers.
-    UseWorkQueue(bool),
     SignIn { side: Side, account: String, name: String, sheet_title: String, on: SheetOn },
     AddAgent { account: String, name: String, sheet_title: String, on: SheetOn },
-    /// Sessions archived by themselves after this many days without activity (none: never).
-    SetAutoArchiveDays(Option<u32>),
-    /// Sessions archived by themselves once their pull request is merged.
-    SetAutoArchiveMerged(bool),
     /// One of your own settings changed, kept on this device.
     Yours(crate::yours::Change),
     /// The app restarts into the version that's ready (`crate::updates`).
@@ -140,6 +132,10 @@ pub enum Act {
     Save { at: At, number: bool },
     /// A secret's field shown, to replace the one set (or put away again).
     Filter,
+    /// Help › Keyboard Shortcuts, with this searched for.
+    Shortcuts(String),
+    /// What couldn't be read on the page, asked again.
+    ReadAgain,
     Folder { at: At, words: kuvo_box::settings_pages::Folder },
     Replacing { row: String, on: bool },
     /// Opens the address the box named: a web page, or (from its own computer's box alone) what
@@ -315,8 +311,10 @@ pub enum Control {
     /// (words, a quieter line, what picking one does, or none where it can't be picked from here,
     /// and whether it's it).
     /// Each choice: its title, a line under it, the mark of the service it's for, what picking it
-    /// does, and whether it's the one picked.
-    Menu { shown: Option<String>, choices: Vec<(String, Option<String>, Option<String>, Option<Act>, bool)> },
+    /// does, and whether it's the one picked. `lines`: the places a line is drawn above.
+    Menu { shown: Option<String>, choices: Vec<(String, Option<String>, Option<String>, Option<Act>, bool)>, lines: Vec<usize> },
+    /// A choice whose words matter, across its card: one under the other, each with its line.
+    Options(Vec<Pick>),
     /// A choice among models the box describes (`settings.tabs`), from the model picker: what's
     /// shown (the box's words), its choices, the one chosen, and where a pick goes.
     ModelChoice { shown: String, choices: Vec<kuvo_box::settings_pages::Choice>, chosen: String, at: At },
@@ -327,11 +325,8 @@ pub enum Control {
     /// choose (`browse`) and common values to pick (`picks`); a change on its way (`busy`) is a
     /// spinner in it, the field kept; and buttons beside it (`more`: a secret's Cancel).
     Field { unit: Option<String>, lines: Option<(usize, usize)>, masked: bool, value: String, placeholder: String, revision: String, save: Act, more: Vec<Push>, browse: Option<Act>, picks: Vec<Push>, busy: Option<String> },
-    /// A theme for light or for dark, from Kuvo's own: the name of the one picked, and each one's
-    /// id and name, whether it's it, and what picking it does. Pointing at one (or moving to it
-    /// with the keys) tries it in every window; closing the menu without picking puts back the
-    /// one picked.
-    Themes { shown: String, choices: Vec<(&'static str, &'static str, bool, Act)> },
+    /// The themes picked for light and for dark, side by side, each its own menu.
+    Themes(Vec<ThemePick>),
     /// A short choice of two or three, side by side: each one's words, what picking it does
     /// (none where it can't be picked from here), and whether it's it.
     Segments(Vec<(String, Option<Act>, bool)>),
@@ -351,6 +346,17 @@ pub enum Control {
     /// A thing in a list: what it offers now (buttons), what asks first (a "…" menu), and its
     /// switch, last, at the edge.
     Thing { buttons: Vec<Push>, menu: Vec<Push>, switch: Option<(bool, Option<Act>)>, busy: Option<String> },
+}
+
+/// One of a choice's options, a row of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    pub id: String,
+    pub title: String,
+    pub line: Option<String>,
+    /// None: it can't be picked now.
+    pub act: Option<Act>,
+    pub chosen: bool,
 }
 
 /// A button that may open a menu (its picks) instead of doing one thing, and how it looks.
@@ -420,6 +426,8 @@ pub enum Layout {
     Above,
     /// A card of its own with words, its buttons under them (a list with nothing in it yet).
     Alone,
+    /// The row that adds one to its card, pressed whole: its one step (a menu, or what it does).
+    Add,
 }
 
 /// A flow the box leads for a row, as drawn under it.
@@ -465,7 +473,17 @@ pub enum Leading {
     Face { bot: String, look: kuvo_box::areas::Look },
 }
 
-/// What's said of a row's value, and what takes it back.
+/// The theme for light or for dark, from Kuvo's own: the one picked, and each one's id and name,
+/// whether it's it, and what picking it does. Pointing at one (or moving to it with the keys) tries
+/// it in every window; closing the menu without picking puts back the one picked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemePick {
+    pub dark: bool,
+    pub shown: String,
+    pub choices: Vec<(&'static str, &'static str, bool, Act)>,
+}
+
+/// What's said of a row's value, and what takes it back (or opens where it's written down).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
     pub words: String,
@@ -533,11 +551,13 @@ pub struct Row {
     pub chips: Vec<Chip>,
     /// The first of a group with no heading that's a card of its own all the same.
     pub apart: bool,
+    /// Its title is what someone typed: in the code font.
+    pub mono: bool,
 }
 
 impl Row {
     pub fn new(key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, control: Control) -> Row {
-        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), said: None, tone: Tone::Quiet, why: None, control, badge: None, notice: None, notice_act: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false }
+        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), said: None, tone: Tone::Quiet, why: None, control, badge: None, notice: None, notice_act: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false, mono: false }
     }
 
     pub(super) fn leading(mut self, leading: Leading) -> Row {
@@ -590,9 +610,13 @@ impl Row {
                 off(&mut act);
                 Control::Switch { on, act }
             }
-            Control::Menu { shown, mut choices } => {
+            Control::Menu { shown, mut choices, lines } => {
                 choices.iter_mut().for_each(|choice| off(&mut choice.3));
-                Control::Menu { shown, choices }
+                Control::Menu { shown, choices, lines }
+            }
+            Control::Options(mut picks) => {
+                picks.iter_mut().for_each(|pick| off(&mut pick.act));
+                Control::Options(picks)
             }
             Control::ModelChoice { shown, .. } => Control::Text(shown),
             Control::Buttons(mut buttons) => {
@@ -649,6 +673,7 @@ impl Row {
             Control::Buttons(buttons) => any(buttons),
             Control::Field { save, .. } => save.changes_computer(),
             Control::Segments(choices) => choices.iter().any(|choice| on(&choice.1)),
+            Control::Options(picks) => picks.iter().any(|pick| on(&pick.act)),
             Control::Opens(act) => act.changes_computer(),
             Control::Steps(steps) => steps.iter().any(|step| on(&step.act) || step.picks.iter().any(|pick| on(&pick.act))),
             Control::Thing { buttons, menu, switch, .. } => any(buttons) || any(menu) || switch.as_ref().is_some_and(|(_, act)| on(act)),
@@ -663,8 +688,6 @@ impl Row {
 pub enum Block {
     /// A quiet label over a card (with words under it, where there are any), and the card's rows.
     Group(String, String, Vec<Row>),
-    /// Keyboard's shortcuts: a card for each group, on the page itself.
-    Keys(Vec<super::keyboard::KeyGroup>),
     /// A quiet line on the page: loading, a reason, what isn't here yet.
     Note { key: String, words: String, busy: bool, warning: bool },
     /// What's still being asked while the rest shows: one quiet line, where a note would be.
@@ -677,10 +700,16 @@ pub fn note(key: &str, words: impl Into<String>, busy: bool) -> Block {
     Block::Note { key: key.into(), words: words.into(), busy, warning: false }
 }
 
+/// The box's card of the settings file that can't be read: alone in its group, on every page read from it.
+pub(super) fn is_unread_card(block: &Block) -> bool {
+    matches!(block, Block::Group(_, _, rows) if matches!(&rows[..], [row] if row.key == super::described::key("settings-unread")))
+}
+
 /// What several sections of one topic each say in the same words is said once, under the last of them.
 pub(super) fn say_once(blocks: &mut Vec<Block>) {
     let words = |block: &Block| match block {
         Block::Note { words, .. } => Some(words.clone()),
+        Block::Group(_, _, rows) if is_unread_card(block) => rows.first().map(|row| row.title.clone()),
         _ => None,
     };
     for ix in (0..blocks.len()).rev() {
@@ -688,20 +717,6 @@ pub(super) fn say_once(blocks: &mut Vec<Block>) {
             blocks.remove(ix);
         }
     }
-}
-
-/// A reading's state as a note: loading, or why it couldn't be read.
-fn unread<T>(reading: &Reading<T>, key: &str, what: &str) -> Option<Block> {
-    match reading {
-        Reading::NotYet => Some(note(key, format!("Reading {what}…"), true)),
-        Reading::Failed(why) => Some(Block::Note { key: key.into(), words: format!("{} couldn’t be read: {why}", capitalized(what)), busy: false, warning: true }),
-        Reading::Ready(_) => None,
-    }
-}
-
-fn capitalized(words: &str) -> String {
-    let mut chars = words.chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 /// What your own settings' pages are drawn from: your settings now, and what this device has.
@@ -712,20 +727,14 @@ pub struct YoursFacts<'a> {
     pub tray: &'a Reading<Option<kuvo_box::settings::Tray>>,
     /// The anonymous usage switch, as the window's computer has it.
     pub analytics: &'a Reading<kuvo_box::settings::Analytics>,
-    /// The Work Queue's choices, as the window's computer has them.
-    pub queue_preferences: &'a Reading<kuvo_box::work_queue::QueuePreferences>,
-    /// The sessions' archive choices, as the window's computer has them.
-    pub archive: &'a Reading<UsageSettings>,
     /// Rows with a change on its way, by key.
     pub busy: &'a [(String, String)],
     /// The editors on this Mac General offers.
     pub editors: &'a [crate::yours::editors::Editor],
-    pub shortcuts: &'a [super::shortcuts::Shortcut],
-    pub shortcut_filter: &'a str,
     /// Why the last change couldn't be kept, where it couldn't.
     pub problem: Option<&'a str>,
-    /// Where System Settings shows this app's notifications.
-    pub notification_settings: Option<&'a str>,
+    /// Where the system's settings allow this app's notifications, while they don't.
+    pub notifications_refused: Option<&'a str>,
     /// How the app stands with updating itself (none: this app has no updater, as in tests that
     /// set none).
     pub updates: Option<&'a UpdateFacts>,
@@ -740,157 +749,33 @@ fn yours_switch(on: bool, change: fn(bool) -> crate::yours::Change) -> Control {
 pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
     use crate::yours::Change;
     let mut blocks = match section {
-        "general" => {
-            let picked = facts.yours.general.editor.as_deref().and_then(|id| facts.editors.iter().find(|editor| editor.id == id));
-            let default = "Default text editor";
-            let mut choices = vec![(default.to_owned(), None, None, Some(Act::Yours(Change::Editor(None))), picked.is_none())];
-            choices.extend(facts.editors.iter().map(|editor| (editor.name.clone(), None, None, Some(Act::Yours(Change::Editor(Some(editor.id.clone())))), picked == Some(editor))));
-            let editor = Row::new("row-editor", "Open code and text in", format!("From Files, for a file on {}.", crate::launch::in_words(crate::launch::HERE)), Control::Menu { shown: Some(picked.map_or(default, |editor| &editor.name).to_owned()), choices });
-            use crate::yours::PanelStart;
-            let start = facts.yours.panel.starts_with;
-            let panel = Row::new(
-                "row-panel-start", "Side panel starts with", "When the side panel opens.",
-                Control::Menu {
-                    shown: Some(start.title().into()),
-                    choices: PanelStart::ALL.iter().map(|each| (each.title().into(), None, None, Some(Act::Yours(Change::PanelStart(*each))), *each == start)).collect(),
-                },
-            );
-            use crate::yours::SendWith;
-            let key = facts.yours.general.send_with;
-            let send = Row::new(
-                "row-send-with", "Send with", if cfg!(target_os = "macos") { "The other one adds a line. ⇧Return adds one too." } else { "The other one adds a line. Shift+Enter adds one too." },
-                Control::Menu { shown: Some(key.title().into()), choices: SendWith::ALL.iter().map(|each| (each.title().into(), None, None, Some(Act::Yours(Change::SendWith(*each))), *each == key)).collect() },
-            );
-            let mut groups = vec![Block::Group("Writing".into(), String::new(), vec![send]), Block::Group("Opening".into(), String::new(), vec![editor, panel])];
-            let mac = cfg!(target_os = "macos");
-            let title = if mac { "Show in menu bar" } else { "Show in tray" };
-            let row = match facts.tray {
-                Reading::NotYet => Row::new("row-tray", title, "", Control::Busy("Checking…".into())),
-                Reading::Failed(why) => Row::new("row-tray", title, why.clone(), Control::Buttons(vec![Push::new("Try Again", Act::ReadTray)])),
-                Reading::Ready(None) => return groups,
-                Reading::Ready(Some(tray)) => {
-                    let missing = tray.available == Some(false);
-                    let detail = if missing && cfg!(target_os = "linux") {
-                        "No tray is available. On GNOME, enable AppIndicator support."
-                    } else if cfg!(windows) {
-                        "See when agents need you. Look under the taskbar arrow if Kuvo is hidden."
-                    } else {
-                        "See when agents need you, even with the app closed."
-                    };
-                    let control = facts.busy.iter().find(|(key, _)| key == "row-tray").map_or_else(
-                        || Control::Switch { on: tray.enabled, act: (!missing).then_some(Act::Tray(!tray.enabled)) },
-                        |(_, words)| Control::Busy(words.clone()),
-                    );
-                    Row::new("row-tray", title, detail, control)
-                }
-            };
-            let here = if mac { "On this Mac" } else { "On this computer" };
-            groups.push(Block::Group(here.into(), String::new(), vec![row]));
-            groups
-        }
-        "appearance" => {
-            use crate::yours::{TextSize, Theme};
-            let now = &facts.yours.appearance;
-            let picked = now.theme.unwrap_or(Theme::System);
-            let modes = [(Theme::Light, "Light"), (Theme::Dark, "Dark"), (Theme::System, "Follow System")];
-            let theme = Row::new(
-                "row-theme",
-                "Light or dark",
-                kuvo_ui::button::keys_said("Follow System turns with the system’s light and dark. ⌘⇧L switches between them.".into()).to_string(),
-                Control::Segments(modes.iter().map(|(mode, label)| ((*label).to_owned(), Some(Act::Yours(Change::Theme(*mode))), *mode == picked)).collect()),
-            );
-            // A theme for each: the one picked shows while the app is light (or dark).
-            let themes = |appearance: kuvo_ui::Appearance| {
-                let picked = now.picks().theme_for(appearance);
-                let picked_id = picked.id;
-                Control::Themes {
-                    shown: picked.name.to_owned(),
-                    choices: kuvo_ui::theme::of_appearance(appearance).map(|theme| (theme.id, theme.name, theme.id == picked_id, Act::Yours(Change::ThemeFor(appearance, theme.id.to_owned())))).collect(),
-                }
-            };
-            let light = Row::new("row-light-theme", "Light theme", "Point at one to try it.", themes(kuvo_ui::Appearance::Light));
-            let dark = Row::new("row-dark-theme", "Dark theme", "", themes(kuvo_ui::Appearance::Dark));
-            let size = Row::new(
-                "row-text-size",
-                "Text size",
-                "",
-                Control::Menu {
-                    shown: Some(now.text_size.ui().label().to_owned()),
-                    choices: TextSize::ALL.iter().map(|size| (size.ui().label().to_owned(), None, None, Some(Act::Yours(Change::TextSize(*size))), *size == now.text_size)).collect(),
-                },
-            );
-            // The rail's areas, each shown or hidden (a hidden one still opens from its keys).
-            let areas = crate::area::Area::HIDEABLE.iter().map(|area| {
-                let on = now.shows_area(area.slug());
-                let act = Act::Yours(Change::ShowInSidebar(area.slug().to_owned(), !on));
-                // (Each with the icon the rail draws it with, from the same place: #5805.)
-                Row::new(format!("row-show-{}", area.slug()), area.name(), "", Control::Switch { on, act: Some(act) }).leading(Leading::Icon(area.icon()))
-            }).collect();
-            vec![
-                Block::Group("Theme".into(), String::new(), vec![theme, light, dark]),
-                Block::Group("Text".into(), String::new(), vec![size]),
-                Block::Group("Show in Sidebar".into(), "A hidden one still opens from its keyboard shortcut.".into(), areas),
-            ]
-        }
-        "agents" => {
-            let mut blocks = work_queue(facts.queue_preferences);
-            blocks.extend(auto_archive(facts.archive, facts.busy));
-            blocks
-        }
-        "shortcuts" => shortcuts(facts),
+        "general" => general(facts),
         "updates" => updates(facts.updates),
-        "privacy" => {
-            let line = "Which parts of Kuvo are used and how often. Never what you write, your files or your names.";
-            let usage = match facts.analytics {
-                Reading::Ready(analytics) => {
-                    let why = match analytics.why.as_deref() {
-                        _ if analytics.sending || !analytics.enabled => None,
-                        Some("doNotTrack") => Some("Nothing is sent: Do Not Track is set where Kuvo runs."),
-                        Some("ci") | Some("development") => Some("Nothing is sent from this build of Kuvo."),
-                        _ => None,
-                    };
-                    Row::new("row-share-usage", "Share anonymous usage", line, Control::Switch { on: analytics.enabled, act: Some(Act::Analytics(!analytics.enabled)) }).why(why.map(str::to_owned))
-                }
-                Reading::Failed(why) => Row::new("row-share-usage", "Share anonymous usage", format!("It couldn’t be read: {why}"), Control::None).warning(true),
-                _ => Row::new("row-share-usage", "Share anonymous usage", line, Control::Busy("Reading…".into())),
-            };
-            let rows = vec![
-                usage,
-                Row::new("row-privacy-policy", "Privacy", "What Kuvo keeps and shares.", Control::Buttons(vec![Push::new("Read", Act::Open("https://www.kuvo.run/code/docs/privacy/".into()))])),
-            ];
-            vec![Block::Group("Sharing".into(), String::new(), rows)]
-        }
         "notifications" => {
-            use crate::yours::Show;
             use kuvo_box::notices::NoticeKind;
             let now = &facts.yours.notifications;
-            let kind = |key: &str, title: &str, detail: &str, kind: NoticeKind| {
-                let picked = now.show(kind);
-                Row::new(key, title, detail, Control::Menu { shown: Some(picked.title().into()), choices: Show::offered(kind).iter().map(|show| (show.title().into(), None, None, Some(Act::Yours(Change::Notify(kind, *show))), *show == picked)).collect() })
+            let kind = |key: &str, title: &str, kind: NoticeKind| {
+                let on = now.notifies(kind);
+                Row::new(key, title, "", Control::Switch { on, act: Some(Act::Yours(Change::Notify(kind, !on))) })
             };
-            let mut kinds = vec![
-                kind("row-notify-finished", "A session finishes", "Or stops on an error.", NoticeKind::Finished),
-                kind("row-notify-needs-you", "A session needs you", "A question, or a permission to give.", NoticeKind::NeedsYou),
-                kind("row-notify-bots", "Bots and group chats", "A bot’s report, or news in a group chat.", NoticeKind::Bots),
-                kind("row-notify-skill-updates", "Skill updates", "Newer versions found in Marketplace.", NoticeKind::SkillUpdates),
-            ];
-            let mut how = vec![
-                Row::new("row-notify-in-front", "Notify while Kuvo is in front", "", yours_switch(now.in_front(), Change::InFront)),
-                Row::new("row-notify-sound", "Play a sound", "", yours_switch(now.sound, Change::Sound)),
-            ];
-            // (Only a Mac has a Dock to count on; a system with no notification settings of its
-            // own to open has no row for them.)
-            if cfg!(target_os = "macos") {
-                how.push(Row::new("row-notify-dock", "Count on the Dock icon", "", yours_switch(now.dock, Change::Dock)));
+            let mut blocks = Vec::new();
+            if let Some(opens) = facts.notifications_refused {
+                let system = if cfg!(target_os = "macos") { "macOS" } else { "Windows" };
+                let refused = Row::new("row-notify-system", format!("{system} doesn’t let Kuvo notify you"), "What you choose here starts once it does.", Control::Buttons(vec![Push::new("Allow…", Act::Open(opens.to_owned()))]));
+                let mut refused = refused.leading(Leading::Failed);
+                refused.apart = true;
+                blocks.push(Block::Group(String::new(), String::new(), vec![refused]));
             }
-            if let Some(opens) = facts.notification_settings {
-                how.push(Row::new("row-notify-system", "System notification settings", "", Control::Buttons(vec![Push::new("Open", Act::Open(opens.to_owned()))])));
-            }
-            let note = facts.plan_notices.extend(&mut kinds, facts.computers);
-            let mut groups = vec![Block::Group("Tell me when".into(), "In Kuvo is the bell at the window’s top right. Choose plan notices once for all your computers.".into(), kinds)];
-            groups.extend(note);
-            groups.push(Block::Group("How".into(), String::new(), how));
-            groups
+            blocks.push(Block::Group("Notify Me When".into(), String::new(), vec![
+                kind("row-notify-finished", "A session finishes", NoticeKind::Finished),
+                kind("row-notify-needs-you", "A session needs you", NoticeKind::NeedsYou),
+                kind("row-notify-bots", "A bot or group chat writes", NoticeKind::Bots),
+                facts.plan_notices.row(facts.computers),
+            ]));
+            let mut sound = Row::new("row-notify-sound", "Play a sound", "", yours_switch(now.sound, Change::Sound));
+            sound.apart = true;
+            blocks.push(Block::Group(String::new(), String::new(), vec![sound]));
+            blocks
         }
         _ => Vec::new(),
     };
@@ -899,58 +784,6 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
     }
     blocks
 }
-
-/// The setup-wide Work Queue switch, once read.
-fn work_queue(preferences: &Reading<kuvo_box::work_queue::QueuePreferences>) -> Vec<Block> {
-    let line = "Sessions work from Work Queue items and keep their status up to date.";
-    let row = match preferences {
-        Reading::Ready(preferences) => {
-            let on = preferences.use_work_queue;
-            Row::new(USE_WORK_QUEUE, "Use the Work Queue", line, Control::Switch { on, act: Some(Act::UseWorkQueue(!on)) })
-        }
-        Reading::Failed(why) => Row::new(USE_WORK_QUEUE, "Use the Work Queue", format!("It couldn’t be read: {why}"), Control::None).warning(true),
-        Reading::NotYet => return Vec::new(),
-    };
-    vec![Block::Group("Work Queue".into(), String::new(), vec![row])]
-}
-
-/// Sessions archived by themselves, for all your computers: after N days without activity, or once
-/// their pull request is merged. Never one that's working, asking, queued or pinned. Not drawn
-/// until read; why it couldn't be, if it couldn't.
-fn auto_archive(archive: &Reading<UsageSettings>, busy: &[(String, String)]) -> Option<Block> {
-    let archive = match archive {
-        Reading::Ready(archive) => archive,
-        Reading::NotYet => return None,
-        failed @ Reading::Failed(_) => return unread(failed, "note-auto-archive", "auto-archive"),
-    };
-    let working = |key: &str| busy.iter().find(|(busy, _)| busy == key).map(|(_, words)| Control::Busy(words.clone()));
-    let waiting = busy.iter().any(|(busy, _)| busy.starts_with("auto-archive-"));
-    let days = archive.auto_archive_days;
-    let day_words = |days: Option<u32>| days.map_or("Off".to_owned(), |days| format!("{days} days"));
-    let by_days = Row::new(
-        "auto-archive-days",
-        "Auto-archive inactive sessions",
-        "After this many days without activity. Never a session that’s working, waiting on you or pinned.",
-        working("auto-archive-days").unwrap_or(Control::Menu {
-            shown: Some(day_words(days)),
-            choices: [None, Some(7), Some(14), Some(30), Some(90)]
-                .into_iter()
-                .map(|choice| (day_words(choice), None, None, (!waiting).then_some(Act::SetAutoArchiveDays(choice)), choice == days))
-                .collect(),
-        }),
-    );
-    let merged = archive.auto_archive_merged;
-    let by_merge = Row::new(
-        "auto-archive-merged",
-        "Auto-archive after PR is merged",
-        "Once a session’s pull request is merged.",
-        working("auto-archive-merged").unwrap_or(Control::Switch { on: merged, act: (!waiting).then_some(Act::SetAutoArchiveMerged(!merged)) }),
-    );
-    Some(Block::Group("Sessions".into(), "For sessions on every computer. Archived sessions can be restored.".into(), vec![by_days, by_merge]))
-}
-
-/// The row of whether sessions work from the Work Queue (Agents).
-pub const USE_WORK_QUEUE: &str = "row-use-work-queue";
 
 // MARK: Updates
 
@@ -1006,28 +839,111 @@ mod storage_unit_tests {
     }
 }
 
-#[cfg(test)]
-mod work_queue_unit_tests {
-    use super::*;
+/// General: how the app looks, then how it's used. The search engine and the time zone, which your
+/// computers share, come from the box (`with_shared`).
+fn general(facts: &YoursFacts) -> Vec<Block> {
+    use crate::yours::{Change, SendWith, TextSize, Theme};
+    let now = &facts.yours.appearance;
+    let mode = now.theme.unwrap_or(Theme::System);
+    let modes = [(Theme::System, "Follow System"), (Theme::Light, "Light"), (Theme::Dark, "Dark")];
+    let pick = |label: &str, change: Change, chosen: bool| (label.to_owned(), None, None, Some(Act::Yours(change)), chosen);
+    let menu = |shown: &str, choices: Vec<(String, Option<String>, Option<String>, Option<Act>, bool)>| Control::Menu { lines: Vec::new(), shown: Some(shown.to_owned()), choices };
+    let look = Row::new("row-theme", "Light or dark", "", menu(modes.iter().find(|(each, _)| *each == mode).map_or("", |(_, label)| label), modes.iter().map(|(each, label)| pick(label, Change::Theme(*each), *each == mode)).collect()));
+    let themes = [kuvo_ui::Appearance::Light, kuvo_ui::Appearance::Dark].map(|appearance| {
+        let picked = now.picks().theme_for(appearance);
+        ThemePick {
+            dark: appearance.is_dark(),
+            shown: picked.name.to_owned(),
+            choices: kuvo_ui::theme::of_appearance(appearance).map(|theme| (theme.id, theme.name, theme.id == picked.id, Act::Yours(Change::ThemeFor(appearance, theme.id.to_owned())))).collect(),
+        }
+    });
+    let size = Row::new("row-text-size", "Text size", "", menu(now.text_size.ui().label(), TextSize::ALL.iter().map(|size| pick(size.ui().label(), Change::TextSize(*size), *size == now.text_size)).collect()));
+    // (The same as a right-click on the rail has. A hidden one still opens from its keys.)
+    let areas = &crate::area::Area::HIDEABLE;
+    let hidden: Vec<_> = areas.iter().filter(|area| !now.shows_area(area.slug())).collect();
+    let shows = match hidden.as_slice() {
+        [] => "Everything".to_owned(),
+        [one] => format!("All but {}", one.name()),
+        _ if hidden.len() == areas.len() => "Nothing".to_owned(),
+        _ => format!("{} of {}", areas.len() - hidden.len(), areas.len()),
+    };
+    let sidebar = Row::new("row-sidebar-shows", "Sidebar shows", "", menu(&shows, areas.iter().map(|area| {
+        let on = now.shows_area(area.slug());
+        pick(area.name(), Change::ShowInSidebar(area.slug().to_owned(), !on), on)
+    }).collect()));
 
-    #[test]
-    fn use_the_work_queue_shows_only_where_the_box_says_it() {
-        let said = |answer| Reading::Ready(serde_json::from_value::<kuvo_box::work_queue::QueuePreferences>(answer).unwrap());
-        assert!(work_queue(&Reading::NotYet).is_empty());
-        let blocks = work_queue(&said(serde_json::json!({ "visible": true, "useWorkQueue": false })));
-        let [Block::Group(_, _, rows)] = blocks.as_slice() else { panic!("one card") };
-        assert!(matches!(rows.as_slice(), [row] if row.key == USE_WORK_QUEUE && matches!(row.control, Control::Switch { on: false, .. })));
-    }
+    let key = facts.yours.general.send_with;
+    let send = Row::new("row-send-with", "Send with", "", menu(key.title(), SendWith::ALL.iter().map(|each| pick(each.title(), Change::SendWith(*each), *each == key)).collect()));
+    let picked = facts.yours.general.editor.as_deref().and_then(|id| facts.editors.iter().find(|editor| editor.id == id));
+    let default = "Default text editor";
+    let mut editors = vec![pick(default, Change::Editor(None), picked.is_none())];
+    editors.extend(facts.editors.iter().map(|editor| pick(&editor.name, Change::Editor(Some(editor.id.clone())), picked == Some(editor))));
+    let editor = Row::new(EDITOR, "Open code and text in", "", menu(picked.map_or(default, |editor| &editor.name), editors));
+    let mut usage = vec![send, editor];
+    usage.extend(tray(facts));
+    usage.push(share_usage(facts.analytics));
+    vec![
+        Block::Group("Look".into(), String::new(), vec![look, Row::new("row-themes", "Themes", "", Control::Themes(themes.into())), size, sidebar]),
+        Block::Group("Use".into(), String::new(), usage),
+    ]
 }
 
-fn shortcuts(facts: &YoursFacts) -> Vec<Block> {
-    // The search on the page itself, then the shortcuts in a card for each place they work (the
-    // user's pick, #5458).
-    let mut search = Row::new("row-shortcut-search", "", "", Control::Field { unit: None, lines: None, masked: false, value: facts.shortcut_filter.into(), placeholder: "Search actions or keys".into(), revision: String::new(), save: Act::Filter, more: vec![], browse: None, picks: vec![], busy: None });
-    search.layout = Layout::Bare;
-    let query = facts.shortcut_filter.to_lowercase();
-    let groups = super::keyboard::groups(facts.shortcuts, &query);
-    let mut blocks = vec![Block::Group(String::new(), String::new(), vec![search])];
-    blocks.push(if groups.is_empty() { note("shortcuts-empty", if facts.shortcut_filter.is_empty() { "No shortcuts found.".to_owned() } else { format!("No shortcuts match “{}”.", facts.shortcut_filter) }, false) } else { Block::Keys(groups) });
-    blocks
+/// General's row that what your computers share comes after.
+const EDITOR: &str = "row-editor";
+
+/// General with the rows your computers share among its own.
+pub(super) fn with_shared(mut own: Vec<Block>, shared: Vec<Row>) -> Vec<Block> {
+    for block in &mut own {
+        if let Block::Group(_, _, rows) = block && let Some(at) = rows.iter().position(|row| row.key == EDITOR) {
+            rows.splice(at + 1..at + 1, shared);
+            break;
+        }
+    }
+    own
+}
+
+/// Kuvo in the menu bar (macOS), the taskbar's corner (Windows) or the top bar (Linux): none where
+/// this computer has no such place.
+fn tray(facts: &YoursFacts) -> Option<Row> {
+    let title = if cfg!(target_os = "macos") {
+        "Show in this Mac’s menu bar"
+    } else if cfg!(windows) {
+        "Show in this PC’s taskbar"
+    } else {
+        "Show in this computer’s top bar"
+    };
+    Some(match facts.tray {
+        Reading::NotYet => Row::new("row-tray", title, "", Control::Thing { buttons: Vec::new(), menu: Vec::new(), switch: None, busy: Some("Reading…".into()) }),
+        Reading::Failed(why) => Row::new("row-tray", title, format!("Couldn’t read this. {why}"), Control::Buttons(vec![Push::new("Try Again", Act::ReadTray)])).warning(true),
+        Reading::Ready(None) => return None,
+        Reading::Ready(Some(tray)) => {
+            let missing = tray.available == Some(false);
+            let detail = if missing { "This desktop has no place for it. On GNOME, turn on AppIndicator support." } else { "" };
+            let control = match facts.busy.iter().find(|(key, _)| key == "row-tray") {
+                Some((_, words)) => Control::Thing { buttons: Vec::new(), menu: Vec::new(), switch: None, busy: Some(words.clone()) },
+                None => Control::Switch { on: tray.enabled, act: (!missing).then_some(Act::Tray(!tray.enabled)) },
+            };
+            Row::new("row-tray", title, detail, control)
+        }
+    })
+}
+
+/// Anonymous usage, for all your computers: what's never in it, and where all of it is written down.
+fn share_usage(analytics: &Reading<kuvo_box::settings::Analytics>) -> Row {
+    let row = |detail: &str, control| Row::new("row-share-usage", "Share anonymous usage", detail, control);
+    let mut row = match analytics {
+        Reading::Ready(analytics) => {
+            let why = match analytics.why.as_deref() {
+                _ if analytics.sending || !analytics.enabled => None,
+                Some("doNotTrack") => Some("Nothing is sent: Do Not Track is set where Kuvo runs."),
+                Some("ci") | Some("development") => Some("Nothing is sent from this build of Kuvo."),
+                _ => None,
+            };
+            row("", Control::Switch { on: analytics.enabled, act: Some(Act::Analytics(!analytics.enabled)) }).why(why.map(str::to_owned))
+        }
+        Reading::Failed(why) => return row(&format!("Couldn’t read this. {why}"), Control::Buttons(vec![Push::new("Try Again", Act::ReadAgain)])).warning(true),
+        Reading::NotYet => row("", Control::Thing { buttons: Vec::new(), menu: Vec::new(), switch: None, busy: Some("Reading…".into()) }),
+    };
+    row.said = Some(Said { words: "Never your code, prompts or file names.".into(), undo: Some(("What Kuvo sends".into(), Act::Open("https://www.kuvo.run/code/docs/privacy/".into()))) });
+    row
 }

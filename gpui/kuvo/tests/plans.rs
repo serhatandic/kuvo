@@ -360,58 +360,89 @@ fn a_sandbox_is_one_of_your_computers_with_its_plan(cx: &mut TestAppContext) {
     assert_eq!(stand_in.cloud_now().unwrap().cancelled, vec!["sub_ci-runner".to_owned()]);
 }
 
+/// Settings › Kuvo Account: nobody signed in, nothing paid for, and what's paid for, each with only
+/// the buttons that can be used then.
 #[gpui::test]
-fn settings_account_heads_the_first_card_and_uses_row_buttons_in_each_state(cx: &mut TestAppContext) {
+fn settings_account_says_what_you_pay_for_and_nothing_you_havent_bought(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud::signed_out());
     let (workspace, _, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
     cx.run_until_parked();
-
-    let check = |cx: &mut VisualTestContext, title: &str, row: &str, buttons: &[&str]| {
-        for button in buttons {
-            let button_bounds = bounds(cx, button).unwrap_or_else(|| panic!("missing {button}"));
-            assert_eq!(button_bounds.size.height, kuvo_ui::button::ButtonSize::Row.height(), "{button}");
-        }
-        let heading = bounds(cx, &format!("account-heading-{title}")).unwrap_or_else(|| panic!("missing {title}"));
-        assert!(heading.bottom() <= bounds(cx, row).unwrap().top(), "{title} belongs above {row}");
-    };
-    check(cx, "Sign In or Sign Up", "account-signed-out", &["account-sign-up", "account-sign-in", "account-see-plans"]);
-    assert!(!shown(cx, "account-see-plans-away"), "See Plans opens Plans in the app");
-
     let refresh = |cx: &mut VisualTestContext, cloud| {
         stand_in.cloud(cloud);
         workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
         cx.run_until_parked();
     };
+    let buttons = |cx: &mut VisualTestContext, wanted: &[&str]| {
+        for button in ["account-sign-in", "account-see-plans", "account-sign-out", "account-licence-cancel", "account-fix-payment", "account-billing-open"] {
+            assert_eq!(shown(cx, button), wanted.contains(&button), "{button} of {wanted:?}");
+        }
+    };
+    assert!(shown(cx, "account-signed-out"));
+    buttons(cx, &["account-sign-in", "account-see-plans"]);
+    // Nothing is on sale: nothing offers to buy.
+    refresh(cx, Cloud { paused: true, ..Cloud::signed_out() });
+    buttons(cx, &["account-sign-in"]);
+    refresh(cx, Cloud { paused: true, ..Cloud::signed_in(Vec::new(), Licence::None) });
+    assert!(shown(cx, "account-pays-nothing"));
+    buttons(cx, &["account-sign-out"]);
     refresh(cx, Cloud::signed_in(Vec::new(), Licence::None));
-    check(cx, "Signed In As", "account-who", &["account-sign-out", "account-sandboxes-plans", "account-licence-plans", "account-billing-open"]);
-    assert!(!shown(cx, "account-sandboxes-plans-away") && !shown(cx, "account-licence-plans-away"), "See Plans opens Plans in the app");
-    assert!(shown(cx, "account-billing-open-away"), "Open in Browser leaves the app");
+    assert!(shown(cx, "account-pays-nothing") && !shown(cx, "account-licence"));
+    buttons(cx, &["account-sign-out", "account-see-plans"]);
     refresh(cx, Cloud::signed_in(Vec::new(), Licence::Own));
-    check(cx, "Signed In As", "account-who", &["account-licence-cancel"]);
+    assert!(shown(cx, "account-licence") && !shown(cx, "account-pays-nothing"));
+    buttons(cx, &["account-sign-out", "account-see-plans", "account-licence-cancel", "account-billing-open"]);
     refresh(cx, Cloud::signed_in(three(), Licence::Included));
-    check(cx, "Signed In As", "account-who", &["account-add-sandbox"]);
-    assert!(!shown(cx, "account-add-sandbox-away"), "Add a Sandbox opens Plans in the app");
+    assert!(shown(cx, "account-licence"));
+    buttons(cx, &["account-sign-out", "account-see-plans", "account-billing-open"]);
+    // A payment that didn't go through is said, with the way to fix it in the place of Cancel.
+    refresh(cx, Cloud { licence_due: true, ..Cloud::signed_in(Vec::new(), Licence::Own) });
+    assert!(shown(cx, "account-licence-warning"));
+    buttons(cx, &["account-sign-out", "account-see-plans", "account-fix-payment", "account-billing-open"]);
+    click(cx, "account-fix-payment");
 }
 
-/// Settings › Account: who's signed in, each sandbox with its plan and renewal, the licence and
-/// invoices in the browser; a licence bought on its own is cancelled after asking; Sign Out signs
-/// the setup out.
+/// What's paid for that can't be read is never shown as paying nothing.
 #[gpui::test]
-fn settings_account_shows_the_account_and_manages_it_through_the_box(cx: &mut TestAppContext) {
+fn settings_account_never_says_you_pay_nothing_before_it_knows(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud { refuse_billing: true, ..Cloud::signed_in(Vec::new(), Licence::Own) });
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "account-who") && !shown(cx, "account-pays-nothing") && !shown(cx, "account-licence"));
+    stand_in.cloud(Cloud::signed_in(Vec::new(), Licence::Own));
+    click(cx, "account-paid-unread-retry");
+    assert!(shown(cx, "account-licence") && !shown(cx, "account-paid-unread-retry"));
+    // Known once, it stays while a later read fails.
+    stand_in.cloud(Cloud { refuse_billing: true, ..Cloud::signed_in(Vec::new(), Licence::Own) });
+    workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
+    cx.run_until_parked();
+    assert!(shown(cx, "account-licence"));
+}
+
+/// A licence bought on its own is cancelled after asking, and then says until when it's active;
+/// Sign Out asks too, and signs the setup out.
+#[gpui::test]
+fn settings_account_cancels_and_signs_out_after_asking(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud::signed_in(Vec::new(), Licence::Own));
     let (workspace, _page, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
     cx.run_until_parked();
-    assert!(shown(cx, "account-page") && shown(cx, "account-who") && shown(cx, "account-no-sandboxes"));
+    assert!(shown(cx, "account-page") && shown(cx, "account-who"));
     click(cx, "account-billing-open");
     click(cx, "account-licence-cancel");
-    assert!(shown(cx, "account-asking"));
+    click(cx, "account-asking-keep");
+    assert!(!shown(cx, "account-asking") && stand_in.cloud_now().unwrap().cancelled.is_empty());
+    click(cx, "account-licence-cancel");
     click(cx, "account-asking-go");
     assert_eq!(stand_in.cloud_now().unwrap().cancelled, vec!["sub_licence".to_owned()]);
+    assert!(shown(cx, "account-licence") && !shown(cx, "account-licence-cancel"), "still active until its day");
     click(cx, "account-sign-out");
+    assert!(stand_in.cloud_now().unwrap().signed_in, "not before it's sure");
+    click(cx, "account-asking-go");
     assert!(!stand_in.cloud_now().unwrap().signed_in);
     assert!(shown(cx, "account-signed-out"));
 }
@@ -899,32 +930,28 @@ fn files_and_terminals_on_a_waking_sandbox_say_it_wakes(cx: &mut TestAppContext)
     assert_eq!(terminal.read_with(cx, |terminal, _| terminal.state()), TerminalState::Running, "its terminal starts once it's live");
 }
 
-/// Add a Computer, where the box rents computers, first offers the two ways side by side: your
-/// own computer brings its form, a computer from Kuvo opens Plans. A computer still joining shows
-/// over both. Where the box doesn't rent them, the form is the page.
+/// Add a Computer offers one in the cloud under its code while they're sold, and opens Plans.
 #[gpui::test]
-fn adding_a_computer_offers_your_own_or_one_from_kuvo_first(cx: &mut TestAppContext) {
+fn adding_a_computer_offers_one_from_kuvo_while_theyre_sold(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud::signed_out());
-    let (workspace, page, cx) = open(cx, stand_in);
+    let (_workspace, page, cx) = open(cx, stand_in);
     to_settings(cx);
     click(cx, "settings-add-machine");
-    click(cx, "add-another");
-    assert!(shown(cx, "add-own") && shown(cx, "add-kuvo") && !shown(cx, "add-form"));
-    click(cx, "add-kuvo-go");
+    assert!(shown(cx, "add-code") && shown(cx, "add-rent"));
+    click(cx, "add-rent-go");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
-    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("add", window, cx));
-    cx.run_until_parked();
-    click(cx, "add-another");
-    assert!(shown(cx, "add-own-go"));
-    click(cx, "add-own-go");
-    assert!(shown(cx, "add-ways") && shown(cx, "add-code") && !shown(cx, "add-own") && !shown(cx, "add-kuvo"));
-    // Opened again, the two ways come first again.
-    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("this", window, cx));
-    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("add", window, cx));
-    cx.run_until_parked();
-    click(cx, "add-another");
-    assert!(shown(cx, "add-own") && !shown(cx, "add-form"));
+}
+
+/// Nothing is said of them while they aren't sold.
+#[gpui::test]
+fn adding_a_computer_says_nothing_of_kuvos_while_none_are_sold(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud { paused: true, ..Cloud::signed_out() });
+    let (_workspace, _page, cx) = open(cx, stand_in);
+    to_settings(cx);
+    click(cx, "settings-add-machine");
+    assert!(shown(cx, "add-code") && !shown(cx, "add-rent"));
 }
 
 /// The card at the sidebar's foot offers computers from Kuvo while sales are open and nothing's
@@ -1093,12 +1120,13 @@ fn account_entry_signs_up_and_back_in_without_choosing_a_plan(cx: &mut TestAppCo
     workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "account-signed-out"));
-    click(cx, "account-sign-up");
+    click(cx, "account-sign-in");
     click(cx, "plans-sign-in-cancel");
     assert!(!shown(cx, "plans-sign-in-go") && stand_in.cloud_now().unwrap().sent.is_empty());
 
-    for action in ["account-sign-up", "account-sign-in"] {
-        click(cx, action);
+    // A new address makes an account, a known one signs in: the same way in.
+    for _ in 0..2 {
+        click(cx, "account-sign-in");
         cx.simulate_input("sam");
         click(cx, "plans-sign-in-go");
         assert!(shown(cx, "plans-sign-in-problem"));
@@ -1115,6 +1143,7 @@ fn account_entry_signs_up_and_back_in_without_choosing_a_plan(cx: &mut TestAppCo
         let cloud = stand_in.cloud_now().unwrap();
         assert!(cloud.signed_in && cloud.holds.is_empty() && cloud.waitlisted.is_empty());
         click(cx, "account-sign-out");
+        click(cx, "account-asking-go");
     }
     assert_eq!(stand_in.cloud_now().unwrap().sent, ["sam@example.com", "sam@example.com"]);
     click(cx, "account-see-plans");
@@ -1128,7 +1157,7 @@ fn account_entry_waits_for_a_fresh_signed_out_answer(cx: &mut TestAppContext) {
     let (workspace, _, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
     cx.run_until_parked();
-    assert!(shown(cx, "account-sign-up"));
+    assert!(shown(cx, "account-sign-in"));
     stand_in.cloud(Cloud { refuse_me: true, ..Cloud::signed_out() });
     workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
     cx.run_until_parked();
@@ -1146,7 +1175,7 @@ fn account_entry_offers_only_sign_in_when_the_holder_is_away(cx: &mut TestAppCon
     workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "account-holder-away") && shown(cx, "account-sign-in"));
-    assert!(!shown(cx, "account-sign-up") && !shown(cx, "account-unread-retry"));
+    assert!(!shown(cx, "account-see-plans") && !shown(cx, "account-unread-retry"));
     click(cx, "account-sign-in");
     cx.simulate_input("sam@example.com");
     click(cx, "plans-sign-in-go");

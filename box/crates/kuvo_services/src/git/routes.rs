@@ -49,7 +49,7 @@ async fn directory(folders: &Folders, body: &Value) -> Result<Here, Refusal> {
     here(folders, body["directory"].as_str().unwrap_or("")).await
 }
 
-pub(super) fn register(registry: &mut Registry, home: PathBuf, is_mac: bool, folders: &Folders) {
+pub(super) fn register(registry: &mut Registry, home: PathBuf, folders: &Folders) {
     let gate = folders.clone();
     registry.register::<get_kuvo_git_files::Spec, _, _>(Access::Any, move |call| {
         let folders = gate.clone();
@@ -216,7 +216,7 @@ pub(super) fn register(registry: &mut Registry, home: PathBuf, is_mac: bool, fol
         async move {
             let body = body(&call.request.body);
             Ok(RouteReply::json_as_kept::<200>(
-                pulls::draft(&home, &directory(&folders, &body).await?, &body, is_mac).await?,
+                pulls::draft(&home, &directory(&folders, &body).await?, &body).await?,
             ))
         }
     });

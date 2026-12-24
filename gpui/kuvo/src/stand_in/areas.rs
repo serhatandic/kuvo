@@ -140,7 +140,12 @@ pub struct Areas {
     pub setup_codes: usize,
     pub desktop_join: Option<Value>,
     pub legacy_setup_codes: bool,
-    pub setup_applicant: Option<String>,
+    /// Who used a code, and that code's ticket.
+    pub setup_applicant: Option<(String, String)>,
+    /// Its request hasn't come yet.
+    pub setup_request_waits: bool,
+    /// The relay isn't reached: no code, and nothing about one.
+    pub relay_away: bool,
     /// Why it refuses to make a setup code, in its words; none: it does.
     pub setup_code_refusal: Option<String>,
 }
@@ -588,6 +593,9 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f
         if method != "POST" {
             return None;
         }
+        if areas.relay_away {
+            return Some(((503, json!({ "message": "The relay can’t be reached." })), false));
+        }
         if let Some(why) = areas.setup_code_refusal.clone().or_else(|| areas.add_cannot.clone()) {
             return Some(((409, json!({ "message": why })), false));
         }
@@ -597,23 +605,29 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f
         } else {
             format!("kuvo-add-1.stand-in-code-{}", areas.setup_codes)
         };
-        areas.setup_applicant = None;
         let expires = now + 15.0 * MINUTE;
         areas.setup_code = Some((code.clone(), expires));
         let mut answer = json!({ "code": code, "expires": expires });
         if body["short"] == true && !areas.legacy_setup_codes {
-            answer["ticket"] = json!("private-ticket");
+            answer["ticket"] = json!(format!("private-ticket-{}", areas.setup_codes));
         }
         return Some(((201, answer), false));
     }
     if rest == "pairing" && method == "POST" {
-        let answer = match (body["action"].as_str(), &areas.setup_applicant) {
+        if areas.relay_away {
+            return Some(((503, json!({ "message": "The relay can’t be reached. Try again." })), false));
+        }
+        let applicant = areas.setup_applicant.as_ref().filter(|(_, ticket)| !areas.setup_request_waits && body["ticket"] == json!(ticket)).map(|(name, _)| name);
+        let answer = match (body["action"].as_str(), applicant) {
             (Some("poll"), None) => json!({"state":"waiting"}),
             (Some("poll"), Some(name)) => json!({"state":"request","request":"exact-request","name":name,"system":"Linux","source":"203.0.113.8","number":"583 924"}),
             (Some("approve"), Some(name)) if body["request"] == "exact-request" => json!({"state":"approved","name":name,"key":format!("key_added_{name}")}),
             (Some("deny"), Some(_)) if body["request"] == "exact-request" => json!({"state":"denied"}),
             _ => return Some(((409,json!({"message":"This request has ended."})),false)),
         };
+        if answer["state"] == "approved" || answer["state"] == "denied" {
+            areas.setup_applicant = None;
+        }
         return Some(((200,answer),false));
     }
     let (id, answering) = match rest.strip_suffix("/answer") {
@@ -943,7 +957,7 @@ fn computers(alone: bool, more: usize) -> Vec<Value> {
             json!({ "key": "key_devbox", "name": "devbox", "kind": "machine", "id": "devbox", "reach": "connected", "version": "0.8.0", "engine": "2.3.0", "system": "Ubuntu 24.04.1 LTS", "working": 2,
                 "atWork": [{ "id": "ses_dev_1", "title": "Migrate the billing tables" }, { "id": "ses_dev_2", "title": "Nightly test run" }], "limits": ["claude"], "features": kuvo_box::gate::REQUIRED,
                 "actions": [{ "id": "rename", "label": "Rename" }, remove("devbox")] }),
-            json!({ "key": "key_studio", "name": "studio-mini", "kind": "mac", "reach": "away", "version": "0.8.0-beta.10", "kuvo": "0.8.0-beta.32", "engine": "2.3.0", "system": "macOS 15.1", "working": 0, "atWork": [], "limits": [], "features": kuvo_box::gate::REQUIRED,
+            json!({ "key": "key_studio", "name": "studio-mini", "kind": "mac", "reach": "away", "version": "0.8.0-beta.10", "kuvo": "0.8.0-beta.32", "engine": "2.3.0", "system": "macOS 15.1", "working": 0, "atWork": [], "limits": [], "features": ([kuvo_box::gate::REQUIRED, &["usage.shared-notices"]].concat()),
                 "actions": [{ "id": "connect", "label": "Connect" }] }),
             // A Mac on an older Kuvo Code: what it answers lacks what this app needs, and it never said what's at work.
             json!({ "key": "key_old", "name": "old-mini", "kind": "mac", "reach": "connected", "version": "0.9.180", "engine": "1.14.0", "system": "macOS 14.6", "limits": ["claude"], "features": ["clients.kind", "messages.commands", "messages.send", "queue.stop.arriving", "sessions.list", "sessions.start.empty"], "actions": [] }),

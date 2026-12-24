@@ -70,6 +70,7 @@ fn words(value: &str) -> BTreeSet<String> {
                 "sessions" => "session".into(),
                 "settings" => "setting".into(),
                 "create" | "creating" | "created" => "new".into(),
+                "notifies" => "notify".into(),
                 _ => lower.trim_end_matches('s').to_owned(),
             }
         })
@@ -107,8 +108,8 @@ fn overlap(query: &BTreeSet<String>, candidate: &str) -> usize {
 }
 
 fn map_paths(question: &str, platform: Option<&str>) -> Vec<Value> {
-    // "See" asks for a place rather than naming one (e.g. See Plans is not an
-    // answer to where to see accounts). A named OS is a filter, not a topic;
+    // "See" and "choose" ask for a place rather than naming one (e.g. See Plans is
+    // not an answer to where to see accounts). A named OS is a filter, not a topic;
     // remove it before stemming so Windows doesn't become a generic window.
     let mut named_platform = false;
     let query = question
@@ -118,7 +119,7 @@ fn map_paths(question: &str, platform: Option<&str>) -> Vec<Value> {
                 named_platform = true;
                 false
             } else {
-                !word.eq_ignore_ascii_case("see")
+                !word.eq_ignore_ascii_case("see") && !word.eq_ignore_ascii_case("choose")
             }
         })
         .flat_map(words)
@@ -143,20 +144,23 @@ fn map_paths(question: &str, platform: Option<&str>) -> Vec<Value> {
             // control specific to it gets the weight of one extra label match.
             let specific = named_platform && actionable && matched > 0 && entry.platforms.len() == 1;
             let score = score + 4 * usize::from(specific);
-            (score > 0).then_some((score, entry))
+            // (Between two alike, the one that says little else.)
+            let besides = words(label).difference(&query).count();
+            (score > 0).then_some((score, besides, entry))
         })
         .collect();
-    candidates.sort_by(|(a, ea), (b, eb)| {
+    candidates.sort_by(|(a, more_a, ea), (b, more_b, eb)| {
         b.cmp(a)
+            .then(more_a.cmp(more_b))
             .then(ea.path.len().cmp(&eb.path.len()))
             .then(ea.path.cmp(&eb.path))
     });
     let mut seen = BTreeSet::new();
     candidates
         .into_iter()
-        .filter(|(_, entry)| seen.insert((&entry.path, &entry.platforms)))
+        .filter(|(_, _, entry)| seen.insert((&entry.path, &entry.platforms)))
         .take(12)
-        .map(|(_, entry)| json!({"steps":entry.path,"kind":entry.kind,"platforms":entry.platforms}))
+        .map(|(_, _, entry)| json!({"steps":entry.path,"kind":entry.kind,"platforms":entry.platforms}))
         .collect()
 }
 

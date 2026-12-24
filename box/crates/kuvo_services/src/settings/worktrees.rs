@@ -1,5 +1,5 @@
 //! Where new worktrees and new projects go: projections of the owner routes.
-use super::pages::said;
+use super::pages::{said, settings_damaged};
 use super::*;
 use kuvo_protocol::settings_pages::{storage, worktrees};
 use std::path::{Path, PathBuf};
@@ -13,7 +13,13 @@ fn readable(ctx: &Context, files: &[&str]) -> Result<(), Refusal> {
 
 /// Where new worktrees go, for Storage's page.
 pub async fn place(ctx: &Context) -> Result<storage::Place, Refusal> {
-    let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
+    let config = match ctx.ask(Method::GET, "kuvo/config", None).await {
+        Ok(config) => config,
+        Err(refusal) => return Err(match settings_damaged(ctx).await {
+            Some(card) => refused(StatusCode::CONFLICT, format!("{}.", card["rows"][0]["title"].as_str().unwrap_or_default())),
+            None => refusal,
+        }),
+    };
     readable(ctx, &["box/projects.json"])?;
     let chosen = config["worktree"].get("directory");
     let folder = chosen.and_then(Value::as_str).unwrap_or_default();
@@ -52,7 +58,7 @@ async fn projects(ctx: &Context) -> Result<Value, Refusal> {
 pub async fn read(ctx: &Context) -> Value {
     match projects(ctx).await {
         Ok(page) => page,
-        Err(refusal) => unread("worktrees", worktrees::TITLE, said(refusal, "This computer's settings couldn't be read.").await),
+        Err(refusal) => unread("worktrees", worktrees::TITLE, said(refusal, "This computer’s settings couldn’t be read.").await),
     }
 }
 

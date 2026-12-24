@@ -75,7 +75,7 @@ impl Workspace {
         let does = action.as_ref().and_then(|action| match action.id.as_str() {
             "update-here" => Some(UpdateDoes::Here),
             "update" => Some(UpdateDoes::Update(row.key().to_owned())),
-            "add" => Some(UpdateDoes::AddMachine { address: action.address.clone() }),
+            "add" => Some(UpdateDoes::AddMachine),
             _ => None,
         });
         Some(HeldUpdate {
@@ -118,18 +118,13 @@ impl Workspace {
         });
     }
 
-    /// Shows a computer in Settings: Add a Computer with `add_at` typed in, else its Overview.
-    pub fn show_computer(&mut self, key: &str, add_at: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows a computer in Settings: its Overview, or (none) Add a Computer.
+    pub fn show_computer(&mut self, key: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.area_view(Area::Settings).cloned() {
-            if let Some(address) = add_at
-                && let Some(page) = view.read(cx).computers_page().cloned()
-            {
-                page.update(cx, |page, cx| page.type_host(address, cx));
-            }
             if let Some(page) = view.read(cx).computers_page().cloned() {
                 page.update(cx, |page, cx| page.tries_changed(cx));
             }
-            let place = if add_at.is_some() { "add".into() } else if key.is_empty() { "this".into() } else { format!("computer:{key}") };
+            let place = match key { None => "add".into(), Some("") => "this".into(), Some(key) => format!("computer:{key}") };
             view.update(cx, |view, cx| view.select(Some(place), cx));
         }
         self.show_area(Area::Settings, window, cx);
@@ -247,7 +242,7 @@ impl Workspace {
         }
         self.close_fleet_card(cx);
         if let Some(key) = key {
-            return self.show_computer(key, None, window, cx);
+            return self.show_computer(Some(key), window, cx);
         }
         if let Some(view) = self.area_view(Area::Settings).cloned() {
             view.update(cx, |view, cx| view.select(Some("this".into()), cx));
@@ -350,9 +345,9 @@ impl Workspace {
             return cx.notify();
         }
         let work: Asked = match does {
-            UpdateDoes::AddMachine { address } => {
+            UpdateDoes::AddMachine => {
                 self.update_card = UpdateCard::default();
-                cx.emit(Switch::ShowComputer { key: String::new(), add_at: Some(address.unwrap_or_default()) });
+                cx.emit(Switch::ShowComputer(None));
                 return cx.notify();
             }
             UpdateDoes::Update(key) => Box::new(move |lister| lister.update_computer(&key).map(|_| ())),

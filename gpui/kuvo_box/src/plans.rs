@@ -391,6 +391,9 @@ pub struct Rental {
     pub export: Option<Export>,
     #[serde(default)]
     pub grant: Option<Grant>,
+    /// On a subscription's: its cost and renewal.
+    #[serde(default)]
+    pub paid: Option<Paid>,
     /// Its plan as its page says it (price, renewal), what needs doing about it, cancelling it and
     /// its size, as its box words them.
     #[serde(default)]
@@ -550,6 +553,21 @@ pub struct Subscription {
     /// An admin's grant: managed outside billing, nothing to renew, change or cancel.
     #[serde(default)]
     pub granted: bool,
+    /// The licence's cost and renewal, as its box says them.
+    #[serde(default)]
+    pub paid: Option<Paid>,
+}
+
+/// What something paid for says under its name, and what can be done about it, as its box says it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Paid {
+    pub words: String,
+    /// Something needs doing about it.
+    pub warning: bool,
+    /// The button that opens the billing page for it ("Fix Payment").
+    pub billing_label: Option<String>,
+    pub cancel: Option<RentalCancel>,
 }
 
 impl Subscription {

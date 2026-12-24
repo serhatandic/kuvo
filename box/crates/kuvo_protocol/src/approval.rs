@@ -1,5 +1,6 @@
 //! The modes a box offers a conversation's agent (`kuvo/approval`, `kuvo/sessions/<id>/approval`):
-//! which, in what order, and their words; and what Settings › Permissions sets for the engine. One definition: the box answers from it and the app's
+//! which, in what order, and their words; what an agent asks before it does it; and what a subagent's
+//! permissions can be set to. One definition: the box answers from it and the app's
 //! stand-in plays the box from it, so the app's tests and pictures can't offer a mode the box
 //! doesn't.
 
@@ -17,9 +18,9 @@ pub struct Mode {
 /// The modes a box offers, least first. (Auto isn't one: a conversation set to it before asks
 /// first, and the wire still names it for older boxes.)
 pub const OFFERED: [Mode; 3] = [
-    Mode { approval: "askFirst", title: "Ask First", detail: "Asks before it edits files or runs commands." },
-    Mode { approval: "acceptEdits", title: "Accept Edits", detail: "Edits files in the project on its own; asks before commands." },
-    Mode { approval: "fullAccess", title: "Full Access", detail: "Runs everything and never asks." },
+    Mode { approval: "askFirst", title: "Ask First", detail: "Asks before it changes files or runs commands." },
+    Mode { approval: "acceptEdits", title: "Accept Edits", detail: "Changes files in the project by itself. Asks before commands." },
+    Mode { approval: "fullAccess", title: "Full Access", detail: "Never asks." },
 ];
 
 /// The mode a new conversation starts in until another is picked.
@@ -27,6 +28,24 @@ pub const FIRST: &str = "askFirst";
 
 /// Why Full Access can't be picked before it's confirmed on this computer.
 pub const FULL_ACCESS_OFF: &str = "Full Access isn't confirmed on this computer yet: confirm it first.";
+
+/// What a coding agent asks Kuvo before it does it: what a rule of yours can hold it to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Asks {
+    /// The actions a rule can be for (`shell`, `read`…) that it always asks before.
+    pub before: &'static [&'static str],
+    /// Before commands that only look as well (`git status`), where it asks before commands.
+    pub looks: bool,
+}
+
+impl Asks {
+    pub const EVERYTHING: Asks = Asks { before: &["shell", "edit", "read", "webfetch", "external_directory", "websearch", "subagent", "skill"], looks: true };
+    pub const NOTHING: Asks = Asks { before: &[], looks: false };
+
+    pub fn asks(&self, action: &str) -> bool {
+        self.before.contains(&action)
+    }
+}
 
 /// The offered mode `approval` names, if it's one.
 pub fn offered(approval: &str) -> Option<&'static Mode> {
@@ -61,55 +80,6 @@ pub fn here(full_access: bool, default: &str, other_computers: bool) -> Value {
         "options": { "engine": options, "agents": options },
         "otherComputers": other_computers,
     })
-}
-
-
-/// Settings › Permissions' row for the mode a new session starts in: the one picked last, here or
-/// in a conversation's mode menu (`default`), Full Access offered once it's been confirmed
-/// (`full_access`).
-pub fn default_mode_row(full_access: bool, default: Option<&str>) -> Value {
-    let value = match default {
-        Some("acceptEdits") => "acceptEdits",
-        Some("fullAccess") if full_access => "fullAccess",
-        _ => FIRST,
-    };
-    let choices: Vec<Value> = OFFERED
-        .iter()
-        .filter(|mode| mode.approval != "fullAccess" || full_access)
-        .map(|mode| json!({ "id": mode.approval, "title": mode.title }))
-        .collect();
-    let line = if full_access {
-        "Picking another in a conversation's mode menu changes it too."
-    } else {
-        "Picking another in a conversation's mode menu changes it too. Full Access is offered once you've confirmed it in one."
-    };
-    json!({ "id": "default-mode", "title": "New sessions start in", "line": line, "kind": "choice", "value": value, "choices": choices, "can": true })
-}
-
-/// What Settings › Permissions sets for the engine, each with its title and line, in order.
-pub const ACTIONS: [(&str, &str, Option<&str>); 8] = [
-    ("edit", "Edit files", Some("Changing, creating or deleting files.")),
-    ("shell", "Run commands", Some("In the terminal.")),
-    ("read", "Read files", Some("Files ending in .env ask first unless you allow this.")),
-    ("external_directory", "Work outside the project", Some("In folders that aren't the project's.")),
-    ("webfetch", "Open web pages", None),
-    ("websearch", "Search the web", None),
-    ("subagent", "Hand work to subagents", None),
-    ("skill", "Use skills", None),
-];
-
-/// What each of them can be set to, with its title.
-pub const EFFECTS: [(&str, &str); 3] = [("allow", "Allow"), ("ask", "Ask First"), ("deny", "Don't Allow")];
-
-/// The note under them.
-pub const ACTIONS_NOTE: &str = "For every session and mode. Don't Allow holds even in Full Access. Codex, Grok Build and Antigravity may read files without asking.";
-
-/// What the page doesn't set yet.
-pub const NOT_ON_THE_PAGE: &str = "Rules for particular commands or files, approvals saved with Always, and blocks aren't on this page yet.";
-
-/// What the engine does for `action` until it's set: work outside the project asks first.
-pub fn engine_default(action: &str) -> &'static str {
-    if action == "external_directory" { "ask" } else { "allow" }
 }
 
 #[cfg(test)]

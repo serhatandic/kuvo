@@ -59,6 +59,17 @@ impl AgentKind {
         self != Self::OpenCode
     }
 
+    /// What it asks before it does it, as the code that hears it ask says.
+    pub const fn asks(self) -> kuvo_protocol::approval::Asks {
+        match self {
+            Self::Claude => crate::claude::ASKS_KUVO,
+            Self::Codex => crate::codex::ASKS_KUVO,
+            Self::Cursor => crate::cursor::ASKS_KUVO,
+            Self::Antigravity => crate::acp::ANTIGRAVITY_ASKS,
+            Self::OpenCode => crate::opencode::ASKS_KUVO,
+        }
+    }
+
     /// Whether the agent supplies conversation titles of its own.
     pub(crate) fn titles_itself(self) -> bool {
         self == Self::OpenCode

@@ -323,7 +323,7 @@ impl SettingsView {
                 };
                 let control = if let Some(act) = open.as_ref().filter(|_| field.why_not().is_none())
                 {
-                    Control::Menu {
+                    Control::Menu { lines: Vec::new(),
                         shown: Some(choice.title.clone()),
                         choices: field
                             .choices

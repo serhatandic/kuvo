@@ -1,6 +1,6 @@
 //! The setup's accepted plan notices. A local receipt is never a substitute for the shared view.
-use super::{Act, Block, BoxClient, Context, Control, Duration, Push, Reading, Row, SettingsView, Side, Tone, said};
-use crate::yours::Show;
+use super::{Act, BoxClient, Context, Control, Duration, Push, Reading, Row, SettingsView, Side, Tone, said};
+use crate::yours::Notify;
 use kuvo_box::areas::Computer;
 use kuvo_box::transport::Request;
 use serde::Deserialize;
@@ -9,30 +9,37 @@ use std::collections::HashMap;
 
 const EDITS: &str = "kuvo/data/edits";
 const KIND: &str = "setupUsageNotices";
-const KINDS: [(&str, &str, &str, &str); 1] = [
-    ("underTenPercent", "row-notify-plan-almost-out", "A plan is almost out", "Under 10% left."),
-];
+const FIELD: &str = "underTenPercent";
+const KEY: &str = "row-notify-plan-almost-out";
 
 #[derive(Deserialize)]
 struct View {
     revision: String,
-    fields: HashMap<String, Show>,
+    fields: HashMap<String, Notify>,
     choices: Vec<Choice>,
     owner: String,
     stale: bool,
+    /// Where nobody chose since: the switch your computers shared before.
+    #[serde(skip)]
+    before: bool,
+}
+
+impl View {
+    fn on(&self) -> bool {
+        self.fields.get(FIELD).map_or(self.before, |notify| notify.on())
+    }
 }
 
 #[derive(Deserialize)]
 struct Choice {
     field: String,
     id: String,
-    proposed: Show,
+    proposed: Notify,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
-    field: &'static str,
-    show: Show,
+    on: Notify,
     resolution: Option<(String, &'static str)>,
     revision: String,
 }
@@ -40,7 +47,7 @@ pub struct Edit {
 #[derive(Default)]
 pub(super) struct Notices {
     view: Option<kuvo_box::Result<View>>,
-    saving: bool,
+    saving: Option<Edit>,
     pending: HashMap<String, Edit>,
     other_pending: bool,
     warning: Option<String>,
@@ -76,13 +83,16 @@ fn read(client: &BoxClient) -> kuvo_box::Result<(View, Vec<Receipt>)> {
     }
     let outbox: Outbox = client.get("kuvo/data/edits/outbox")?;
     let receipts = outbox.entries.into_iter().filter(|entry| entry.r#ref["kind"] == KIND).map(|entry| entry.receipt).collect();
-    let view = client.get(&format!("{EDITS}?kind={KIND}"))?;
+    let mut view: View = client.get(&format!("{EDITS}?kind={KIND}"))?;
+    if !view.fields.contains_key(FIELD) {
+        view.before = client.usage_settings()?.notices.under_ten_percent;
+    }
     Ok((view, receipts))
 }
 
 impl SettingsView {
     pub(super) fn read_plan_notices(&mut self, opening: bool, cx: &mut Context<Self>) {
-        if self.plan_notices.saving {
+        if self.plan_notices.saving.is_some() {
             return;
         }
         self.tasks.remove("plan-again");
@@ -103,7 +113,7 @@ impl SettingsView {
                             if receipt.status == Status::Pending {
                                 notices.other_pending |= !notices.pending.contains_key(&receipt.operation);
                             } else if notices.pending.contains_key(&receipt.operation) {
-                                notices.warning = Some("The main computer couldn’t accept your change. Choose again.".into());
+                                notices.warning = Some("Your main computer couldn’t accept your change. Try again.".into());
                             }
                         }
                         notices.pending.retain(|id, _| receipts.iter().any(|r| r.operation == *id && r.status == Status::Pending));
@@ -136,22 +146,22 @@ impl SettingsView {
 
     pub(super) fn change_plan_notice(&mut self, edit: Edit, cx: &mut Context<Self>) {
         let notices = &mut self.plan_notices;
-        if notices.saving
+        if notices.saving.is_some()
             || notices.other_pending
-            || notices.pending.values().any(|pending| pending.field == edit.field)
+            || !notices.pending.is_empty()
             || !matches!(&notices.view, Some(Ok(view)) if view.revision == edit.revision)
         {
             return;
         }
         self.tasks.remove("plan-read");
         self.tasks.remove("plan-again");
-        notices.saving = true;
+        notices.saving = Some(edit.clone());
         notices.warning = None;
         let mut body = json!({"ref":{"kind":KIND},"operation":BoxClient::new_id(),"baseRevision":edit.revision});
         if let Some((id, side)) = &edit.resolution {
             body["resolve"] = json!({"id":id,"use":side});
         } else {
-            body["fields"] = json!({(edit.field):edit.show});
+            body["fields"] = json!({(FIELD):edit.on});
         }
         self.run_on(
             self.home.clone(),
@@ -159,7 +169,7 @@ impl SettingsView {
             move |client| client.value::<Receipt>(&Request::post(EDITS, body)),
             move |this, answer, cx| {
                 let notices = &mut this.plan_notices;
-                notices.saving = false;
+                notices.saving = None;
                 match answer {
                     Ok(receipt) if receipt.status == Status::Pending => {
                         notices.pending.insert(receipt.operation, edit);
@@ -168,10 +178,10 @@ impl SettingsView {
                     }
                     Ok(receipt) if matches!(receipt.status, Status::Committed | Status::Choice) => {}
                     Err(error) if error.refusal().is_some_and(|r| r.status == 409) => {
-                        notices.warning = Some("Plan notices changed. Check the current choices and try again.".into());
+                        notices.warning = Some("This changed on another computer meanwhile. Check it and try again.".into());
                     }
                     Err(error) => notices.warning = Some(format!("Couldn’t confirm your change. {}", said(&error))),
-                    _ => notices.warning = Some("Couldn’t confirm your change. Check the current choices.".into()),
+                    _ => notices.warning = Some("Couldn’t confirm your change. Check it and try again.".into()),
                 }
                 notices.view = None;
                 this.read_plan_notices(false, cx);
@@ -182,77 +192,62 @@ impl SettingsView {
 }
 
 impl Notices {
-    pub(super) fn extend(&self, rows: &mut Vec<Row>, computers: &Reading<Vec<Computer>>) -> Option<Block> {
-        let note = |words: String, warning| Block::Note { key: "note-plan-notices".into(), words, warning, busy: false };
+    /// Its row: a switch, on or off for all your computers. While a change of yours is on its way
+    /// it stands as you set it, and says whom it waits for.
+    pub(super) fn row(&self, computers: &Reading<Vec<Computer>>) -> Row {
+        let row = |control| Row::new(KEY, "A plan is almost used up", "", control);
         let view = match &self.view {
-            Some(Ok(view)) => Some(view),
-            Some(Err(error))
-                if error.refusal().is_some_and(|r| matches!(r.status, 400 | 404)) || matches!(error, kuvo_box::Error::NeedsUpdating { .. }) =>
-            {
-                None
-            }
-            error => {
-                for (_, key, title, detail) in KINDS {
-                    rows.push(Row::new(key, title, detail, if error.is_none() { Control::Busy("Reading…".into()) } else { Control::None }));
+            None => return row(Control::Thing { buttons: Vec::new(), menu: Vec::new(), switch: None, busy: Some("Reading…".into()) }),
+            Some(Ok(view)) => view,
+            Some(Err(error)) => {
+                let mut row = row(Control::None);
+                if error.refusal().is_some_and(|refusal| matches!(refusal.status, 400 | 404)) || matches!(error, kuvo_box::Error::NeedsUpdating { .. }) {
+                    row.detail = "Your main computer needs a newer Kuvo first.".into();
+                } else {
+                    row.notice = Some((format!("Couldn’t read this. {}", said(error)), Tone::Warning));
                 }
-                return error
-                    .as_ref()
-                    .and_then(|result| result.as_ref().err())
-                    .map(|error| note(format!("Couldn’t read plan notices. {}", said(error)), true));
+                return row;
             }
         };
-        let owner = match (view, computers) {
-            (Some(view), Reading::Ready(list)) => list.iter().find(|computer| computer.key == view.owner),
+        let owner = match computers {
+            Reading::Ready(list) => list.iter().find(|computer| computer.key == view.owner),
             _ => None,
         };
+        let main = owner.map_or("your main computer", |computer| computer.name.as_str());
+        let accepted = view.on();
         // Only a peer's complete announcement lists the shared-notices capability.
-        let older = view.is_none()
-            || owner.is_some_and(|c| !c.here && c.features.as_ref().is_some_and(|features| !features.iter().any(|f| f == "usage.shared-notices")));
-        let main = owner.map_or("the main computer", |c| c.name.as_str());
-        for (field, key, title, detail) in KINDS {
-            let picked = view.and_then(|v| v.fields.get(field)).copied();
-            let shown = if view.is_none() { "Unavailable" } else { picked.map_or("Each computer’s own", Show::title) };
-            let mut row = Row::new(key, title, detail, Control::Text(shown.into()));
-            if let Some(view) = view.filter(|_| !older) {
-                let act = |show, resolution| Act::PlanNotice(Edit { field, show, resolution, revision: view.revision.clone() });
-                let pending = self.pending.values().find(|edit| edit.field == field);
-                let can = !self.saving && !self.other_pending && pending.is_none();
-                if let Some(edit) = pending {
-                    row.notice = Some((format!("Saved here. Waiting for {main} to accept {}.", edit.show.title()), Tone::Quiet));
-                }
-                if let Some(choice) = view.choices.iter().find(|c| c.field == field)
-                    && can
-                    && let Some(accepted) = picked
-                {
-                    row.control = Control::Buttons(vec![
-                        Push::new(format!("Keep {shown}"), act(accepted, Some((choice.id.clone(), "accepted")))),
-                        Push::new(format!("Use {}", choice.proposed.title()), act(choice.proposed, Some((choice.id.clone(), "proposed")))),
-                    ]);
-                    row.notice = Some((format!("Another computer chose {shown} while your change was waiting."), Tone::Warning));
-                } else {
-                    row.control = Control::Menu {
-                        shown: Some(shown.into()),
-                        choices: Show::ALL
-                            .into_iter()
-                            .map(|show| (show.title().into(), None, None, can.then(|| act(show, None)), Some(show) == picked))
-                            .collect(),
-                    };
-                }
-            }
-            rows.push(row);
+        if owner.is_some_and(|c| !c.here && c.features.as_ref().is_some_and(|features| !features.iter().any(|f| f == "usage.shared-notices"))) {
+            let mut row = row(Control::Switch { on: accepted, act: None });
+            row.detail = format!("{main} needs a newer Kuvo first.");
+            return row;
         }
-        if view.is_none() {
-            Some(note("Sharing plan notices requires a newer version of Kuvo.".into(), true))
-        } else if older {
-            Some(note(format!("Sharing plan notices requires a newer version of Kuvo on {main}."), true))
-        } else if let Some(warning) = &self.warning {
-            Some(note(warning.clone(), true))
-        } else if self.other_pending {
-            Some(note(format!("Saved here. Waiting for {main} to accept a plan notice change."), false))
-        } else if self.pending.is_empty() && view.is_some_and(|v| v.stale) {
-            Some(note(format!("Showing the last plan notices received from {main}."), false))
-        } else {
-            None
+        let act = |on, resolution| Act::PlanNotice(Edit { on, resolution, revision: view.revision.clone() });
+        let going = |on, words: String| row(Control::Thing { buttons: Vec::new(), menu: Vec::new(), switch: Some((on, None)), busy: Some(words) });
+        if let Some(edit) = &self.saving {
+            return going(edit.on.on(), "Saving…".into());
         }
+        if let Some(edit) = self.pending.values().next() {
+            return going(edit.on.on(), format!("Waiting for {main}"));
+        }
+        if self.other_pending {
+            return going(accepted, format!("Waiting for {main}"));
+        }
+        let choice = view.choices.iter().find(|choice| choice.field == FIELD && choice.proposed.on() != accepted);
+        let mut row = row(match choice {
+            Some(choice) => Control::Buttons(vec![
+                Push::new(if accepted { "Keep On" } else { "Keep Off" }, act(Notify::when(accepted), Some((choice.id.clone(), "accepted")))),
+                Push::new(if accepted { "Turn Off" } else { "Turn On" }, act(choice.proposed, Some((choice.id.clone(), "proposed")))),
+            ]),
+            None => Control::Switch { on: accepted, act: Some(act(Notify::when(!accepted), None)) },
+        });
+        if view.stale {
+            row.detail = format!("As last heard from {main}.");
+        }
+        row.notice = match (&self.warning, choice) {
+            (Some(warning), _) => Some((warning.clone(), Tone::Warning)),
+            (None, Some(_)) => Some((format!("Another computer turned this {} while your change was waiting.", if accepted { "on" } else { "off" }), Tone::Warning)),
+            (None, None) => None,
+        };
+        row
     }
 }

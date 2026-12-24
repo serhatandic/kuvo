@@ -799,7 +799,6 @@ pub async fn run(
     let project_removal = kuvo_services::git::register(
         &mut routes,
         home.to_owned(),
-        kind == ComputerKind::Mac,
         engine.clone(),
         account.clone(),
         peers.reader(),

@@ -196,11 +196,11 @@
     },
     {
      "send": "GET kuvo/approval",
-     "why": "The last one you picked is the next new conversation's.",
+     "why": "It's that conversation's alone: a new one starts as Settings says.",
      "expect": {
       "status": 200,
       "json": {
-       "default": "acceptEdits"
+       "default": "askFirst"
       }
      }
     },

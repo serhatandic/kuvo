@@ -183,6 +183,28 @@ pub fn load(home: &Path, mac: bool) -> io::Result<Option<Map<String, Value>>> {
     if home.join(MIGRATED).is_file() {
         return Ok(None);
     }
+    let mut found = false;
+    let mut fields = Map::new();
+    for source in older_files(home, mac) {
+        if let Some(mut layer) = read(&source, true)? {
+            found = true;
+            // File references were relative to the old config, not this file.
+            // Keep the reference, not the secret it points at.
+            absolutize(&mut layer, source.parent().unwrap_or(home));
+            merge(&mut fields, layer);
+        }
+    }
+    if !found {
+        return Ok(None);
+    }
+    let bytes = serde_json::to_vec_pretty(&fields).map_err(io::Error::other)?;
+    files::write_secret(&path, &bytes)?;
+    files::write_atomic(&home.join(MIGRATED), b"")?;
+    Ok(Some(fields))
+}
+
+/// The files settings were kept in before `FILE`, in the order they go over each other.
+fn older_files(home: &Path, mac: bool) -> Vec<PathBuf> {
     let global =
         if mac && std::env::var_os("KUVO_HOME").is_none_or(|given| Path::new(&given) == home) {
             std::env::var_os("KUVO_ENGINE_CONFIG")
@@ -211,24 +233,16 @@ pub fn load(home: &Path, mac: bool) -> io::Result<Option<Map<String, Value>>> {
             older
         });
     }
-    let mut found = false;
-    let mut fields = Map::new();
-    for source in sources {
-        if let Some(mut layer) = read(&source, true)? {
-            found = true;
-            // File references were relative to the old config, not this file.
-            // Keep the reference, not the secret it points at.
-            absolutize(&mut layer, source.parent().unwrap_or(home));
-            merge(&mut fields, layer);
-        }
+    sources
+}
+
+/// The file settings can't be read from: `FILE`, or the older one they were still to come from.
+pub fn unread(home: &Path, mac: bool) -> PathBuf {
+    let kept = home.join(FILE);
+    if kept.symlink_metadata().is_ok() {
+        return kept;
     }
-    if !found {
-        return Ok(None);
-    }
-    let bytes = serde_json::to_vec_pretty(&fields).map_err(io::Error::other)?;
-    files::write_secret(&path, &bytes)?;
-    files::write_atomic(&home.join(MIGRATED), b"")?;
-    Ok(Some(fields))
+    older_files(home, mac).into_iter().find(|file| read(file, true).is_err()).unwrap_or(kept)
 }
 
 /// First resident start remembers even an absent source. A machine still

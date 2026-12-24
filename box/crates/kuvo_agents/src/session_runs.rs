@@ -35,6 +35,7 @@ use tokio::{
 mod line;
 mod person;
 mod routine;
+pub(crate) use routine::cheap_model;
 mod update;
 
 pub use update::{HandedRetry, HandedTurn, Handover, NoticeRequests, Update};

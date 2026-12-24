@@ -251,7 +251,7 @@ impl Navigation {
         // The control IDs are stable selectors, independent of what users see. Descendants
         // take the label from the same button or tab declaration, not a second spelling.
         for (old, file, id) in [
-            ("Add a Computer…", "computers.rs", "computers-add"),
+            ("Add a Computer…", "settings/page.rs", "settings-add-machine"),
             ("New Bot", "areas.rs", "new-bot"),
             ("New Item", "queue/page.rs", "queue-new"),
             ("Create Group Chat", "areas.rs", "new-group-chat"),
@@ -298,13 +298,19 @@ impl Navigation {
     fn settings(&self, section: &str, yours: bool) -> Vec<String> {
         let mut path = vec!["Sidebar".into(), self.area("Settings")];
         if yours || self.shared.contains_key(section) {
-            let topic = self.shared.get(section).map_or(section, String::as_str);
-            if let Some(label) = self.topics.get(topic) {
+            // (A topic may have the name of a section that's drawn on another.)
+            let topic = if yours && self.topics.contains_key(section) { section } else { self.shared.get(section).map_or(section, String::as_str) };
+            if topic == "subagents" {
+                // (A page behind Sessions' row for them.)
+                path.extend([self.topics["agents"].clone(), "Your subagents".into()]);
+            } else if let Some(label) = self.topics.get(topic) {
                 path.push(label.clone());
             }
         } else if self.elsewhere.contains(section) {
             return if section == "archived" {
                 vec!["Sidebar".into(), self.area("Sessions")]
+            } else if matches!(section, "activity" | "conversations") {
+                vec!["Conversation".into(), "Activity".into()]
             } else {
                 vec![
                     "Sidebar".into(),
@@ -411,16 +417,20 @@ impl Navigation {
                     // (What a computer's Agents tab says is in Marketplace.)
                     self.settings("agents", false)
                 } else if file == "settings/rows.rs"
-                    && matches!(function, "updates" | "work_queue" | "shortcuts")
+                    && let Some(topic) = match function {
+                        "updates" | "general" => Some(function),
+                        "tray" | "share_usage" => Some("general"),
+                        "work_queue" | "auto_archive" => Some("agents"),
+                        _ => None,
+                    }
                 {
-                    let section = if function == "work_queue" { "agents" } else { function };
-                    self.settings(section, true)
+                    self.settings(topic, true)
                 } else {
                     sidebar("Settings")
                 }
             }
             // (Your computers are listed in Settings, each its own page.)
-            "computers.rs" | "computers_manage.rs" | "computers_joining.rs" | "computers_rental.rs" | "fleet.rs" => {
+            "computers.rs" | "computers_manage.rs" | "computers_joining.rs" | "computers_setup_code.rs" | "computers_rental.rs" | "fleet.rs" => {
                 sidebar("Settings")
             }
             "bots" | "bot_face.rs" => sidebar("Bots"),
@@ -457,8 +467,7 @@ impl Navigation {
             ("computers.rs", "page_items" | "row" | "quiet_actions") => &["{computer}"],
             ("computers_manage.rs", "remove_sheet" | "remove_last_sheet" | "unlink_away_sheet") => &["{computer}", "Remove…"],
             ("computers_manage.rs", "head") => &["{computer}"],
-            ("computers.rs", "add_form" | "add_page" | "add_items") => &["Add a Computer…"],
-            ("computers.rs", _) if section == Some("add") => &["Add a Computer…"],
+            ("computers_setup_code.rs", _) => &["Add a Computer…"],
             ("sidebar.rs", "project_menu") => &["Projects", "{project}", "Project actions"],
             ("sidebar.rs", "projects_menu") => &["Projects", "More actions"],
             ("bots/new.rs", _) => &["New Bot"],
@@ -577,7 +586,7 @@ impl Scanner<'_> {
         if label == "New worktrees go in" {
             keywords.push("folder".into());
         }
-        if self.source == format!("{PAGES}/new_sessions.rs") {
+        if self.source == format!("{PAGES}/new_sessions.rs") || self.source == format!("{PAGES}/models.rs") && label == "Model" {
             keywords.push("new sessions start default model".into());
         }
         // These tiles are the tools under Open on the New tab page, rather than
@@ -787,7 +796,7 @@ impl<'ast> Visit<'ast> for Anchor<'_> {
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
         if call.args.first().and_then(lit).as_deref() == Some(self.id) {
             let index = match call_name(call).as_str() {
-                "Button::new" => 1,
+                "Button::new" | "NavRow::new" => 1,
                 "Button::icon_only" => 2,
                 _ => usize::MAX,
             };
@@ -900,13 +909,6 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             if by_section {
                 self.section = name_of(&arm.pat);
             }
-            if self.source.ends_with("/computers.rs") && self.function == "item_body" {
-                if let Pat::Struct(p) = &arm.pat
-                    && p.path.segments.last().is_some_and(|s| s.ident == "AddFoot")
-                {
-                    self.section = Some("add".into());
-                }
-            }
             if by_area || by_market || by_panel {
                 if let Some(label) = lit(&arm.body) {
                     self.emit(label, "page", arm.body.span());
@@ -978,6 +980,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             "oauth" if self.source.ends_with("/account_rows.rs") => (1, "button"),
             "key" if self.source.ends_with("/account_rows.rs") => (0, "button"),
             "with_button" if self.source.starts_with(PAGES) => (2, "button"),
+            "titled" if self.source.starts_with(PAGES) => (1, "heading"),
             "Some"
                 if self.source.ends_with("/app_menu.rs") && self.function == "title_bar_items" =>
             {

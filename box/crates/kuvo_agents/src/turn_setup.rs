@@ -51,9 +51,7 @@ pub(crate) fn turn_setup(
     // read) runs as Build, as every other conversation does.
     let plan = false;
     let mut policy = Policy::new(folder, None);
-    policy.person_home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
+    policy.person_home = kuvo_os::platform::person_home();
     policy.session_rules = header
         .get("permissions")
         .and_then(Value::as_array)

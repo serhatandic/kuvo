@@ -19,6 +19,19 @@ impl Workspace {
         }
     }
 
+    /// Whether the window shows what a notice leads to: that very session, bot's conversation or
+    /// group chat.
+    pub(crate) fn shows(&self, destination: &crate::notifications::Destination, cx: &App) -> bool {
+        use crate::notifications::Destination;
+        let picked = |key: String| self.area == Area::Bots && !self.in_bot_chat && self.area_view(Area::Bots).is_some_and(|view| view.read(cx).selected() == Some(key.as_str()));
+        match destination {
+            Destination::Session(id) => (self.area == Area::Sessions && self.opened() == Some(*id)) || self.bot_chat().is_some_and(|(_, view)| view.read(cx).session() == *id),
+            Destination::Group(id) => picked(format!("group:{id}")),
+            Destination::GroupChat(group_chat) => picked(crate::group_chats::key(group_chat)),
+            _ => false,
+        }
+    }
+
     pub fn conversation(&self) -> Option<&Entity<ConversationView>> {
         match &self.open {
             Open::Conversation { view, .. } => Some(view),

@@ -1379,6 +1379,16 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         external: None,
     },
     DataDeclaration {
+        kind: "asksCounted",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::Regenerate,
+        backup: Backup::Excluded("Counts of a week that stay on their own computer."),
+        restore: Restore::MachineLocal,
+        families: &["Computer settings and local tools"],
+        shared: None,
+        external: None,
+    },
+    DataDeclaration {
         kind: "localSettingsAndPermissions",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,

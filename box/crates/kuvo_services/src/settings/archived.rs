@@ -62,7 +62,7 @@ pub async fn read(ctx: &Context) -> Value {
         Err(e) => unread(
             "archived",
             "Archived Sessions",
-            said(e, "This computer's settings couldn't be read.").await,
+            said(e, "This computer’s settings couldn’t be read.").await,
         ),
     };
     merged(ctx, page)

@@ -7,6 +7,7 @@ mod shell;
 mod tests;
 pub(crate) mod turn;
 
+pub(crate) use allowance::kinds;
 pub use allowance::{covers, remember};
 pub(crate) use settings::{read_mcp_rules, settings_object, read_blocks};
 pub use settings::ConfigLocation;
@@ -166,11 +167,16 @@ pub fn check(
         None => ask.resources.iter().map(String::as_str).collect(),
     };
     let blocks = policy.blocks.as_deref().unwrap_or_default();
-    if strictest(blocks.iter(), action, &parts) == Some(Effect::Deny) || (plan && changes(action)) {
+    let named = if on_files(action) {
+        ask.resources.iter().map(|file| file_names(policy, file)).collect()
+    } else {
+        parts.iter().map(|part| vec![(*part).to_owned()]).collect::<Vec<_>>()
+    };
+    if strictest_named(blocks.iter(), action, &named) == Some(Effect::Deny) || (plan && changes(action)) {
         return Some(Decision::Deny);
     }
     let rules = policy.agent_rules.iter().chain(&policy.session_rules);
-    let effect = strictest(rules.clone(), action, &parts);
+    let effect = strictest_named(rules.clone(), action, &named);
     if effect == Some(Effect::Deny) {
         return Some(Decision::Deny);
     }
@@ -370,7 +376,8 @@ pub fn outside_card(
             &folders.iter().map(String::as_str).collect::<Vec<_>>(),
         ) == Some(Effect::Ask);
     let parts = ask.resources.iter().map(String::as_str).collect::<Vec<_>>();
-    let own = strictest(rules, &ask.action, &parts).unwrap_or(Effect::Allow);
+    let named = parts.iter().map(|file| file_names(policy, file)).collect::<Vec<_>>();
+    let own = strictest_named(rules, &ask.action, &named).unwrap_or(Effect::Allow);
     let allowed_before = previously_allowed(&policy.allowed, &ask.action, parts.iter().copied());
     let allowed_outside = previously_allowed(
         &policy.allowed,
@@ -396,19 +403,78 @@ pub(crate) fn strictest<'a>(
     action: &str,
     names: &[&str],
 ) -> Option<Effect> {
-    let names = if names.is_empty() { &["*"] } else { names };
-    names
+    let names = names.iter().map(|name| vec![(*name).to_owned()]).collect::<Vec<_>>();
+    strictest_named(rules, action, &names)
+}
+
+/// The same for things that go by several names each: a rule for any of them is for the thing.
+fn strictest_named<'a>(
+    rules: impl DoubleEndedIterator<Item = &'a Rule> + Clone,
+    action: &str,
+    things: &[Vec<String>],
+) -> Option<Effect> {
+    let every = [vec!["*".to_owned()]];
+    let things = if things.is_empty() { &every } else { things };
+    things
         .iter()
-        .filter_map(|name| {
+        .filter_map(|names| {
             rules
                 .clone()
                 .rev()
                 .find(|rule| {
-                    same_action(&rule.action, action) && matches_glob(&rule.resource, name)
+                    same_action(&rule.action, action)
+                        && names.iter().any(|name| matches_glob(&rule.resource, name))
                 })
                 .map(|rule| rule.effect)
         })
         .max()
+}
+
+/// Every name a rule can have `file` by: as the agent wrote it, in full, within the conversation's
+/// folder, and from the person's home. One agent asks with the full path, another with the short
+/// one, and a rule holds for both.
+fn file_names(policy: &Policy, file: &str) -> Vec<String> {
+    let mut names = vec![file.to_owned()];
+    let Some(path) = resolved(policy, file) else {
+        return names;
+    };
+    let mut add = |name: String| {
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    };
+    add(policy_name(&path));
+    for folder in std::iter::once(&policy.directory).chain(&policy.real_directory) {
+        if let Ok(within) = path.strip_prefix(folder) {
+            add(policy_name(within));
+        }
+    }
+    if let Some(from_home) = policy.person_home.as_ref().and_then(|home| path.strip_prefix(home).ok()) {
+        add(format!("~/{}", policy_name(from_home)));
+    }
+    names
+}
+
+/// Where the file an agent names is. None for a pattern or no file at all.
+fn resolved(policy: &Policy, file: &str) -> Option<PathBuf> {
+    if file.is_empty() || file == "*" {
+        return None;
+    }
+    let original = Path::new(file);
+    if let Some(relative) = file.strip_prefix("~/") {
+        return Some(policy.person_home.as_ref().map_or_else(
+            || original.to_path_buf(),
+            |home| normalized(&home.join(relative)),
+        ));
+    }
+    if !original.is_absolute() && file.contains(['*', '?', '[']) {
+        return None;
+    }
+    Some(normalized(&policy.directory.join(original)))
+}
+
+fn on_files(action: &str) -> bool {
+    matches!(action, "read" | "edit" | "write" | "patch" | "list" | "grep" | "glob")
 }
 
 /// Whether a rule's action covers `action`. A rule saved when Kuvo's tools went by their old
@@ -466,28 +532,12 @@ fn outside_paths(
     ask: &PermissionAsk,
     owns: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
-    if !matches!(
-        ask.action.as_str(),
-        "read" | "edit" | "write" | "patch" | "list" | "grep" | "glob"
-    ) {
+    if !on_files(&ask.action) {
         return Vec::new();
     }
     ask.resources
         .iter()
-        .filter(|resource| !resource.is_empty() && *resource != "*")
-        .filter_map(|resource| {
-            let original = Path::new(resource);
-            if let Some(relative) = resource.strip_prefix("~/") {
-                return Some(policy.person_home.as_ref().map_or_else(
-                    || original.to_path_buf(),
-                    |home| normalized(&home.join(relative)),
-                ));
-            }
-            if !original.is_absolute() && resource.contains(['*', '?', '[']) {
-                return None;
-            }
-            Some(normalized(&policy.directory.join(original)))
-        })
+        .filter_map(|resource| resolved(policy, resource))
         .filter(|path| {
             !path.starts_with(&policy.directory)
                 && !policy

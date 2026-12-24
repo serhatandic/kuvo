@@ -92,7 +92,7 @@ pub fn model_name<'a>(model: &str, computers: &[Offers<'a>]) -> Option<&'a str> 
     computers.iter().find_map(|each| listed(each.offered, provider, id)?["name"].as_str())
 }
 
-/// The coding agent sessions start on (`cant_use_agent`), by its name on any computer that has it.
+/// The coding agent sessions start on, by its name on any computer that has it.
 pub fn agent_name(agent: &str, computers: &[Offers]) -> Option<String> {
     if agent == super::new_sessions::OPENCODE {
         return Some("OpenCode".to_owned());
@@ -133,20 +133,17 @@ fn lacks(offered: &Value, provider: &str, side: Option<&str>, name: Option<Strin
 /// What happens where a choice can't be used, said for the computers that can't.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Instead {
-    PicksModel,
-    PicksAgent,
+    LastUsed,
     SubagentsUseTheirs,
-    TitlesUseTheirs,
     NothingSuggested,
 }
 
 impl Instead {
-    fn words(self, at: &str) -> String {
+    fn words(self, at: &str, several: bool) -> String {
         match self {
-            Self::PicksModel => format!("Kuvo picks the model{at}"),
-            Self::PicksAgent => format!("Kuvo picks the agent{at}"),
-            Self::SubagentsUseTheirs => format!("subagents{at} use the conversation’s model"),
-            Self::TitlesUseTheirs => format!("titles{at} use the session’s model"),
+            Self::LastUsed if several => format!("they use the one you used last{at}"),
+            Self::LastUsed => format!("it uses the one you used last{at}"),
+            Self::SubagentsUseTheirs => format!("subagents{at} use the session’s model"),
             Self::NothingSuggested => format!("nothing is suggested{at}"),
         }
     }
@@ -168,7 +165,7 @@ fn sentence(lacking: &[(&Offers, Lack)], instead: Instead) -> Option<String> {
         let (last, others) = names.split_last()?;
         format!("{} and {last} can’t use it", others.join(", "))
     };
-    Some(format!("{who}, so {}.", instead.words(at)))
+    Some(format!("{who}, so {}.", instead.words(at, !rest.is_empty())))
 }
 
 /// Which of `computers` (those that answer) can't use `model` ("provider/id"), and what happens
@@ -190,23 +187,8 @@ pub fn cant_use_model(model: &str, computers: &[Offers], instead: Instead) -> Op
     sentence(&lacking, instead)
 }
 
-/// The same for the coding agent new sessions start on (`provider`; OpenCode's models are its
-/// providers').
-pub fn cant_use_agent(agent: &str, computers: &[Offers]) -> Option<String> {
-    let lacking: Vec<_> = computers.iter().filter_map(|each| {
-        let lack = if agent == super::new_sessions::OPENCODE {
-            let runs = list(each.offered, "models").any(|model| model["side"] == "engine");
-            (!runs && each.offered["known"]["engine"] == true).then(|| Lack::Cant(Some("OpenCode".to_owned())))
-        } else {
-            lacks(each.offered, base(agent), Some("agents"), provider_name(base(agent), computers))
-        };
-        Some((each, lack?))
-    }).collect();
-    sentence(&lacking, Instead::PicksAgent)
-}
-
 /// `names` as a sentence lists them.
-fn and(names: &[&str]) -> String {
+pub(super) fn and(names: &[&str]) -> String {
     match names.split_last() {
         None => String::new(),
         Some((last, [])) => (*last).to_owned(),
@@ -271,16 +253,16 @@ mod tests {
     fn a_computer_that_cant_use_the_model_is_named_only_where_its_certain() {
         let mac = offers(json!([opus("claude-code@max")]), json!({ "providers": [{ "id": "claude-code@max", "name": "Claude Code · Max", "account": { "agentName": "Claude Code" } }] }));
         let said = |other: Value| {
-            cant_use_model("claude-code/opus", &[Offers { name: "This Mac", here: true, offered: &mac }, Offers { name: "mini", here: false, offered: &other }], Instead::PicksModel)
+            cant_use_model("claude-code/opus", &[Offers { name: "This Mac", here: true, offered: &mac }, Offers { name: "mini", here: false, offered: &other }], Instead::LastUsed)
         };
         // Another account of the agent runs it.
         assert_eq!(said(offers(json!([opus("claude-code")]), json!({}))), None);
-        assert_eq!(said(offers(json!([]), json!({ "unavailable": [{ "id": "claude-code", "state": "signedOut" }] }))).unwrap(), "mini isn’t signed in to Claude Code, so Kuvo picks the model there.");
-        assert_eq!(said(offers(json!([]), json!({ "unavailable": [{ "id": "claude-code", "state": "notInstalled" }] }))).unwrap(), "mini doesn’t have Claude Code, so Kuvo picks the model there.");
-        assert_eq!(said(offers(json!([]), json!({}))).unwrap(), "mini can’t use Claude Code, so Kuvo picks the model there.");
+        assert_eq!(said(offers(json!([]), json!({ "unavailable": [{ "id": "claude-code", "state": "signedOut" }] }))).unwrap(), "mini isn’t signed in to Claude Code, so it uses the one you used last there.");
+        assert_eq!(said(offers(json!([]), json!({ "unavailable": [{ "id": "claude-code", "state": "notInstalled" }] }))).unwrap(), "mini doesn’t have Claude Code, so it uses the one you used last there.");
+        assert_eq!(said(offers(json!([]), json!({}))).unwrap(), "mini can’t use Claude Code, so it uses the one you used last there.");
         let mut sonnet = opus("claude-code");
         sonnet["id"] = json!("sonnet");
-        assert_eq!(said(offers(json!([sonnet.clone()]), json!({}))).unwrap(), "mini doesn’t have Opus, so Kuvo picks the model there.");
+        assert_eq!(said(offers(json!([sonnet.clone()]), json!({}))).unwrap(), "mini doesn’t have Opus, so it uses the one you used last there.");
         // Not read yet, still being listed, or its account couldn't be asked just now.
         assert_eq!(said(offers(json!([]), json!({ "known": { "engine": true, "agents": false } }))), None);
         assert_eq!(said(offers(json!([sonnet]), json!({ "listing": ["claude-code"] }))), None);
@@ -291,9 +273,8 @@ mod tests {
     fn several_that_cant_are_named_together_and_this_one_alone_as_here() {
         let none = offers(json!([]), json!({}));
         let at = |name, here| Offers { name, here, offered: &none };
-        assert_eq!(cant_use_agent("codex-cli", &[at("mini", false), at("devbox", false)]).unwrap(), "mini and devbox can’t use it, so Kuvo picks the agent there.");
-        assert_eq!(cant_use_agent("opencode", &[at("This Mac", true)]).unwrap(), "This Mac can’t use OpenCode, so Kuvo picks the agent here.");
-        assert_eq!(cant_use_model("mistral/large", &[at("This Mac", true)], Instead::SubagentsUseTheirs).unwrap(), "This Mac can’t use it, so subagents here use the conversation’s model.");
+        assert_eq!(cant_use_model("mistral/large", &[at("mini", false), at("devbox", false)], Instead::LastUsed).unwrap(), "mini and devbox can’t use it, so they use the one you used last there.");
+        assert_eq!(cant_use_model("mistral/large", &[at("This Mac", true)], Instead::SubagentsUseTheirs).unwrap(), "This Mac can’t use it, so subagents here use the session’s model.");
         assert_eq!(cant_use_model("mistral/large", &[at("This Mac", true)], Instead::NothingSuggested).unwrap(), "This Mac can’t use it, so nothing is suggested here.");
     }
 

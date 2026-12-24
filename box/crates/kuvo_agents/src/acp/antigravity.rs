@@ -16,6 +16,7 @@ use kuvo_os::{
     platform::Environment,
     process::Spawn,
 };
+use kuvo_protocol::approval::Asks;
 use kuvo_store::home::Home;
 use serde_json::{Value, json};
 
@@ -38,6 +39,9 @@ use super::{
     tools::{self, Call},
     wire::{Capabilities, Setup, initialize},
 };
+
+/// What Antigravity asks before it does it: a change, a page, and a command unless it only looks.
+pub(crate) const ASKS_KUVO: Asks = Asks { before: &["shell", "edit", "webfetch"], looks: false };
 
 /// What it says on stdout when it wants you to sign in (not ACP).
 const SIGN_IN_LINE: &str = "Open the following link to authenticate the ACP server:";

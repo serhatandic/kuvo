@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use kuvo_store::new_sessions::Start;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -76,15 +77,11 @@ impl Rule {
 
     /// A folder a conversation may work in, of its own.
     pub fn is_particular(&self) -> bool {
-        self.action == "external_directory" && self.effect == "allow" && self.resource != "*"
+        self.action == "external_directory" && self.effect == "allow" && !self.resource.bytes().all(|each| each == b'*')
     }
 
     fn is_outside(&self) -> bool {
         self.action == "external_directory" && self.resource == "*"
-    }
-
-    fn with_effect(&self, effect: &str) -> Self {
-        Self::new(&self.action, &self.resource, effect)
     }
 }
 
@@ -119,9 +116,12 @@ fn asks_for(rules: &[Rule], action: &str) -> bool {
 }
 
 /// A conversation's rules made again from its approval (it asks first where it asks before
-/// commands) and Settings › Permissions (`settings`) as they are now, with its own folders after.
+/// commands), with your own rules in Settings › Permissions (`settings`) as they are now, which hold in
+/// every mode, and its own folders after.
 pub fn refreshed_rules(current: &[Rule], settings: &[Rule]) -> Vec<Rule> {
-    let denied = settings.iter().filter(|rule| rule.holds_back()).cloned();
+    let person = kuvo_os::platform::person_home();
+    let held: Vec<Rule> = kuvo_store::agent_rules::held(settings.iter().map(|rule| (rule.action.as_str(), rule.resource.as_str(), rule.effect.as_str())), person.as_deref())
+        .into_iter().map(|rule| Rule { action: rule.action, resource: rule.resource, effect: rule.effect }).collect();
     let mut made: Vec<Rule> = if asks_for(current, "shell") {
         let everywhere = settings
             .iter()
@@ -132,33 +132,18 @@ pub fn refreshed_rules(current: &[Rule], settings: &[Rule]) -> Vec<Rule> {
             .iter()
             .filter(|action| everywhere || **action != "external_directory")
             .map(|action| Rule::new(action, "*", "ask"))
-            .chain(
-                settings
-                    .iter()
-                    .filter(|rule| {
-                        !rule.holds_back()
-                            && rule.resource != "*"
-                            && rule.action != "external_directory"
-                    })
-                    .cloned(),
-            )
-            .chain(denied)
             .collect()
     } else {
-        settings
-            .iter()
-            .filter(|rule| rule.effect == "ask")
-            .map(|rule| rule.with_effect("allow"))
-            .chain(denied)
-            .collect()
+        Vec::new()
     };
+    made.extend(held.iter().cloned());
     // (Its own folders are those Settings says nothing of.)
     made.extend(
         current
             .iter()
             .filter(|rule| {
                 rule.is_particular()
-                    && !settings.iter().any(|set| {
+                    && !held.iter().any(|set| {
                         set.action == "external_directory" && set.resource == rule.resource
                     })
             })
@@ -191,7 +176,7 @@ pub struct Kept {
     pub pending: bool,
 }
 
-/// This computer's approvals: what you confirmed and picked last (`box/approval.json`), and its
+/// This computer's approvals: what you confirmed and how sessions start (`box/approval.json`), and its
 /// Settings › Permissions.
 #[derive(Clone)]
 pub struct Approvals {
@@ -222,10 +207,13 @@ impl Approvals {
     pub fn change_access(&self, full: Option<bool>, other: Option<bool>) -> std::io::Result<()> {
         kuvo_store::new_sessions::change_approvals(&self.home, |kept| {
             if let Some(on) = full {
-                kept.insert("fullAccess".into(), json!(on));
-                if !on && kept.get("last") == Some(&json!("fullAccess")) {
-                    kept.insert("last".into(), json!("askFirst"));
+                let mut start = Start::of(kept);
+                // (Only here: the other computers go on as they are.)
+                if !on && start.here() == Approval::FullAccess.word() {
+                    start.own = Some(Approval::AskFirst.word().into());
+                    start.keep(kept);
                 }
+                kept.insert("fullAccess".into(), json!(on));
             }
             if let Some(on) = other {
                 kept.insert("otherComputers".into(), json!(on));
@@ -245,18 +233,14 @@ impl Approvals {
         }
     }
 
-    /// `approval` kept as the last one you picked here (never Auto where it can't be had at all).
-    pub fn remember(&self, approval: Approval) -> std::io::Result<()> {
-        if approval == Approval::Auto {
-            return Ok(());
-        }
-        kuvo_store::new_sessions::change_approvals(&self.home, |kept| {
-            // A background adoption must not restore Full Access as the default
-            // after another request has just turned it off.
-            if approval != Approval::FullAccess || kept.get("fullAccess") == Some(&Value::Bool(true)) {
-                kept.insert("last".into(), json!(approval));
-            }
-        })
+    /// How new sessions start.
+    pub fn start(&self) -> std::io::Result<Start> {
+        kuvo_store::new_sessions::start(&self.home)
+    }
+
+    /// This computer's own way to start sessions; none: as on every computer.
+    pub fn start_here(&self, mode: Option<&str>) -> std::io::Result<()> {
+        kuvo_store::new_sessions::change_start(&self.home, |start| start.own = mode.map(str::to_owned))
     }
 
     /// Whether you confirmed Full Access on this computer.
@@ -264,8 +248,8 @@ impl Approvals {
         self.kept().get("fullAccess") == Some(&Value::Bool(true))
     }
 
-    /// The approval a new conversation here gets where nothing says: the last you picked here,
-    /// Ask First while Auto is unavailable.
+    /// The approval a new conversation here gets where nothing says, as Settings › Permissions has
+    /// it: Ask First until you choose.
     pub fn default_approval(&self) -> Approval {
         let kept = self.kept();
         let wanted = kept
@@ -290,6 +274,10 @@ impl Approvals {
         kuvo_store::new_sessions::change_approvals(&self.home, |kept| {
             if let Some(since) = kept.get("since").and_then(Value::as_f64) {
                 return since;
+            }
+            // (Nobody chose how sessions start here yet: the setup's choice counts, once it has one.)
+            if !kept.contains_key("last") {
+                kept.entry("everywhere").or_insert(Value::Null);
             }
             let now = kuvo_store::now_ms();
             kept.insert("since".into(), json!(now));

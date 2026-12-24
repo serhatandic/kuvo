@@ -8,6 +8,7 @@ mod harness;
 use std::time::Duration;
 
 use harness::{TwoComputers, until};
+use kuvo_box::approval::Approval;
 use kuvo_box::bots::Outcome;
 use kuvo_box::browser_view::{BrowserViewError, ViewMessage};
 use kuvo_box::follow::{ConversationUpdate, Timing as FollowTiming};
@@ -859,18 +860,46 @@ fn bs_settings_are_read_and_changed_from_the_app_on_a() {
     // As Settings opens another computer's: what it is first, then its sections.
     b.connect().expect("B's kuvo/info, from A");
     let sections = b.settings_sections().expect("B's sections, from A");
-    assert!(sections.iter().any(|section| section.id == "permissions"), "{sections:?}");
-    let page = b.settings_page("permissions").expect("B's Permissions, from A");
-    let mode = page.row("default-mode").expect("the mode new sessions start in");
-    assert_eq!(mode.value, Some(json!("askFirst")));
+    assert!(sections.iter().any(|section| section.id == "storage"), "{sections:?}");
+    let place = |of: &BoxClient, whose: &str| until(whose, Duration::from_secs(30), || of.settings_page("storage").ok()?.row("worktrees-folder").filter(|row| row.busy.is_none()).cloned());
+    let row = place(&b, "B's Storage, from A");
+    let folder = two.b.home.join("trees-elsewhere");
 
-    let changed = b.change_setting("permissions", mode, json!("acceptEdits")).expect("changed from A");
-    let Changed::Done(page) = changed else { panic!("B refused the change: {changed:?}") };
-    let mode_of = |page: &kuvo_box::settings_pages::Page| page.row("default-mode").and_then(|row| row.value.clone());
-    assert_eq!(mode_of(&page), Some(json!("acceptEdits")));
+    let changed = b.change_setting("storage", &row, json!(folder)).expect("changed from A");
+    assert!(matches!(changed, Changed::Done(_)), "B refused the change: {changed:?}");
     // It's B's: B has it, as an app on B reads it, and A's own is as it was.
-    assert_eq!(mode_of(&two.on_b().settings_page("permissions").expect("B's page, on B")), Some(json!("acceptEdits")));
-    assert_eq!(mode_of(&two.app().settings_page("permissions").expect("A's own page")), Some(json!("askFirst")));
+    assert_eq!(place(&two.on_b(), "B's page, on B").value, Some(json!(folder)));
+    assert_ne!(place(&two.app(), "A's own page").value, Some(json!(folder)));
+}
+
+/// How sessions start is chosen on A for both, and for B alone from there: B's own page and what
+/// B starts a session in go by it.
+#[test]
+fn how_sessions_start_is_chosen_on_a_for_both_and_for_b_alone() {
+    let two = TwoComputers::start();
+    let (a, b) = (two.app(), two.on_b());
+    let of_b = format!("start:{}", two.b.key);
+    let row = |of: &BoxClient, id: &str| of.settings_page("permissions").ok()?.row(id).cloned();
+    let is = |of: &BoxClient, id: &str, mode: &str| row(of, id).is_some_and(|row| row.value == Some(json!(mode)));
+    let starts = |of: &BoxClient, mode: Approval| of.approval_here().is_ok_and(|here| here.default == mode);
+    // (Offered once both have the choices every computer has.)
+    let different = until("A to offer B a start of its own", Duration::from_secs(60), || row(&a, "different").filter(|row| row.actions.iter().flat_map(|action| &action.menu).any(|each| each.id == format!("on-{}", two.b.key))));
+
+    let start = row(&a, "start").expect("how sessions start");
+    assert!(matches!(a.change_setting("permissions", &start, json!("acceptEdits")), Ok(Changed::Done(_))));
+    until("B to start them so too", Duration::from_secs(60), || (is(&b, "start", "acceptEdits") && starts(&b, Approval::AcceptEdits)).then_some(()));
+
+    let different = row(&a, "different").unwrap_or(different);
+    a.setting_action_at("permissions", "different", &different.revision, &format!("on-{}", two.b.key)).expect("B different");
+    let own = until("B's own row on A", Duration::from_secs(30), || row(&a, &of_b));
+    assert_eq!(own.value, Some(json!("acceptEdits")), "as the others until it's changed");
+    assert!(matches!(a.change_setting("permissions", &own, json!("askFirst")), Ok(Changed::Done(_))));
+    until("only B to ask first", Duration::from_secs(60), || (is(&b, &of_b, "askFirst") && starts(&b, Approval::AskFirst)).then_some(()));
+    assert!(is(&a, "start", "acceptEdits") && starts(&a, Approval::AcceptEdits));
+
+    let own = row(&a, &of_b).expect("B's own row");
+    a.change_setting("permissions", &own, json!("same")).expect("B as the others");
+    until("B to start them as the others again", Duration::from_secs(60), || (row(&a, &of_b).is_none() && starts(&b, Approval::AcceptEdits)).then_some(()));
 }
 
 // MARK: A server added to B from the app on A signs in (#5310)
@@ -1074,18 +1103,17 @@ fn a_server_added_to_b_from_the_app_on_a_signs_in_on_a_and_an_agent_on_b_uses_it
 #[test]
 fn bs_settings_are_searched_by_b_from_the_app_on_a() {
     let two = TwoComputers::start();
-    // Full Access is confirmed on A only. B still has the local default-mode
-    // explanation that Full Access must first be confirmed in a conversation.
+    // Only B's new worktrees go in a folder of that name.
     let app = two.app();
-    app.allow_full_access().expect("confirm Full Access on A");
     let b = two.b_from_a();
     b.connect().expect("B's kuvo/info, from A");
-    let searched = until("B to find its default mode", Duration::from_secs(30), || b.settings_search("offered ONCE").ok().filter(|searched| searched.found.iter().any(|found| found.section == "permissions" && found.row.as_deref() == Some("default-mode"))));
+    two.trees_of_b();
+    let searched = until("B to find its folder", Duration::from_secs(30), || b.settings_search("TREES-of-b").ok().filter(|searched| searched.found.iter().any(|found| found.section == "storage" && found.row.as_deref() == Some("worktrees-folder"))));
     let found = searched.found;
-    let mode = found.iter().find(|found| found.section == "permissions" && found.row.as_deref() == Some("default-mode")).unwrap();
-    assert!(mode.line.as_deref().is_some_and(|line| line.ends_with("Full Access is offered once you've confirmed it in one.")), "{mode:?}");
+    let place = found.iter().find(|found| found.row.as_deref() == Some("worktrees-folder")).unwrap();
+    assert!(place.line.as_deref().is_some_and(|line| line.ends_with("trees-of-b")), "{place:?}");
     // A's own box finds nothing of B's, and a section by its own words.
-    let here = app.settings_search("offered once").expect("A's search");
+    let here = app.settings_search("trees-of-b").expect("A's search");
     assert_eq!(here.found, Vec::new());
     let mode = two.app().settings_search("full access").expect("A's search");
     assert!(mode.found.iter().any(|found| found.section == "permissions" && found.row.is_none()));

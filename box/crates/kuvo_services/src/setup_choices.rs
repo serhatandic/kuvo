@@ -271,6 +271,14 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
             // made anywhere after the first day.
             (None, agreed) => {
                 let before = agreed.or_else(|| common.alone.get(key));
+                // (Nobody chose how sessions start on every computer: the main one, which says that first,
+                // has said its own. What was chosen here before stays this computer's alone.)
+                let nobody = || accepted.fields.contains_key(&choices::of_computer(key, &accepted.main));
+                if key == choices::START && !accepted.primary() && !mine.is_null() && before.is_none_or(|before| before == mine) && nobody() {
+                    steps.take.insert(key.clone(), Value::Null);
+                    steps.before.insert(key.clone(), mine.clone());
+                    continue;
+                }
                 if before.is_some_and(|before| before != mine) || accepted.primary() && !mine.is_null() {
                     steps.tell.insert(key.clone(), mine.clone());
                 } else if before.is_none() {
@@ -323,6 +331,9 @@ impl Kept {
                 own.extend(choices::checked(key, &value).map(|value| (key.to_owned(), value)));
             }
         }
+        if let Ok(start) = new_sessions::start(&self.paths.home) {
+            own.extend(choices::checked(choices::START, &json!(start.everywhere)).map(|value| (choices::START.to_owned(), value)));
+        }
         if let Ok(betas) = kuvo_updates::betas_for_change(&self.paths.home) {
             own.insert(choices::BETAS.into(), json!(betas));
         }
@@ -359,6 +370,13 @@ impl Kept {
                 if let Some((value, was)) = taken && *now == was {
                     *now = value;
                 }
+            }
+        }) {
+            failed = Some(error.to_string());
+        }
+        if let Some((value, was)) = text(choices::START) && let Err(error) = new_sessions::change_start(&self.paths.home, |start| {
+            if start.everywhere == was {
+                start.everywhere = value;
             }
         }) {
             failed = Some(error.to_string());
@@ -461,7 +479,14 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
         };
         fates.insert(sent.operation.clone(), fate);
     }
-    let steps = steps(&own, &accepted, &common, |sent| fates[&sent.operation]);
+    let mut steps = steps(&own, &accepted, &common, |sent| fates[&sent.operation]);
+    // How sessions start stays as it was here: the setup's counts beside it, as this computer's own.
+    let stays = steps.before.remove(choices::START).and_then(|mode| Some(mode.as_str()?.to_owned()));
+    let own_start = stays.is_some();
+    if let Some(mode) = stays {
+        let home = kept.paths.home.clone();
+        off(move || new_sessions::change_start(&home, |start| { start.own.get_or_insert(mode); })).await?.map_err(words)?;
+    }
     let mut failed = None;
     // (Agreed only once it's written: a stop in between takes it again, and never sends the old one.)
     if !steps.before.is_empty() {
@@ -516,7 +541,7 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
             }
             for key in taken.keys() {
                 let made = accepted.made.get(key).filter(|made| made.by != accepted.own);
-                match made.filter(|_| !steps.before.contains_key(key) && !not_here.contains(key)) {
+                match made.filter(|_| !steps.before.contains_key(key) && !not_here.contains(key) && !(own_start && key == choices::START)) {
                     Some(made) => next.changed.insert(key.clone(), Changed { by: made.by.clone(), at: made.at, was: was.get(key).cloned().unwrap_or_default() }),
                     None => next.changed.remove(key),
                 };
@@ -554,13 +579,53 @@ pub(crate) fn look() {
     CHANGED.notify_one();
 }
 
+/// What was written for commits and for pull requests alone, each with what it's called in the one
+/// text every agent is given.
+const WRITTEN_APART: [(&str, &str); 2] = [("commit_instructions", "Commits"), ("pull_request_instructions", "Pull requests")];
+
+/// The part of the one text that says `written`, which was kept apart as `named`.
+fn part(named: &str, written: &str) -> String {
+    format!("{named}:{}{written}", if written.contains('\n') { '\n' } else { ' ' })
+}
+
+/// What was written apart goes into the one text, on the computer that has it for the others. It's
+/// taken from its old place only once it's there.
+async fn into_one_text(paths: &ConfigPaths, setup: &SetupHandle) -> Result<(), String> {
+    if setup.choices().is_some_and(|accepted| !accepted.primary()) || !paths.owns_settings() {
+        return Ok(());
+    }
+    let reading = paths.clone();
+    let SettingsRead::Ok(settings) = off(move || reading.read_settings()).await? else { return Ok(()) };
+    let apart: Vec<_> = WRITTEN_APART.into_iter().filter_map(|(key, named)| Some((key, named, settings.get(key)?.as_str()?))).collect();
+    if apart.is_empty() {
+        return Ok(());
+    }
+    let now = setup.instructions();
+    let missing: Vec<_> = apart.iter().filter(|(.., written)| !written.trim().is_empty()).map(|(_, named, written)| part(named, written.trim())).filter(|part| !now.contains(part)).collect();
+    if !missing.is_empty() {
+        setup.add_to_instructions(&missing.join("\n")).await.map_err(|refusal| format!("they weren't taken ({})", refusal.status()))?;
+    }
+    let changes: Vec<_> = apart.iter().map(|(key, _, written)| json!({ "path": [key], "value": null, "was": written })).collect();
+    let writing = paths.clone();
+    match off(move || writing.change_settings(&json!(changes))).await? {
+        SettingsChanged::Err { message, .. } => Err(message),
+        SettingsChanged::Ok(_) => Ok(()),
+    }
+}
+
 /// Until the setup's owner is gone.
 pub async fn follow(paths: ConfigPaths, own: Arc<dyn Own>, mut setup: SetupHandle) {
     let mut kept = Kept { paths, own, key: String::new() };
     let mut files = FileSet::new(WatchHub::default());
     files.set_files(kept.files());
     let (mut said, mut first) = (None, true);
+    let mut unmoved = None;
     loop {
+        let moved = into_one_text(&kept.paths, &setup).await.err();
+        if let Some(error) = moved.as_ref().filter(|_| moved != unmoved) {
+            eprintln!("bringing commit and pull request instructions into your instructions: {error}");
+        }
+        unmoved = moved;
         let again = match setup.choices() {
             None => false,
             Some(accepted) => {
@@ -647,6 +712,24 @@ mod tests {
         kept.write(&map(json!({ (choices::AGENT_UPDATES): "asks" })), &own).unwrap();
         let chosen = kept.read();
         assert_eq!(steps(&chosen, &setup(true, 0, json!({})), &Common::default(), never).tell, map(json!({ (choices::AGENT_UPDATES): "asks" })));
+    }
+
+    #[test]
+    fn how_sessions_started_here_is_never_said_of_every_computer_where_nobody_chose() {
+        let own = map(json!({ "startMode": "acceptEdits" }));
+        let alone = Common { setup: "s".into(), alone: own.clone(), ..Default::default() };
+        // Not known yet: the main computer hasn't said how its own start.
+        assert_eq!(steps(&own, &setup(false, 2, json!({})), &Common::default(), never).alone, own);
+        let said = |primary| setup(primary, 3, Value::Object(Map::from_iter([(choices::of_computer(choices::START, if primary { "here" } else { "main" }), Value::Null)])));
+        for known in [&Common::default(), &alone] {
+            let made = steps(&own, &said(false), known, never);
+            assert_eq!((made.take, made.before, made.tell, made.alone), (map(json!({ "startMode": null })), own.clone(), Map::new(), Map::new()));
+        }
+        // Chosen for every computer since, or on the main one, it's told.
+        let later = map(json!({ "startMode": "auto" }));
+        assert_eq!(steps(&later, &said(false), &alone, never).tell, later);
+        assert_eq!(steps(&later, &said(false), &common(json!({ "startMode": null })), never).tell, later);
+        assert_eq!(steps(&own, &said(true), &Common::default(), never).tell, own);
     }
 
     #[test]

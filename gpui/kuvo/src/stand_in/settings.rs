@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 pub mod agents;
 pub mod every_account;
 mod pages;
+pub mod permissions;
 pub mod storage;
 pub mod tabs;
 pub mod updates;
@@ -76,11 +77,16 @@ pub struct Settings {
     zone: Option<String>,
     /// Your instructions for every session, as the setup keeps them.
     instructions: String,
-    /// New sessions' agent and thinking here ("automatic": none chosen).
-    new_agent: String,
-    new_thinking: String,
-    /// Your own rule for what the agent does without asking, by kind (`when-<kind>`).
-    when: BTreeMap<String, String>,
+    /// How hard the model for new sessions thinks (none: as it does by itself).
+    new_thinking: Option<String>,
+    /// Bots aren't suggested for what's asked again and again.
+    bots_not_suggested: bool,
+    /// When sessions are archived can't be read.
+    pub archive_unread: bool,
+    /// It's from before a box suggested what to write next.
+    pub no_suggestions: bool,
+    /// How sessions start on your computers, and your own rules (`kuvo/settings/permissions`).
+    pub permissions: permissions::Permissions,
     /// What's said of the choices that count on every computer, as a test set it.
     pub everywhere: Everywhere,
     /// Sections a test added to `kuvo/settings`: each one's line there, and its page.
@@ -92,10 +98,14 @@ pub struct Settings {
     /// The anonymous usage switch, for all your computers (`kuvo/analytics`): on unless turned off.
     pub analytics_off: bool,
     pub tray_hidden: bool,
+    /// Its desktop has no place for an icon.
+    pub tray_missing: bool,
     /// Its note not shown yet: nothing sent, though it's on (`why: notShown`).
     pub analytics_unnoted: bool,
     /// Its sections can't be read now (`503`).
     pub pages_down: bool,
+    /// Its settings file can't be read: what's read from it is one card.
+    pub damaged: bool,
     /// How this computer stands (`kuvo/settings/computer`).
     pub computer: Computer,
     /// Its Agents section (`kuvo/settings/agents`), listed once it's on.
@@ -183,19 +193,18 @@ fn described(id: &str) -> Value {
     kuvo_protocol::settings_pages::sections::described(id).map(|section| section.listed(section.title)).unwrap_or_default()
 }
 
-/// Git, New Projects, Storage and Archived Sessions as a Mac's box describes them to the app beside
+/// New Projects, Storage and Archived Sessions as a Mac's box describes them to the app beside
 /// it, from the definitions it describes them from (`kuvo_protocol::settings_pages`), with made-up
 /// values; Storage as `state` says.
 pub fn described_pages(state: Storage) -> Vec<(Value, Value)> {
-    use kuvo_protocol::settings_pages::{archived, git, worktrees};
-    let git = git::page(&json!({ "pull_request_instructions": "Add a Testing section.\nLink the issue when the branch names one." }));
+    use kuvo_protocol::settings_pages::{archived, worktrees};
     let worktrees = worktrees::page(&json!({ "projectsFolder": "/Users/sam/Projects" }));
     let storage = storage::page(state, "This Mac", true);
     let menu = json!({ "actions": [{ "id": "unarchive", "label": "Unarchive" }, { "id": "delete", "label": "Delete", "destructive": true }] });
     let session = archived::Session { id: "ses_settings".into(), title: Some("Fix settings".into()), was: json!({"updated":1_794_665_520_000_u64,"archived":true}), when: "Nov 14, 2026 at 4:12 PM".into(), menu };
     let groups = [archived::Group { kind: "project".into(), directory: "/Users/sam/Projects/kuvo-ai".into(), title: json!("Kuvo Code"), sessions: vec![session] }];
     let archived = archived::page(&groups, Some(&json!({ "title": "Delete 1 archived session?", "message": "Its conversation goes from this Mac, for good.", "label": "Delete" })));
-    vec![(described("git"), git), (described("worktrees"), worktrees), (described("storage"), storage), (described("archived"), archived)]
+    vec![(described("worktrees"), worktrees), (described("storage"), storage), (described("archived"), archived)]
 }
 
 /// A section with a row of every kind a box may describe (PROTOCOL.md, "A box's settings"), for
@@ -323,7 +332,7 @@ impl Default for Settings {
             return_port: None,
             refuse_returns: false,
             defer_pasted_codes: false,
-            config: json!({ "$schema": "https://opencode.ai/config.json", "model": "anthropic/claude-sonnet-5-5", "agents": { "title": { "model": "google/gemini-3-pro" } } }),
+            config: json!({ "$schema": "https://opencode.ai/config.json", "model": "anthropic/claude-sonnet-5-5" }),
             approval: super::work_bars::Here::default(),
             browser: json!({ "searchEngine": "duckDuckGo", "searchEngines": [{ "id": "google", "title": "Google" }, { "id": "duckDuckGo", "title": "DuckDuckGo" }, { "id": "bing", "title": "Bing" }, { "id": "brave", "title": "Brave Search" }, { "id": "kagi", "title": "Kagi" }, { "id": "ecosia", "title": "Ecosia" }], "offersToSave": true, "never": ["bank.example", "intranet.example"] }),
             plan_notices: Ok(json!({"revision":"first","fields":{},"choices":[],"deleted":false,"owner":"main","stale":false})),
@@ -335,17 +344,21 @@ impl Default for Settings {
             archive: Default::default(),
             zone: None,
             instructions: String::new(),
-            new_agent: "automatic".into(),
-            new_thinking: "automatic".into(),
-            when: BTreeMap::new(),
+            new_thinking: None,
+            bots_not_suggested: false,
+            archive_unread: false,
+            no_suggestions: false,
+            permissions: permissions::Permissions::default(),
             everywhere: Everywhere::default(),
             more_sections: Vec::new(),
             usage_groups: Vec::new(),
             activity_card: BTreeMap::new(),
             analytics_off: false,
             tray_hidden: false,
+            tray_missing: false,
             analytics_unnoted: false,
             pages_down: false,
+            damaged: false,
             computer: Computer::default(),
             agent_settings: agents::Agents::default(),
             vault: vault::Vault::default(),
@@ -571,7 +584,7 @@ impl Settings {
         if route == "kuvo/data/edits" {
             let view = match &mut self.plan_notices {
                 Ok(view) => view,
-                Err(status) => return Some((*status, json!({"message":"Name the record to edit."}))),
+                Err(status) => return Some((*status, json!({"message": if *status == 400 { "Name the record to edit." } else { "Its file couldn’t be opened." }}))),
             };
             if method == "GET" && query("kind").as_deref() == Some("setupUsageNotices") {
                 return Some((200, view.clone()));
@@ -849,7 +862,7 @@ impl Settings {
             ("GET", ["kuvo", "config"]) => (200, self.config.clone()),
             ("GET" | "PUT", ["kuvo", "box", "tray"]) => {
                 if let Some(enabled) = body["enabled"].as_bool() { self.tray_hidden = !enabled; }
-                (200, json!({ "enabled": !self.tray_hidden }))
+                (200, json!({ "enabled": !self.tray_hidden, "available": !self.tray_missing }))
             }
             ("GET", ["kuvo", "analytics"]) => (200, self.analytics()),
             ("PUT", ["kuvo", "analytics"]) => match (body["enabled"].as_bool(), body["noted"] == json!(true)) {

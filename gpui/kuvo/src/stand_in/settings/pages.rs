@@ -5,10 +5,9 @@
 
 use std::hash::{Hash, Hasher};
 
-use kuvo_protocol::approval::{ACTIONS as WHEN, EFFECTS, engine_default};
 use kuvo_protocol::settings_pages::clock::{self, OWN_CLOCK};
 use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer};
-use kuvo_protocol::settings_pages::{advanced, browser, everywhere, instructions, new_sessions, sections};
+use kuvo_protocol::settings_pages::{advanced, browser, everywhere, instructions, models, new_sessions, sections};
 use serde_json::{Value, json};
 
 use super::Settings;
@@ -24,10 +23,14 @@ pub(super) fn row(mut row: Value) -> Value {
     let items: Vec<Value> = row["items"].as_array().map(|items| items.iter().map(|item| item["revision"].clone()).collect()).unwrap_or_default();
     let can = row.get("can").map(|can| can == &json!(true));
     let what = json!([row["id"], row["kind"], row["value"], row["set"], can, ids(&row["choices"]), ids(&row["actions"]), items]).to_string();
+    row["revision"] = json!(hashed(&what));
+    row
+}
+
+pub(super) fn hashed(what: &str) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     what.hash(&mut hasher);
-    row["revision"] = json!(format!("{:016x}", hasher.finish()));
-    row
+    format!("{:016x}", hasher.finish())
 }
 
 fn refused(status: u16, message: &str) -> (u16, Value) {
@@ -130,6 +133,9 @@ impl Settings {
                 if !offered.into_iter().any(|each| each["id"] == json!(action) && each.get("form").is_some()) {
                     return Some(refused(404, "That isn’t offered now."));
                 }
+                if *section == "permissions" {
+                    return Some((200, super::permissions::Permissions::check(&body["values"])));
+                }
                 // Fixed empty-form response: section validation is tested on the service. (Storage's
                 // only form is a question, with nothing to fill in.)
                 (200, json!({"ready": *section == "storage", "fields": []}))
@@ -137,7 +143,7 @@ impl Settings {
             ("POST", [section, id, action]) => {
                 let Some(page) = self.page(section, name, here) else { return Some(refused(404, "This computer has no settings by that name.")) };
                 let Some(at) = find(&page, id) else { return Some(refused(404, "That isn’t on this page now.")) };
-                let Some(offered) = at["actions"].as_array().into_iter().flatten().chain(at.get("add")).find(|each| each["id"] == json!(action)) else { return Some(refused(404, "That isn’t offered now.")) };
+                let Some(offered) = at["actions"].as_array().into_iter().flatten().flat_map(|each| std::iter::once(each).chain(each["menu"].as_array().into_iter().flatten())).chain(at.get("add")).find(|each| each["id"] == json!(action)) else { return Some(refused(404, "That isn’t offered now.")) };
                 if let Some(why) = offered["can"]["why"].as_str() {
                     return Some(refused(403, why));
                 }
@@ -160,7 +166,13 @@ impl Settings {
                     self.computer.opened_panes.retain(|opened| Some(opened.as_str()) != action.strip_prefix("open-"));
                     return Some(refused(409, &computer::nobody_at(name)));
                 }
-                if *section == "updates" { self.updates.act(id, action) } else { self.act(id, action) }
+                match *section {
+                    "updates" => self.updates.act(id, action),
+                    "permissions" => if let Err(refusal) = self.permissions.act(&self.approval, action, &body["values"]) {
+                        return Some(refusal);
+                    },
+                    _ => self.act(id, action),
+                }
                 (200, self.page(section, name, here)?)
             }
             _ => return None,
@@ -171,7 +183,7 @@ impl Settings {
     /// order: those it has pages for, This Computer's titled for who asks ("This Mac" to the app
     /// beside it); then a test's own.
     fn sections(&self, name: &str, here: bool) -> Value {
-        let mut has = vec!["clock", "instructions", "activity", "new-sessions", "permissions", "rules", "browser", "computer", "updates"];
+        let mut has = vec!["clock", "instructions", "activity", "new-sessions", "models", "permissions", "browser", "computer", "updates"];
         if self.agent_settings.on {
             has.push("agents");
         }
@@ -265,8 +277,8 @@ impl Settings {
             }
         }
         let theirs = match section {
-            "rules" => "permissions",
-            "models" | "new-sessions" | "git" | "agents" | "browser" => "choices",
+            "permissions" => "permissions",
+            "models" | "new-sessions" | "agents" | "browser" => "choices",
             _ => return,
         };
         let names: Vec<&str> = said.older.iter().map(String::as_str).collect();
@@ -282,10 +294,10 @@ impl Settings {
         match section {
             "clock" => Some(self.clock(name)),
             "instructions" => Some(self.instructions_page()),
-            "new-sessions" => Some(self.new_sessions_page()),
+            "new-sessions" | "models" => Some(self.choices_page(section, None)),
             "advanced" => Some(Self::advanced_page()),
-            "permissions" => Some(self.permissions()),
-            "rules" => Some(self.rules()),
+            "permissions" if self.damaged => Some(damaged_page(section, "Permissions")),
+            "permissions" => Some(stamped(self.permissions.page(&self.approval))),
             "away" => Some(self.away_page()),
             "browser" => Some(self.browser_page()),
             "updates" => Some(self.updates.page()),
@@ -306,7 +318,7 @@ impl Settings {
 
     /// As a box describes it (`kuvo_protocol::settings_pages::instructions`): one text, setup-wide.
     fn instructions_page(&self) -> Value {
-        stamped(instructions::page(&self.instructions, true))
+        stamped(instructions::page(&self.instructions))
     }
 
     /// As a box describes it (`kuvo_protocol::settings_pages::advanced`): logs and diagnostics.
@@ -314,57 +326,46 @@ impl Settings {
         stamped(advanced::page(&advanced::Advanced { diagnostics: DIAGNOSTICS, logs_denied: None }))
     }
 
-    /// As a box describes it (`kuvo_protocol::settings_pages::new_sessions`), for the coding agents
-    /// that run here, without the model for new sessions' own levels.
-    fn new_sessions_page(&self) -> Value {
-        let agents: Vec<(String, String)> = [("opencode", "OpenCode"), ("claude-code", "Claude Code"), ("codex-cli", "Codex"), ("cursor", "Grok Build"), ("antigravity", "Antigravity")]
-            .map(|(id, name)| (id.to_owned(), name.to_owned()))
-            .to_vec();
-        fn chosen(picked: &str) -> Option<&str> {
-            Some(picked).filter(|picked| *picked != new_sessions::AUTOMATIC)
+    /// New Sessions and While You Work, as a box describes them (`kuvo_protocol::settings_pages`), from
+    /// the settings and the models offered (none: they couldn't be read).
+    pub(super) fn choices_page(&self, section: &str, offered: Option<&Value>) -> Value {
+        if self.damaged {
+            return damaged_page(section, section);
         }
-        stamped(new_sessions::page(Some(&agents), None, chosen(&self.new_agent), chosen(&self.new_thinking)))
+        if section == "new-sessions" {
+            return stamped(new_sessions::page(&self.config, offered, self.new_thinking.as_deref()));
+        }
+        let (days, merged) = (self.archive.get("autoArchiveDays").and_then(Value::as_u64), self.archive.get("autoArchiveMerged") == Some(&json!(true)));
+        stamped(models::page(&models::Facts {
+            config: &self.config,
+            offered,
+            suggests: !self.no_suggestions,
+            bots: Some(!self.bots_not_suggested),
+            archive: (!self.archive_unread).then_some(models::Archive { days, merged }),
+            subagents: if self.agent_settings.on { self.agent_settings.facts.listed() } else { Vec::new() },
+        }))
+    }
+
+    /// A change on either, kept where a box keeps it.
+    pub(super) fn choose(&mut self, row: &str, value: &Value) {
+        match row {
+            new_sessions::LEVEL => self.new_thinking = value.as_str().filter(|level| *level != new_sessions::AUTOMATIC).map(str::to_owned),
+            new_sessions::PREFIX => self.config["branch_prefix"] = json!(new_sessions::clean_prefix(value.as_str().unwrap_or_default())),
+            models::BOTS => self.bots_not_suggested = value == &json!(false),
+            models::ARCHIVE => if let Some(picked) = value.as_str().and_then(models::Archive::picked) {
+                self.archive.insert("autoArchiveDays".into(), json!(picked.days));
+                self.archive.insert("autoArchiveMerged".into(), json!(picked.merged));
+            },
+            row => if let Some(setting) = models::setting(row) {
+                self.config[setting.key] = if value == models::AUTOMATIC { Value::Null } else { value.clone() };
+            },
+        }
     }
 
     /// As a box describes it (`kuvo_protocol::settings_pages::clock`): the zone set, else its own
     /// clock's (its offset not known here).
     fn clock(&self, name: &str) -> Value {
-        stamped(clock::page(&clock::Clock { name, zone: self.zone.as_deref().unwrap_or(OWN_ZONE), set: self.zone.is_some(), offset: None, carried: false, missing_rules: false }))
-    }
-
-    fn permissions(&self) -> Value {
-        let approval = &self.approval;
-        // The mode new sessions start in, picked here or in a conversation's mode menu (Full
-        // Access offered once it's confirmed in one).
-        let rows = vec![
-            row(kuvo_protocol::approval::default_mode_row(approval.full_access, Some(&approval.default))),
-        ];
-        json!({ "id": "permissions", "title": "Permissions", "groups": [{ "id": "approval", "title": "Approval", "rows": rows }] })
-    }
-
-    /// What agents may do without asking, on every computer.
-    fn rules(&self) -> Value {
-        let when: Vec<Value> = WHEN
-            .iter()
-            .map(|(id, title, line)| {
-                let own = self.when.get(*id).cloned();
-                let default = engine_default(id);
-                let mut choices: Vec<Value> = EFFECTS.iter().map(|(effect, name)| if *effect == default { json!({ "id": effect, "title": format!("{name} (Default)") }) } else { json!({ "id": effect, "title": name }) }).collect();
-                if let Some(own) = own.as_deref().filter(|own| !EFFECTS.iter().any(|(effect, _)| effect == own)) {
-                    choices.push(json!({ "id": own, "title": "Set by a Newer Engine" }));
-                }
-                let mut made = json!({ "id": format!("when-{id}"), "title": title, "kind": "choice", "value": own.unwrap_or_else(|| default.to_owned()), "choices": choices, "can": true });
-                if let Some(line) = line {
-                    made["line"] = json!(line);
-                }
-                row(made)
-            })
-            .collect();
-        json!({ "id": "rules", "title": "What Agents May Do",
-            "groups": [
-                { "id": "when", "title": "When the Agent Wants To", "note": kuvo_protocol::approval::ACTIONS_NOTE, "rows": when },
-            ],
-            "notes": [{ "words": kuvo_protocol::approval::NOT_ON_THE_PAGE, "tone": "quiet" }] })
+        stamped(clock::page(&clock::Clock { name, zone: self.zone.as_deref().unwrap_or(OWN_ZONE), set: self.zone.is_some(), missing_rules: false }))
     }
 
     fn browser_page(&self) -> Value {
@@ -384,18 +385,14 @@ impl Settings {
                     self.zone = value.as_str().map(str::to_owned);
                 }
             }
-            ("new-sessions", which) if matches!(which, "agent" | "thinking") => {
+            ("permissions", id) => {
                 if !fits_choice() {
                     return Some(refused(400, "Pick one of its choices."));
                 }
-                let picked = value.as_str().unwrap_or_default().to_owned();
-                if which == "agent" { self.new_agent = picked } else { self.new_thinking = picked }
-            }
-            ("permissions", "default-mode") => {
-                if !fits_choice() {
-                    return Some(refused(400, "Pick one of its choices."));
+                if let Some(why) = &self.permissions.unsaved {
+                    return Some(refused(400, why));
                 }
-                self.approval.default = value.as_str().unwrap_or(kuvo_protocol::approval::FIRST).to_owned();
+                self.permissions.change(&mut self.approval, id, value.as_str().unwrap_or_default());
             }
             ("instructions", "instructions") => match value.as_str() {
                 Some(text) if text.trim().chars().count() <= 20_000 => self.instructions = text.trim().to_owned(),
@@ -406,16 +403,6 @@ impl Settings {
                 Some(allowed) => self.approval.other_computers = allowed,
                 None => return Some(refused(400, "A switch is on or off.")),
             },
-            ("rules", when) if when.starts_with("when-") => {
-                if !fits_choice() {
-                    return Some(refused(400, "That isn’t one of its choices."));
-                }
-                let action = &when[5..];
-                match value.as_str() {
-                    Some(effect) if effect != engine_default(action) => self.when.insert(action.to_owned(), effect.to_owned()),
-                    _ => self.when.remove(action),
-                };
-            }
             ("browser", "search-engine") => {
                 if !fits_choice() {
                     return Some(refused(400, "That isn’t a search engine the browser knows."));
@@ -516,4 +503,11 @@ fn find(page: &Value, id: &str) -> Option<Value> {
 /// the page was updated from (#994).
 fn changed_since(name: &str, here: bool) -> String {
     if here { "It changed since you read it.".into() } else { format!("Updated from {name} — check and try again") }
+}
+
+/// A page read from the settings file while that can't be read (`kuvo_protocol::settings_pages::damaged`).
+pub(super) fn damaged_page(id: &str, title: &str) -> Value {
+    let file = "/Users/sam/.kuvo-code/box/kuvo-settings-v1.json";
+    let card = kuvo_protocol::settings_pages::damaged::settings("this Mac", file, Some(format!("file://{file}")));
+    stamped(kuvo_protocol::settings_pages::page(id, title, vec![kuvo_protocol::settings_pages::damaged::card(&card)]))
 }

@@ -5,8 +5,7 @@
 //! (`kuvo/computers`, PROTOCOL.md "Computers"), and so is what can be done with each (`actions`:
 //! connecting again, renaming, removing, each with the box's words), done by the box, never here
 //! instead; and who leads your setup (`kuvo/setup`), changed through its routes (`manage`).
-//! Adding a machine is the box's too (`kuvo/computers/add`, "Adding one"): this takes the
-//! address, and draws the box's steps, its question and its words.
+//! Adding one is the box's too (`kuvo/computers/add/…`): this shows its code and who asks to join.
 //!
 //! Picked by the area's sidebar: nothing (all of them), `this` (the computer this window shows),
 //! `computer:<key>` (another), `plans` (or `plans:<subscription>`, changing a sandbox's plan), or
@@ -24,11 +23,11 @@ use kuvo_box::areas::{AddTry, Adding, Computer, SetupUpdate};
 use kuvo_box::boxes::Pairing;
 use kuvo_box::follow::{Follow, Followed};
 use kuvo_ui::{
-    ActiveTheme, Card, Icon, IconName, IconSize, ListHeader, ListRow, Notice, Segment, Segmented, StyledType, Tone as NoticeTone, TypeSize,
+    ActiveTheme, Card, Icon, IconName, IconSize, ListHeader, ListRow, Notice, StyledType, Tone as NoticeTone, TypeSize,
     button::{Button, ButtonSize},
     menu::Tooltip,
     small::spinner,
-    text_field::{TextField, TextFieldEvent},
+    text_field::TextField,
     theme::{radius, space},
 };
 
@@ -48,15 +47,8 @@ pub mod rental;
 mod setup_code;
 use manage::Sheet;
 
-/// How Add a Computer adds one: with a setup code (the default), or over SSH.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AddWay {
-    Code,
-    Ssh,
-}
-
 /// The widest the page's cards grow (Settings' width).
-const PAGE_WIDTH: f32 = 720.;
+pub(crate) const PAGE_WIDTH: f32 = 720.;
 
 /// What the page shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,8 +89,8 @@ pub enum ComputersEvent {
     ListerChanged,
     /// Update Now for this Mac's own Kuvo first (`now`, else once its work ends), by the installer
     /// this app carries.
-    /// Add a Machine on the box that lists your computers, at this address.
-    AddAt(Option<String>),
+    /// Add a Computer on the box that lists your computers.
+    Add,
     /// The box wiped this computer's last setup and offers to set Kuvo up here again: the app
     /// asks this computer's installer, which says so, and draws its offer.
     Reinstall,
@@ -122,7 +114,6 @@ enum Tone {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
-    Title { title: String, line: String, add: bool },
     Group(String),
     /// This computer's own Kuvo stopped, is being started, or couldn't start: what's said of it,
     /// with the one way on.
@@ -142,18 +133,6 @@ enum Item {
     /// on the computer that exports it.
     Ended { rental: String, banner: kuvo_box::plans::Banner, export: Option<kuvo_box::plans::Export>, here: bool },
     Note { key: String, words: String, busy: bool },
-    /// A computer joining now, over Add a Computer's two ways: its name and the step it's on,
-    /// opening its steps.
-    Joining { id: String, name: String, step: String, first: bool, last: bool },
-    /// Add a Computer's two ways, side by side: your own computer, or one from Kuvo (`from`: the
-    /// lowest price, where it's known).
-    Ways { from: Option<String> },
-    /// The address field; `can`: the box adds computers.
-    AddForm { can: bool },
-    /// The hosts the box suggests, those that go with what's typed.
-    Hosts(Vec<String>),
-    /// Cancel and Add Machine; `ready`: there's an address to add.
-    AddFoot { ready: bool, busy: bool },
     /// A try at adding, setting up again or uninstalling, as its box says it.
     Try(Box<AddTry>),
     End,
@@ -237,8 +216,7 @@ enum What {
     /// This box takes the release waiting for it now (its own row's `update-here`).
     UpdateHere,
     /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
-    /// Add a Machine, its address typed in: an older machine this box didn't set up over SSH
-    /// (`add`), to set it up from here.
+    /// Add a Computer: what a box from before offers for a machine it can't update (`add`).
     AddMachine,
     /// What the box that lists your computers offers for one whose Kuvo is older, where the box
     /// this window shows can't bring it up itself (`Workspace::update_offer`).
@@ -304,13 +282,10 @@ pub struct ComputersView {
     /// The window shows this Mac's own box (as `held_words` takes it).
     this_mac: bool,
     shown: Shown,
-    host: Entity<TextField>,
-    /// Adding computers, as the box says it: whether it does, its hosts, its tries.
+    /// Adding computers, as the box says it: whether it does, and what it tries with one.
     adding: Reading<Adding>,
     /// Something asked of the box about a try, under way.
     add_busy: Option<Task<()>>,
-    /// What the box last refused about adding, in its words.
-    add_problem: Option<String>,
     _adding_follow: Option<Follow<Followed<Adding>>>,
     /// Your setup as the box says it (`kuvo/setup`): who leads it. None while it isn't read, or
     /// from a box that doesn't say.
@@ -333,12 +308,9 @@ pub struct ComputersView {
     removed: Option<(String, String, Tone)>,
     /// The setup's one update, as the box said it with your computers.
     setup_update: Option<SetupUpdate>,
-    /// Add a Computer: your own computer was picked over a computer from Kuvo, so its form shows.
-    connecting: bool,
-    add_entry: Option<Entity<JoinSetup>>,
-    /// Add a Computer's way picked: a setup code or SSH.
-    add_way: AddWay,
-    /// Add a Computer with a setup code (`computers_setup_code.rs`).
+    /// Join Your Computers, in Add a Computer's place while it shows.
+    join: Option<Entity<JoinSetup>>,
+    /// Add a Computer's code (`computers_setup_code.rs`).
     setup_code: setup_code::Code,
     /// The sandbox whose page is shown: its key then, and its id, kept across the key it joins as.
     shown_sandbox: Option<(String, String)>,
@@ -367,19 +339,10 @@ impl EventEmitter<ComputersEvent> for ComputersView {}
 impl ComputersView {
     /// Add a Computer's form for joining this one, once it's open.
     pub fn join_form(&self) -> Option<&Entity<JoinSetup>> {
-        self.add_entry.as_ref()
+        self.join.as_ref()
     }
 
     pub fn new(client: BoxClient, live: bool, this_mac: bool, cx: &mut Context<Self>) -> ComputersView {
-        let host = cx.new(|cx| TextField::new(cx).placeholder("my-server or user@host"));
-        let typed = cx.subscribe(&host, |this: &mut ComputersView, _, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Submit(_) => this.add(cx),
-            TextFieldEvent::Cancel => cx.emit(ComputersEvent::Select(None)),
-            _ => {
-                this.add_problem = None;
-                this.rebuild(cx);
-            }
-        });
         let mut view = ComputersView {
             client,
             live,
@@ -399,10 +362,8 @@ impl ComputersView {
             this_kind: String::new(),
             this_mac,
             shown: Shown::This,
-            host,
             adding: Reading::NotYet,
             add_busy: None,
-            add_problem: None,
             _adding_follow: None,
             setup: None,
             _setup_read: None,
@@ -417,9 +378,7 @@ impl ComputersView {
             focus_rename: false,
             removed: None,
             setup_update: None,
-            connecting: false,
-            add_entry: None,
-            add_way: AddWay::Code,
+            join: None,
             setup_code: setup_code::Code::new(),
             shown_sandbox: None,
             portal: Default::default(),
@@ -427,7 +386,7 @@ impl ComputersView {
             account: None,
             plans: None,
             _tasks: Vec::new(),
-            _subscriptions: vec![typed],
+            _subscriptions: Vec::new(),
             items: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             stale: HashMap::new(),
@@ -455,7 +414,6 @@ impl ComputersView {
             }));
         } else {
             view.adding = reading(view.client.adding(), &Reading::NotYet);
-            view.fit_field(cx);
         }
         view.rebuild(cx);
         view
@@ -585,24 +543,6 @@ impl ComputersView {
         self.items.iter().filter_map(|item| if let Item::Try(tried) = item { Some((**tried).clone()) } else { None }).collect()
     }
 
-    /// What's typed for a machine's address.
-    pub fn typed_host(&self, cx: &App) -> String {
-        self.host.read(cx).text().to_owned()
-    }
-
-    /// Types `address` for a machine to add (a machine to set up over SSH once more, from the
-    /// update chip), left for you to add.
-    pub fn type_host(&mut self, address: &str, cx: &mut Context<Self>) {
-        self.host.update(cx, |host, cx| host.set_text(address, cx));
-        self.add_way = AddWay::Ssh;
-        if self.shown == Shown::Add {
-            self.add_entry = None;
-            self.connect_own(cx);
-        } else {
-            self.rebuild(cx);
-        }
-    }
-
     /// The box's tries may have changed (something was asked of it elsewhere): read again where
     /// they aren't followed.
     pub fn tries_changed(&mut self, cx: &mut Context<Self>) {
@@ -627,10 +567,7 @@ impl ComputersView {
             };
             let more = came(&adding) != came(&self.adding);
             self.adding = adding;
-            self.fit_field(cx);
-            if self.shown == Shown::Add {
-                self.open_setup_code(cx);
-            }
+            self.setup_code_step(cx);
             if more {
                 cx.emit(ComputersEvent::ReadAgain);
             }
@@ -638,49 +575,20 @@ impl ComputersView {
         }
     }
 
-    /// The address field as the box's word leaves it: taking typing only where the box adds
-    /// computers, and clear once what was typed is being added (refused, it stays to be mended).
-    /// Add a Computer: your own computer picked, so its form (and a joining one's steps) shows.
-    fn connect_own(&mut self, cx: &mut Context<Self>) {
-        self.connecting = true;
-        self.fit_field(cx);
-        self.open_setup_code(cx);
-        self.rebuild(cx);
-    }
-
-    fn fit_field(&mut self, cx: &mut Context<Self>) {
-        let Reading::Ready(adding) = &self.adding else { return };
-        let (can, typed) = (adding.can, self.host.read(cx).text().trim().to_owned());
-        let begun = !typed.is_empty() && adding.tries.iter().any(|tried| tried.kind == "add" && tried.under_way() && tried.destination == typed);
-        self.host.update(cx, |host, cx| {
-            host.set_disabled(!can, cx);
-            if begun {
-                host.set_text("", cx);
-            }
-        });
-    }
-
     /// Asks the box something about adding (off this thread in the app); a refusal is shown in
-    /// its words where it was asked (Add a Machine, a computer's page, your computers), and its
+    /// its words where it was asked (a computer's page, your computers), and its
     /// tries are read again where they aren't followed.
     fn ask_adding(&mut self, work: Work, cx: &mut Context<Self>) {
         if self.add_busy.is_some() {
             return;
         }
-        self.add_problem = None;
+        self.problem = None;
         let on = self.shown.clone();
-        if on != Shown::Add {
-            self.problem = None;
-        }
         let client = self.client.clone();
         let then = move |this: &mut ComputersView, done: kuvo_box::Result<()>, cx: &mut Context<ComputersView>| {
             this.add_busy = None;
             if let Err(error) = done {
-                if on == Shown::Add {
-                    this.add_problem = Some(said(&error));
-                } else {
-                    this.problem = Some((on, said(&error)));
-                }
+                this.problem = Some((on, said(&error)));
             }
             if this._adding_follow.is_none() {
                 this.read_adding(cx);
@@ -696,19 +604,6 @@ impl ComputersView {
             this.update(cx, |this, cx| then(this, done, cx)).ok();
         }));
         self.rebuild(cx);
-    }
-
-    /// Asks the box to add the machine at the address typed. Whether it's an address is the box's to say.
-    fn add(&mut self, cx: &mut Context<Self>) {
-        let destination = self.host.read(cx).text().trim().to_owned();
-        if destination.is_empty() {
-            return;
-        }
-        self.add_to(destination, cx);
-    }
-
-    fn add_to(&mut self, destination: String, cx: &mut Context<Self>) {
-        self.ask_adding(Box::new(move |client| client.add_computer(&destination).map(|_| ())), cx);
     }
 
     fn answer(&mut self, id: String, at: u64, answer: String, cx: &mut Context<Self>) {
@@ -760,78 +655,11 @@ impl ComputersView {
         }
     }
 
-    /// Add a Computer: what one is; the box's tries at adding one, those under way first; the
-    /// address to give, with the hosts the box suggests, unless one is being added now; and renting
-    /// a sandbox instead, where the box holds the account.
-    fn add_items(&self, cx: &App) -> Vec<Item> {
-        let this = &self.this_box;
-        let mut items = vec![Item::Title { title: "Add a Computer".into(), line: format!("Add a Mac, Windows or Linux computer with a setup code or over SSH. Its sessions, bots and agents run there, and show here beside {this}’s."), add: false }];
-        let adding = match &self.adding {
-            Reading::NotYet => {
-                items.push(Item::Note { key: "add-loading".into(), words: format!("Asking {this}…"), busy: true });
-                items.push(Item::End);
-                return items;
-            }
-            Reading::Failed(why) => {
-                items.push(Item::Notice { key: "add-failed".into(), tone: Tone::Attention, title: format!("{this} couldn’t be asked about adding computers"), words: why.clone() , action: None });
-                items.push(Item::End);
-                return items;
-            }
-            Reading::Ready(adding) => adding,
-        };
-        let tries: Vec<&AddTry> = adding.tries.iter().filter(|tried| tried.kind == "add").collect();
-        // First the two ways, where the box can also rent one: a computer joining shows over both,
-        // so it's never hidden; picking your own brings its form (and a joining one's steps).
-        let account = self.account.as_ref().map(|account| account.read(cx)).filter(|account| account.supported);
-        if let Some(account) = account.filter(|_| !self.connecting) {
-            items[0] = Item::Title { title: "Add a Computer".into(), line: format!("Run sessions and bots on another computer. Everything it does shows up here, beside {this}’s."), add: false };
-            let joining: Vec<&&AddTry> = tries.iter().filter(|tried| tried.under_way()).collect();
-            if !joining.is_empty() {
-                items.push(Item::Group("Joining".into()));
-            }
-            let total = joining.len();
-            items.extend(joining.into_iter().enumerate().map(|(at, tried)| {
-                let step = tried.steps.iter().find(|step| step.state == "now").map(|step| step.title.clone()).unwrap_or_else(|| tried.title.clone());
-                let name = if tried.name.is_empty() { tried.destination.clone() } else { tried.name.clone() };
-                Item::Joining { id: tried.id.clone(), name, step, first: at == 0, last: at + 1 == total }
-            }));
-            items.push(Item::Ways { from: account.from_price() });
-            items.push(Item::End);
-            return items;
-        }
-        items.extend(tries.iter().filter(|tried| tried.under_way()).map(|tried| Item::Try(Box::new((*tried).clone()))));
-        // One at a time on this page: while one is being added, its steps are the page.
-        if !tries.iter().any(|tried| tried.under_way()) {
-            // How the last ones ended, first: what you were waiting for, then the form for another.
-            items.extend(tries.iter().filter(|tried| !tried.under_way()).map(|tried| Item::Try(Box::new((*tried).clone()))));
-            items.push(Item::AddForm { can: adding.can });
-            if let Some(why) = adding.why.as_ref().filter(|_| !adding.can) {
-                items.push(Item::Notice { key: "add-cannot".into(), tone: Tone::Info, title: format!("Computers aren’t added from {this}"), words: why.clone() , action: None });
-            } else if self.add_way == AddWay::Ssh {
-                let typed = self.host.read(cx).text().trim().to_lowercase();
-                let hosts: Vec<String> = adding.hosts.iter().filter(|host| host.to_lowercase() != typed && host.to_lowercase().contains(&typed)).take(6).cloned().collect();
-                if !hosts.is_empty() {
-                    items.push(Item::Hosts(hosts));
-                }
-            }
-            if let Some(problem) = self.add_problem.as_ref().filter(|_| self.add_way == AddWay::Ssh) {
-                items.push(Item::Notice { key: "add-problem".into(), tone: Tone::Attention, title: "That can’t be added".into(), words: problem.clone() , action: None });
-            }
-            items.push(Item::AddFoot { ready: adding.can && !self.host.read(cx).text().trim().is_empty(), busy: self.add_busy.is_some() });
-        } else if let Some(problem) = &self.add_problem {
-            items.push(Item::Notice { key: "add-problem".into(), tone: Tone::Attention, title: "That couldn’t be done".into(), words: problem.clone() , action: None });
-        }
-        items.push(Item::End);
-        items
-    }
-
     pub fn show(&mut self, key: Option<&str>, cx: &mut Context<Self>) {
         let shown = Shown::from_key(key);
         if self.shown != shown {
-            self.add_problem = None;
             if shown == Shown::Add && self._adding_follow.is_none() {
                 self.adding = reading(self.client.adding(), &self.adding);
-                self.fit_field(cx);
             }
             if let (Shown::Plans(changing), Some(plans)) = (&shown, &self.plans) {
                 let changing = changing.clone();
@@ -842,35 +670,24 @@ impl ComputersView {
                 self.read_stale(cx);
             }
             self.shown = shown;
-            self.connecting = false;
-            self.add_entry = None;
+            self.join = None;
             self.confirm = None;
             self.sheet = None;
             self.sheet_problem = None;
             self.renaming = None;
             if self.shown == Shown::Add {
-                if self.add_way == AddWay::Ssh {
-                    self.connect_own(cx);
-                } else {
-                    let entry = cx.new(|cx| JoinSetup::settings(self.client.clone(), self.live, cx));
-                    cx.subscribe(&entry, |this, _, event, cx| match event {
-                        JoinEvent::AddAnother => {
-                            this.add_entry = None;
-                            this.restart_finished_setup_code();
-                            this.open_setup_code(cx);
-                            this.rebuild(cx);
-                        }
-                        JoinEvent::ShowComputers => {
-                            cx.emit(ComputersEvent::ReadAgain);
-                            cx.emit(ComputersEvent::Select(None));
-                        }
-                        JoinEvent::Back => {}
-                    }).detach();
-                    self.add_entry = Some(entry);
-                }
+                let join = cx.new(|cx| JoinSetup::settings(self.client.clone(), self.live, cx));
+                cx.observe(&join, |this, _, cx| this.setup_code_step(cx)).detach();
+                cx.subscribe(&join, |_, _, event, cx| {
+                    if matches!(event, JoinEvent::ShowComputers) {
+                        cx.emit(ComputersEvent::ReadAgain);
+                        cx.emit(ComputersEvent::Select(None));
+                    }
+                })
+                .detach();
+                self.join = Some(join);
+                self.open_setup_code(cx);
             } else {
-                // Only an explicit SSH shortcut skips the two choices on the next visit.
-                self.add_way = AddWay::Code;
                 self.close_setup_code();
             }
             // (What the box said of a removal is said once, on this computer's Overview.)
@@ -940,11 +757,10 @@ impl ComputersView {
         if self.now != Some(now) {
             self.now = Some(now);
             if !self.live && self.shown == Shown::Add {
-                if let Some(entry) = &self.add_entry {
-                    entry.update(cx, |form, cx| form.tick(cx));
-                } else {
-                    self.poll_setup_request(cx);
+                if let Some(join) = self.join.clone() {
+                    join.update(cx, |join, cx| join.tick(cx));
                 }
+                self.setup_code_step(cx);
             }
             self.rebuild(cx);
         }
@@ -959,7 +775,7 @@ impl ComputersView {
     pub fn set_computers(&mut self, computers: Reading<Vec<Computer>>, cx: &mut Context<Self>) {
         if self.computers != computers {
             self.computers = computers;
-            self.note_setup_code_joined();
+            self.note_setup_code_joined(cx);
             // (Who leads your setup changes with who's in it: read again with the list.)
             self.read_setup(cx);
             self.read_stale(cx);
@@ -1123,8 +939,7 @@ impl ComputersView {
                 Some(computer) => self.page_items(computer),
                 None => self.missing_items(),
             },
-            Shown::Add => self.add_items(cx),
-            Shown::Plans(_) => Vec::new(),
+            Shown::Add | Shown::Plans(_) => Vec::new(),
         };
         if let (Some(pairing), Shown::This) = (&self.pairing, &self.shown) {
             items.insert(1.min(items.len()), pairing.clone());
@@ -1408,12 +1223,10 @@ impl ComputersView {
             return self.rebuild(cx);
         }
         if act.what == What::AddMachine {
-            let Some(UpdateDoes::AddMachine { address }) = act.does else { return };
-            self.type_host(&address.unwrap_or_default(), cx);
             return cx.emit(ComputersEvent::Select(Some("add".into())));
         }
-        if act.what == What::Offer && let Some(UpdateDoes::AddMachine { address }) = &act.does {
-            return cx.emit(ComputersEvent::AddAt(address.clone()));
+        if act.what == What::Offer && matches!(act.does, Some(UpdateDoes::AddMachine)) {
+            return cx.emit(ComputersEvent::Add);
         }
         let row = act.what.row();
         let busy = (act.key.clone(), row);
@@ -1459,7 +1272,7 @@ impl ComputersView {
                     Some(UpdateDoes::Update(key)) => ("Updating…", Box::new(move |_: &BoxClient| lister.update_computer(&key).map(|_| ()))),
                     Some(UpdateDoes::Here) => ("Updating…", Box::new(move |_: &BoxClient| lister.update_here())),
                     // (Asked first, then what only this app does.)
-                    Some(UpdateDoes::AddMachine { .. }) => return,
+                    Some(UpdateDoes::AddMachine) => return,
                     None => return,
                 }
             }
@@ -1534,11 +1347,10 @@ impl ComputersView {
                         "update" => What::Update,
                         _ => return None,
                     };
-                    let does = (what == What::AddMachine).then(|| UpdateDoes::AddMachine { address: action.address.clone() });
                     Some(NoticeAction {
                         row: what.row(),
                         label: if action.confirm.is_some() { format!("{}…", action.label) } else { action.label.clone() },
-                        act: as_offered(&action.why, || Manage { what, key: computer.key.clone(), confirm: action.confirm.clone(), does }),
+                        act: as_offered(&action.why, || Manage { what, key: computer.key.clone(), confirm: action.confirm.clone(), does: None }),
                         busy: busy(what.row()),
                     })
                 });
@@ -1548,7 +1360,7 @@ impl ComputersView {
             let tone = if offer.updating { Tone::Busy } else if offer.attention { Tone::Attention } else { Tone::Waiting };
             // (It stands for the row of Manage's that does the same: not drawn there too.)
             let row = match &offer.does {
-                Some(UpdateDoes::AddMachine { .. }) => What::AddMachine.row(),
+                Some(UpdateDoes::AddMachine) => What::AddMachine.row(),
                 Some(UpdateDoes::Update(_)) => What::Update.row(),
                 Some(UpdateDoes::Here) => What::UpdateHere.row(),
                 _ => What::Offer.row(),
@@ -1627,16 +1439,6 @@ impl ComputersView {
         let first = !previous.is_some_and(continues);
         let last = !self.items.get(ix + 1).is_some_and(continues);
         match item {
-            Item::Title { title, line, add } => div()
-                .debug_selector(|| "computers-title".into())
-                .pt(space::S8)
-                .pb(space::S2)
-                .flex()
-                .items_center()
-                .gap(space::S4)
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S1).child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child(title)).child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(line)))
-                .when(add, |d| d.child(div().flex_none().child(Button::new("computers-add", "Add a Computer…").icon(IconName::Plus).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Select(Some("add".into()))))))))
-                .into_any_element(),
             Item::Group(label) => ListHeader::new(("computers-group", ix), label).selector(format!("computers-group-{ix}")).into_any_element(),
             Item::Stopped { stands, title, words } => {
                 let mark: AnyElement = match stands {
@@ -1726,57 +1528,6 @@ impl ComputersView {
                 };
                 div().pt(space::S4).child(drawn).into_any_element()
             }
-            Item::Joining { id, name, step, first, last } => ListRow::new(SharedString::from(format!("add-joining-{id}")), name)
-                .selector(format!("add-joining-{id}"))
-                .in_card(first, last)
-                .start_slot(div().flex().items_center().justify_center().size(px(20.)).child(spinner(SharedString::from(format!("add-joining-{id}-spin")), IconSize::Nav, c.text_muted)))
-                .description(step)
-                .opens(cx.listener(|this, _, _, cx| this.connect_own(cx)))
-                .into_any_element(),
-            Item::Ways { from } => {
-                let here = self.this_box.clone();
-                let way = |id: &'static str, title: &'static str, line: String, points: Vec<String>, button: Button, raised: bool, cx: &App| {
-                    div().min_w_0().flex().flex_col().child(
-                        Card::new()
-                            .when(raised, |card| card.raised())
-                            .fills()
-                            .selector(id)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(space::S1)
-                                    .child(div().text_ui(TypeSize::Body).medium().text_color(cx.theme().colors.text).child(title))
-                                    .child(div().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(line)),
-                            )
-                            .child(div().flex().flex_col().gap(space::S2).children(points.into_iter().map(|words| kuvo_ui::small::point(words, false, cx))))
-                            .child(div().debug_selector(move || format!("{id}-go")).child(button.size(ButtonSize::Medium).full_width())),
-                    )
-                };
-                let own = way(
-                    "add-own",
-                    "Your own computer",
-                    "Connect a Mac, Linux or Windows computer you already have.".into(),
-                    vec!["Free, always".into(), "Connect with a setup code or SSH".into(), "A Mac mini, a desktop or a server".into()],
-                    Button::new("add-own-go", "Connect Your Computer").outlined().opens().on_click(cx.listener(|this, _, _, cx| this.connect_own(cx))),
-                    false,
-                    cx,
-                );
-                let ready = match from {
-                    Some(from) => format!("Ready in about a minute, from {from}"),
-                    None => "Ready in about a minute".into(),
-                };
-                let rented = way(
-                    "add-kuvo",
-                    "A computer from Kuvo",
-                    format!("Bots keep working while {here} sleeps, and heavy work runs off it."),
-                    vec!["Bots that never stop".into(), "A full Linux computer with the whole web".into(), ready],
-                    Button::new("add-kuvo-go", "See Plans").accent().opens().on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Select(Some("plans".into()))))),
-                    true,
-                    cx,
-                );
-                div().pt(space::S4).grid().grid_cols(2).gap(space::S4).child(own).child(rented).into_any_element()
-            }
             Item::Plan { title, words, change } => ListRow::new("sandbox-plan", title)
                 .selector("sandbox-plan")
                 .wrap_title()
@@ -1789,38 +1540,6 @@ impl ComputersView {
             Item::Ended { rental, banner, export, here } => self.ended_card(rental, banner, export, here, first, cx),
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
-            // (Its area reads the list again.)
-
-            Item::AddForm { .. } => self.add_form(cx),
-            Item::Hosts(hosts) => div()
-                .debug_selector(|| "add-hosts".into())
-                .pt(space::S3)
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(space::S2)
-                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("From your SSH config"))
-                .children(hosts.into_iter().map(|host| {
-                    let picked = host.clone();
-                    let selector = format!("add-host-{host}");
-                    div().debug_selector(move || selector).child(Button::new(SharedString::from(format!("add-host-{host}")), host).size(ButtonSize::Small).pill().on_click(cx.listener(move |this, _, _, cx| {
-                        this.host.update(cx, |field, cx| field.set_text(picked.clone(), cx));
-                        this.add_problem = None;
-                        this.rebuild(cx);
-                    })))
-                }))
-                .into_any_element(),
-            Item::AddFoot { ready, busy } => div()
-                .pt(space::S5)
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(space::S3)
-                .child(Button::new("add-cancel", if self.setup_code.joined() { "Done" } else { "Cancel" }).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Select(None)))))
-                .when(self.add_way == AddWay::Ssh, |d| {
-                    d.child(div().debug_selector(|| "add-machine".into()).child(Button::new("add-machine", "Add Computer").primary().disabled(!ready || busy).loading(busy).on_click(cx.listener(|this, _, _, cx| this.add(cx)))))
-                })
-                .into_any_element(),
             Item::Try(tried) => self.try_card(&tried, cx),
             Item::End => div().h(space::S10).into_any_element(),
         }
@@ -1982,41 +1701,6 @@ impl ComputersView {
             .into_any_element()
     }
 
-    fn add_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let ways = Segmented::new("add-way")
-            .segment(Segment::new("With a setup code").id("add-way-code").selected(self.add_way == AddWay::Code).on_click(cx.listener(|this, _, _, cx| this.show_add_way(AddWay::Code, cx))))
-            .segment(Segment::new("SSH host").id("add-way-ssh").selected(self.add_way == AddWay::Ssh).on_click(cx.listener(|this, _, _, cx| this.show_add_way(AddWay::Ssh, cx))));
-        let body: AnyElement = match self.add_way {
-            AddWay::Ssh => div()
-                .debug_selector(|| "add-form".into())
-                .flex()
-                .flex_col()
-                .gap(space::S2)
-                .child(
-                    Card::new().child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S3)
-                            .child(Icon::new(IconName::Terminal).color(c.icon))
-                            .child(div().flex_none().text_ui(TypeSize::Body).text_color(c.text).child("SSH host"))
-                            .child(div().flex_1().min_w_0().child(self.host.clone())),
-                    ),
-                )
-                .into_any_element(),
-            AddWay::Code => self.setup_code_view(cx),
-        };
-        div()
-            .debug_selector(|| "add-ways".into())
-            .pt(space::S4)
-            .flex()
-            .flex_col()
-            .gap(space::S4)
-            .child(ways)
-            .child(body)
-            .into_any_element()
-    }
 }
 
 /// A computer's system, as its box says it (`systemType`): `mac`, `linux`, `windows`; from a box
@@ -2239,8 +1923,12 @@ pub(crate) fn dot_words(computer: &Computer) -> String {
 impl Render for ComputersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
-        if let Some(entry) = &self.add_entry {
-            return div().id("computers-page").debug_selector(|| "add-machine-page".into()).relative().size_full().bg(c.sidebar).child(entry.clone());
+        if self.shown == Shown::Add {
+            let page = match self.join.clone().filter(|join| join.read(cx).shown()) {
+                Some(join) => join.into_any_element(),
+                None => self.add_page(cx),
+            };
+            return div().id("computers-page").debug_selector(|| "add-machine-page".into()).relative().size_full().bg(c.sidebar).child(page);
         }
         if let (Shown::Plans(_), Some(plans)) = (&self.shown, &self.plans) {
             return div().id("computers-page").debug_selector(|| "plans-shown".into()).relative().size_full().bg(c.sidebar).child(plans.clone());
@@ -2279,19 +1967,15 @@ impl Render for ComputersView {
             let over: Vec<AnyElement> = confirm.into_iter().chain(self.sheet_view(window, cx)).collect();
             return div().id("computers-over").when(!over.is_empty(), |d| d.absolute().inset_0()).children(over);
         }
-        let loading = self.items.iter().all(|item| matches!(item, Item::Title { .. } | Item::End | Item::Note { busy: true, .. }))
+        let loading = self.items.iter().all(|item| matches!(item, Item::End | Item::Note { busy: true, .. }))
             .then(|| self.items.iter().find_map(|item| match item { Item::Note { words, busy: true, .. } => Some(words.clone()), _ => None })).flatten();
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("computers-loading", words)).into_any_element(),
             None => list(self.list.clone(), cx.processor(|this, ix, _, cx| this.item(ix, cx))).size_full().into_any_element(),
         };
-        let selector = match self.shown {
-            Shown::Add => "add-machine-page",
-            _ => "computer-page",
-        };
         div()
             .id("computers-page")
-            .debug_selector(move || selector.into())
+            .debug_selector(|| "computer-page".into())
             .relative()
             .size_full()
             .bg(c.sidebar)

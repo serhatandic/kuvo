@@ -97,7 +97,12 @@ fn section(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, name: &str
     let id = name.to_lowercase().replace(' ', "-");
     if let Some(topic) = kuvo::settings::layout::SHARED.iter().find(|(_, shared)| *shared == id).map(|(topic, _)| *topic).or_else(|| kuvo::settings::layout::topic_of(&id)) {
         let view = side(workspace, cx, Side::Yours);
-        click(cx, &format!("setting-{topic}"));
+        let topic_row = format!("setting-{topic}");
+        // (Your subagents are a page behind Sessions' row.)
+        click(cx, if topic == "subagents" { "setting-agents" } else { &topic_row });
+        if topic == "subagents" {
+            click(cx, "row-subagents");
+        }
         return view;
     }
     let view = side(workspace, cx, Side::Computer);
@@ -177,7 +182,7 @@ fn bodies(stand_in: &StandIn, method: &str, route: &str) -> Vec<serde_json::Valu
 /// in the app yet".
 #[gpui::test]
 fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-settings");
     assert!(shown(cx, "settings-search") && shown(cx, "row-editor"), "General first");
@@ -194,15 +199,16 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
     assert!(shown(cx, "settings-tabs") && shown(cx, "row-storage"), "its Overview");
     assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Overview"));
     // Only the tab on screen asks the box anything.
-    assert!(stand_in.seen_at("GET", "kuvo/settings/tabs/permissions").is_empty());
-    for (tab, row) in [("advanced", "row-logs-folder"), ("permissions", "row-default-mode")] {
+    assert!(stand_in.seen_at("GET", "kuvo/settings/tabs/projects").is_empty());
+    for (tab, row) in [("advanced", "row-logs-folder"), ("projects", "row-starts-from")] {
         click(cx, &format!("settings-tab-{tab}"));
         assert!(shown(cx, row), "{tab} shows {row}");
     }
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Permissions"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Projects"));
     // Archived sessions are the sessions list's filter, skills Marketplace's; the browser's
-    // choices are General's, and its accounts are with every other computer's.
-    for gone in ["archived", "skills", "clock", "browser", "accounts"] {
+    // choices are General's, its accounts are with every other computer's, and what agents may do
+    // is one page for all of them.
+    for gone in ["archived", "skills", "clock", "browser", "accounts", "permissions"] {
         assert!(!shown(cx, &format!("settings-tab-{gone}")), "no {gone} tab");
     }
     // Back goes to the tab before; the Settings button keeps where it was.
@@ -230,7 +236,7 @@ fn settings_comes_back_as_it_was_left_after_another_area(cx: &mut TestAppContext
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     assert!(shown(cx, "row-starts-from"), "its Projects, as it was left");
     // A topic, then the computer again: the tab last open there, not its first.
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     click(cx, "settings-computer-here");
     assert!(shown(cx, "row-starts-from"), "its last tab");
     // Another computer opens at the tab open here.
@@ -321,14 +327,14 @@ fn the_picker_shows_another_computers_settings_and_leaves_the_window(cx: &mut Te
 fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Permissions");
+    section(&workspace, cx, "advanced");
     pick(&workspace, cx, "studio-mini");
     // Nothing was ever read from it: the box's quiet empty state, with Try Again (#994).
-    assert!(shown(cx, "settings-unreached") && shown(cx, "settings-unreached-retry") && !shown(cx, "row-default-mode"));
+    assert!(shown(cx, "settings-unreached") && shown(cx, "settings-unreached-retry") && !shown(cx, "row-logs-folder"));
     assert_eq!(title(&workspace, cx).as_deref(), Some("studio-mini"));
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.stale_line()).map(|(words, _)| words).as_deref(), Some("Can’t reach studio-mini yet"));
-    assert!(!shown(cx, "settings-tabs") && !shown(cx, "row-default-mode"), "none of its tabs are listed");
+    assert!(!shown(cx, "settings-tabs") && !shown(cx, "row-logs-folder"), "none of its tabs are listed");
     // Try Again asks the window's box to reach it again: Refreshing… while it's being reached,
     // never "tried" before that's over.
     click(cx, "settings-unreached-retry");
@@ -358,7 +364,7 @@ fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut Te
 fn the_rails_accounts_and_usage_are_the_windows_computers_whichever_settings_shows(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Permissions");
+    section(&workspace, cx, "advanced");
     pick(&workspace, cx, "studio-mini");
     assert!(shown(cx, "settings-unreached"));
     click(cx, "rail-sessions");
@@ -402,14 +408,14 @@ fn sections_that_couldnt_be_read_say_so_and_are_asked_for_again(cx: &mut TestApp
     assert!(shown(cx, "note-sections") && !shown(cx, "settings-sections-problem"), "said once, by the page");
     // Where the page has nothing of it to say, the sidebar's foot does, whole in any window.
     cx.simulate_resize(size(px(1280.), px(600.)));
-    click(cx, "setting-shortcuts");
+    click(cx, "setting-notifications");
     let foot = bounds(cx, "settings-sections-problem").expect("said at the sidebar's foot");
     assert!(foot.bottom() <= px(600.), "{foot:?}");
     stand_in.settings_readable(true);
     click(cx, "settings-sections-problem-retry");
     assert!(!shown(cx, "settings-sections-problem"));
     side(&workspace, cx, Side::Computer);
-    assert!(shown(cx, "settings-tab-permissions") && !shown(cx, "note-sections"));
+    assert!(shown(cx, "settings-tab-advanced") && !shown(cx, "note-sections"));
 }
 
 #[gpui::test]
@@ -467,7 +473,8 @@ fn a_row_naming_a_section_its_computer_doesnt_show_is_no_link(cx: &mut TestAppCo
         let tomorrow = if key.is_empty() { "storage" } else { "advanced" };
         assert_eq!(lands(cx, "tomorrow"), format!("box/{key}/{tomorrow}"), "{name}");
         assert_eq!(shown(cx, "row-from-tomorrow"), !key.is_empty(), "{name}: opened where it's drawn");
-        assert_eq!(lands(cx, "permissions"), format!("box/{key}/permissions"), "{name}");
+        assert_eq!(lands(cx, "permissions"), "yours/permissions", "{name}: one page for all of them");
+        pick(&workspace, cx, name);
     }
 }
 
@@ -480,8 +487,8 @@ fn a_place_naming_a_section_goes_by_its_own_computer_and_never_falls_to_advanced
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     for (each, tab) in [(&stand_in, "storage"), (&devbox, "projects")] {
         each.add_settings_section(
-            json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": tab }),
-            json!({ "id": "conversations", "title": "Conversations", "groups": [{ "id": "g", "rows": [{ "id": "kept", "title": "Kept", "kind": "status", "value": "Yes" }] }] }),
+            json!({ "id": "worktrees", "title": "Worktrees", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": tab }),
+            json!({ "id": "worktrees", "title": "Worktrees", "groups": [{ "id": "g", "rows": [{ "id": "kept", "title": "Kept", "kind": "status", "value": "Yes" }] }] }),
         );
     }
     let (workspace, cx) = open(cx, stand_in);
@@ -491,8 +498,8 @@ fn a_place_naming_a_section_goes_by_its_own_computer_and_never_falls_to_advanced
     pick(&workspace, cx, "devbox");
     pick(&workspace, cx, "This Mac");
     for (named, opens) in [
-        ("box/key_devbox/conversations", "box/key_devbox/projects"),
-        ("box//conversations", "box//storage"),
+        ("box/key_devbox/worktrees", "box/key_devbox/projects"),
+        ("box//worktrees", "box//storage"),
         ("box/key_devbox/retired", "box/key_devbox/overview"),
         ("box//retired", "box//overview"),
         ("box/key_devbox/archived", "box/key_devbox/overview"),
@@ -553,14 +560,14 @@ fn a_result_in_a_section_its_computer_doesnt_list_is_left_out_and_the_rest_open_
     let page = |id: &str, row: &str| json!({ "id": id, "title": id, "groups": [{ "id": "g", "rows": [{ "id": row, "title": "Zephyr", "kind": "status", "value": "Yes" }] }] });
     for (each, tab) in [(&stand_in, "storage"), (&devbox, "projects")] {
         each.add_settings_section(json!({ "id": "tomorrow", "title": "Tomorrow", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "tomorrow" }), page("tomorrow", "from-tomorrow"));
-        each.add_settings_section(json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": tab }), page("conversations", "kept"));
+        each.add_settings_section(json!({ "id": "worktrees", "title": "Worktrees", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": tab }), page("worktrees", "kept"));
     }
     let (workspace, cx) = open_client(cx, BoxClient::new(StaleSearch { at: stand_in, behind: false }));
     your_settings(&workspace, cx);
     let view = settings(&workspace, cx);
     for (result, place, row) in [
-        ("found-key_devbox-conversations-kept", "box/key_devbox/projects", "row-kept"),
-        ("found-here-conversations-kept", "box//storage", "row-kept"),
+        ("found-key_devbox-worktrees-kept", "box/key_devbox/projects", "row-kept"),
+        ("found-here-worktrees-kept", "box//storage", "row-kept"),
         ("found-here-tomorrow-from-tomorrow", "box//advanced", "row-from-tomorrow"),
     ] {
         click(cx, "settings-search");
@@ -582,29 +589,11 @@ fn every_section_a_box_has_is_placed_on_purpose() {
     for section in kuvo_protocol::settings_pages::sections::SECTIONS {
         let off_tabs = ELSEWHERE.contains(&section.id) || SHARED.iter().any(|(_, shared)| *shared == section.id);
         // Computers still serve these on tabs for older apps. Here they
-        // live on Notifications and the shared Vault and Accounts topics.
-        let tab = if matches!(section.id, "usage" | "vault" | "accounts") { None } else { section.tab };
+        // live on Notifications, a session's Activity card and the shared Vault and Accounts topics.
+        let tab = if matches!(section.id, "usage" | "vault" | "accounts" | "conversations") { None } else { section.tab };
         assert_eq!(tab_for(section.id, &[]).map(|tab| tab.id), tab, "{}", section.id);
         assert_eq!(off_tabs, tab.is_none(), "{} is on a tab, or placed off them", section.id);
     }
-}
-
-/// Permissions' first row is where new sessions' mode is changed, of the modes it can start in here
-/// (Full Access once it's confirmed in a conversation), and there's no row of its own for Full
-/// Access (#5210).
-#[gpui::test]
-fn new_sessions_mode_is_changed_on_permissions_first_row(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Permissions");
-    assert!(!shown(cx, "row-full-access"));
-    assert!(shown(cx, "row-default-mode-segment-1") && !shown(cx, "row-default-mode-segment-2"));
-    click(cx, "row-default-mode-segment-1");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/permissions");
-    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("default-mode"), json!("acceptEdits")));
-    assert!(!shown(cx, "settings-problem"));
-    section(&workspace, cx, "new-sessions");
-    assert!(!shown(cx, "row-default-mode"));
 }
 
 #[gpui::test]
@@ -612,7 +601,7 @@ fn settings_model_rows_open_the_shared_picker_without_nested_controls(cx: &mut T
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in);
     section(&workspace, cx, "new-sessions");
-    for row in ["new-model", "title-model", "subagent-model", "suggestion-model"] {
+    for row in ["new-model", "subagent-model", "suggestion-model"] {
         click(cx, &format!("row-{row}-menu"));
         assert!(shown(cx, "model-picker") && shown(cx, "model-rail-openai"), "{row}");
         assert!(!shown(cx, "row-agent-menu") && !shown(cx, "model-picker-bar"));
@@ -714,7 +703,7 @@ fn every_kind_of_row_is_drawn_from_the_boxs_description(cx: &mut TestAppContext)
     click(cx, "row-docs");
     assert_eq!(cx.opened_url().as_deref(), Some("https://www.kuvo.run/code/docs/settings/?utm_source=kuvo&utm_medium=app&utm_content=settings"));
     click(cx, "row-rules");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Permissions"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Permissions"));
 }
 
 
@@ -726,8 +715,8 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
-    // On This Mac's Permissions: what's elsewhere is found as well.
-    section(&workspace, cx, "Permissions");
+    // On This Mac's Advanced: what's elsewhere is found as well.
+    section(&workspace, cx, "advanced");
     click(cx, "settings-search");
     cx.simulate_input("recent kuvo");
     park(cx);
@@ -739,7 +728,7 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     }
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Advanced".to_owned(), "devbox › Advanced".to_owned()]);
     assert!(shown(cx, "found-here-advanced-logs-folder") && shown(cx, "found-key_devbox-advanced-logs-folder"));
-    assert!(!shown(cx, "row-default-mode") && !shown(cx, "settings-tabs"), "the page open gives way to the results");
+    assert!(!shown(cx, "row-logs-folder") && !shown(cx, "settings-tabs"), "the page open gives way to the results");
     // Away, and on an older Kuvo: asked nothing, and each says so.
     for (key, name) in [("key_studio", "studio-mini"), ("key_old", "old-mini")] {
         assert!(shown(cx, &format!("search-no-answer-{key}")), "{name}");
@@ -751,26 +740,29 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     park(cx);
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["General".to_owned()]);
     assert!(shown(cx, "found-here-browser-search-engine") && !shown(cx, "found-key_devbox-browser-search-engine"));
-    assert!(shown(cx, "found-here-browser-browser"), "the section, by the words its box gave it");
     // Your own topics are found here, each under its own name, before the computers.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("dark");
     park(cx);
-    assert_eq!(view.read_with(cx, |view, _| view.found_groups()).first().map(String::as_str), Some("Appearance"));
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()).first().map(String::as_str), Some("General"));
     assert!(shown(cx, "found-row-theme"));
-    // A computer that couldn't answer says so; the others still show what they found.
-    devbox.settings_readable(false);
+    // Full Access is a choice under Permissions alone, found once; what each system allows (Full
+    // Disk Access) is said on its computer's Overview.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("full access");
     park(cx);
-    // Full Access is a choice under Permissions alone; what macOS allows (Full Disk Access) is said
-    // on Overview.
-    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Overview".to_owned(), "This Mac › Permissions".to_owned()]);
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["Permissions".to_owned(), "This Mac › Overview".to_owned(), "devbox › Overview".to_owned()]);
+    // A computer that couldn't answer says so; the others still show what they found.
+    devbox.settings_readable(false);
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("recent kuvo");
+    park(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Advanced".to_owned()]);
     assert!(shown(cx, "search-no-answer-key_devbox"));
     devbox.settings_readable(true);
     click(cx, "search-no-answer-key_devbox-action");
     assert!(!shown(cx, "search-no-answer-key_devbox"));
-    assert!(view.read_with(cx, |view, _| view.found_groups()).contains(&"devbox › Permissions".to_owned()));
+    assert!(view.read_with(cx, |view, _| view.found_groups()).contains(&"devbox › Advanced".to_owned()));
     // Nothing anywhere says so.
     click(cx, "settings-search");
     cx.simulate_keystrokes("cmd-a backspace");
@@ -780,7 +772,7 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     // Escape clears it: the page open again.
     cx.simulate_keystrokes("escape");
     park(cx);
-    assert!(shown(cx, "row-default-mode") && !shown(cx, "settings-nothing-found"));
+    assert!(shown(cx, "settings-tabs") && !shown(cx, "settings-nothing-found"));
 }
 
 /// Your computers changing while a search shows: one reached since is asked, and what the others
@@ -805,7 +797,7 @@ fn a_computer_reached_during_a_search_is_asked_and_the_others_arent_again(cx: &m
     // devbox still connecting as the search starts: not asked, and said so.
     view.update(cx, |view, cx| view.set_computers(with(&|computer| computer.reach = "connecting".into()), cx));
     click(cx, "settings-search");
-    cx.simulate_input("full access");
+    cx.simulate_input("recent kuvo");
     park(cx);
     assert!(shown(cx, "search-no-answer-key_devbox"));
     assert_eq!(asked(&devbox), 0);
@@ -813,7 +805,7 @@ fn a_computer_reached_during_a_search_is_asked_and_the_others_arent_again(cx: &m
     view.update(cx, |view, cx| view.set_computers(with(&|computer| computer.reach = "connected".into()), cx));
     park(cx);
     assert_eq!(asked(&devbox), 1);
-    assert!(shown(cx, "found-key_devbox-permissions-permissions") && !shown(cx, "search-no-answer-key_devbox"));
+    assert!(shown(cx, "found-key_devbox-advanced-logs-folder") && !shown(cx, "search-no-answer-key_devbox"));
     // Asked and not answering: what's at work there changing asks nobody again.
     devbox.settings_readable(false);
     cx.simulate_input(" ask");
@@ -854,7 +846,7 @@ fn a_result_opens_its_page_at_its_row_on_its_computer(cx: &mut TestAppContext) {
     cx.simulate_input("dark");
     park(cx);
     click(cx, "found-row-theme");
-    assert_eq!(view.read_with(cx, |view, _| view.place()), "yours/appearance");
+    assert_eq!(view.read_with(cx, |view, _| view.place()), "yours/general");
     assert!(shown(cx, "row-theme"));
     // Picking from the sidebar leaves the search too.
     click(cx, "settings-search");
@@ -1232,7 +1224,7 @@ fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     // isn't opened. (The press dismisses the sheet, as Escape does, and goes no further: #5475.)
     let window = cx.update(|window, _| window.viewport_size());
     assert_eq!(bounds(cx, "settings-sheet").map(|dim| (dim.origin, dim.size)), Some((gpui::Point::default(), window)));
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     assert!(!shown(cx, "sign-in") && !shown(cx, "row-theme"));
     add_account(cx, "OpenCode provider");
     assert!(shown(cx, "sign-in"));
@@ -1904,8 +1896,7 @@ fn a_menu_in_a_sheet_stays_on_its_field_as_the_window_is_resized(cx: &mut TestAp
     stand_in.show_agents();
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "agents");
-    click(cx, "row-agent-reviewer-menu");
-    click(cx, "menu-item-Edit…");
+    click(cx, "row-agent-reviewer");
     click(cx, "settings-form-model-menu");
     for (width, height) in [(1000., 800.), (1700., 1150.), (1100., 780.)] {
         cx.simulate_resize(size(px(width), px(height)));
@@ -1927,86 +1918,87 @@ fn a_menu_in_a_sheet_stays_on_its_field_as_the_window_is_resized(cx: &mut TestAp
     assert!(!shown(cx, "model-picker") && shown(cx, "settings-form"));
 }
 
+/// Your subagents are a page behind Sessions' row for them, with its way back; one opens its form,
+/// whole, and a change to it is sent with what it didn't change.
 #[gpui::test]
-fn agents_are_listed_as_the_box_says_and_edited_in_its_form(cx: &mut TestAppContext) {
+fn subagents_are_a_page_behind_sessions_and_changed_in_their_form(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.show_agents();
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "agents");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Agents"));
-    // Yours, each with its description and actions.
+    click(cx, "rail-settings");
+    assert!(!shown(cx, "setting-subagents"), "no topic of its own");
+    click(cx, "setting-agents");
+    let view = settings(&workspace, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-subagents")).as_deref(), Some("docs-writer, reviewer, security-auditor"));
+    click(cx, "row-subagents");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Subagents"));
     for row in ["row-agent-docs-writer", "row-agent-reviewer", "row-agent-security-auditor"] {
         assert!(shown(cx, row), "{row}");
     }
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-agent-reviewer")).as_deref(), Some("A subagent · Reviews a change and says what's wrong, without fixing it."));
-    // Turned on from its switch, from the row's revision.
-    click(cx, "row-agent-docs-writer-switch");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/agents");
-    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("agent-docs-writer"), json!(true)));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-agent-reviewer")).as_deref(), Some("Reviews a change and says what's wrong, without fixing it."));
 
-    // Edit…: its form, with what it may do and its model.
-    click(cx, "row-agent-reviewer-menu");
-    click(cx, "menu-item-Edit…");
-    assert!(shown(cx, "settings-form"));
+    click(cx, "row-agent-reviewer");
     assert!(view.read_with(cx, |view, cx| view.form().unwrap().read(cx).is_ready()));
-    assert!(shown(cx, "settings-form-model-menu") && shown(cx, "settings-form-may-edit-deny"));
-    assert!(form_words(&view, cx).is_empty());
-    // Its model from the model picker, as everywhere a model is picked.
+    // (Rules it had from before there was this choice stay, until something else is picked.)
+    let (model, may) = (bounds(cx, "settings-form-model").unwrap(), bounds(cx, "settings-form-may").unwrap());
+    assert!(model.top() == may.top() && model.right() < may.left(), "the two short choices share a line");
     click(cx, "settings-form-model-menu");
     click(cx, "model-rail-anthropic");
     click(cx, "model-row-anthropic/claude-sonnet-4-5");
     click(cx, "settings-form-submit");
     let sent = bodies(&stand_in, "POST", "kuvo/settings/agents/agent-reviewer/edit");
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["values"]["model"], json!("anthropic/claude-sonnet-4-5"));
-    assert_eq!(sent[0]["values"]["may-edit"], json!("deny"));
-    // What it didn't change goes back as it opened: its rules, one a line.
-    assert_eq!(sent[0]["values"]["allowed"], json!("Run commands: git diff *\nRun commands: git log *"));
-    assert_eq!(sent[0]["values"]["never"], json!("Run commands: git push *"));
+    assert_eq!((sent[0]["values"]["model"].clone(), sent[0]["values"]["may"].clone()), (json!("anthropic/claude-sonnet-4-5"), json!("own")));
     assert!(!shown(cx, "settings-form"), "done: the sheet closes");
+
+    click(cx, "settings-back");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Sessions"));
+    assert!(shown(cx, "row-new-model"));
 }
 
 #[gpui::test]
-fn a_new_agent_is_made_from_its_form_and_one_of_yours_is_deleted_asked_first(cx: &mut TestAppContext) {
+fn a_new_subagent_is_made_from_its_form_and_one_is_deleted_from_its_own_asked_first(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.show_agents();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "agents");
-    // Yours offers Delete, never Reset to Built-In.
-    click(cx, "row-agent-reviewer-menu");
-    assert!(shown(cx, "menu-item-Delete Agent…") && !shown(cx, "menu-item-Reset to Built-In…"));
-    cx.simulate_keystrokes("escape");
-    click(cx, "row-agents-add-new-agent");
-    assert!(shown(cx, "settings-form"));
+    click(cx, "row-agents-new-subagent");
     click(cx, "settings-form-name-field");
     cx.simulate_input("Bug Hunter");
     click(cx, "settings-form-system-field");
     cx.simulate_input("Look for bugs; change nothing.");
+    assert!(!shown(cx, "settings-form-delete"), "there's nothing to delete yet");
     click(cx, "settings-form-submit");
     let sent = bodies(&stand_in, "POST", "kuvo/settings/agents/agents/add");
-    assert_eq!(sent.len(), 1);
     assert_eq!((sent[0]["values"]["name"].clone(), sent[0]["values"]["system"].clone()), (json!("Bug Hunter"), json!("Look for bugs; change nothing.")));
+    assert!(shown(cx, "row-agent-Bug Hunter"));
 
-    // Delete, asked first in the box's words.
-    click(cx, "row-agent-docs-writer-menu");
-    click(cx, "menu-item-Delete Agent…");
-    assert_eq!(view.read_with(cx, |view, _| view.confirm_words()), Some(("Delete docs-writer?".into(), "It's removed from every computer.".into(), "Delete".into())));
+    // Cancelled, the form is still there with what was typed.
+    click(cx, "row-agent-docs-writer");
+    click(cx, "settings-form-description-field");
+    cx.simulate_input("Hm. ");
+    click(cx, "settings-form-delete");
+    assert_eq!(view.read_with(cx, |view, _| view.confirm_words()), Some(("Delete docs-writer?".into(), "It goes from every computer.".into(), "Delete".into())));
+    click(cx, "confirm-cancel");
+    assert!(shown(cx, "settings-form") && shown(cx, "row-agent-docs-writer"));
+    assert!(view.read_with(cx, |view, cx| view.form().unwrap().read(cx).values(cx)["description"].as_str().is_some_and(|text| text.contains("Hm."))));
+    click(cx, "settings-form-delete");
     click(cx, "confirm-go");
-    assert!(!shown(cx, "row-agent-docs-writer"));
+    assert!(!shown(cx, "settings-form") && !shown(cx, "row-agent-docs-writer"));
     assert!(shown(cx, "row-agent-reviewer") && shown(cx, "row-agent-security-auditor"), "the rest stay");
 }
 
 #[gpui::test]
-fn claude_codes_agents_not_imported_yet_are_offered_and_one_imported_leaves_the_list(cx: &mut TestAppContext) {
+fn what_claude_code_alone_has_is_used_here_too_at_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.show_agents();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "agents");
-    assert!(!shown(cx, "row-claude-security-auditor"), "one imported is among your agents, not listed again with nothing to do");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-claude-test-writer")).as_deref(), Some("Writes the tests a change is missing."));
-    click(cx, "row-claude-test-writer-import");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/settings/agents/claude-test-writer/import").len(), 1);
-    assert!(!shown(cx, "row-claude-test-writer"), "imported: it leaves the list");
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-claude-code")).as_deref(), Some("1 more in Claude Code on this Mac"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-claude-code")).as_deref(), Some("Test Writer"));
+    click(cx, "row-claude-code-use-here-too");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/settings/agents/claude-code/import").len(), 1);
+    assert!(!shown(cx, "row-claude-code") && shown(cx, "row-agent-test-writer"));
 }
 
 // MARK: Vault (`settings.vault`): a computer's vault, drawn from the box's description alone. No
@@ -2636,30 +2628,32 @@ fn a_locked_vault_says_so_and_lists_nothing(cx: &mut TestAppContext) {
 
 
 /// What the Activity Card shows is the same on all your computers: it's on Appearance, once, and
-/// not on a computer's Agents tab (#5210); a switch goes to the box.
+/// not among a computer's settings (#5210); a switch goes to the box.
 #[gpui::test]
-fn the_activity_card_is_on_appearance_not_on_a_computers_agents_tab(cx: &mut TestAppContext) {
+fn what_the_activity_card_shows_is_chosen_on_the_card_and_settings_search_says_so(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-general");
+    assert!(shown(cx, "row-theme") && !shown(cx, "row-activity-outputs"));
     section(&workspace, cx, "agents");
     assert!(!shown(cx, "row-activity-outputs"));
-    click(cx, "setting-appearance");
-    assert!(shown(cx, "row-theme") && shown(cx, "row-activity-outputs"));
-    click(cx, "row-activity-side-chats-switch");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/activity");
-    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("activity-side-chats"), json!(false)));
+    click(cx, "settings-search");
+    cx.simulate_input("activity card");
+    park(cx);
+    assert!(shown(cx, "found-activity-card"));
 }
 
-/// Your instructions for every session are on the Agents topic (with what else counts on every
-/// computer): written full width, and saved to the box as they're
-/// left.
+/// One text of instructions, on Sessions, for every agent on all your computers: Save comes with the
+/// first letter and leaving saves it too.
 #[gpui::test]
-fn instructions_for_every_session_are_on_agents_for_all_your_computers(cx: &mut TestAppContext) {
+fn instructions_are_on_sessions_and_saved_by_save_or_as_theyre_left(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-settings");
     click(cx, "setting-agents");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Agents"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Sessions"));
+    assert!(!shown(cx, "row-instructions-save"), "nothing to save yet");
     assert!(shown(cx, "row-instructions-field") && !shown(cx, "settings-shared") && !shown(cx, "row-agents-each"));
     // Not again on a computer's tabs: with nothing of its own there, it has no Agents tab.
     click(cx, "settings-computer-here");
@@ -2675,12 +2669,56 @@ fn instructions_for_every_session_are_on_agents_for_all_your_computers(cx: &mut 
     assert_eq!(sent.len(), 1);
     assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("instructions"), json!("Answer in Turkish.\nUse pnpm, never npm.")));
     assert!(sent[0]["was"].as_str().is_some_and(|was| !was.is_empty()));
-    assert!(!shown(cx, "settings-problem"));
+    assert!(!shown(cx, "settings-problem") && !shown(cx, "row-instructions-save"));
+    click(cx, "row-instructions-field");
+    cx.simulate_input("Hello. ");
+    click(cx, "row-instructions-save");
+    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/settings/instructions").len(), 2, "sent once, though the press left the field too");
+    assert!(!shown(cx, "row-instructions-save"));
 }
 
-/// How hard the model for new sessions thinks is New Sessions' Thinking, on the same tab as the
-/// model, and said beside it in the box's words once it's picked (#5208): a model picked for new
-/// sessions, then a level, and Models says them both; the other models keep no level.
+/// What you wrote is never lost: not when it can't be saved, not when it was changed somewhere else
+/// meanwhile, and not on another page.
+#[gpui::test]
+fn instructions_that_couldnt_be_saved_are_kept_and_say_why(cx: &mut TestAppContext) {
+    use kuvo_box::transport::{Request, Transport as _};
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-agents");
+    let view = settings(&workspace, cx);
+    let text = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.field("row-instructions").map(|field| field.read(cx).text().to_owned()));
+    let words = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_notice("row-instructions")).unwrap_or_default();
+    click(cx, "row-instructions-field");
+    cx.simulate_input("Mine.");
+    stand_in.set_down(true);
+    click(cx, "row-instructions-save");
+    assert!(shown(cx, "row-instructions-notice") && !shown(cx, "settings-problem"));
+    assert_eq!(words(cx), "Not saved. Kuvo isn’t answering. Your words are still here.");
+    assert!(shown(cx, "row-instructions-save"));
+    stand_in.set_down(false);
+    click(cx, "setting-general");
+    click(cx, "setting-agents");
+    assert_eq!(text(cx).as_deref(), Some("Mine."), "still there after another page");
+
+    // Changed on another computer: neither is lost, and only Save decides.
+    let client = kuvo_box::BoxClient::new(stand_in.clone());
+    let was = client.settings_page("instructions").unwrap().row("instructions").unwrap().revision.clone();
+    stand_in.send(&Request { method: "PATCH".into(), path: "kuvo/settings/instructions".into(), headers: Vec::new(), body: Some(json!({ "row": "instructions", "value": "Theirs.", "was": was })) }).unwrap();
+    click(cx, "row-instructions-save");
+    assert!(words(cx).contains("changed on another computer"), "{}", words(cx));
+    assert_eq!(text(cx).as_deref(), Some("Mine."));
+    let before = bodies(&stand_in, "PATCH", "kuvo/settings/instructions").len();
+    click(cx, "row-instructions-field");
+    click(cx, "settings-title");
+    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/settings/instructions").len(), before, "leaving it puts nothing over theirs");
+    click(cx, "row-instructions-save");
+    assert_eq!(client.settings_page("instructions").unwrap().row("instructions").unwrap().words(), Some("Mine."));
+    assert!(!shown(cx, "row-instructions-notice") && !shown(cx, "row-instructions-save"));
+}
+
+/// How hard the model for new sessions thinks is picked with it and said beside it (#5208); the one
+/// used last thinks as it did, so it has no level to pick.
 #[gpui::test]
 fn the_model_for_new_sessions_says_its_thinking_level_beside_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -2690,16 +2728,24 @@ fn the_model_for_new_sessions_says_its_thinking_level_beside_it(cx: &mut TestApp
     click(cx, "row-new-model-menu");
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/models");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
     assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("new-model"), json!("openai/gpt-6")));
     let model = view.read_with(cx, |view, _| view.row_shown("row-new-model")).expect("the model for new sessions");
+    // (The same control as the model below it.)
+    assert_eq!(bounds(cx, "row-new-model-menu").map(|at| (at.right(), at.size.height)), bounds(cx, "row-subagent-model-menu").map(|at| (at.right(), at.size.height)));
     assert!(!model.contains(" · "), "{model}: no level picked yet");
     click(cx, "model-effort-high");
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
-    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("thinking"), json!("high")));
+    assert_eq!((sent[1]["row"].clone(), sent[1]["value"].clone()), (json!("thinking"), json!("high")));
     assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-new-model")), Some(format!("{model} · High")));
     // (The other models keep no level.)
-    assert!(view.read_with(cx, |view, _| view.row_shown("row-title-model")).is_some_and(|shown| !shown.contains(" · ")));
+    assert!(view.read_with(cx, |view, _| view.row_shown("row-subagent-model")).is_some_and(|shown| !shown.contains(" · ")));
+    stand_in.set_config_value(&["model"], json!(null));
+    section(&workspace, cx, "permissions");
+    section(&workspace, cx, "new-sessions");
+    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-new-model")).as_deref(), Some("The one I used last"));
+    click(cx, "row-new-model-menu");
+    assert!(shown(cx, "model-picker") && !shown(cx, "model-effort-high"));
 }
 
 /// A computer's Advanced tab, as its box describes it: Diagnostics' Copy puts the box's words on
@@ -2709,14 +2755,14 @@ fn the_model_for_new_sessions_says_its_thinking_level_beside_it(cx: &mut TestApp
 fn advanced_copies_diagnostics_and_a_section_goes_on_the_tab_its_box_names(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let page = |id: &str, row: &str| json!({ "id": id, "title": id, "groups": [{ "id": "g", "rows": [{ "id": row, "title": row, "kind": "status", "value": "Kept" }] }] });
-    stand_in.add_settings_section(json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": "storage" }), page("conversations", "moved-here"));
+    stand_in.add_settings_section(json!({ "id": "worktrees", "title": "Worktrees", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": "storage" }), page("worktrees", "moved-here"));
     stand_in.add_settings_section(json!({ "id": "tomorrow", "title": "Tomorrow", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "tomorrow" }), page("tomorrow", "from-tomorrow"));
     let (_workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-settings");
     click(cx, "settings-computer-here");
     click(cx, "settings-tab-storage");
     assert!(shown(cx, "row-moved-here"), "on the tab its box names");
-    assert!(!shown(cx, "settings-tab-agents"), "not where this app's table had it");
+    assert!(!shown(cx, "settings-tab-projects"), "not where this app's table had it");
     click(cx, "settings-tab-advanced");
     assert!(shown(cx, "row-from-tomorrow") && shown(cx, "row-logs-folder"));
     assert!(!shown(cx, "row-settings-file"), "Kuvo's settings aren't a file to edit (#5211)");
@@ -2751,19 +2797,6 @@ fn a_group_without_a_heading_is_drawn_under_the_one_before_it(cx: &mut TestAppCo
 
 /// Appearance › Show in Sidebar: each area's row has its icon before its name, the one the rail
 /// draws it with (both from `Area::icon`, #5805).
-#[gpui::test]
-fn show_in_sidebar_draws_each_area_with_its_rail_icon(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_workspace, cx) = open(cx, stand_in);
-    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(1400.)));
-    click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    for area in Area::HIDEABLE {
-        let row = format!("row-show-{}", area.slug());
-        assert!(shown(cx, &format!("{row}-icon")), "{row} has its icon");
-    }
-}
-
 /// Diagnostics' Copy says Copied, with a check, for two seconds after each click (as a message's
 /// Copy does), and stays the same button to click again meanwhile.
 #[gpui::test]
@@ -2792,33 +2825,29 @@ fn copy_diagnostics_says_copied_for_two_seconds(cx: &mut TestAppContext) {
     assert_eq!(width(cx), at_rest, "drawn as Copy again");
 }
 
-/// Git as the box describes it: no Save buttons; a field is saved as it's left (or on Return),
-/// with its row's revision, and leaving one unchanged sends nothing. The instructions are written
-/// full width under their group's heading, not titled again.
+/// A field is saved as it's left (or on Return), with its row's revision, and leaving one unchanged
+/// sends nothing. The instructions are written full width under their group's heading, not titled again.
 #[gpui::test]
 fn fields_save_as_theyre_left_and_instructions_are_full_width(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    for (section, page) in kuvo::stand_in::settings::described_pages(Storage::Usual) {
-        stand_in.add_settings_section(section, page);
-    }
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "git");
-    assert!(!shown(cx, "row-branch-prefix-save") && !shown(cx, "row-commit-instructions-save"));
+    let view = section(&workspace, cx, "new-sessions");
+    assert!(!shown(cx, "row-branch-prefix-save"));
     // The instructions' own title isn't drawn: the group's heading says it.
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-commit-instructions")).as_deref(), Some(""));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-instructions")).as_deref(), Some(""));
     let prefix = bounds(cx, "row-branch-prefix-field").unwrap();
-    let area = bounds(cx, "row-commit-instructions-field").unwrap();
+    let area = bounds(cx, "row-instructions-field").unwrap();
     assert!(area.size.width > prefix.size.width * 2., "full width");
     // Left unchanged: nothing.
     click(cx, "row-branch-prefix-field");
     click(cx, "settings-title");
-    assert!(bodies(&stand_in, "PATCH", "kuvo/settings/git").is_empty());
+    assert!(bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions").is_empty());
     // Typed and left: saved, from the row's revision.
     click(cx, "row-branch-prefix-field");
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("sam/");
-    click(cx, "row-commit-instructions-field");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/git");
+    click(cx, "row-instructions-field");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
     assert_eq!(sent.len(), 1);
     assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("branch-prefix"), json!("sam/")));
     assert!(sent[0]["was"].as_str().is_some_and(|was| !was.is_empty()));
@@ -2826,10 +2855,10 @@ fn fields_save_as_theyre_left_and_instructions_are_full_width(cx: &mut TestAppCo
     cx.simulate_input("Say why");
     cx.simulate_keystrokes("enter");
     cx.simulate_input("Keep it short");
-    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/settings/git").len(), 1);
+    assert!(bodies(&stand_in, "PATCH", "kuvo/settings/instructions").is_empty());
     click(cx, "settings-title");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/git");
-    assert_eq!((sent[1]["row"].clone(), sent[1]["value"].clone()), (json!("commit-instructions"), json!("Say why\nKeep it short")));
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/instructions");
+    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("instructions"), json!("Say why\nKeep it short")));
     // Escape puts back what the box has.
     click(cx, "row-branch-prefix-field");
     cx.simulate_input("oops");
@@ -3091,6 +3120,7 @@ fn storage_being_measured_says_so_beside_what_it_would_free(cx: &mut TestAppCont
 #[test]
 fn no_settings_row_names_a_section_settings_does_not_show() {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_agents();
     for (section, page) in kuvo::stand_in::settings::described_pages(Storage::Usual) {
         stand_in.add_settings_section(section, page);
     }
@@ -3706,8 +3736,7 @@ fn settings_model_choices_keep_the_providers_heading(cx: &mut TestAppContext) {
         "models":[{"providerID":"openai","id":"gpt-6","name":"GPT-6","side":"engine","aliases":[],"efforts":[]}]
     }));
     let (workspace, cx) = open(cx, stand_in);
-    let view = section(&workspace, cx, "new-sessions");
-    assert!(view.read_with(cx, |view, _| view.page_words().contains("Checking which model will start")));
+    section(&workspace, cx, "new-sessions");
     click(cx, "row-new-model-menu");
     click(cx, "model-rail-openai");
     assert!(shown(cx, "model-heading-OpenAI · through OpenCode"));
@@ -3719,7 +3748,7 @@ fn the_default_model_picker_offers_every_agents_models_with_their_marks(cx: &mut
     stand_in.offers_codex();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "new-sessions");
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-new-model")).as_deref(), Some("Default model"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-new-model")).as_deref(), Some("Model"));
     click(cx, "row-new-model-menu");
     assert!(shown(cx, "model-rail-anthropic") && shown(cx, "model-rail-claude") && shown(cx, "model-rail-codex"));
     click(cx, "model-rail-claude");
@@ -3727,9 +3756,9 @@ fn the_default_model_picker_offers_every_agents_models_with_their_marks(cx: &mut
     click(cx, "model-rail-codex");
     assert!(shown(cx, "model-row-codex-cli/gpt-6.2-sol"));
     click(cx, "model-row-codex-cli/gpt-6.2-sol");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/models");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
     assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("new-model"), json!("codex-cli/gpt-6.2-sol")));
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-new-model")).as_deref(), Some("Default model"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-new-model")).as_deref(), Some("Model"));
 }
 
 #[gpui::test]
@@ -3737,42 +3766,45 @@ fn flow_new_session_picker_saves_model_and_thinking(cx: &mut TestAppContext) {
     let stand = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand.clone());
     section(&workspace, cx, "permissions");
-    click(cx, "row-default-mode-segment-1");
+    click(cx, "row-start-acceptEdits");
     let view = section(&workspace, cx, "new-sessions");
-    assert!(view.read_with(cx, |view, _| view.page_words().contains("new sessions start with Claude Opus 5.5 · High")));
+    let model = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_shown("row-new-model")).unwrap_or_default();
     assert!(!shown(cx, "row-thinking") && !shown(cx, "row-agent"));
-    assert!(shown(cx, "model-chip-name-Claude Sonnet 5.5"));
+    assert_eq!(model(cx), "Claude Sonnet 5.5");
     click(cx, "row-new-model-menu");
     assert!(!shown(cx, "row-agent-menu") && !shown(cx, "model-permissions"));
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
     click(cx, "model-effort-high");
     assert!(!shown(cx, "model-picker"));
-    assert!(shown(cx, "model-chip-name-GPT-6") && shown(cx, "model-chip-effort-High"));
+    assert_eq!(model(cx), "GPT-6 · High");
     section(&workspace, cx, "permissions");
     section(&workspace, cx, "new-sessions");
-    assert!(shown(cx, "model-chip-name-GPT-6") && shown(cx, "model-chip-effort-High"));
+    assert_eq!(model(cx), "GPT-6 · High");
     let saved = bodies(&stand, "PATCH", "kuvo/settings/new-sessions");
-    assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0]["value"], "high");
+    assert_eq!(saved.iter().map(|change| change["value"].clone()).collect::<Vec<_>>(), [json!("openai/gpt-6"), json!("high")]);
 }
 
+/// When sessions nobody used are archived is one choice, and whether bots are suggested another: both
+/// for all your computers, and one that couldn't be read says so with nothing to pick.
 #[gpui::test]
-fn flow_new_sessions_shows_the_confirmed_account_start_separately_from_the_fallback(cx: &mut TestAppContext) {
-    let stand = StandIn::at(Replies::Never, NOW);
-    stand.set_offered_answer(json!({
-        "known":{"engine":true,"agents":true},
-        "starting":{"providerID":"codex-cli","id":"gpt","variant":"high"},
-        "providers":[{"id":"codex-cli","name":"Codex Work"}],
-        "models":[{"providerID":"codex-cli","id":"gpt","name":"GPT Work","side":"agents","aliases":[],"efforts":["high"]}]
-    }));
-    let (workspace, cx) = open(cx, stand);
-    let view = section(&workspace, cx, "new-sessions");
-    let words = view.read_with(cx, |view, _| view.page_words());
-    assert!(words.contains("new sessions start with GPT Work · High · Codex Work."), "{words}");
+fn archiving_and_suggesting_bots_are_chosen_on_sessions(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "models");
     let cards = view.read_with(cx, |view, _| view.page_cards());
-    assert!(cards.contains(&("New Sessions".into(), vec!["row-new-model".into()])));
-    assert!(cards.contains(&("Titles, Subagents and Suggestions".into(), vec!["row-title-model".into(), "row-subagent-model".into(), "row-suggestion-model".into()])));
+    assert_eq!(cards.last(), Some(&("While You Work".into(), ["row-subagent-model", "row-suggestion-model", "row-suggest-bots", "row-archive", "row-subagents"].map(str::to_owned).to_vec())));
+    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-archive")).as_deref(), Some("Never"));
+    click(cx, "row-archive-menu");
+    click(cx, "menu-item-After 30 days");
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-archive")).as_deref(), Some("Sooner once the pull request is merged. Continue one and it’s back."));
+    click(cx, "row-suggest-bots-switch");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/models");
+    assert_eq!(sent.iter().map(|sent| (sent["row"].clone(), sent["value"].clone())).collect::<Vec<_>>(), [(json!("archive"), json!("30")), (json!("suggest-bots"), json!(false))]);
+    stand_in.set_archive_unread(true);
+    section(&workspace, cx, "permissions");
+    section(&workspace, cx, "models");
+    assert!(shown(cx, "row-archive") && !shown(cx, "row-archive-menu"));
 }
 
 /// Suggest what to write next: Off until a model is picked, which its computer is told; signed out, the
@@ -3809,7 +3841,7 @@ fn an_older_computer_has_no_row_for_suggestions(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, stand_in);
     let view = section(&workspace, cx, "new-sessions");
     let cards = view.read_with(cx, |view, _| view.page_cards());
-    assert!(cards.contains(&("Session Titles and Subagents".into(), vec!["row-title-model".into(), "row-subagent-model".into()])));
+    assert!(cards.last().is_some_and(|(_, rows)| rows.contains(&"row-subagent-model".to_owned()) && !rows.contains(&"row-suggestion-model".to_owned())));
 }
 
 /// The switch belongs to the window's computer, even after looking at a peer.
@@ -3821,7 +3853,7 @@ fn general_shows_and_hides_the_local_icon(cx: &mut TestAppContext) {
     pick(&workspace, cx, "devbox");
     click(cx, "setting-general");
     click(cx, "row-tray-switch");
-    click(cx, "setting-appearance");
+    click(cx, "setting-notifications");
     click(cx, "setting-general");
     click(cx, "row-tray-switch");
     assert_eq!(bodies(&stand_in, "PUT", "kuvo/box/tray"), vec![json!({"enabled":false}), json!({"enabled":true})]);
@@ -4078,4 +4110,28 @@ fn sleeping_sandbox_overview_keeps_its_tabs_until_an_unread_one_needs_it(cx: &mu
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
     assert!(shown(cx, "row-fetches-switch"));
+}
+
+/// The settings file can't be read: every page read from it says so once, in one card, with what
+/// helps, and Try Again reads it anew.
+#[gpui::test]
+fn a_damaged_settings_file_is_said_once_and_try_again_reads_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.settings(|settings| settings.damaged = true);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = settings(&workspace, cx);
+    let card = (String::new(), vec!["row-settings-unread".to_owned()]);
+    section(&workspace, cx, "permissions");
+    assert_eq!(view.read_with(cx, |view, _| view.page_cards()), std::slice::from_ref(&card));
+    assert!(shown(cx, "row-settings-unread-show-file"));
+    // Two of this page's sections are read from it.
+    section(&workspace, cx, "new-sessions");
+    let cards = view.read_with(cx, |view, _| view.page_cards());
+    assert_eq!(cards.iter().filter(|each| **each == card).count(), 1, "{cards:?}");
+    section(&workspace, cx, "permissions");
+    stand_in.settings(|settings| settings.damaged = false);
+    click(cx, "row-settings-unread-try-again");
+    park(cx);
+    assert!(shown(cx, "row-start") && !shown(cx, "row-settings-unread"));
+    assert!(stand_in.seen().iter().all(|seen| seen.method != "POST" || !seen.path.contains("read-again")), "nothing is changed for it");
 }

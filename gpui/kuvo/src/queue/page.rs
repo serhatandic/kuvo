@@ -738,6 +738,10 @@ impl QueueView {
                 more.push(MenuItemSpec::Entry { label: "Show Deleted".into(), icon: None, checked: self.show_deleted, danger: false, act: Act::ShowDeleted(!self.show_deleted) });
             }
         }
+        if let Some(on) = self.agents_use_it {
+            more.push(MenuItemSpec::Separator);
+            more.push(MenuItemSpec::Entry { label: "Agents Use the Work Queue".into(), icon: None, checked: on, danger: false, act: Act::AgentsUseIt(!on) });
+        }
         let more = menu_of("queue-more-popover".into(), icon_trigger("queue-more", IconName::More, cx).tooltip(|_, cx| Tooltip::new("More actions").build(cx)), more, this, 240.);
         let new = div().debug_selector(|| "queue-new".into()).child(
             Button::new("queue-new", "New Item").icon(IconName::Plus).primary().tooltip("New Item").disabled(self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.act(Act::New, cx))),

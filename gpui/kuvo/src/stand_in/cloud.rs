@@ -2,6 +2,7 @@
 //! for tests and shots: plans and prices, signing in with a code, checkouts whose state a test
 //! moves on, rented sandboxes and the work licence. Nothing real is reached.
 
+use kuvo_protocol::paid::{self, Paid};
 use serde_json::{Value, json};
 
 /// How the work licence is held.
@@ -76,6 +77,10 @@ pub struct Cloud {
     pub signed_in: bool,
     pub refuse_me: bool,
     pub holder_away: bool,
+    /// The licence's last payment didn't go through.
+    pub licence_due: bool,
+    /// What's paid for can't be read (the service unreachable).
+    pub refuse_billing: bool,
     pub licence: Licence,
     pub sandboxes: Vec<Sandbox>,
     /// Defaults to five for the sample account.
@@ -212,8 +217,24 @@ impl Cloud {
 
     fn subscriptions(&self) -> Vec<Value> {
         let mut subscriptions: Vec<Value> = self.sandboxes.iter().filter(|sandbox| !self.cancelled.contains(&format!("sub_{}", sandbox.name))).map(Sandbox::subscription).collect();
+        // (What's paid for says its cost and renewal, in the box's own words.)
+        let day = |of: &Value| of["periodEnd"].as_str().and_then(crate::plans::long_day);
+        let availability = self.availability();
+        for subscription in &mut subscriptions {
+            let (day, sandbox) = (day(subscription), &mut subscription["sandbox"]);
+            if sandbox.get("grant").is_some() || self.sandboxes.iter().any(|each| sandbox["id"] == json!(each.id) && each.said.get("grant").is_some()) {
+                continue;
+            }
+            let yearly = sandbox["billing"] == "yearly";
+            let price = availability["plans"].as_array().into_iter().flatten().find(|plan| plan["id"] == sandbox["plan"])
+                .and_then(|plan| plan[if yearly { "yearlyCents" } else { "monthlyCents" }].as_u64()).map(|cents| format!("${} a {}", cents / 100, if yearly { "year" } else { "month" }));
+            sandbox["paid"] = paid::sandbox(&Paid { price: price.as_deref(), status: "active", day: day.as_deref() }, sandbox["state"].as_str().unwrap_or_default());
+        }
         if self.licence == Licence::Own {
-            subscriptions.push(json!({ "id": "sub_licence", "kind": "licence", "status": "active", "billing": "monthly", "periodEnd": "2027-01-02T00:00:00.000Z", "sandbox": null }));
+            let status = if self.licence_due { "past_due" } else if self.cancelled.iter().any(|id| id == "sub_licence") { "scheduled_cancel" } else { "active" };
+            let mut licence = json!({ "id": "sub_licence", "kind": "licence", "status": status, "billing": "monthly", "periodEnd": "2027-01-14T00:00:00.000Z", "sandbox": null });
+            licence["paid"] = paid::licence(&Paid { price: Some("$12 a month"), status, day: day(&licence).as_deref() });
+            subscriptions.push(licence);
         }
         subscriptions
     }
@@ -370,6 +391,7 @@ impl Cloud {
                 self.released.push(hold.trim_start_matches("holds/").to_owned());
                 ((204, Value::Null), false)
             }
+            ("GET", "subscriptions" | "licence") if self.refuse_billing => ((503, json!({ "reason": "account_unavailable", "message": "Kuvo couldn’t reach your account." })), false),
             ("GET", "subscriptions") => ((200, json!({ "subscriptions": self.subscriptions() })), false),
             ("GET", "licence") => ((200, self.licence()), false),
             ("POST", "billing/portal") => ((200, json!({ "url": "https://billing.example/portal" })), false),
@@ -389,9 +411,6 @@ impl Cloud {
                 let id = cancel.trim_start_matches("subscriptions/").trim_end_matches("/cancel").to_owned();
                 let subscription = self.subscriptions().into_iter().find(|subscription| subscription["id"] == json!(id)).unwrap_or(Value::Null);
                 self.cancelled.push(id);
-                if self.licence == Licence::Own && subscription["kind"] == json!("licence") {
-                    self.licence = Licence::None;
-                }
                 ((200, subscription), true)
             }
             _ => ((404, json!({ "message": "Not found." })), false),

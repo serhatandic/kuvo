@@ -55,52 +55,51 @@ function toolsOf(ask) {
 
 test("a setting easy to put back is changed at once: an open page shows it, and the answer says what it was and is", { timeout: 90000 }, async t => {
   const { record, read, page, change } = await lab(t);
-  assert.match(await read(), /- git: Git/);
-  assert.match(await read({ find: "branch prefix" }), /page git, row branch-prefix/);
-  assert.match(await read({ page: "git" }), /- branch-prefix: Branch prefix = "kuvo\/" \[you can\] was=/);
-  const followed = await openLine(record, "", "kuvo/settings/git/events", {}, 45000);
+  assert.match(await read(), /- new-sessions: New Sessions/);
+  assert.match(await read({ find: "branch names" }), /page new-sessions, row branch-prefix/);
+  assert.match(await read({ page: "new-sessions" }), /- branch-prefix: Branch names start with = "kuvo\/" \[you can\] was=/);
+  const followed = await openLine(record, "", "kuvo/settings/new-sessions/events", {}, 45000);
   const frames = followed.frames();
   try {
     assert.equal(row((await frames.next()).value, "branch-prefix").value, "kuvo/");
     for (const [session, value, before] of [["ses_asks", "mira/", "kuvo/"], ["ses_full", "feat/", "mira/"]]) {
-      const done = await change({ page: "git", row: "branch-prefix", value }, session);
+      const done = await change({ page: "new-sessions", row: "branch-prefix", value }, session);
       assert.equal(done.isError, false, done.text);
-      assert.ok(done.text.startsWith(`Git › Branch prefix: it was ${JSON.stringify(before)}, and is now ${JSON.stringify(value)}.`), done.text);
+      assert.ok(done.text.startsWith(`New Sessions › Branch names start with: it was ${JSON.stringify(before)}, and is now ${JSON.stringify(value)}.`), done.text);
       let shown;
       do shown = row((await frames.next()).value, "branch-prefix").value; while (shown !== value);
       // Put back with what the answer says to send.
       const [, back, was] = done.text.match(/send value (.*) with was=(\S+)\.$/);
       assert.equal(JSON.parse(back), before);
       if (session === "ses_full") {
-        const undone = await change({ page: "git", row: "branch-prefix", value: JSON.parse(back), was }, session);
+        const undone = await change({ page: "new-sessions", row: "branch-prefix", value: JSON.parse(back), was }, session);
         assert.equal(undone.isError, false, undone.text);
-        assert.equal(row(await page("git"), "branch-prefix").value, before);
+        assert.equal(row(await page("new-sessions"), "branch-prefix").value, before);
       }
     }
   } finally { followed.close(); }
   // Each of the others that's an agent's to change.
-  for (const [id, setting, value] of [["clock", "time-zone", "Europe/Istanbul"], ["browser", "search-engine", "duckDuckGo"], ["activity", "activity-outputs", false], ["new-sessions", "agent", undefined]]) {
+  for (const [id, setting, value] of [["clock", "time-zone", "Europe/Istanbul"], ["browser", "search-engine", "duckDuckGo"], ["activity", "activity-outputs", false]]) {
     const before = row(await page(id), setting);
-    const to = value ?? before.choices.find(choice => choice.id !== before.value)?.id;
-    if (to === undefined) continue;
-    const done = await change({ page: id, row: setting, value: to }, "ses_asks");
+    assert.notEqual(before.value, value);
+    const done = await change({ page: id, row: setting, value }, "ses_asks");
     assert.equal(done.isError, false, done.text);
-    assert.equal(row(await page(id), setting).value, to, setting);
+    assert.equal(row(await page(id), setting).value, value, setting);
   }
 });
 
 test("a change on what's been read before, or one its control wouldn't take, changes nothing", { timeout: 60000 }, async t => {
   const { read, page, change, revision, call } = await lab(t);
-  const was = await revision("git", "branch-prefix");
-  assert.equal((await change({ page: "git", row: "branch-prefix", value: "one/" })).isError, false);
-  const late = await change({ page: "git", row: "branch-prefix", value: "two/", was });
+  const was = await revision("new-sessions", "branch-prefix");
+  assert.equal((await change({ page: "new-sessions", row: "branch-prefix", value: "one/" })).isError, false);
+  const late = await change({ page: "new-sessions", row: "branch-prefix", value: "two/", was });
   assert.equal(late.isError, true);
-  assert.match(late.text, /changed since you read it\. Now:\n- branch-prefix: Branch prefix = "one\/"/);
+  assert.match(late.text, /changed since you read it\. Now:\n- branch-prefix: Branch names start with = "one\/"/);
   for (const [args, why] of [
     [{ page: "browser", row: "search-engine", value: "no-such-engine" }, /Pick one of its choices/],
     [{ page: "browser", row: "offers", value: "yes" }, /true or false/],
-    [{ page: "git", row: "branch-prefix", value: "one/" }, /already so/],
-    [{ page: "git", row: "no-such-row", value: "x", was: "x" }, /no row no-such-row/],
+    [{ page: "new-sessions", row: "branch-prefix", value: "one/" }, /already so/],
+    [{ page: "new-sessions", row: "no-such-row", value: "x", was: "x" }, /no row no-such-row/],
     [{ page: "no-such-page", row: "x", value: "x", was: "x" }, /no settings page/],
     [{ page: "storage", row: "used", action: "format", was: "x" }, /no action format/],
   ]) {
@@ -108,7 +107,7 @@ test("a change on what's been read before, or one its control wouldn't take, cha
     assert.equal(refused.isError, true, JSON.stringify(args));
     assert.match(refused.text, why);
   }
-  assert.equal(row(await page("git"), "branch-prefix").value, "one/");
+  assert.equal(row(await page("new-sessions"), "branch-prefix").value, "one/");
   assert.match(await read({ page: "models", refresh: true }), /model lists were read again/);
   // What fills the disk is the Storage page's own numbers, once it has them.
   const storage = await until(async () => {
@@ -248,10 +247,10 @@ async function proposal(ask, session, title) {
 
 test("one that's the person's to decide goes on a card, in full access too, and changes only by their yes", { timeout: 120000 }, async t => {
   const { ask, page, change } = await lab(t);
-  const before = row(await page("permissions"), "default-mode");
+  const before = row(await page("permissions"), "start");
   const to = before.choices.find(choice => choice.id !== before.value).id;
   for (const session of ["ses_asks", "ses_full"]) {
-    const asked = await change({ page: "permissions", row: "default-mode", value: to, reason: "The user told me to." }, session);
+    const asked = await change({ page: "permissions", row: "start", value: to, reason: "The user told me to." }, session);
     assert.equal(asked.isError, false, asked.text);
     assert.match(asked.text, /Nothing is changed yet/);
     const card = await proposal(ask, session);
@@ -259,17 +258,17 @@ test("one that's the person's to decide goes on a card, in full access too, and 
     assert.deepEqual([card.title, card.proposal.line], ["Permissions", "Setting on Lab"]);
     assert.deepEqual(card.proposal.changes.map(({ title, was }) => [title, was]), [[before.title, before.choices.find(choice => choice.id === before.value).title]]);
     assert.ok(card.proposal.accept, JSON.stringify(card));
-    assert.equal(row(await page("permissions"), "default-mode").value, before.value, "Asking changes nothing.");
+    assert.equal(row(await page("permissions"), "start").value, before.value, "Asking changes nothing.");
   }
   // Not Now leaves it.
   const first = await proposal(ask, "ses_asks");
   assert.equal((await ask("POST", ...seen("ses_asks", first, "reject"))).status, 200);
-  assert.equal(row(await page("permissions"), "default-mode").value, before.value);
+  assert.equal(row(await page("permissions"), "start").value, before.value);
   // Yes changes it, through the page's own control.
   const second = await proposal(ask, "ses_full");
   const yes = await ask("POST", ...seen("ses_full", second, "once"));
   assert.equal(yes.status, 200, yes.text);
-  assert.equal(row(await page("permissions"), "default-mode").value, to);
+  assert.equal(row(await page("permissions"), "start").value, to);
 
   // A row changed meanwhile isn't changed by a yes to how it was.
   const text = "instructions";
@@ -456,15 +455,13 @@ test("every field of a form is checked for its type and choices before there's a
     agents: { helper: { mode: "subagent", description: "Helps." } },
     mcp: { servers: { plain: { type: "remote", url: "https://plain.test/mcp", disabled: true } } },
   }));
-  const helper = await until(async () => row(await page("agents"), "agent-helper"), "The agent isn't on its page.");
-  assert.equal(helper.value, true);
+  await until(async () => row(await page("agents"), "agent-helper"), "The agent isn't on its page.");
   for (const [at, values, why] of [
-    [["agents", "agent-helper"], { on: "false" }, /true or false/],
-    [["agents", "agent-helper"], { on: 0 }, /true or false/],
-    [["agents", "agent-helper"], { "may-edit": "sometimes" }, /Pick one of its choices/],
+    [["agents", "agent-helper"], { may: "sometimes" }, /Pick one of its choices/],
     [["agents", "agent-helper"], { description: true }, /Send text/],
     [["agents", "agent-helper"], { system: ["Be brief."] }, /Send text/],
     [["mcp", "server-plain"], { codemode: "false" }, /true or false/],
+    [["mcp", "server-plain"], { codemode: 0 }, /true or false/],
     [["mcp", "server-plain"], { runs: "elsewhere" }, /Pick one of its choices/],
   ]) {
     const refused = await change({ page: at[0], row: at[1], action: "edit", values });
@@ -472,12 +469,12 @@ test("every field of a form is checked for its type and choices before there's a
     assert.match(refused.text, why);
   }
   assert.deepEqual(await cards(ask, "ses_full"), []);
-  const asked = await change({ page: "agents", row: "agent-helper", action: "edit", values: { on: false } });
+  const asked = await change({ page: "agents", row: "agent-helper", action: "edit", values: { description: "Helps more." } });
   assert.equal(asked.isError, false, asked.text);
   const card = await proposal(ask, "ses_full");
-  assert.deepEqual(card.proposal.changes.map(change => [change.was, change.now]), [["On", "Off"]]);
+  assert.deepEqual(card.proposal.changes.map(change => [change.was, change.now]), [["Helps.", "Helps more."]]);
   assert.equal((await ask("POST", ...seen("ses_full", card, "once"))).status, 200);
-  assert.equal(row(await page("agents"), "agent-helper").value, false);
+  assert.equal(row(await page("agents"), "agent-helper").line, "Helps more.");
 });
 
 test("taking the instructions away shows that they'll be empty, not the example for them", { timeout: 90000 }, async t => {

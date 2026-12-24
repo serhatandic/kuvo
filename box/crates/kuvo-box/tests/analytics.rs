@@ -237,7 +237,7 @@ fn an_install_from_before_the_note_is_due_it_once_unless_it_was_turned_off() {
     assert_eq!(kuvo.call("GET", "kuvo/analytics", None).1["noteDue"], true, "an updated install that never saw the note is due it");
     drop(kuvo);
 
-    // One that turned sharing off in Settings › Privacy before the note existed isn't told it's on.
+    // One that turned sharing off in Settings › General before the note existed isn't told it's on.
     let (_scratch, home) = scratch();
     let kuvo = Box::start(&home, &url);
     assert_eq!(kuvo.call("PUT", "kuvo/analytics", Some(json!({"enabled": false}))).0, 200);

@@ -116,7 +116,7 @@ fn off_a_mac_the_control_keys_are_the_shells_in_a_terminal(cx: &mut TestAppConte
     let (_view, cx) = open(cx, &stand_in);
     cx.simulate_keystrokes("ctrl-q ctrl-h ctrl-m ctrl-c");
     assert_eq!(stand_in.pty_typed("pty_1"), ["\x11", "\x08", "\r", "\x03"]);
-    // (What leaves them to the shell is no shortcut of its own in Settings › Keyboard.)
+    // (What leaves them to the shell is no shortcut of its own in Help › Keyboard Shortcuts.)
     let shortcuts = cx.update(|_, cx| kuvo::settings::shortcuts::read(cx));
     assert!(shortcuts.iter().all(|row| row.title != "Shortcut"), "{shortcuts:?}");
 }

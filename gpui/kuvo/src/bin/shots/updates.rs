@@ -166,7 +166,7 @@ fn app(state: &str, cx: &mut App) {
 
 pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
     for (state, size, presses) in SHOTS {
-        take(cx, only, out, &Page { slug: format!("every-updates-{state}"), size: *size, presses, place: "yours/updates", reading: *state == "reading" }, &|cx| {
+        take(cx, only, out, &Page { slug: format!("every-updates-{state}"), size: *size, presses, place: "yours/updates", reading: *state == "reading", told: None }, &|cx| {
             app(state, cx);
             let mac = StandIn::at(Replies::Never, super::NOW);
             mac.tell_accounts(&[]);

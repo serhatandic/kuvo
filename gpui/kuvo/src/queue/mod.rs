@@ -154,6 +154,8 @@ pub enum Act {
     OpenOnly,
     /// Lists what's deleted under the whole queue, or stops.
     ShowDeleted(bool),
+    /// Sessions work from the queue's items and keep their status, on all your computers, or don't.
+    AgentsUseIt(bool),
     /// Change an item: where it stands, its priority, labels, assignee or due day.
     Set { item: String, change: Box<ItemChange> },
     Delete(String),
@@ -299,6 +301,8 @@ pub struct QueueView {
     chips_scrolled_for: std::cell::RefCell<Vec<String>>,
     /// What's deleted is listed under the whole queue (from the ⋯ menu).
     show_deleted: bool,
+    /// Whether sessions work from it (none: not read yet, or it couldn't be).
+    agents_use_it: Option<bool>,
     /// Groups folded or unfolded by hand, by their key (a status's id, or Deleted).
     folds: HashMap<String, bool>,
     /// Parents whose sub-items are folded under them, by hand (open unless folded).
@@ -448,6 +452,7 @@ impl QueueView {
             chips_scroll: ScrollHandle::new(),
             chips_scrolled_for: std::cell::RefCell::new(Vec::new()),
             show_deleted: false,
+            agents_use_it: None,
             folds: HashMap::new(),
             folded_parents: std::collections::HashSet::new(),
             busy: Default::default(),
@@ -786,6 +791,11 @@ impl QueueView {
     /// keeps the item it's written over (`keeps_shown`).
     pub fn read(&mut self, cx: &mut Context<Self>) {
         self.read_shown(false, cx);
+        self.run("agents-use-it", |client| client.work_queue_preferences(), |this, read, _| {
+            if let Ok(now) = read {
+                this.agents_use_it = Some(now.use_work_queue);
+            }
+        }, cx);
     }
 
     /// Reads it as it is now, also while something on its page is being written: the box answered a
@@ -1264,6 +1274,16 @@ impl QueueView {
                     self.list.scroll_to(gpui::ListOffset::default());
                     self.search(cx);
                 }
+            }
+            Act::AgentsUseIt(on) => {
+                self.agents_use_it = Some(on);
+                self.run("agents-use-it", move |client| client.set_use_work_queue(on), move |this, done, _| match done {
+                    Ok(now) => this.agents_use_it = Some(now.use_work_queue),
+                    Err(error) => {
+                        this.agents_use_it = Some(!on);
+                        this.problem = Some(said(&error));
+                    }
+                }, cx);
             }
             Act::ShowDeleted(on) => {
                 self.show_deleted = on;

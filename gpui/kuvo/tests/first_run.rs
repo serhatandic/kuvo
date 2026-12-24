@@ -553,7 +553,7 @@ fn welcome_join_opens_the_same_form_and_back_keeps_welcome(cx: &mut TestAppConte
         cx.run_until_parked();
         let card = bounds(cx, "first-run-card").unwrap();
         let keys = bounds(cx, "first-run-keys").expect("API keys");
-        let join = bounds(cx, "first-run-join").expect("Join your setup");
+        let join = bounds(cx, "first-run-join").expect("Join Your Computers");
         let skip = bounds(cx, "first-run-next").expect("Skip for now");
         assert!(card.left() <= keys.left() && keys.right() <= join.left());
         assert!(join.right() <= skip.left() && skip.right() <= card.right());
@@ -561,7 +561,7 @@ fn welcome_join_opens_the_same_form_and_back_keeps_welcome(cx: &mut TestAppConte
         assert_eq!(join.top(), skip.top());
         click(cx, "first-run-join");
         assert!(shown(cx, "join-request") && !shown(cx, "first-run-next"));
-        assert!(!shown(cx, "add-another") && !shown(cx, "join-this"));
+        assert!(!shown(cx, "add-code"));
         click(cx, "join-back");
         assert_eq!(step(&workspace, cx), Step::Welcome);
         assert!(shown(cx, "first-run-join") && !shown(cx, "join-request"));

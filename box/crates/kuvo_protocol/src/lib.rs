@@ -16,6 +16,7 @@ pub mod update_menu;
 #[doc(hidden)]
 pub mod json;
 pub mod notices;
+pub mod paid;
 pub mod shape;
 pub mod section_lines;
 pub mod session_menu;

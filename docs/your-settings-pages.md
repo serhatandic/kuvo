@@ -37,6 +37,9 @@ of those here. All paths are in `gpui/kuvo/src`.
 
 ## Automatic session archiving
 
+**Archive sessions nobody used** in Settings › Sessions is one choice made of the two preferences below.
+The computer describes it (`kuvo_protocol::settings_pages::models`) and keeps what it can't name.
+
 The setup-wide preferences use the existing
 `GET/PUT kuvo/agents/api/kuvo/usage/settings` contract (independently versioned
 units in `data.settings`, with revisions in `data.versions`). Send only the

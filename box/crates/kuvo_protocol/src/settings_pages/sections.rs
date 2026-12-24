@@ -19,7 +19,7 @@ pub struct Described {
 
 /// Every section a box has, in its order. (`kuvo/settings` doesn't list Skills and MCP Servers,
 /// which a client draws in Marketplace, and what's away, on each of those computers' own page.)
-pub const SECTIONS: [Described; 24] = [
+pub const SECTIONS: [Described; 22] = [
     Described {
         id: "clock",
         title: "Clock",
@@ -31,11 +31,11 @@ pub const SECTIONS: [Described; 24] = [
     },
     Described {
         id: "instructions",
-        title: "Instructions for Every Session",
+        title: "Instructions",
         group: "General",
         icon: "message",
         line: "What every coding agent is told as a session starts.",
-        keywords: &["instructions", "rules", "agents.md", "claude.md", "prompt", "every session"],
+        keywords: &["instructions", "rules", "agents.md", "claude.md", "prompt", "every session", "commit", "pull request"],
         tab: None,
     },
     Described {
@@ -52,8 +52,8 @@ pub const SECTIONS: [Described; 24] = [
         title: "Conversations",
         group: "Agents & Tools",
         icon: "message",
-        line: "When supported agents summarize long conversations on this computer, and whether they suggest bots.",
-        keywords: &["context", "tokens", "compact", "summarize", "suggest", "bots"],
+        line: "When supported agents summarize long conversations on this computer.",
+        keywords: &["context", "tokens", "compact", "summarize"],
         tab: Some("agents"),
     },
     Described {
@@ -61,17 +61,8 @@ pub const SECTIONS: [Described; 24] = [
         title: "Permissions",
         group: "Agents & Tools",
         icon: "shield",
-        line: "The mode new sessions start in on this computer.",
-        keywords: &["mode", "new sessions", "accept edits", "approval", "full access", "ask first"],
-        tab: Some("permissions"),
-    },
-    Described {
-        id: "rules",
-        title: "What Agents May Do",
-        group: "Agents & Tools",
-        icon: "shield",
-        line: "What agents may do without asking, on every computer.",
-        keywords: &["permissions", "rules", "approval", "allow", "don't allow", "ask first", "also allowed"],
+        line: "How new sessions start, and what's always asked or never allowed, on every computer.",
+        keywords: &["mode", "new sessions", "accept edits", "approval", "full access", "ask first", "rules", "allow", "always ask", "never allow", "commands", "files", "websites", "without asking", "what agents may do"],
         tab: None,
     },
     Described {
@@ -91,15 +82,6 @@ pub const SECTIONS: [Described; 24] = [
         line: "What needs you here, how much is free, and whether it stays awake while agents work.",
         keywords: &["restart", "remove", "uninstall", "rename", "sleep", "awake", "battery", "other computers", "start work", "kuvo helper", "screen recording", "accessibility", "full disk access", "macos"],
         tab: Some("overview"),
-    },
-    Described {
-        id: "git",
-        title: "Git",
-        group: "Projects",
-        icon: "branch",
-        line: "How sessions' branches are named, and commit messages and pull requests are written.",
-        keywords: &["branch prefix", "worktree", "commit", "pull request", "instructions"],
-        tab: None,
     },
     Described {
         id: "worktrees",
@@ -133,17 +115,17 @@ pub const SECTIONS: [Described; 24] = [
         title: "New Sessions",
         group: "Agents & Tools",
         icon: "sparkle",
-        line: "The agent and thinking a new session starts with, on every computer.",
-        keywords: &["new sessions", "default", "agent", "thinking", "effort", "reasoning"],
+        line: "The model a new session starts on, and how its branch is named, on every computer.",
+        keywords: &["new sessions", "default", "model", "thinking", "effort", "reasoning", "git", "branch prefix", "worktree"],
         tab: None,
     },
     Described {
         id: "agents",
-        title: "Agents",
+        title: "Subagents",
         group: "Agents & Tools",
         icon: "bot",
-        line: "Your subagents: their models, instructions and what they may do.",
-        keywords: &["agents", "subagents", "instructions", "prompt", "model", "permissions", "rules", "claude code", "import"],
+        line: "An agent hands them part of its work, or you name one in a message.",
+        keywords: &["agents", "subagents", "reviewer", "instructions", "model", "read only", "claude code", "import"],
         tab: None,
     },
     Described {
@@ -193,11 +175,11 @@ pub const SECTIONS: [Described; 24] = [
     },
     Described {
         id: "models",
-        title: "Models",
+        title: "While You Work",
         group: "Models",
         icon: "sparkle",
-        line: "Models used by default, on every computer.",
-        keywords: &["model", "default", "title"],
+        line: "The model your subagents use, and suggestions for what to write next, on every computer.",
+        keywords: &["model", "subagents", "suggest", "next prompt", "bots", "archive", "old sessions"],
         tab: None,
     },
     Described {

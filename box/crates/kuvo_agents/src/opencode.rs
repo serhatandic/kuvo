@@ -28,6 +28,7 @@ use std::{
 
 use futures_util::future::BoxFuture;
 use kuvo_os::platform::Environment;
+use kuvo_protocol::approval::Asks;
 use kuvo_store::home::Home;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -76,6 +77,10 @@ pub(crate) const ASKS: [(&str, &str); 7] = [
     ("webfetch", "ask"),
     ("external_directory", "ask"),
 ];
+
+/// What OpenCode asks before it does it: everything a rule of yours is for (`ASKS`, and for the
+/// rest its session is told what to ask about: `thread::asks_too`).
+pub(crate) const ASKS_KUVO: Asks = Asks::EVERYTHING;
 
 /// Its catalog's sign-in: it has none of its own (its providers' are its settings').
 const CATALOG: &str = "opencode";

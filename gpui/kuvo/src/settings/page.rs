@@ -43,7 +43,12 @@ impl SettingsView {
             // The open one under the theme's own selected wash (not a raised card, #723).
             div().debug_selector(move || selector).pb(space::S0_5).child(row.selected(open)).into_any_element()
         };
+        let behind = open.as_deref().and_then(super::layout::behind).map(str::to_owned);
+        let open = behind.or(open);
         for entry in self.entries(Side::Yours) {
+            if super::layout::behind(&entry.id).is_some() {
+                continue;
+            }
             let selector = format!("setting-{}", entry.id);
             let place = yours_key(&entry.id);
             let open = open.as_deref() == Some(entry.id.as_str());
@@ -192,13 +197,35 @@ impl SettingsView {
                     let control = busy.map_or_else(|| Control::Steps(vec![step]), Control::Busy);
                     div().flex_none().child(self.control(&key, control, cx))
                 });
-                div().pt(space::S8).flex().items_center().justify_between().gap(space::S4)
+                // (A page behind another's row: the way back over its title.)
+                let back = super::layout::behind(self.section()).filter(|_| self.side() == Side::Yours && !self.is_searching());
+                let back = back.and_then(|topic| super::rows::YOURS.iter().find(|listed| listed.id == topic)).map(|listed| {
+                    let place = yours_key(listed.id);
+                    div().pt(space::S6).pb(space::S2).flex().child(
+                        Button::new("settings-back", listed.title).ghost().icon(IconName::ChevronLeft).size(ButtonSize::Small).hanging().on_click(cx.listener(move |_, _, _, cx| cx.emit(Pick { place: place.clone(), record: true }))),
+                    )
+                });
+                let head = div().when(back.is_none(), |d| d.pt(space::S8)).flex().items_center().justify_between().gap(space::S4)
                     .child(div().debug_selector(|| "settings-title".into()).min_w_0().text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
-                    .children(action)
-                    .into_any_element()
+                    .children(action);
+                div().children(back).child(head).into_any_element()
             }
             // Every group's heading (a group never draws without one: `mod.rs`).
-            Item::Group { label, words } => ListHeader::new(("settings-group", ix), label).selector(format!("settings-group-{ix}")).meta(words).into_any_element(),
+            Item::Group { label, words } => {
+                // (What's typed in the field under it and isn't saved yet.)
+                let typed = match self.items.get(ix + 1) {
+                    Some(Item::Row { row, .. }) if self.can_save(row, cx) => Some((row.key.clone(), matches!(row.control, Control::Field { busy: Some(_), .. }))),
+                    _ => None,
+                };
+                let save = typed.map(|(key, busy)| {
+                    Button::new(SharedString::from(format!("{key}-save")), "Save").size(ButtonSize::Row).outlined().disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.save_field(&key, false, cx)))
+                });
+                let head = ListHeader::new(("settings-group", ix), label).selector(format!("settings-group-{ix}")).meta(words);
+                match save {
+                    Some(save) => head.end_slot(save),
+                    None => head,
+                }.into_any_element()
+            }
             Item::Row { row, first, last } => {
                 // (With no heading over it, the room one would have.)
                 let apart = first && row.apart;
@@ -208,7 +235,6 @@ impl SettingsView {
             }
             Item::PickHead { back, title, line } => self.pick_head(back, title, line, cx),
             Item::Pick { item, on, first, last } => self.pick_row(item, on, first, last, cx),
-            Item::Keys { row, first, last } => super::keyboard::line(row, first, last, cx),
             Item::Note { key, words, busy: true, .. } => {
                 let first = self.items.iter().find_map(|item| match item { Item::Note { key, busy: true, .. } => Some(key), _ => None });
                 if first == Some(&key) {
@@ -266,6 +292,7 @@ impl SettingsView {
             Layout::Heading => return self.heading(row, cx),
             Layout::Above => return self.above(row, cx),
             Layout::Alone => return self.alone(row, cx),
+            Layout::Add => return self.add_row(row, first, last, cx),
             Layout::Beside => {}
         }
         if matches!(&row.control,Control::Busy(words) if words=="Reading…") {
@@ -274,7 +301,10 @@ impl SettingsView {
         if let Control::Parts(parts) = &row.control {
             return parts_card(&row, parts, first, last, cx);
         }
-        let Row { key, leading, title, detail, said, tone, why, control, badge, notice, notice_act, flow, aside, measuring, tags, standing, mut account_layout, .. } = row;
+        if matches!(row.control, Control::Options(_)) {
+            return self.options(row, first, last, cx);
+        }
+        let Row { key, leading, title, detail, said, tone, why, control, badge, notice, notice_act, flow, aside, measuring, tags, standing, mut account_layout, mono, .. } = row;
         // A failed read can arrive as a warning from any computer, including
         // earlier releases. Keep its words and retry the view, never a write.
         let retry = tone == Tone::Warning && (matches!(control, Control::None | Control::Text(_)));
@@ -427,12 +457,7 @@ impl SettingsView {
         });
         // Who changed it, or what it waits for: under its line, what takes it back at the end.
         let line = match said {
-            Some(said) => {
-                let (selector, undo) = (format!("{key}-said"), format!("{key}-undo"));
-                let undo = said.undo.map(|(title, act)| kuvo_ui::small::words_action(undo, title, cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)), cx));
-                let said = div().debug_selector(move || selector).flex().flex_wrap().gap_x(space::S1).text_ui(TypeSize::Small).text_color(c.text_muted).child(div().min_w_0().child(said.words)).children(undo);
-                Some(div().flex().flex_col().children(line).child(said).into_any_element())
-            }
+            Some(said) => Some(div().flex().flex_col().children(line).child(said_line(&key, said, cx)).into_any_element()),
             None => line,
         };
         let why = why.map(|why| Empty::new(SharedString::from(format!("{key}-why")), why).icon(IconName::Info).reason());
@@ -440,6 +465,9 @@ impl SettingsView {
         let mut drawn = ListRow::new(SharedString::from(key.clone()), title.clone()).selector(key).in_card(first, last);
         if says {
             drawn = drawn.wrap_title();
+        }
+        if mono {
+            drawn = drawn.mono_title();
         }
         if let Some(line) = line {
             drawn = drawn.description_element(line);
@@ -556,6 +584,53 @@ impl SettingsView {
         Empty::new(SharedString::from(key.clone()), detail).selector(key).action(control).boxed().into_any_element()
     }
 
+    /// The row that adds one to its card, pressed whole: it opens its menu, or does its one thing.
+    fn add_row(&mut self, row: Row, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Row { key, title, control, .. } = row;
+        let c = cx.theme().colors.clone();
+        let drawn = ListRow::add(SharedString::from(key.clone()), title).selector(key.clone()).in_card(first, last);
+        let step = match control {
+            Control::Steps(mut steps) => steps.pop(),
+            Control::Busy(_) => return drawn.status_mark(spinner(SharedString::from(format!("{key}-busy")), IconSize::Nav, c.text_muted)).into_any_element(),
+            _ => None,
+        };
+        match step {
+            Some(Step { act: Some(act), .. }) => drawn.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element(),
+            Some(Step { picks, .. }) if picks.iter().any(|pick| pick.act.is_some()) => {
+                let this = cx.entity().downgrade();
+                PopoverMenu::row(SharedString::from(format!("{key}-popover")), drawn, move |_, cx| picks_menu(&picks, &this, cx)).into_any_element()
+            }
+            // (Off while its computer can't be reached.)
+            _ => div().opacity(0.6).child(drawn).into_any_element(),
+        }
+    }
+
+    /// A choice whose words matter: each option a row of its card, the one picked by its radio;
+    /// under them who changed it, or what it waits for.
+    fn options(&mut self, row: Row, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Row { key, control: Control::Options(picks), said, detail, why, .. } = row else { return div().into_any_element() };
+        let mut under: Vec<AnyElement> = Vec::new();
+        if !detail.is_empty() {
+            under.push(div().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(detail).into_any_element());
+        }
+        under.extend(said.map(|said| said_line(&key, said, cx)));
+        under.extend(why.map(|why| Empty::new(SharedString::from(format!("{key}-why")), why).icon(IconName::Info).reason().into_any_element()));
+        let count = picks.len();
+        let options: Vec<AnyElement> = picks.into_iter().enumerate().map(|(ix, pick)| {
+            let option = ListRow::option(SharedString::from(format!("{key}-{}", pick.id)), pick.title, pick.chosen).description(pick.line.unwrap_or_default())
+                .in_card(first && ix == 0, last && ix + 1 == count && under.is_empty());
+            match pick.act {
+                // (Picked already: nothing to do.)
+                Some(act) if !pick.chosen => option.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element(),
+                Some(_) => option.into_any_element(),
+                None => div().opacity(0.6).child(option).into_any_element(),
+            }
+        }).collect();
+        let under = (!under.is_empty()).then(|| ListRow::new(SharedString::from(format!("{key}-under")), "").body(div().flex().flex_col().gap(space::S1).children(under)).spacing(RowSpacing::Dense).in_card(false, last));
+        let selector = key.clone();
+        div().id(SharedString::from(key)).debug_selector(move || selector).role(gpui::Role::RadioGroup).aria_label(row.title).flex().flex_col().children(options).children(under).into_any_element()
+    }
+
     /// Buttons, each as the box styles it; one with a menu opens it (Add…'s kinds), each kind with
     /// its icon and a line above what's set apart.
     fn steps(&mut self, key: &str, steps: Vec<Step>, cx: &mut Context<Self>) -> AnyElement {
@@ -583,36 +658,7 @@ impl SettingsView {
                 };
             }
             let (picks, this) = (step.picks, this.clone());
-            PopoverMenu::button(SharedString::from(format!("{id}-popover")), button, move |_, cx| {
-                let (picks, this) = (picks.clone(), this.clone());
-                cx.new(|cx| {
-                    let mut menu = Menu::new(cx).width(px(280.));
-                    for pick in picks {
-                        if pick.divider {
-                            menu = menu.separator();
-                        }
-                        if let Some(heading) = pick.heading {
-                            menu = menu.header(heading);
-                        }
-                        let mut entry = MenuEntry::new(pick.label);
-                        if let Some(icon) = pick.icon {
-                            entry = entry.icon(icon);
-                        }
-                        if let Some(detail) = pick.detail {
-                            entry = entry.description(detail);
-                        }
-                        let this = this.clone();
-                        entry = match pick.act {
-                            Some(act) => entry.on_select(move |_, cx| {
-                                this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
-                            }),
-                            None => entry.disabled(true),
-                        };
-                        menu = menu.entry(entry);
-                    }
-                    menu
-                })
-            })
+            PopoverMenu::button(SharedString::from(format!("{id}-popover")), button, move |_, cx| picks_menu(&picks, &this, cx))
             .align_right()
             .into_any_element()
         }).collect();
@@ -621,8 +667,9 @@ impl SettingsView {
 
     /// A row on the page itself: a group's one multi-line field, full width.
     fn bare_row(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
-        let Row { key, why, control, .. } = row;
+        let Row { key, why, control, notice, .. } = row;
         let selector = key.clone();
+        let notice = notice.map(|(words, _)| div().pt(space::S2).child(kuvo_ui::Notice::inline(format!("{key}-notice"), kuvo_ui::Tone::Warning, words)));
         let why = why.map(|why| Empty::new(SharedString::from(format!("{key}-why")), why).reason());
         let field = self.field(&key).cloned();
         let body: AnyElement = match (field, &control) {
@@ -639,7 +686,7 @@ impl SettingsView {
             }
             _ => self.control(&key, control, cx),
         };
-        div().id(SharedString::from(key)).debug_selector(move || selector).w_full().child(body).children(why).into_any_element()
+        div().id(SharedString::from(key)).debug_selector(move || selector).w_full().child(body).children(notice).children(why).into_any_element()
     }
 
     /// A flow the box leads for a row, under it: a spinner and the box's words while it waits, a
@@ -836,11 +883,7 @@ impl SettingsView {
                         }
                     })
                 };
-                if fallback && let Some(words) = self.session_chip() {
-                    crate::model_picker::session_button(words, open, cx)
-                } else {
-                    crate::model_picker::setting_button(key, shown, open, cx)
-                }
+                crate::model_picker::setting_button(key, shown, open, cx)
             }
             // (More than fit beside the row's words go on under each other, from its end.)
             Control::Buttons(buttons) => div().flex().flex_wrap().justify_end().gap(space::S2).children(self.buttons(key, buttons, cx)).into_any_element(),
@@ -900,34 +943,23 @@ impl SettingsView {
             }
             // (Drawn across its own card: `parts_card`.)
             Control::Parts(_) => div().into_any_element(),
+            // (Drawn as rows of its card: `options`.)
+            Control::Options(_) => div().into_any_element(),
             Control::Steps(steps) => self.steps(key, steps, cx),
             Control::Fold { .. } => div().into_any_element(),
             Control::Opens(act) => Button::icon_only(SharedString::from(format!("{key}-open")), IconName::ChevronRight, "Open").ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element(),
-            Control::Menu { shown, choices } => self.choice_menu(key, shown, choices, Vec::new(), Vec::new(), cx),
-            Control::Themes { shown, choices } => {
-                let this = cx.entity().downgrade();
-                let id = SharedString::from(format!("{key}-menu"));
-                let picked = choices.iter().find(|(_, _, picked, _)| *picked).map(|(id, ..)| *id);
-                let trigger = kuvo_ui::Dropdown::new(id.clone(), shown)
-                    .min_width(px(200.))
-                    .when_some(picked, |d, id| d.leading(kuvo_ui::menu::swatch_drawn(swatch(id))));
-                PopoverMenu::new(SharedString::from(format!("{key}-popover")), trigger, move |_, cx| {
-                    let (choices, this) = (choices.clone(), this.clone());
-                    cx.new(|cx| {
-                        let ids: Vec<&'static str> = choices.iter().map(|(id, ..)| *id).collect();
-                        // Pointing at one (or moving to it with the keys) tries it; none puts back the one picked.
-                        let mut menu = Menu::new(cx).width(px(240.)).check_at_end().on_highlight(move |ix, cx| crate::yours::preview(ix.and_then(|ix| ids.get(ix).copied()), cx), cx);
-                        for (id, name, picked, act) in choices {
-                            let this = this.clone();
-                            menu = menu.entry(MenuEntry::new(name).checked(picked).swatch(swatch(id)).on_select(move |_, cx| {
-                                this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
-                            }));
-                        }
-                        menu
-                    })
-                })
-                .align_right()
-                .into_any_element()
+            Control::Menu { shown, choices, lines } => self.choice_menu(key, shown, choices, Vec::new(), lines.into_iter().map(|at| (at, true, None)).collect(), cx),
+            Control::Themes(picks) => {
+                let picks = picks.into_iter().map(|pick| {
+                    let mode = if pick.dark { "dark" } else { "light" };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::S2)
+                        .child(Icon::new(if pick.dark { IconName::Moon } else { IconName::Sun }).size(IconSize::Nav).color(c.icon))
+                        .child(self.theme_menu(&format!("{key}-{mode}"), pick, cx))
+                });
+                div().flex().flex_wrap().justify_end().items_center().gap(space::S3).children(picks.collect::<Vec<_>>()).into_any_element()
             }
             Control::Windows(meters) => windows(key, &meters, self.now.unwrap_or_else(time::now_ms), cx),
             Control::Thing { buttons, menu, switch, busy } => {
@@ -946,6 +978,31 @@ impl SettingsView {
 }
 
 impl SettingsView {
+    /// The themes for light or for dark: pointing at one tries it, picking keeps it.
+    fn theme_menu(&self, key: &str, pick: super::rows::ThemePick, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let super::rows::ThemePick { shown, choices, .. } = pick;
+        let picked = choices.iter().find(|(_, _, picked, _)| *picked).map(|(id, ..)| *id);
+        let trigger = kuvo_ui::Dropdown::new(SharedString::from(format!("{key}-menu")), shown).when_some(picked, |d, id| d.leading(kuvo_ui::menu::swatch_drawn(swatch(id))));
+        PopoverMenu::new(SharedString::from(format!("{key}-popover")), trigger, move |_, cx| {
+            let (choices, this) = (choices.clone(), this.clone());
+            cx.new(|cx| {
+                let ids: Vec<&'static str> = choices.iter().map(|(id, ..)| *id).collect();
+                // Pointing at one (or moving to it with the keys) tries it; none puts back the one picked.
+                let mut menu = Menu::new(cx).width(px(240.)).check_at_end().on_highlight(move |ix, cx| crate::yours::preview(ix.and_then(|ix| ids.get(ix).copied()), cx), cx);
+                for (id, name, picked, act) in choices {
+                    let this = this.clone();
+                    menu = menu.entry(MenuEntry::new(name).checked(picked).swatch(swatch(id)).on_select(move |_, cx| {
+                        this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
+                    }));
+                }
+                menu
+            })
+        })
+        .align_right()
+        .into_any_element()
+    }
+
     /// A field's common values, under a small chevron at its end.
     fn picks_menu(&mut self, id: &str, choices: Vec<(String, Option<String>, Option<Act>, bool)>, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
@@ -969,6 +1026,45 @@ impl SettingsView {
         .align_right()
         .into_any_element()
     }
+}
+
+/// A step's menu: each thing it offers, with its icon and what's said of it.
+fn picks_menu(picks: &[super::rows::MenuPick], this: &gpui::WeakEntity<SettingsView>, cx: &mut App) -> gpui::Entity<Menu> {
+    cx.new(|cx| {
+        let mut menu = Menu::new(cx).width(px(280.));
+        for pick in picks {
+            if pick.divider {
+                menu = menu.separator();
+            }
+            if let Some(heading) = &pick.heading {
+                menu = menu.header(heading.clone());
+            }
+            let mut entry = MenuEntry::new(pick.label.clone());
+            if let Some(icon) = pick.icon {
+                entry = entry.icon(icon);
+            }
+            if let Some(detail) = &pick.detail {
+                entry = entry.description(detail.clone());
+            }
+            let this = this.clone();
+            entry = match pick.act.clone() {
+                Some(act) => entry.on_select(move |_, cx| {
+                    this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
+                }),
+                None => entry.disabled(true),
+            };
+            menu = menu.entry(entry);
+        }
+        menu
+    })
+}
+
+/// Who changed what counts on every computer, or what it waits for, and what takes it back.
+fn said_line(key: &str, said: super::rows::Said, cx: &mut Context<SettingsView>) -> AnyElement {
+    let (selector, undo) = (format!("{key}-said"), format!("{key}-undo"));
+    let muted = cx.theme().colors.text_muted;
+    let undo = said.undo.map(|(title, act)| kuvo_ui::small::words_action(undo, title, cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)), cx));
+    div().debug_selector(move || selector).flex().flex_wrap().gap_x(space::S1).text_ui(TypeSize::Small).text_color(muted).child(div().min_w_0().child(said.words)).children(undo).into_any_element()
 }
 
 /// A whole by its parts, across its card: what's left said large, one bar (this app's colour
@@ -1377,9 +1473,10 @@ impl Render for SettingsView {
                 }))
             })
             .child(div().size_full().flex().flex_col().children(problem).children(head).child(div().flex_1().min_h_0().child(page)).children(picks_foot))
-            .children(confirm)
             .children(sign_in)
             .children(form)
+            // (Over the form it's asked from.)
+            .children(confirm)
             .children(vault_sheet)
             .children(folder_picker)
             .children(why_skipped)

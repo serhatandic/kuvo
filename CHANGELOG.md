@@ -6,6 +6,24 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Settings › Permissions is one page for all your computers. Choose how new sessions start, Full Access too, and let one computer be different.
+- In Settings › Permissions you can name a command, a file or a website and say never ask, always ask or never allow. It holds in every session, in Full Access too, and the row names the agents it can’t hold for.
+- A rule for a file or folder now holds whether an agent asks for it by its full path or by its path in the project, and with OpenCode for what it reads too.
+- Settings › Sessions has what every session goes by, on all your computers: one text of instructions for every coding agent, what new sessions start with, and what happens while you work. Your subagents are a page behind it.
+- What you type in Settings and couldn’t be saved stays in its field, also when you leave the page and come back.
+- **Archive sessions nobody used** is one choice: never, or after 7, 14, 30 or 90 days, and sooner once their pull request is merged.
+- Whether agents use the Work Queue is now in the Work Queue’s own ⋯ menu.
+- If the file with a computer’s settings is damaged, Settings says so once, in plain words, and opens the file for you.
+- Settings › General is one short page. Light or dark, themes, text size and what the sidebar shows are there now, with your time zone, the browser’s search engine and anonymous usage. Appearance, Keyboard and Privacy are no longer pages of their own.
+- Settings › Kuvo Account says in one card what you pay for, what it costs and when it renews, and what to do when a payment didn’t go through. Signing out asks first.
+- Add a Computer shows its code at once and renews it while the page is open. Type it on the other computer, compare one number and press Allow. When the computer has joined, its page opens. Adding one over SSH from Settings is gone: on a server, run the command shown beside the code.
+- A computer with a code of its own on screen can join your other computers without waiting for that code to run out.
+- Every keyboard shortcut is in Help › Keyboard Shortcuts, with a search. Settings’ search finds it too.
+- The side panel of a new session opens on the tab you last had open, so there’s no setting for it any more.
+- Time zones are named by their city, in order of name.
+- Settings › Notifications is a short list of switches: a session finishes, a session needs you, a bot or group chat writes, a plan is almost used up. If macOS doesn’t let Kuvo notify you, the page says so and opens the place to allow it.
+- Kuvo now notifies you while it’s in front too, except about the session or chat you’re looking at. The bell lists everything it did before, whatever you switch off.
+- Picking a mode in a session changes only that session. New ones keep starting as you chose in Settings.
 - On a computer with many worktrees, a renamed, pinned, archived or deleted session no longer takes a second or more to change in the lists now and then. A worktree you’re done with leaves the list sooner after you delete its last session.
 - Cursor is now called Grok Build, with Grok’s logo, everywhere in Kuvo. It’s the same agent: your sign-in, settings, bots and conversations go on as they were, and searching for “cursor” still finds it.
 - Kuvo no longer runs Grok’s separate command line, which Grok Build replaces. Your old Grok conversations stay to read: choose another model to go on with one. Bots and defaults set to Grok ask for another model too. Past Grok usage stays in your totals, and the `grok` program and its sign-in on your computer aren’t touched. Grok models through OpenCode work as before.
@@ -24,7 +42,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Agents now know whether you’re at one of your computers, away since when, or that Kuvo can’t tell. While you’re away they carry on with what doesn’t need you and collect their questions. An agent can also ask to be woken once when you’re back, shown among its wake-ups as “When you’re back”. Kuvo looks only at when a computer was last used and whether it’s locked, never at which app you use or what for, and that stays between your own computers.
 - If adding a Linux computer stops during sign-in, Kuvo can clean up the keys it copied there.
 - On Linux, Kuvo now notices when a session arrives with its whole folder and marks its worktree in use.
-- Settings lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
+- Help › Keyboard Shortcuts lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
 - Vault has its own page in Settings. You can add an item while activity from another computer is still loading. If that computer disconnects, its activity loads when it returns. Settings keeps what’s ready on screen and fills in the rest as it arrives.
 
 - On Linux, quitting Kuvo now stops the remaining agents even when one exits just as Kuvo asks it to stop.
@@ -112,7 +130,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Ask Chief, or any agent, for a bot and it proposes one on a card: its face and name, the start of its job, when it works, and which account it uses. Click the name or the job to change it, or say in the chat what should be different: the same card comes back with the changes marked. **Create** makes the bot and it starts on its job right away. The card stays in the chat, follows its first work and shows the start of the result. No agent makes or deletes a bot without your yes. Ask for another name, job, personality or model, or to pause a bot, and it’s done at once: a line says each change, with its own **Undo**. If something changed it again since, the line says so.
 - A bot’s Delete card waits for the computer it runs on. If the bot was renamed, you see its new name before deciding again.
 - Ask for a team, and its bots come on one card with a line each. Untick the ones you don’t want, or click one to read and change all of it, then create the rest together. If one can’t be made, the card says which and **Try Again** makes only those.
-- When you ask for something a bot could do by itself, a line under the answer may offer one: **Show Me** opens its card, and after **No, Thanks** it isn’t suggested again. That’s once a week at most, with no notification. **Suggest bots** in a computer’s Settings › Agents › Conversations turns it off and hides open suggestions.
+- When you ask for something a bot could do by itself, a line under the answer may offer one: **Show Me** opens its card, and after **No, Thanks** it isn’t suggested again. That’s once a week at most, with no notification. **Suggest bots** in Settings › Sessions turns it off and hides open suggestions.
 - In **New Bot**, start typing what the bot should do as soon as the page opens. Chief puts it on a card for you to read, change and create. If Chief’s computer is offline, its account is at its limit or you have no Chief, a session on this computer does it, and the line under the field says why. You can still fill in the form yourself.
 - Cursor answers again on plans that run its models only with fixed settings, like Plus. Kuvo now sends every setting Cursor asks for, with the effort you picked, and offers only the efforts your plan runs. If your plan stops running an effort you picked, the conversation goes on at the model’s default and says so.
 - When Cursor turns a model down, the conversation says so and asks you to pick another. It used to be taken for a used-up limit, and waited for a reset that never came.

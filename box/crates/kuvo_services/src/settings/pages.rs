@@ -1,7 +1,7 @@
 //! Section descriptions and settings kept by the computer.
 use super::*;
 use kuvo_agents::session_view::Compaction;
-use kuvo_protocol::settings_pages::{browser, git, sections};
+use kuvo_protocol::settings_pages::{browser, damaged::{self, Damaged}, models, sections};
 #[cfg(test)]
 use kuvo_protocol::settings_pages::sections::Described;
 
@@ -49,16 +49,41 @@ pub(super) async fn said(error: Refusal, fallback: &str) -> String {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes.to_bytes()).ok())
         .and_then(|v| {
-            v["message"]
-                .as_str()
-                .filter(|s| !s.is_empty())
+            // (What's wrong with the file itself says more than what couldn't be done for it.)
+            ["problem", "message"]
+                .iter()
+                .find_map(|at| v[*at].as_str().filter(|s| !s.is_empty()))
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| fallback.into())
 }
 
-/// The switch for the line that suggests a bot.
-const SUGGEST_BOTS: &str = "suggest-bots";
+/// The card for a file of this computer's that can't be read now: opened by the app here, named elsewhere.
+pub(super) async fn damaged(ctx: &Context, path: &std::path::Path, of: impl for<'a> FnOnce(&str, &'a str, Option<String>) -> Damaged<'a>) -> Value {
+    let opens = from_here(ctx).then(|| advanced::address(path)).flatten();
+    damaged::card(&of(&in_words(&computer_title(ctx).await), &crate::config::shown_root(path), opens))
+}
+
+/// The settings file's card, where that's what can't be read. (What's wrong in it goes to the log.)
+pub(super) async fn settings_damaged(ctx: &Context) -> Option<Value> {
+    let home = ctx.settings.home.clone();
+    let file = tokio::task::spawn_blocking(move || {
+        let mac = kuvo_os::mac_box::mac_home(&home);
+        let error = kuvo_store::settings::load(&home, mac).err()?;
+        let file = kuvo_store::settings::unread(&home, mac);
+        eprintln!("Kuvo could not read {}: {error}", file.display());
+        Some(file)
+    }).await.ok()??;
+    Some(damaged(ctx, &file, damaged::settings).await)
+}
+
+/// The page of a section that couldn't be read: why, in one place.
+pub(super) async fn unread_from(ctx: &Context, id: &str, title: &str, error: Refusal, fallback: &str) -> Value {
+    match settings_damaged(ctx).await {
+        Some(card) => stamped(page(id, title, vec![card])),
+        None => unread(id, title, said(error, fallback).await),
+    }
+}
 
 fn conversations(ctx: &Context) -> Value {
     let mut card = group("context", [(true, "compaction-bots"),
@@ -73,23 +98,7 @@ fn conversations(ctx: &Context) -> Value {
         })
     }).collect());
     card["title"] = json!("Context");
-    let mut cards = vec![card];
-    if let Some(kept) = ctx.settings.usage.bot_suggestions() {
-        let mut bots = group("bots", vec![super::kit::row(json!({
-            "id": SUGGEST_BOTS, "title": "Suggest bots", "kind": "switch", "value": !kept.off, "can": true,
-            "line": "A line under an answer when you keep asking for the same thing. Once a week at most, on all your computers.",
-        }))]);
-        bots["title"] = json!("Bots");
-        cards.push(bots);
-    }
-    page("conversations", "Conversations", cards)
-}
-
-async fn git(ctx: &Context) -> Value {
-    match ctx.ask(Method::GET, "kuvo/config", None).await {
-        Ok(config) => stamped(git::page(&config)),
-        Err(error) => unread("git", "Git", said(error, "This computer's settings couldn't be read.").await),
-    }
+    page("conversations", "Conversations", vec![card])
 }
 
 async fn browser(ctx: &Context) -> Value {
@@ -120,10 +129,8 @@ pub async fn read(ctx: &Context, section: Section) -> Value {
         Section::Instructions => ctx.settings.setup.instructions_page(),
         Section::Conversations => conversations(ctx),
         Section::Activity => page("activity", "Activity Card", vec![activity::rows(&ctx.settings.usage)]),
-        Section::Git => git(ctx).await,
         Section::Browser => browser(ctx).await,
         Section::Permissions => permissions::read(ctx).await,
-        Section::Rules => permissions::rules(ctx).await,
         Section::Away => everywhere::away(ctx).await,
         Section::Storage => storage::read(ctx).await,
         Section::Worktrees => worktrees::read(ctx).await,
@@ -170,18 +177,19 @@ pub async fn change(
                 .await
                 .map(Some);
         }
-        Section::Models => model_settings::change_model(ctx, at, value).await?,
-        Section::Usage => model_settings::change_usage(ctx, at, value).await?,
-        Section::Activity => {
-            activity::change(&ctx.settings.usage, at, value.as_bool().ok_or_else(|| bad("Give it as on or off."))?).await?;
-        }
-        Section::Conversations if at["id"] == SUGGEST_BOTS => {
+        Section::Models if at["id"] == models::BOTS => {
             let on = value.as_bool().ok_or_else(|| bad("Give it as on or off."))?;
             let usage = &ctx.settings.usage;
             let mut kept = usage.bot_suggestions().ok_or_else(|| refused(StatusCode::SERVICE_UNAVAILABLE, "This setting couldn’t be read. Try again."))?;
             let before = kept.clone();
             kept.off = !on;
             usage.set_bot_suggestions(&before, &kept).await?;
+        }
+        Section::Models if at["id"] == models::ARCHIVE => model_settings::change_archive(ctx, value).await?,
+        Section::Models => model_settings::change_model(ctx, at, value).await?,
+        Section::Usage => model_settings::change_usage(ctx, at, value).await?,
+        Section::Activity => {
+            activity::change(&ctx.settings.usage, at, value.as_bool().ok_or_else(|| bad("Give it as on or off."))?).await?;
         }
         Section::Conversations => {
             let bot = match at["id"].as_str() {
@@ -196,36 +204,12 @@ pub async fn change(
                 })?;
             }
         }
-        Section::Git => {
-            let def = git::ROWS
-                .iter()
-                .find(|r| at["id"] == r.id)
-                .ok_or_else(|| bad("That isn't something to change."))?;
-            let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
-            let actual = git::value(def, config.get(def.key));
-            if at["value"] != actual {
-                return Err(stale(git(ctx).await));
-            }
-            let value = git::value(def, Some(value));
-            let result = ctx
-                .ask(
-                    Method::PATCH,
-                    "kuvo/config",
-                    Some(
-                        json!({"changes":[{"path":[def.key],"value":value,"was":config[def.key]}]}),
-                    ),
-                )
-                .await;
-            result?;
-        }
         Section::Permissions => permissions::change(ctx, at, value).await?,
-        Section::Rules => permissions::change_rule(ctx, at, value).await?,
         Section::Away => everywhere::change_away(ctx, at, value).await?,
         Section::Updates => updates::change(ctx, at, value).await?,
         Section::Storage => storage::change(ctx, at, given).await?,
         Section::Worktrees => worktrees::change(ctx, at, value).await?,
         Section::Skills => skills::change(ctx, at, value).await?,
-        Section::Agents => agents::change(ctx, at, value).await?,
         Section::NewSessions => new_sessions::change(ctx, at, value).await?,
         Section::Vault => vault::change(ctx, at, value).await?,
         Section::Mcp => mcp::change(ctx, at, value).await?,
@@ -255,6 +239,10 @@ pub async fn act(
     action: &Value,
     _values: &Value,
 ) -> Result<(), Refusal> {
+    // (Nothing to do but read it anew, which the answer does.)
+    if action["id"] == damaged::AGAIN {
+        return Ok(());
+    }
     if section == Section::Accounts {
         return model_settings::act_account(ctx, row, action, _values).await;
     }
@@ -263,6 +251,9 @@ pub async fn act(
     }
     if section == Section::Updates {
         return updates::act(ctx, row, action).await;
+    }
+    if section == Section::Permissions {
+        return permissions::act(ctx, row, action, _values).await;
     }
     if section == Section::Vault {
         return vault::act(ctx, row, action, _values).await;
@@ -305,6 +296,9 @@ pub async fn check(
     action: &Value,
     values: &Value,
 ) -> Value {
+    if section == Section::Permissions {
+        return permissions::check(values);
+    }
     if section == Section::Vault {
         return vault::check(ctx, row, action, values).await;
     }
@@ -331,12 +325,10 @@ pub(super) fn marks(section: Section) -> &'static [Marked] {
         Section::Instructions => page::instructions::MARKS,
         Section::Activity => page::activity::MARKS,
         Section::Conversations => CONVERSATION_MARKS,
-        Section::Permissions => permissions::MARKS,
-        Section::Rules => permissions::RULE_MARKS,
+        Section::Permissions => page::permissions::MARKS,
         Section::Away => everywhere::AWAY_MARKS,
         Section::Browser => page::browser::MARKS,
         Section::Computer => page::computer::MARKS,
-        Section::Git => page::git::MARKS,
         Section::Worktrees => page::worktrees::MARKS,
         Section::Storage => page::storage::MARKS,
         Section::Archived => page::archived::MARKS,
@@ -349,7 +341,7 @@ pub(super) fn marks(section: Section) -> &'static [Marked] {
         Section::Accounts => page::accounts::MARKS,
         Section::EveryAccount => page::every_account::MARKS,
         Section::Updates => page::updates::MARKS,
-        Section::Models => model_settings::MODEL_MARKS,
+        Section::Models => page::models::MARKS,
         Section::Usage => model_settings::USAGE_MARKS,
     }
 }
@@ -360,7 +352,7 @@ mod description_tests {
     #[test]
     fn permissions_search_and_description_use_current_words() {
         let Described { line, keywords, .. } = sections::described("permissions").expect("permissions");
-        assert_eq!(*line, "The mode new sessions start in on this computer.");
+        assert_eq!(*line, "How new sessions start, and what's always asked or never allowed, on every computer.");
         assert!(!keywords.join(" ").contains("sandbox"));
         for Described { id, title, group, line, keywords, .. } in sections::SECTIONS {
             assert!(!format!("{title} {group} {line} {}", keywords.join(" ")).to_lowercase().contains("sandbox"), "{id}");

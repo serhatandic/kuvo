@@ -1502,6 +1502,7 @@ impl Account {
         let availability = self.availability.lock().expect("availability").as_ref().map(|(_, value, _)| value.clone());
         let mut say = |subscription: &mut Value| {
             let granted = subscription["granted"] == true;
+            super::rental_shown::say_paid(subscription, availability.as_ref());
             let describe = |sandbox: &mut Value| {
                 if let Some(name) = sandbox["computerKey"].as_str().and_then(|key| listed_name(&view.roster, key))
                     .or_else(|| sandbox["name"].as_str().map(str::to_owned))

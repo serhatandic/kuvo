@@ -846,8 +846,7 @@ impl ActivityCard {
         cx.notify();
     }
 
-    /// Customize: each section with its switch, kept by this computer's box (Settings ›
-    /// Appearance has the same switches).
+    /// Customize: each section with its switch, kept by this computer's box.
     fn customize_view(&self, cx: &Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let sections = self.sections.read(cx);

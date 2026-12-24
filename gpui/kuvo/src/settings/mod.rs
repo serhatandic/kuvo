@@ -36,7 +36,6 @@ use kuvo_box::BoxClient;
 use kuvo_box::accounts::{Side as AccountSide, said};
 use kuvo_box::areas::Computer;
 use kuvo_box::follow::{Follow, Followed};
-use kuvo_box::settings::UsageSettings;
 use kuvo_box::settings_pages::{Changed, Page, Section};
 use kuvo_ui::{ActiveTheme as _, IconName, TextField, TextFieldEvent};
 use serde_json::Value;
@@ -104,6 +103,9 @@ pub struct OpenIntegration {
     /// The computer whose sign-in it was asked for (its key): the sheet opens at its row.
     pub computer: Option<String>,
 }
+
+/// Help › Keyboard Shortcuts was asked for, with this searched for.
+pub struct ShowShortcuts(pub String);
 
 /// The topic with your accounts on all your computers.
 pub const ACCOUNTS: &str = "yours/accounts";
@@ -188,6 +190,7 @@ impl Draft {
                 (_, Value::Bool(on)) => Some(if *on { "On" } else { "Off" }.to_owned()),
                 (Control::Menu { choices, .. }, _) => choices.iter().find_map(|(title, _, _, act, _)| (act.as_ref() == Some(&self.act)).then(|| title.clone())),
                 (Control::Segments(choices), _) => choices.iter().find_map(|(title, act, _)| (act.as_ref() == Some(&self.act)).then(|| title.clone())),
+                (Control::Options(picks), Value::String(id)) => picks.iter().find(|pick| pick.id == *id).map(|pick| pick.title.clone()),
                 (Control::ModelChoice { choices, .. }, Value::String(id)) => choices.iter().find(|choice| choice.id == *id).map(|choice| choice.title.clone()),
                 (_, Value::Number(n)) => Some(at.unit.as_ref().zip(n.as_f64()).map_or_else(|| n.to_string(), |(unit, n)| unit.display(n))),
                 _ => None,
@@ -195,6 +198,11 @@ impl Draft {
             if let Some(value) = proposed {
                 row.detail = format!("Pending change to {value}");
             }
+        }
+        // (Options stay where they are: what was picked is said under them.)
+        if matches!(row.control, Control::Options(_)) {
+            row.detail = if retrying { line.retrying.clone().unwrap_or_else(|| line.words.clone()) } else { format!("{}. Not saved", row.detail) };
+            return row.without_changes();
         }
         row.control = if retrying {
             Control::Busy(line.retrying.clone().unwrap_or_else(|| line.words.clone()))
@@ -276,6 +284,9 @@ pub struct SettingsView {
     /// The control the user changed while its computer was asleep. Keep the exact
     /// input (including the revision) separate from each computer's last answer.
     drafts: HashMap<String, Draft>,
+    /// What was typed in a field of several lines and isn't saved, by its row's key: kept until it is,
+    /// wherever you go meanwhile.
+    unsaved: HashMap<String, Unsaved>,
     /// What makes sure it's you (Touch ID, or the computer's password) before what lets something
     /// use what's yours from now on (`verified`); none where this app can't ask.
     confirm_you: Option<crate::confirm_you::ConfirmYou>,
@@ -299,12 +310,6 @@ pub struct SettingsView {
     aways: Reading<Page>,
     /// Your accounts on all your computers, as the window's own last told them.
     accounts: Reading<Page>,
-    /// The Work Queue's choices, as the window's computer has them (whether sessions work from it
-    /// is for all yours).
-    queue_preferences: Reading<kuvo_box::work_queue::QueuePreferences>,
-    /// The sessions' archive choices (for all yours), as the window's computer has them: the
-    /// Agents topic's, not the Usage tab's.
-    archive: Reading<UsageSettings>,
     /// Rows with a change on its way, and what they say meanwhile.
     busy: Vec<(String, String)>,
     /// Secrets whose field is shown to replace the one set.
@@ -352,8 +357,8 @@ pub struct SettingsView {
     /// The editors on this Mac General offers (read as Settings opens).
     editors: Vec<crate::yours::editors::Editor>,
     shortcuts: Vec<shortcuts::Shortcut>,
-    /// Where System Settings shows this app's notifications.
-    notification_settings: Option<String>,
+    /// Where the system's settings allow this app's notifications, while they don't.
+    notifications_refused: Option<String>,
     /// Your settings as last kept, and why the last change couldn't be, where it couldn't.
     yours_now: (crate::yours::Yours, Option<String>),
     /// The window's computer's name.
@@ -478,6 +483,13 @@ const UPDATES: &str = "updates";
 /// The task that follows your accounts on all your computers.
 const FOLLOW_ACCOUNTS: &str = "follow-accounts";
 
+/// Why what was typed isn't saved.
+struct Unsaved {
+    words: String,
+    /// It was changed somewhere else while you typed: only Save puts yours in its place.
+    meanwhile: bool,
+}
+
 /// One of the page list's items.
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
@@ -485,8 +497,6 @@ enum Item {
     Title(String, Option<Box<rows::TitleAction>>),
     Group { label: String, words: String },
     Row { row: Box<Row>, first: bool, last: bool },
-    /// One of Keyboard's shortcuts, a row of its group's card.
-    Keys { row: keyboard::KeyRow, first: bool, last: bool },
     Note { key: String, words: String, busy: bool, warning: bool },
     /// What's still being asked while the rest shows.
     Asked { key: String, words: String },
@@ -520,6 +530,7 @@ impl Item {
 impl EventEmitter<Pick> for SettingsView {}
 impl EventEmitter<ShowInComputers> for SettingsView {}
 impl EventEmitter<OpenIntegration> for SettingsView {}
+impl EventEmitter<ShowShortcuts> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
 
 /// What a row opened, opened already: an address (a web page), or the permission whose list this
@@ -593,8 +604,7 @@ impl SettingsView {
             analytics: Reading::NotYet,
             aways: Reading::NotYet,
             accounts: Reading::NotYet,
-            queue_preferences: Reading::NotYet,
-            archive: Reading::NotYet,
+            unsaved: HashMap::new(),
             busy: Vec::new(),
             copied: None,
             replacing: Vec::new(),
@@ -622,7 +632,7 @@ impl SettingsView {
             updates: None,
             shortcuts: shortcuts::read(cx),
             editors: Vec::new(),
-            notification_settings: crate::yours::desk::notification_settings(),
+            notifications_refused: None,
             yours_now: Default::default(),
             this_box: crate::launch::HERE.into(),
             now: None,
@@ -1059,7 +1069,8 @@ impl SettingsView {
         self.scrolled.insert(before.clone(), top);
         if let Some(id) = key.strip_prefix("yours/") {
             self.side = Side::Yours;
-            self.yours = id.to_owned();
+            // (A place kept from before these became rows of General.)
+            self.yours = if matches!(id, "appearance" | "privacy" | "shortcuts") { "general" } else { id }.to_owned();
             self.turn_home_for_shared(cx);
         } else {
             let (computer, id) = match key.strip_prefix("box/").and_then(|rest| rest.rsplit_once('/')) {
@@ -1183,6 +1194,33 @@ impl SettingsView {
         self.rebuild(cx);
     }
 
+    /// Whether the system lets this app notify you.
+    fn read_notifications_refused(&mut self, cx: &mut Context<Self>) {
+        if !self.live {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let refused = cx.background_executor().spawn(async { crate::yours::desk::notifications_refused() }).await;
+            this.update(cx, |this, cx| this.set_notifications_refused(refused, cx)).ok();
+        });
+        self.tasks.insert("read-notifications-refused".into(), task);
+    }
+
+    pub fn set_notifications_refused(&mut self, refused: bool, cx: &mut Context<Self>) {
+        self.notifications_refused = crate::yours::desk::notification_settings().filter(|_| refused);
+        self.rebuild(cx);
+    }
+
+    /// The window came back to the front, maybe from the system's settings: what those decide is
+    /// looked at again.
+    pub(crate) fn came_back(&mut self, cx: &mut Context<Self>) {
+        if self.side == Side::Yours && self.yours == "notifications" {
+            self.read_notifications_refused(cx);
+        } else if self.section() == OVERVIEW {
+            self.try_again_tab(cx);
+        }
+    }
+
     // MARK: What it lists
 
     /// The sections the computer shown's box lists, once read.
@@ -1213,7 +1251,7 @@ impl SettingsView {
         let sections = self.listed().unwrap_or_default();
         if side == Side::Yours {
             // (These are only what a box describes: none while it has none to describe.)
-            let shown = |topic: &str| !matches!(topic, "permissions" | "accounts" | "updates" | "vault") || self.listed().is_none() || layout::shared_on(topic).any(|id| sections.iter().any(|section| section.id == id));
+            let shown = |topic: &str| !matches!(topic, "agents" | layout::SUBAGENTS | "permissions" | "accounts" | "updates" | "vault") || self.listed().is_none() || layout::shared_on(topic).any(|id| sections.iter().any(|section| section.id == id));
             return rows::YOURS
                 .iter()
                 .filter(|listed| shown(listed.id))
@@ -1255,7 +1293,7 @@ impl SettingsView {
         match entry.drawn {
             Drawn::Yours => {
                 let (yours, problem) = &self.yours_now;
-                rows::yours(&entry.id, &rows::YoursFacts { yours, plan_notices: &self.plan_notices, computers: &self.computers, tray: &self.tray, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: self.notification_settings.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts) })
+                rows::yours(&entry.id, &rows::YoursFacts { yours, plan_notices: &self.plan_notices, computers: &self.computers, tray: &self.tray, analytics: &self.analytics, busy: &self.busy, editors: &self.editors, problem: problem.as_deref(), notifications_refused: self.notifications_refused.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts) })
             }
             Drawn::Described => match self.pages.get(&entry.id) {
                 Some(Reading::Ready(page)) if entry.id == "vault" => self.vault_blocks(page),
@@ -1292,6 +1330,34 @@ impl SettingsView {
         }
     }
 
+    /// General's rows that your computers share, each by itself where it isn't read yet or can't be.
+    /// None that a computer on an older Kuvo doesn't have.
+    fn general_shared(&self, entry: &Entry) -> Vec<Row> {
+        [("browser", "search-engine", "Search engine"), ("clock", "time-zone", "Time zone")].into_iter().filter_map(|(section, id, title)| {
+            let key = described::key(id);
+            let reading = || Some(Row::new(key.clone(), title, "", Control::Thing { buttons: Vec::new(), menu: Vec::new(), switch: None, busy: Some("Reading…".into()) }));
+            let failed = |why: &str| Some(Row::new(key.clone(), title, format!("Couldn’t read this. {why}"), Control::Buttons(vec![Push::new("Try Again", Act::ReadAgain)])).warning(true));
+            match &self.sections {
+                Reading::Failed(why) => return failed(why),
+                Reading::NotYet => return reading(),
+                Reading::Ready(_) if !entry.sections.iter().any(|each| each.id == section) => return None,
+                Reading::Ready(_) => {}
+            }
+            match self.pages.get(section) {
+                Some(Reading::Ready(page)) => page.row(id).map(|row| described::row(row, &self.drawing(section))),
+                Some(Reading::Failed(why)) => failed(why),
+                _ => reading(),
+            }
+        }).collect()
+    }
+
+    /// What the sections General's shared rows come from say beside them: which computer keeps its own.
+    fn general_notes(&self, entry: &Entry) -> Vec<Block> {
+        let mut notes: Vec<Block> = entry.sections.iter().filter(|section| matches!(self.pages.get(&section.id), Some(Reading::Ready(_)))).flat_map(|section| self.blocks(section)).filter(|block| matches!(block, Block::Note { .. })).collect();
+        rows::say_once(&mut notes);
+        notes
+    }
+
     /// The blocks of the sections drawn on a topic that are the same on all your computers.
     fn shared_blocks(&self, entry: &Entry) -> Vec<Block> {
         if entry.drawn != Drawn::Yours {
@@ -1304,16 +1370,15 @@ impl SettingsView {
             Reading::Failed(why) => return vec![Block::Note { key: "note-shared".into(), words: format!("What your computers share couldn’t be read: {why}"), busy: false, warning: true }],
             _ => return vec![rows::note("note-shared", format!("Reading {}…", entry.title), true)],
         }
-        let mut blocks = entry.sections.iter().flat_map(|section| {
+        let mut blocks: Vec<Block> = entry.sections.iter().flat_map(|section| {
             let mut blocks = self.blocks(section);
-            if section.id != "vault" && let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() && section.title != entry.title {
+            if section.id != "vault" && !blocks.first().is_some_and(rows::is_unread_card) && let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() && section.title != entry.title {
                 *label = section.title.clone();
             }
             blocks
         }).collect();
         if entry.id == "agents" {
-            let saving = self.busy.iter().any(|(key, _)| matches!(key.as_str(), "row-agent" | "row-thinking" | "row-new-model"));
-            defaults::combine(&mut blocks, saving);
+            defaults::combine(&mut blocks);
         }
         rows::say_once(&mut blocks);
         blocks
@@ -1398,6 +1463,11 @@ impl SettingsView {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(|row| row.detail.clone())
     }
 
+    /// The notice under a row on the page open (not saved, changed elsewhere), as drawn.
+    pub fn row_notice(&self, key: &str) -> Option<String> {
+        self.items.iter().flat_map(Item::rows).find(|row| row.key == key).and_then(|row| row.notice.as_ref()).map(|(words, _)| words.clone())
+    }
+
     /// The quiet words at a row's end on the page open (a program's version, a size), as drawn.
     pub fn row_aside(&self, key: &str) -> Option<String> {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).and_then(|row| row.aside.clone())
@@ -1409,10 +1479,19 @@ impl SettingsView {
             Item::Row { row, .. } if row.key == key => match &row.control {
                 rows::Control::Menu { shown, .. } => shown.clone(),
                 rows::Control::ModelChoice { shown, .. } => Some(shown.clone()),
-                rows::Control::Themes { shown, .. } => Some(shown.clone()),
+                rows::Control::Themes(picks) => Some(picks.iter().map(|pick| pick.shown.as_str()).collect::<Vec<_>>().join(", ")),
                 rows::Control::Segments(choices) => choices.iter().find(|(_, _, chosen)| *chosen).map(|(label, ..)| label.clone()),
+                rows::Control::Options(picks) => picks.iter().find(|pick| pick.chosen).map(|pick| pick.title.clone()),
                 _ => None,
             },
+            _ => None,
+        })
+    }
+
+    /// A row's switch: whether it's on, and whether it can be pressed now.
+    pub fn row_switch(&self, key: &str) -> Option<(bool, bool)> {
+        self.items.iter().flat_map(Item::rows).find(|row| row.key == key).and_then(|row| match &row.control {
+            rows::Control::Switch { on, act } | rows::Control::Thing { switch: Some((on, act)), .. } => Some((*on, act.is_some())),
             _ => None,
         })
     }
@@ -1588,13 +1667,12 @@ impl SettingsView {
                 {
                     items.push(Item::Note { key: "page-line".into(), words: line, busy: false, warning: false });
                 }
-                // (Agents: your instructions first, then what sessions work from.)
                 let draft = self.computer.as_ref().filter(|_| self.elsewhere()).and_then(|key| self.drafts.get(key));
                 let writes = !silent && !self.elsewhere() || self.elsewhere() && draft.is_none() && self.fresh.writes() && (self.client.is_some() || self.on_standby());
                 let (own, shared) = (self.blocks(&entry), self.shared_blocks(&entry));
                 let blocks = match entry.id.as_str() {
-                    "agents" => [shared, own],
                     "updates" => [rows::with_the_app(own, shared), Vec::new()],
+                    "general" => [rows::with_shared(own, self.general_shared(&entry)), self.general_notes(&entry)],
                     _ => [own, shared],
                 };
                 for blocks in blocks {
@@ -1606,12 +1684,12 @@ impl SettingsView {
                                 // box's) belongs under the heading before it, in that group's card;
                                 // first on its page, under the page's name.
                                 let own_heading = rows.first().is_some_and(|row| row.layout == rows::Layout::Heading);
-                                let in_card = rows.iter().any(|row| row.layout == rows::Layout::Beside);
+                                let in_card = rows.iter().any(|row| matches!(row.layout, rows::Layout::Beside | rows::Layout::Add));
                                 let separate_card = rows.first().is_some_and(|row| row.apart || matches!(row.account_layout, Some(rows::AccountLayout::Banner)));
                                 let (label, joins) = match label {
                                     label if !label.is_empty() || !words.is_empty() || own_heading || separate_card || !in_card => (label, false),
                                     _ => match items.last_mut() {
-                                        Some(Item::Row { row, last, .. }) if *last && row.layout == rows::Layout::Beside => {
+                                        Some(Item::Row { row, last, .. }) if *last && matches!(row.layout, rows::Layout::Beside | rows::Layout::Add) => {
                                             *last = false;
                                             (String::new(), true)
                                         }
@@ -1638,7 +1716,7 @@ impl SettingsView {
                                 }).collect() };
                                 // (A card's edges are its card rows': a heading, what's over the card
                                 // and a card of its own aren't in it.)
-                                let carded = |row: &Row| matches!(row.layout, rows::Layout::Beside | rows::Layout::Bare);
+                                let carded = |row: &Row| matches!(row.layout, rows::Layout::Beside | rows::Layout::Bare | rows::Layout::Add);
                                 let first = rows.iter().position(carded).filter(|_| !joins);
                                 let last = rows.iter().rposition(carded);
                                 items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: Some(ix) == first, last: Some(ix) == last }));
@@ -1648,13 +1726,6 @@ impl SettingsView {
                             Block::Title(offered) => if writes && let Some(Item::Title(_, action)) = items.iter_mut().find(|item| matches!(item, Item::Title(..))) {
                                 *action = Some(offered);
                             },
-                            Block::Keys(groups) => {
-                                for group in groups {
-                                    items.push(Item::Group { label: group.title, words: group.words });
-                                    let count = group.rows.len();
-                                    items.extend(group.rows.into_iter().enumerate().map(|(ix, row)| Item::Keys { row, first: ix == 0, last: ix + 1 == count }));
-                                }
-                            }
                         }
                     }
                 }
@@ -1679,6 +1750,11 @@ impl SettingsView {
         }
         items.push(Item::End);
         self.sync_fields(&items, cx);
+        for item in &mut items {
+            if let Item::Row { row, .. } = item && matches!(row.control, Control::Field { .. }) && let Some(unsaved) = self.unsaved.get(&row.key) {
+                row.notice = Some((unsaved.words.clone(), rows::Tone::Warning));
+            }
+        }
         // Only the items that changed are laid out again; the rest keep their places and the
         // page keeps its scroll (a reset would take it back to the top).
         if items != self.items {
@@ -1697,15 +1773,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Keyboard's search, typed as a person would (for the screenshots).
-    pub fn search_shortcuts(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.list_filters.insert("row-shortcut-search".into(), text.into());
-        if let Some((field, _, _)) = self.fields.get("row-shortcut-search") {
-            field.update(cx, |field, cx| field.set_text(text.to_owned(), cx));
-        }
-        self.rebuild(cx);
-    }
-
     /// The fields of the rows that take typing: each made once and kept (typing never rebuilds
     /// it), showing its row's value again only when the box says another.
     fn sync_fields(&mut self, items: &[Item], cx: &mut Context<Self>) {
@@ -1716,9 +1783,18 @@ impl SettingsView {
             kept.push(row.key.clone());
             match self.fields.get_mut(&row.key) {
                 Some((_, Some(shown), _)) if shown == revision => {}
+                // (Words typed and not saved are never replaced by what was saved somewhere else.)
+                Some((field, shown, _)) if lines.is_some() && self.unsaved.contains_key(&row.key) | self.items.iter().any(|item| matches!(item, Item::Row { row: was, .. } if was.key == row.key && matches!(&was.control, Control::Field { value: was, .. } if was != field.read(cx).text())))
+                    && field.read(cx).text().trim() != value.trim() =>
+                {
+                    if shown.replace(revision.clone()).is_some() {
+                        self.unsaved.insert(row.key.clone(), Unsaved { words: "Not saved. It was changed on another computer while you wrote. Save puts yours in its place.".into(), meanwhile: true });
+                    }
+                }
                 Some((field, shown, _)) => {
                     field.update(cx, |field, cx| field.set_text(value.clone(), cx));
                     *shown = Some(revision.clone());
+                    self.unsaved.remove(&row.key);
                 }
                 None => {
                     let (masked, placeholder, value, lines) = (*masked, placeholder.clone(), value.clone(), *lines);
@@ -1743,11 +1819,15 @@ impl SettingsView {
                             TextFieldEvent::Cancel => {
                                 if let Some(value) = this.field_row_value(&key) {
                                     field.update(cx, |field, cx| field.set_text(value, cx));
+                                    if this.unsaved.remove(&key).is_some() {
+                                        this.rebuild(cx);
+                                    }
                                 } else if this.is_secret(&key) {
                                     field.update(cx, |field, cx| field.set_text("", cx));
                                 }
                             }
-                            TextFieldEvent::Changed => {}
+                            // (Its Save comes with the first letter that isn't saved.)
+                            TextFieldEvent::Changed => cx.notify(),
                         }
                     });
                     // (A field made again is heard again: the last one's listener goes with it.)
@@ -1756,7 +1836,8 @@ impl SettingsView {
                 }
             }
         }
-        self.fields.retain(|key, _| kept.contains(key));
+        let unsaved = &self.unsaved;
+        self.fields.retain(|key, _| kept.contains(key) || unsaved.contains_key(key));
         self.blurs.retain(|key, _| kept.contains(key));
         // The fields an address is pasted back in, under a flow that has one.
         let mut codes = Vec::new();
@@ -1821,7 +1902,7 @@ impl SettingsView {
     /// revision as read goes with it, so a change made elsewhere meanwhile is still refused.
     fn save_field(&mut self, key: &str, left: bool, cx: &mut Context<Self>) {
         // (Left for its own folder picker: what's picked there is what's sent.)
-        if left && self.folder_picker.is_some() {
+        if left && (self.folder_picker.is_some() || self.unsaved.get(key).is_some_and(|unsaved| unsaved.meanwhile)) {
             return;
         }
         let Some((save, value, masked)) = self.items.iter().find_map(|item| match item {
@@ -1849,6 +1930,12 @@ impl SettingsView {
             return;
         }
         self.act(save, cx);
+    }
+
+    /// Whether a field of several lines says something that isn't saved yet: its Save is over it.
+    pub(super) fn can_save(&self, row: &Row, cx: &gpui::App) -> bool {
+        let Control::Field { lines: Some(_), value, .. } = &row.control else { return false };
+        self.fields.get(&row.key).is_some_and(|(field, _, _)| field.read(cx).text() != value)
     }
 
     /// The field an address is pasted back in under a row's flow.
@@ -2281,20 +2368,11 @@ impl SettingsView {
         }
         if self.side == Side::Yours && self.yours == "notifications" {
             self.read_plan_notices(true, cx);
+            self.read_notifications_refused(cx);
         }
-        if self.side == Side::Yours && self.yours == "privacy" {
+        if self.side == Side::Yours && self.yours == "general" {
             let home = self.home.clone();
             self.run_on(home, "read-analytics", |client| client.analytics(), |this, read, _| this.analytics = reading(read, &this.analytics), cx);
-        }
-        if self.side == Side::Yours && self.yours == "agents" {
-            let home = self.home.clone();
-            self.run_on(home.clone(), "read-queue-preferences", |client| client.work_queue_preferences(), |this, read, _| this.queue_preferences = reading(read, &this.queue_preferences), cx);
-            self.run_on(home, "read-archive", |client| client.usage_settings(), |this, read, _| {
-                // (A change under way answers with the newer one: an older read doesn't undo it.)
-                if !this.busy.iter().any(|(busy, _)| busy.starts_with("auto-archive-")) {
-                    this.archive = reading(read, &this.archive);
-                }
-            }, cx);
         }
         // Account: the setup's account, read again as it opens (a purchase made anywhere shows).
         if let Some(account) = self.account_page().cloned() {
@@ -2845,16 +2923,23 @@ impl SettingsView {
                     *shown = None;
                 }
                 self.put_page(section.to_owned(), Reading::Ready(page), cx);
-                if let Some(other) = defaults::said_with(section) {
-                    self.read_section(other, cx);
-                }
             }
             Ok(Changed::Stale { message, page }) => {
-                self.problem = Some(message);
+                let key = described::key(row);
+                if !self.items.iter().any(|item| matches!(item, Item::Row { row, .. } if row.key == key && self.can_save(row, cx))) {
+                    self.problem = Some(message);
+                }
                 self.put_page(section.to_owned(), Reading::Ready(page), cx);
             }
             Err(error) => {
-                self.problem = Some(said(&error));
+                let key = described::key(row);
+                if self.items.iter().any(|item| matches!(item, Item::Row { row, .. } if row.key == key && self.can_save(row, cx))) {
+                    // (Only a refusal's words are for people; what the connection says isn't.)
+                    let why = if matches!(error, kuvo_box::Error::Refused(_)) { said(&error) } else { "Kuvo isn’t answering.".into() };
+                    self.unsaved.insert(key, Unsaved { words: format!("Not saved. {why} Your words are still here."), meanwhile: false });
+                } else {
+                    self.problem = Some(said(&error));
+                }
                 self.read_page(section, cx);
             }
         }
@@ -3110,6 +3195,11 @@ impl SettingsView {
                 return;
             }
             Act::Filter => {},
+            Act::Shortcuts(query) => {
+                self.leave_search(cx);
+                cx.emit(ShowShortcuts(query));
+            }
+            Act::ReadAgain => self.retry_read(cx),
             Act::Folder { at, words } => {
                 let path = at.original.as_ref().and_then(Value::as_str).filter(|path| !path.is_empty()).unwrap_or("~").to_owned();
                 self.folder_picker = Some(FolderPicker { at, for_form: None, words, path: path.clone(), back: None, folder: None, problem: None });
@@ -3167,21 +3257,6 @@ impl SettingsView {
                     this.done("row-share-usage");
                     match done {
                         Ok(analytics) => this.analytics = Reading::Ready(analytics),
-                        Err(error) => this.problem = Some(said(&error)),
-                    }
-                }, cx);
-            }
-            Act::UseWorkQueue(on) => {
-                // (One change at a time: a click while one's on its way is let go.)
-                if self.busy.iter().any(|(busy, _)| busy == rows::USE_WORK_QUEUE) {
-                    return;
-                }
-                let home = self.home.clone();
-                self.set_busy(rows::USE_WORK_QUEUE, if on { "Turning on…" } else { "Turning off…" });
-                self.run_on(home, "use-work-queue", move |client| client.set_use_work_queue(on), |this, done, _| {
-                    this.done(rows::USE_WORK_QUEUE);
-                    match done {
-                        Ok(preferences) => this.queue_preferences = Reading::Ready(preferences),
                         Err(error) => this.problem = Some(said(&error)),
                     }
                 }, cx);
@@ -3249,30 +3324,11 @@ impl SettingsView {
                 kuvo_ui::links::open(&url, kuvo_ui::links::Place::SignIn, cx);
                 cx.emit(Opened { what: url });
             }
-            Act::SetAutoArchiveDays(days) => self.change_archive("auto-archive-days", move |client| client.set_auto_archive_days(days), cx),
-            Act::SetAutoArchiveMerged(on) => self.change_archive("auto-archive-merged", move |client| client.set_auto_archive_merged(on), cx),
             Act::Restart => crate::home::ask_to_restart(cx),
             Act::PlanNotice(edit) => self.change_plan_notice(edit, cx),
             Act::Yours(change) => crate::yours::change(change, cx),
         }
         self.rebuild(cx);
-    }
-
-    /// A change to the archive choices, for all yours: asked of the window's computer, busy while
-    /// it goes (one at a time: a click while one's on its way is let go), then what it answered.
-    fn change_archive(&mut self, key: &str, work: impl FnOnce(&BoxClient) -> kuvo_box::Result<UsageSettings> + Send + 'static, cx: &mut Context<Self>) {
-        if self.busy.iter().any(|(busy, _)| busy.starts_with("auto-archive-")) {
-            return;
-        }
-        let (key, home) = (key.to_owned(), self.home.clone());
-        self.set_busy(&key, "Saving…");
-        self.run_on(home, key.clone(), work, move |this, done, _| {
-            this.done(&key);
-            match done {
-                Ok(archive) => this.archive = Reading::Ready(archive),
-                Err(error) => this.problem = Some(said(&error)),
-            }
-        }, cx);
     }
 
     pub fn browse_folder(&mut self, path: String, cx: &mut Context<Self>) {
@@ -3318,6 +3374,12 @@ impl SettingsView {
 
     fn confirmed(&mut self, cx: &mut Context<Self>) {
         let Some(confirm) = self.confirm.take() else { return };
+        if let Act::Do { at, .. } = &confirm.act
+            && self.form.as_ref().is_some_and(|form| form.read(cx).is_of(&at.section, &at.row))
+        {
+            self.form = None;
+            self.form_events = None;
+        }
         self.act(confirm.act, cx);
         self.rebuild(cx);
     }
@@ -3448,6 +3510,11 @@ impl SettingsView {
                     this.form = None;
                     this.form_events = None;
                     this.act(described::account_act(sheet, ""), cx);
+                }
+                // (The form stays under the question: what's typed is still there after Cancel.)
+                FormEvent::Deletes(action) => {
+                    let confirm = this.action_said(&at.section, &at.row, action).and_then(|said| said.confirm.clone());
+                    this.act(Act::Do { at: at.clone(), action: action.clone(), confirm, asked: false }, cx);
                 }
                 FormEvent::Behind { at_revision, action, values } => {
                     this.form = None;

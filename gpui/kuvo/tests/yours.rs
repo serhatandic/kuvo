@@ -1,5 +1,5 @@
-//! Your settings as someone uses them, against the stand-in box: General, Appearance and
-//! Notifications open with their rows, each change does what it says at once and is kept in the
+//! Your settings as someone uses them, against the stand-in box: General and Notifications
+//! open with their rows, each change does what it says at once and is kept in the
 //! app's own settings file (read again as the app opens again), and the notifications this device
 //! shows of what your computers tell go by them. Clicks go through the window; each test keeps its
 //! settings in a folder of its own.
@@ -101,10 +101,10 @@ fn the_topics_open_with_their_rows_and_nothing_says_its_coming(cx: &mut TestAppC
     assert_eq!(title(&workspace, cx).as_deref(), Some("General"));
     assert!(shown(cx, "row-editor"));
     click(cx, "setting-notifications");
-    for row in ["row-notify-finished", "row-notify-needs-you", "row-notify-bots", "row-notify-skill-updates", "row-notify-sound", "row-notify-dock", "row-notify-system"] {
+    for row in ["row-notify-finished", "row-notify-needs-you", "row-notify-bots", "row-notify-plan-almost-out", "row-notify-sound"] {
         assert!(shown(cx, row), "{row}");
     }
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     assert!(shown(cx, "row-theme"));
     click(cx, "setting-updates");
     assert!(shown(cx, "row-kuvo") && shown(cx, "row-kuvo-versions"));
@@ -121,7 +121,7 @@ fn the_editor_picked_is_kept_and_names_files_open_button(cx: &mut TestAppContext
     view.update(cx, |view, cx| view.set_editors(editors(), cx));
     cx.run_until_parked();
     // Each file's own app until one's picked.
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-editor")).as_deref(), Some("From Files, for a file on this Mac."));
+    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-editor")).as_deref(), Some("Default text editor"));
     click(cx, "row-editor-menu");
     click(cx, "menu-item-TextEdit");
     assert_eq!(next_run(&path).general.editor.as_deref(), Some("com.apple.TextEdit"));
@@ -173,31 +173,37 @@ fn another_computers_file_has_no_open_button(cx: &mut TestAppContext) {
     assert!(shown(cx, "file-viewer") && !shown(cx, "file-open-in"));
 }
 
+/// Each kind of news is on or off, a click changes it and it's kept; plans' are for all your
+/// computers. While the system doesn't let Kuvo notify you, the page says so first, and opens
+/// where that's allowed.
 #[gpui::test]
-fn notifications_by_kind_are_kept_and_system_settings_opens(cx: &mut TestAppContext) {
+fn each_kind_of_notification_is_on_or_off_and_kept(cx: &mut TestAppContext) {
     use kuvo_box::notices::NoticeKind;
     let (_folder, path) = kept();
-    let (_workspace, cx) = open(cx, &path);
+    let (workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
     click(cx, "setting-notifications");
-    // Each kind: in Kuvo and as a notification (as it starts), in Kuvo only, or never (#5210);
-    // a conversation's news, never the bell's, as a notification or never (#5322).
-    click(cx, "row-notify-needs-you-menu");
-    click(cx, "menu-item-In Kuvo only");
-    click(cx, "row-notify-bots-menu");
-    assert!(shown(cx, "menu-item-Never") && !shown(cx, "menu-item-In Kuvo only"));
-    click(cx, "menu-item-Never");
-    click(cx, "row-notify-skill-updates-menu");
-    click(cx, "menu-item-In Kuvo only");
+    let on = || [NoticeKind::Finished, NoticeKind::NeedsYou, NoticeKind::Bots].map(|kind| next_run(&path).notifications.notifies(kind));
+    assert_eq!(on(), [true, true, true]);
+    click(cx, "row-notify-needs-you-switch");
+    click(cx, "row-notify-bots-switch");
+    assert_eq!(on(), [true, false, false]);
+    click(cx, "row-notify-bots-switch");
+    assert_eq!(on(), [true, false, true]);
+    assert!(next_run(&path).notifications.sound);
     click(cx, "row-notify-sound-switch");
-    click(cx, "row-notify-in-front-switch");
-    let kept = next_run(&path).notifications;
-    assert_eq!((kept.show(NoticeKind::NeedsYou), kept.show(NoticeKind::Bots), kept.show(NoticeKind::Finished), kept.show(NoticeKind::SkillUpdates)), (yours::Show::InKuvo, yours::Show::Never, yours::Show::Everywhere, yours::Show::InKuvo));
-    assert!(!kept.sound && kept.dock && kept.in_front());
-    click(cx, "row-notify-dock-switch");
-    assert!(!next_run(&path).notifications.dock);
-    click(cx, "row-notify-system-open");
+    assert!(!next_run(&path).notifications.sound);
+    // Nothing about the system while it says nothing against it.
+    assert!(!shown(cx, "row-notify-system"));
+    settings(&workspace, cx).update(cx, |view, cx| view.set_notifications_refused(true, cx));
+    cx.run_until_parked();
+    let (system, first) = (bounds(cx, "row-notify-system").expect("why nothing notifies"), bounds(cx, "row-notify-finished").unwrap());
+    assert!(system.bottom() < first.top());
+    click(cx, "row-notify-system-allow");
     assert!(cx.opened_url().is_some_and(|url| url.starts_with("x-apple.systempreferences:com.apple.Notifications-Settings.extension")));
+    settings(&workspace, cx).update(cx, |view, cx| view.set_notifications_refused(false, cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "row-notify-system"));
 }
 
 #[gpui::test]
@@ -205,8 +211,9 @@ fn the_theme_picked_is_kept_and_the_next_run_opens_in_it(cx: &mut TestAppContext
     let (_folder, path) = kept();
     let (_workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    click(cx, "row-theme-segment-1");
+    click(cx, "setting-general");
+    click(cx, "row-theme-menu");
+    click(cx, "menu-item-Dark");
     assert!(cx.update(|_, cx| kuvo_ui::ActiveTheme::theme(cx).appearance.is_dark()));
     assert_eq!(next_run(&path).appearance.theme, Some(yours::Theme::Dark));
     // ⌘⇧L is kept too.
@@ -232,7 +239,7 @@ fn system_follows_the_macs_light_and_dark_as_it_changes_and_a_pick_stops_it(cx: 
     // what `follow_system`, called as each window opens in `main.rs`, calls: `system_changed`.)
     cx.update(|window, _| yours::follow_system(window));
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     // Nothing picked yet: System, the default.
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-theme")).as_deref(), Some("Follow System"));
@@ -241,11 +248,13 @@ fn system_follows_the_macs_light_and_dark_as_it_changes_and_a_pick_stops_it(cx: 
     cx.update(|_, cx| yours::system_changed(Appearance::Light, cx));
     assert!(!dark(cx));
     // Dark picked: the Mac turning light leaves it dark.
-    click(cx, "row-theme-segment-1");
+    click(cx, "row-theme-menu");
+    click(cx, "menu-item-Dark");
     cx.update(|_, cx| yours::system_changed(Appearance::Light, cx));
     assert!(dark(cx));
     // System picked again: as the Mac is now (the test platform's light), and following it.
-    click(cx, "row-theme-segment-2");
+    click(cx, "row-theme-menu");
+    click(cx, "menu-item-Follow System");
     assert!(!dark(cx));
     assert_eq!(next_run(&path).appearance.theme, Some(yours::Theme::System));
     cx.update(|_, cx| yours::system_changed(Appearance::Dark, cx));
@@ -274,18 +283,18 @@ fn a_theme_picked_for_light_and_for_dark_is_kept_and_the_next_run_opens_in_it(cx
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     let view = settings(&workspace, cx);
     let shown_in = |row: &str, cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_shown(row));
-    assert_eq!(shown_in("row-light-theme", cx).as_deref(), Some("Kuvo Light"));
-    assert_eq!(shown_in("row-dark-theme", cx).as_deref(), Some("Kuvo Dark"));
-    click(cx, "row-theme-segment-0");
-    click(cx, "row-light-theme-menu");
+    assert_eq!(shown_in("row-themes", cx).as_deref(), Some("Kuvo Light, Kuvo Dark"));
+    click(cx, "row-theme-menu");
+    click(cx, "menu-item-Light");
+    click(cx, "row-themes-light-menu");
     click(cx, "menu-item-Paper");
     assert_eq!(theme_id(cx), "paper");
-    assert_eq!(shown_in("row-light-theme", cx).as_deref(), Some("Paper"));
+    assert_eq!(shown_in("row-themes", cx).as_deref(), Some("Paper, Kuvo Dark"));
     // A dark theme picked while the app is light turns it dark, in the one picked.
-    click(cx, "row-dark-theme-menu");
+    click(cx, "row-themes-dark-menu");
     click(cx, "menu-item-Dusk");
     assert_eq!(theme_id(cx), "dusk");
     assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-theme")).as_deref(), Some("Dark"));
@@ -315,12 +324,12 @@ fn following_the_system_switches_between_the_themes_picked_for_light_and_dark(cx
     let (workspace, cx) = open(cx, &path);
     cx.update(|window, _| yours::follow_system(window));
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     // (Follow System: nothing picked yet.)
     assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.row_shown("row-theme")).as_deref(), Some("Follow System"));
-    click(cx, "row-light-theme-menu");
+    click(cx, "row-themes-light-menu");
     click(cx, "menu-item-High Contrast Light");
-    click(cx, "row-dark-theme-menu");
+    click(cx, "row-themes-dark-menu");
     click(cx, "menu-item-High Contrast Dark");
     // Following the system (the test platform's light): a dark theme picked waits for the dark.
     assert_eq!(theme_id(cx), "high-contrast-light");
@@ -338,11 +347,12 @@ fn pointing_at_a_theme_tries_it_at_once_and_only_picking_keeps_it(cx: &mut TestA
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    click(cx, "row-theme-segment-0");
+    click(cx, "setting-general");
+    click(cx, "row-theme-menu");
+    click(cx, "menu-item-Light");
     let view = settings(&workspace, cx);
     // The theme every window draws from is the one pointed at; nothing is kept.
-    click(cx, "row-light-theme-menu");
+    click(cx, "row-themes-light-menu");
     point_at(cx, "menu-item-Paper");
     assert_eq!(theme_id(cx), "paper");
     point_at(cx, "menu-item-High Contrast Light");
@@ -352,9 +362,9 @@ fn pointing_at_a_theme_tries_it_at_once_and_only_picking_keeps_it(cx: &mut TestA
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(theme_id(cx), "kuvo-light");
-    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-light-theme")).as_deref(), Some("Kuvo Light"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-themes")).as_deref(), Some("Kuvo Light, Kuvo Dark"));
     // The keys try them too, and Return picks.
-    click(cx, "row-light-theme-menu");
+    click(cx, "row-themes-light-menu");
     cx.simulate_keystrokes("down down");
     cx.run_until_parked();
     assert_eq!(theme_id(cx), "paper");
@@ -363,7 +373,7 @@ fn pointing_at_a_theme_tries_it_at_once_and_only_picking_keeps_it(cx: &mut TestA
     assert_eq!(theme_id(cx), "paper");
     assert_eq!(next_run(&path).appearance.light_theme.as_deref(), Some("paper"));
     // A dark one tried from light shows; closing puts back the light one picked.
-    click(cx, "row-dark-theme-menu");
+    click(cx, "row-themes-dark-menu");
     point_at(cx, "menu-item-Dusk");
     assert_eq!(theme_id(cx), "dusk");
     cx.simulate_keystrokes("escape");
@@ -377,10 +387,10 @@ fn the_text_size_picked_resizes_the_text_at_once_and_the_next_run_opens_in_it(cx
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-text-size")).as_deref(), Some("Default"));
-    let row = |cx: &mut VisualTestContext| bounds(cx, "row-theme").expect("the Theme row").size.height;
+    let row = |cx: &mut VisualTestContext| bounds(cx, "row-share-usage").expect("a row of two lines").size.height;
     let at_default = row(cx);
     click(cx, "row-text-size-menu");
     click(cx, "menu-item-Larger");
@@ -434,15 +444,6 @@ fn a_settings_file_that_cant_be_read_opens_with_the_defaults(cx: &mut TestAppCon
 }
 
 // MARK: Notifications
-
-/// A window of the app's, in front.
-struct Blank;
-
-impl gpui::Render for Blank {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        gpui::div()
-    }
-}
 
 /// What the system was asked: the notifications posted, and the Dock's counts in turn.
 #[derive(Default)]
@@ -538,62 +539,79 @@ fn your_notification_settings_decide_what_this_device_shows(cx: &mut TestAppCont
     cx.update(|cx| yours::change(yours::Change::Sound(false), cx));
     notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_1", "permission", None)]), cx));
     assert_eq!((desk.borrow().posts.len(), desk.borrow().sounds()), (1, 0));
-    // Sessions off: none of theirs; plan notices still follow the sender’s choice.
-    cx.update(|cx| yours::change(yours::Change::Sessions(false), cx));
+    // Finishes off: none of theirs; plan notices still follow the sender’s choice.
+    cx.update(|cx| yours::change(yours::Change::Notify(kuvo_box::notices::NoticeKind::Finished, false), cx));
     notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_1", "permission", None), ("ntc_2", "finished", None), ("ntc_3", "usage", None)]), cx));
     let shown = desk.borrow().posts.clone();
     assert_eq!(shown.len(), 2);
     assert!(shown[1].tag.starts_with("ntc_3|"));
 }
 
+/// With the window in front, news of the very session it shows isn't posted: it's read there.
+/// Any other session's is, and so is the same one's once you're in another app.
 #[gpui::test]
-fn nothing_shows_while_kuvo_is_in_front(cx: &mut TestAppContext) {
-    let (notifier, desk) = notifier(cx);
-    let window = cx.add_window(|_, _| Blank);
-    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
-    cx.update(|window, _| window.activate_window());
+fn news_of_the_session_in_front_of_you_isnt_posted(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (notifier, cx) = home_over(cx, stand_in.clone());
+    let workspace = cx.update(|window, cx| {
+        window.activate_window();
+        window.root::<Home>().flatten().unwrap().read(cx).workspace().clone()
+    });
     cx.run_until_parked();
-    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[]), cx));
-    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_1", "finished", None)]), cx));
-    assert!(desk.borrow().posts.is_empty(), "the window shows it already");
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_signup", window, cx));
+    cx.run_until_parked();
+    hear(&stand_in, &notifier, cx);
+    let mut all = Vec::new();
+    let mut tell = |id: &str, category: &str, data: serde_json::Value, cx: &mut VisualTestContext| {
+        all.push(json!({ "id": id, "at": all.len() + 1, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Fixer", "body": "Done.", "category": category, "data": data } }));
+        stand_in.tell_notices(all.clone());
+        hear(&stand_in, &notifier, cx);
+        cx.shown_system_notifications().iter().any(|shown| shown.tag.split('|').next() == Some(id))
+    };
+    assert!(!tell("ntc_1", "finished", json!({ "session": "ses_signup" }), cx), "it's on screen");
+    assert!(tell("ntc_2", "finished", json!({ "session": "ses_limits" }), cx), "another session's");
+    // A plan's news waits in the bell while Kuvo is in front.
+    assert!(!tell("ntc_3", "usage", json!({}), cx));
+    // Somewhere else in Kuvo, it isn't on screen.
+    click(cx, "rail-settings");
+    assert!(tell("ntc_4", "question", json!({ "session": "ses_signup" }), cx));
+    // A bot's own conversation and a group chat, the same.
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
+    cx.run_until_parked();
+    assert!(!tell("ntc_5", "report", json!({ "session": "ses_mira" }), cx));
+    assert!(tell("ntc_6", "message", json!({ "open": "group:grp_launch" }), cx));
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_group("grp_launch", window, cx));
+    cx.run_until_parked();
+    assert!(!tell("ntc_9", "message", json!({ "open": "group:grp_launch" }), cx));
+    // In another app, everything notifies.
     cx.deactivate_window();
-    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_1", "finished", None), ("ntc_2", "finished", None)]), cx));
-    assert_eq!(desk.borrow().posts.len(), 1);
+    assert!(tell("ntc_7", "message", json!({ "open": "group:grp_launch" }), cx) && tell("ntc_8", "usage", json!({}), cx));
 }
 
-/// Notifications by kind (the user's picks, 2026-11-29 and #5210): a session finishing, a session
-/// needing you, and bots' and group chats' news each show in Kuvo and as a notification, in Kuvo
-/// only, or never; as a notification while Kuvo is in front only where you say so.
+/// Notifications by kind: a session finishing, a session needing you, and bots' and group chats'
+/// news each notify you or don't. Newer versions of your skills are the bell's alone.
 #[gpui::test]
-fn each_kind_of_news_shows_as_you_set_it(cx: &mut TestAppContext) {
+fn each_kind_of_news_notifies_as_you_set_it(cx: &mut TestAppContext) {
     use kuvo_box::notices::NoticeKind;
     let (notifier, desk) = notifier(cx);
-    let window = cx.add_window(|_, _| Blank);
-    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
-    cx.update(|window, _| window.activate_window());
-    cx.run_until_parked();
     notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[]), cx));
-    cx.update(|_, cx| {
-        yours::change(yours::Change::Notify(NoticeKind::NeedsYou, yours::Show::InKuvo), cx);
-        yours::change(yours::Change::Notify(NoticeKind::Bots, yours::Show::Never), cx);
+    cx.update(|cx| {
+        yours::change(yours::Change::Notify(NoticeKind::NeedsYou, false), cx);
+        yours::change(yours::Change::Notify(NoticeKind::Bots, false), cx);
     });
-    // In front: none as a notification; a group chat's news nowhere.
-    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_1", "question", None), ("ntc_2", "finished", None), ("ntc_3", "message", None)]), cx));
-    assert!(desk.borrow().posts.is_empty());
-    // In the background: a finish as a notification too; what needs you still in Kuvo alone.
-    cx.deactivate_window();
-    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_4", "finished", None), ("ntc_5", "question", None)]), cx));
-    let tags: Vec<String> = desk.borrow().posts.iter().map(|post| post.tag.clone()).collect();
-    assert_eq!(tags.len(), 1);
-    assert!(tags[0].starts_with("ntc_4|"));
-    // Notifications while Kuvo is in front too: a finish shows in front.
-    cx.update(|window, cx| {
-        window.activate_window();
-        yours::change(yours::Change::InFront(true), cx);
+    let news = |n: usize| [(format!("ntc_q{n}"), "question"), (format!("ntc_f{n}"), "finished"), (format!("ntc_m{n}"), "message"), (format!("ntc_s{n}"), "skill-updates")];
+    let posted = |n: usize, cx: &mut TestAppContext| {
+        let news = news(n);
+        let news: Vec<_> = news.iter().map(|(id, category)| (id.as_str(), *category, None)).collect();
+        notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &news), cx));
+        desk.borrow_mut().posts.drain(..).map(|post| post.tag.split('|').next().unwrap_or_default().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(posted(1, cx), ["ntc_f1"]);
+    cx.update(|cx| {
+        yours::change(yours::Change::Notify(NoticeKind::NeedsYou, true), cx);
+        yours::change(yours::Change::Notify(NoticeKind::Finished, false), cx);
     });
-    cx.run_until_parked();
-    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_6", "finished", None)]), cx));
-    assert_eq!(desk.borrow().posts.len(), 2);
+    assert_eq!(posted(2, cx), ["ntc_q2"]);
 }
 
 /// The setup's notices and its bell as its box says them now, handed on as the follow would.
@@ -678,7 +696,7 @@ fn an_ask_is_in_the_bell_until_its_answered_and_opens_its_session(cx: &mut TestA
     stand_in.list_bell(vec![json!({ "id": "ntc_1", "at": 1, "computer": "here", "session": "ses_signup", "title": "Signup form", "detail": "May it run npm install?", "seen": false,
         "action": { "id": "open", "title": "Open" } })]);
     hear(&stand_in, &notifier, cx);
-    assert!(cx.shown_system_notifications().is_empty(), "Kuvo is in front");
+    assert_eq!(cx.shown_system_notifications().len(), 1, "its session isn’t the one on screen");
     assert!(shown(cx, "notifications-dot"));
     click(cx, "notifications");
     assert!(shown(cx, "notifications-notice-ntc_1") && !shown(cx, "notifications-none"));
@@ -837,7 +855,7 @@ fn an_agents_update_shows_whatever_finished_sessions_are_set_to(cx: &mut TestApp
     let (notifier, desk) = notifier(cx);
     let stand_in = StandIn::at(Replies::Never, NOW);
     hear(&stand_in, &notifier, cx);
-    cx.update(|cx| yours::change(yours::Change::Notify(NoticeKind::Finished, yours::Show::Never), cx));
+    cx.update(|cx| yours::change(yours::Change::Notify(NoticeKind::Finished, false), cx));
     stand_in.tell_notices(vec![
         json!({ "id": "ntc_reply", "at": 1, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Fixer", "body": "Done.", "category": "finished", "data": { "session": "ses_1", "bell": "0" } } }),
         update_notice("ntc_update", 2.0, "Claude Code 2.1 is available", ("claude", "claude-code"), json!({ "update": "available", "action": "update" })),
@@ -1437,45 +1455,17 @@ fn an_update_row_holds_only_what_this_app_said_and_ends_as_its_computer_says(cx:
 }
 
 /// An older app's one switch, off, still means none of a session's news, for each kind not set
-/// since; set, a kind follows its own setting. An older app's "always" is notifications in front
-/// too.
+/// since; and a kind a newer app writes that this one can't read is as that switch says.
 #[test]
 fn the_older_one_switch_reads_as_each_kind_until_one_is_set() {
     use kuvo_box::notices::NoticeKind;
-    let older: yours::Notifications = serde_json::from_value(json!({ "sessions": false, "sound": true, "dock": true })).unwrap();
-    for kind in [NoticeKind::Finished, NoticeKind::NeedsYou, NoticeKind::Bots] {
-        assert_eq!(older.show(kind), yours::Show::Never);
-    }
-    let set: yours::Notifications = serde_json::from_value(json!({ "sessions": false, "needsYou": "background" })).unwrap();
-    assert_eq!(set.show(NoticeKind::NeedsYou), yours::Show::Everywhere);
-    assert_eq!(serde_json::from_value::<yours::Notifications>(json!({})).unwrap().show(NoticeKind::Bots), yours::Show::Everywhere);
-    // A kind a newer app writes that this one can't read is as the one switch says.
-    let newer: yours::Notifications = serde_json::from_value(json!({ "finished": "sometimes" })).unwrap();
-    assert_eq!(newer.show(NoticeKind::Finished), yours::Show::Everywhere);
-    // An older app's "always": everywhere, and in front too, until that's set.
-    let (_folder, path) = kept();
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, r#"{"notifications": {"needsYou": "always"}}"#).unwrap();
-    let read = next_run(&path).notifications;
-    assert_eq!(read.show(NoticeKind::NeedsYou), yours::Show::Everywhere);
-    assert!(read.in_front());
-    assert!(!yours::Notifications::default().in_front());
-    // Another change kept after it (a sound turned off) keeps it in front too.
-    let mut store = yours::Store::read(Some(path.clone()));
-    store.change(yours::Change::Sound(false));
-    assert!(next_run(&path).notifications.in_front());
+    let read = |page| serde_json::from_value::<yours::Notifications>(page).unwrap();
+    let older = read(json!({ "sessions": false, "sound": true, "dock": true }));
+    assert!([NoticeKind::Finished, NoticeKind::NeedsYou, NoticeKind::Bots].iter().all(|kind| !older.notifies(*kind)));
+    assert!(read(json!({ "sessions": false, "needsYou": "background" })).notifies(NoticeKind::NeedsYou));
+    assert!(read(json!({})).notifies(NoticeKind::Bots) && read(json!({ "finished": "sometimes" })).notifies(NoticeKind::Finished));
 }
 
-/// "In Kuvo only" for a session finishing or bots' news, kept from before #5322, was no
-/// notification, and the bell no longer lists a conversation's news: it reads as Never. What
-/// needs you keeps it.
-#[test]
-fn in_kuvo_only_for_a_conversations_news_reads_as_never() {
-    use kuvo_box::notices::NoticeKind;
-    let kept: yours::Notifications = serde_json::from_value(json!({ "finished": "inKuvo", "bots": "inKuvo", "needsYou": "inKuvo" })).unwrap();
-    assert_eq!((kept.show(NoticeKind::Finished), kept.show(NoticeKind::Bots), kept.show(NoticeKind::NeedsYou)), (yours::Show::Never, yours::Show::Never, yours::Show::InKuvo));
-    assert_eq!(yours::Show::offered(NoticeKind::Finished), [yours::Show::Everywhere, yours::Show::Never]);
-}
 
 /// General's Send with is kept, and read back.
 #[test]
@@ -1511,16 +1501,10 @@ fn a_computer_back_after_a_drop_shows_what_it_told_meanwhile(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn the_dock_counts_what_waits_on_every_computer_while_its_switch_is_on(cx: &mut TestAppContext) {
+fn the_dock_counts_what_waits_on_every_computer(cx: &mut TestAppContext) {
     let (notifier, desk) = notifier(cx);
     notifier.update(cx, |notifier, cx| notifier.take_waiting("key_mac", Waiting { sessions: 2, bots: 1, queue: 4, ..Waiting::default() }, cx));
     notifier.update(cx, |notifier, cx| notifier.take_waiting("key_devbox", Waiting { sessions: 1, bots: 0, queue: 0, ..Waiting::default() }, cx));
-    assert_eq!(desk.borrow().badges.last(), Some(&4));
-    cx.update(|cx| yours::change(yours::Change::Dock(false), cx));
-    cx.run_until_parked();
-    assert_eq!(desk.borrow().badges.last(), Some(&0));
-    cx.update(|cx| yours::change(yours::Change::Dock(true), cx));
-    cx.run_until_parked();
     assert_eq!(desk.borrow().badges.last(), Some(&4));
     // Unchanged, the Dock isn't asked again.
     let asked = desk.borrow().badges.len();
@@ -1572,10 +1556,9 @@ fn privacy_shares_anonymous_usage_through_the_windows_computer(cx: &mut TestAppC
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
     click(cx, "rail-settings");
-    click(cx, "setting-privacy");
-    assert!(shown(cx, "row-share-usage") && shown(cx, "row-privacy-policy"));
-    assert!(!shown(cx, "row-privacy-vault"), "no links to a computer's pages");
-    assert_eq!(stand_in.seen_at("GET", "kuvo/analytics").len(), 1);
+    click(cx, "setting-general");
+    assert!(shown(cx, "row-share-usage") && shown(cx, "row-share-usage-undo"), "with what Kuvo sends, one press away");
+    assert!(!stand_in.seen_at("GET", "kuvo/analytics").is_empty());
     click(cx, "row-share-usage-switch");
     assert_eq!(stand_in.seen_at("PUT", "kuvo/analytics").into_iter().filter_map(|seen| seen.body).collect::<Vec<_>>(), vec![json!({ "enabled": false })]);
     // Turned off, it says so as the box answers; on again the same way.
@@ -1583,26 +1566,30 @@ fn privacy_shares_anonymous_usage_through_the_windows_computer(cx: &mut TestAppC
     assert_eq!(stand_in.seen_at("PUT", "kuvo/analytics").last().and_then(|seen| seen.body.clone()), Some(json!({ "enabled": true })));
 }
 
-/// Use the Work Queue (Agents) is the window's computer's switch for all your computers
-/// (`useWorkQueue` in `kuvo/work-queue/preferences`): read as the page opens, turned off and on
-/// again through it.
+/// Whether agents use the Work Queue is in the queue's own ⋯ menu, for all your computers
+/// (`useWorkQueue` in `kuvo/work-queue/preferences`), and a search in Settings says so.
 #[gpui::test]
-fn use_the_work_queue_is_read_and_set_through_the_windows_computer(cx: &mut TestAppContext) {
+fn agents_use_the_work_queue_from_its_menu(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-    click(cx, "rail-settings");
-    click(cx, "setting-agents");
-    assert!(!stand_in.seen_at("GET", "kuvo/work-queue/preferences").is_empty(), "read as the page opens");
-    assert!(shown(cx, "row-use-work-queue"), "its row");
+    click(cx, "rail-queue");
     let told = |stand_in: &StandIn| stand_in.seen_at("PATCH", "kuvo/work-queue/preferences").into_iter().filter_map(|seen| seen.body).filter(|body| body.get("useWorkQueue").is_some()).collect::<Vec<_>>();
-    click(cx, "row-use-work-queue-switch");
+    click(cx, "queue-more");
+    click(cx, "menu-item-Agents Use the Work Queue");
     assert_eq!(told(&stand_in), vec![json!({ "useWorkQueue": false })]);
     assert!(!stand_in.uses_work_queue());
-    // Off as the box answers: the next click turns it on again.
-    click(cx, "row-use-work-queue-switch");
+    click(cx, "queue-more");
+    click(cx, "menu-item-Agents Use the Work Queue");
     assert_eq!(told(&stand_in).last(), Some(&json!({ "useWorkQueue": true })));
     assert!(stand_in.uses_work_queue());
+    click(cx, "rail-settings");
+    click(cx, "setting-agents");
+    assert!(!shown(cx, "row-use-work-queue"));
+    click(cx, "settings-search");
+    cx.simulate_input("work queue");
+    cx.run_until_parked();
+    assert!(shown(cx, "found-use-work-queue"));
 }
 
 /// Its note not shown yet, nothing is sent; the row is its switch, title and line alone, with no
@@ -1614,33 +1601,35 @@ fn privacy_shows_no_hint_while_the_usage_note_is_unshown(cx: &mut TestAppContext
     stand_in.analytics_unnoted();
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
     click(cx, "rail-settings");
-    click(cx, "setting-privacy");
+    click(cx, "setting-general");
     assert!(shown(cx, "row-share-usage") && shown(cx, "row-share-usage-switch"));
     assert!(!shown(cx, "row-share-usage-why"), "no hint under the switch");
 }
 
 #[gpui::test]
-fn panel_start_is_kept_and_used_when_the_workspace_panel_opens(cx: &mut TestAppContext) {
+fn a_side_panel_first_opens_on_the_tab_last_open_anywhere(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
-    click(cx, "rail-settings");
-    click(cx, "setting-general");
-    click(cx, "row-panel-start-menu");
-    click(cx, "menu-item-Files");
-    assert_eq!(next_run(&path).panel.starts_with, yours::PanelStart::Files);
-    cx.simulate_keystrokes("cmd-alt-0");
+    let first = |workspace: &gpui::Entity<Workspace>, session: &str, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once(session, window, cx));
+        cx.run_until_parked();
+        if !workspace.read_with(cx, |workspace, _| workspace.is_panel_open()) {
+            cx.simulate_keystrokes("cmd-alt-0");
+            cx.run_until_parked();
+        }
+        workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).active().map(|tab| tab.kind.clone()))
+    };
+    assert_eq!(first(&workspace, "ses_signup", cx), Some(kuvo::panel::Kind::New), "nothing was open before");
+    workspace.update(cx, |workspace, cx| workspace.show_panel(kuvo::panel::Kind::Files, cx));
+    assert_eq!(first(&workspace, "ses_limits", cx), Some(kuvo::panel::Kind::Files));
+    // One that has to be made isn't made again by itself.
+    workspace.update(cx, |workspace, cx| workspace.show_panel(kuvo::panel::Kind::SideChat(None), cx));
     cx.run_until_parked();
-    let panel = workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.is_panel_open());
-        workspace.panel().clone()
-    });
-    let showing = |panel: &gpui::Entity<kuvo::panel::SidePanel>, cx: &mut gpui::VisualTestContext| panel.read_with(cx, |panel, _| panel.active().map(|tab| tab.kind.clone()));
-    assert_eq!(showing(&panel, cx), Some(kuvo::panel::Kind::Files));
-    // A tab picked in the panel stays picked across later opens and preference changes.
+    let place = |path: &PathBuf| yours::Store::read(Some(path.clone())).place();
+    assert_eq!(place(&path).panel, yours::PanelTab::Files, "for the next run too");
+    // A conversation opened before stays on the tab it was left on.
     workspace.update(cx, |workspace, cx| workspace.show_panel(kuvo::panel::Kind::Changes, cx));
-    cx.simulate_keystrokes("cmd-alt-0 cmd-alt-0");
-    cx.run_until_parked();
-    assert_eq!(showing(&panel, cx), Some(kuvo::panel::Kind::Changes));
+    assert_eq!(first(&workspace, "ses_signup", cx), Some(kuvo::panel::Kind::Files));
 }
 
 /// One sample action per card, including the labels produced by folding bindings.
@@ -1673,7 +1662,7 @@ fn keyboard_card_words(cx: &mut TestAppContext) {
 #[gpui::test]
 fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
-    let (_workspace, cx) = open(cx, &path);
+    let (workspace, cx) = open(cx, &path);
     use kuvo::settings::{keyboard::Keys, shortcuts::title};
     let shortcuts = cx.update(|_, cx| {
         let shortcuts = kuvo::settings::shortcuts::read(cx);
@@ -1735,27 +1724,36 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     assert!(kuvo::settings::keyboard::groups(&shortcuts, "⌘b").iter().any(|group| group.rows.contains(sidebar)));
     assert!(kuvo::settings::keyboard::groups(&shortcuts, "zzz").is_empty());
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(700.)));
-    click(cx, "rail-settings");
-    click(cx, "setting-shortcuts");
-    // The search on the page itself, then a card for each group.
-    assert!(shown(cx, "row-shortcut-search") && shown(cx, "row-shortcut-0"));
-    click(cx, "row-shortcut-search-field");
+    // Help › Keyboard Shortcuts: over the window, a card for each group, its search ready to type in.
+    click(cx, "rail-help");
+    click(cx, "menu-item-Keyboard Shortcuts");
+    assert!(shown(cx, "shortcuts-sheet") && shown(cx, "row-shortcut-0"));
+    let tall = bounds(cx, "shortcuts-sheet").unwrap();
     cx.simulate_input("zz-no-such-shortcut");
     cx.run_until_parked();
     assert!(!shown(cx, "row-shortcut-0") && shown(cx, "shortcuts-empty"));
-    // Settings' own search finds a shortcut, and opening it shows the page at its row.
+    assert_eq!(bounds(cx, "shortcuts-sheet"), Some(tall), "typing moves nothing");
+    // Esc empties the search, then puts the sheet away.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shown(cx, "row-shortcut-0"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!shown(cx, "shortcuts-sheet"));
+    // Settings' own search finds one of them, and opens the list at it.
     let search = query("session_menu::RenameSession");
-    let rename = groups[4].rows.iter().find(|row| row.matches(&search)).unwrap().key.as_str();
-    cx.simulate_keystrokes("cmd-a backspace");
+    let rename = groups[4].rows.iter().find(|row| row.matches(&search)).unwrap().title.clone();
+    click(cx, "rail-settings");
     click(cx, "settings-search");
     cx.simulate_input(&search);
     cx.run_until_parked();
-    assert!(shown(cx, &format!("found-{rename}")) && !shown(cx, rename));
-    click(cx, &format!("found-{rename}"));
-    cx.run_until_parked();
-    assert!(!shown(cx, &format!("found-{rename}")), "the result is gone");
-    assert!(shown(cx, rename), "the page is scrolled to the row");
-    assert!(!shown(cx, "row-shortcut-search"), "(the row first, the search above it out of view)");
+    click(cx, "found-shortcuts");
+    let sheet = workspace.read_with(cx, |workspace, _| workspace.shortcuts().cloned()).expect("the list");
+    assert_eq!(sheet.read_with(cx, |sheet, cx| sheet.search_field().read(cx).text().to_owned()), search);
+    assert!(kuvo::settings::keyboard::groups(&shortcuts, &search).iter().any(|group| group.rows.iter().any(|row| row.title == rename)));
+    // Its close button, and a click beside it, put it away too.
+    click(cx, "shortcuts-close");
+    assert!(!shown(cx, "shortcuts-sheet"));
 }
 
 /// What this computer's box is told of the Work Queue (`PATCH kuvo/work-queue/preferences`), in
@@ -1776,10 +1774,12 @@ fn the_work_queue_shown_or_hidden_is_told_to_this_computer(cx: &mut TestAppConte
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
     assert_eq!(queue_told(&stand_in), vec![json!({ "visible": false })], "hidden as it opens");
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    click(cx, "row-show-queue-switch");
+    click(cx, "setting-general");
+    click(cx, "row-sidebar-shows-menu");
+    click(cx, "menu-item-Work Queue");
     assert_eq!(queue_told(&stand_in), vec![json!({ "visible": false }), json!({ "visible": true })]);
-    click(cx, "row-show-insights-switch");
+    click(cx, "row-sidebar-shows-menu");
+    click(cx, "menu-item-Insights");
     assert_eq!(queue_told(&stand_in).len(), 2, "Insights is no agent's business");
     // A right-click on it in the rail: Hide Work Queue.
     let at = bounds(cx, "rail-queue").unwrap().center();
@@ -1800,12 +1800,13 @@ fn another_computers_box_isnt_told_the_work_queue(cx: &mut TestAppContext) {
     stand_in.set_elsewhere(true);
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    click(cx, "row-show-queue-switch");
+    click(cx, "setting-general");
+    click(cx, "row-sidebar-shows-menu");
+    click(cx, "menu-item-Work Queue");
     assert!(queue_told(&stand_in).is_empty());
 }
 
-/// An area you don't use leaves the rail, from a right-click on it or Settings › Appearance, and
+/// An area you don't use leaves the rail, from a right-click on it or Settings › General, and
 /// stays gone as the app opens again; its keys still open it, and it shows again from either place.
 #[gpui::test]
 fn an_area_hidden_leaves_the_rail_and_stays_gone_on_the_next_run(cx: &mut TestAppContext) {
@@ -1825,17 +1826,23 @@ fn an_area_hidden_leaves_the_rail_and_stays_gone_on_the_next_run(cx: &mut TestAp
     workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Queue, window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "rail-queue"));
-    // Settings › Appearance: Insights hidden there goes at once; the Work Queue shown again.
+    // Settings › General: Insights hidden there goes at once; the Work Queue shown again.
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    click(cx, "row-show-insights-switch");
+    click(cx, "setting-general");
+    click(cx, "row-sidebar-shows-menu");
+    click(cx, "menu-item-Insights");
     assert!(!shown(cx, "rail-insights") && !shown(cx, "rail-queue"));
-    click(cx, "row-show-queue-switch");
+    click(cx, "row-sidebar-shows-menu");
+    click(cx, "menu-item-Work Queue");
     assert!(shown(cx, "rail-queue") && !shown(cx, "rail-insights"));
+    let says = |cx: &mut VisualTestContext| settings(&workspace, cx).read_with(cx, |view, _| view.row_shown("row-sidebar-shows"));
+    assert_eq!(says(cx).as_deref(), Some("All but Insights"));
     assert_eq!(next_run(&path).appearance.hidden_areas, vec!["insights".to_owned()]);
     // The last one hidden shown again: none hidden on the next run either.
-    click(cx, "row-show-insights-switch");
+    click(cx, "row-sidebar-shows-menu");
+    click(cx, "menu-item-Insights");
     assert!(shown(cx, "rail-insights"));
+    assert_eq!(says(cx).as_deref(), Some("Everything"));
     assert!(next_run(&path).appearance.hidden_areas.is_empty());
 }
 
@@ -1936,32 +1943,25 @@ fn a_refused_queue_edit_opens_the_item(cx: &mut TestAppContext) {
     assert!(shown(cx, "item-head") && shown(cx, "item-session-ses_signup"));
 }
 
+/// Whether a plan nearly used up notifies you is one switch for all your computers: as they had it
+/// before anybody chose, and off keeps it in the bell.
 #[gpui::test]
-fn plan_notices_start_unset_and_only_the_choice_made_is_shared(cx: &mut TestAppContext) {
+fn the_plan_switch_is_for_all_computers(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let stand = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open_with(cx, &path, stand.clone());
+    let (_workspace, cx) = open_with(cx, &path, stand.clone());
     click(cx, "rail-settings");
     click(cx, "setting-notifications");
-    let view = settings(&workspace, cx);
-    let choice = |cx: &mut VisualTestContext, key| view.read_with(cx, |view, _| view.row_shown(key));
-    assert!(!shown(cx, "row-notify-plan-close") && !shown(cx, "row-notify-plan-runs-out"));
-    for key in ["row-notify-plan-almost-out"] {
-        assert_eq!(choice(cx, key).as_deref(), Some("Each computer’s own"));
-    }
-    click(cx, "row-notify-plan-almost-out-menu");
-    for show in yours::Show::ALL {
-        assert!(!shown(cx, &format!("menu-item-{}-check", show.title())));
-    }
-    click(cx, "menu-item-In Kuvo only");
-    let sent = stand.seen_at("POST", "kuvo/data/edits").pop().unwrap().body.unwrap();
-    assert_eq!(sent["fields"], json!({"underTenPercent":"inKuvo"}));
-    assert_eq!(sent["baseRevision"], "first");
-    assert_eq!(choice(cx, "row-notify-plan-almost-out").as_deref(), Some("In Kuvo only"));
+    // (On there before anybody chose.)
+    click(cx, "row-notify-plan-almost-out-switch");
+    let sent = |stand: &StandIn| stand.seen_at("POST", "kuvo/data/edits").pop().unwrap().body.unwrap();
+    assert_eq!((&sent(&stand)["fields"], &sent(&stand)["baseRevision"]), (&json!({ "underTenPercent": "inKuvo" }), &json!("first")));
+    click(cx, "row-notify-plan-almost-out-switch");
+    assert_eq!((&sent(&stand)["fields"], &sent(&stand)["baseRevision"]), (&json!({ "underTenPercent": "background" }), &json!("next")));
 }
 
 #[gpui::test]
-fn plan_notices_pending_keep_the_accepted_choice(cx: &mut TestAppContext) {
+fn a_plan_switch_waits_for_the_main_computer(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let stand = StandIn::at(Replies::Never, NOW);
     stand.plan_notices(
@@ -1972,37 +1972,38 @@ fn plan_notices_pending_keep_the_accepted_choice(cx: &mut TestAppContext) {
     click(cx, "rail-settings");
     click(cx, "setting-notifications");
     let view = settings(&workspace, cx);
-    click(cx, "row-notify-plan-almost-out-menu");
-    click(cx, "menu-item-Never");
-    assert_eq!(view.read_with(cx, |v, _| v.row_shown("row-notify-plan-almost-out")).as_deref(), Some("In Kuvo and as a notification"));
-    assert!(view.read_with(cx, |v, _| v.page_words()).contains("Saved here."));
+    click(cx, "row-notify-plan-almost-out-switch");
+    // As you set it, waiting for the main computer: not a switch to press again meanwhile.
+    let stands = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.row_switch("row-notify-plan-almost-out"));
+    assert_eq!(stands(cx), Some((false, false)));
+    assert!(shown(cx, "row-notify-plan-almost-out-busy-label"));
     cx.executor().advance_clock(std::time::Duration::from_secs(6));
     cx.run_until_parked();
-    assert!(view.read_with(cx, |v, _| v.page_words()).contains("Saved here."));
+    assert_eq!(stands(cx), Some((false, false)));
     stand.plan_notices(
         Ok(json!({"revision":"two","fields":{"underTenPercent":"never"},"choices":[],"deleted":false,"owner":"main","stale":false})),
         false,
     );
     cx.executor().advance_clock(std::time::Duration::from_secs(6));
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |v, _| v.row_shown("row-notify-plan-almost-out")).as_deref(), Some("Never"));
-    assert!(!view.read_with(cx, |v, _| v.page_words()).contains("Saved here."));
+    assert_eq!(stands(cx), Some((false, true)));
+    assert!(!shown(cx, "row-notify-plan-almost-out-busy-label"));
 }
 
 #[gpui::test]
 fn plan_notices_conflict_uses_the_offered_choice(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let stand = StandIn::at(Replies::Never, NOW);
-    stand.plan_notices(Ok(json!({"revision":"one","fields":{"underTenPercent":"never"},"choices":[{"id":"choice1","field":"underTenPercent","base":"background","accepted":"never","proposed":"inKuvo"}],"deleted":false,"owner":"main","stale":false})),false);
+    stand.plan_notices(Ok(json!({"revision":"one","fields":{"underTenPercent":"never"},"choices":[{"id":"choice1","field":"underTenPercent","base":"background","accepted":"never","proposed":"background"}],"deleted":false,"owner":"main","stale":false})),false);
     let (workspace, cx) = open_with(cx, &path, stand.clone());
     click(cx, "rail-settings");
     click(cx, "setting-notifications");
-    assert!(shown(cx, "row-notify-plan-almost-out-keep-never"));
-    click(cx, "row-notify-plan-almost-out-use-in-kuvo-only");
+    assert!(shown(cx, "row-notify-plan-almost-out-keep-off"));
+    click(cx, "row-notify-plan-almost-out-turn-on");
     let sent = stand.seen_at("POST", "kuvo/data/edits").pop().unwrap().body.unwrap();
     assert_eq!(sent["resolve"], json!({"id":"choice1","use":"proposed"}));
     assert!(sent.get("fields").is_none());
-    assert_eq!(settings(&workspace, cx).read_with(cx, |v, _| v.row_shown("row-notify-plan-almost-out")).as_deref(), Some("In Kuvo only"));
+    assert_eq!(settings(&workspace, cx).read_with(cx, |v, _| v.row_switch("row-notify-plan-almost-out")), Some((true, true)));
 }
 
 #[gpui::test]
@@ -2013,13 +2014,13 @@ fn plan_notices_on_an_older_computer_are_read_only(cx: &mut TestAppContext) {
     let (workspace, cx) = open_with(cx, &path, stand.clone());
     click(cx, "rail-settings");
     click(cx, "setting-notifications");
-    assert!(shown(cx, "row-notify-plan-almost-out") && !shown(cx, "row-notify-plan-almost-out-menu"));
+    assert_eq!(settings(&workspace, cx).read_with(cx, |v, _| v.row_switch("row-notify-plan-almost-out")).filter(|(_, can)| *can), None);
     assert!(settings(&workspace, cx).read_with(cx, |v, _| v.page_words()).contains("newer"));
     // An older local computer can also refuse the kind itself.
     click(cx, "setting-general");
     stand.plan_notices(Err(400), false);
     click(cx, "setting-notifications");
-    assert!(shown(cx, "row-notify-plan-almost-out") && !shown(cx, "row-notify-plan-almost-out-menu"));
+    assert_eq!(settings(&workspace, cx).read_with(cx, |v, _| v.row_switch("row-notify-plan-almost-out")).filter(|(_, can)| *can), None);
     assert!(settings(&workspace, cx).read_with(cx, |v, _| v.page_words()).contains("newer"));
 }
 
@@ -2027,7 +2028,7 @@ fn plan_notices_on_an_older_computer_are_read_only(cx: &mut TestAppContext) {
 fn plan_notices_follow_the_senders_delivery_when_finishes_are_muted(cx: &mut TestAppContext) {
     use kuvo_box::notices::NoticeKind;
     let (notifier, desk) = notifier(cx);
-    cx.update(|cx| yours::change(yours::Change::Notify(NoticeKind::Finished, yours::Show::Never), cx));
+    cx.update(|cx| yours::change(yours::Change::Notify(NoticeKind::Finished, false), cx));
     notifier.update(cx, |n, cx| n.take_notices("mac", told(true, &[]), cx));
     let notices = serde_json::from_value(json!({"telling":true,"notices":[
         {"id":"ntc_plan","at":1,"notice":{"title":"Almost Out","category":"usage","data":{"system":"0"}}},
@@ -2038,7 +2039,6 @@ fn plan_notices_follow_the_senders_delivery_when_finishes_are_muted(cx: &mut Tes
     assert_eq!(desk.borrow().posts.len(), 1);
     assert_eq!(desk.borrow().posts[0].title, "Almost Out");
     assert_eq!(notifier.read_with(cx, |n, _| n.in_kuvo().len()), 0);
-    assert_eq!(cx.update(|cx| yours::now(cx).notifications.show(NoticeKind::Usage)), yours::Show::Everywhere);
 }
 
 /// Why an update failed is said whole, on as many lines as it takes: the row grows with it. An

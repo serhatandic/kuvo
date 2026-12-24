@@ -52,6 +52,11 @@ fn permission(center: &UNUserNotificationCenter) -> Permission {
     }
 }
 
+/// Whether you told macOS not to show this app's notifications (none asked outside an app bundle).
+pub fn notifications_refused() -> bool {
+    bundle_id().is_some() && permission(&UNUserNotificationCenter::currentNotificationCenter()) == Permission::Denied
+}
+
 /// A first-time prompt can stay open as long as the person needs. Let macOS keep the block
 /// and suspend just this post until it answers or releases it.
 fn request(
@@ -146,7 +151,7 @@ pub fn post(post: Post, done: PostDone, cx: &mut App) {
         request(|answered| {
             let center = UNUserNotificationCenter::currentNotificationCenter();
             center.requestAuthorizationWithOptions_completionHandler(
-                UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+                UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge,
                 answered,
             );
         }).await

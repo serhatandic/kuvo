@@ -82,6 +82,11 @@ fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>
     on_row(&[], "whole", r#""number""#)?;
     on_row(&[], "state", r#"{"oneOf":[{"literal":"going"},{"literal":"done"},{"literal":"failed"}]}"#)?;
     on_row(&[], "plainIcon", r#""bool""#)?;
+    on_row(&[], "mono", r#""bool""#)?;
+    // (Its choices one under the other; a line over one, and what's asked before one counts.)
+    on_row(&[], "look", r#"{"literal":"rows"}"#)?;
+    on_row(&["choices", "*"], "divider", r#""bool""#)?;
+    on_row(&["choices", "*"], "confirm", r#"{"object":{"title":"string","body":"string","button":"string"}}"#)?;
     // (What else a search finds it by.)
     on_row(&[], "keywords", r#"{"list":"string"}"#)?;
     on_row(&[], "measuring", r#""bool""#)?;
@@ -92,6 +97,8 @@ fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>
     let form = ["actions", "*", "form"];
     on_row(&form, "style", r#"{"oneOf":[{"literal":"default"},{"literal":"destructive"}]}"#)?;
     on_row(&[&form[..], &["fields", "*"]].concat(), "look", r#""string""#)?;
+    // (The row's action that deletes what the form is about, offered in it.)
+    on_row(&form, "deletes", r#""string""#)?;
     let choice = [&form[..], &["fields", "*", "choices", "*"]].concat();
     for (name, kind) in [("aside", r#""string""#), ("submit", r#""string""#), ("note", r#""string""#), ("can", r#"{"oneOf":[{"literal":true},{"object":{"why":"string"}}]}"#)] {
         on_row(&choice, name, kind)?;

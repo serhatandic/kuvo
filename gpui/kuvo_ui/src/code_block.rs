@@ -231,12 +231,87 @@ pub fn runs(code: &str, language: &str, syntax: &Syntax) -> Vec<TextRun> {
     build_runs(code, language, syntax, None)
 }
 
-/// Whether a code block's Copy button has just been used. Each click counts, so only the
-/// latest click's timer turns "Copied" back into "Copy".
-struct CodeState {
-    scroll: gpui::ScrollHandle,
+/// Copies `text`, and says so with a check for two seconds: an icon, a small button with its words,
+/// or a link in a line of words.
+#[derive(IntoElement)]
+pub struct CopyButton {
+    id: ElementId,
+    text: SharedString,
+    look: CopyLook,
+    shown_copied: bool,
+}
+
+enum CopyLook {
+    Icon,
+    Worded,
+    Link(SharedString),
+}
+
+#[derive(Default)]
+struct Copied {
     shown: bool,
-    clicks: u64,
+    clicks: usize,
+}
+
+impl CopyButton {
+    pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), text: text.into(), look: CopyLook::Icon, shown_copied: false }
+    }
+
+    /// With its word beside the icon.
+    pub fn worded(mut self) -> Self {
+        self.look = CopyLook::Worded;
+        self
+    }
+
+    /// As a link that says what it copies.
+    pub fn link(mut self, words: impl Into<SharedString>) -> Self {
+        self.look = CopyLook::Link(words.into());
+        self
+    }
+
+    /// As just used (for the gallery and tests).
+    pub fn shown_copied(mut self, shown: bool) -> Self {
+        self.shown_copied = shown;
+        self
+    }
+}
+
+impl RenderOnce for CopyButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state((self.id.clone(), "copied"), cx, |_, _| Copied::default());
+        let copied = state.read(cx).shown || self.shown_copied;
+        let text = self.text.clone();
+        let copy = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            let click = state.update(cx, |state, cx| {
+                state.shown = true;
+                state.clicks += 1;
+                cx.notify();
+                state.clicks
+            });
+            let state = state.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                state.update(cx, |state, cx| {
+                    if state.clicks == click {
+                        state.shown = false;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        };
+        let (word, icon) = if copied { ("Copied", IconName::Check) } else { ("Copy", IconName::Copy) };
+        match self.look {
+            CopyLook::Icon => Button::icon_only(self.id, icon, word).size(ButtonSize::Small).on_click(copy).into_any_element(),
+            CopyLook::Worded => Button::new(self.id, word).icon(icon).ghost().size(ButtonSize::Small).on_click(copy).into_any_element(),
+            CopyLook::Link(words) => {
+                let words = if copied { "Copied".into() } else { words };
+                crate::small::words_action(self.id.to_string(), words, copy, cx).into_any_element()
+            }
+        }
+    }
 }
 
 /// A code block.
@@ -314,38 +389,8 @@ impl RenderOnce for CodeBlock {
         let runs = runs_on(&code, &language, &c.syntax, bg);
         let line_count = code.split('\n').count().max(1);
 
-        let copied = window.use_keyed_state(self.id.clone(), cx, |_, _| CodeState { scroll: gpui::ScrollHandle::new(), shown: false, clicks: 0 });
-        let scroll = copied.read(cx).scroll.clone();
-        let is_copied = copied.read(cx).shown || self.shown_copied;
-        let copy_text = code.clone();
-        let copy_state = copied.clone();
-        let copy = Button::new(
-            (self.id.clone(), "copy"),
-            if is_copied { "Copied" } else { "Copy" },
-        )
-        .icon(if is_copied { IconName::Check } else { IconName::Copy })
-        .ghost()
-        .size(ButtonSize::Small)
-        .on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(copy_text.to_string()));
-            let click = copy_state.update(cx, |state, cx| {
-                state.shown = true;
-                state.clicks += 1;
-                cx.notify();
-                state.clicks
-            });
-            let state = copy_state.clone();
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(Duration::from_secs(2)).await;
-                state.update(cx, |state, cx| {
-                    if state.clicks == click {
-                        state.shown = false;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        });
+        let scroll = window.use_keyed_state(self.id.clone(), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
+        let copy = CopyButton::new((self.id.clone(), "copy"), code.clone()).worded().shown_copied(self.shown_copied);
 
         let gutter = self.line_numbers.then(|| {
             let numbers: String = (1..=line_count).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
