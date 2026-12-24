@@ -363,7 +363,7 @@ impl Actor {
                 continue;
             }
             retry = Duration::from_secs(1);
-            if again.is_none() && current.as_ref().is_some_and(|group_chat| group_chat.work_waits()) {
+            if again.is_none() && current.as_ref().is_some_and(|group_chat| group_chat.work_waits() || group_chat.unanswered()) {
                 again = Some(Instant::now() + Duration::from_secs(60));
             }
             alarm = due.map(|d| {

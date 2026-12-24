@@ -2868,3 +2868,33 @@ async fn what_you_ask_the_leader_later_counts_when_it_plans_again() {
     .await
     .unwrap()
 }
+
+// The leader read it, but its turn failed: what you don't want doesn't start behind its back.
+#[tokio::test]
+async fn work_waits_while_the_leader_couldnt_deal_with_what_you_wrote() {
+    timeout(LONG, async {
+        let mut a = Machine::single().await;
+        let (text, marks) = yours();
+        let r = a.asks_for(&text, marks, json!([{"session":BUILD},{"session":UNUSED}])).await;
+        a.finishes(&r, &[(json!({"session":BUILD}), "Write the index"), (json!({"session":UNUSED}), "Announce it")], true).await;
+        a.take(BUILD).await;
+        a.delivered_but_work(&r).await;
+        a.send(&r, "Don’t announce it.", json!([])).await;
+        a.take(LEAD).await;
+        let n = a.agent.tick();
+        a.agent.store.write_messages(LEAD, vec![json!({"id":format!("idl_{n}"),"type":"idle","time":{"created":n},"outcome":"failed"})]).await.unwrap();
+        a.agent.end(LEAD);
+        a.wait_saved(&r, |chat| chat.grant.is_none()).await;
+        a.complete(BUILD).await;
+        a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Completed).await;
+        assert!(a.messages.try_recv().is_err());
+        // Nobody writes again: Kuvo asks it once more by itself.
+        later(&a, 2).await;
+        assert!(a.take(LEAD).await["text"].as_str().unwrap().contains("Don’t announce it."));
+        a.part(json!({"part":"1.2","choice":"drop"})).await;
+        a.complete(LEAD).await;
+        a.told().await;
+    })
+    .await
+    .unwrap()
+}

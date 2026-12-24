@@ -198,6 +198,16 @@ fn unread_since(rows: &[Value], at: u64) -> Option<u64> {
         .filter_map(|row| row["time"]["created"].as_f64()).map(|created| created as u64).find(|created| *created > at)
 }
 
+/// When the user last wrote something that the turn under way has to deal with: after `at` (ms), or
+/// at any time while it was on already. (`rows` newest first.)
+fn unheard_since(rows: &[Value], at: u64) -> Option<u64> {
+    let start = start_row(rows).map(|row| &row["id"]);
+    rows.iter().take_while(|row| row["type"] != "idle").filter(|row| by_user(row))
+        .filter_map(|row| Some((row, row["time"]["created"].as_f64()? as u64)))
+        .find(|(row, created)| *created > at || start != Some(&row["id"]))
+        .map(|(_, created)| created)
+}
+
 /// The user's answer on a card, passed on as a message (`by`: another agent that answered it).
 fn users_answer(row: &Value) -> bool {
     let marks = &row["metadata"]["kuvo"];
@@ -325,6 +335,15 @@ impl Engine {
             || kuvo_store::now_ms_u64().saturating_sub(written) < 5_000)
     }
 
+    /// Whether `session`'s agent has yet to deal with something the user wrote: after `at` (ms), or
+    /// into the turn it had on then. Kept in a turn a restart cut short, it's told again soon.
+    pub async fn hears_you(&self, session: &str, at: u64) -> bool {
+        let Some(source) = self.agent_source() else { return false };
+        let written = unheard_since(&source.recent(session, READ).await.unwrap_or_default(), at);
+        written.is_some_and(|written| self.running_sessions().contains(session)
+            || kuvo_store::now_ms_u64().saturating_sub(written) < 10 * 60_000)
+    }
+
     /// Tells `answers` of each group chat's ask answered here, from now on.
     pub fn attach_group_answers(&self, answers: std::sync::Arc<dyn GroupAnswers>) {
         let _ = self.group_answers.set(answers);
@@ -428,6 +447,17 @@ mod tests {
         assert_eq!(super::unread_since(&[step.clone(), wrote(10, "steer")], 20), None, "written before it was proposed");
         assert_eq!(super::unread_since(&[idle, step.clone(), wrote(40, "steer")], 20), None, "read, and nothing came of it");
         assert_eq!(super::unread_since(&[note, step], 20), None, "news isn't the user's");
+    }
+
+    #[test]
+    fn what_the_user_wrote_into_a_turn_is_unheard_until_it_ends() {
+        let wrote = |id: &str, at: u64| json!({ "type": "user", "id": id, "text": "Don’t announce it", "delivery": "steer", "time": { "created": at } });
+        let grant = json!({ "type": "user", "id": "msg_grant", "metadata": { "kuvo": { "groupChatGrant": {} } }, "time": { "created": 5 } });
+        let (step, idle) = (json!({ "type": "assistant" }), json!({ "type": "idle" }));
+        assert_eq!(super::unheard_since(&[step.clone(), wrote("msg_1", 10), grant.clone(), idle.clone()], 20), Some(10), "just before the finish");
+        assert_eq!(super::unheard_since(&[step.clone(), wrote("msg_1", 10), idle.clone()], 20), None, "it began the turn that finished");
+        assert_eq!(super::unheard_since(&[step.clone(), wrote("msg_1", 30), idle.clone()], 20), Some(30), "written since");
+        assert_eq!(super::unheard_since(&[idle, wrote("msg_1", 30), grant], 20), None, "dealt with");
     }
 
     #[test]

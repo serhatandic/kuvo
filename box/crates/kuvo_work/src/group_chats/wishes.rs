@@ -69,13 +69,13 @@ impl GroupChats {
     /// conversation: they may no longer want the work.
     pub(super) async fn unheard(&self, chat: &GroupChat, task: &str) -> bool {
         let Some((recorded, _)) = chat.task(task) else { return false };
-        if !chat.asked.is_empty() {
+        if !chat.asked.is_empty() || chat.unheard.is_some() {
             return true;
         }
         let Ok(native) = self.native() else { return false };
         for id in [Some(chat.leader_id()), chat.asked_of.clone()].into_iter().flatten() {
             if let Some(session) = chat.member(&id).and_then(|m| m.admission.conversation.as_deref())
-                && native.engine().reads_since(session, recorded.at).await
+                && native.engine().hears_you(session, recorded.at).await
             {
                 return true;
             }

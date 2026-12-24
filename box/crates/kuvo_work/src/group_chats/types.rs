@@ -374,6 +374,10 @@ pub struct GroupChat {
     pub viewed_through: u64,
     /// Messages from the person not dealt with yet, in order.
     pub asked: Vec<Asked>,
+    /// The newest of them that the leader isn't through with, however its turns went. Work that
+    /// hasn't started waits for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unheard: Option<u64>,
     /// What the person asked this chat for, in the order they did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wishes: Vec<Wish>,

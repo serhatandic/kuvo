@@ -259,6 +259,7 @@ impl GroupChat {
     fn stop(&mut self, host: &dyn Host) {
         self.stop_work(host);
         self.wishes.clear();
+        self.unheard = None;
         if self.state == GroupChatState::Resting {
             return;
         }
@@ -376,6 +377,7 @@ impl GroupChat {
         let msg = self.post(MessageKind::User, None, text.clone());
         msg.mentions = targets.clone();
         let seq = msg.sequence;
+        self.unheard = Some(seq);
         if first {
             self.purpose = Some(text);
             self.leader_due = true;
@@ -549,8 +551,9 @@ impl GroupChat {
                 GrantKind::Record
             };
             let mut question = self.purpose.clone().unwrap_or_default();
-            for a in &self.asked {
-                question.push_str(&format!("\n{} (message {})", self.text_of(a.message), a.message));
+            let failed = self.unheard.filter(|_| self.unanswered());
+            for message in self.asked.iter().map(|a| a.message).chain(failed) {
+                question.push_str(&format!("\n{} (message {message})", self.text_of(message)));
             }
             for p in self.agenda.iter().filter(|p| p.recorded.is_none()) {
                 for b in &p.objections {
@@ -614,8 +617,29 @@ impl GroupChat {
     /// What the leader had in front of it is dealt with, whatever it made of it.
     /// Anything newer gets a turn of its own.
     fn dealt_with(&mut self, g: &Grant) {
-        let read = self.member(&g.key.member).map_or(0, |m| m.read_through).max(g.through);
+        let read = self.read_by(g);
         self.asked.retain(|a| !a.to.is_empty() || a.message > read);
+    }
+
+    /// The leader is through with what the person wrote. One that plans or asks someone isn't yet.
+    fn heard_you(&mut self, g: &Grant) {
+        let read = self.read_by(g);
+        if g.key.member == self.leader_id() {
+            self.unheard = self.unheard.filter(|seq| *seq > read);
+        }
+    }
+
+    /// Whether the leader's turn about what the person wrote failed, and work waits for that.
+    pub(super) fn unanswered(&self) -> bool {
+        self.grant.is_none() && self.state == GroupChatState::Resting && self.alone < ALONE
+            // (Not one that was stopped.)
+            && self.rest.as_ref().is_some_and(|r| matches!(r.reason, RestReason::Failed | RestReason::Unavailable))
+            && self.unheard.is_some() && self.asked.is_empty()
+            && self.tasks().any(|t| t.status == TaskStatus::Pending)
+    }
+
+    fn read_by(&self, g: &Grant) -> u64 {
+        self.member(&g.key.member).map_or(0, |m| m.read_through).max(g.through)
     }
 
     fn settle(&mut self, key: &GrantKey, outcome: Settlement) -> Reply<()> {
@@ -632,6 +656,9 @@ impl GroupChat {
             self.enqueue(format!("cancel_{}", key.grant), Effect::Cancel(key.clone()));
         }
         if g.work {
+            if outcome == Settlement::NoReply {
+                self.heard_you(&g);
+            }
             self.settle_down(RestReason::Result, Some(key.member.clone()));
             return Ok(());
         }
@@ -650,6 +677,9 @@ impl GroupChat {
         }
         // The plan and its questions stay. Nobody asks the leader again by itself.
         self.dealt_with(&g);
+        if outcome == Settlement::NoReply {
+            self.heard_you(&g);
+        }
         let spoke = self.messages.iter().any(|m| {
             m.kind == MessageKind::Speech && m.turn.as_ref().is_some_and(|t| t.prompt == key.prompt)
         });
@@ -889,6 +919,7 @@ impl GroupChat {
                     self.leader_due = true;
                 } else {
                     self.dealt_with(g);
+                    self.heard_you(g);
                     self.settle_down(RestReason::Answered, Some(call.member));
                 }
                 return Ok(ToolOutcome::Passed);
@@ -906,6 +937,7 @@ impl GroupChat {
                 self.work_said();
                 self.take_grant()?;
                 self.dealt_with(g);
+                self.heard_you(g);
                 return Ok(ToolOutcome::Finished { result });
             }
             GroupChatTool::GroupChatPlan(plan) => {
@@ -928,7 +960,7 @@ impl GroupChat {
 
     /// A result waits for whatever the person wrote meanwhile.
     fn heard_everyone(&self, g: &Grant) -> Reply<()> {
-        let read = self.member(&g.key.member).map_or(0, |m| m.read_through).max(g.through);
+        let read = self.read_by(g);
         if let Some(a) = self.asked.iter().find(|a| !a.to.is_empty()) {
             let names = a.to.iter().map(|id| self.name_of(id)).collect::<Vec<_>>().join(", ");
             return Err(GroupChatError::Refused(format!(
@@ -1320,7 +1352,7 @@ impl GroupChat {
                     Command::Delivery(d) => self.delivery(d)?,
                     Command::Task(task) => work::report(self, task)?,
                     Command::Stuck { part, why, on_its_way } => self.stuck(&part, why, on_its_way),
-                    Command::Resume => {}
+                    Command::Resume => self.leader_due |= self.unanswered(),
                     _ => unreachable!(),
                 }
                 Outcome::Applied
@@ -1380,6 +1412,7 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         messages: vec![],
         viewed_through: 0,
         asked: vec![],
+        unheard: None,
         scopes: vec![],
         reserved: vec![],
         leader_due: false,

@@ -187,7 +187,9 @@ Reading one starts nothing: a closed chat rests until someone writes in it.
   began the turn, and what they typed in the chat. Never what an agent passes in, nor what was quoted
   or pasted. With one of them behind it, `go` starts the work in the leader’s own words on any
   computer, and the result keeps those it started with. Without one, the person says yes on the card.
-  Stopping the chat forgets them.
+  Stopping the chat forgets them. `used` marks one whose work has ended, or that the person said no to:
+  it’s still passed on, but new work needs one without it. `unheard` is the newest message the leader
+  isn’t through with. Work that hasn’t started waits for that.
   A task keeps its ID while the leader gives it to someone else. `given` lists who had it before and
   why it left them, and each of them had it under an ID of its own on the wire. `stuck` says what
   keeps it from starting, since when, and whether the leader heard. A result’s `closed` says that all
