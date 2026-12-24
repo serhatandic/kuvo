@@ -1,7 +1,7 @@
 //! GitHub for Work Queue: GitHub CLI's device-code sign-in, owned by the client that starts it.
 //! Accounts lists it among every account and asks it through `crate::accounts`.
 
-use super::command;
+use super::{account::Account, command};
 use crate::accounts::owner;
 use crate::queue::routes::internal;
 use http::{HeaderMap, StatusCode};
@@ -25,7 +25,9 @@ pub(crate) struct GitHubSignIn {
     temporary: PathBuf,
     directory: PathBuf,
     attempt: Arc<Mutex<Option<Attempt>>>,
-    account: Arc<Mutex<Option<(Instant, bool)>>>,
+    account: Account,
+    /// GitHub CLI's last answer, good until then for the accounts it had.
+    looked: Arc<Mutex<Option<(Instant, command::AccountRevision, bool)>>>,
     pattern: Arc<Regex>,
 }
 
@@ -53,12 +55,13 @@ enum State {
 
 impl GitHubSignIn {
     /// `temporary`: where GitHub CLI runs; `directory`: the folder its answers name.
-    pub fn new(temporary: PathBuf, directory: PathBuf) -> Self {
+    pub(in crate::queue) fn new(temporary: PathBuf, directory: PathBuf, account: Account) -> Self {
         Self {
             temporary,
             directory,
             attempt: Arc::default(),
-            account: Arc::default(),
+            account,
+            looked: Arc::default(),
             pattern: Arc::new(
                 Regex::new(r"(?i)One-time code\s*:\s*([A-Z0-9]{4}-[A-Z0-9]{4})")
                     .expect("device code"),
@@ -205,7 +208,7 @@ impl GitHubSignIn {
         json!({"location":{"directory":self.directory},"data":data})
     }
 
-    /// Its account as Accounts lists it, or null without GitHub CLI.
+    /// Its account as Accounts lists it, looked at now, or null without GitHub CLI.
     pub async fn integration(&self) -> Value {
         let Ok(mut gh) = command::gh(&["auth", "status", "--hostname", "github.com"]) else {
             return Value::Null;
@@ -213,30 +216,43 @@ impl GitHubSignIn {
         gh.current_dir(&self.temporary)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut cache = self.account.lock().await;
+        let mut looked = self.looked.lock().await;
         let now = Instant::now();
-        let signed_in = if let Some((until, found)) = *cache
-            && now < until
+        let account = command::account_revision();
+        if let Some((until, of, found)) = &*looked
+            && now < *until
+            && *of == account
         {
-            found
-        } else {
-            let connected = timeout(Duration::from_secs(5), gh.status())
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .is_some_and(|result| result.success());
-            *cache = Some((now + Duration::from_secs(30), connected));
-            connected
+            return Self::listed(*found);
+        }
+        let signed_in = match timeout(Duration::from_secs(5), gh.status()).await {
+            Ok(Ok(said)) => {
+                self.account.found(account.clone(), said.success()).await;
+                said.success()
+            }
+            // (No answer says nothing of the account.)
+            _ => self.account.known(),
         };
+        *looked = Some((now + Duration::from_secs(30), account, signed_in));
         Self::listed(signed_in)
     }
 
-    /// As `integration`, for your other computers: GitHub CLI runs only where it may be signed in.
-    pub async fn told(&self) -> Value {
-        if command::gh(&[]).is_ok() && command::never_signed_in() {
-            return Self::listed(false);
+    /// As `integration`, for your other computers: as it's known, without starting GitHub CLI.
+    pub fn told(&self) -> Value {
+        if command::gh(&[]).is_err() {
+            return Value::Null;
         }
-        self.integration().await
+        Self::listed(self.account.known())
+    }
+
+    /// Told as this computer is found signed in or out.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.account.changes()
+    }
+
+    /// The file a sign-in or out in a terminal changes.
+    pub fn accounts_file() -> Option<PathBuf> {
+        command::account_revision().path
     }
 
     fn listed(signed_in: bool) -> Value {
@@ -292,7 +308,7 @@ impl GitHubSignIn {
         });
         let (cancel, mut canceled) = oneshot::channel();
         let pattern = self.pattern.clone();
-        let account = self.account.clone();
+        let (account, looked) = (self.account.clone(), self.looked.clone());
         tokio::spawn(async move {
             let _folder = folder;
             let _input = input;
@@ -322,7 +338,10 @@ impl GitHubSignIn {
                     } else { reading = false; },
                     result = child.wait() => {
                         let connected = result.is_ok_and(|status| status.success());
-                        if connected { *account.lock().await = None; }
+                        if connected {
+                            *looked.lock().await = None;
+                            account.found(command::account_revision(), true).await;
+                        }
                         progress.send_modify(|value| value.state = if connected { State::Complete } else { State::Failed });
                         break;
                     }

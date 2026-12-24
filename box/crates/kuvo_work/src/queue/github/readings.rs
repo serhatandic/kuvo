@@ -1,6 +1,6 @@
 //! Freshness, batching and disk compatibility with the Work Queue's GitHub cache.
 
-use super::{CACHE, command, hold::Hold};
+use super::{CACHE, account::Account, command, hold::Hold};
 use crate::queue::{
     refs::References,
     store::{self, Error, Store, limit, plain_name},
@@ -27,6 +27,7 @@ pub(in crate::queue) const WAIT: Duration = Duration::from_secs(3);
 #[derive(Clone)]
 pub(in crate::queue) struct Reader {
     file: Arc<PathBuf>,
+    account: Account,
     running: Arc<Mutex<HashMap<String, watch::Receiver<bool>>>>,
     changed: watch::Sender<u64>,
     retry_until: Arc<AtomicI64>,
@@ -64,11 +65,15 @@ impl Reader {
     pub fn new(store: &Store) -> Self {
         Self {
             file: Arc::new(store.root.join("seen.json")),
+            account: Account::new(store),
             running: Arc::new(Mutex::new(HashMap::new())),
             changed: watch::channel(0).0,
             retry_until: Arc::new(AtomicI64::new(0)),
         }
     }
+
+    /// Whose answers these are, which each read keeps true.
+    pub fn account(&self) -> &Account { &self.account }
 
     pub fn changes(&self) -> watch::Receiver<u64> { self.changed.subscribe() }
 
@@ -115,7 +120,7 @@ impl Reader {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        let reply = command::ask(ask.host, query(std::slice::from_ref(&ask), true)).await;
+        let reply = self.account.ask(ask.host, query(std::slice::from_ref(&ask), true)).await;
         let ref_text = format!("gh:{}/{}#{}", ask.owner, ask.repo, ask.number);
         let found = match &reply {
             Ok(answer) if !answer.held.is_empty() => {
@@ -317,7 +322,7 @@ impl Reader {
         for (host, asks) in hosts {
             for part in command::batches(&asks) {
                 hold.touch();
-                let Ok(answer) = command::ask(host, query(part, false)).await else {
+                let Ok(answer) = self.account.ask(host, query(part, false)).await else {
                     blocked.insert(host.to_owned(), now() + BACK_OFF);
                     break;
                 };
@@ -352,7 +357,7 @@ impl Reader {
                     .collect();
                 let mut unread = false;
                 if !again.is_empty() {
-                    match command::ask(host, query(&again, false)).await {
+                    match self.account.ask(host, query(&again, false)).await {
                         Ok(answer) => {
                             for (index, ask) in again.iter().enumerate() {
                                 match value_at(&answer, index, ask) {

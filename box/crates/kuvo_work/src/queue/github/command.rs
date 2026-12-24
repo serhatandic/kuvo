@@ -1,6 +1,7 @@
 //! Read GitHub using the configured GitHub CLI account.
 
 use kuvo_store::format::Fields;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashSet, io, time::Duration};
 use tokio::{
@@ -58,11 +59,13 @@ impl Unread {
 
 /// Only file metadata: a CLI account change invalidates cached facts without
 /// reading credentials or making an additional GitHub request.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) struct AccountRevision {
-    path: Option<std::path::PathBuf>,
+    pub path: Option<std::path::PathBuf>,
     modified: Option<std::time::SystemTime>,
     length: Option<u64>,
+    /// A token is set for it, whatever accounts it keeps.
+    token: bool,
 }
 
 pub(super) fn account_revision() -> AccountRevision {
@@ -92,15 +95,15 @@ pub(super) fn account_revision() -> AccountRevision {
         path,
         modified: metadata.as_ref().and_then(|file| file.modified().ok()),
         length: metadata.map(|file| file.len()),
+        token: nonempty("GH_TOKEN").or_else(|| nonempty("GITHUB_TOKEN")).is_some(),
     }
 }
 
-/// Whether GitHub CLI has no account here for sure: none was ever signed in (it lists each in this
-/// file, also one it keeps in the keychain), and no token is given. It isn't started to know.
-pub(super) fn never_signed_in() -> bool {
-    let token = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    let accounts = account_revision().path;
-    accounts.is_some_and(|file| matches!(file.try_exists(), Ok(false))) && !token("GH_TOKEN") && !token("GITHUB_TOKEN")
+/// Whether GitHub CLI has an account for github.com here, by its own list or a token set for it. It
+/// isn't started to know, so whether GitHub still takes that account isn't.
+pub(super) fn lists_account() -> bool {
+    let account = account_revision();
+    account.token || account.path.is_some_and(|hosts| kuvo_services::github_cli::lists_account(&hosts))
 }
 
 async fn collect(pipe: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {

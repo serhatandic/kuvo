@@ -71,11 +71,13 @@ async fn resident_checks_and_retires_update_notices_without_accounts_page() {
     let prefix = temp.path().canonicalize().unwrap();
     let home = kuvo_store::home::Home::new(prefix.join("box")).unwrap();
     let exe = prefix.join("Cellar/codex/1/bin/codex");
-    script(&exe, "echo 1.0.0");
+    let ran = prefix.join("ran");
+    script(&exe, &format!("echo codex >> '{}'; echo 1.0.0", ran.display()));
     script(
         &prefix.join("bin/brew"),
         &format!(
-            "case \"$1\" in --prefix) echo '{}' ;; info) echo '{{\"formulae\":[{{\"versions\":{{\"stable\":\"2.0.0\"}}}}]}}' ;; *) exit 1 ;; esac",
+            "echo brew >> '{}'; case \"$1\" in --prefix) echo '{}' ;; info) echo '{{\"formulae\":[{{\"versions\":{{\"stable\":\"2.0.0\"}}}}]}}' ;; *) exit 1 ;; esac",
+            ran.display(),
             prefix.display()
         ),
     );
@@ -95,6 +97,10 @@ async fn resident_checks_and_retires_update_notices_without_accounts_page() {
     let agents = agents.with_feed(Feed::default());
     let mut heard = agents.feed().subscribe();
     let _rows = AccountRows::new(home.root().to_owned(), agents);
+    // Starting alone runs nothing, and tells nothing of what isn't known.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!ran.exists());
+    assert!(heard.try_recv().is_err());
     let notices = UpdateNotices::new(&home.root().join("agents"));
     let wait =
         async |heard: &mut tokio::sync::broadcast::Receiver<kuvo_agents::feed::FeedEvent>| {
@@ -113,6 +119,9 @@ async fn resident_checks_and_retires_update_notices_without_accounts_page() {
                 }
             }
         };
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(5 * 60)).await;
+    tokio::time::resume();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(10), wait(&mut heard))
             .await
@@ -144,6 +153,53 @@ async fn resident_checks_and_retires_update_notices_without_accounts_page() {
         }
         tokio::time::pause();
     }
+}
+
+/// Started again, a program is what its last check found, however long ago: it isn't run for that.
+#[tokio::test]
+async fn a_start_lists_what_the_last_check_found_and_runs_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let prefix = temp.path().canonicalize().unwrap();
+    let home = kuvo_store::home::Home::new(prefix.join("box")).unwrap();
+    let (exe, ran) = (prefix.join("bin/codex"), prefix.join("ran"));
+    script(&exe, &format!("echo codex >> '{}'; echo 1.0.0", ran.display()));
+    let start = async || {
+        let stand = Stand(Definition { name: "Codex".into(), executable: exe.clone(), npm_package: None, native: None, early: None });
+        let factories = HashMap::from([(AgentKind::Codex, Arc::new(stand) as Arc<dyn Factory>)]);
+        let (agents, _) = ResidentAgents::start(Runtime::for_home(&home), factories).await.unwrap();
+        let agents = agents.with_feed(Feed::default());
+        let heard = agents.feed().subscribe();
+        (AccountRows::new(home.root().to_owned(), agents), heard)
+    };
+    let version = async |rows: &AccountRows| rows.list_deferred(Versions::Known).await[0]["metadata"]["version"].clone();
+
+    let (rows, _) = start().await;
+    assert!(version(&rows).await.is_null());
+    // (Someone opens Accounts, which looks.)
+    assert_eq!(rows.list(false).await[0]["metadata"]["version"], "1.0.0");
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), "codex\n");
+    drop(rows);
+    let checks = home.root().join("run/agents/program-cache");
+    for file in std::fs::read_dir(checks).unwrap().map(|file| file.unwrap().path()).filter(|file| file.is_file()) {
+        let mut check: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        check["at"] = 1.into();
+        std::fs::write(file, check.to_string()).unwrap();
+    }
+
+    let (rows, mut heard) = start().await;
+    let told = tokio::time::timeout(Duration::from_secs(10), heard.recv()).await.unwrap().unwrap();
+    assert_eq!(told.kind, "integration.updated");
+    assert_eq!(version(&rows).await, "1.0.0");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), "codex\n");
+    drop(rows);
+
+    // Another program since: what's known of the one before says nothing of it.
+    script(&exe, &format!("echo codex >> '{}'; echo 2.0.0 # newer", ran.display()));
+    let (rows, _) = start().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(version(&rows).await.is_null());
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), "codex\n");
 }
 
 /// An agent whose account reads "not installed" until its program is there, kept as the real ones
@@ -299,6 +355,7 @@ async fn the_other_computers_hear_what_an_update_came_to() {
     let codex = agents.roster().all()[0].account.provider();
     let rows = AccountRows::new(home.root().to_owned(), agents);
     let mut elsewhere = Elsewhere::of(&rows);
+    rows.list(false).await;
     elsewhere.says("its first version", |said| said["version"] == "1.0.0" && said["outdated"] == true).await;
 
     // One that fails leaves it as it was, and says so.

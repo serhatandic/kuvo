@@ -138,6 +138,7 @@ fn register_routes(
     let github_sign_in = github::GitHubSignIn::new(
         store.root.with_file_name("github-sign-in"),
         sign_in_directory,
+        github.account().clone(),
     );
     github_sign_in.register(registry);
     let lists = Views {

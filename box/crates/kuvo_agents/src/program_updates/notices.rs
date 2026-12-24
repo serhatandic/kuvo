@@ -514,6 +514,13 @@ impl UpdateNotices {
         changed && self.write(&kept).is_ok()
     }
 
+    /// An update of `program` was cut short, and how it left the program isn't known yet.
+    pub(crate) fn interrupted(&self, program: &str) -> bool {
+        self.read().is_ok_and(|kept| {
+            kept.notices.iter().any(|notice| notice.program == program && matches!(notice.progress, Some(Progress::Interrupted)))
+        })
+    }
+
     /// Acknowledge the news, without dismissing the corresponding bell notice.
     pub fn seen(&self, id: &str) -> std::io::Result<bool> {
         let _change = lock(&self.change);
