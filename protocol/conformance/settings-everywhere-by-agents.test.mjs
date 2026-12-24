@@ -121,6 +121,15 @@ test("what's the person's to decide on another computer waits on a card here, as
   card = await d.card();
   assert.match(card.proposal.changes[0].was, /mine$/);
 
+  // The person set it there themselves meanwhile: that's said, and the card is still there for when it isn't so.
+  await far.set("storage", "worktrees-folder", ask.value);
+  const already = await d.answer(card, { answer: "once", version: card.proposal.version });
+  assert.equal(already.status, 409, already.text);
+  assert.match(already.text, /Lab: It’s already set that way/);
+  await far.set("storage", "worktrees-folder", mine);
+  card = await d.card();
+  assert.equal(card.proposal.accept, "Change", JSON.stringify(card.proposal));
+
   // Lab goes: the card waits, and what's asked now is refused with nothing kept.
   await far.resident.stop();
   await far.available(false);
