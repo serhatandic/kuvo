@@ -842,6 +842,25 @@ async fn deleting_the_last_session_takes_what_was_kept_but_never_a_branch() {
     assert!(here.refs().contains("refs/heads/kuvo/one"));
 }
 
+/// Runs macOS's disk image tool, which now and then never comes back: it has a minute.
+#[cfg(target_os = "macos")]
+fn hdiutil(args: &[&str]) -> Result<(), String> {
+    let mut child = Command::new("/usr/bin/hdiutil").args(args).spawn().unwrap();
+    let ends = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        match child.try_wait().unwrap() {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => return Err(format!("hdiutil {args:?}: {status}")),
+            None if std::time::Instant::now() >= ends => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("hdiutil {args:?} did not finish in a minute"));
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    }
+}
+
 /// The disk is full as it's being kept: a small one of the test's own.
 #[cfg(target_os = "macos")]
 #[tokio::test]
@@ -849,13 +868,13 @@ async fn a_full_disk_leaves_it_as_it_was() {
     struct Disk(PathBuf);
     impl Drop for Disk {
         fn drop(&mut self) {
-            let _ = Command::new("/usr/bin/hdiutil").args(["detach", "-force", "-quiet"]).arg(&self.0).status();
+            let _ = hdiutil(&["detach", "-force", "-quiet", self.0.to_str().unwrap()]);
         }
     }
     let on = tempfile::tempdir().unwrap();
     let (image, mount) = (on.path().join("small.dmg"), on.path().join("disk"));
     std::fs::create_dir(&mount).unwrap();
-    let made = |args: &[&str]| assert!(Command::new("/usr/bin/hdiutil").args(args).status().unwrap().success());
+    let made = |args: &[&str]| hdiutil(args).unwrap();
     made(&["create", "-quiet", "-size", "20m", "-fs", "HFS+", "-volname", "KuvoSmall", image.to_str().unwrap()]);
     made(&["attach", "-quiet", "-nobrowse", "-mountpoint", mount.to_str().unwrap(), image.to_str().unwrap()]);
     let disk = Disk(mount.clone());
