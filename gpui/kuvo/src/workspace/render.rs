@@ -90,8 +90,9 @@ impl Render for Workspace {
         // A narrow window folds its sidebar away until it is brought out again.
         let narrow = self.narrow_at(viewport);
         if self.narrow != narrow {
-            self.shown_narrow = false;
-            self.out_for_settings = false;
+            // (Settings' pages, and the way back from it, are in the column.)
+            self.out_for_settings = narrow && self.settings_in_column();
+            self.shown_narrow = self.out_for_settings;
         }
         self.narrow = narrow;
         self.layout = self.layout_widths(viewport, cx);
@@ -177,7 +178,7 @@ impl Render for Workspace {
         let show_insights = in_insights && self.client.drawn_gate().has("usage.insights");
         let insights = self.insights.clone();
         insights.update(cx, |view, cx| view.shown(show_insights, cx));
-        // The Library only where this computer's Kuvo has one: its rail button, ⌃7 and View ›
+        // The Library only where this computer's Kuvo has one: its place in ⋯, ⌃7 and View ›
         // Library are hidden elsewhere, and a window left on it goes back to Sessions.
         let library_here = self.client.drawn_gate().has("library");
         if window.is_window_active() {
@@ -243,7 +244,7 @@ impl Render for Workspace {
             (Open::Conversation { view, .. }, _) => kept_view(view),
             (Open::List(page), _) => {
                 let page = page.clone();
-                self.draw_sessions_page(&page, cx)
+                self.draw_sessions_page(&page, window, cx)
             }
             // Last time's conversation, till the list says whether it's there: nothing yet, not
             // the landing view first.
@@ -256,16 +257,20 @@ impl Render for Workspace {
         let bar = title_bar::render(self, layout.sidebar, compact, window, cx);
         let column = layout.sidebar.map(|width| self.draw_column(width, window, cx));
         // (What was just done to a row is said over the page where the column has no room for it.)
-        let toast = (compact || column.is_none() || self.settings_in_column()).then(|| self.column_toast(cx)).flatten();
+        let toast = (compact || column.is_none() || self.settings_in_column()).then(|| sidebar::action_error(self, true, cx).or_else(|| self.column_toast(cx).map(IntoElement::into_any_element))).flatten();
         let back = crate::restart::went_back(cx).filter(|_| !self.noted).map(|(version, words)| crate::restart::back_card(words, version, self.bar_over_conversation(cx), cx));
         let docks = layout.docks;
         let activity = self.activity.as_ref().zip(layout.activity).map(|((_, card), width)| crate::work_bars::column(card, width));
         let panel = (self.panel_shown(cx) && docks).then(|| self.panel_card(cx));
-        let sheet = (self.panel_shown(cx) && !docks).then(|| self.panel_sheet(viewport, cx));
+        let sheet = (self.panel_shown(cx) && !docks).then(|| self.panel_sheet(viewport, window, cx));
         div()
             .relative()
             .key_context("Workspace")
             .track_focus(&self.focus)
+            // (Where nothing else takes it, Tab goes on to what's next.)
+            .on_key_down(|event, window, cx| {
+                kuvo_ui::tab_order::moves_focus(event, window, cx);
+            })
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(None, window, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.add_project(window, cx)))
             .on_action(cx.listener(|this, _: &crate::new_menu::NewBot, window, cx| this.open_in_bots("new", window, cx)))

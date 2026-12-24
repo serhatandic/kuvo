@@ -46,13 +46,15 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
-/// With the column hidden: whether its button says that something in it waits.
-fn says_hidden(cx: &mut VisualTestContext) -> bool {
+/// With the column hidden: what its button says of what waits in it: "waits", "waited" (as last
+/// checked) or nothing.
+fn says_hidden(cx: &mut VisualTestContext) -> Option<&'static str> {
+    let said = |cx: &mut VisualTestContext| ["waits", "waited"].into_iter().find(|said| shown(cx, &format!("toggle-sidebar-{said}")));
     click(cx, "toggle-sidebar");
-    let said = shown(cx, "toggle-sidebar-waits");
+    let hidden = said(cx);
     click(cx, "toggle-sidebar");
-    assert!(!shown(cx, "toggle-sidebar-waits"), "shown, its rows say it");
-    said
+    assert_eq!(said(cx), None, "shown, its rows say it");
+    hidden
 }
 
 fn quiet() -> StandIn {
@@ -75,7 +77,7 @@ fn opening_the_one_new_thing_leaves_the_column_plain(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, stand_in, Area::Sessions);
     // Only a group chat has something you haven't read: its row says so, and nothing else does.
     assert!(shown(cx, "group-grp_launch-unread"));
-    assert!(!shown(cx, "column-queue-dot") && !says_hidden(cx), "a new reply isn't waiting on you");
+    assert!(!shown(cx, "column-queue-dot") && says_hidden(cx).is_none(), "a new reply isn't waiting on you");
     click(cx, "group-grp_launch");
     assert!(!shown(cx, "group-grp_launch-unread"));
 }
@@ -89,7 +91,7 @@ fn a_finished_bot_and_an_unread_session_say_so_on_their_rows(cx: &mut TestAppCon
     let (bot, mark) = (bounds(cx, "bot-bot_release").unwrap(), bounds(cx, "bot-avatar-unread").expect("its mark"));
     assert!(bot.contains(&mark.center()));
     assert!(shown(cx, "session-unread-project-ses_dark"));
-    assert!(!says_hidden(cx));
+    assert_eq!(says_hidden(cx), None);
 }
 
 /// A bot's reply you haven't read, with a session of its still at work: its row says the work, and
@@ -112,7 +114,7 @@ fn a_bots_question_is_said_on_its_row_and_on_the_columns_button_while_hidden(cx:
     let (_workspace, cx) = open(cx, stand_in, Area::Bots);
     let (bot, mark) = (bounds(cx, "bot-bot_inbox").unwrap(), bounds(cx, "bot-avatar-needs-you").expect("its mark"));
     assert!(bot.contains(&mark.center()));
-    assert!(says_hidden(cx));
+    assert_eq!(says_hidden(cx), Some("waits"));
 }
 
 /// A computer started again can't count what waits on you for a moment: the count kept from before
@@ -134,11 +136,12 @@ fn a_count_kept_while_its_computer_starts_shows_as_last_checked_until_it_counts_
     read(cx);
     assert!(shown(cx, "column-queue-words"), "kept, not gone as if nothing waits");
     assert!(shown(cx, "column-queue-unconfirmed"), "as last checked");
-    assert!(says_hidden(cx), "kept too");
+    assert_eq!(says_hidden(cx), Some("waited"), "kept too, and as last checked");
 
     stand_in.starting(false);
     read(cx);
     assert!(shown(cx, "column-queue-words") && !shown(cx, "column-queue-unconfirmed"), "confirmed again");
+    assert_eq!(says_hidden(cx), Some("waits"));
 }
 
 /// Started with nothing counted yet: no count is made up, and none is marked.

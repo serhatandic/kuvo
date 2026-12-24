@@ -116,9 +116,12 @@ fn the_keys_open_it_from_every_area_and_put_it_away_with_the_keyboard_back_where
         assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), area);
     }
     // A press beside it puts it away too.
+    let focus = cx.update(|window, cx| window.focused(cx));
     keys(cx, "cmd-k");
     cx.simulate_click(gpui::point(px(20.), px(700.)), Modifiers::default());
+    cx.run_until_parked();
     assert!(!shown(cx, "search"));
+    assert_eq!(cx.update(|window, cx| window.focused(cx)), focus, "with the keyboard where it was");
 }
 
 #[gpui::test]
@@ -242,6 +245,16 @@ fn a_computer_that_does_not_answer_is_said_once_and_nothing_found_is_not_the_las
     stand_in.set_search_fails(true);
     search(cx, "sliding window");
     assert!(shown(cx, "search-failed"));
+    // (Tab goes to its Try Again and back to the field, never out of the search.)
+    let field = cx.update(|window, cx| window.focused(cx));
+    for back in [false, true] {
+        keys(cx, "tab");
+        assert!(shown(cx, "search-failed"));
+        assert_eq!(cx.update(|window, cx| window.focused(cx)) == field, back);
+    }
+    keys(cx, "tab escape");
+    assert!(!shown(cx, "search"), "Escape closes it from there too");
+    search(cx, "sliding window");
     stand_in.set_search_fails(false);
     keys(cx, "down enter");
     assert!(!shown(cx, "search-failed") && shown(cx, "search-said/ses_limits"));

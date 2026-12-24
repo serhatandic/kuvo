@@ -952,6 +952,12 @@ impl RenderOnce for PopoverMenu {
     }
 }
 
+/// The menu key, or Shift+F10.
+pub fn asks_for_menu(event: &gpui::KeyDownEvent) -> bool {
+    let keys = &event.keystroke;
+    keys.key == "menu" || (keys.key == "f10" && keys.modifiers.shift)
+}
+
 /// An area that opens a menu where it's right-clicked, or under what it holds with the menu key (or
 /// Shift+F10) while the keyboard is on it.
 #[derive(IntoElement)]
@@ -1032,9 +1038,7 @@ impl RenderOnce for ContextMenuArea {
                 show(event.position, window, cx);
             })
             .on_key_down(move |event, window, cx| {
-                let keys = &event.keystroke;
-                let asks = keys.key == "menu" || (keys.key == "f10" && keys.modifiers.shift);
-                if let Some(around) = around.get().filter(|_| asks) {
+                if let Some(around) = around.get().filter(|_| asks_for_menu(event)) {
                     by_key(beside(around), window, cx);
                 }
             })

@@ -492,28 +492,26 @@ impl BotsView {
         let details = cx.new(|cx| {
             TextField::new(cx)
                 .in_frame()
-                .tab_stop()
                 .multi_line(4, 24)
                 .markdown_source()
                 .submits_on_enter(false)
                 .placeholder("What to do, when to do it, and what to report")
         });
-        let find = cx.new(|cx| TextField::new(cx).in_frame().tab_stop().placeholder("Find a note"));
-        let personality_name = cx.new(|cx| TextField::new(cx).tab_stop().placeholder("Name"));
-        let personality_description = cx.new(|cx| TextField::new(cx).tab_stop().multi_line(4, 10).placeholder("Description"));
-        let new_name = cx.new(|cx| TextField::new(cx).within("New Bot").in_frame().tab_stop().placeholder("Give your bot a name"));
+        let find = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Find a note"));
+        let personality_name = cx.new(|cx| TextField::new(cx).placeholder("Name"));
+        let personality_description = cx.new(|cx| TextField::new(cx).multi_line(4, 10).placeholder("Description"));
+        let new_name = cx.new(|cx| TextField::new(cx).within("New Bot").in_frame().placeholder("Give your bot a name"));
         let new_job = cx.new(|cx| {
             TextField::new(cx)
                 .within("New Bot")
                 .in_frame()
-                .tab_stop()
                 .multi_line(3, 6)
                 .markdown()
                 .submits_on_enter(false)
                 .placeholder("Watch a repo, send a morning brief, or help with everyday work.")
         });
         let new_describe = cx.new(|cx| {
-            TextField::new(cx).within("New Bot").in_frame().tab_stop().multi_line(1, 4)
+            TextField::new(cx).within("New Bot").in_frame().multi_line(1, 4)
                 .placeholder("Every Monday at 9, tell me what our competitors shipped")
         });
         let subscriptions = vec![

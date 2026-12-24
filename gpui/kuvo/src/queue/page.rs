@@ -52,6 +52,7 @@ struct Tree {
 /// this (less in a narrow window), a longer name ending in "…".
 const NUMBER: f32 = 96.;
 const NUMBER_NARROW: f32 = 64.;
+const NUMBER_TIGHT: f32 = 40.;
 /// A link mark before an issue's own name, and its gap.
 const LINK_MARK: f32 = 16. + 4.;
 
@@ -407,7 +408,7 @@ impl QueueView {
             .children(tree_on)
             .children(tree_through)
             .child(priority)
-            .child(label(&item, self.number_width.min(if narrow { NUMBER_NARROW } else { NUMBER }), faint_color, hover_faint, row_group.clone()))
+            .child(label(&item, self.number_width.min(if tight { NUMBER_TIGHT } else if narrow { NUMBER_NARROW } else { NUMBER }), faint_color, hover_faint, row_group.clone()))
             .child(mark)
             .child(
                 div().flex_1().min_w_0().flex().items_center().gap(space::S2)
@@ -426,7 +427,7 @@ impl QueueView {
                 d.child(div().debug_selector(move || selector).flex().flex_none().items_center().justify_end().overflow_hidden().max_w(kuvo_ui::theme::scaled(px(if narrow { 180. } else { 290. }))).gap(space::S1).children(chips))
             })
             .child(cell(px(22.), ColumnAlign::Center).children(who))
-            .child(cell(px(72.), ColumnAlign::End).children(due))
+            .child(cell(px(if tight { 60. } else { 72. }), ColumnAlign::End).children(due))
             .children((!tight).then(|| cell(px(30.), ColumnAlign::End).text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).children(ago)))
             // (Its place is kept where nothing may be done, so the rows' ends line up.)
             // (Its own presses: they never open the item.)
@@ -1116,7 +1117,7 @@ impl Render for QueueView {
             // (Not enlarged, a new item's sheet stands where it stood on the page, under the title
             // bar.)
             let layer = if expanded { layer.p(px(40.)) } else { layer.p(space::S6).when(item, |d| d.pt(px(crate::title_bar::HEIGHT + 44.))) };
-            crate::overlay::over_window(layer)
+            crate::overlay::over_window("queue-sheet", layer)
         });
         div()
             .id("queue-page")

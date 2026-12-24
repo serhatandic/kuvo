@@ -45,6 +45,7 @@ pub struct NavRow {
     selected: bool,
     /// Where the keyboard is, walking the list: its ring and a wash.
     cursor: bool,
+    walked: bool,
     disabled: bool,
     muted: bool,
     indent: usize,
@@ -83,6 +84,7 @@ impl NavRow {
             hover_trailing: None,
             selected: false,
             cursor: false,
+            walked: false,
             disabled: false,
             muted: false,
             indent: 0,
@@ -223,9 +225,11 @@ impl NavRow {
         self
     }
 
-    /// Marks it as where the keyboard is in its list (arrows walk it, Return opens it).
+    /// A row of a list that arrows walk (Return opens it), and whether the keyboard is on it now:
+    /// the list has the keyboard, so Tab passes its rows, and a screen reader says the one it's on.
     pub fn cursor(mut self, cursor: bool) -> Self {
         self.cursor = cursor;
+        self.walked = true;
         self
     }
 
@@ -306,6 +310,7 @@ impl RenderOnce for NavRow {
             .aria_label(said)
             .aria_selected(self.selected)
             .when_some(self.unfolded, |r, unfolded| r.aria_expanded(unfolded))
+            .when(self.cursor, |r| r.aria_active_descendant())
             .w_full()
             .min_w_0()
             .overflow_hidden()
@@ -344,7 +349,7 @@ impl RenderOnce for NavRow {
         if !self.disabled {
             row = row
                 .cursor_pointer()
-                .tab_index(0)
+                .when(!self.walked, |row| row.tab_index(0))
                 .when_selected_or(self.selected, selected_bg, hover)
                 .when(!self.selected, |row| row.active(move |s| s.bg(pressed)))
                 .focus_visible(move |s| s.border_color(accent).bg(hover));
@@ -360,6 +365,7 @@ impl RenderOnce for NavRow {
             let button = Button::mark_only(fold_id, Disclosure::new(fold.open).color(icon_color), fold.tooltip)
                 .size(ButtonSize::Small)
                 .accessible_name(fold.label)
+                .tab_stop(!self.walked || self.cursor)
                 .keeps_focus()
                 .on_click(move |event, window, cx| press(event, window, cx));
             // (Centred over the mark's place, wider than it: the label stays where it is. Its
@@ -401,7 +407,7 @@ impl RenderOnce for NavRow {
                     .min_w(px(24.))
                     .h_full()
                     .children(rest.map(|rest| {
-                        div().flex().items_center().group_hover(group.clone(), |s| s.opacity(0.)).child(rest)
+                        div().flex().items_center().when(self.cursor, |d| d.opacity(0.)).group_hover(group.clone(), |s| s.opacity(0.)).child(rest)
                     }))
                     .child(
                         div()
@@ -411,7 +417,7 @@ impl RenderOnce for NavRow {
                             .right(px(-4.))
                             .flex()
                             .items_center()
-                            .opacity(0.)
+                            .opacity(if self.cursor { 1. } else { 0. })
                             .group_hover(group.clone(), |s| s.opacity(1.))
                             .child(action),
                     ),
@@ -478,7 +484,6 @@ fn pressed_with_a_face(selector: String, selected: bool, focus: &FocusHandle, sa
         .aria_label(said)
         .aria_selected(selected)
         .track_focus(focus)
-        .tab_index(0)
         .flex()
         .items_center()
         .cursor_pointer()

@@ -41,7 +41,7 @@ impl Workspace {
     /// Settings' list, with the way back over it.
     fn settings_column(&self, cx: &mut Context<Self>) -> AnyElement {
         let back = NavRow::new("leave-settings", "Settings")
-            .said("Back from Settings")
+            .said("Go back")
             .icon(IconName::ArrowLeft)
             .strong()
             .on_click(cx.listener(|this, _, window, cx| this.leave_settings(window, cx)));
@@ -67,19 +67,22 @@ impl Workspace {
             };
             view.update(cx, |view, cx| view.set_in_column(InColumn { narrow, marked }, cx));
         }
-        let sessions = if narrow { Vec::new() } else { sidebar::rows(self, cx) };
+        let walks = self.marks_walked(&self.list_focus, window, cx);
+        let sessions = if narrow { Vec::new() } else { sidebar::rows(self, walks, cx) };
         let gap = (!sessions.is_empty()).then(|| div().h(px(1.)).m(space::S2).bg(c.border));
         // (One element: the sessions' own are counted from the one after it, `show_line`.)
         let head = div()
             .w_full()
             .children(bots)
-            .children(gap)
-            .children(if narrow { None } else { sidebar::action_error(self, cx) })
-            .children((!narrow).then(|| div().h(px(0.)).track_focus(&self.list_focus)));
+            .children(gap);
         let list = div()
             .id("column-list")
             .debug_selector(|| "sidebar-lists".into())
             .key_context(sidebar::CONTEXT)
+            .role(gpui::Role::List)
+            .aria_label("Bots and sessions")
+            .track_focus(&self.list_focus)
+            .on_key_down(cx.listener(|this, event, window, cx| this.tab_in_column(event, window, cx)))
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.list_scroll)
@@ -98,6 +101,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .children(buttons)
+            .children(if narrow { None } else { sidebar::action_error(self, false, cx) })
             .child(div().relative().flex_1().min_h_0().w_full().child(list).children(toast))
             .children(self.offer_card(narrow, cx))
             .child(self.column_foot(width, narrow, window, cx))
@@ -137,9 +141,12 @@ impl Workspace {
         })
     }
 
-    /// Whether anything in the column wants you, for the button that brings it back.
-    pub(crate) fn waits_in_column(&self) -> bool {
-        self.waiting.bots > 0 || self.waiting.sessions > 0 || self.queue_badge() > 0
+    /// Whether anything in the column wants you, for the button that brings it back; and whether
+    /// that's only as last checked, while its computer can't say.
+    pub(crate) fn waits_in_column(&self, cx: &App) -> Option<bool> {
+        let (listed, queue) = (self.waiting.bots > 0 || self.waiting.sessions > 0, self.queue_badge() > 0);
+        let certain = listed && !self.waiting_unconfirmed(Area::Sessions, cx) || queue && !self.waiting_unconfirmed(Area::Queue, cx);
+        (listed || queue).then_some(!certain)
     }
 
     /// What was just done to a row, with Undo, or why it couldn't be: at the list's foot. (Over the page,
@@ -224,9 +231,9 @@ impl Workspace {
         // (As last checked, while its computer can't say: quieter, as the rings are.)
         let unconfirmed = self.waiting_unconfirmed(Area::Queue, cx);
         let said = match &words {
-            Some(words) if unconfirmed => format!("Work Queue, {words} when last checked"),
-            Some(words) => format!("Work Queue, {words}"),
-            None => "Work Queue".into(),
+            Some(words) if unconfirmed => format!("{words} when last checked"),
+            Some(words) => words.clone(),
+            None => String::new(),
         };
         let trailing = div().flex().items_center().gap(space::S2)
             .when(unconfirmed && (words.is_some() || new), |end| end.debug_selector(|| "column-queue-unconfirmed".into()).opacity(0.5))

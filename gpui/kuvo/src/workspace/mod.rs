@@ -29,7 +29,7 @@ use kuvo_ui::{
 };
 
 use crate::area::{Area, Back, Forward, OpenHelp, OpenPlace, ShowAccounts, ShowBots, ShowChief, ShowComputers, ShowLibrary, ShowMarketplace, ShowQueue, ShowSessions, ShowSettings, ShowUsage, UsageFilter};
-use crate::areas::{AreaView, Go, Picked, Reachability, Reading};
+use crate::areas::{AreaView, Go, Picked, PickedAfterDelete, Reachability, Reading};
 use crate::composer::{Composer, ComposerEvent, Target};
 use crate::first_run::{Finished, FirstRun};
 use crate::conversation::ConversationView;
@@ -589,7 +589,16 @@ impl Workspace {
             crate::marketplace::MarketEvent::Chat { session, title, draft } => this.open_begun(session, title.clone(), draft, window, cx),
         }).detach();
         let mut area_subscriptions: Vec<Subscription> = areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &Picked, window, cx| this.area_picked(&view, window, cx))).collect();
-        // (The rail's offer and the sidebar's card follow what the setup's account holds as it's read.)
+        area_subscriptions.extend(areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &PickedAfterDelete, _, cx| {
+            let area = view.read(cx).area();
+            if this.area == area {
+                view.update(cx, |_, cx| cx.emit(Picked));
+            } else if area == Area::Bots {
+                this.in_bot_chat = false;
+                this.keep_place(cx);
+            }
+        })));
+        // (What the column offers follows what the setup's account holds as it's read.)
         area_subscriptions.push(cx.observe(&account, |_, _, cx| cx.notify()));
         area_subscriptions.push(cx.observe(&moves, |_, _, cx| cx.notify()));
         // (The bell lists your computers' news shown in Kuvo: drawn again as it changes.)
@@ -717,7 +726,7 @@ impl Workspace {
             PanelEvent::Integration { id, computer } => this.open_integration(id, Some(computer), window, cx),
             PanelEvent::Accounts => this.show_setting(crate::settings::ACCOUNTS, window, cx),
         }));
-        // (Tab goes to the sessions after the bots, and to a page of them.)
+        // (Tab reaches the column's list, and a page of sessions; arrows walk their rows.)
         let [list_focus, page_focus] = [(); 2].map(|_| cx.focus_handle().tab_stop(true).tab_index(0));
         for focus in [&list_focus, &page_focus] {
             area_subscriptions.push(cx.on_focus(focus, window, |this: &mut Workspace, window, cx| this.walk_from_top(window, cx)));

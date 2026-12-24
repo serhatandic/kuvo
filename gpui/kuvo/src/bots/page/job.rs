@@ -55,7 +55,7 @@ impl BotsView {
                         cx.stop_propagation();
                         this.save_job(cx);
                     } else {
-                        focus_by_tab(event, window, cx);
+                        kuvo_ui::tab_order::moves_focus(event, window, cx);
                     }
                 }))
                 .child(framed().child(kuvo_ui::TextInput::new(&self.details).selector("bot-job-details").multi_line(4))),

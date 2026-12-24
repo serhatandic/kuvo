@@ -14,13 +14,13 @@ use gpui::{
 use kuvo_box::session_actions::{Action, Actions};
 use kuvo_box::sessions::{Facts, Listing, UNTITLED};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Raised as _, StyledType, TextRole,
     menu::ContextMenuArea,
     icon::Mark,
     row::{NAV_ROW_HEIGHT, NavRow},
     small::status_dot,
     theme::{
-        APCA_FAINT, APCA_MARK, ensure_minimum_contrast, radius, space,
+        APCA_FAINT, APCA_MARK, ensure_minimum_contrast, space,
     },
 };
 
@@ -279,9 +279,14 @@ fn waiting_hidden_under(workspace: &Workspace, directory: &str, asking: usize) -
     asking > seen
 }
 
-/// The column's lines as they show now.
+/// The column's lines as they show now: none while the list is on its way, or couldn't be read.
 pub fn lines(workspace: &Workspace) -> Vec<Line> {
     let listing = workspace.listing();
+    match workspace.lists() {
+        Lists::Loading | Lists::Waiting(_) | Lists::Held => return Vec::new(),
+        Lists::Failed(_) if !listing.is_read() => return Vec::new(),
+        _ => {}
+    }
     let sidebar = listing.sidebar();
     let mut lines = Vec::new();
     // Across projects, in the box's order, with what each asks in its words.
@@ -480,7 +485,7 @@ pub(crate) fn matched_sessions<'a>(listing: &Listing, query: &str, finds: &'a [k
 
 /// What the column shows under the bots: one element for each of its lines, so the keyboard can
 /// bring any into view; or how the list stands while there's none.
-pub(crate) fn rows(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
+pub(crate) fn rows(workspace: &mut Workspace, walks: bool, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
     match workspace.lists() {
         Lists::Loading => return vec![loading("Loading sessions…".into())],
         Lists::Waiting(why) => return vec![loading(format!("Loading sessions… {why}"))],
@@ -490,7 +495,7 @@ pub(crate) fn rows(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Ve
     }
     let lines = lines(workspace);
     let on_top = lines.iter().take_while(|line| line.is_on_top()).count();
-    let mut rows = line_rows(workspace, &lines, cx);
+    let mut rows = line_rows(workspace, &lines, walks, cx);
     // (A little room between what waits on you and the projects.)
     if on_top > 0 && let Some(last) = rows.get_mut(on_top - 1) {
         *last = div().pb(space::S1_5).child(std::mem::replace(last, gpui::Empty.into_any_element())).into_any_element();
@@ -498,13 +503,15 @@ pub(crate) fn rows(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Ve
     rows
 }
 
-pub(crate) fn line_rows(workspace: &mut Workspace, lines: &[Line], cx: &mut Context<Workspace>) -> Vec<AnyElement> {
-    let cursor = workspace.walked().map(str::to_owned);
+/// The rows of `lines`; the one the arrows are on is marked while the keyboard is there (`walks`).
+pub(crate) fn line_rows(workspace: &mut Workspace, lines: &[Line], walks: bool, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
+    let cursor = workspace.walked().filter(|_| walks).map(str::to_owned);
     lines.iter().map(|line| line_row(workspace, line, cursor.as_deref() == Some(line.key().as_str()), cx)).collect()
 }
 
-/// What a session couldn't do as asked from its row: why, with Try Again where it can be.
-pub(crate) fn action_error(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+/// What a session couldn't do as asked from its row: why, with Try Again where it can be. In the
+/// column (`over_page` false), or over the foot of the page where the column has no room for it.
+pub(crate) fn action_error(workspace: &Workspace, over_page: bool, cx: &mut Context<Workspace>) -> Option<AnyElement> {
     let error = workspace.session_menu().action_error.clone()?;
     let actions = div().flex().items_center().gap(space::S1)
         .when(!error.failed_reads.is_empty(), |buttons| buttons.child(
@@ -513,9 +520,12 @@ pub(crate) fn action_error(workspace: &Workspace, cx: &mut Context<Workspace>) -
         ))
         .child(Button::new("dismiss-session-error", "Dismiss").ghost().size(ButtonSize::Small)
             .on_click(cx.listener(|this, _, _, cx| this.clear_action_error(cx))));
-    Some(div().px(space::S2).pb(space::S2).child(
-        kuvo_ui::Notice::said("session-action-error", kuvo_ui::Tone::Error, error.words).below(actions),
-    ).into_any_element())
+    let notice = kuvo_ui::Notice::said("session-action-error", kuvo_ui::Tone::Error, error.words).below(actions);
+    if !over_page {
+        return Some(div().flex_none().px(space::S2).pt(space::S2).child(notice).into_any_element());
+    }
+    let card = div().occlude().w(px(360.)).max_w_full().popover_shell(cx).px(space::S3).py(space::S1).child(notice);
+    Some(gpui::deferred(div().absolute().bottom(space::S5).left_0().right_0().px(space::S6).flex().justify_center().child(card)).into_any_element())
 }
 
 /// The word that a session was archived, with Undo.
@@ -552,10 +562,10 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
         Line::Chats => {
             let collapsed = workspace.is_collapsed(CHATS);
             let build = all_menu(cx);
-            let more = more_button("chats-more".into(), "chats-more".into(), "Chats actions", cx);
-            let more = kuvo_ui::menu::PopoverMenu::new("chats-menu", more, build.clone()).align_right();
+            let more = more_button("chats-menu", "chats-more".into(), "Chats actions", cursor, build.clone());
             // New Chat: a session in no project, as a project's + starts one in it.
             let add = Button::icon_only("new-chat", IconName::Plus, "New Chat")
+                .tab_stop(cursor)
                 .size(ButtonSize::Small)
                 .tooltip("New Chat")
                 .disabled(workspace.client().gate().is_held())
@@ -575,7 +585,8 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             if collapsed && unread_hidden_under(workspace, CHATS) {
                 header = header.said("New reply").trailing(hidden_unread_mark("chats-unread".into(), cx));
             }
-            let header = ContextMenuArea::new("ctx-chats", header, build);
+            let handle = workspace.session_menu_mut().row_menu_handle(&line.key());
+            let header = ContextMenuArea::new("ctx-chats", header, build).with_handle(handle);
             crate::shot_points::capture("header-chats".into(), div().debug_selector(|| "header-Chats".into()).child(header)).into_any_element()
         }
         Line::Empty(directory) => kuvo_ui::Empty::new(SharedString::from(format!("project-empty-{directory}")), "No sessions yet.").dense().into_any_element(),
@@ -669,8 +680,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             // Its menu, from a ••• under the pointer and from a right-click, on every computer's:
             // its box says what can't be done now (another computer away, say).
             let build = project_menu(directory.clone(), cx);
-            let more = more_button(format!("project-more-{directory}"), format!("project-{}-more", group.name), "Project actions", cx);
-            let more = kuvo_ui::menu::PopoverMenu::new(SharedString::from(format!("project-menu-{directory}")), more, build.clone()).align_right();
+            let more = more_button(SharedString::from(format!("project-menu-{directory}")), format!("project-{}-more", group.name), format!("{} actions", group.name), cursor, build.clone());
             // (Another computer's project: a new session runs there, so it's off while that
             // computer can't be picked in Runs on, saying why.)
             let unreachable = elsewhere.then(|| not_there_now(workspace, directory)).flatten();
@@ -678,6 +688,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .disabled(workspace.client().gate().is_held() || unreachable.is_some())
                 .when_some(unreachable, |button, why| button.tooltip(why))
                 .size(ButtonSize::Small)
+                .tab_stop(cursor)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.new_session(Some(start_in.clone()), window, cx);
@@ -689,7 +700,8 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 header = header.said(words).trailing(trailing);
             }
             let selector = format!("project-{}", group.name);
-            let header: AnyElement = ContextMenuArea::new(SharedString::from(format!("ctx-project-{directory}")), header, build).into_any_element();
+            let handle = workspace.session_menu_mut().row_menu_handle(&line.key());
+            let header: AnyElement = ContextMenuArea::new(SharedString::from(format!("ctx-project-{directory}")), header, build).with_handle(handle).into_any_element();
             crate::shot_points::capture(selector.clone(), div().debug_selector(move || selector).child(header)).into_any_element()
         }
         Line::Session { id, section } => session_row(workspace, id, section, cursor, cx),
@@ -776,22 +788,16 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
         .into_any_element()
 }
 
-/// The ••• of a project's row, or Chats'. Its press is its own: the row doesn't fold.
-fn more_button(id: String, selector: String, label: &'static str, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let c = &cx.theme().colors;
-    let hover = c.pressed;
+/// The ••• of a project's row, or Chats', with its menu. Its press is its own: the row doesn't fold.
+/// (Tab reaches it, and the + beside it, from the row the keyboard is on.)
+fn more_button(id: impl Into<SharedString>, selector: String, label: impl Into<SharedString>, cursor: bool, menu: impl Fn(&mut Window, &mut App) -> Entity<kuvo_ui::menu::Menu> + 'static) -> gpui::Stateful<gpui::Div> {
+    let (id, label) = (id.into(), label.into());
+    let button = Button::icon_only(SharedString::from(format!("{id}-button")), IconName::More, label.clone()).ghost().size(ButtonSize::Small).tooltip(label).tab_stop(cursor);
     div()
-        .id(SharedString::from(id))
+        .id(SharedString::from(format!("{id}-place")))
         .debug_selector(move || selector)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(22.))
-        .rounded(radius::SMALL)
-        .hover(move |s| s.bg(hover))
         .on_click(|_, _, cx| cx.stop_propagation())
-        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(label).build(cx))
-        .child(Icon::new(IconName::More).color(c.icon))
+        .child(kuvo_ui::menu::PopoverMenu::button(id, button, menu).align_right())
 }
 
 /// Presses on `button` are its own, disabled too: the row under it does nothing.
@@ -1300,6 +1306,18 @@ fn project_menu(key: String, cx: &mut Context<Workspace>) -> impl Fn(&mut Window
                     workspace.update(cx, |workspace, cx| workspace.ask_remove_project(&key, window, cx)).ok();
                 }))
         })
+    }
+}
+
+/// The menu of the row the keyboard is on, for the menu key (none: it has no menu).
+pub(crate) fn menu_by_key(workspace: &mut Workspace, line: &Line, window: &mut Window, cx: &mut Context<Workspace>) -> Option<Entity<kuvo_ui::menu::Menu>> {
+    match line {
+        Line::Project(directory) => Some(project_menu(directory.clone(), cx)(window, cx)),
+        Line::Chats => Some(all_menu(cx)(window, cx)),
+        line => {
+            let session = line.session()?.to_owned();
+            Some(workspace.open_row_menu(&session, &line.key(), window, cx))
+        }
     }
 }
 

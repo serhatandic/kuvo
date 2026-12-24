@@ -12,7 +12,7 @@ const WEBSITE: &str = "/Users/sam/Projects/website";
 /// A first day: Chief, nothing else yet.
 pub fn first_day(now: f64) -> StandIn {
     let mac = StandIn::empty(Replies::Never);
-    mac.add_bot("bot_chief", "Chief", json!({ "color": "blue", "shape": "circle", "face": "bright" }));
+    mac.add_bot("bot_chief", "Chief", json!({ "color": "sky", "shape": "round", "face": "bright" }));
     mac.change_bots(|bots| bots.pins = Some(vec!["bot_chief".into()]));
     mac.set_bot_now("bot_chief", json!({ "working": 0, "asking": 0, "state": "idle", "since": now }));
     mac

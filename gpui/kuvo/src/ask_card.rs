@@ -954,11 +954,7 @@ impl AskCard {
         if self.folded { return; }
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
-        if key == "tab" && !(modifiers.control || modifiers.alt || modifiers.platform || modifiers.function) {
-            if modifiers.shift { window.focus_prev(cx) } else { window.focus_next(cx) }
-            cx.stop_propagation();
-            return;
-        }
+        if kuvo_ui::tab_order::moves_focus(event, window, cx) { return; }
         if modifiers.modified() { return; }
         if key == "escape" {
             if !self.row_closed(cx) { self.fold(cx); }

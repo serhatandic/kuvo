@@ -415,7 +415,7 @@ impl FormSheet {
     #[allow(clippy::too_many_arguments)]
     fn text_field_set(&mut self, placeholder: String, multi: bool, masked: bool, mono: bool, text: String, disabled: bool, cx: &mut Context<Self>) -> Entity<TextField> {
         let entity = cx.new(|cx| {
-            let mut field = TextField::new(cx).in_frame().tab_stop().placeholder(placeholder);
+            let mut field = TextField::new(cx).in_frame().placeholder(placeholder);
             if mono {
                 field = field.mono();
             }
@@ -1024,22 +1024,6 @@ fn read_chosen(path: &Path) -> Result<(String, Vec<u8>, u64), String> {
 }
 
 /// A text field's frame, as Settings' rows draw theirs.
-/// Tab and Shift-Tab move through a sheet's fields and buttons.
-pub(crate) fn tab_moves_focus(event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
-    let modifiers = event.keystroke.modifiers;
-    if event.keystroke.key != "tab" || modifiers.platform || modifiers.alt || modifiers.control || modifiers.function {
-        return false;
-    }
-    if modifiers.shift {
-        window.focus_prev(cx);
-    } else {
-        window.focus_next(cx);
-    }
-    window.prevent_default();
-    cx.stop_propagation();
-    true
-}
-
 fn framed(selector: String, field: Entity<TextField>, multi: bool, mono: bool, _cx: &App) -> AnyElement {
     let input = kuvo_ui::TextInput::new(&field).selector(selector);
     let input = if multi { input.multi_line(2) } else { input };
@@ -1112,7 +1096,7 @@ impl Render for FormSheet {
                         cx.stop_propagation();
                         this.cancel(cx);
                     }
-                    tab_moves_focus(event, window, cx);
+                    kuvo_ui::tab_order::moves_focus(event, window, cx);
                 }))
                 .occlude()
                 .children(self.form.line.clone().map(|line| div().debug_selector(|| "settings-form-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line)))
@@ -1131,7 +1115,7 @@ impl Render for FormSheet {
                 if event.keystroke.key == "escape" {
                     if this.access_picker.is_some() { this.back_to_list(cx); } else { this.cancel(cx); }
                 }
-                tab_moves_focus(event, window, cx);
+                kuvo_ui::tab_order::moves_focus(event, window, cx);
             }))
             .occlude()
             .title_element(div().debug_selector(|| "settings-form-title".into()).truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.form.title.clone()))

@@ -1636,6 +1636,7 @@ impl ModelPicker {
                             Button::icon_only(SharedString::from(star_selector), if on { IconName::StarFilled } else { IconName::Star }, if on { "Remove from Favourites" } else { "Add to Favourites" })
                                 .ghost()
                                 .size(ButtonSize::Small)
+                                .tab_stop(selected)
                                 .icon_color(if on { name_color } else { muted_color })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -2146,7 +2147,11 @@ impl Render for ModelPicker {
             .on_action(cx.listener(|this, _: &ToModels, _, cx| {
                 if this.effort_highlight.take().is_some() { cx.notify() } else { cx.propagate() }
             }))
-            .on_action(cx.listener(|this, _: &Pick, window, cx| this.pick(window, cx)))
+            .on_action(cx.listener(|this, _: &Pick, window, cx| {
+                // (Return on a button Tab reached, a row's star say, presses it.)
+                let typing = [&this.field, &this.account_filter].iter().any(|field| field.focus_handle(cx).is_focused(window));
+                if typing { this.pick(window, cx) } else { cx.propagate() }
+            }))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &LookAgain, _, cx| this.look_again(cx)))
             .on_action(cx.listener(|this, _: &Row1, window, cx| this.pick_number(0, window, cx)))

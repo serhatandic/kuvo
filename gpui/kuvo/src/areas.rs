@@ -137,6 +137,10 @@ impl Bots {
 /// A row was picked: the window goes to its page.
 pub struct Picked;
 
+/// What was picked is deleted, and another is picked in its place: its page shows if the window is
+/// still there. (The delete's answer can come once you've gone elsewhere.)
+pub struct PickedAfterDelete;
+
 /// Somewhere the window is to go, asked from an area's page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Go {
@@ -267,7 +271,6 @@ pub struct AreaView {
     chat_open: Option<String>,
     seen_told: Option<(String, Option<u64>)>,
     followed_meanwhile: Option<FollowedDuringRead>,
-    /// Where its list is scrolled (full, and the compact strip of faces): kept while the area is hidden.
     /// Where the column drew each bot's row last, by its key: the keyboard brings one into view by it.
     row_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, gpui::Bounds<gpui::Pixels>>>>,
     pins: pins::PinChanges,
@@ -280,6 +283,7 @@ struct FollowedDuringRead {
 }
 
 impl EventEmitter<Picked> for AreaView {}
+impl EventEmitter<PickedAfterDelete> for AreaView {}
 impl EventEmitter<Go> for AreaView {}
 
 impl AreaView {
@@ -1025,13 +1029,8 @@ impl AreaView {
             Some(at) => keys.get(at + 1).or_else(|| at.checked_sub(1).and_then(|above| keys.get(above))),
             None => keys.first(),
         };
-        match next.cloned() {
-            Some(next) => self.pick(next, cx),
-            None => {
-                self.select(None, cx);
-                cx.emit(Picked);
-            }
-        }
+        self.select(next.cloned(), cx);
+        cx.emit(PickedAfterDelete);
     }
 
     pub(crate) fn pick(&mut self, key: String, cx: &mut Context<Self>) {

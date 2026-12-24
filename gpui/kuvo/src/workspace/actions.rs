@@ -576,13 +576,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn shortcut_target(&self, window: &Window, cx: &App) -> Option<(String, PopoverAnchor)> {
+    fn shortcut_target(&self, window: &Window, cx: &mut Context<Self>) -> Option<(String, PopoverAnchor)> {
         if self.client.gate().is_held() {
             return None;
         }
-        if let Some(key) = &self.walked {
-            let line = self.walked_lines().into_iter().find(|line| &line.key() == key)?;
-            return Some((line.session()?.to_owned(), PopoverAnchor::Row(key.clone())));
+        if let Some((key, session)) = self.walked_session(window, cx) {
+            return Some((session, PopoverAnchor::Row(key)));
         }
         if self.column_focused(window, cx) {
             return None;
@@ -656,7 +655,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.area != Area::Sessions || self.session_menu.active_popover.is_some() {
+        // (Asked of the one open: only while it still shows.)
+        if anchor == PopoverAnchor::TitleBar && self.opened_here() != Some(session) || self.session_menu.active_popover.is_some() {
             return;
         }
         if let Some(held) = actions.held {

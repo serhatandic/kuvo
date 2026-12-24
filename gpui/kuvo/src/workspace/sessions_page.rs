@@ -174,7 +174,8 @@ impl Workspace {
     }
 
     /// The page open, in the main view.
-    pub(super) fn draw_sessions_page(&mut self, page: &SessionsPage, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn draw_sessions_page(&mut self, page: &SessionsPage, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let walks = self.marks_walked(&self.page_focus, window, cx);
         let c = cx.theme().colors.clone();
         let (title, about) = match page {
             SessionsPage::Archived => ("Archived", None),
@@ -186,12 +187,14 @@ impl Workspace {
         } else {
             // (Each session's line is one child of the scroll, with its hairline: `show_line`.)
             let ruled = |line: &Line, row| if line.session().is_some() { div().py(space::S0_5).border_b_1().border_color(c.border).child(row).into_any_element() } else { row };
-            lines.iter().zip(sidebar::line_rows(self, &lines, cx)).map(|(line, row)| ruled(line, row)).collect()
+            lines.iter().zip(sidebar::line_rows(self, &lines, walks, cx)).map(|(line, row)| ruled(line, row)).collect()
         };
         div()
             .id("sessions-page")
             .debug_selector(|| "sessions-page".into())
             .key_context(sidebar::CONTEXT)
+            .role(gpui::Role::List)
+            .aria_label(title)
             .track_focus(&self.page_focus)
             .size_full()
             .overflow_y_scroll()

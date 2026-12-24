@@ -41,7 +41,7 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
     let archived = in_sessions && workspace.opened_is_archived();
     let more_menu = (in_sessions).then(|| workspace.opened().map(|session| session_more_menu(workspace, session, cx))).flatten();
     // (Hidden, the column still says on its toggle that something in it waits on you.)
-    let waits = column.is_none() && workspace.waits_in_column();
+    let waits = column.is_none().then(|| workspace.waits_in_column(cx)).flatten();
     let toggle = workspace.sidebar_available().then(|| {
         let words = if column.is_some() { "Hide Sidebar" } else { "Show Sidebar" };
         let button = Button::icon_only("toggle-sidebar", IconName::SidebarLeft, words)
@@ -50,9 +50,12 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
             .icon_size(IconSize::Large)
             .track_focus(workspace.sidebar_toggle_focus().clone())
             .tooltip_keys("⌘B")
-            .when(waits, |button| button.accessible_name("Show Sidebar, something is waiting on you").dot(c.warning))
+            .when_some(waits, |button, unconfirmed| {
+                let said = if unconfirmed { "Show Sidebar, something was waiting on you when last checked" } else { "Show Sidebar, something is waiting on you" };
+                button.accessible_name(said).dot(if unconfirmed { c.warning.opacity(0.5) } else { c.warning })
+            })
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
-        div().when(waits, |d| d.debug_selector(|| "toggle-sidebar-waits".into())).child(buttons(button))
+        div().when_some(waits, |d, unconfirmed| d.debug_selector(move || if unconfirmed { "toggle-sidebar-waited".into() } else { "toggle-sidebar-waits".into() })).child(buttons(button))
     });
     let navigation = div().flex().flex_none().items_center().gap(space::S0_5)
         .child(buttons(

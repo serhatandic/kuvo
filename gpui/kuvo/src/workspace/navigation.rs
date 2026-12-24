@@ -76,13 +76,31 @@ impl Workspace {
 
     /// The keys that walk a list of sessions: the column's, and a page's.
     pub(super) fn walks<E: InteractiveElement>(list: E, cx: &mut Context<Self>) -> E {
-        list.on_action(cx.listener(|this, _: &sidebar::WalkNext, window, cx| this.walk_way(Way::Down, window, cx)))
+        // (A press goes where it's pressed: the keyboard isn't on the row it was on. What takes its
+        // own press, a row's fold arrow say, leaves it there.)
+        list.on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.walked.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            // (The keyboard is on the list, not on its row, which would hear this itself.)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if kuvo_ui::menu::asks_for_menu(event)
+                    && let Some(line) = this.walked_here(window, cx)
+                    && let Some(menu) = sidebar::menu_by_key(this, &line, window, cx)
+                {
+                    this.session_menu.row_menu_handle(&line.key()).open(menu, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &sidebar::WalkNext, window, cx| this.walk_way(Way::Down, window, cx)))
             .on_action(cx.listener(|this, _: &sidebar::WalkPrevious, window, cx| this.walk_way(Way::Up, window, cx)))
             .on_action(cx.listener(|this, _: &sidebar::WalkUnfold, window, cx| this.walk_way(Way::Right, window, cx)))
             .on_action(cx.listener(|this, _: &sidebar::WalkFold, window, cx| this.walk_way(Way::Left, window, cx)))
             .on_action(cx.listener(|this, _: &sidebar::WalkOpen, window, cx| {
-                // (A row with the keyboard is pressed by it itself.)
-                if !this.open_walked(window, cx) {
+                // (A bot's row, or a button on the row the arrows are on, is pressed by it itself.)
+                let on_list = this.list_focus.is_focused(window) || this.page_focus.is_focused(window);
+                if !on_list || !this.open_walked(window, cx) {
                     cx.propagate();
                 }
             }))
@@ -103,6 +121,13 @@ impl Workspace {
     /// The bots and group chats in the column: those pinned, then the rest.
     fn walked_bots(&self, cx: &App) -> (Vec<String>, Vec<String>) {
         self.area_view(Area::Bots).filter(|_| !self.settings_in_column()).map(|view| view.read(cx).walked_keys(cx)).unwrap_or_default()
+    }
+
+    fn walk_to_first_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (pinned, rest) = self.walked_bots(cx);
+        if let Some(first) = pinned.first().or(rest.first()) {
+            self.walk_to_bot(first, window, cx);
+        }
     }
 
     /// The keyboard on a bot's row, in view.
@@ -135,6 +160,8 @@ impl Workspace {
                 }
                 return;
             }
+            // (The strip lists only bots.)
+            Walking::Sessions if self.layout.compact => return self.walk_to_first_bot(window, cx),
             Walking::Sessions => None,
             Walking::Page(page) => Some(page),
         };
@@ -188,11 +215,63 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tab reached the sessions, or a page of them: the keyboard is on the first.
+    /// Whether the row the arrows are on is marked in the list `focus`: while the keyboard is there,
+    /// or in what opened at that row.
+    pub(super) fn marks_walked(&self, focus: &gpui::FocusHandle, window: &Window, cx: &App) -> bool {
+        focus.contains_focused(window, cx) || self.session_menu.active_popover.as_ref().is_some_and(|popover| matches!(popover.anchor(), PopoverAnchor::Row(key) if self.walked.as_ref() == Some(key)))
+    }
+
+    /// The session the arrows are on, while the keyboard is there: its row, and it.
+    pub(super) fn walked_session(&self, window: &Window, cx: &mut Context<Self>) -> Option<(String, String)> {
+        let line = self.walked_here(window, cx)?;
+        Some((line.key(), line.session()?.to_owned()))
+    }
+
+    /// The row the arrows are on, while the keyboard is there.
+    fn walked_here(&self, window: &Window, cx: &mut Context<Self>) -> Option<Line> {
+        let on_page = self.page_focus.contains_focused(window, cx);
+        if !on_page && (!self.list_focus.contains_focused(window, cx) || matches!(self.walking(window, cx), Walking::Bot(_))) {
+            return None;
+        }
+        let key = self.walked.as_ref()?;
+        self.walked_lines().into_iter().find(|line| &line.key() == key)
+    }
+
+    /// Tab in the column's list: from the bots to the sessions under them, then on to what's below
+    /// the list; Shift-Tab the other way.
+    pub(super) fn tab_in_column(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = event.keystroke.modifiers;
+        if event.keystroke.key != "tab" || keys.platform || keys.alt || keys.control || keys.function {
+            return;
+        }
+        let on_bot = matches!(self.walking(window, cx), Walking::Bot(_));
+        if !on_bot && (!keys.shift || !self.list_focus.is_focused(window)) {
+            return;
+        }
+        if on_bot != keys.shift {
+            self.walked = None;
+            let from = window.focused(cx);
+            if on_bot {
+                self.walk_lines(1, None, window, cx);
+            } else if let (pinned, rest) = self.walked_bots(cx) && let Some(last) = rest.last().or(pinned.last()) {
+                self.walk_to_bot(last, window, cx);
+            }
+            if window.focused(cx) != from {
+                return cx.stop_propagation();
+            }
+        }
+        // (On from the list itself: its rows aren't stops of their own.)
+        window.focus(&self.list_focus, cx);
+        if keys.shift { window.focus_prev(cx) } else { window.focus_next(cx) }
+        cx.stop_propagation();
+    }
+
+    /// Tab reached the column's list, or a page of sessions: the keyboard is on its first row.
     pub(super) fn walk_from_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.last_input_was_keyboard() && self.walked.is_none() {
             let page = match self.walking(window, cx) {
                 Walking::Page(page) => Some(page),
+                _ if self.walked_bots(cx) != Default::default() => return self.walk_to_first_bot(window, cx),
                 _ => None,
             };
             self.walk_lines(1, page, window, cx);
@@ -406,7 +485,7 @@ impl Workspace {
     }
 
     fn take_queue_badge(&mut self, said: kuvo_box::work_queue::QueueSaid, cx: &mut Context<Self>) {
-        // The box's count, from the rail's own reads alone: a list read from before the box was told
+        // The box's count, from the reads made for it alone: a list read from before the box was told
         // the Work Queue was opened would bring back what it no longer counts.
         if self.queue_seen_telling == 0 {
             self.queue_badge_said = said.counts.badge;
@@ -479,7 +558,7 @@ impl Workspace {
         }
     }
 
-    /// The rail's button: the Marketplace as it was left, or its home from one of its pages.
+    /// Its place in ⋯: the Marketplace as it was left, or its home from one of its pages.
     pub(super) fn press_marketplace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.area == Area::Marketplace {
             self.marketplace.update(cx, |view, cx| view.go_to(None, window, cx));
@@ -496,6 +575,7 @@ impl Workspace {
             page.update(cx, |page, cx| page.leave_writing(cx));
         }
         self.area = area;
+        self.walked = None;
         self.sidebar_for_area(window);
         // (Settings takes the rings' place, so none hears the pointer leave it.)
         if area == Area::Settings {
@@ -595,7 +675,7 @@ impl Workspace {
 
     /// Settings' "← Settings", over its list: back to where you were before it.
     pub fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.history[..self.at.min(self.history.len())].iter().rposition(|step| !matches!(step.nav, Nav::Area(Area::Settings, _)));
+        let before = self.history[..self.at.min(self.history.len())].iter().rposition(|step| !matches!(step.nav, Nav::Area(Area::Settings, _)) && !self.place_gone(&step.nav, cx));
         match before {
             Some(at) => self.go(at, window, cx),
             None => self.show_area(Area::Sessions, window, cx),
@@ -692,7 +772,7 @@ impl Workspace {
     pub(super) fn area_picked(&mut self, view: &Entity<AreaView>, window: &mut Window, cx: &mut Context<Self>) {
         let (area, picked) = view.read_with(cx, |view, _| (view.area(), view.selected().map(str::to_owned)));
         // (The bots are in the column whatever is open.)
-        if area == Area::Bots && self.area != Area::Bots {
+        if area == Area::Bots {
             self.switch_area(Area::Bots, window, cx);
         }
         if area == Area::Bots {
@@ -843,7 +923,7 @@ impl Workspace {
     fn show_area_as_kept(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         let (folded, shown_narrow) = (self.folded, self.shown_narrow);
         self.show_area(area, window, cx);
-        (self.folded, self.shown_narrow) = (folded, shown_narrow);
+        (self.folded, self.shown_narrow) = (folded, shown_narrow || self.out_for_settings);
     }
 
     /// The session list is read (or can't be): last time's conversation opens again where it's
@@ -862,7 +942,7 @@ impl Workspace {
         }
         // Behind another area, or with the keyboard somewhere of yours meanwhile (a search), it
         // opens without taking the keyboard or the window from you.
-        let (area, folded, shown_narrow) = (self.area, self.folded, self.shown_narrow);
+        let (area, folded, shown_narrow, out_for_settings) = (self.area, self.folded, self.shown_narrow, self.out_for_settings);
         let yours = window.focused(cx).filter(|focused| *focused != self.focus && *focused != self.landing.focus_handle(cx));
         let history = (area != Area::Sessions).then(|| (self.history.clone(), self.at));
         self.restoring_now = true;
@@ -878,7 +958,7 @@ impl Workspace {
                 None => window.focus(&self.focus, cx),
             }
         }
-        (self.folded, self.shown_narrow) = (folded, shown_narrow);
+        (self.folded, self.shown_narrow, self.out_for_settings) = (folded, shown_narrow, out_for_settings);
         if let Some(yours) = yours {
             window.focus(&yours, cx);
         }
@@ -1088,6 +1168,17 @@ impl Workspace {
         }
     }
 
+    /// Whether there's no going back to `nav`: a session deleted, or no longer shown, as an archived
+    /// one; a bot's conversation or page, with its bot.
+    fn place_gone(&self, nav: &Nav, cx: &App) -> bool {
+        match nav {
+            Nav::Session(session) => self.listing.is_read() && kuvo_box::sessions::place(self.listing.facts(session)).is_none() && !self.started.contains_key(session),
+            Nav::BotChat { bot } => self.bot_gone(bot, cx),
+            Nav::Area(Area::Bots, Some(key)) => key.strip_prefix("bot:").or_else(|| key.strip_prefix("elsewhere:")).is_some_and(|bot| self.bot_gone(bot, cx)),
+            _ => false,
+        }
+    }
+
     /// Goes to the place noted at `at` without noting it again. A session gone from the list
     /// since is passed over, as a way back to nothing.
     fn go(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1096,24 +1187,19 @@ impl Workspace {
         let forward = at > self.at;
         self.note_reading(cx);
         let here = self.history[self.at].nav.clone();
-        // (Gone: deleted, or no longer shown, as an archived one.)
-        // (A bot's conversation goes with its bot, and its page too.)
-        let gone = |nav: &Nav, this: &Self| match nav {
-            Nav::Session(session) => this.listing.is_read() && kuvo_box::sessions::place(this.listing.facts(session)).is_none() && !this.started.contains_key(session),
-            Nav::BotChat { bot } => this.bot_gone(bot, cx),
-            Nav::Area(Area::Bots, Some(key)) => key.strip_prefix("bot:").or_else(|| key.strip_prefix("elsewhere:")).is_some_and(|bot| this.bot_gone(bot, cx)),
-            _ => false,
-        };
         let mut kept: Vec<Step> = Vec::with_capacity(self.history.len());
         let mut target = None;
         let mut current = 0;
         for (ix, step) in self.history.iter().enumerate() {
-            if ix != self.at && gone(&step.nav, self) {
+            if ix != self.at && self.place_gone(&step.nav, cx) {
                 continue;
             }
             if kept.last().is_some_and(|last| last.nav == step.nav) {
                 if ix == self.at {
                     current = kept.len() - 1;
+                }
+                if ix == at {
+                    target = Some(kept.len() - 1);
                 }
                 continue;
             }

@@ -331,13 +331,15 @@ impl Workspace {
 
     /// The side panel over the conversation, in a window too narrow for it beside it: a sheet that
     /// slides in from the right over a dimmed conversation, which closes it when clicked.
-    pub(super) fn panel_sheet(&self, viewport: Pixels, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn panel_sheet(&self, viewport: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (scrim, sheet_edge) = (cx.theme().colors.scrim, cx.theme().colors.border);
         let width = self.panel_width.min(viewport - px(48.)).max(px(0.));
+        let keys = kuvo_ui::tab_order::layer("panel-sheet-keys", true, window, cx);
         div()
             .absolute()
             .inset_0()
+            .track_focus(&keys)
             .child(
                 div()
                     .id("panel-scrim")

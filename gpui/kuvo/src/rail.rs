@@ -783,6 +783,7 @@ impl Rings {
     /// They're off the screen: so are their card and the pointer.
     pub(crate) fn gone(&mut self, cx: &mut Context<Self>) {
         self.on_ring = None;
+        self.pointed_at = false;
         self.close_card(cx);
     }
 

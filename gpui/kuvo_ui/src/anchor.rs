@@ -236,8 +236,9 @@ impl Popover {
 }
 
 impl RenderOnce for Popover {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let content = div().id(self.id).child(self.content).animate_in(self.placement.motion(), true).into_any_element();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let keys = crate::tab_order::layer(self.id.clone(), false, window, cx);
+        let content = div().id(self.id).track_focus(&keys).child(self.content).animate_in(self.placement.motion(), true).into_any_element();
         let placed = deferred(Placed { target: self.target.clone(), placement: self.placement, content }).with_priority(self.priority);
         match self.target {
             // (Absolute, so it takes no room in what holds it.)

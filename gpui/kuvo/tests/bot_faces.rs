@@ -193,19 +193,12 @@ fn pointing_at_a_row_wakes_its_bot(cx: &mut TestAppContext) {
     assert!(furthest_turn(cx, "bot_release", 2.) == 0. && pose(cx, "bot_release").lean == still.lean, "Reduce Motion: nothing");
 }
 
-/// The next thing that takes the keyboard's focus has it, after a key.
-fn focus_next(cx: &mut VisualTestContext) {
-    cx.simulate_keystrokes("tab");
-    cx.update(|window, cx| window.focus_next(cx));
-    cx.run_until_parked();
-}
-
 /// The keyboard's focus wakes a bot in the compact sidebar as the pointer does.
 #[gpui::test]
 fn the_keyboards_focus_wakes_a_bot(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_now("bot_release", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW }));
-    let (_, cx) = open(cx, stand_in);
+    let (workspace, cx) = open(cx, stand_in);
     cx.dispatch_action(kuvo::area::ShowBots);
     let edge = bounds(cx, "sidebar-edge").unwrap().center();
     cx.simulate_mouse_down(edge, gpui::MouseButton::Left, Modifiers::default());
@@ -215,12 +208,13 @@ fn the_keyboards_focus_wakes_a_bot(cx: &mut TestAppContext) {
     assert!(bounds(cx, "bot-avatar-bot:bot_release").is_some());
     cx.simulate_mouse_move(gpui::point(px(900.), px(500.)), None, Modifiers::default());
     assert!(furthest_turn(cx, "bot_release", 2.) < 0.1);
+    workspace.update_in(cx, |workspace, window, cx| window.focus(workspace.list_focus(), cx));
     let woke = (0..40).any(|_| {
-        focus_next(cx);
+        cx.simulate_keystrokes("down");
         furthest_turn(cx, "bot_release", 0.6) > 1.
     });
     assert!(woke, "focused, it wakes");
-    focus_next(cx);
+    cx.simulate_keystrokes("up");
     run_for(cx, 4.);
     assert!(furthest_turn(cx, "bot_release", 12.) < 0.1, "and rests as the focus moves on");
 }

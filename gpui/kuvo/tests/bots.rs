@@ -702,7 +702,7 @@ fn a_custom_personality_can_be_edited_from_the_picker(cx: &mut TestAppContext) {
     click(cx, "bot-personality-menu");
     click(cx, "menu-item-Edit personality…");
     assert!(shown(cx, "personality-edit-name") && shown(cx, "personality-edit-description"));
-    cx.simulate_keystrokes("shift-tab cmd-a");
+    cx.simulate_keystrokes("shift-tab tab cmd-a");
     cx.simulate_input("Galley Guide");
     cx.simulate_keystrokes("tab cmd-a");
     cx.simulate_input("Keeps brief notes.");

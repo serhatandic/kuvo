@@ -127,7 +127,7 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
                         .on_click(cx.listener(|this, _, _, cx| this.close_whats_new(cx))),
                 ),
         );
-    crate::overlay::over_window(scrim)
+    crate::overlay::over_window("whats-new", scrim)
 }
 
 /// The highlights in the release's order, each group's heading over its first: short titled

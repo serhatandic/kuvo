@@ -145,7 +145,7 @@ impl VaultSheet {
     }
 
     fn field(&mut self, placeholder: &str, cx: &mut Context<Self>) -> Entity<TextField> {
-        let entity = cx.new(|cx| TextField::new(cx).in_frame().tab_stop().placeholder(placeholder.to_owned()));
+        let entity = cx.new(|cx| TextField::new(cx).in_frame().placeholder(placeholder.to_owned()));
         self.subscriptions.push(cx.subscribe(&entity, |this: &mut VaultSheet, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed => this.typed(cx),
             TextFieldEvent::Submit(_) => this.go(cx),
@@ -802,7 +802,7 @@ impl Render for VaultSheet {
                 if event.keystroke.key == "escape" {
                     this.close(cx);
                 }
-                super::form::tab_moves_focus(event, window, cx);
+                kuvo_ui::tab_order::moves_focus(event, window, cx);
             }))
             .w(px(if wide { 640. } else { 540. }))
             .max_h(px(720.))
