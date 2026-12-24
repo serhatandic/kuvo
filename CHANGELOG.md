@@ -7,12 +7,16 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - **⌘K** (Ctrl+K on Windows and Linux) opens one search for everything, from anywhere: bots, group chats, sessions, archived ones too, Work Queue items by their words or their number, and places, also inside Settings. With nothing typed it shows what waits on you on any of your computers, and where you were last. A computer that isn’t answering is named at the bottom.
+- Pin the bots and group chats you use most: right-click one and choose **Pin**, or drag it to the top. Up to nine stand there as big faces, the same on all your computers, and ⌘1 to ⌘9 open them (Alt+1 to Alt+9 on Windows and Linux).
+- The Bots list has no headings any more and nothing in it moves while bots work. Each bot names its computer once your bots live on more than one, and a face says who it is, where it runs and what it said last when you point at it.
+- **+** in the sidebar makes everything new: a session, a bot, a group chat, or a project from a folder.
 - Settings › Permissions is one page for all your computers. Choose how new sessions start, Full Access too, and let one computer be different.
 - In Settings › Permissions you can name a command, a file or a website and say never ask, always ask or never allow. It holds in every session, in Full Access too, and the row names the agents it can’t hold for.
 - **Asked Most This Week** in Settings › Permissions shows what your agents asked you about most, on all your computers. **Stop Asking** ends it for every session, with **Undo** beside it. The counts stay on your computers.
 - **Never ask** for a command in Settings › Permissions also holds where an agent runs it from another folder or together with other commands you never want to be asked about, as in `cd site && npm test`.
 - A rule for a file or folder now holds whether an agent asks for it by its full path or by its path in the project, and with OpenCode for what it reads too.
 - Settings › Sessions has what every session goes by, on all your computers: one text of instructions for every coding agent, what new sessions start with, and what happens while you work. Your subagents are a page behind it.
+- What you choose for all your computers no longer comes undone when another computer changes something at the same moment, or when Kuvo stops halfway.
 - What you type in Settings and couldn’t be saved stays in its field, also when you leave the page and come back.
 - **Archive sessions nobody used** is one choice: never, or after 7, 14, 30 or 90 days, and sooner once their pull request is merged.
 - Archived sessions can be found again, whether you archived them or Kuvo did. The sidebar’s search finds them by name and by what was said in them, below the others and marked Archived, and **Archived** at the end of the sessions list opens them all. Writing in an archived session brings it back by itself, and archiving one offers **Undo**.
@@ -188,7 +192,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A signed-in account with a plan has its usage circle in place from the start. It’s empty until its first reading, and the others no longer move when one arrives.
 - On Windows and Linux, Kuvo’s tray menu has **Quit Kuvo**. It closes the app and stops Kuvo on this computer until you open it again, and asks first if something would stop.
 
-- **Bring Your Bots Over** is under the **+** beside Bots, next to **New Bot**. Marketplace no longer has a page for bots, as there are no ready-made ones yet.
+- **Bring Your Bots Over…** is under the **+** at the top of the sidebar. Marketplace no longer has a page for bots, as there are no ready-made ones yet.
 - **Marketplace is one page with one field.** Paste whatever you have for a skill: a repository on GitHub, someone’s page there, a website that offers one, or a line that starts with `npx skills add`. Kuvo shows what it is and what’s inside before you add it. Where there are several, you tick the ones you want. It takes a service’s address or a command too, and words search what you have and what there is to add. A folder or a ZIP can be dropped on the page.
 - **Yours** has everything you added, and what needs you to sign in or has an update comes first. **Browse** has what you can still add.
 - When a skill’s folder is too large and its author offers a smaller ZIP, Kuvo takes the ZIP and says so.

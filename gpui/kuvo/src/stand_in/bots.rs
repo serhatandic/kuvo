@@ -19,6 +19,9 @@ pub(crate) fn made_at(ms: f64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z", of_day / 3600, of_day / 60 % 60, of_day % 60)
 }
 
+/// How many can be pinned.
+const MOST_PINS: usize = 9;
+
 const COLORS: &[&str] = &["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite"];
 const SHAPES: &[&str] = &["round", "squircle", "pebble", "gem", "bloom", "loaf", "capsule", "dome"];
 const FACES: &[&str] = &["calm", "happy", "sleepy", "wink", "curious", "bright"];
@@ -70,6 +73,14 @@ pub struct Bots {
     pub primary: Option<Primary>,
     /// Who New Bot's sentence goes to (`kuvo/bots/describe`); none, a box from before.
     pub describe: Option<Value>,
+    /// What's pinned, by id; none, nothing was yet, so Chief is.
+    pub pins: Option<Vec<String>>,
+    /// The main computer that hasn't heard of a pin (`waiting`).
+    pub pins_waiting: Option<Value>,
+    /// Its pins can't be read now, and a change can't be saved (503).
+    pub pins_down: bool,
+    /// The changes to the pins, as they came.
+    pub pin_changes: Vec<String>,
 }
 
 /// Chief, as a box keeps it: its id, and how far the setup has got with what it shows around.
@@ -210,6 +221,10 @@ impl Bots {
             job_by: HashMap::new(),
             primary: None,
             describe: None,
+            pins: None,
+            pins_waiting: None,
+            pins_down: false,
+            pin_changes: Vec::new(),
         }
     }
 
@@ -244,6 +259,28 @@ impl Bots {
             "folder": format!("{HOME}/.kuvo-code/bots/{short}"), "created": made_at(now - 30.0 * 24.0 * HOUR),
             "now": { "working": 0, "asking": 0, "state": "idle", "since": now },
         }));
+    }
+
+    fn pinned(&self) -> Vec<String> {
+        self.pins.clone().unwrap_or_else(|| self.primary.iter().map(|primary| primary.bot.clone()).collect())
+    }
+
+    fn pins_said(&self) -> Value {
+        let mut said = json!({ "order": self.pinned(), "most": MOST_PINS });
+        if let Some(waiting) = &self.pins_waiting {
+            said["waiting"] = waiting.clone();
+        }
+        said
+    }
+
+    /// Every bot as a box orders them: Chief, this computer's, then each other computer's by its name.
+    fn order(&self) -> Vec<String> {
+        let chief = self.primary.as_ref().map(|primary| primary.bot.as_str());
+        let mut there: Vec<&Value> = self.elsewhere.iter().collect();
+        there.sort_by_key(|bot| bot["computer"].as_str().unwrap_or_default().to_lowercase());
+        let mut order: Vec<String> = self.bots.iter().chain(there).filter_map(|bot| bot["id"].as_str().map(str::to_owned)).collect();
+        order.sort_by_key(|id| Some(id.as_str()) != chief);
+        order
     }
 
     /// How many of its bots have a session waiting on you.
@@ -360,7 +397,28 @@ impl Bots {
                     }
                     said["pendingComputers"] = json!(self.pending.iter().map(|computer| json!({ "id": format!("key_{computer}"), "name": computer })).collect::<Vec<_>>());
                 }
+                said["order"] = json!(self.order());
+                if !self.pins_down {
+                    said["pins"] = self.pins_said();
+                }
                 (200, said)
+            }
+            ("PUT" | "DELETE", ["kuvo", "pins", _]) if self.pins_down => (503, json!({ "message": "It couldn’t be saved: the disk is full." })),
+            ("PUT" | "DELETE", ["kuvo", "pins", id]) => {
+                let mut order = self.pinned();
+                let there = order.iter().any(|each| each == id);
+                if method == "PUT" && !there && order.len() >= MOST_PINS {
+                    return Some((409, json!({ "message": "Nine are pinned. Unpin one first." })));
+                }
+                order.retain(|each| each != id);
+                let before = body["before"].as_str();
+                if method == "PUT" {
+                    let at = before.and_then(|before| order.iter().position(|each| each == before)).unwrap_or(order.len());
+                    order.insert(at, (*id).to_owned());
+                }
+                self.pin_changes.push(format!("{method} {id} {}", before.unwrap_or("-")));
+                self.pins = Some(order);
+                (200, self.pins_said())
             }
             ("GET", ["kuvo", "bots", id, "page"]) => {
                 if self.down {return Some((503,json!({"message":"Offline"})));}

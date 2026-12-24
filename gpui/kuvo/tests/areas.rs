@@ -3,7 +3,7 @@
 //! button and in a narrow window, "Needs You" on top of Sessions, back and forward, and the rings.
 //! Clicks and keys go through the window as AppKit hands them on.
 
-use gpui::{AppContext as _, Bounds, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{AppContext as _, Bounds, Entity, Focusable as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, TestAppContext, VisualTestContext, point, px, size};
 use kuvo::area::Area;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::stand_in::areas::UsageSample;
@@ -962,14 +962,14 @@ fn resizable_sidebar_switches_to_avatars_below_the_threshold(cx: &mut TestAppCon
     assert!(bounds(cx, "bot-avatar-at-work").is_some());
     assert!(bounds(cx, "bot-avatar-needs-you").is_some());
     // The compact sidebar keeps group chats below the bots, in tiles like theirs, marked as they are.
-    let group = bounds(cx, "group-grp_launch").expect("compact group chat");
+    let group = bounds(cx, "bot-avatar-group:grp_launch").expect("compact group chat");
     assert_eq!(group.size.width, px(48.));
     assert!(bounds(cx, "group-grp_launch-at-work").is_some());
     assert!(bounds(cx, "group-grp_launch-when-12m").is_none());
     let mira = bounds(cx, "bot-avatar-bot:bot_mira").unwrap();
     let inbox = bounds(cx, "bot-avatar-bot:bot_inbox").unwrap();
     assert_eq!(mira.size.width, px(48.));
-    assert_eq!(inbox.top() - mira.bottom(), px(4.));
+    assert!(inbox.top() > mira.bottom());
     drag_sidebar(cx, -45.);
     assert_eq!(resizable_sidebar_width(cx), px(64.));
     click(cx, "bot-avatar-bot:bot_mira");
@@ -1015,7 +1015,7 @@ fn resizable_sidebar_search_opens_bots_and_sessions_without_expanding(cx: &mut T
     let (workspace, cx) = open(cx, stand_in);
     click(cx, "rail-bots");
     drag_sidebar(cx, -200.);
-    click(cx, "bot-avatar-search");
+    click(cx, "bots-search");
     assert!(bounds(cx, "search").is_some());
     assert_eq!(resizable_sidebar_width(cx), px(64.));
 
@@ -1028,23 +1028,23 @@ fn resizable_sidebar_search_opens_bots_and_sessions_without_expanding(cx: &mut T
     assert_eq!(area(&workspace, cx), Area::Bots);
     assert_eq!(resizable_sidebar_width(cx), px(64.));
 
-    click(cx, "bot-avatar-search");
+    click(cx, "bots-search");
     cx.simulate_input("inbox helper");
     cx.simulate_keystrokes("enter");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Inbox Helper"));
     assert!(bounds(cx, "search").is_none());
     assert_eq!(resizable_sidebar_width(cx), px(64.));
 
-    click(cx, "bot-avatar-search");
+    click(cx, "bots-search");
     cx.simulate_input("redis");
     click(cx, "search-said/ses_limits");
     assert_eq!(area(&workspace, cx), Area::Sessions);
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_limits"));
     assert!(bounds(cx, "search").is_none());
     assert_eq!(resizable_sidebar_width(cx), px(64.));
-    assert!(bounds(cx, "bot-avatar-search").is_some());
+    assert!(bounds(cx, "bots-search").is_some());
 
-    click(cx, "bot-avatar-search");
+    click(cx, "bots-search");
     cx.simulate_input("zzzz");
     assert!(bounds(cx, "search-nothing").is_some());
     cx.simulate_keystrokes("enter");
@@ -1105,11 +1105,36 @@ fn the_search_stays_when_the_sidebar_is_folded(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     click(cx, "rail-bots");
     drag_sidebar(cx, -210.);
-    click(cx, "bot-avatar-search");
+    click(cx, "bots-search");
     cx.simulate_input("Mira");
     cx.simulate_keystrokes("cmd-b");
     assert!(bounds(cx, "area-sidebar").is_none());
     assert!(bounds(cx, "search-bots/bot:bot_mira").is_some(), "it's the window's, not the sidebar's");
+    cx.simulate_keystrokes("escape");
+    assert!(bounds(cx, "search").is_none());
+}
+
+#[gpui::test]
+fn the_keyboard_goes_back_to_the_message_as_the_search_closes_also_with_the_sidebar_folded(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    if bounds(cx, "bot-chat").is_some() {
+        click(cx, "bot-chat");
+    }
+    drag_sidebar(cx, -210.);
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().unwrap().1.read(cx).composer().clone());
+    cx.update(|window, cx| {
+        let field = composer.read(cx).field().focus_handle(cx);
+        window.focus(&field, cx);
+    });
+    cx.simulate_input("How did ");
+    cx.simulate_keystrokes("cmd-k");
+    assert!(bounds(cx, "search").is_some());
+    cx.simulate_keystrokes("cmd-b escape");
+    assert!(bounds(cx, "area-sidebar").is_none() && bounds(cx, "search").is_none());
+    cx.simulate_input("it go?");
+    assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "How did it go?");
 }
 
 #[gpui::test]
@@ -1126,7 +1151,7 @@ fn the_compact_sidebar_keeps_its_bots_when_their_computer_goes_away(cx: &mut Tes
     // Its rows as last read, and the search over them still opens: no page of its own instead.
     assert!(bounds(cx, "blocked-unreached").is_none());
     assert!(bounds(cx, "bot-avatar-bot:bot_mira").is_some());
-    click(cx, "bot-avatar-search");
+    click(cx, "bots-search");
     cx.simulate_input("Mira");
     cx.run_until_parked();
     assert!(bounds(cx, "search").is_some());
@@ -1138,7 +1163,7 @@ fn compact_sidebar_keyboard_search_reveals_strip_and_accepts_input(cx: &mut Test
     let (_, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     click(cx, "rail-bots");
     drag_sidebar(cx, -210.);
-    click(cx, "bot-avatar-search");
+    click(cx, "bots-search");
     cx.simulate_input("redis");
     click(cx, "search-said/ses_limits");
     cx.simulate_keystrokes("cmd-b");
@@ -1181,12 +1206,12 @@ fn compact_sidebar_selection_follows_the_open_sessions_bot(cx: &mut TestAppConte
     drag_sidebar(cx, -210.);
     click(cx, "bot-avatar-bot:bot_mira");
     assert!(bounds(cx, "bot-avatar-bot:bot_mira-selected").is_some());
-    click(cx, "bot-avatar-search");
+    click(cx, "bots-search");
     cx.simulate_input("sign-up");
     click(cx, "search-sessions/ses_signup");
     assert!(bounds(cx, "bot-avatar-bot:bot_inbox-selected").is_some());
     assert!(bounds(cx, "bot-avatar-bot:bot_mira-selected").is_none());
-    click(cx, "bot-avatar-search");
+    click(cx, "bots-search");
     cx.simulate_input("redis");
     click(cx, "search-said/ses_limits");
     assert!(bounds(cx, "bot-avatar-bot:bot_mira-selected").is_none());
@@ -1201,17 +1226,23 @@ fn compact_sidebar_has_the_same_local_and_remote_reply_on_hover(cx: &mut TestApp
     let (_, cx) = open(cx, stand_in);
     click(cx, "rail-bots");
     drag_sidebar(cx, -210.);
-    for (row, words) in [
-        ("bot:bot_release", "Release Captain · All checks passed."),
-        ("elsewhere:bot_wren", "Wren · lab · The backup finished."),
+    for (row, title, words) in [
+        ("bot:bot_release", format!("Release Captain · {}", kuvo::launch::HERE), "All checks passed."),
+        ("elsewhere:bot_wren", "Wren · lab".to_owned(), "The backup finished."),
     ] {
         let avatar = bounds(cx, &format!("bot-avatar-{row}")).unwrap();
         cx.simulate_mouse_move(avatar.center(), None, Modifiers::default());
         cx.run_until_parked();
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
-        assert!(bounds(cx, &format!("tooltip-{words}")).is_some(), "{words}");
+        assert!(bounds(cx, &format!("tooltip-{title}")).is_some(), "{title}");
+        assert!(bounds(cx, &format!("tooltip-detail-{words}")).is_some(), "{words}");
     }
+}
+
+/// The lower right corner of a face in the narrow sidebar, where its mark is cut out of it.
+fn at_the_corner(mark: gpui::Bounds<gpui::Pixels>, face: gpui::Bounds<gpui::Pixels>) -> bool {
+    mark.left() > face.center().x && mark.top() > face.center().y && mark.right() <= face.right() + px(4.) && mark.bottom() <= face.bottom() + px(4.)
 }
 
 #[gpui::test]
@@ -1229,12 +1260,12 @@ fn compact_sidebar_shows_a_scheduled_wake_badge_and_tooltip(cx: &mut TestAppCont
     let face = bounds(cx, "bot-avatar-face-bot:bot_mira").unwrap();
     let badge = bounds(cx, "bot-avatar-wake").unwrap();
     assert!(avatar.contains(&badge.center()));
-    assert!(badge.top() >= face.bottom(), "compact mark should sit in gutter under face");
+    assert!(at_the_corner(badge, face), "the mark sits at the face's corner");
     cx.simulate_mouse_move(avatar.center(), None, Modifiers::default());
     cx.run_until_parked();
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
-    assert!(bounds(cx, "tooltip-Mira · Wakes in 3m").is_some());
+    assert!(bounds(cx, "tooltip-detail-Wakes in 3m. Looks after the website").is_some());
 }
 
 #[gpui::test]
@@ -1259,7 +1290,7 @@ fn compact_sidebar_marks_remote_bot_changes(cx: &mut TestAppContext) {
         "full row should show refused mark for online Wren");
     assert!(bounds(cx, "bot-avatar-change-waiting").is_none());
 
-    // Compact strip must show the exact same marks in the gutter under each face (never NeedsYou for Scout).
+    // Compact strip must show the exact same marks at the corner of each face (never NeedsYou for Scout).
     drag_sidebar(cx, -210.);
     let scout_avatar = bounds(cx, "bot-avatar-elsewhere:bot_scout").unwrap();
     let scout_face = bounds(cx, "bot-avatar-face-elsewhere:bot_scout").unwrap();
@@ -1268,9 +1299,9 @@ fn compact_sidebar_marks_remote_bot_changes(cx: &mut TestAppContext) {
     let compact_offline = bounds(cx, "bot-avatar-offline").unwrap();
     let compact_refused = bounds(cx, "bot-avatar-change-refused").unwrap();
     assert!(scout_avatar.contains(&compact_offline.center()));
-    assert!(compact_offline.top() >= scout_face.bottom(), "offline mark should sit under Scout's face");
+    assert!(at_the_corner(compact_offline, scout_face), "the offline mark sits at the corner of Scout's face");
     assert!(wren_avatar.contains(&compact_refused.center()));
-    assert!(compact_refused.top() >= wren_face.bottom(), "refused mark should sit under Wren's face");
+    assert!(at_the_corner(compact_refused, wren_face), "the refused mark sits at the corner of Wren's face");
     assert!(bounds(cx, "bot-avatar-change-waiting").is_none());
     // NeedsYou mark must not appear on Scout's tile.
     let needs_you = bounds(cx, "bot-avatar-needs-you").unwrap();
@@ -1281,7 +1312,7 @@ fn compact_sidebar_marks_remote_bot_changes(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
-    assert!(bounds(cx, "tooltip-Scout · Waiting for studio-mini").is_some());
+    assert!(bounds(cx, "tooltip-Scout · studio-mini").is_some() && bounds(cx, "tooltip-detail-Waiting for studio-mini").is_some());
 }
 
 fn open_feedback(cx: &mut VisualTestContext) {

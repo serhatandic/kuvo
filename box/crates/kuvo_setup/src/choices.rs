@@ -75,7 +75,7 @@ pub(crate) fn only_own(fields: &Map<String, Value>, own: &str) -> bool {
 }
 
 /// Who made a choice (a computer, by its key), and when (Unix ms, by its clock).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Made {
     pub by: String,
     pub at: i64,
@@ -89,7 +89,11 @@ pub struct SetupChoices {
     pub own: String,
     /// The main computer, by its key.
     pub main: String,
+    /// It rises each time another computer becomes the main one, and `sequence` can start again then.
+    pub epoch: u64,
     pub sequence: u64,
+    /// The member list's own: without a removed computer's choices the setup's are others, at the same `sequence`.
+    pub members: u64,
     pub fields: Map<String, Value>,
     pub made: BTreeMap<String, Made>,
 }
@@ -102,7 +106,9 @@ impl SetupChoices {
             setup: setup.position.id.clone(),
             own: crate::model::Identity::read(link).ok()?.public,
             main: setup.position.primary.clone(),
+            epoch: setup.position.epoch,
             sequence: link.value(kind).and(link.shared.get(&kind)).map_or(0, |entry| entry.sequence),
+            members: link.shared.get(&crate::SharedKind::MembershipAndAccess).map_or(0, |entry| entry.sequence),
             ..Self::default()
         };
         for (key, choice) in link.value(kind).and_then(Value::as_object).into_iter().flatten() {
@@ -119,6 +125,11 @@ impl SetupChoices {
     pub fn primary(&self) -> bool {
         self.own == self.main
     }
+}
+
+/// A new name for a change, by which its maker asks how it stands ([`crate::SetupHandle::edit_status`]).
+pub fn operation() -> Result<String, crate::Error> {
+    crate::random::<16>().map(|bytes| kuvo_wire::keys::encode(&bytes))
 }
 
 /// `value` as `by` chose it at `at`.

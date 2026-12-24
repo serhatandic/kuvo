@@ -307,6 +307,17 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(None, window, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.add_project(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::new_menu::NewBot, window, cx| this.open_in_bots("new", window, cx)))
+            .on_action(cx.listener(|this, _: &crate::new_menu::NewGroupChat, window, cx| this.open_in_bots(crate::group_chats::NEW, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::new_menu::BringBotsOver, _, cx| this.import_bots(None, None, cx)))
+            .on_action(cx.listener(|this, pin: &crate::area::OpenPin, window, cx| this.open_pin(pin.0, window, cx)))
+            // Escape lets go of what's dragged.
+            .capture_key_down(|event, window, cx| {
+                if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
+                    window.refresh();
+                    cx.stop_propagation();
+                }
+            })
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
             .on_action(cx.listener(|this, _: &search::OpenSearch, window, cx| {
                 this.open_quick_search(window, cx);

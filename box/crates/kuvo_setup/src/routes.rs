@@ -461,21 +461,33 @@ impl SetupHandle {
         value: Value,
         based: Option<crate::UsageSetup>,
     ) -> Result<(u16, Value), Refusal> {
-        self.edit_fields(crate::SharedKind::SetupUsageDisplay, serde_json::Map::from_iter([(unit.to_owned(), value)]), based).await
+        let operation = crate::choices::operation().map_err(refusal)?;
+        self.edit_fields(crate::SharedKind::SetupUsageDisplay, serde_json::Map::from_iter([(unit.to_owned(), value)]), based, operation, |_| true).await
     }
 
-    /// Makes one choice for every computer (`choices`), from this one. `202`: kept here until the
-    /// main computer has it.
-    pub async fn choose(&self, key: &str, value: Value) -> Result<(u16, Value), Refusal> {
+    /// Makes one choice for every computer (`choices`), from this one, as `operation`
+    /// (`choices::operation`). `202`: kept here until the main computer has it. `over`: the copy of
+    /// the setup it was decided on, refused (`409`) where that choice is another by now.
+    pub async fn choose(&self, key: &str, value: Value, operation: String, over: Option<&crate::choices::SetupChoices>) -> Result<(u16, Value), Refusal> {
         let by = self.choices().map(|choices| choices.own).unwrap_or_default();
         let choice = crate::choices::made(value, &by, jiff::Timestamp::now().as_millisecond());
-        self.edit_fields(crate::SharedKind::SetupChoices, serde_json::Map::from_iter([(key.to_owned(), choice)]), None).await
+        let same = |now: &Value| over.is_none_or(|over| {
+            let made = over.made.get(key).map(|made| (made.by.as_str(), made.at));
+            made == now[key]["by"].as_str().zip(now[key]["at"].as_i64())
+        });
+        self.edit_fields(crate::SharedKind::SetupChoices, serde_json::Map::from_iter([(key.to_owned(), choice)]), None, operation, same).await
     }
 
-    /// How an edit made here stands (`pending`, `committed`, …); none where there's no such edit.
-    pub async fn edit_status(&self, operation: &str) -> Option<String> {
-        let answer = self.request(Command::EditReceipt(operation.to_owned())).await.ok()?;
-        answer.value["receipt"]["status"].as_str().map(str::to_owned)
+    /// How `operation`, a choice made here, stands (`pending`, `committed`, …); none where there's no
+    /// such edit.
+    pub async fn edit_status(&self, operation: &str) -> Result<Option<String>, Refusal> {
+        // COMPAT(2027-06-24): An earlier Kuvo noted what the edit is filed as. Goes when none updates from before `setupChoices`' own names.
+        let filed = match crate::model::safe_token(operation, 43, 43) {
+            true => operation.to_owned(),
+            false => crate::edits::filed_as(&self.choices().map(|choices| choices.setup).unwrap_or_default(), operation),
+        };
+        let answer = self.request(Command::EditReceipt(filed)).await?;
+        Ok(answer.value["receipt"]["status"].as_str().map(str::to_owned))
     }
 
     async fn edit_fields(
@@ -483,14 +495,17 @@ impl SetupHandle {
         kind: crate::SharedKind,
         fields: serde_json::Map<String, Value>,
         based: Option<crate::UsageSetup>,
+        operation: String,
+        fits: impl Fn(&Value) -> bool,
     ) -> Result<(u16, Value), Refusal> {
         let view = self.request(Command::ReadEdit(crate::edits::Target { kind }, based)).await?;
         if view.status != 200 {
             return Err(response_refusal(view));
         }
-        let operation = crate::random::<16>()
-            .map(|bytes| kuvo_wire::keys::encode(&bytes))
-            .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        // (The edit is made over the very revision looked at here.)
+        if !fits(&view.value["fields"]) {
+            return Err(Refusal::new(StatusCode::CONFLICT, "It was changed just now. Try again."));
+        }
         let edit = crate::edits::Edit::read(json!({
             "ref": {"kind": kind}, "operation": operation,
             "baseRevision": view.value["revision"], "fields": fields,

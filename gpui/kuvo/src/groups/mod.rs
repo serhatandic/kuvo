@@ -521,7 +521,7 @@ impl GroupsView {
             (Reading::NotYet, true) => kuvo_ui::small::LoadingLabel::new("joinable-loading", "Loading the bots…").compact().into_any_element(),
             // (Where its card of bots would be: a card of its own, as Settings draws a group with none.)
             (Reading::Failed(why), true) => kuvo_ui::CouldntLoad::new("joinable-failed", "The bots couldn’t be read.").then(why.clone()).in_card(true, true).on_retry(cx.listener(|this, _, _, cx| { this.joinable = Reading::NotYet; this.read_joinable(cx); cx.notify(); })).into_any_element(),
-            (_, true) => kuvo_ui::Empty::new("joinable-none", "There are no bots here to bring together yet.").then("Make one with the + beside Bots.").in_card(true, true).into_any_element(),
+            (_, true) => kuvo_ui::Empty::new("joinable-none", "There are no bots here to bring together yet.").then("Make one with the + over the list.").in_card(true, true).into_any_element(),
             (_, false) => {
                 let count = offered.len();
                 let rows = offered.iter().enumerate().map(|(n, bot)| {

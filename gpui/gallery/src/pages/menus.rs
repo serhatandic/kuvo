@@ -4,7 +4,7 @@ use gpui::{
 };
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, IconName, LineTone, PickerLine, PickerRefresh, Raised as _, StyledType, TypeSize,
-    menu::{ContextMenuArea, HoverCard, Menu, MenuEntry, MenuItem, PopoverMenu, PopoverMenuHandle, hover_card_frame, tooltip_frame},
+    menu::{ContextMenuArea, HoverCard, Menu, MenuEntry, MenuItem, PopoverMenu, PopoverMenuHandle, hover_card_frame, tooltip_frame, tooltip_with_detail},
     row::NavRow,
     small::Avatar,
     text_field::TextField,
@@ -261,7 +261,8 @@ fn hovers(cx: &App) -> impl IntoElement {
                         .flex_col()
                         .child(Button::icon_only("tt-new", IconName::Compose, "New session"))
                         .child(tooltip_frame("New session".into(), Some("⌘N".into()), cx)),
-                ),
+                )
+                .child(tooltip_with_detail("Mira · Studio".into(), "At work. Looking at why the nightly build failed.".into(), cx)),
         )
 }
 

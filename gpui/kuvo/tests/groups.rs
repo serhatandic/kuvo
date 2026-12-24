@@ -620,23 +620,25 @@ fn a_chat_has_the_bots_marks_wide_and_compact(cx: &mut TestAppContext) {
     let end = bounds(cx, marks[0]).unwrap().right();
     assert!(marks.iter().all(|mark| bounds(cx, mark).unwrap().right() == end), "the marks line up");
 
-    // Compact: the same marks under the faces, in a bot's place.
+    // Compact: the same marks at the faces' corner, in a bot's place.
     cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SidebarWidth(kuvo::sidebar::COMPACT_WIDTH), cx));
     cx.run_until_parked();
     assert!(!shown(cx, "group-grp_launch-when-12m"), "compact has no words");
     for mark in marks {
         assert!(shown(cx, mark), "{mark}, compact");
     }
-    let (bot, chat) = (bounds(cx, "bot-avatar-bot:bot_mira").unwrap(), bounds(cx, "group-grp_launch").unwrap());
+    let (bot, chat) = (bounds(cx, "bot-avatar-bot:bot_mira").unwrap(), bounds(cx, "bot-avatar-group:grp_launch").unwrap());
     assert_eq!((chat.left(), chat.size), (bot.left(), bot.size), "the same tile");
     let faces = bounds(cx, "group-grp_launch-faces").unwrap();
-    assert!(bounds(cx, marks[0]).unwrap().top() >= faces.bottom(), "never over a face");
+    let mark = bounds(cx, marks[0]).unwrap();
+    assert!(mark.center().x > faces.center().x && mark.center().y > faces.center().y, "at the faces' lower right corner");
+    assert!(mark.right() <= chat.right() && mark.bottom() <= chat.bottom(), "and inside the tile");
 }
 
-/// Deleting the last group chat in the sidebar picks the one above it; with none left, none is
-/// picked (#5335).
+/// Deleting the last group chat in the sidebar picks the row above it: another chat, and with none
+/// left the last bot (#5335).
 #[gpui::test]
-fn deleting_the_last_chat_picks_the_one_above_and_none_left_picks_none(cx: &mut TestAppContext) {
+fn deleting_the_last_chat_picks_the_row_above_a_bot_once_none_is_left(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
@@ -655,9 +657,10 @@ fn deleting_the_last_chat_picks_the_one_above_and_none_left_picks_none(cx: &mut 
         click(cx, "group-delete");
         click(cx, "group-delete-confirm");
         assert!(!shown(cx, &format!("group-{last}")), "{last} gone");
-        let above = chats.len().checked_sub(2).map(|at| format!("group:{}", chats[at]));
+        let above = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).listed_keys(cx).last().cloned());
         assert_eq!(selected(cx), above, "after {last}");
         chats = listed(cx);
     }
+    assert!(selected(cx).is_some_and(|key| !key.starts_with("group")), "the last bot is picked");
     assert!(!shown(cx, "group-chat"), "no chat's page left");
 }

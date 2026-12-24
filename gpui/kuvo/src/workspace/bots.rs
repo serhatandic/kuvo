@@ -677,4 +677,41 @@ impl Workspace {
         }
         self.show_area(Area::Bots, window, cx);
     }
+
+    /// "Bot Settings" or "Group Chat Settings" in its row's menu.
+    pub(super) fn open_bot_settings(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.area_view(Area::Bots).cloned() else { return };
+        if let Some(group) = key.strip_prefix("group:") {
+            self.in_bot_chat = false;
+            view.update(cx, |view, cx| view.select(Some(format!("edit-group:{group}")), cx));
+            return self.show_area(Area::Bots, window, cx);
+        }
+        let Some((_, bot)) = key.split_once(':') else { return };
+        self.show_bot_page(bot, window, cx);
+        if let Some(page) = view.read(cx).page().cloned() {
+            page.update(cx, |page, cx| page.show_settings(cx));
+        }
+    }
+
+    /// The + menu's New Bot and New Group Chat.
+    pub(super) fn open_in_bots(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.area_view(Area::Bots).cloned() else { return };
+        // (Not `show_area`: what was open there last isn't on the way, for Back either.)
+        if self.area() != Area::Bots {
+            self.session_with_bot_strip = false;
+            self.switch_area(Area::Bots, cx);
+            self.sidebar_for_area(window);
+            window.focus(&self.focus, cx);
+            view.update(cx, |view, cx| view.shown(cx));
+        }
+        view.update(cx, |view, cx| view.pick(key.to_owned(), cx));
+    }
+
+    /// The pinned bot or group chat in place `at` from the start.
+    pub(super) fn open_pin(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.area_view(Area::Bots).cloned() else { return };
+        if let Some(key) = view.read(cx).pinned_key(at, cx) {
+            self.open_in_bots(&key, window, cx);
+        }
+    }
 }

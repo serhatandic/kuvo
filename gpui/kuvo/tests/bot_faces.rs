@@ -458,12 +458,12 @@ fn a_bot_on_a_computer_that_comes_back_goes_live_as_its_box_says(cx: &mut TestAp
     });
     until(cx, &workspace, |cx| bounds(cx, "elsewhere-bot_release").is_some() && drawn(cx, "bot_release").is_some());
     assert_eq!(drawn(cx, "bot_release"), Some(State::Offline));
-    assert!(bounds(cx, "bot-said-bot_release-seen 3h").is_some(), "when studio-mini was last seen");
+    assert!(bounds(cx, "bot-line-bot_release-Offline · seen 3h").is_some(), "when studio-mini was last seen");
 
     // It answers again: live, with no step of yours.
     stand_in.bot_computer_away("bot_release", None);
     until(cx, &workspace, |cx| drawn(cx, "bot_release") != Some(State::Offline));
-    assert!(bounds(cx, "bot-said-bot_release-seen 3h").is_none(), "live again: no last seen");
+    assert!(bounds(cx, "bot-line-bot_release-Offline · seen 3h").is_none(), "live again: no last seen");
 }
 
 /// A bot on a computer only switching to a new release isn't away: its row stays as it is, saying
@@ -491,7 +491,7 @@ fn a_bot_on_a_computer_switching_to_a_new_release_stays_live_saying_updating(cx:
     });
     until(cx, &workspace, |cx| bounds(cx, "elsewhere-bot_release").is_some() && drawn(cx, "bot_release").is_some());
     assert_ne!(drawn(cx, "bot_release"), Some(State::Offline), "not greyed as away");
-    assert!(bounds(cx, "bot-said-bot_release-Updating…").is_some(), "says it's updating");
+    assert!(bounds(cx, "bot-line-bot_release-Updating…").is_some(), "says it's updating");
 }
 
 /// Seeing a reply may finish its celebration, but fresh work or a question interrupts it.
@@ -608,15 +608,23 @@ fn a_sleeping_sandbox_says_so_on_its_bots_row_face_and_page(cx: &mut TestAppCont
     assert!(bounds(cx, "bot-line-bot_release-Asleep on Sandbox").is_some());
     let row = bounds(cx, "elsewhere-bot_release").unwrap();
     assert!(bounds(cx, "bot-avatar-offline").is_none_or(|mark| !row.contains(&mark.center())));
-    assert!(bounds(cx, "bot-said-bot_release-seen 3h").is_none());
+    assert!(bounds(cx, "bot-line-bot_release-Offline · seen 3h").is_none());
     assert_eq!(drawn(cx, "bot_scout"), Some(State::Offline));
 
-    let face = bounds(cx, "bot-bot_release-avatar").unwrap();
+    // (Pinned, its face says it to the pointer.)
+    let pin = |cx: &mut VisualTestContext, pins: &[&str]| {
+        stand_in.change_bots(|bots| bots.pins = Some(pins.iter().map(|id| (*id).to_owned()).collect()));
+        workspace.update(cx, |workspace, cx| workspace.read_bots_at_once(cx));
+        cx.run_until_parked();
+    };
+    pin(cx, &["bot_release"]);
+    let face = bounds(cx, "pin-bot_release").unwrap();
     cx.simulate_mouse_move(face.center(), None, Modifiers::default());
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    assert!(bounds(cx, "tooltip-Release Captain · Asleep on Sandbox").is_some());
+    assert!(bounds(cx, "tooltip-Release Captain · Sandbox").is_some() && bounds(cx, "tooltip-detail-Asleep on Sandbox").is_some());
+    pin(cx, &[]);
     click(cx, "elsewhere-bot_release");
     // Nothing of its page was ever read here, so its computer is woken for it.
     assert!(bounds(cx, "bot-lives-Sandbox, waking up").is_some());
@@ -647,7 +655,7 @@ fn a_sleeping_sandbox_says_so_on_its_bots_row_face_and_page(cx: &mut TestAppCont
     workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     assert_eq!(drawn(cx, "bot_release"), Some(State::Offline));
-    assert!(bounds(cx, "bot-said-bot_release-seen 3h").is_some());
+    assert!(bounds(cx, "bot-line-bot_release-Offline · seen 3h").is_some());
 }
 
 #[gpui::test]

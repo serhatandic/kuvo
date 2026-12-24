@@ -222,7 +222,8 @@ fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) 
     let host = Host::new();
     let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
     assert!(cx.debug_bounds("new-group").is_none());
-    click(cx, "new-group-chat");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Group Chat");
     assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).0.unwrap().to_string()), "Create Group Chat");
     click(cx, "group-chat-leader-0");
     click(cx, "group-chat-create");
@@ -237,7 +238,8 @@ fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("enter");
     assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
     cx.simulate_input("What works offline?");
-    click(cx, "new-group-chat");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Group Chat");
     click(cx, "group-group_chat_search");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -526,7 +528,8 @@ fn old_computer_keeps_existing_group_chats_without_offering_creation(cx: &mut Te
     assert!(cx.debug_bounds("new-group").is_none());
     click(cx, "group-grp_launch");
     assert!(cx.debug_bounds("group-chat").is_some());
-    assert!(cx.debug_bounds("new-group-chat").is_none());
+    click(cx, "new-menu");
+    assert!(cx.debug_bounds("menu-item-New Bot").is_some() && cx.debug_bounds("menu-item-New Group Chat").is_none());
     assert!(host.seen_at("GET", "kuvo/group_chats").is_empty());
 }
 
@@ -535,8 +538,7 @@ fn the_sidebar_says_nothing_of_computers_asleep_offline_or_outdated(cx: &mut Tes
     let host = Host::new();
     let first = |host: &Host, cx: &mut TestAppContext| {
         let (_, cx) = open(cx, host.clone(), Appearance::Light);
-        let (header, chat) = (cx.debug_bounds("header-groups").unwrap(), cx.debug_bounds("group-group_chat_search").unwrap());
-        (header, chat, cx.debug_bounds("group-grp_launch").unwrap())
+        (cx.debug_bounds("group-group_chat_search").unwrap(), cx.debug_bounds("group-grp_launch").unwrap())
     };
     let alone = first(&host, cx);
     {
@@ -555,11 +557,11 @@ fn the_sidebar_says_nothing_of_computers_asleep_offline_or_outdated(cx: &mut Tes
         chat["freshness"] = "stale".into();
         chat["notice"] = "Asleep on Sandbox".into();
     }
-    assert_eq!(first(&host, cx), alone, "the chats come right under their heading");
+    assert_eq!(first(&host, cx), alone, "the chats stay where they were");
 }
 
 #[gpui::test]
-fn with_no_group_chats_the_heading_stays_only_for_its_add_button(cx: &mut TestAppContext) {
+fn a_group_chat_is_offered_only_where_one_can_be_kept(cx: &mut TestAppContext) {
     for offers in [true, false] {
         let host = Host::new();
         {
@@ -571,8 +573,8 @@ fn with_no_group_chats_the_heading_stays_only_for_its_add_button(cx: &mut TestAp
             host.base.set_lacks(&["group_chats"]);
         }
         let (_, cx) = open(cx, host, Appearance::Light);
-        assert_eq!(cx.debug_bounds("header-groups").is_some(), offers);
-        assert_eq!(cx.debug_bounds("new-group-chat").is_some(), offers);
+        click(cx, "new-menu");
+        assert_eq!(cx.debug_bounds("menu-item-New Group Chat").is_some(), offers);
     }
 }
 
@@ -586,7 +588,8 @@ fn stale_snapshot_keeps_the_last_messages_and_draft_without_claiming_a_live_floo
     cx.run_until_parked();
     assert!(cx.debug_bounds("group-chat-message-2").is_some());
     cx.simulate_input("What about tags?");
-    click(cx, "new-group-chat");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Group Chat");
     {
         let mut state = host.state.lock().unwrap();
         let detail = &mut state.detail;
@@ -603,7 +606,8 @@ fn stale_snapshot_keeps_the_last_messages_and_draft_without_claiming_a_live_floo
     click(cx, "composer-stop");
     assert_eq!(host.writes("kuvo/group_chats/group_chat_search/send").len(), 1);
     assert!(host.writes("kuvo/group_chats/group_chat_search/stop").is_empty());
-    click(cx, "new-group-chat");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Group Chat");
     {
         let mut state = host.state.lock().unwrap();
         state.detail = fixture();
@@ -628,7 +632,8 @@ fn an_older_candidate_is_visible_but_cannot_lead(cx: &mut TestAppContext) {
         candidates["candidates"][0]["canLead"] = false.into();
     }
     let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
-    click(cx, "new-group-chat");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Group Chat");
     assert!(cx.debug_bounds("computer-0").is_some());
     click(cx, "group-chat-leader-0");
     click(cx, "group-chat-create");
@@ -694,7 +699,6 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
         state.directory["list"]["groupChats"][0] = d["summary"].clone();
     }
     let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
-    let create = cx.debug_bounds("new-group-chat").expect("group chats header");
     let legacy = cx.debug_bounds("group-grp_launch").expect("existing group chat");
     let group_chat = cx.debug_bounds("group-group_chat_search").expect("leader chat");
     assert_eq!(group_chat.origin.x, legacy.origin.x);
@@ -707,10 +711,7 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
         cx.debug_bounds("group-group_chat_search-faces").unwrap().size,
         cx.debug_bounds("group-grp_launch-faces").unwrap().size
     );
-    assert!(
-        group_chat.origin.y > create.origin.y && legacy.origin.y > group_chat.origin.y,
-        "{create:?} {group_chat:?} {legacy:?}"
-    );
+    assert!(legacy.origin.y > group_chat.origin.y, "{group_chat:?} {legacy:?}");
     click(cx, "group-grp_launch");
     assert!(cx.debug_bounds("group-chat").is_some());
     click(cx, "group-group_chat_search");

@@ -678,7 +678,10 @@ impl Workspace {
                 Go::ImportBots(computer) => this.import_bots(computer.clone(), None, cx),
                 Go::Back => this.back_from_page(&view, window, cx),
                 Go::Integration(id, computer) => this.open_integration(id, computer.as_deref(), window, cx),
-                Go::SearchBotsAndSessions => { this.open_quick_search(window, cx); }
+                Go::BotSettings(key) => this.open_bot_settings(key, window, cx),
+                Go::SearchBotsAndSessions => {
+                    this.open_quick_search(window, cx);
+                }
                 Go::ReadComputers => {
                     if this._computers_follow.is_none() || matches!(this.computers, Reading::Failed(_)) {
                         this.read_computers(cx);
