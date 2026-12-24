@@ -1,7 +1,7 @@
 //! The Library (#423): what was handed over to you across your computers — files an agent showed
 //! you as a result, pictures it generated, files you attached — in one gallery. The box decides what
 //! counts, keeps the list and filters it (`kuvo/library`); this view draws what it returns, by
-//! source (the sidebar: All, each bot, Your sessions) and kind (the tabs), as a grid or a list, and
+//! source (everyone, one bot, your sessions) and kind (the tabs), as a grid or a list, and
 //! sends what you do: open, show in conversation, remove from the Library.
 
 use std::collections::{HashMap, HashSet};
@@ -21,11 +21,11 @@ use kuvo_box::{BoxClient, Follow};
 use kuvo_ui::menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, PopoverMenuHandle};
 use kuvo_ui::text_field::{TextField, TextFieldEvent};
 use kuvo_ui::theme::{APCA_BODY, APCA_FAINT, APCA_MUTED, ensure_minimum_contrast, radius, space};
-use kuvo_ui::{ActiveTheme, ColumnAlign, ColumnRowHeight, CouldntLoad, Divider, Empty, Icon, IconName, IconSize, LoadingLabel, NavRow, Notice, StyledType, Tone, TypeSize, column, pressable_column_row_of};
+use kuvo_ui::{ActiveTheme, ColumnAlign, ColumnRowHeight, CouldntLoad, Divider, Empty, Icon, IconName, IconSize, LoadingLabel, Notice, StyledType, Tone, TypeSize, column, pressable_column_row_of};
 
 use crate::areas::{Reachability, Reading};
 
-/// The sidebar's sources: everything, one bot's, or your own sessions'.
+/// Whose: everything, one bot's, or your own sessions'.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     All,
@@ -168,8 +168,6 @@ pub struct LibraryView {
     #[cfg(feature = "stand-in")]
     menu_open: Option<String>,
     _search: Subscription,
-    /// Where its sidebar is scrolled: kept while it's hidden.
-    sidebar_scroll: gpui::ScrollHandle,
 }
 
 impl LibraryView {
@@ -182,7 +180,6 @@ impl LibraryView {
             }
         });
         Self {
-            sidebar_scroll: gpui::ScrollHandle::new(),
             client,
             live,
             reading: None,
@@ -232,7 +229,7 @@ impl LibraryView {
         }
     }
 
-    /// The bots the sidebar lists, as the Bots list has them (this computer's and your others').
+    /// The bots whose files can be picked, as the Bots list has them (this computer's and your others').
     pub fn set_bots(&mut self, bots: Vec<LibraryBot>, cx: &mut Context<Self>) {
         if self.bots != bots {
             self.bots = bots;
@@ -366,8 +363,8 @@ impl LibraryView {
         "A bot".into()
     }
 
-    /// The sidebar's bots: the Bots list's, then any other the Library names.
-    fn sidebar_bots(&self) -> Vec<LibraryBot> {
+    /// The Bots list's bots, then any other the Library names.
+    fn all_bots(&self) -> Vec<LibraryBot> {
         let mut bots = self.bots.clone();
         if let Reading::Ready(library) = &self.library {
             for bot in &library.sources.bots {
@@ -555,62 +552,49 @@ impl LibraryView {
         }
     }
 
-    // ---- The sidebar ----
-
-    /// The sidebar the workspace shows beside the rail while the Library is open: search, All, each
-    /// bot, Your sessions.
-    pub fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let search = kuvo_ui::SearchField::new("library-search", &self.search).filled();
-
-        // (Each found by its id's words, in a wrapper: a row's id isn't a selector.)
-        let row = |this: &mut Self, id: SharedString, leading: AnyElement, label: String, source: Source, cx: &mut Context<Self>| {
-            let selected = this.source == source;
-            let row = NavRow::new(id.clone(), label).leading(leading).selected(selected).on_click(cx.listener(move |this, _, _, cx| this.pick_source(source.clone(), cx)));
-            div().debug_selector(move || id.to_string()).child(row).into_any_element()
-        };
-        let icon = |icon: IconName, on: bool| Icon::new(icon).size(IconSize::Nav).color(if on { c.icon_on } else { c.icon }).into_any_element();
-        let all_on = self.source == Source::All;
-        let all = row(self, "library-source-all".into(), icon(IconName::Library, all_on), "All".into(), Source::All, cx);
-        let bots: Vec<AnyElement> = self
-            .sidebar_bots()
-            .into_iter()
-            .map(|bot| {
-                let avatar = crate::bot_face::still_avatar(&bot.id, &bot.look, kuvo_ui::bot::State::Idle, px(20.));
-                row(self, format!("library-source-{}", bot.id).into(), avatar, bot.name.clone(), Source::Bot(bot.id.clone()), cx)
-            })
-            .collect();
-        let yours_on = self.source == Source::Yours;
-        let yours = row(self, "library-source-yours".into(), icon(IconName::User, yours_on), "Your sessions".into(), Source::Yours, cx);
-        let rule = || Divider::horizontal().inset().my(space::S1_5);
-        div()
-            .id("library-sidebar")
-            .size_full()
-            .px(px(10.))
-            .py(space::S3)
-            .flex()
-            .flex_col()
-            .gap(space::S3)
-            .child(search)
-            .child(
-                div()
-                    .id("library-sources")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.sidebar_scroll)
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(all)
-                    .when(!bots.is_empty(), |d| d.child(rule()).children(bots))
-                    .child(rule())
-                    .child(yours),
-            )
-            .into_any_element()
-    }
-
     // ---- The main area ----
+
+    /// Whose files are listed: everyone's, one bot's or your sessions'.
+    fn source_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let said = match &self.source {
+            Source::All => "From everyone".to_owned(),
+            Source::Yours => "Your sessions".into(),
+            Source::Bot(id) => self.bot_name(id),
+        };
+        let field = kuvo_ui::Dropdown::new("library-source", said).max_width(px(200.)).tab_stop();
+        let field = match &self.source {
+            Source::Bot(id) => field.leading(crate::bot_face::still_avatar(id, &self.look_of(id), kuvo_ui::bot::State::Idle, px(18.))),
+            _ => field,
+        };
+        let (this, picked, bots) = (cx.entity().downgrade(), self.source.clone(), self.all_bots());
+        PopoverMenu::new("library-source-menu", field, move |_, cx| {
+            let entry = |source: Source, name: String| {
+                let (this, checked) = (this.clone(), picked == source);
+                MenuEntry::new(name).checked(checked).on_select(move |_, cx| {
+                    this.update(cx, |this, cx| this.pick_source(source.clone(), cx)).ok();
+                })
+            };
+            let bots = bots.clone();
+            cx.new(|cx| {
+                let mut menu = Menu::new(cx)
+                    .width(px(240.))
+                    .check_at_end()
+                    .entry(entry(Source::All, "From everyone".into()).icon(IconName::Library))
+                    .entry(entry(Source::Yours, "Your sessions".into()).icon(IconName::User));
+                if !bots.is_empty() {
+                    menu = menu.separator();
+                }
+                for bot in bots {
+                    let name = bot.name.clone();
+                    let source = Source::Bot(bot.id.clone());
+                    menu = menu.entry(entry(source, name).leading(move || crate::bot_face::still_avatar(&bot.id, &bot.look, kuvo_ui::bot::State::Idle, px(18.))));
+                }
+                menu
+            })
+        })
+        .align_right()
+        .into_any_element()
+    }
 
     fn top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
@@ -626,18 +610,20 @@ impl LibraryView {
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_mode(mode, cx)))
         };
         let track = kuvo_ui::Segmented::new("library-mode").small().segment(toggle(Mode::Grid, IconName::Grid, "Grid", cx)).segment(toggle(Mode::List, IconName::List, "List", cx));
+        let search = div().flex_1().min_w_0().child(kuvo_ui::SearchField::new("library-search", &self.search).filled());
+        let picker = div().flex_none().debug_selector(|| "library-source".into()).child(self.source_picker(cx));
         div()
             .flex_none()
             .px(px(PAD_X))
-            .pt(px(10.))
+            .pt(space::S5)
             .border_b_1()
             .border_color(c.border)
             .flex()
+            .flex_col()
+            .gap(space::S3)
+            .child(div().flex().items_center().gap(space::S2).child(search).child(picker))
             // (The tabs' underline lies on the bar's rule.)
-            .items_end()
-            .justify_between()
-            .child(tabs)
-            .child(div().pb(px(6.)).child(track))
+            .child(div().flex().items_end().justify_between().child(tabs).child(div().pb(px(6.)).child(track)))
             .into_any_element()
     }
 

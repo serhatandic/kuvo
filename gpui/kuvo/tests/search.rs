@@ -425,7 +425,7 @@ fn where_you_were_is_there_after_a_restart(cx: &mut TestAppContext) {
 #[gpui::test]
 fn going_elsewhere_by_its_keys_puts_it_away_and_no_sheet_hides_it(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, sample());
-    for elsewhere in ["ctrl-3", "cmd-n", "cmd-shift-f"] {
+    for elsewhere in ["ctrl-3", "cmd-n"] {
         search(cx, "launch");
         keys(cx, elsewhere);
         assert!(!shown(cx, "search"), "{elsewhere}");
@@ -471,7 +471,7 @@ fn what_was_opened_stays_open_as_a_list_comes_late(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1200.), px(900.)));
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.set_now(NOW, cx);
-        workspace.read_at_once(cx);
+        workspace.read_but_bots_at_once(cx);
     });
     keyboard_at_the_start(&workspace, cx);
     search(cx, "flood");

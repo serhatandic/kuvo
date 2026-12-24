@@ -48,7 +48,7 @@ fn rows(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> Vec<String> 
 
 /// This computer's settings, its Overview read whole.
 fn this_computer(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<SettingsView> {
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "settings-computer-here");
     let view = settings(workspace, cx);
     cx.run_until_parked();
@@ -115,7 +115,7 @@ fn an_away_computers_tab_stays_whole_with_its_line_and_its_changes_off(cx: &mut 
     let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "settings-computer-key_devbox");
     let view = settings(&workspace, cx);
     click(cx, "settings-tab-projects");
@@ -144,7 +144,7 @@ fn vault_paints_items_and_add_with_a_peer_still_pending(cx: &mut TestAppContext)
     stand_in.show_vault();
     stand_in.with_vault(|v| v.topic("slow"));
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     let view = settings(&workspace, cx);
     let start = std::time::Instant::now();
     click(cx, "setting-vault");
@@ -172,7 +172,7 @@ fn older_deadline_is_pending_and_the_client_reasks(cx: &mut TestAppContext) {
     stand_in.with_vault(|v| v.topic("slow"));
     stand_in.old_timeout_once("vault");
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-vault");
     let view = settings(&workspace, cx);
     let words = view.read_with(cx, |v, _| v.page_words());

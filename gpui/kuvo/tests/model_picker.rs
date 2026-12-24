@@ -1225,6 +1225,8 @@ fn asking_for_the_models_again_takes_no_room_and_nothing_new_goes_away_by_itself
     // (Once it has come up into its place.)
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
     let (list, picker) = (bounds(cx, "model-list").unwrap(), bounds(cx, "model-picker").unwrap());
     assert!(shown(cx, "model-look-refresh") && !shown(cx, "model-look") && !shown(cx, "model-look-refresh-note"));
     assert!(stand_in.seen_at("POST", "kuvo/models/look").is_empty(), "opening it asks no agent");

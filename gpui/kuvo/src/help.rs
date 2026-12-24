@@ -1,73 +1,63 @@
-//! Help: the rail's Help menu and What's New, as this computer's release has them (`kuvo/help`):
+//! Help: what the column's menu offers under Help, and What's New, as this computer's release has them (`kuvo/help`):
 //! the links, the version and the highlights are the box's; this only draws them.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString,
+    AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::help::{Help, Highlight};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonStyle, IconName, StyledType, TextRole, TypeSize,
-    anchor::{Placement, Popover},
     icon::kuvo_mark,
-    menu::{Menu, MenuEntry, PopoverMenuHandle},
+    menu::{MenuEntry, MenuItem},
     theme::{radius, space},
 };
 
 use crate::workspace::Workspace;
 
-/// The menu's width: its longest item and its mark, with room to breathe.
-const MENU_WIDTH: f32 = 274.;
 /// The sheet's width.
 const SHEET_WIDTH: f32 = 480.;
 /// The mark after an item that opens the browser.
 const OPENS_BROWSER: &str = "↗";
 
-/// The Help menu: text only, a mark on what opens the browser, the version at its foot. Its
-/// links wait for the box's answer; until then (or from a box without one) they're left out.
-pub fn menu(help: Option<&Help>, workspace: WeakEntity<Workspace>, cx: &mut App) -> Entity<Menu> {
+/// What Help offers, in the column's menu of the other places: text only, a mark on what opens the
+/// browser, the version at its foot. Its links wait for the box's answer; until then (or from a box
+/// without one) they're left out.
+pub fn items(help: Option<&Help>, workspace: WeakEntity<Workspace>) -> Vec<MenuItem> {
     let open = |link: &str| {
         let link = link.to_owned();
         move |_: &mut Window, cx: &mut App| kuvo_ui::links::open(&link, kuvo_ui::links::Place::HelpMenu, cx)
     };
-    cx.new(|cx| {
-        let mut menu = Menu::new(cx).width(px(MENU_WIDTH));
-        if let Some(help) = help {
-            let whats_new = workspace.clone();
-            menu = menu
-                .entry(MenuEntry::new("What’s New").on_select(move |_, cx| {
-                    whats_new.update(cx, |workspace, cx| workspace.show_whats_new(cx)).ok();
-                }))
-                .entry(MenuEntry::new("Changelog").shortcut(OPENS_BROWSER).on_select(open(&help.links.changelog)))
-                .entry(MenuEntry::new("Documentation").shortcut(OPENS_BROWSER).on_select(open(&help.links.docs)))
-                .separator();
+    let mut items = Vec::new();
+    if let Some(help) = help {
+        let whats_new = workspace.clone();
+        items.extend([
+            MenuItem::Entry(MenuEntry::new("What’s New").on_select(move |_, cx| {
+                whats_new.update(cx, |workspace, cx| workspace.show_whats_new(cx)).ok();
+            })),
+            MenuItem::Entry(MenuEntry::new("Changelog").shortcut(OPENS_BROWSER).on_select(open(&help.links.changelog))),
+            MenuItem::Entry(MenuEntry::new("Documentation").shortcut(OPENS_BROWSER).on_select(open(&help.links.docs))),
+            MenuItem::Separator,
+        ]);
+    }
+    let feedback = workspace.clone();
+    items.push(MenuItem::Entry(MenuEntry::new("Keyboard Shortcuts").on_select(move |window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.show_shortcuts("", window, cx)).ok();
+    })));
+    if let Some(help) = help {
+        items.push(MenuItem::Separator);
+        if help.feedback_form {
+            items.push(MenuItem::Entry(MenuEntry::new("Send Feedback").on_select(move |window, cx| {
+                feedback.update(cx, |workspace, cx| workspace.show_feedback(window, cx)).ok();
+            })));
         }
-        let feedback = workspace.clone();
-        menu = menu.entry(MenuEntry::new("Keyboard Shortcuts").on_select(move |window, cx| {
-            workspace.update(cx, |workspace, cx| workspace.show_shortcuts("", window, cx)).ok();
-        }));
-        if let Some(help) = help {
-            menu = menu.separator();
-            if help.feedback_form {
-                menu = menu.entry(MenuEntry::new("Send Feedback").on_select(move |window, cx| {
-                    feedback.update(cx, |workspace, cx| workspace.show_feedback(window, cx)).ok();
-                }));
-            }
-            menu = menu
-                .entry(MenuEntry::new("Report an Issue on GitHub").shortcut(OPENS_BROWSER).on_select(open(&help.links.feedback)))
-                .separator()
-                .header(format!("Kuvo {}", help.version));
-        }
-        menu
-    })
-}
-
-/// The open menu, beside the rail's foot, its foot level with the rail's: drawn as a child of
-/// the foot.
-pub(crate) fn menu_popover(handle: &PopoverMenuHandle) -> Option<AnyElement> {
-    let menu = handle.view()?;
-    let card = div().pl(space::S2).child(menu);
-    Some(Popover::new("help-menu-motion", Placement::beside().align_end().flush(), card).into_any_element())
+        items.extend([
+            MenuItem::Entry(MenuEntry::new("Report an Issue on GitHub").shortcut(OPENS_BROWSER).on_select(open(&help.links.feedback))),
+            MenuItem::Separator,
+            MenuItem::Header(format!("Kuvo {}", help.version).into()),
+        ]);
+    }
+    items
 }
 
 /// What's New: a sheet over the window with the release's highlights, Full Changelog and

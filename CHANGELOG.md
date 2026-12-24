@@ -8,6 +8,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - **⌘K** (Ctrl+K on Windows and Linux) opens one search for everything, from anywhere: bots, group chats, sessions, archived ones too, Work Queue items by their words or their number, and places, also inside Settings. With nothing typed it shows what waits on you on any of your computers, and where you were last. A computer that isn’t answering is named at the bottom.
 - Pin the bots and group chats you use most: right-click one and choose **Pin**, or drag it to the top. Up to nine stand there as big faces, the same on all your computers, and ⌘1 to ⌘9 open them (Alt+1 to Alt+9 on Windows and Linux).
+- One sidebar for everything: your bots and group chats, your sessions under them, and the Work Queue and your plans’ usage at its foot. Library, Marketplace, Insights and Help are behind **⋯** there. Drag it narrow and it shows only faces, or hide it with ⌘B: a dot on its button says when something waits for you.
+- Sessions your bots start no longer fill your list. One line under each project says how many there are and opens them all, and one that needs you still stands at the top.
+- In the Work Queue, labels are in the **Filter** menu, and you change them from the **⋯** menu.
 - The Bots list has no headings any more and nothing in it moves while bots work. Each bot names its computer once your bots live on more than one, and a face says who it is, where it runs and what it said last when you point at it.
 - **+** in the sidebar makes everything new: a session, a bot, a group chat, or a project from a folder.
 - Settings › Permissions is one page for all your computers. Choose how new sessions start, Full Access too, and let one computer be different.
@@ -19,13 +22,13 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - What you choose for all your computers no longer comes undone when another computer changes something at the same moment, or when Kuvo stops halfway.
 - What you type in Settings and couldn’t be saved stays in its field, also when you leave the page and come back.
 - **Archive sessions nobody used** is one choice: never, or after 7, 14, 30 or 90 days, and sooner once their pull request is merged.
-- Archived sessions can be found again, whether you archived them or Kuvo did. The sidebar’s search finds them by name and by what was said in them, below the others and marked Archived, and **Archived** at the end of the sessions list opens them all. Writing in an archived session brings it back by itself, and archiving one offers **Undo**.
-- Ask an agent in any chat to change how the app looks, sounds and notifies: light or dark, themes, text size, what the sidebar shows, the key that sends. It's done at once where you are, with a line in the chat and **Undo**.
+- Archived sessions can be found again, whether you archived them or Kuvo did. The search finds them by name and by what was said in them, marked Archived, and **Archived** at the end of the sessions list opens them all. Writing in an archived session brings it back by itself, and archiving one offers **Undo**.
+- Ask an agent in any chat to change how the app looks, sounds and notifies: light or dark, themes, text size, the key that sends. It's done at once where you are, with a line in the chat and **Undo**.
 - Agents can change the settings of your other computers too, and tidy up there: “Delete the old downloads on Lab”. Deleting still asks you first, on a card in the chat you're in.
 - When an agent changes several things after one request, their lines stand together in the chat.
 - Whether agents use the Work Queue is now in the Work Queue’s own ⋯ menu.
 - If the file with a computer’s settings is damaged, Settings says so once, in plain words, and opens the file for you.
-- Settings › General is one short page. Light or dark, themes, text size and what the sidebar shows are there now, with your time zone, the browser’s search engine and anonymous usage. Appearance, Keyboard and Privacy are no longer pages of their own.
+- Settings › General is one short page. Light or dark, themes and text size are there now, with your time zone, the browser’s search engine and anonymous usage. Appearance, Keyboard and Privacy are no longer pages of their own.
 - Settings › Kuvo Account says in one card what you pay for, what it costs and when it renews, and what to do when a payment didn’t go through. Signing out asks first.
 - Add a Computer shows its code at once and renews it while the page is open. Type it on the other computer, compare one number and press Allow. When the computer has joined, its page opens. Adding one over SSH from Settings is gone: on a server, run the command shown beside the code.
 - A computer with a code of its own on screen can join your other computers without waiting for that code to run out.

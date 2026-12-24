@@ -860,13 +860,18 @@ fn date(day: &str) -> String {
 fn cost(value: f64) -> String {
     let cents = (value.max(0.) * 100.).round() as u64;
     let (whole, cents) = (cents / 100, cents % 100);
-    let digits = whole.to_string();
+    format!("${}.{cents:02}", grouped(whole))
+}
+
+/// "2,342".
+pub(crate) fn grouped(value: u64) -> String {
+    let digits = value.to_string();
     let mut grouped = String::new();
     for (i, digit) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i) % 3 == 0 { grouped.push(','); }
         grouped.push(digit);
     }
-    format!("${grouped}.{cents:02}")
+    grouped
 }
 
 /// "262M", "82.8M", "860K".

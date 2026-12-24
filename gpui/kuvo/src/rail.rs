@@ -1,23 +1,22 @@
-//! The rail: the areas' buttons at the top, with what waits on you in each on its icon; at its foot
-//! a usage ring per account, then Help and Settings. Clicking the area already open folds its
-//! sidebar away, or brings it back.
+//! A usage ring per account, at the column's foot: in a row beside the way to everything else, or one
+//! in the narrow strip; the rest behind "+N". Resting on one opens its card.
 //!
-//! The rings are their own view ([`Rings`]): a limits update redraws only the rings.
+//! They're their own view ([`Rings`]): a limits update redraws only the rings.
 
 use kuvo_ui::{Raised as _, popover::ROW_SIDE};
 use kuvo_ui::anchor::{Placement, Popover};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder as _, px, relative,
 };
-use kuvo_box::areas::{Account, BotNow, BotState, Waiting, Card, CardLine, CardResets, CardTone, CardWord, Level, RailItem, RingPinOutcome, UsageSnapshot};
+use kuvo_box::areas::{Account, Card, CardLine, CardResets, CardTone, CardWord, Level, RailItem, RingPinOutcome, UsageSnapshot};
 use kuvo_box::error::Offered;
 use kuvo_box::{BoxClient, Refusal, follow::Followed};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
-    menu::{ContextMenuArea, Menu, MenuEntry, Tooltip, card_frame},
+    menu::{Tooltip, card_frame},
     small::{spinner, turning},
     theme::{radius, space},
 };
@@ -27,25 +26,36 @@ mod limits;
 pub use pins::PinStands;
 use pins::PinAsked;
 
-use crate::dots::Dot;
-use crate::area::{Area, ShowAccounts, ShowUsage, UsageFilter};
+use crate::area::{ShowAccounts, ShowUsage, UsageFilter};
 use crate::time;
-use crate::workspace::Workspace;
 
-/// How wide it is.
-pub const WIDTH: Pixels = px(46.);
-/// Its buttons' size.
-const BUTTON: Pixels = px(36.);
-/// A ring's size and stroke; an account's second ring sits just inside the first.
-const RING: Pixels = px(34.);
+/// A ring's size and stroke, and the circle its press takes; an account's second ring sits just
+/// inside the first.
+const RING: Pixels = px(32.);
+const PRESSED: Pixels = px(36.);
 const STROKE: Pixels = px(2.5);
 const INNER_GAP: Pixels = px(1.5);
-/// How many rings show before "+N", where the window is tall enough.
+/// How many rings show before "+N", where the column is wide enough.
 const MOST_RINGS: usize = 4;
-/// The room a ring takes in the rail, its gap included.
-const RING_ROOM: f32 = 48.;
-/// The rail's height besides its rings: the title bar, the six areas, Help and Settings, gaps.
-const RAIL_REST: f32 = 44. + 6. * 46. + 2. * 46. + 40.;
+
+/// How they stand in the column's foot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    /// Beside each other, in this width.
+    Row(Pixels),
+    /// One, in the narrow strip.
+    Strip,
+}
+
+impl Shape {
+    /// How many of `count` rings it draws. ("+N" takes a ring's room itself.)
+    fn drawn(self, count: usize) -> usize {
+        let Shape::Row(width) = self else { return count.min(1) };
+        let room = (f32::from(width + space::S0_5) / f32::from(PRESSED + space::S0_5)).floor().max(1.) as usize;
+        if count <= room.min(MOST_RINGS) { count } else { (room - 1).clamp(1, MOST_RINGS) }
+    }
+}
+
 /// How often the accounts are read again while the app runs (the box reads them on its own clock;
 /// this only picks up what it read), and sooner after a read that failed (a box still starting).
 const REREAD: Duration = Duration::from_secs(120);
@@ -67,304 +77,9 @@ pub const CARD_DELAY: Duration = Duration::from_millis(300);
 /// two rings, the open card moves to the next at once rather than closing.
 pub const CARD_GRACE: Duration = Duration::from_millis(120);
 
-pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
-    let open = workspace.area();
-    let waiting = workspace.waiting();
-    // (The Library only where this computer's Kuvo has one: nothing to explain where it hasn't.
-    // Those you hid don't show, but for the one open now: its keys still open it.)
-    let areas = workspace.rail_areas();
-    let appearance = crate::yours::now(cx).appearance;
-    let top = areas
-        .clone()
-        .into_iter()
-        .filter(|area| *area == open || appearance.shows_area(area.slug()))
-        .map(|area| {
-        let dot = area_dot(workspace, &waiting, area, cx).filter(|dot| !(area == open && says_it_itself(workspace, area, *dot, cx)));
-        // (A dot from counts the box couldn't confirm now, a computer still starting: as last
-        // checked, quieter, as the rings are while their readings wait.)
-        let unconfirmed = dot == Some(Dot::NeedsYou) && workspace.waiting_unconfirmed(area, cx);
-        let button = area_button(area, area == open, dot, unconfirmed, cx);
-        let button = ContextMenuArea::new(SharedString::from(format!("rail-{}-menu", area.slug())), button, rail_menu(Some(area), areas.clone(), cx));
-        crate::shot_points::capture(format!("rail-{}", area.slug()), div().child(button)).into_any_element()
-    });
-    div()
-        .id("rail")
-        .w(WIDTH)
-        .h_full()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .items_center()
-        .pt(space::S1)
-        .pb(space::S3)
-        .gap(space::S1_5)
-        .children(top)
-        .on_hover(cx.listener(|workspace, hovered: &bool, _, cx| {
-            workspace.rings().update(cx, |rings, cx| {
-                rings.on_rail = *hovered;
-                if !hovered {
-                    cx.notify();
-                }
-            });
-        }))
-        .child(div().flex_1())
-        .child(workspace.rings().clone())
-        .child(foot(workspace, open, cx))
-        .into_any_element()
-}
-
-/// Help and Settings, with Help's menu opening beside them, its foot level with theirs.
-fn foot(workspace: &Workspace, open: Area, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let menu = workspace.help_menu().clone();
-    let help = button("rail-help", IconName::Question, menu.is_open(), None, false, cx)
-        .when(!menu.is_open(), |d| d.tooltip(|_, cx| Tooltip::new("Help").build(cx)))
-        // (On the press, as a dropdown's trigger: a press while it's open closes it, rather than
-        // closing on the press and opening again on the release.)
-        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-            window.prevent_default();
-            this.toggle_help_menu(window, cx);
-            cx.stop_propagation();
-        }));
-    div()
-        .relative()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(space::S1_5)
-        .child(help)
-        .children(kuvo_computers(workspace, cx))
-        .child(ContextMenuArea::new("rail-settings-menu", area_button(Area::Settings, open == Area::Settings, None, false, cx), rail_menu(None, workspace.rail_areas(), cx)))
-        .children(crate::help::menu_popover(&menu))
-}
-
-/// Where the pointer is on the rail's computers-from-Kuvo button and its card, and whether the card
-/// is open (after [`CARD_DELAY`] on the button, kept for [`CARD_GRACE`] once it's on neither).
-#[derive(Default)]
-pub struct KuvoCard {
-    on_button: bool,
-    on_card: bool,
-    open: bool,
-    settle: Option<Task<()>>,
-}
-
-impl Workspace {
-    /// The pointer came onto or left the button (`button`) or the card.
-    fn kuvo_card_hovered(&mut self, button: bool, on: bool, cx: &mut Context<Workspace>) {
-        if button {
-            self.kuvo_card.on_button = on;
-        } else {
-            self.kuvo_card.on_card = on;
-        }
-        let card = &self.kuvo_card;
-        let (wait, open) = match (card.on_button || card.on_card, card.open) {
-            (true, false) => (CARD_DELAY, true),
-            (false, true) => (CARD_GRACE, false),
-            _ => {
-                self.kuvo_card.settle = None;
-                return;
-            }
-        };
-        self.kuvo_card.settle = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
-            this.update(cx, |this, cx| {
-                let card = &mut this.kuvo_card;
-                if (card.on_button || card.on_card) == open {
-                    card.open = open;
-                    cx.notify();
-                }
-            })
-            .ok();
-        }));
-    }
-
-    /// Opens its card at once (shots).
-    pub fn open_kuvo_card(&mut self, cx: &mut Context<Workspace>) {
-        self.kuvo_card.open = true;
-        cx.notify();
-    }
-
-    /// The button pressed: Plans while it offers them, else its card, at once.
-    fn kuvo_card_pressed(&mut self, offer: bool, window: &mut Window, cx: &mut Context<Workspace>) {
-        if offer {
-            self.kuvo_card.open = false;
-            self.show_in_computers("plans", window, cx);
-        } else {
-            self.kuvo_card.open = !self.kuvo_card.open;
-            self.kuvo_card.settle = None;
-            cx.notify();
-        }
-    }
-}
-
-/// The button between Help and Settings offering computers from Kuvo, where the box rents them;
-/// it stays once one's rented. Its card opens on hover.
-fn kuvo_computers(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<AnyElement> {
-    let rail = crate::plans::promo::rail(workspace.account().read(cx), workspace.computers_read())?;
-    let open = workspace.kuvo_card.open;
-    let offer = matches!(rail, crate::plans::promo::Rail::Offer { .. });
-    let card = open.then(|| {
-        let (plans, page) = (cx.entity().downgrade(), cx.entity().downgrade());
-        let plans: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
-            plans.update(cx, |workspace, cx| {
-                workspace.kuvo_card.open = false;
-                workspace.show_in_computers("plans", window, cx);
-            })
-            .ok();
-        });
-        let page: Rc<dyn Fn(&str, &mut Window, &mut App)> = Rc::new(move |key, window, cx| {
-            page.update(cx, |workspace, cx| {
-                workspace.kuvo_card.open = false;
-                workspace.show_computer(Some(key), window, cx);
-            })
-            .ok();
-        });
-        let drawn = crate::plans::promo::rail_card(&rail, plans, page, cx);
-        // (Its gap to the button is its own padding, so the pointer crosses no gap onto it. It takes
-        // the pointer itself, as the rings' cards do, and nothing in it does: its hover then covers
-        // all of the card, not only that padding.)
-        let card = div()
-            .id("rail-kuvo-computers-over")
-            .occlude()
-            .pl(space::S2)
-            .on_hover(cx.listener(|this, on: &bool, _, cx| this.kuvo_card_hovered(false, *on, cx)))
-            .child(drawn);
-        Popover::new("rail-kuvo-computers-motion", Placement::beside().align_end().flush(), card)
-    });
-    let button = crate::plans::promo::rail_button(BUTTON, open, cx)
-        .on_hover(cx.listener(|this, on: &bool, _, cx| this.kuvo_card_hovered(true, *on, cx)))
-        .on_click(cx.listener(move |this, _, window, cx| this.kuvo_card_pressed(offer, window, cx)));
-    Some(div().relative().child(button).children(card).into_any_element())
-}
-
-/// The rail's menu, from a right-click on one of its areas: Hide that one, and which show.
-fn rail_menu(area: Option<Area>, areas: Vec<Area>, cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) -> gpui::Entity<Menu> + 'static {
-    let workspace = cx.entity().downgrade();
-    move |_: &mut Window, cx: &mut App| {
-        let appearance = crate::yours::now(cx).appearance;
-        let workspace = workspace.clone();
-        cx.new(|cx| {
-            let show = |area: Area, on: bool| {
-                let workspace = workspace.clone();
-                move |window: &mut Window, cx: &mut App| {
-                    workspace.update(cx, |workspace, cx| workspace.show_in_sidebar(area, on, window, cx)).ok();
-                }
-            };
-            let mut menu = Menu::new(cx).width(px(200.));
-            if let Some(area) = area {
-                menu = menu.entry(MenuEntry::new(format!("Hide {}", area.name())).on_select(show(area, false))).separator();
-            }
-            menu = menu.header("Show in Sidebar");
-            for each in areas.iter().copied() {
-                let on = appearance.shows_area(each.slug());
-                menu = menu.entry(MenuEntry::new(each.name()).checked(on).on_select(show(each, !on)));
-            }
-            menu
-        })
-    }
-}
-
-/// Whether an area's own list is on screen, saying on its rows what the area's dot would say.
-fn says_it_itself(workspace: &Workspace, area: Area, dot: Dot, cx: &App) -> bool {
-    match area {
-        // (A new reply in a folded project has no row: the dot stays, and a press opens it.)
-        Area::Sessions if dot == Dot::New => workspace.hidden_unread(cx).is_none(),
-        Area::Bots => workspace.sidebar_shown(),
-        // (A search, or Archived, lists something else.)
-        Area::Sessions => workspace.sidebar_shown() && !workspace.archived_filter() && workspace.search_is_empty(),
-        _ => false,
-    }
-}
-
-/// An area's dot: amber where something waits on you there, as the box counts it (`kuvo/waiting`);
-/// blue where something new you haven't opened is, as its rows say. None on the area open while its
-/// list says it.
-fn area_dot(workspace: &Workspace, waiting: &Waiting, area: Area, cx: &App) -> Option<Dot> {
-    let (needs_you, new) = match area {
-        Area::Bots => (
-            waiting.bots > 0,
-            workspace.area_view(Area::Bots).is_some_and(|view| {
-                let crate::areas::Reading::Ready(bots) = view.read(cx).bots() else { return false };
-                // (With anything of its at work, its row says that first.)
-                let replied = |now: &BotNow| now.state == BotState::Done && now.working == 0;
-                bots.bots.iter().any(|bot| replied(&bot.now))
-                    || bots.elsewhere.iter().any(|bot| bot.now.as_ref().is_some_and(replied))
-                    || bots.groups.iter().any(|group| group.unread)
-            }),
-        ),
-        Area::Sessions => (
-            waiting.sessions > 0,
-            workspace.listing().has_unread_sessions(),
-        ),
-        Area::Queue => (workspace.queue_badge() > 0, false),
-        _ => (false, false),
-    };
-    if needs_you {
-        Some(Dot::NeedsYou)
-    } else {
-        new.then_some(Dot::New)
-    }
-}
-
-fn area_button(area: Area, selected: bool, dot: Option<Dot>, unconfirmed: bool, cx: &mut Context<Workspace>) -> AnyElement {
-    let (name, keys) = (area.name(), area.keys());
-    let icon = if selected { area.icon_filled() } else { area.icon() };
-    // (A dot on it says what it means beside the area's name: "Bots · Waiting on you".)
-    let said: SharedString = match dot {
-        Some(dot) if unconfirmed => format!("{name} · {} when last checked", dot.words()).into(),
-        Some(dot) => format!("{name} · {}", dot.words()).into(),
-        None => name.into(),
-    };
-    button(SharedString::from(format!("rail-{}", area.slug())), icon, selected, dot, unconfirmed, cx)
-        // (Its id says whether it's open, so a tooltip from before doesn't linger.)
-        .tooltip(move |_, cx| Tooltip::new(said.clone()).shortcut(keys).build(cx))
-        .on_click(cx.listener(move |this, _, window, cx| this.rail_pressed(area, window, cx)))
-        .into_any_element()
-}
-
-/// `unconfirmed`: its dot is as last checked, drawn quieter (found as `{id}-dot-unconfirmed`).
-fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, dot: Option<Dot>, unconfirmed: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let c = &cx.theme().colors;
-    let (hover, selected_bg) = (c.hover, c.selected);
-    let id: SharedString = id.into();
-    let selector = id.to_string();
-    // What shows behind the icon, at rest and under the pointer: the dot's cut is drawn in it.
-    let tile = if selected { c.background.blend(selected_bg) } else { c.background };
-    let tile_hovered = if selected { tile } else { c.background.blend(hover) };
-    let group = SharedString::from(format!("{id}-tile"));
-    div()
-        .id(SharedString::from(format!("{id}-{}", if selected { "open" } else { "shut" })))
-        .debug_selector(move || selector)
-        .group(group.clone())
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(BUTTON)
-        .rounded(radius::NAV)
-        .cursor_pointer()
-        .when(selected, |t| t.bg(selected_bg))
-        .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
-        // The area open: its tile, and its icon filled in.
-        .child(
-            div()
-                .relative()
-                .size(IconSize::Rail.pixels())
-                .child(Icon::new(icon).size(IconSize::Rail).color(if selected { c.text } else { c.icon }))
-                .children(dot.map(|dot| {
-                    let drawn = dot.on_icon(&id, tile, tile_hovered, group, cx);
-                    if !unconfirmed {
-                        return drawn;
-                    }
-                    let selector = format!("{id}-dot-unconfirmed");
-                    div().debug_selector(move || selector).absolute().inset_0().opacity(UPDATING_OPACITY).child(drawn).into_any_element()
-                })),
-        )
-}
-
 // MARK: The rings
 
-/// Where a usage notice opens if its plan is no longer on the rail.
+/// Where a usage notice opens if its plan is no longer among the rings.
 pub(crate) struct Accounts {
     pub computer: String,
     pub account: String,
@@ -381,7 +96,9 @@ pub struct Rings {
     accounts: Option<Vec<Account>>,
     waiting_for_row: Option<(String, Accounts)>,
     rail: Vec<RailItem>,
-    on_rail: bool,
+    /// The pointer is among them.
+    pointed_at: bool,
+    shape: Shape,
     /// Keep the targets still while pointing, even as their readings and pins change.
     drawn_keys: Vec<String>,
     /// The plan picked in an agent's card to show its details (its row's id); none: the one its
@@ -454,7 +171,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { controls: Default::default(), client, live, accounts: None, waiting_for_row: None, rail: Vec::new(), on_rail: false, drawn_keys: Vec::new(), selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pin_task: None, pin_wait: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, words_change_at: None, wording: None, attended: None, attending: None, _waking: None };
+        let mut rings = Rings { controls: Default::default(), client, live, accounts: None, waiting_for_row: None, rail: Vec::new(), pointed_at: false, shape: Shape::Strip, drawn_keys: Vec::new(), selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pin_task: None, pin_wait: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, words_change_at: None, wording: None, attended: None, attending: None, _waking: None };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -798,7 +515,7 @@ impl Rings {
             let members = item.rows.iter().filter_map(|id| find(id)).collect();
             Some(Shown { item: item.clone(), ring, members })
         }).collect();
-        if self.on_rail || self.on_ring.is_some() || self.card.is_some() || self.more {
+        if self.pointed_at || self.on_ring.is_some() || self.card.is_some() || self.more {
             shown.sort_by_key(|ring| self.drawn_keys.iter().position(|key| key == &ring.item.key).unwrap_or(usize::MAX));
         }
         shown
@@ -1038,6 +755,21 @@ impl Rings {
         true
     }
 
+    pub(crate) fn set_shape(&mut self, shape: Shape, cx: &mut Context<Self>) {
+        if self.shape != shape {
+            self.shape = shape;
+            cx.notify();
+        }
+    }
+
+    /// The pointer came among them, or left.
+    pub(crate) fn pointed_at(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.pointed_at = on;
+        if !on {
+            cx.notify();
+        }
+    }
+
     /// Opens a ring's card as if the pointer rested on it (shots).
     pub fn show_card(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.on_ring = Some(ix);
@@ -1046,6 +778,12 @@ impl Rings {
         self.read_pin_receipt(cx);
         self.read_caps(cx);
         cx.notify();
+    }
+
+    /// They're off the screen: so are their card and the pointer.
+    pub(crate) fn gone(&mut self, cx: &mut Context<Self>) {
+        self.on_ring = None;
+        self.close_card(cx);
     }
 
     fn close_card(&mut self, cx: &mut Context<Self>) {
@@ -1077,7 +815,7 @@ impl Render for Rings {
                 self.on_ring = None;
             }
             let ring = state_ring(&state, self.card == Some(0), self.trying.is_some(), cx);
-            return div().flex().flex_col().items_center().gap(space::S2).pb(space::S2).child(ring).into_any_element();
+            return div().flex().items_center().child(ring).into_any_element();
         }
         if self.accounts.is_none() {
             return div().into_any_element();
@@ -1085,10 +823,8 @@ impl Render for Rings {
         let accounts = self.shown();
         self.drawn_keys = accounts.iter().map(|ring| ring.item.key.clone()).collect();
         let now = self.now();
-        // As many as the rail has room for (four at most), the rest behind "+N" (which takes a
-        // ring's room itself), so Help and Settings stay in reach in a short window.
-        let room = ((f32::from(window.viewport_size().height) - RAIL_REST) / RING_ROOM).floor().max(0.) as usize;
-        let most = if accounts.len() <= room.min(MOST_RINGS) { accounts.len() } else { room.saturating_sub(1).min(MOST_RINGS) };
+        // As many as there's room for, the rest behind "+N".
+        let most = self.shape.drawn(accounts.len());
         // A ring gone since (its account left the list, or behind "+N" now) takes its card along,
         // and what the pointer was on: its card's or ring's leaving is never heard once it's gone.
         self.drawn = most;
@@ -1118,8 +854,7 @@ impl Render for Rings {
         let updating = self.agents.as_ref().filter(|_| restarting).map(|state| state.message.clone());
         let state = CardState { controls: &self.controls, selected: self.selected.clone(), plans: self.plans.clone(), reveal: std::mem::take(&mut self.reveal), tallest: self.tallest.clone(), most: kuvo_ui::anchor::most_height(window), pinning: self.pin_wait.as_ref().and_then(PinAsked::pending), pin_wait: self.pin_wait.as_ref(), pointed: self.pointed.clone(), confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone(), refreshing: self.refreshing.is_some() || self.refresh_held || self.box_reading };
         let mut rings: Vec<AnyElement> = accounts.iter().take(most).enumerate().map(|(ix, shown)| ring_button(ix, shown, now, card == Some(ix), updating.clone(), &state, cx)).collect();
-        // Past the rail's room: "+N", opening the rest beside it, laid out as the rail lays them
-        // out; each opens its card as a rail ring does.
+        // Past that: "+N", opening the rest over it; each opens its card as the others do.
         if accounts.len() > most {
             let more = accounts.len() - most;
             let hover = c.hover;
@@ -1148,7 +883,7 @@ impl Render for Rings {
                     .when(!open, |d| d.tooltip(move |_, cx| Tooltip::new(format!("{more} more")).build(cx)))
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.more_hovered(*hovered, cx)))
                     .on_click(cx.listener(|this, _, _, cx| this.show_more(cx)))
-                    .when(open, |d| d.child(more_beside(rest, cx)))
+                    .when(open, |d| d.child(more_above(rest, cx)))
                     .into_any_element(),
             );
         }
@@ -1178,10 +913,9 @@ impl Render for Rings {
         div()
             .debug_selector(move || if restarting { "rings-updating".into() } else { "rings".into() })
             .flex()
-            .flex_col()
+            .when(self.shape == Shape::Strip, |d| d.flex_col())
             .items_center()
-            .gap(space::S1_5)
-            .pb(space::S2)
+            .gap(space::S0_5)
             .children(rings)
             .into_any_element()
     }
@@ -1204,7 +938,7 @@ fn state_ring(state: &Refusal, open: bool, trying: bool, cx: &mut Context<Rings>
         .flex_none()
         .items_center()
         .justify_center()
-        .size(RING + px(6.))
+        .size(PRESSED)
         .rounded(radius::PILL)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
@@ -1214,28 +948,27 @@ fn state_ring(state: &Refusal, open: bool, trying: bool, cx: &mut Context<Rings>
             this.close_card(cx);
             window.dispatch_action(Box::new(ShowUsage), cx);
         }))
-        .when(open, |ring| ring.child(state_card_beside(state, trying, cx)))
+        .when(open, |ring| ring.child(state_card_above(state, trying, cx)))
         .into_any_element()
 }
 
-/// The rings behind "+N": beside it, in a column as the rail has them, each opening its card.
-fn more_beside(rest: Vec<AnyElement>, cx: &mut Context<Rings>) -> impl IntoElement {
-    let column = div().debug_selector(|| "more-rings-popover".into()).flex().flex_col().items_center().gap(space::S2).children(rest);
+/// The rings behind "+N": over it, a few beside each other, each opening its card.
+fn more_above(rest: Vec<AnyElement>, cx: &mut Context<Rings>) -> impl IntoElement {
+    let rings = div().debug_selector(|| "more-rings-popover".into()).flex().flex_wrap().max_w((PRESSED + space::S1) * MOST_RINGS as f32).gap(space::S1).children(rest);
     let content = div()
         .id("more-rings-card")
         .occlude()
-        .pl(space::S2)
+        .pb(space::S2)
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.more_hovered(*hovered, cx)))
         .child({
-            // (A ring's room each, like the rail: not a card's width.)
-            div().popover_surface(cx).child(column)
+            div().popover_surface(cx).child(rings)
         });
-    Popover::new("more-rings-motion", Placement::beside().flush(), content)
+    Popover::new("more-rings-motion", Placement::above().flush(), content)
 }
 
 /// The state ring's card: the box's sentence, and its Try Again where it offers one (busy while
 /// it goes).
-fn state_card_beside(state: &Refusal, trying: bool, cx: &mut Context<Rings>) -> impl IntoElement {
+fn state_card_above(state: &Refusal, trying: bool, cx: &mut Context<Rings>) -> impl IntoElement {
     let c = cx.theme().colors.clone();
     let again = state.action.clone().map(|action| {
         let label = action.label.clone();
@@ -1254,10 +987,10 @@ fn state_card_beside(state: &Refusal, trying: bool, cx: &mut Context<Rings>) -> 
         .id("rings-agents-card")
         .debug_selector(|| "ring-card".into())
         .occlude()
-        .pl(space::S2)
+        .pb(space::S2)
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.card_hovered(*hovered, cx)))
         .child(card_frame(card, cx));
-    Popover::new("rings-agents-card-motion", Placement::beside().flush(), content)
+    Popover::new("rings-agents-card-motion", Placement::above().flush(), content)
 }
 
 /// The colour of a level, as the box says it: never a threshold of this app's.
@@ -1356,7 +1089,7 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
         .flex_none()
         .items_center()
         .justify_center()
-        .size(RING + px(6.))
+        .size(PRESSED)
         .rounded(radius::PILL)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
@@ -1401,16 +1134,16 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
         .on_click(cx.listener(move |this, _, _, cx| {
             if !this.on_card { this.click_ring(ix, cx); }
         }))
-        .when(open, |ring| ring.child(card_beside(shown, now, updating, state, cx)))
+        .when(open, |ring| ring.child(card_above(shown, now, updating, state, cx)))
         .into_any_element()
 }
 
-/// A ring's card: to its right, top-aligned with it (by the rule in `kuvo_ui::anchor`), over
+/// A ring's card: above it (by the rule in `kuvo_ui::anchor`), over
 /// everything else and taking the pointer's clicks itself, so what's under it isn't reached and the
-/// rings below stay in view. It starts where the ring ends (its gap is padding it takes the pointer
+/// rings beside it stay in view. It starts where the ring ends (its gap is padding it takes the pointer
 /// on), so the pointer moves onto it without closing it. Nothing done in it changes its height
 /// (#5916), so it's placed once, on its first frame, and stays there while it's open.
-fn card_beside(shown: &Shown, now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> impl IntoElement {
+fn card_above(shown: &Shown, now: f64, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> impl IntoElement {
     let framed = ledger_frame(limits_card(shown, now, updating, state, cx), cx).flex().flex_col().max_h(state.most);
     // (Never shorter than it's been while open: measured as it's drawn, kept until it closes;
     // but never taller than a window made shorter since.)
@@ -1442,11 +1175,11 @@ fn card_beside(shown: &Shown, now: f64, updating: Option<String>, state: &CardSt
             }
         }))
         .occlude()
-        .pl(space::S2)
+        .pb(space::S2)
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.card_hovered(*hovered, cx)))
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(framed);
-    Popover::new(SharedString::from(format!("ring-card-motion-{key}")), Placement::beside().flush(), content)
+    Popover::new(SharedString::from(format!("ring-card-motion-{key}")), Placement::above().flush(), content)
 }
 
 /// How a ring's arcs are named in tests: the account's service and label.

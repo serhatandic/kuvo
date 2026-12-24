@@ -81,7 +81,7 @@ fn wait(cx: &mut VisualTestContext, how_long: Duration) {
 
 /// Settings › This Mac, open.
 fn this_mac(cx: &mut VisualTestContext) {
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "settings-computer-here");
     click(cx, "settings-tab-overview");
 }
@@ -91,7 +91,7 @@ fn nothing_is_brought_up_over_the_main_window(cx: &mut TestAppContext) {
     // A Mac's own Kuvo whose helper says neither is allowed, past its first run: the window opens
     // on its sessions, with nothing over them and System Settings never opened.
     let (workspace, cx) = open(cx, nothing_allowed());
-    assert!(shown(cx, "rail-settings"));
+    assert!(shown(cx, "column-settings"));
     assert!(!shown(cx, "permissions-step") && !shown(cx, "permission-screenRecording-open"));
     assert!(heads_up(&workspace, cx).read_with(cx, |heads_up, _| heads_up.asks()), "the box still says they're not allowed");
     assert_eq!(cx.opened_url(), None);

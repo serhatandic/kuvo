@@ -304,7 +304,7 @@ impl BoxClient {
     /// The setup's sessions, read once (a stand-in's: its events route answers its state and ends).
     #[cfg(feature = "stand-in")]
     pub fn merged_sessions_at_once(&self) -> Result<Line> {
-        let response = self.transport.send(&Request::get(sessions::MERGED_SESSIONS_ROUTE))?;
+        let response = self.transport.send(&Request::get(&sessions::merged_route(self.advertised(sessions::BY_BOTS))))?;
         let line: Line = decode(&response)?;
         line.check_start(self.advertised(sessions::LIST_START))
     }
@@ -492,6 +492,11 @@ impl BoxClient {
     /// more" is, and again with the same cursor as the list changes.
     pub fn session_page(&self, project: &str, cursor: &str) -> Result<sessions::Page> {
         self.get(&sessions::page_route(project, cursor))
+    }
+
+    /// The sessions bots started in `project` (or Chats), in their order, as far as `cursor` shows.
+    pub fn sessions_by_bots(&self, project: &str, cursor: Option<&str>) -> Result<sessions::Page> {
+        self.get(&sessions::by_bots_route(project, cursor))
     }
 
     // MARK: A conversation

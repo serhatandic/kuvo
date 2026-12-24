@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 
 use super::editors::{self, Editor};
 use super::{Change, SendWith, Store, TextSize, Theme, Yours};
-use crate::area::Area;
 
 const THEME: &str = "theme";
 const THEMES: [(&str, &str, Side); 2] = [("theme-light", "Theme when light", Side::Light), ("theme-dark", "Theme when dark", Side::Dark)];
@@ -19,7 +18,7 @@ const TEXT_SIZE: &str = "text-size";
 const SEND_WITH: &str = "send-with";
 const EDITOR: &str = "editor";
 const NO_EDITOR: &str = "default";
-const SHOWS: &str = "shows-";
+
 const NOTIFIES: [(&str, &str, NoticeKind); 3] = [
     ("notify-finished", "A session finishes", NoticeKind::Finished),
     ("notify-needs-you", "A session needs you", NoticeKind::NeedsYou),
@@ -49,7 +48,6 @@ pub fn page(yours: &Yours, editors: &[Editor]) -> Value {
         choice(row, title, json!(look.picks().theme_for(side).id), kuvo_ui::theme::of_appearance(side).map(|theme| (json!(theme.id), theme.name.to_owned())))
     }));
     general.push(choice(TEXT_SIZE, "Text size", id(look.text_size), TextSize::ALL.map(|size| (id(size), size.ui().label().to_owned()))));
-    general.extend(Area::HIDEABLE.map(|area| switch(&format!("{SHOWS}{}", area.slug()), &format!("Sidebar shows › {}", area.name()), look.shows_area(area.slug()))));
     general.push(choice(SEND_WITH, "Send with", id(yours.general.send_with), SendWith::ALL.map(|key| (id(key), key.title().to_owned()))));
     let picked = yours.general.editor.as_deref().filter(|picked| editors.iter().any(|editor| editor.id == *picked));
     let offered = std::iter::once((json!(NO_EDITOR), "Default text editor".to_owned())).chain(editors.iter().map(|editor| (json!(editor.id), editor.name.clone())));
@@ -68,10 +66,6 @@ fn change_of(Wished { row, value }: &Wished, editors: &[Editor]) -> Option<Chang
     }
     if let Some((_, _, kind)) = NOTIFIES.iter().find(|(each, ..)| each == row) {
         return Some(Change::Notify(*kind, on?));
-    }
-    if let Some(slug) = row.strip_prefix(SHOWS) {
-        let area = Area::HIDEABLE.into_iter().find(|area| area.slug() == slug)?;
-        return Some(Change::ShowInSidebar(area.slug().to_owned(), on?));
     }
     Some(match row.as_str() {
         THEME => Change::Theme(Theme::ALL.into_iter().find(|each| id(each) == *value)?),

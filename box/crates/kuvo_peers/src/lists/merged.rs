@@ -186,7 +186,7 @@ impl MergedList {
             return Next::Unlisted;
         };
         if self.listed != Beside::All {
-            list_under(&made.leads, &made.line.sessions, &mut made.line.projects, &mut made.line.chats, self.listed);
+            list_under(&made.leads, &made.line.sessions, &mut made.line.projects, &mut made.line.chats, &mut made.line.unread_sessions, self.listed);
         }
         if self.listed == Beside::BotsApart && view.local.list.is_some() {
             let order = local_order(&made.line.projects);
@@ -267,7 +267,7 @@ impl Kept {
         // (Sessions whose sub-sessions may have changed with these rows.)
         let mut touched = BTreeSet::new();
         for (id, row) in changed {
-            let mut facts = named_session(row.facts.clone());
+            let mut facts = named_session(row.facts.clone(), row.agent());
             facts.computer = Some(self.from.local.clone());
             let was = line.sessions.get(id);
             facts.sub_sessions = was.and_then(|was| was.sub_sessions.clone());
@@ -366,8 +366,11 @@ impl Kept {
             cut_list(ids.iter().filter_map(|id| line.sessions.get_key_value(id)), FIRST_SHOWN)
         };
         let (mut chats, pinned) = (Some(cut(&self.chats)), cut(&self.pinned));
+        let mut unread = Some(unread.into_iter().map(|target| GetKuvoSessionsListStatus200UnreadSessionsItem {
+            session: target.session, root: target.root, project: target.project, unread: target.unread.into(), by_bot: None,
+        }).collect());
         if self.listed != Beside::All {
-            list_under(&self.made.leads, &line.sessions, &mut projects, &mut chats, self.listed);
+            list_under(&self.made.leads, &line.sessions, &mut projects, &mut chats, &mut unread, self.listed);
         }
         let project_order = local_order(&projects);
         let mut pull_reasons = BTreeMap::new();
@@ -376,9 +379,7 @@ impl Kept {
         }
         pull_reasons.extend(self.made.peers.pull_reasons.iter().map(|(id, reason)| (id.clone(), reason.clone())));
         let whole = SidebarLine {
-            unread_sessions: Some(unread.into_iter().map(|target| GetKuvoSessionsListStatus200UnreadSessionsItem {
-                session: target.session, root: target.root, project: target.project, unread: target.unread.into(),
-            }).collect()),
+            unread_sessions: unread,
             chats,
             pinned: Some(pinned),
             at: format!("{}.{}", list.epoch, list.seq),

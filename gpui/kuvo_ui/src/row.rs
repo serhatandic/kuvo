@@ -59,6 +59,9 @@ pub struct NavRow {
     tight_end: bool,
     popover: bool,
     fold: Option<Fold>,
+    said: Option<SharedString>,
+    unfolded: Option<bool>,
+    strong: bool,
 }
 
 /// The arrow that folds what's under a row, in its leading mark's place ([`NavRow::fold`]).
@@ -93,6 +96,9 @@ impl NavRow {
             tight_end: false,
             popover: false,
             fold: None,
+            said: None,
+            unfolded: None,
+            strong: false,
         }
     }
 
@@ -103,6 +109,25 @@ impl NavRow {
     /// mark rests.
     pub fn fold(mut self, open: bool, label: impl Into<SharedString>, tooltip: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.fold = Some(Fold { open, label: label.into(), tooltip: tooltip.into(), on_click: Rc::new(on_click) });
+        self
+    }
+
+    /// What a screen reader says after the row's label: what its marks, its time or its second line
+    /// say to the eye ("Waiting on you, 5m").
+    pub fn said(mut self, said: impl Into<SharedString>) -> Self {
+        self.said = Some(said.into()).filter(|said: &SharedString| !said.is_empty());
+        self
+    }
+
+    /// The row folds what's under it: whether that shows now, for a screen reader.
+    pub fn unfolded(mut self, unfolded: bool) -> Self {
+        self.unfolded = Some(unfolded);
+        self
+    }
+
+    /// The label a step heavier: what the rows under it belong to (a folder).
+    pub fn strong(mut self) -> Self {
+        self.strong = true;
         self
     }
 
@@ -181,7 +206,8 @@ impl NavRow {
         self
     }
 
-    /// Nests the row under the one above it, one step per level.
+    /// Nests the row under the one above it: its mark begins under that one's label, and each level
+    /// further in goes one step on. Its wash stays as wide as the list.
     pub fn indent(mut self, level: usize) -> Self {
         self.indent = level;
         self
@@ -208,6 +234,14 @@ impl NavRow {
     pub fn surface(mut self, bg: Hsla) -> Self {
         self.surface = Some(bg);
         self
+    }
+}
+
+/// How far in a row nested `level` deep begins.
+fn nested_by(level: usize) -> Pixels {
+    match level {
+        0 => px(0.),
+        level => IconSize::Nav.pixels() + space::S2 + space::S4 * (level - 1) as f32,
     }
 }
 
@@ -261,9 +295,17 @@ impl RenderOnce for NavRow {
         let side = if self.popover { crate::popover::bordered_row_side() } else { space::S2 };
         let mark = self.popover.then(|| format!("{}-mark", self.id));
         let fold_id = SharedString::from(format!("{}-fold", self.id));
+        let said: SharedString = match &self.said {
+            Some(said) => format!("{}, {said}", self.label).into(),
+            None => self.label.clone(),
+        };
         let mut row = div()
             .id(self.id)
             .group(group.clone())
+            .role(gpui::Role::Button)
+            .aria_label(said)
+            .aria_selected(self.selected)
+            .when_some(self.unfolded, |r, unfolded| r.aria_expanded(unfolded))
             .w_full()
             .min_w_0()
             .overflow_hidden()
@@ -272,12 +314,13 @@ impl RenderOnce for NavRow {
             .gap(space::S2)
             .when(self.detail.is_none(), |r| r.h(NAV_ROW_HEIGHT))
             .when(self.detail.is_some(), |r| r.items_start().py(space::S1_5))
-            .pl(side + space::S4 * self.indent as f32)
+            .pl(side + nested_by(self.indent))
             .pr(if self.tight_end { space::S1 } else { side })
             .rounded(radius::NAV)
             .border_1()
             .border_color(gpui::transparent_black())
             .text_role(TextRole::RowLabel)
+            .when(self.strong, |r| r.medium())
             .text_color(text)
             .when(lift_hover, |r| r.group_hover(group.clone(), move |s| s.text_color(hover_text)))
             .when(self.selected, |r| r.bg(selected_bg));

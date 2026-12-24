@@ -337,6 +337,14 @@ impl Groups {
         }
     }
 
+    /// Its bots are done talking.
+    pub fn rests(&mut self, group: &str) {
+        let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) else { return };
+        chat.speaking = None;
+        chat.discussing = false;
+        chat.activity.clear();
+    }
+
     /// `bot` has the floor in `group`, its message waiting behind something of its own, or on its
     /// conversation you stopped (`stopped`).
     pub fn busy(&mut self, group: &str, bot: &str, stopped: bool) {

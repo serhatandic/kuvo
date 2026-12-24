@@ -1,1 +1,1 @@
-{"list":{"object":{"session":"string","root":"string","project?":"string","unread":"number"}}}
+{"list":{"object":{"session":"string","root":"string","project?":"string","unread":"number","byBot?":"bool"}}}

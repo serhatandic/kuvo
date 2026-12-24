@@ -3,7 +3,7 @@
 //! Plans with nothing picked, signing in only then, the wait while checkout is open, a declined
 //! card, Settings › Account, and a sandbox's page with its plan. Clicks go through the window.
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::computers::{ComputersView, Shown};
 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
@@ -25,9 +25,11 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, Entit
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     // (Tall enough for all of Plans: its cards and only the licence under them.)
     cx.simulate_resize(size(px(1280.), px(1400.)));
-    workspace.update_in(cx, |workspace, _, cx| {
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
+        // (As the app opens it: the keyboard is in the window.)
+        window.focus(&workspace.focus_handle(cx), cx);
     });
     cx.run_until_parked();
     let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned())).expect("Computers' page");
@@ -45,7 +47,7 @@ fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
 /// Settings, where your computers are (its rail pressed again would fold its sidebar).
 fn to_settings(cx: &mut VisualTestContext) {
     if !shown(cx, "settings-add-machine") {
-        click(cx, "rail-settings");
+        click(cx, "column-settings");
     }
 }
 
@@ -80,7 +82,7 @@ fn renting_a_sandbox_signs_in_only_when_buying_and_waits_for_checkout(cx: &mut T
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud::signed_out());
     let (workspace, page, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "promo-card-plans");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
     assert!(shown(cx, "plans-page") && shown(cx, "plans-headline") && shown(cx, "plans-sizes"));
@@ -334,7 +336,7 @@ fn a_sandbox_is_one_of_your_computers_with_its_plan(cx: &mut TestAppContext) {
     let (workspace, page, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
     cx.run_until_parked();
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert!(!shown(cx, "promo-card"), "no offer once a sandbox is rented");
     to_settings(cx);
     assert!(shown(cx, "settings-computer-key_sb_ci-runner") && shown(cx, "settings-computer-sandbox:sb_scratch"));
@@ -508,7 +510,7 @@ fn while_sales_are_paused_nothing_can_be_bought_and_the_waitlist_still_works(cx:
     stand_in.cloud(cloud);
     let (workspace, page, cx) = open(cx, stand_in.clone());
     // (Nothing to rent: the sidebar doesn't offer it.)
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert!(!shown(cx, "promo-card"));
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
@@ -961,153 +963,39 @@ fn the_offer_at_the_sidebars_foot_is_closed_for_good(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud::signed_out());
     let (_workspace, _page, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert!(shown(cx, "promo-card"));
     click(cx, "promo-card-close");
     assert!(!shown(cx, "promo-card"));
     assert!(cx.update(|_, cx| kuvo::yours::now(cx).offer_closed), "kept in your settings");
-    click(cx, "rail-queue");
+    click(cx, "column-queue");
     assert!(!shown(cx, "promo-card"));
 }
 
-/// The rail's cloud, between Help and Settings, offers Plans while nothing's rented (pressed, it
-/// opens them), and stays once something is: its card then lists yours, each opening its page,
-/// with Add Another. While sales are paused and nothing's rented, it isn't there.
+/// The ⋯ menu's Computers from Kuvo opens Plans.
 #[gpui::test]
-fn the_rails_cloud_offers_plans_then_lists_your_computers_from_kuvo(cx: &mut TestAppContext) {
+fn the_more_menu_opens_plans(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud::signed_out());
     let (_workspace, page, cx) = open(cx, stand_in.clone());
-    assert!(shown(cx, "rail-kuvo-computers") && !shown(cx, "rail-kuvo-computers-card"));
-    click(cx, "rail-kuvo-computers");
+    click(cx, "column-more");
+    click(cx, "menu-item-Computers from Kuvo");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
 }
 
-/// Lets a card's motion in finish, frame by frame.
-fn settle_motion(cx: &mut VisualTestContext) {
-    for _ in 0..12 {
-        cx.executor().advance_clock(std::time::Duration::from_micros(16_667));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-    }
-}
-
-/// Moves the pointer from `from` to `to` in small steps, as a hand does, a few milliseconds apart.
-fn glide(cx: &mut VisualTestContext, from: gpui::Point<Pixels>, to: gpui::Point<Pixels>) {
-    const STEPS: usize = 12;
-    for step in 1..=STEPS {
-        let t = step as f32 / STEPS as f32;
-        let at = gpui::point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
-        cx.simulate_mouse_move(at, None, Modifiers::default());
-        cx.executor().advance_clock(std::time::Duration::from_millis(15));
-        cx.run_until_parked();
-    }
-}
-
-/// Rests on the cloud until its card opens, then moves straight right onto the card and on to
-/// `target` in it, as a hand does; past the moment a card left would take to close, it's still
-/// open, with the pointer on `target`.
-fn onto_the_card(cx: &mut VisualTestContext, target: &str, on: &str) -> Bounds<Pixels> {
-    let button = bounds(cx, "rail-kuvo-computers").expect("the cloud");
-    cx.simulate_mouse_move(button.center(), None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
-    cx.run_until_parked();
-    settle_motion(cx);
-    let card = bounds(cx, "rail-kuvo-computers-card").unwrap_or_else(|| panic!("its card opens on hover ({on})"));
-    let target = bounds(cx, target).unwrap_or_else(|| panic!("{target} in its card ({on})"));
-    // (Level with the button, over the card's own padding and into it; then to the target.)
-    let inside = gpui::point(card.left() + px(24.), button.center().y.clamp(card.top() + px(4.), card.bottom() - px(4.)));
-    glide(cx, button.center(), inside);
-    glide(cx, inside, target.center());
-    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 2);
-    cx.run_until_parked();
-    assert!(shown(cx, "rail-kuvo-computers-card"), "the card stays with the pointer on it ({on})");
-    target
-}
-
-/// Off both the cloud and its card, the card closes.
-fn off_both(cx: &mut VisualTestContext, on: &str) {
-    cx.simulate_mouse_move(gpui::point(px(900.), px(300.)), None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_GRACE);
-    cx.run_until_parked();
-    assert!(!shown(cx, "rail-kuvo-computers-card"), "off both, it closes ({on})");
-}
-
-/// The cloud's card, opened on hover, stays as the pointer goes from the button straight onto it
-/// and on to See Plans, whatever page is beside the rail, and See Plans is pressed there; off
-/// both, it closes.
-#[gpui::test]
-fn the_rails_cloud_card_stays_as_the_pointer_moves_onto_it(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.cloud(Cloud::signed_out());
-    let (_workspace, page, cx) = open(cx, stand_in);
-    for area in ["rail-bots", "rail-sessions", "rail-settings"] {
-        click(cx, area);
-        onto_the_card(cx, "rail-kuvo-computers-plans", area);
-        off_both(cx, area);
-    }
-    let plans = onto_the_card(cx, "rail-kuvo-computers-plans", "to press See Plans");
-    cx.simulate_click(plans.center(), Modifiers::default());
-    cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None), "See Plans, pressed on the card");
-    assert!(!shown(cx, "rail-kuvo-computers-card"), "it closes as Plans open");
-}
-
-/// With computers rented, the pointer reaches each row of the cloud's card and Add Another.
-#[gpui::test]
-fn the_rails_cloud_card_stays_on_the_way_to_your_computers(cx: &mut TestAppContext) {
-    let rented = StandIn::at(Replies::Never, NOW);
-    rented.cloud(Cloud::signed_in(three(), Licence::Included));
-    let (workspace, page, cx) = open(cx, rented);
-    workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
-    cx.run_until_parked();
-    click(cx, "rail-bots");
-    onto_the_card(cx, "rail-kuvo-computers-add", "Add Another");
-    off_both(cx, "Add Another");
-    let row = onto_the_card(cx, "rail-kuvo-rented-key_sb_ci-runner", "a rented one");
-    // The row's hover fill should reach as close to the edge as a menu entry.
-    let frame = bounds(cx, "rail-kuvo-computers-frame").unwrap();
-    let title = bounds(cx, "rail-kuvo-computers-title").unwrap();
-    let edge = px(1.) + kuvo_ui::popover::CARD_INSET;
-    assert_eq!(row.left() - frame.left(), edge, "a rented computer gets just one frame inset");
-    assert_eq!(frame.right() - row.right(), edge);
-    assert_eq!(title.left() - row.left(), kuvo_ui::popover::ROW_SIDE);
-    assert_eq!(title.left(), bounds(cx, "rail-kuvo-rented-key_sb_ci-runner-mark").unwrap().left());
-    cx.simulate_click(row.center(), Modifiers::default());
-    cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_sb_ci-runner".into()));
-}
-
-#[gpui::test]
-fn the_rails_cloud_stays_once_something_is_rented_and_lists_it(cx: &mut TestAppContext) {
-    let rented = StandIn::at(Replies::Never, NOW);
-    rented.cloud(Cloud::signed_in(three(), Licence::Included));
-    let (workspace, page, cx) = open(cx, rented);
-    workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
-    cx.run_until_parked();
-    click(cx, "rail-kuvo-computers");
-    assert!(shown(cx, "rail-kuvo-computers-card"), "its card");
-    assert!(shown(cx, "rail-kuvo-rented-key_sb_ci-runner"), "the rented one");
-    assert!(shown(cx, "rail-kuvo-computers-add"), "Add Another");
-    click(cx, "rail-kuvo-rented-key_sb_ci-runner");
-    assert!(!shown(cx, "rail-kuvo-computers-card"));
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_sb_ci-runner".into()));
-}
-
-/// The rail's cloud stays as the way into Plans while sales are paused: Plans says what's coming
+/// The ⋯ menu stays the way into Plans while sales are paused: Plans says what's coming
 /// and lets you join the waitlist. The sidebar's offer card still waits for sales to open.
 #[gpui::test]
-fn the_rails_cloud_offers_plans_while_sales_are_paused(cx: &mut TestAppContext) {
+fn the_more_menu_opens_plans_while_sales_are_paused(cx: &mut TestAppContext) {
     let paused = StandIn::at(Replies::Never, NOW);
     let mut cloud = Cloud::signed_out();
     cloud.paused = true;
     paused.cloud(cloud);
     let (_workspace, page, cx) = open(cx, paused);
-    click(cx, "rail-bots");
-    assert!(shown(cx, "rail-kuvo-computers"), "the promotion stays");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert!(!shown(cx, "promo-card"), "the sidebar's offer card waits for sales");
-    click(cx, "rail-kuvo-computers");
+    click(cx, "column-more");
+    click(cx, "menu-item-Computers from Kuvo");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
     assert!(shown(cx, "plans-page") && shown(cx, "plans-not-on-sale"));
 }

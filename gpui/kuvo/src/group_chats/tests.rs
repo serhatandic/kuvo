@@ -208,7 +208,8 @@ fn open(cx: &mut TestAppContext, host: impl Transport + 'static, appearance: App
         w.read_at_once(cx);
     });
     cx.run_until_parked();
-    click(cx, "rail-bots");
+    workspace.update_in(cx, |w, window, cx| w.show_area(crate::area::Area::Bots, window, cx));
+    cx.run_until_parked();
     (workspace, cx)
 }
 fn click(cx: &mut VisualTestContext, id: &'static str) {

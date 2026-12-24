@@ -674,7 +674,7 @@ fn plus_opens_the_new_tab_page_a_tile_takes_its_place_and_closing_the_last_tab_l
 fn in_a_narrow_window_the_panel_slides_over_the_conversation_and_a_click_beside_it_closes_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.simulate_resize(size(px(860.), px(760.)));
+    cx.simulate_resize(size(px(740.), px(760.)));
     cx.simulate_keystrokes("cmd-alt-i");
     cx.run_until_parked();
     let sheet = bounds(cx, "panel-sheet").expect("over the conversation");
@@ -683,7 +683,7 @@ fn in_a_narrow_window_the_panel_slides_over_the_conversation_and_a_click_beside_
     assert!(content.right() > sheet.left(), "the conversation keeps its width under it");
     assert!(bounds(cx, "change-Staged:src/components/SignupForm.tsx").is_some());
 
-    let beside = point(content.left() + px(40.), content.center().y);
+    let beside = point(sheet.left() - px(40.), content.center().y);
     cx.simulate_click(beside, Modifiers::default());
     cx.run_until_parked();
     assert!(!workspace.read_with(cx, |workspace, _| workspace.is_panel_open()));

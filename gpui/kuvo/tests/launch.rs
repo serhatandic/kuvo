@@ -378,7 +378,7 @@ fn an_earlier_kuvo_code_s_sessions_are_moved_and_the_app_opens(cx: &mut TestAppC
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(opened(&launch, cx));
-    assert!(shown(cx, "rail-settings") && !shown(cx, "first-run"));
+    assert!(shown(cx, "column-settings") && !shown(cx, "first-run"));
 }
 
 #[gpui::test]
@@ -533,7 +533,7 @@ fn a_box_an_earlier_build_still_runs_is_used_while_it_cant_be_moved(cx: &mut Tes
     let (launch, cx) = open(cx, installer, &here);
     assert_eq!(verbs(&bundle), ["status", "move"]);
     assert!(opened(&launch, cx));
-    assert!(shown(cx, "rail-settings") && !shown(cx, "launch"));
+    assert!(shown(cx, "column-settings") && !shown(cx, "launch"));
 }
 
 #[gpui::test]
@@ -550,7 +550,7 @@ fn a_mac_whose_kuvo_is_here_opens_with_no_card(cx: &mut TestAppContext) {
     assert!(handed_release(&box_here, &carried_release));
     assert_eq!(here.asked(), 1);
     assert!(opened(&launch, cx));
-    assert!(shown(cx, "rail-settings") && !shown(cx, "first-run-card"));
+    assert!(shown(cx, "column-settings") && !shown(cx, "first-run-card"));
 }
 
 #[gpui::test]
@@ -634,7 +634,7 @@ fn a_build_that_isnt_the_app_in_its_bundle_only_attaches(cx: &mut TestAppContext
     here.answers(&box_here);
     click(cx, "launch-again");
     assert!(opened(&launch, cx));
-    assert!(shown(cx, "rail-settings"));
+    assert!(shown(cx, "column-settings"));
     // (And offers it nothing: it carries no release.)
     assert!(box_here.seen_at("POST", "kuvo/box/update").is_empty());
 }
@@ -679,7 +679,7 @@ fn after_a_move_what_macos_must_allow_kuvo_helper_is_asked_before_the_app_opens(
     click(cx, "launch-not-now");
     assert_eq!(moved.seen_at("POST", "kuvo/box/permissions").len(), 3);
     assert!(opened(&launch, cx));
-    assert!(shown(cx, "rail-settings") && !shown(cx, "permissions-step"));
+    assert!(shown(cx, "column-settings") && !shown(cx, "permissions-step"));
 }
 
 const ATTACHES: &str = r#"{"verdict":"ours","verb":null,"status":{}}"#;

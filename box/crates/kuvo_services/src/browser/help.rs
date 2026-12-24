@@ -156,9 +156,17 @@ fn map_paths(question: &str, platform: Option<&str>) -> Vec<Value> {
             .then(ea.path.cmp(&eb.path))
     });
     let mut seen = BTreeSet::new();
-    candidates
+    candidates.retain(|(_, _, entry)| seen.insert((&entry.path, &entry.platforms)));
+    // (Two ways to the same thing say enough: a third comes after what else was found.)
+    let mut ways = std::collections::BTreeMap::new();
+    let (first, more): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|(_, _, entry)| {
+        let ways = ways.entry(entry.path.last()).or_insert(0);
+        *ways += 1;
+        *ways <= 2
+    });
+    first
         .into_iter()
-        .filter(|(_, _, entry)| seen.insert((&entry.path, &entry.platforms)))
+        .chain(more)
         .take(12)
         .map(|(_, _, entry)| json!({"steps":entry.path,"kind":entry.kind,"platforms":entry.platforms}))
         .collect()

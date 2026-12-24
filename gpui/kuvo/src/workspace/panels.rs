@@ -77,7 +77,7 @@ impl Workspace {
     /// Whether the side panel goes beside what's in view: a conversation in Sessions (or the
     /// landing view), or a bot or group conversation in Bots.
     pub fn panel_here(&self, cx: &App) -> bool {
-        self.area == Area::Sessions || self.bot_chat().is_some() || self.panel_group(cx).is_some()
+        self.area == Area::Sessions && self.sessions_page().is_none() || self.bot_chat().is_some() || self.panel_group(cx).is_some()
     }
 
     /// Whether the window has another card over it, as it's drawn.
@@ -87,7 +87,7 @@ impl Workspace {
 
     /// Where what's in view has a composer: how tall the bar of its own over the conversation is (a group chat's).
     pub(super) fn bar_over_conversation(&self, cx: &App) -> Option<Pixels> {
-        if self.area == Area::Sessions || self.bot_chat().is_some() {
+        if self.area == Area::Sessions && self.sessions_page().is_none() || self.bot_chat().is_some() {
             return Some(px(0.));
         }
         self.panel_group(cx).map(|_| crate::groups::STRIP)
@@ -135,7 +135,7 @@ impl Workspace {
     /// The Activity of the conversation the column goes beside: a bot's in Bots, the open one in
     /// Sessions (none: no conversation, or one not started yet).
     fn activity_bars(&self, cx: &App) -> Option<Entity<crate::work_bars::WorkBars>> {
-        (self.panel_here(cx) && !self.client.gate().is_held() && self.sidebar_available(cx) && self.panel_session().is_some())
+        (self.panel_here(cx) && !self.client.gate().is_held() && self.sidebar_available() && self.panel_session().is_some())
             .then(|| self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation()))
             .flatten()
             .map(|view| view.read(cx).bars().clone())
@@ -178,28 +178,28 @@ impl Workspace {
     /// Every width the window's layout is made from, worked out together for a window `wide`.
     pub(super) fn layout_widths(&self, wide: Pixels, cx: &App) -> LayoutWidths {
         let activity_narrow = if self.activity.is_some() { crate::work_bars::COLUMN_NARROWEST } else { px(0.) };
-        let shows_sidebar = self.sidebar_here(cx) && self.sidebar_shown();
+        let shows_sidebar = self.sidebar_available() && self.sidebar_shown();
         let panel_shown = self.panel_shown(cx);
         let docks_sidebar = if shows_sidebar {
-            self.sidebar_width_within(wide - panel::NARROWEST - CARD_EDGE - activity_narrow, cx)
+            self.sidebar_width_within(wide - panel::NARROWEST - activity_narrow, cx)
         } else {
             px(0.)
         };
-        let docks = wide - rail::WIDTH - CARD_EDGE - docks_sidebar - panel::CONVERSATION_NARROWEST - activity_narrow - CARD_EDGE >= panel::NARROWEST;
+        let docks = wide - docks_sidebar - panel::CONVERSATION_NARROWEST - activity_narrow >= panel::NARROWEST;
         let sidebar_viewport = if panel_shown && docks {
-            wide - panel::NARROWEST - CARD_EDGE - activity_narrow
+            wide - panel::NARROWEST - activity_narrow
         } else {
             wide - activity_narrow
         };
         let sidebar = shows_sidebar.then(|| self.sidebar_width_within(sidebar_viewport, cx));
         let sidebar_width = sidebar.unwrap_or(px(0.));
         let activity = self.activity.is_some().then(|| {
-            let panel = if panel_shown && docks { panel::NARROWEST + CARD_EDGE } else { px(0.) };
-            let room = wide - rail::WIDTH - CARD_EDGE - sidebar_width - panel::CONVERSATION_NARROWEST - panel;
+            let panel = if panel_shown && docks { panel::NARROWEST } else { px(0.) };
+            let room = wide - sidebar_width - panel::CONVERSATION_NARROWEST - panel;
             room.clamp(crate::work_bars::COLUMN_SMALLEST, crate::work_bars::COLUMN_WIDTH)
         });
         let widest_panel = {
-            let room = wide - rail::WIDTH - CARD_EDGE - sidebar_width - panel::CONVERSATION_NARROWEST - activity.unwrap_or(px(0.)) - CARD_EDGE;
+            let room = wide - sidebar_width - panel::CONVERSATION_NARROWEST - activity.unwrap_or(px(0.));
             // Keep the conversation and left sidebar at their minimums. At the smallest
             // window sizes the right panel can render below its usual minimum.
             room.clamp(px(0.), panel::WIDEST)
@@ -334,8 +334,7 @@ impl Workspace {
     pub(super) fn panel_sheet(&self, viewport: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (scrim, sheet_edge) = (cx.theme().colors.scrim, cx.theme().colors.border);
-        let room = viewport - rail::WIDTH - CARD_EDGE;
-        let width = self.panel_width.min(room - px(48.)).max(px(0.));
+        let width = self.panel_width.min(viewport - px(48.)).max(px(0.));
         div()
             .absolute()
             .inset_0()
@@ -430,33 +429,24 @@ impl Workspace {
             || sidebar::preferred_width(crate::yours::sidebar_width(cx)),
             |drag| drag.width,
         );
-        sidebar::visible_width(sidebar::fit_width(preferred, room, self.can_show_bot_strip()))
+        sidebar::visible_width(sidebar::fit_width(preferred, room, self.can_be_narrow()))
     }
 
-    pub(super) fn sidebar_available(&self, cx: &App) -> bool {
-        // (A computer that can't be reached keeps its sidebar, its rows as last read; one held
-        // has nothing to list, but in Settings.)
+    /// Whether the window has its column to show or hide: not while it's still setting up or waiting on
+    /// its computer. (One whose Kuvo is too old for this app has an empty list there, and the way to
+    /// everything else.)
+    pub fn sidebar_available(&self) -> bool {
         self.first_run().is_none() && !self.awaits_box()
-            && (self.area == Area::Settings || self.blocked(cx).is_none_or(|blocked| blocked.kind != "held"))
-    }
-
-    /// Whether the page shown has a sidebar to show or hide (Insights and the Marketplace have none; nor has a window
-    /// still setting up or waiting on its computer): the title bar's toggle is only there then.
-    pub fn sidebar_here(&self, cx: &App) -> bool {
-        !matches!(self.area, Area::Insights | Area::Marketplace) && self.sidebar_available(cx)
     }
 
     pub(super) fn panel_shown(&self, cx: &App) -> bool {
         self.panel_here(cx) && self.panel_open && !self.client.gate().is_held()
-            && self.sidebar_available(cx)
+            && self.sidebar_available()
     }
 
-    pub(super) fn compact_sidebar_visible(&self, viewport: Pixels, cx: &App) -> bool {
-        self.layout_widths(viewport, cx).compact
-    }
-
-    pub(super) fn can_show_bot_strip(&self) -> bool {
-        self.area == Area::Bots || (self.area == Area::Sessions && self.session_with_bot_strip)
+    /// Whether the column can be dragged down to a strip of faces: Settings' list can't.
+    pub(super) fn can_be_narrow(&self) -> bool {
+        !self.settings_in_column()
     }
 
     pub(super) fn end_sidebar_resize(&mut self, cx: &mut Context<Self>) {

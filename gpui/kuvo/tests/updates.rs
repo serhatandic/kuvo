@@ -50,7 +50,7 @@ fn open_on(cx: &mut TestAppContext, updater: Option<(Rc<Updater>, async_channel:
         workspace.read_at_once(cx);
     });
     cx.run_until_parked();
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-updates");
     Opened { workspace, cx }
 }
@@ -107,7 +107,7 @@ fn asked(stand_in: &StandIn) -> Vec<String> {
 fn only_computers_that_differ_have_a_row_and_can_be_told_to_try_again(cx: &mut TestAppContext) {
     let stand_in = three();
     let mut opened = open_on(cx, None, stand_in.clone());
-    assert!(shown(opened.cx, "settings-yours-title"), "for all of them, not on one computer's page");
+    assert!(!shown(opened.cx, "computer-page"), "for all of them, not on one computer's page");
     assert_eq!(detail(&mut opened, "row-kuvo").as_deref(), Some("0.8.0-beta.103"));
     assert_eq!(detail(&mut opened, "row-computer-key_devbox").as_deref(), Some("The disk was full. It tries again by itself in a minute."));
     assert_eq!(detail(&mut opened, "row-away").as_deref(), Some("It has 0.8.0-beta.102."));

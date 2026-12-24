@@ -538,7 +538,6 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let beside_bots = self.area == Area::Bots && self.compact_sidebar_visible(window.viewport_size().width, cx);
         self.close_quick_search(window, cx);
         match opens {
             Opens::InBots(key) => match (group_chats::reference(&key), key.strip_prefix("group:")) {
@@ -554,10 +553,7 @@ impl Workspace {
                     }
                 }
             },
-            Opens::Session(id) => {
-                self.session_with_bot_strip = beside_bots;
-                self.open_session_now(&id, window, cx);
-            }
+            Opens::Session(id) => self.open_session_now(&id, window, cx),
             Opens::Item(id) => self.open_queue_reference(&id, window, cx),
             Opens::Area(area) => self.show_area(area, window, cx),
             Opens::Setting(place) => self.show_setting(&place, window, cx),

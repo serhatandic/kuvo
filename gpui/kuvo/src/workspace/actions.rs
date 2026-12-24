@@ -155,22 +155,19 @@ impl Workspace {
         }
     }
 
-    pub(super) fn prune_session_popover(&mut self, cx: &App) {
+    pub(super) fn prune_session_popover(&mut self) {
         let Some(popover) = &self.session_menu.active_popover else {
             return;
         };
-        let keep = if self.area != Area::Sessions || self.client.gate().is_held() {
-            false
-        } else {
+        let keep = !self.client.gate().is_held() && {
             match popover.anchor() {
-                PopoverAnchor::TitleBar => self.opened().is_some_and(|open| {
+                PopoverAnchor::TitleBar => self.opened_here().is_some_and(|open| {
                     open == popover.session() && self.listing.facts(open).is_some()
                 }),
                 PopoverAnchor::Row(row_key) => {
-                    self.sidebar_shown()
-                        && sidebar::lines(self, cx)
-                            .iter()
-                            .any(|line| &line.key() == row_key)
+                    let has = |lines: Vec<Line>| lines.iter().any(|line| &line.key() == row_key);
+                    self.sidebar_shown() && !self.settings_in_column() && has(sidebar::lines(self))
+                        || self.sessions_page().is_some_and(|page| self.shows_page(page) && has(sidebar::page_lines(self, page)))
                 }
             }
         };
@@ -179,14 +176,14 @@ impl Workspace {
         }
     }
 
-    pub(super) fn clear_row_target(&mut self, session: &str, cx: &App) {
+    pub(super) fn clear_row_target(&mut self, session: &str) {
         if self
             .walked
             .as_deref()
             .and_then(session_menu::session_from_row_key)
             == Some(session)
         {
-            self.walked = self.archived_beside(session, cx);
+            self.walked = self.page_row_beside(session);
         }
         if self
             .session_menu
@@ -558,7 +555,7 @@ impl Workspace {
 
     pub fn finish_delete(&mut self, session: &str, return_to: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
         self.session_menu.active_popover = None;
-        self.clear_row_target(session, cx);
+        self.clear_row_target(session);
         self.archive.forget(session);
         self.session_menu.remove_actions(session);
         self.composers.remove(session);
@@ -580,25 +577,17 @@ impl Workspace {
     }
 
     fn shortcut_target(&self, window: &Window, cx: &App) -> Option<(String, PopoverAnchor)> {
-        if self.area != Area::Sessions || self.client.gate().is_held() {
+        if self.client.gate().is_held() {
             return None;
         }
         if let Some(key) = &self.walked {
-            for line in sidebar::lines(self, cx) {
-                if &line.key() == key {
-                    let session = match line {
-                        Line::Session { id, .. } | Line::Found { id, .. } | Line::Needs { id, .. } => id,
-                        _ => return None,
-                    };
-                    return Some((session, PopoverAnchor::Row(key.clone())));
-                }
-            }
+            let line = self.walked_lines().into_iter().find(|line| &line.key() == key)?;
+            return Some((line.session()?.to_owned(), PopoverAnchor::Row(key.clone())));
+        }
+        if self.column_focused(window, cx) {
             return None;
         }
-        if self.list_focus.is_focused(window) {
-            return None;
-        }
-        self.opened().map(|id| (id.to_owned(), PopoverAnchor::TitleBar))
+        self.opened_here().map(|id| (id.to_owned(), PopoverAnchor::TitleBar))
     }
 
     pub(super) fn run_shortcut(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {

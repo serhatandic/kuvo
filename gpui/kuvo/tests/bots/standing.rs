@@ -40,7 +40,7 @@ fn look_again(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
 }
 
 fn docs(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<BotsView> {
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "elsewhere-bot_docs");
     if shown(cx, "bot-chat-settings") {
         click(cx, "bot-chat-settings");

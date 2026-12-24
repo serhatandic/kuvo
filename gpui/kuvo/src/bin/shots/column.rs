@@ -1,0 +1,87 @@
+//! The one column at the window's left, in every state (`column-*`): the day it's all there, the
+//! first one, narrow, hidden, in the smallest window, its menus, Settings in it, and its two pages.
+
+use gpui::{Context, Window};
+use kuvo::stand_in::{Replies, StandIn};
+use kuvo::workspace::SessionsPage;
+use kuvo::{Workspace, area::Area};
+use serde_json::json;
+
+const WEBSITE: &str = "/Users/sam/Projects/website";
+
+/// A first day: Chief, nothing else yet.
+pub fn first_day(now: f64) -> StandIn {
+    let mac = StandIn::empty(Replies::Never);
+    mac.add_bot("bot_chief", "Chief", json!({ "color": "blue", "shape": "circle", "face": "bright" }));
+    mac.change_bots(|bots| bots.pins = Some(vec!["bot_chief".into()]));
+    mac.set_bot_now("bot_chief", json!({ "working": 0, "asking": 0, "state": "idle", "since": now }));
+    mac
+}
+
+pub fn stand_in(stand_in: &StandIn, slug: &str, now: f64) {
+    if slug == "column-first-day" {
+        return;
+    }
+    super::pins::stand_in(stand_in, "pins-nine", now);
+    let few = ["bot_mira", "bot_inbox", "grp_launch", "bot_docs"].map(str::to_owned).to_vec();
+    if slug != "column-nine" {
+        stand_in.change_bots(|bots| bots.pins = Some(few));
+    }
+    stand_in.with_bots_sessions();
+    stand_in.share_setup_lists();
+    stand_in.queue_needs(2);
+    stand_in.queue_says("Nothing is open now.", 2);
+    if slug == "column-archived" {
+        super::archived_setup(stand_in, "archived-list");
+    }
+}
+
+/// Its bots read, as they are a moment after Kuvo opened.
+pub fn read(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.read_bots_at_once(cx);
+}
+
+pub fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.read_bots_at_once(cx);
+    workspace.show_area(Area::Sessions, window, cx);
+}
+
+pub fn bot(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.read_bots_at_once(cx);
+    super::pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
+}
+
+pub fn hidden(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.read_bots_at_once(cx);
+    workspace.toggle_sidebar(window, cx);
+}
+
+pub fn settings(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.read_bots_at_once(cx);
+    workspace.show_area(Area::Settings, window, cx);
+}
+
+pub fn queue(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.read_bots_at_once(cx);
+    workspace.show_area(Area::Queue, window, cx);
+}
+
+pub fn library(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.read_bots_at_once(cx);
+    workspace.show_area(Area::Library, window, cx);
+}
+
+pub fn by_bots(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.read_bots_at_once(cx);
+    workspace.open_sessions_page(SessionsPage::BotsOf(WEBSITE.into()), window, cx);
+}
+
+pub fn archived(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.read_bots_at_once(cx);
+    workspace.open_sessions_page(SessionsPage::Archived, window, cx);
+}
+
+pub fn archive_one(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.read_bots_at_once(cx);
+    workspace.archive_session("ses_dark", true, window, cx);
+}

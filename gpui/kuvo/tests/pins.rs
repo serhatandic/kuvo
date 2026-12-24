@@ -27,6 +27,8 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
         workspace.show_area(Area::Bots, window, cx);
+        // (As the app opens it: the keyboard is in the window.)
+        window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx);
     });
     cx.run_until_parked();
     (workspace, cx)
@@ -226,7 +228,7 @@ fn the_keyboard_opens_moves_and_unpins_what_is_pinned(cx: &mut TestAppContext) {
     let places = if cfg!(target_os = "macos") { "cmd" } else { "alt" };
     for (place, key) in [(2, "elsewhere:bot_wren"), (3, "group:grp_design"), (1, "bot:bot_mira")] {
         // (From anywhere.)
-        click(cx, "rail-sessions");
+        cx.dispatch_action(kuvo::area::ShowSessions);
         cx.simulate_keystrokes(&format!("{places}-{place}"));
         cx.run_until_parked();
         assert_eq!(selected(&workspace, cx).as_deref(), Some(key));
@@ -378,7 +380,7 @@ fn a_pinned_place_opened_from_another_area_is_the_only_step_back(cx: &mut TestAp
     let places = if cfg!(target_os = "macos") { "cmd" } else { "alt" };
     cx.simulate_keystrokes(&format!("{places}-1"));
     cx.run_until_parked();
-    click(cx, "rail-queue");
+    click(cx, "column-queue");
     cx.simulate_keystrokes(&format!("{places}-2"));
     cx.run_until_parked();
     assert_eq!(selected(&workspace, cx).as_deref(), Some("bot:bot_docs"));
@@ -402,7 +404,7 @@ fn settings_open_from_a_rows_menu(cx: &mut TestAppContext) {
 #[gpui::test]
 fn search_opens_over_the_window_at_every_width_and_goes_to_what_it_finds(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, with_pins(&[]));
-    click(cx, "bots-search");
+    click(cx, "open-search");
     assert!(shown(cx, "search"));
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Bots, "nothing else changes");
     cx.simulate_input("inbox");

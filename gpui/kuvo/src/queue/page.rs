@@ -62,8 +62,10 @@ const STEP: gpui::Pixels = space::S6;
 /// The widest the page's cards grow.
 const PAGE_WIDTH: f32 = 880.;
 
-/// A window narrower than this shows less on a row (one label).
-const NARROW: f32 = 900.;
+/// A page narrower than this shows less on a row (one label), and one narrower still only what says
+/// most, so its title keeps its place.
+const NARROW: f32 = 820.;
+const TIGHT: f32 = 680.;
 
 /// A column as wide as the page's cards, in the middle.
 fn column(body: impl IntoElement) -> gpui::Div {
@@ -227,6 +229,18 @@ impl QueueView {
             .into_any_element()
     }
 
+    /// Tells the page how wide it is.
+    pub(crate) fn set_room(&mut self, room: gpui::Pixels, cx: &mut Context<Self>) {
+        if self.room != Some(room) {
+            self.room = Some(room);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn page_width(&self) -> gpui::Pixels {
+        self.room.unwrap_or(self.viewport.width)
+    }
+
     /// One item in the list, flat under its lane's band, one height: its priority, what names it,
     /// its status and title (a green dot while it's at work); then, in columns that line up row to
     /// row, how many of its sub-items are done, its labels, who it's for, when it's due, and when it
@@ -235,7 +249,7 @@ impl QueueView {
         let depth = tree.depth;
         let c = cx.theme().colors.clone();
         let id = item.id.clone();
-        let narrow = self.viewport.width < px(NARROW);
+        let (narrow, tight) = (self.page_width() < px(NARROW), self.page_width() < px(TIGHT));
         let working = item.at_work().then(|| Dot::AtWork.mark(format!("item-working-{id}"), None, cx));
         let ago = item.removed.as_ref().unwrap_or(&item.updated).at_short.clone();
         let (selector, title_selector) = (format!("item-{id}"), format!("item-{id}-title"));
@@ -277,6 +291,9 @@ impl QueueView {
         if labels.len() > fits {
             let selector = format!("item-{id}-more-labels");
             chips.push(kuvo_ui::Chip::new(SharedString::from(selector), format!("+{}", labels.len() - fits)).pill().quiet().into_any_element());
+        }
+        if tight {
+            chips.clear();
         }
         // How many of its sub-items are done, as a small pill: first among its labels. Where its
         // sub-items are listed under it, the pill folds them (and opens them again).
@@ -383,7 +400,7 @@ impl QueueView {
             .relative()
             .pl(lead)
             .pr(space::S1)
-            .gap(space::S3)
+            .gap(if tight { space::S2 } else { space::S3 })
             .when(hovered_shot, |d| d.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.act(open.clone(), cx)))
             .children(tree_line)
@@ -410,7 +427,7 @@ impl QueueView {
             })
             .child(cell(px(22.), ColumnAlign::Center).children(who))
             .child(cell(px(72.), ColumnAlign::End).children(due))
-            .child(cell(px(30.), ColumnAlign::End).text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).children(ago))
+            .children((!tight).then(|| cell(px(30.), ColumnAlign::End).text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).children(ago)))
             // (Its place is kept where nothing may be done, so the rows' ends line up.)
             // (Its own presses: they never open the item.)
             .child(cell(px(32.), ColumnAlign::End).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(trailing).when(deleted, |d| d.w_auto()))
@@ -638,7 +655,7 @@ impl QueueView {
     /// counts them ("4 items"; "3 open items match “docs”" with only Open), the filters on as chips
     /// to take off, and the way back.
     fn narrowed_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.narrowed() {
+        if !self.narrowed() && self.scope == Scope::All {
             return None;
         }
         let c = cx.theme().colors.clone();
@@ -673,8 +690,18 @@ impl QueueView {
                     .into_any_element()
             })
             .collect();
+        let label = (self.scope != Scope::All).then(|| {
+            let this = cx.entity().downgrade();
+            let chip = Chip::new("filter-chip-label", match &self.scope {
+                Scope::Label(id) => format!("Label: {}", self.label(id).map_or("…", |label| label.name.as_str())),
+                _ => "No Label".into(),
+            });
+            div().debug_selector(|| "filter-label".into()).child(chip.on_remove(move |_, cx| {
+                this.update(cx, |this, cx| this.act(Act::List(Scope::All), cx)).ok();
+            }))
+        });
         // Only the search narrows it: Clear Search; else Clear Filters, which leaves the search.
-        let only_search = self.statuses.is_empty() && self.filters.is_empty();
+        let only_search = self.statuses.is_empty() && self.filters.is_empty() && self.scope == Scope::All;
         let clear = if only_search {
             Button::new("queue-clear", "Clear Search").on_click(cx.listener(|this, _, _, cx| this.act(Act::ClearSearch, cx)))
         } else {
@@ -693,6 +720,7 @@ impl QueueView {
                     let selector = format!("queue-narrowed-{words}");
                     div().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(words)
                 }))
+                .children(label)
                 .children(filters)
                 .child(div().flex_1())
                 .child(div().debug_selector(|| "queue-clear".into()).child(clear.ghost().size(ButtonSize::Small)))
@@ -700,15 +728,34 @@ impl QueueView {
         )
     }
 
+    /// The Filter menu's labels: one lists only the items wearing it, and picked again, all of them.
+    /// The counts are the whole queue's, also while something narrows the list.
+    fn offered_labels(&self) -> Vec<MenuItemSpec> {
+        let Some(said) = self.queue() else { return Vec::new() };
+        let entry = |scope: Scope, name: String, color: Option<String>, open: Option<usize>| {
+            let checked = self.scope == scope;
+            MenuItemSpec::Label { name, color, open, checked, act: Act::List(if checked { Scope::All } else { scope }) }
+        };
+        let counted = |id: &str| said.counts.labels_open.as_ref().map(|open| open.get(id).copied().unwrap_or(0));
+        let mut entries: Vec<_> = said.labels.iter().map(|label| entry(Scope::Label(label.id.clone()), label.name.clone(), Some(label.color.clone()), counted(&label.id))).collect();
+        if said.counts.no_label_open.is_some_and(|open| open > 0) || self.scope == Scope::NoLabel {
+            entries.push(entry(Scope::NoLabel, "No Label".into(), None, said.counts.no_label_open));
+        }
+        if !entries.is_empty() {
+            entries.insert(0, MenuItemSpec::Header("Label".into()));
+        }
+        entries
+    }
+
     /// Over the list: the search, the filters and the ⋯ menu, New Item; then the status chips, and
-    /// the line saying what narrows it. (Where you are is the sidebar's and the title's to say.)
+    /// the line saying what narrows it.
     fn list_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let search = div().flex_1().min_w_0().child(kuvo_ui::SearchField::new("queue-search", &self.search).filled());
         // The filters the box's view offers; one that's on is checked, and picking it takes it off.
-        let offered = self.offered_filters();
-        let filter = (!offered.is_empty()).then(|| {
-            let mut entries = Vec::new();
+        let (offered, labels) = (self.offered_filters(), self.offered_labels());
+        let filter = (!offered.is_empty() || !labels.is_empty()).then(|| {
+            let mut entries = labels;
             for (header, filters) in offered {
                 entries.push(MenuItemSpec::Header(header));
                 for filter in filters {
@@ -951,6 +998,8 @@ impl QueueView {
 /// A menu's entry, as it's built when the menu opens.
 #[derive(Clone)]
 pub(super) enum MenuItemSpec {
+    /// One label (none: the items without one), and how many open items wear it.
+    Label { name: String, color: Option<String>, open: Option<usize>, checked: bool, act: Act },
     Header(String),
     Separator,
     Entry { label: String, icon: Option<IconName>, checked: bool, danger: bool, act: Act },
@@ -966,6 +1015,19 @@ pub(super) fn menu_of(id: SharedString, trigger: impl IntoElement, entries: Vec<
                 menu = match entry {
                     MenuItemSpec::Header(label) => menu.header(label),
                     MenuItemSpec::Separator => menu.separator(),
+                    MenuItemSpec::Label { name, color, open, checked, act } => {
+                        let this = this.clone();
+                        let mut entry = MenuEntry::new(name).checked(checked).on_select(move |_, cx| {
+                            this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
+                        });
+                        if let Some(color) = color {
+                            entry = entry.leading(move || div().flex().items_center().justify_center().size(px(16.)).child(label_dot(&color)).into_any_element());
+                        }
+                        if let Some(open) = open {
+                            entry = entry.detail(format!("{open} open"));
+                        }
+                        menu.entry(entry)
+                    }
                     MenuItemSpec::Entry { label, icon, checked, danger, act } => {
                         let this = this.clone();
                         let mut entry = MenuEntry::new(label).checked(checked).on_select(move |_, cx| {

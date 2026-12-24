@@ -543,7 +543,7 @@ impl Render for Menu {
                     let faint_color = on_row(c.text_faint, APCA_FAINT);
                     let check_color = on_row(c.accent, APCA_MARK);
                     let selector = format!("menu-item-{}", entry.label);
-                    let description_selector = format!("{selector}-description");
+                    let (description_selector, detail_selector) = (format!("{selector}-description"), format!("{selector}-detail"));
                     let (check_selector, mark_selector) = (format!("{selector}-check"), format!("{selector}-mark"));
                     div()
                         .debug_selector(move || selector)
@@ -595,7 +595,10 @@ impl Render for Menu {
                                 div().min_w_0().debug_selector(move || description_selector).text_color(description_color).child(words)
                             })))
                         // (A long detail gives way too, so neither pushes the other out of the menu.)
-                        .children(entry.detail.clone().map(|d| div().min_w_0().max_w(gpui::relative(0.6)).truncate().text_color(faint_color).child(d)))
+                        .children(entry.detail.clone().map(|d| {
+                                let selector = format!("{detail_selector}-{d}");
+                                div().debug_selector(move || selector).min_w_0().max_w(gpui::relative(0.6)).truncate().text_color(faint_color).child(d)
+                            }))
                         .children(entry.shortcut.clone().map(|k| {
                             div().flex_none().text_ui(TypeSize::Caption).text_color(faint_color).child(crate::button::keys_said(k))
                         }))

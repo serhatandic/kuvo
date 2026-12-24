@@ -2,7 +2,7 @@
 //! one for what waits on you, and blue only for something new. Read from what's painted, against the
 //! stand-in box, in light and dark.
 
-use gpui::{Bounds, Entity, Hsla, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable, Hsla, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
@@ -21,9 +21,11 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn, appearance: Appearance) -> (
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1280.), px(1800.)));
-    workspace.update_in(cx, |workspace, _, cx| {
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
+        // (As the app opens it: the keyboard is in the window.)
+        window.focus(&workspace.focus_handle(cx), cx);
     });
     cx.run_until_parked();
     (workspace, cx)
@@ -108,7 +110,7 @@ fn the_sessions_list_marks_whats_at_work_green_and_what_waits_amber(cx: &mut Tes
 fn a_bots_page_and_its_row_use_the_same_dots_as_the_sessions(cx: &mut TestAppContext) {
     for appearance in BOTH {
         let (_, cx) = open(cx, StandIn::at(Replies::Never, NOW), appearance);
-        click(cx, "rail-bots");
+        cx.dispatch_action(kuvo::area::ShowBots);
         click(cx, "bot-bot_mira");
         click(cx, "bot-chat-settings");
         assert_eq!(dots(cx, "work-working-ses_signup"), [Means::AtWork]);
@@ -184,7 +186,7 @@ fn activity_marks_its_sessions_as_every_other_list_does(cx: &mut TestAppContext)
 fn the_work_queues_in_progress_is_grey_and_green_joins_only_while_someones_at_work(cx: &mut TestAppContext) {
     for appearance in BOTH {
         let (_, cx) = open(cx, StandIn::at(Replies::Never, NOW), appearance);
-        click(cx, "rail-queue");
+        click(cx, "column-queue");
         assert_eq!(dots(cx, "item-wqi_231-status-in-progress"), [], "a status, not something going on now: grey");
         assert_eq!(dots(cx, "item-working-wqi_231"), [Means::AtWork]);
         let waiting: Vec<_> = ["wqi_230", "wqi_231", "wqi_232", "wqi_233", "wqi_234", "wqi_235", "wqi_236"]

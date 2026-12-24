@@ -239,6 +239,11 @@ impl LocalSession {
     pub fn turn_runs(&self) -> bool {
         self.turn.unwrap_or(self.facts.running == Some(true))
     }
+
+    /// The coding agent it runs on, by id.
+    pub fn agent(&self) -> Option<String> {
+        self.work_provider.as_deref().and_then(coding_agent).map(str::to_owned)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -509,7 +514,7 @@ impl Local {
                 facts: row.facts.clone(),
                 actions,
                 has_run: row.has_run.then_some(true),
-                agent: row.work_provider.as_deref().and_then(coding_agent).map(str::to_owned),
+                agent: row.agent(),
             })
         };
         let told = |id: &String, row: &std::sync::Arc<LocalSession>| {
@@ -946,7 +951,7 @@ impl View {
                     .filter(|row| self.lists_owner(&row.id, &origin.computer.id, now))
                     .map(|row| GetKuvoSetupSessionsEventsStatus200SessionsItem {
                         id: row.id.clone(),
-                        facts: named_session(row.facts.clone()),
+                        facts: named_session(row.facts.clone(), row.agent.clone()),
                         actions: origin.session_actions(&row.actions),
                         computer: origin.computer.clone(),
                         away: origin.away(),
@@ -1106,7 +1111,7 @@ impl View {
             .map(|(id, row)| {
                 let mut facts = row.facts.clone();
                 facts.computer = Some(local.clone());
-                (id.clone(), named_session(facts))
+                (id.clone(), named_session(facts, row.agent()))
             })
             .collect();
         let mut projects: BTreeMap<_, _> = local_list
@@ -1163,7 +1168,7 @@ impl View {
                 {
                     continue;
                 }
-                let mut facts = named_session(row.facts.clone());
+                let mut facts = named_session(row.facts.clone(), row.agent.clone());
                 facts.computer = Some(origin.computer.clone());
                 facts.on = Some(origin.remote(&row.actions));
                 if facts.kind == Kind::Project {
@@ -1229,7 +1234,7 @@ impl View {
         );
         let line = routes::get_kuvo_setup_sessions_list_events::Status200 {
             unread_sessions: Some(unread.into_iter().map(|target| GetKuvoSessionsListStatus200UnreadSessionsItem {
-                session: target.session, root: target.root, project: target.project, unread: target.unread.into(),
+                session: target.session, root: target.root, project: target.project, unread: target.unread.into(), by_bot: None,
             }).collect()),
             chats: Some(cut_list(sessions.iter().filter(|(_, facts)| in_chats(facts)), FIRST_SHOWN)),
             pinned: Some(cut_list(sessions.iter().filter(|(_, facts)| in_pinned(facts)), FIRST_SHOWN)),
@@ -1447,9 +1452,11 @@ fn base_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-/// A session's row with the words to show for it (`displayTitle`), its title kept as it is. (Made
-/// here for another computer's row too: one from an earlier Kuvo says none.)
-fn named_session(mut facts: Facts) -> Facts {
+/// A session's row with the words to show for it (`displayTitle`), its title kept as it is, and the
+/// coding agent it runs on. (Made here for another computer's row too: one from an earlier Kuvo says
+/// none.)
+fn named_session(mut facts: Facts, agent: Option<String>) -> Facts {
+    facts.agent = agent;
     facts.display_title = Some(kuvo_protocol::display_words::session_title(facts.title.as_deref()).to_owned());
     facts
 }
@@ -1724,6 +1731,7 @@ fn list_under(
     sessions: &BTreeMap<String, Facts>,
     projects: &mut BTreeMap<String, ProjectFacts>,
     chats: &mut Option<CutList>,
+    unread: &mut Option<Vec<GetKuvoSessionsListStatus200UnreadSessionsItem>>,
     listed: Beside,
 ) {
     let by_bots = if listed == Beside::BotsApart { by_bots(sessions) } else { BTreeMap::new() };
@@ -1759,6 +1767,9 @@ fn list_under(
     }
     if listed == Beside::BotsApart {
         list_apart(sessions, &by_bots, projects, chats);
+        for target in unread.iter_mut().flatten().filter(|target| by_bots.contains_key(target.root.as_str())) {
+            target.by_bot = Some(true);
+        }
     }
 }
 

@@ -98,7 +98,7 @@ fn idle(since: f64) -> serde_json::Value {
 fn a_bot_is_drawn_as_its_box_says_and_a_change_plays_on_screen(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(drawn(cx, "bot_mira"), Some(State::NeedsYou), "at work and waiting on you: needs you, the box's precedence");
     assert_eq!(drawn(cx, "bot_docs"), Some(State::Done));
     assert_eq!(drawn(cx, "bot_release"), Some(State::Idle));
@@ -155,7 +155,7 @@ fn pointing_at_a_row_wakes_its_bot(cx: &mut TestAppContext) {
         stand_in.set_bot_now(bot, json!({ "working": 1, "asking": 0, "state": "working", "since": NOW }));
     }
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert!(furthest_turn(cx, "bot_release", 10.) < 0.1, "calm: its eyes never go round");
 
     // Down the list, 50 ms a row.
@@ -178,10 +178,10 @@ fn pointing_at_a_row_wakes_its_bot(cx: &mut TestAppContext) {
     // Gone from under the pointer, it rests too.
     point_at(cx, "bot-bot_release");
     run_for(cx, 0.3);
-    click(cx, "rail-sessions");
+    cx.dispatch_action(kuvo::area::ShowSessions);
     run_for(cx, 0.5);
     cx.simulate_mouse_move(gpui::point(px(900.), px(500.)), None, Modifiers::default());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     cx.simulate_mouse_move(gpui::point(px(900.), px(500.)), None, Modifiers::default());
     run_for(cx, 4.);
     assert!(furthest_turn(cx, "bot_release", 10.) < 0.1);
@@ -206,7 +206,7 @@ fn the_keyboards_focus_wakes_a_bot(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_now("bot_release", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW }));
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     let edge = bounds(cx, "sidebar-edge").unwrap().center();
     cx.simulate_mouse_down(edge, gpui::MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(edge - gpui::point(px(210.), px(0.)), gpui::MouseButton::Left, Modifiers::default());
@@ -234,7 +234,7 @@ fn a_bot_that_waited_for_an_hour_no_longer_hops(cx: &mut TestAppContext) {
     stand_in.set_bot_now("bot_mira", asking(NOW - 3_600_000.));
     stand_in.set_bot_now("bot_inbox", idle(NOW));
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     box_says(&stand_in, &workspace, cx, "bot_inbox", asking(NOW));
     let (mut mira, mut inbox) = (0f32, 0f32);
     for _ in 0..40 * 60 {
@@ -254,7 +254,7 @@ fn idle_bots_draw_nothing_between_their_one_shots(cx: &mut TestAppContext) {
         stand_in.set_bot_now(bot, idle(NOW - 3_600_000.));
     }
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     let (drew, longest) = run_for(cx, 60.);
     assert!(drew > 0, "they blink and glance");
     assert!(drew < 60 * 60 / 3, "frames only during one-shots: {drew} of 3600 ticks");
@@ -268,7 +268,7 @@ fn reduce_motion_shows_still_poses_and_schedules_nothing(cx: &mut TestAppContext
     let stand_in = StandIn::at(Replies::Never, NOW);
     cx.update(|cx| cx.set_reduce_motion(true));
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     let (drew, _) = run_for(cx, 20.);
     assert_eq!(drew, 0);
     assert!(!cx.update(|_, cx| kuvo::bot_face::faces(cx).borrow().scheduled()));
@@ -286,7 +286,7 @@ fn reduce_motion_shows_still_poses_and_schedules_nothing(cx: &mut TestAppContext
 fn done_lasts_until_its_conversation_is_seen(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     // Opening a bot's conversation tells its box, once; what that clears is the box's to say (one
     // that waits on you still does).
     click(cx, "bot-bot_mira");
@@ -320,7 +320,7 @@ fn done_lasts_until_its_conversation_is_seen(cx: &mut TestAppContext) {
 fn nothing_replays_on_a_later_copy_or_a_reconnect(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_release");
     box_says(&stand_in, &workspace, cx, "bot_release", json!({ "working": 0, "asking": 0, "finished": NOW, "state": "done", "since": NOW }));
     let celebrating = |cx: &mut VisualTestContext, size: f32| cx.update(|_, cx| kuvo::bot_face::pose_of("bot_release", size, cx).map(|pose| pose.turn.abs() > 0.01 || pose.y < -0.05).unwrap_or(false));
@@ -499,7 +499,7 @@ fn a_bot_on_a_computer_switching_to_a_new_release_stays_live_saying_updating(cx:
 fn every_live_state_can_interrupt_done(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     let bot = "bot_release";
     // The box checks the very same vectors from session facts to wire values.
     let vectors: serde_json::Value = serde_json::from_str(include_str!("../../../box/test/fixtures/bot-states.json")).unwrap();
@@ -543,7 +543,7 @@ fn a_bots_face_rests_while_only_its_sessions_work(cx: &mut TestAppContext) {
     }
     stand_in.set_bot_now("bot_release", said("only a session it started thinks"));
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(drawn(cx, "bot_release"), Some(State::Idle));
     assert!(bounds(cx, "bot-line-bot_release-1 at work").is_some());
     assert!(bounds(cx, "bot-bot_release-at-work").is_some(), "the green mark");
@@ -576,7 +576,7 @@ fn a_woken_face_follows_a_fast_display(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_now("bot_release", json!({"working":1,"asking":0,"thinking":1,"state":"thinking"}));
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     point_at(cx, "bot-bot_release");
     run_for(cx, 0.2);
     for _ in 0..12 {
@@ -603,7 +603,7 @@ fn a_sleeping_sandbox_says_so_on_its_bots_row_face_and_page(cx: &mut TestAppCont
     stand_in.move_bot("bot_release", "Sandbox");
     stand_in.bot_computer_away("bot_release", Some(NOW - 3. * 3_600_000.));
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(drawn(cx, "bot_release"), Some(State::Asleep));
     assert!(bounds(cx, "bot-line-bot_release-Asleep on Sandbox").is_some());
     let row = bounds(cx, "elsewhere-bot_release").unwrap();
@@ -667,7 +667,7 @@ fn a_cached_bot_page_follows_a_late_sandbox_read(cx: &mut TestAppContext) {
     local.move_bot("bot_docs", "devbox");
     owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
     let (workspace, cx) = open(cx, local.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "elsewhere-bot_docs");
     click(cx, "bot-chat-settings");
     assert!(bounds(cx, "bot-tab-settings").is_some());

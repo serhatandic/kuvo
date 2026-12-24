@@ -95,7 +95,7 @@ fn editors() -> Vec<Editor> {
 fn the_topics_open_with_their_rows_and_nothing_says_its_coming(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.side()), Side::Yours);
     assert_eq!(title(&workspace, cx).as_deref(), Some("General"));
@@ -116,7 +116,7 @@ fn the_topics_open_with_their_rows_and_nothing_says_its_coming(cx: &mut TestAppC
 fn the_editor_picked_is_kept_and_names_files_open_button(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     let view = settings(&workspace, cx);
     view.update(cx, |view, cx| view.set_editors(editors(), cx));
     cx.run_until_parked();
@@ -181,7 +181,7 @@ fn each_kind_of_notification_is_on_or_off_and_kept(cx: &mut TestAppContext) {
     use kuvo_box::notices::NoticeKind;
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-notifications");
     let on = || [NoticeKind::Finished, NoticeKind::NeedsYou, NoticeKind::Bots].map(|kind| next_run(&path).notifications.notifies(kind));
     assert_eq!(on(), [true, true, true]);
@@ -210,7 +210,7 @@ fn each_kind_of_notification_is_on_or_off_and_kept(cx: &mut TestAppContext) {
 fn the_theme_picked_is_kept_and_the_next_run_opens_in_it(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let (_workspace, cx) = open(cx, &path);
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-general");
     click(cx, "row-theme-menu");
     click(cx, "menu-item-Dark");
@@ -238,7 +238,7 @@ fn system_follows_the_macs_light_and_dark_as_it_changes_and_a_pick_stops_it(cx: 
     // (GPUI's test windows can't be told the Mac changed from outside GPUI, so this goes from
     // what `follow_system`, called as each window opens in `main.rs`, calls: `system_changed`.)
     cx.update(|window, _| yours::follow_system(window));
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-general");
     // Nothing picked yet: System, the default.
     let view = settings(&workspace, cx);
@@ -282,7 +282,7 @@ fn point_at(cx: &mut VisualTestContext, selector: &str) {
 fn a_theme_picked_for_light_and_for_dark_is_kept_and_the_next_run_opens_in_it(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-general");
     let view = settings(&workspace, cx);
     let shown_in = |row: &str, cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_shown(row));
@@ -323,7 +323,7 @@ fn following_the_system_switches_between_the_themes_picked_for_light_and_dark(cx
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
     cx.update(|window, _| yours::follow_system(window));
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-general");
     // (Follow System: nothing picked yet.)
     assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.row_shown("row-theme")).as_deref(), Some("Follow System"));
@@ -346,7 +346,7 @@ fn following_the_system_switches_between_the_themes_picked_for_light_and_dark(cx
 fn pointing_at_a_theme_tries_it_at_once_and_only_picking_keeps_it(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-general");
     click(cx, "row-theme-menu");
     click(cx, "menu-item-Light");
@@ -386,7 +386,7 @@ fn pointing_at_a_theme_tries_it_at_once_and_only_picking_keeps_it(cx: &mut TestA
 fn the_text_size_picked_resizes_the_text_at_once_and_the_next_run_opens_in_it(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-general");
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-text-size")).as_deref(), Some("Default"));
@@ -436,7 +436,7 @@ fn a_settings_file_that_cant_be_read_opens_with_the_defaults(cx: &mut TestAppCon
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "{ not json").unwrap();
     let (_workspace, cx) = open(cx, &path);
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-notifications");
     assert!(shown(cx, "row-notify-finished"));
     click(cx, "row-notify-sound-switch");
@@ -573,7 +573,7 @@ fn news_of_the_session_in_front_of_you_isnt_posted(cx: &mut TestAppContext) {
     // A plan's news waits in the bell while Kuvo is in front.
     assert!(!tell("ntc_3", "usage", json!({}), cx));
     // Somewhere else in Kuvo, it isn't on screen.
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     assert!(tell("ntc_4", "question", json!({ "session": "ses_signup" }), cx));
     // A bot's own conversation and a group chat, the same.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
@@ -1555,7 +1555,7 @@ fn privacy_shares_anonymous_usage_through_the_windows_computer(cx: &mut TestAppC
     let (_folder, path) = kept();
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-general");
     assert!(shown(cx, "row-share-usage") && shown(cx, "row-share-usage-undo"), "with what Kuvo sends, one press away");
     assert!(!stand_in.seen_at("GET", "kuvo/analytics").is_empty());
@@ -1573,7 +1573,7 @@ fn agents_use_the_work_queue_from_its_menu(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-    click(cx, "rail-queue");
+    click(cx, "column-queue");
     let told = |stand_in: &StandIn| stand_in.seen_at("PATCH", "kuvo/work-queue/preferences").into_iter().filter_map(|seen| seen.body).filter(|body| body.get("useWorkQueue").is_some()).collect::<Vec<_>>();
     click(cx, "queue-more");
     click(cx, "menu-item-Agents Use the Work Queue");
@@ -1583,7 +1583,7 @@ fn agents_use_the_work_queue_from_its_menu(cx: &mut TestAppContext) {
     click(cx, "menu-item-Agents Use the Work Queue");
     assert_eq!(told(&stand_in).last(), Some(&json!({ "useWorkQueue": true })));
     assert!(stand_in.uses_work_queue());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-agents");
     assert!(!shown(cx, "row-use-work-queue"));
     click(cx, "settings-search");
@@ -1600,7 +1600,7 @@ fn privacy_shows_no_hint_while_the_usage_note_is_unshown(cx: &mut TestAppContext
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.analytics_unnoted();
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-general");
     assert!(shown(cx, "row-share-usage") && shown(cx, "row-share-usage-switch"));
     assert!(!shown(cx, "row-share-usage-why"), "no hint under the switch");
@@ -1729,7 +1729,8 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     assert!(kuvo::settings::keyboard::groups(&shortcuts, "zzz").is_empty());
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(700.)));
     // Help › Keyboard Shortcuts: over the window, a card for each group, its search ready to type in.
-    click(cx, "rail-help");
+    click(cx, "column-more");
+    click(cx, "menu-item-Help");
     click(cx, "menu-item-Keyboard Shortcuts");
     assert!(shown(cx, "shortcuts-sheet") && shown(cx, "row-shortcut-0"));
     let tall = bounds(cx, "shortcuts-sheet").unwrap();
@@ -1747,7 +1748,7 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     // Settings' own search finds one of them, and opens the list at it.
     let search = query("session_menu::RenameSession");
     let rename = groups[4].rows.iter().find(|row| row.matches(&search)).unwrap().title.clone();
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "settings-search");
     cx.simulate_input(&search);
     cx.run_until_parked();
@@ -1766,34 +1767,21 @@ fn queue_told(stand_in: &StandIn) -> Vec<serde_json::Value> {
     stand_in.seen_at("PATCH", "kuvo/work-queue/preferences").into_iter().filter_map(|seen| seen.body).collect()
 }
 
-/// The Work Queue hidden or shown in this app is told to this computer's box (so its agents, with
-/// no app connected, use it only when asked while it's hidden): as the app opens, and as it
-/// changes from either place, once each; another area hidden tells it nothing.
+/// An earlier Kuvo could hide the Work Queue, and its box still keeps that (its agents then use it
+/// only when asked). Nothing hides it now: this computer's box is told once that it shows.
 #[gpui::test]
-fn the_work_queue_shown_or_hidden_is_told_to_this_computer(cx: &mut TestAppContext) {
+fn a_work_queue_hidden_by_an_earlier_kuvo_shows_again_and_this_computer_is_told_once(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, r#"{"appearance": {"hiddenAreas": ["queue"]}}"#).unwrap();
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-    assert_eq!(queue_told(&stand_in), vec![json!({ "visible": false })], "hidden as it opens");
-    click(cx, "rail-settings");
-    click(cx, "setting-general");
-    click(cx, "row-sidebar-shows-menu");
-    click(cx, "menu-item-Work Queue");
-    assert_eq!(queue_told(&stand_in), vec![json!({ "visible": false }), json!({ "visible": true })]);
-    click(cx, "row-sidebar-shows-menu");
-    click(cx, "menu-item-Insights");
-    assert_eq!(queue_told(&stand_in).len(), 2, "Insights is no agent's business");
-    // A right-click on it in the rail: Hide Work Queue.
-    let at = bounds(cx, "rail-queue").unwrap().center();
-    cx.simulate_mouse_move(at, None, Modifiers::default());
-    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::default());
-    cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::default());
+    let (workspace, cx) = open_with(cx, &path, stand_in.clone());
+    assert!(shown(cx, "column-queue"));
+    assert_eq!(queue_told(&stand_in), vec![json!({ "visible": true })]);
+    click(cx, "column-queue");
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Insights, window, cx));
     cx.run_until_parked();
-    click(cx, "menu-item-Hide Work Queue");
-    assert_eq!(queue_told(&stand_in).last(), Some(&json!({ "visible": false })));
-    assert_eq!(queue_told(&stand_in).len(), 3);
+    assert_eq!(queue_told(&stand_in).len(), 1);
 }
 
 /// A window on another computer's box tells it nothing: the choice is kept by this computer's own.
@@ -1803,51 +1791,8 @@ fn another_computers_box_isnt_told_the_work_queue(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-    click(cx, "rail-settings");
-    click(cx, "setting-general");
-    click(cx, "row-sidebar-shows-menu");
-    click(cx, "menu-item-Work Queue");
+    click(cx, "column-queue");
     assert!(queue_told(&stand_in).is_empty());
-}
-
-/// An area you don't use leaves the rail, from a right-click on it or Settings › General, and
-/// stays gone as the app opens again; its keys still open it, and it shows again from either place.
-#[gpui::test]
-fn an_area_hidden_leaves_the_rail_and_stays_gone_on_the_next_run(cx: &mut TestAppContext) {
-    let (_folder, path) = kept();
-    let (workspace, cx) = open(cx, &path);
-    assert!(shown(cx, "rail-queue") && shown(cx, "rail-insights"));
-    // A right-click on the Work Queue: Hide Work Queue.
-    let at = bounds(cx, "rail-queue").unwrap().center();
-    cx.simulate_mouse_move(at, None, Modifiers::default());
-    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::default());
-    cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::default());
-    cx.run_until_parked();
-    click(cx, "menu-item-Hide Work Queue");
-    assert!(!shown(cx, "rail-queue") && shown(cx, "rail-sessions"));
-    assert_eq!(next_run(&path).appearance.hidden_areas, vec!["queue".to_owned()]);
-    // Its keys still open it, and it shows while it's open.
-    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Queue, window, cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "rail-queue"));
-    // Settings › General: Insights hidden there goes at once; the Work Queue shown again.
-    click(cx, "rail-settings");
-    click(cx, "setting-general");
-    click(cx, "row-sidebar-shows-menu");
-    click(cx, "menu-item-Insights");
-    assert!(!shown(cx, "rail-insights") && !shown(cx, "rail-queue"));
-    click(cx, "row-sidebar-shows-menu");
-    click(cx, "menu-item-Work Queue");
-    assert!(shown(cx, "rail-queue") && !shown(cx, "rail-insights"));
-    let says = |cx: &mut VisualTestContext| settings(&workspace, cx).read_with(cx, |view, _| view.row_shown("row-sidebar-shows"));
-    assert_eq!(says(cx).as_deref(), Some("All but Insights"));
-    assert_eq!(next_run(&path).appearance.hidden_areas, vec!["insights".to_owned()]);
-    // The last one hidden shown again: none hidden on the next run either.
-    click(cx, "row-sidebar-shows-menu");
-    click(cx, "menu-item-Insights");
-    assert!(shown(cx, "rail-insights"));
-    assert_eq!(says(cx).as_deref(), Some("Everything"));
-    assert!(next_run(&path).appearance.hidden_areas.is_empty());
 }
 
 #[gpui::test]
@@ -1954,7 +1899,7 @@ fn the_plan_switch_is_for_all_computers(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let stand = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open_with(cx, &path, stand.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-notifications");
     // (On there before anybody chose.)
     click(cx, "row-notify-plan-almost-out-switch");
@@ -1973,7 +1918,7 @@ fn a_plan_switch_waits_for_the_main_computer(cx: &mut TestAppContext) {
         true,
     );
     let (workspace, cx) = open_with(cx, &path, stand.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-notifications");
     let view = settings(&workspace, cx);
     click(cx, "row-notify-plan-almost-out-switch");
@@ -2000,7 +1945,7 @@ fn plan_notices_conflict_uses_the_offered_choice(cx: &mut TestAppContext) {
     let stand = StandIn::at(Replies::Never, NOW);
     stand.plan_notices(Ok(json!({"revision":"one","fields":{"underTenPercent":"never"},"choices":[{"id":"choice1","field":"underTenPercent","base":"background","accepted":"never","proposed":"background"}],"deleted":false,"owner":"main","stale":false})),false);
     let (workspace, cx) = open_with(cx, &path, stand.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-notifications");
     assert!(shown(cx, "row-notify-plan-almost-out-keep-off"));
     click(cx, "row-notify-plan-almost-out-turn-on");
@@ -2016,7 +1961,7 @@ fn plan_notices_on_an_older_computer_are_read_only(cx: &mut TestAppContext) {
     let stand = StandIn::at(Replies::Never, NOW);
     stand.plan_notices(Ok(json!({"revision":"one","fields":{},"choices":[],"deleted":false,"owner":"key_old","stale":false})), false);
     let (workspace, cx) = open_with(cx, &path, stand.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-notifications");
     assert_eq!(settings(&workspace, cx).read_with(cx, |v, _| v.row_switch("row-notify-plan-almost-out")).filter(|(_, can)| *can), None);
     assert!(settings(&workspace, cx).read_with(cx, |v, _| v.page_words()).contains("newer"));

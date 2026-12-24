@@ -1,6 +1,6 @@
 //! Finding what was archived, by hand or by Kuvo: the search finds it below the rest, "Archived"
-//! at the end of the sessions list opens it all, and it's opened, brought back and deleted from
-//! both, with the pointer and with the keyboard. Against the stand-in box.
+//! at the end of the column opens a page of it all, and it's opened, brought back and deleted there,
+//! with the pointer and with the keyboard. Against the stand-in box.
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::sidebar::{self, Line};
@@ -74,8 +74,10 @@ fn point_at(cx: &mut VisualTestContext, selector: &str) {
 }
 
 fn search(cx: &mut VisualTestContext, words: &str) {
-    click(cx, "sidebar-search");
-    cx.simulate_keystrokes("cmd-a");
+    if !shown(cx, "search") {
+        click(cx, "open-search");
+    }
+    cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input(words);
     cx.run_until_parked();
 }
@@ -103,12 +105,11 @@ fn the_search_finds_archived_sessions_by_name_below_the_rest_and_says_so(cx: &mu
     stand_in.set_facts("ses_signup", |facts| (facts["title"], facts["updated"]) = (json!("Checkout sign-up"), json!(NOW - 60. * DAY)));
     let (workspace, cx) = open(cx, stand_in);
     search(cx, "checkout");
-    let (listed, lost) = (bounds(cx, "session-found-ses_signup").expect("the listed one"), bounds(cx, "session-found-ses_lost").expect("the archived one"));
+    let (listed, lost) = (bounds(cx, "search-sessions/ses_signup").expect("the listed one"), bounds(cx, "search-sessions/ses_lost").expect("the archived one"));
     assert!(listed.bottom() <= lost.top(), "archived ones come below, though newer");
-    assert!(shown(cx, "session-said-ses_lost-Archived · 1mo"), "marked in one word");
-    assert!(!shown(cx, "showing-archived"), "with nothing switched first");
+    assert!(!shown(cx, "sessions-page"), "with nothing switched first");
 
-    click(cx, "session-found-ses_lost");
+    click(cx, "search-sessions/ses_lost");
     assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_lost"), "it opens to read");
 }
 
@@ -119,62 +120,54 @@ fn the_search_finds_archived_sessions_by_words_said_in_them(cx: &mut TestAppCont
     stand_in.set_facts("ses_signup", |facts| facts["updated"] = json!(NOW - 60. * DAY));
     let (workspace, cx) = open(cx, stand_in);
     search(cx, "norway");
-    let (listed, lost) = (bounds(cx, "found-ses_signup").expect("the listed one"), bounds(cx, "found-ses_lost").expect("the archived one"));
+    let (listed, lost) = (bounds(cx, "search-said/ses_signup").expect("the listed one"), bounds(cx, "search-said/ses_lost").expect("the archived one"));
     assert!(listed.bottom() <= lost.top());
-    assert!(shown(cx, "found-archived-ses_lost") && !shown(cx, "found-archived-ses_signup"));
 
-    // With the keyboard: down to it, Return opens it.
-    cx.simulate_keystrokes("down down enter");
+    // With the keyboard: down to it from the first, Return opens it.
+    cx.simulate_keystrokes("down enter");
     cx.run_until_parked();
     assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_lost"));
 }
 
 #[gpui::test]
-fn archived_opens_from_the_lists_last_line_and_back_leaves_it(cx: &mut TestAppContext) {
+fn archived_opens_a_page_from_the_columns_last_line_and_back_leaves_it(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, archived());
     let line = bounds(cx, "open-archived").expect("a last line");
-    let lines = workspace.read_with(cx, |workspace, cx| sidebar::lines(workspace, cx));
+    let lines = workspace.read_with(cx, |workspace, _| sidebar::lines(workspace));
     assert_eq!(lines.last().map(Line::key).as_deref(), Some("archived"));
     assert!(bounds(cx, "header-Chats").unwrap().bottom() < line.top());
 
     click(cx, "open-archived");
     assert!(shown(cx, "session-archived-project-ses_dark") && shown(cx, "session-archived-project-ses_lost"), "by hand and by Kuvo");
-    assert!(!shown(cx, "session-project-ses_signup") && !shown(cx, "open-archived"));
+    assert!(shown(cx, "sessions-page-title") && shown(cx, "session-project-ses_signup"), "your sessions stay beside it");
 
     click(cx, "session-archived-project-ses_lost");
     assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_lost"));
-    assert!(shown(cx, "showing-archived"), "reading one keeps its place in the list");
+    assert!(!shown(cx, "sessions-page"));
+    click(cx, "back");
+    assert!(shown(cx, "session-archived-project-ses_lost"), "back in the list after reading one");
 
-    click(cx, "showing-archived-back");
-    assert!(!shown(cx, "showing-archived") && shown(cx, "session-project-ses_signup"));
+    click(cx, "back");
+    assert!(!shown(cx, "sessions-page"));
 }
 
 #[gpui::test]
 fn archived_is_walked_opened_and_left_with_the_keyboard(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, archived());
-    click(cx, "sidebar-search");
-    // Up from the search is the list's end.
+    cx.update(|window, cx| {
+        let list = workspace.read(cx).list_focus().clone();
+        window.focus(&list, cx);
+    });
+    // Up from nothing is the column's end.
     cx.simulate_keystrokes("up enter");
     cx.run_until_parked();
     assert_eq!(walked(&workspace, cx).as_deref(), Some("session-archived-project:ses_dark"), "on its first row");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(!shown(cx, "showing-archived"));
-    assert_eq!(walked(&workspace, cx).as_deref(), Some("archived"), "back on the line that opened it");
+    assert!(!shown(cx, "sessions-page"), "Escape goes back to where you were");
 
-    // Its own search finds only what's archived; Escape clears it first, then leaves.
-    cx.simulate_keystrokes("enter up");
-    cx.simulate_input("check");
-    cx.run_until_parked();
-    assert!(shown(cx, "session-found-ses_lost"));
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert!(shown(cx, "showing-archived") && shown(cx, "session-archived-project-ses_dark"));
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert!(!shown(cx, "showing-archived"));
-
-    cx.simulate_keystrokes("enter down enter");
+    click(cx, "open-archived");
+    cx.simulate_keystrokes("down down enter");
     cx.run_until_parked();
     assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_lost"));
 }
@@ -196,26 +189,15 @@ fn archived_ones_are_brought_back_and_deleted_with_the_pointer(cx: &mut TestAppC
     click(cx, "delete-session-archived-project:ses_lost");
     click(cx, "delete-go");
     assert!(workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_lost").is_none()));
-    assert!(shown(cx, "sessions-none"), "none left, said");
-    click(cx, "showing-archived-back");
+    assert!(shown(cx, "archived-none"), "none left, said");
     assert!(shown(cx, "session-project-ses_dark") && !shown(cx, "open-archived"));
-}
-
-#[gpui::test]
-fn found_ones_are_brought_back_from_the_search(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(cx, archived());
-    search(cx, "checkout");
-    point_at(cx, "session-found-ses_lost");
-    click(cx, "unarchive-session-found:ses_lost");
-    assert!(!is_archived(&workspace, "ses_lost", cx));
-    assert!(shown(cx, "session-found-ses_lost") && !shown(cx, "session-said-ses_lost-Archived · 1mo"), "still found, no longer marked");
 }
 
 #[gpui::test]
 fn archived_ones_are_brought_back_and_deleted_with_the_keyboard(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, archived());
-    click(cx, "sidebar-search");
-    cx.simulate_keystrokes("up enter cmd-backspace");
+    click(cx, "open-archived");
+    cx.simulate_keystrokes("down cmd-backspace");
     cx.run_until_parked();
     assert!(!is_archived(&workspace, "ses_dark", cx), "the keys that archive bring back");
     assert_eq!(walked(&workspace, cx).as_deref(), Some("session-archived-project:ses_lost"), "on to the next");
@@ -239,8 +221,7 @@ fn writing_in_an_archived_one_brings_it_back_and_the_list_shows_it(cx: &mut Test
     read_again(&workspace, cx);
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_lost/send").len(), 1);
     assert!(!is_archived(&workspace, "ses_lost", cx) && !shown(cx, "is-archived"));
-    assert!(!shown(cx, "showing-archived"), "the sessions list again");
-    assert!(shown(cx, "session-project-ses_lost"), "with it in its project, unfolded");
+    assert!(shown(cx, "session-project-ses_lost"), "in its project in the column, unfolded");
 }
 
 #[gpui::test]
@@ -270,14 +251,13 @@ fn a_bots_archived_sessions_stay_out_of_the_way(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, stand_in.clone());
     assert!(!shown(cx, "open-archived"), "with only a bot's archived there's nothing to open");
     search(cx, "norway");
-    assert!(!shown(cx, "found-ses_bots"));
-    click(cx, "sidebar-search-clear");
+    assert!(!shown(cx, "search-said/ses_bots"));
+    cx.simulate_keystrokes("escape");
     archive(&stand_in, "ses_dark");
     read_again(&workspace, cx);
     click(cx, "open-archived");
     assert!(shown(cx, "session-archived-project-ses_dark"));
-    let lines = workspace.read_with(cx, |workspace, cx| sidebar::lines(workspace, cx));
-    assert!(!lines.iter().any(|line| line.key().ends_with("ses_bots")));
+    assert!(!shown(cx, "session-archived-project-ses_bots") && !shown(cx, "session-archived-chat-ses_bots"));
 }
 
 #[gpui::test]
@@ -288,14 +268,16 @@ fn another_computers_archived_sessions_are_there_and_an_away_one_says_so(cx: &mu
     archive(&devbox, "ses_invoices");
     let (workspace, cx) = open(cx, stand_in.clone());
     search(cx, "invoices");
-    assert!(shown(cx, "session-found-ses_invoices"));
+    assert!(shown(cx, "search-sessions/ses_invoices"));
+    cx.simulate_keystrokes("escape");
 
     // Away: still found and listed, saying when it was seen; bringing it back says why it can't.
     devbox.set_down(true);
     stand_in.setup_away("key_devbox", NOW - 2. * HOUR, false);
     read_again(&workspace, cx);
-    assert!(shown(cx, "session-said-ses_invoices-Archived · seen 2h"));
-    click(cx, "sidebar-search-clear");
+    search(cx, "invoices");
+    assert!(shown(cx, "search-sessions/ses_invoices"));
+    cx.simulate_keystrokes("escape");
     click(cx, "open-archived");
     assert!(shown(cx, "session-said-ses_invoices-seen 2h"));
     cx.simulate_keystrokes("down cmd-backspace");
@@ -312,17 +294,12 @@ fn many_archived_show_a_few_at_a_time(cx: &mut TestAppContext) {
         seed(&stand_in, &format!("ses_old{n}"), &format!("Old work {n}"), NOW - DAY - n as f64 * HOUR, json!({}));
     }
     let (workspace, cx) = open(cx, stand_in);
-    let count = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| sidebar::lines(workspace, cx).iter().filter(|line| matches!(line, Line::Session { .. })).count());
-    let listed = count(cx);
+    let listed = workspace.read_with(cx, |workspace, _| sidebar::lines(workspace).iter().filter(|line| matches!(line, Line::Session { .. })).count());
     assert!(listed < 40, "none of them among the sessions: {listed}");
+    let count = |cx: &mut VisualTestContext| (0..200).filter(|n| shown(cx, &format!("session-archived-project-ses_old{n}"))).count();
     click(cx, "open-archived");
     assert_eq!(count(cx), sidebar::SHOWN);
     let more = format!("more-archived-project::{WEBSITE}");
     click(cx, &more);
-    assert_eq!(count(cx), sidebar::SHOWN + 10);
-    click(cx, "showing-archived-back");
-    search(cx, "old work");
-    assert_eq!(count(cx), sidebar::SHOWN, "the first few it found");
-    click(cx, "more-archived-found");
     assert_eq!(count(cx), sidebar::SHOWN + 10);
 }

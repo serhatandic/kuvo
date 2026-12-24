@@ -25,7 +25,7 @@ fn open<'a>(
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
-    cx.simulate_resize(size(px(1280.), px(900.)));
+    cx.simulate_resize(size(px(1280.), px(1600.)));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.read_at_once(cx);
         workspace.show_area(Area::Bots, window, cx);
@@ -238,7 +238,7 @@ fn bot_move_from_other_computers_uses_the_bots_source(cx: &mut TestAppContext) {
     let window = cx.add_window(move |window, cx| kuvo::Home::new(boxes, first, false, window, cx));
     let home = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
-    cx.simulate_resize(size(px(1280.), px(900.)));
+    cx.simulate_resize(size(px(1280.), px(1600.)));
     home.update_in(cx, |home, window, cx| {
         home.read_at_once(cx);
         home.workspace().clone().update(cx, |workspace, cx| {

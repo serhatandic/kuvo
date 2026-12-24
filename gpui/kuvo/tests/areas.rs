@@ -1,6 +1,6 @@
-//! The rail and its areas as someone uses them, against the stand-in box (nothing real is
-//! reached): switching areas by the rail and by ⌃1 to ⌃5, folding the area's sidebar by its
-//! button and in a narrow window, "Needs You" on top of Sessions, back and forward, and the rings.
+//! The one column and what it opens as someone uses them, against the stand-in box (nothing real is
+//! reached): bots, sessions, the Work Queue and Settings from it and by the keyboard, hiding it, a
+//! narrow window, dragged narrow, what waits on you over the projects, back and forward, and the rings.
 //! Clicks and keys go through the window as AppKit hands them on.
 
 use gpui::{AppContext as _, Bounds, Entity, Focusable as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, TestAppContext, VisualTestContext, point, px, size};
@@ -13,6 +13,8 @@ use kuvo_ui::{Appearance, Theme};
 
 const NOW: f64 = 1_794_650_000_000.0;
 
+const TALL: f32 = 1500.;
+
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
@@ -22,10 +24,13 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
-    cx.simulate_resize(size(px(1200.), px(800.)));
-    workspace.update_in(cx, |workspace, _, cx| {
+    // (Tall enough for the bots and every session under them.)
+    cx.simulate_resize(size(px(1200.), px(TALL)));
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
+        // (As the app opens it: the keyboard is in the window.)
+        window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx);
     });
     cx.run_until_parked();
     (workspace, cx)
@@ -63,17 +68,17 @@ fn title(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<St
 }
 
 #[gpui::test]
-fn the_rail_switches_areas_and_sessions_comes_back_to_what_was_open(cx: &mut TestAppContext) {
+fn the_column_keeps_bots_and_sessions_and_each_opens_beside_it(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     click(cx, "session-project-ses_signup");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Fix the sign-up form wiping on a taken email"));
 
-    // Bots: its sidebar lists the box's bots, then its group chats, each opening its conversation.
-    click(cx, "rail-bots");
+    // Bots: the box's bots, then its group chats, each opening its conversation, the sessions under them.
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(area(&workspace, cx), Area::Bots);
     assert!(bounds(cx, "bot-bot_mira").is_some());
     assert!(bounds(cx, "group-grp_launch").is_some(), "group chats under the bots");
-    assert!(bounds(cx, "session-project-ses_signup").is_none(), "only the open area's sidebar shows");
+    assert!(bounds(cx, "group-grp_launch").unwrap().bottom() < bounds(cx, "session-project-ses_signup").expect("the sessions stay listed").top());
     assert!(bounds(cx, "bots-empty").is_some(), "nothing picked yet");
     click(cx, "group-grp_launch");
     assert!(bounds(cx, "group-chat").is_some());
@@ -82,8 +87,7 @@ fn the_rail_switches_areas_and_sessions_comes_back_to_what_was_open(cx: &mut Tes
     assert_eq!(title(&workspace, cx).as_deref(), Some("Mira"));
 
     // Back to Sessions: the conversation that was open.
-
-    click(cx, "rail-sessions");
+    cx.dispatch_action(kuvo::area::ShowSessions);
     assert_eq!(area(&workspace, cx), Area::Sessions);
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_signup".into()));
     assert!(bounds(cx, "placeholder").is_none());
@@ -100,54 +104,59 @@ fn sessions_comes_back_to_the_conversation_open_though_another_got_a_reply_meanw
     }
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "session-project-ses_signup");
-    click(cx, "rail-queue");
+    click(cx, "column-queue");
     assert_eq!(area(&workspace, cx), Area::Queue);
     // Meanwhile another conversation gets a reply: the newest, and unread.
     stand_in.set_facts("ses_webhook", |facts| facts["updated"] = serde_json::json!(NOW));
     stand_in.unread("ses_webhook", NOW);
     workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
-    assert!(bounds(cx, "rail-sessions-dot-new").is_some(), "the rail says there's a new reply");
+    assert!(bounds(cx, "session-unread-project-ses_webhook").is_some(), "its row says there's a new reply");
 
-    click(cx, "rail-sessions");
+    cx.dispatch_action(kuvo::area::ShowSessions);
     assert_eq!(area(&workspace, cx), Area::Sessions);
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_signup".into()), "the one that was open");
     assert!(stand_in.is_unread("ses_webhook"), "the other is left for you");
 }
 
 #[gpui::test]
-fn the_rail_reads_the_queue_badge_and_opening_the_area_reads_its_page(cx: &mut TestAppContext) {
+fn the_column_reads_the_bots_and_the_queues_count_once_and_opening_the_queue_reads_its_page(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open(cx, stand_in.clone());
-    assert!(stand_in.seen_at("GET", "kuvo/bots").is_empty());
+    let bots = || stand_in.seen_at("GET", "kuvo/bots").len();
+    assert_eq!(bots(), 1, "listed from the start");
     let view = "kuvo/work-queue?owner=all&counts=1&rows=100";
     let reads = || stand_in.seen_at("GET", "kuvo/work-queue").into_iter().map(|seen| seen.path).collect::<Vec<_>>();
-    assert_eq!(reads(), [view], "the rail badge");
-    click(cx, "rail-queue");
+    assert_eq!(reads(), [view], "the row's count");
+    click(cx, "column-queue");
     assert_eq!(stand_in.seen_at("POST", "kuvo/work-queue/seen").len(), 1);
-    assert_eq!(reads(), [view, view, view], "refresh the badge and open the first page");
-    assert!(stand_in.seen_at("GET", "kuvo/bots").is_empty());
+    assert_eq!(reads(), [view, view, view], "refresh the count and open the first page");
+    // Going from one to another reads the bots no more often.
+    click(cx, "session-project-ses_signup");
+    click(cx, "column-queue");
+    assert_eq!(bots(), 1);
 }
 
 #[gpui::test]
-fn control_one_to_five_switch_areas_from_anywhere_in_the_window(cx: &mut TestAppContext) {
+fn the_places_have_their_keys_from_anywhere_in_the_window(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    assert!(bounds(cx, "rail-bots").unwrap().top() < bounds(cx, "rail-sessions").unwrap().top());
     // From the composer of a conversation, as from anywhere.
     click(cx, "session-project-ses_limits");
     for (keys, expected, shown) in [
-        ("ctrl-1", Area::Bots, "bot-bot_inbox"),
-        ("ctrl-3", Area::Queue, "label-lbl_bug"),
+        ("ctrl-3", Area::Queue, "queue-list"),
         ("ctrl-4", Area::Settings, "computer-page"),
         ("ctrl-5", Area::Settings, "setting-general"),
-        ("ctrl-2", Area::Sessions, "session-project-ses_limits"),
+        ("ctrl-6", Area::Insights, "bot-bot_inbox"),
+        ("ctrl-7", Area::Library, "bot-bot_inbox"),
+        ("ctrl-8", Area::Marketplace, "session-project-ses_limits"),
     ] {
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
         assert_eq!(area(&workspace, cx), expected, "{keys}");
         assert!(bounds(cx, shown).is_some(), "{keys} shows {shown}");
     }
-    // Back in Sessions, the keyboard is back in its conversation: typing goes to its composer.
+    // Back in the conversation, the keyboard is in it: typing goes to its composer.
+    click(cx, "session-project-ses_limits");
     cx.simulate_input("ok");
     let composer = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().clone());
     assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "ok");
@@ -175,69 +184,71 @@ fn off_a_mac_a_text_field_keeps_copy_paste_and_delete_word(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn the_open_areas_button_folds_its_sidebar_away_and_brings_it_back(cx: &mut TestAppContext) {
+fn a_hidden_column_stays_hidden_wherever_you_go(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert!(bounds(cx, "area-sidebar").is_some());
-    click(cx, "rail-sessions");
-    assert!(bounds(cx, "area-sidebar").is_none());
-    assert_eq!(area(&workspace, cx), Area::Sessions);
-    click(cx, "rail-sessions");
-    assert!(bounds(cx, "session-project-ses_signup").is_some());
-}
-
-#[gpui::test]
-fn a_folded_sidebar_stays_folded_as_you_switch_areas(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    click(cx, "rail-bots");
-    assert!(bounds(cx, "area-sidebar").is_some());
-    // Folded by the title bar's button, in Bots.
+    // Hidden by the title bar's button, in Bots.
     click(cx, "toggle-sidebar");
     assert!(bounds(cx, "area-sidebar").is_none());
-    // Over to Sessions and back by the rail, and on by the keyboard: still folded, in every area.
-    click(cx, "rail-sessions");
+    // Over to Sessions and back, and on by the keyboard: still hidden, everywhere.
+    cx.dispatch_action(kuvo::area::ShowSessions);
     assert_eq!(area(&workspace, cx), Area::Sessions);
-    assert!(bounds(cx, "area-sidebar").is_none(), "folded in Sessions");
-    click(cx, "rail-bots");
+    assert!(bounds(cx, "area-sidebar").is_none(), "hidden in Sessions");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(area(&workspace, cx), Area::Bots);
-    assert!(bounds(cx, "area-sidebar").is_none(), "folded back in Bots");
+    assert!(bounds(cx, "area-sidebar").is_none(), "hidden back in Bots");
     cx.simulate_keystrokes("ctrl-3");
     cx.run_until_parked();
     assert_eq!(area(&workspace, cx), Area::Queue);
-    assert!(bounds(cx, "area-sidebar").is_none(), "folded in the Work Queue");
-    // Until you bring it back: then it's out, in every area.
+    assert!(bounds(cx, "area-sidebar").is_none(), "hidden in the Work Queue");
+    // Until you bring it back: then it's out, everywhere.
     click(cx, "toggle-sidebar");
     assert!(bounds(cx, "area-sidebar").is_some());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     assert!(bounds(cx, "settings-computer-here").is_some());
 }
 
+/// The smallest window (720 wide) still has the whole column; one that's narrower hides it.
 #[gpui::test]
-fn a_narrow_window_folds_the_areas_sidebar_away_and_the_rail_brings_it_out(cx: &mut TestAppContext) {
+fn a_narrow_window_hides_the_column_and_its_button_brings_it_out(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    cx.simulate_resize(size(px(760.), px(800.)));
-    cx.run_until_parked();
-    assert!(bounds(cx, "area-sidebar").is_none(), "folded in a narrow window");
-    assert!(bounds(cx, "rail-sessions").is_some(), "the rail stays");
+    let resize = |cx: &mut VisualTestContext, wide: f32| {
+        cx.simulate_resize(size(px(wide), px(TALL)));
+        cx.run_until_parked();
+    };
+    resize(cx, 720.);
+    assert!(bounds(cx, "session-project-ses_signup").is_some(), "all of it, in the smallest window");
+    resize(cx, 700.);
+    assert!(bounds(cx, "area-sidebar").is_none(), "hidden in a narrower one");
+    assert!(bounds(cx, "open-search").is_some(), "the search stays in reach");
 
-    // Its area's button brings it out, beside the conversation; again, it folds.
-    click(cx, "rail-sessions");
-    assert!(bounds(cx, "session-project-ses_signup").is_some());
+    // Its button brings it out, beside the conversation, and it stays as you go from one to another.
+    click(cx, "toggle-sidebar");
     click(cx, "session-project-ses_signup");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_signup".into()));
-    click(cx, "rail-sessions");
+    click(cx, "bot-bot_mira");
+    click(cx, "column-queue");
+    assert!(bounds(cx, "area-sidebar").is_some());
+    click(cx, "session-project-ses_signup");
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    click(cx, "leave-settings");
+    assert!(bounds(cx, "area-sidebar").is_some(), "Settings only borrowed it");
+    click(cx, "toggle-sidebar");
     assert!(bounds(cx, "area-sidebar").is_none());
 
-    // ⌘⇧F needs the sidebar: it comes out with the search.
-    cx.simulate_keystrokes("cmd-shift-f");
+    // Settings' own list is in it: away, it's out with them, and away again with them.
+    cx.simulate_keystrokes("cmd-,");
     cx.run_until_parked();
-    assert!(bounds(cx, "sidebar-search").is_some());
+    assert!(bounds(cx, "setting-general").is_some());
+    click(cx, "leave-settings");
+    assert!(bounds(cx, "area-sidebar").is_none());
 
-    // A wide window shows it again, and narrowing again folds it.
-    cx.simulate_resize(size(px(1200.), px(800.)));
-    cx.run_until_parked();
+    // A wide window shows it again, and narrowing again hides it.
+    resize(cx, 1200.);
     assert!(bounds(cx, "area-sidebar").is_some());
-    cx.simulate_resize(size(px(760.), px(800.)));
-    cx.run_until_parked();
+    resize(cx, 700.);
     assert!(bounds(cx, "area-sidebar").is_none());
 }
 
@@ -245,26 +256,34 @@ fn a_narrow_window_folds_the_areas_sidebar_away_and_the_rail_brings_it_out(cx: &
 fn switching_areas_in_a_wide_window_still_folds_the_sidebar_when_it_narrows(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     click(cx, "session-project-ses_signup");
-    cx.simulate_keystrokes("ctrl-1");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(area(&workspace, cx), Area::Bots);
-    cx.simulate_keystrokes("ctrl-2 cmd-shift-f");
-    cx.run_until_parked();
+    cx.dispatch_action(kuvo::area::ShowSessions);
     assert_eq!(area(&workspace, cx), Area::Sessions);
-    cx.simulate_resize(size(px(760.), px(800.)));
+    cx.simulate_resize(size(px(700.), px(TALL)));
     cx.run_until_parked();
     assert!(bounds(cx, "area-sidebar").is_none());
 }
 
 #[gpui::test]
-fn a_short_window_keeps_help_and_settings_in_reach(cx: &mut TestAppContext) {
+fn the_smallest_window_keeps_the_whole_foot_in_reach(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    cx.simulate_resize(size(px(1000.), px(480.)));
+    cx.simulate_resize(size(px(720.), px(480.)));
     cx.run_until_parked();
-    let settings = bounds(cx, "rail-settings").expect("Settings");
-    assert!(settings.bottom() <= px(480.), "Settings at {:?}", settings);
-    let more = bounds(cx, "more-rings").expect("the rest behind +N");
-    assert!(more.bottom() <= bounds(cx, "rail-help").unwrap().top());
-    assert!(bounds(cx, "ring-3").is_none(), "fewer rings where there's less room");
+    let foot = ["ring-0", "more-rings", "column-more", "column-settings"].map(|name| bounds(cx, name).unwrap_or_else(|| panic!("{name}")));
+    for pair in foot.windows(2) {
+        assert!(pair[0].right() <= pair[1].left(), "beside each other: {pair:?}");
+    }
+    assert!(foot.iter().all(|each| each.bottom() <= px(480.) && each.right() <= px(280.)), "{foot:?}");
+    assert!(bounds(cx, "column-queue").unwrap().bottom() <= foot[0].top());
+    // Dragged narrow there's room for one ring, the rest behind "+N", all under each other.
+    drag_sidebar(cx, -210.);
+    assert!(bounds(cx, "ring-0").is_some() && bounds(cx, "ring-1").is_none(), "fewer rings where there's less room");
+    let foot = ["column-queue", "ring-0", "column-more", "column-settings"].map(|name| bounds(cx, name).unwrap_or_else(|| panic!("{name}")));
+    for pair in foot.windows(2) {
+        assert!(pair[0].bottom() <= pair[1].top(), "under each other: {pair:?}");
+    }
+    assert!(foot[3].bottom() <= px(480.));
 }
 
 /// What's New after an update: each change a short titled entry under its group's heading, the
@@ -294,18 +313,16 @@ fn whats_new_shows_titled_highlights_under_their_groups(cx: &mut TestAppContext)
 fn needs_you_lists_whats_waiting_on_you_across_projects_with_what_each_asks(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     // On top, in the box's order (the newest ask first), each with its project and what it asks.
-    let header = bounds(cx, "header-Needs You").expect("Needs You");
     let limits = bounds(cx, "needs-ses_limits").expect("the rate limits ask");
     let cms = bounds(cx, "needs-ses_cms").expect("the CMS question");
     let website = bounds(cx, "project-Website").unwrap();
-    assert!(header.top() < limits.top() && limits.top() < cms.top() && cms.top() < website.top());
+    assert!(limits.top() < cms.top() && cms.top() < website.top());
     assert!(bounds(cx, "needs-ses_signup").is_none(), "one at work isn't waiting on you");
-    // The rail counts them on Sessions' icon.
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.waiting().sessions), 2);
 
     // A click opens it, from wherever the window was.
-    click(cx, "rail-bots");
-    click(cx, "rail-sessions");
+    cx.dispatch_action(kuvo::area::ShowBots);
+    cx.dispatch_action(kuvo::area::ShowSessions);
     click(cx, "needs-ses_cms");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_cms".into()));
 }
@@ -331,7 +348,7 @@ fn an_answered_ask_leaves_needs_you_as_the_box_says(cx: &mut TestAppContext) {
 fn a_project_shows_the_boxs_sums_of_who_waits_and_who_works(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    // (Open, a project leaves it to "Needs You" on top; folded, it says so.)
+    // (Open, a project leaves it to the rows on top; folded, it says so.)
     assert!(bounds(cx, "project-asking-API").is_none() && bounds(cx, "project-asking-Website").is_none());
     click(cx, "project-API");
     click(cx, "project-Mobile");
@@ -378,12 +395,12 @@ fn a_session_at_work_shows_no_time_and_its_time_comes_back_once_it_stops(cx: &mu
 }
 
 /// A bot's row is drawn from what the box says it's doing now (`now`): its face in the box's
-/// state, and no spinner or count beside it (the bot says it; the rail keeps its count).
+/// state, and no spinner or count beside it (the bot says it).
 #[gpui::test]
 fn a_bots_row_shows_what_the_box_says_its_doing_now(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.waiting().bots), 2, "the rail's count is the box's");
-    click(cx, "rail-bots");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.waiting().bots), 2, "the count is the box's");
+    cx.dispatch_action(kuvo::area::ShowBots);
     let drawn = |cx: &mut VisualTestContext, bot: &str| cx.update(|_, cx| kuvo::bot_face::faces(cx).borrow().shown(bot));
     assert_eq!(drawn(cx, "bot_mira"), Some(kuvo_ui::bot::State::NeedsYou), "at work and waiting: needs you");
     assert_eq!(drawn(cx, "bot_docs"), Some(kuvo_ui::bot::State::Done));
@@ -398,7 +415,7 @@ fn a_bots_row_shows_what_the_box_says_its_doing_now(cx: &mut TestAppContext) {
 fn computers_lists_yours_as_the_box_does(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     let this = bounds(cx, "settings-computer-here").expect("this one");
     let devbox = bounds(cx, "settings-computer-key_devbox").expect("devbox");
     let studio = bounds(cx, "settings-computer-key_studio").expect("one that's away");
@@ -418,7 +435,7 @@ fn computers_keeps_this_one_while_the_list_cant_be_read(cx: &mut TestAppContext)
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.computers_readable(false);
     let (_workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     assert!(bounds(cx, "settings-computer-here").is_some());
     assert!(bounds(cx, "settings-computer-key_devbox").is_none());
     // Nothing is claimed of its reach, which only the list says: no dot.
@@ -429,7 +446,7 @@ fn computers_keeps_this_one_while_the_list_cant_be_read(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_box_alone_lists_itself(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, StandIn::empty(Replies::Never));
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     assert!(bounds(cx, "settings-computer-here").is_some());
     assert!(bounds(cx, "settings-computer-key_devbox").is_none());
 }
@@ -441,8 +458,9 @@ fn back_and_forward_go_where_the_window_has_been(cx: &mut TestAppContext) {
     assert!(!workspace.read_with(cx, |workspace, _| workspace.can_go_back()));
     click(cx, "session-project-ses_signup");
     click(cx, "session-project-ses_dark");
-    click(cx, "rail-queue");
-    click(cx, "label-lbl_docs");
+    click(cx, "column-queue");
+    click(cx, "column-settings");
+    let settings = title(&workspace, cx);
 
     cx.simulate_keystrokes("cmd-[");
     assert_eq!((area(&workspace, cx), title(&workspace, cx).as_deref()), (Area::Queue, Some("Work Queue")));
@@ -455,35 +473,36 @@ fn back_and_forward_go_where_the_window_has_been(cx: &mut TestAppContext) {
     click(cx, "back");
     assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_signup"));
     cx.simulate_keystrokes("cmd-] cmd-] cmd-]");
-    assert_eq!((area(&workspace, cx), title(&workspace, cx).as_deref()), (Area::Queue, Some("Docs")));
+    assert_eq!((area(&workspace, cx), title(&workspace, cx).as_deref()), (Area::Settings, settings.as_deref()));
     assert!(!workspace.read_with(cx, |workspace, _| workspace.can_go_forward()));
 
     // Going somewhere new drops what was ahead.
     click(cx, "back");
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert!(!workspace.read_with(cx, |workspace, _| workspace.can_go_forward()));
 }
 
 #[gpui::test]
-fn the_rings_past_the_rails_room_open_beside_more_and_each_opens_its_card(cx: &mut TestAppContext) {
+fn the_rings_past_the_columns_room_open_above_more_and_each_opens_its_card(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     for ring in ["ring-0", "ring-1", "ring-2", "ring-3"] {
         assert!(bounds(cx, ring).is_some(), "{ring}");
     }
     assert!(bounds(cx, "ring-4").is_none(), "four at most");
-    // "+2" opens the other two beside it, in a column, and stays where you were.
+    // "+2" opens the other two above it, beside each other, and stays where you were.
     let was = area(&workspace, cx);
     click(cx, "more-rings");
     assert_eq!(area(&workspace, cx), was, "no other area opens");
     let more = bounds(cx, "more-rings").unwrap();
     let (four, five) = (bounds(cx, "ring-4").expect("the fifth ring"), bounds(cx, "ring-5").expect("the sixth ring"));
-    assert!(four.left() > more.right() && four.top() < five.top() && bounds(cx, "ring-6").is_none());
-    // Each opens its card, as a rail ring does.
+    assert!(four.bottom() < more.top() && four.right() <= five.left() && bounds(cx, "ring-6").is_none());
+    // Each opens its card, as one in the row does.
     cx.simulate_mouse_move(four.center(), None, Modifiers::default());
     cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
     cx.run_until_parked();
+    settle_entry_motion(cx);
     let card = bounds(cx, "ring-card").expect("the fifth ring's card");
-    assert!(card.left() >= four.right(), "beside it: {card:?} / {four:?}");
+    assert!(card.bottom() <= four.top() + px(0.5), "above it: {card:?} / {four:?}");
 }
 
 /// Two rings an account, as the box picks them (`rows[].rings`): its short window outside, its
@@ -508,7 +527,7 @@ fn a_plan_that_ended_has_no_ring(cx: &mut TestAppContext) {
     assert!(second.contains(&personal.center()), "Grok Build's ended plan isn't drawn in its place");
 }
 
-/// The rail's rings are this computer's: an account signed in only on another computer (its row's
+/// The rings are this computer's: an account signed in only on another computer (its row's
 /// `boxes` never `here`) has no ring here, and the next account takes its place.
 #[gpui::test]
 fn an_account_signed_in_only_elsewhere_has_no_ring_here(cx: &mut TestAppContext) {
@@ -530,22 +549,17 @@ fn settle_entry_motion(cx: &mut VisualTestContext) {
     }
 }
 
-/// Resting on a ring opens its card to the ring's right, raised to fit in a short window. What's
-/// below it ("+N") remains in view. The card captures clicks, stays open as the pointer enters it, and closes
-/// when the pointer leaves both the ring and card.
+/// Resting on a ring opens its card above it, whole in the smallest window. The rings beside it stay
+/// in view. The card captures clicks, stays open as the pointer enters it, and closes when the
+/// pointer leaves both the ring and card.
 #[gpui::test]
-fn a_rings_card_opens_to_its_right_and_takes_its_own_clicks(cx: &mut TestAppContext) {
+fn a_rings_card_opens_above_it_and_takes_its_own_clicks(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_usage_sample(UsageSample::Cards);
     let (workspace, cx) = open(cx, stand_in);
-    // Settings, in a window short enough that its first sections are beside the rings.
-    click(cx, "rail-settings");
     cx.simulate_resize(size(px(1000.), px(560.)));
     cx.run_until_parked();
-    let ring = bounds(cx, "ring-0").unwrap();
-    // (Room for one ring here: the rest are behind "+N", under it.)
-    assert!(bounds(cx, "ring-1").is_none());
-    let below = bounds(cx, "more-rings").unwrap();
+    let (ring, beside) = (bounds(cx, "ring-0").unwrap(), bounds(cx, "ring-1").unwrap());
     cx.simulate_mouse_move(ring.center(), None, Modifiers::default());
     cx.run_until_parked();
     assert!(bounds(cx, "ring-card").is_none(), "not before the pointer rests");
@@ -553,28 +567,20 @@ fn a_rings_card_opens_to_its_right_and_takes_its_own_clicks(cx: &mut TestAppCont
     cx.run_until_parked();
     settle_entry_motion(cx);
     let card = bounds(cx, "ring-card").expect("its card");
-    assert!(card.left() >= ring.right() - px(0.5), "to the ring's right: {card:?} beside {ring:?}");
-    assert!(ring.top() + card.size.height > px(560.), "top alignment would cut off the card");
-    assert!((card.bottom() - ring.bottom()).abs() < px(1.), "raised to the ring's bottom edge: {card:?} beside {ring:?}");
-    assert!(card.left() >= below.right() - px(0.5), "the \"+N\" below stays in view");
+    assert!(card.bottom() <= ring.top() + px(0.5) && card.bottom() <= beside.top() + px(0.5), "above the rings: {card:?} over {ring:?}");
+    assert!(card.top() >= px(0.) && card.left() >= px(0.), "whole in the window: {card:?}");
 
-    // Onto the card: it stays open. A click on it reaches nothing under it (a section of Settings).
-    let sections = ["general", "notifications", "updates", "accounts"];
-    let (section, inside) = sections
-        .iter()
-        .find_map(|section| {
-            let row = bounds(cx, &format!("setting-{section}"))?;
-            let at = gpui::point(row.center().x.max(card.left() + px(24.)), row.center().y);
-            (card.contains(&at) && row.contains(&at)).then_some((*section, at))
-        })
-        .expect("a section of Settings under the card");
+    // Onto the card: it stays open. A click on it reaches nothing under it.
+    let queue = bounds(cx, "column-queue").unwrap();
+    let inside = point(card.left() + px(24.), queue.center().y);
+    assert!(card.contains(&inside) && queue.contains(&inside), "the Work Queue's row is under the card");
     cx.simulate_mouse_move(inside, None, Modifiers::default());
     cx.run_until_parked();
     assert!(bounds(cx, "ring-card").is_some(), "moving onto the card keeps it open");
-    let before = title(&workspace, cx);
+    let before = area(&workspace, cx);
     cx.simulate_click(inside, Modifiers::default());
     cx.run_until_parked();
-    assert_eq!(title(&workspace, cx), before, "the click on the card didn't open {section} under it");
+    assert_eq!(area(&workspace, cx), before, "the click on the card didn't open what's under it");
 
     // Off both: it closes.
     cx.simulate_mouse_move(gpui::point(px(900.), px(300.)), None, Modifiers::default());
@@ -585,20 +591,21 @@ fn a_rings_card_opens_to_its_right_and_takes_its_own_clicks(cx: &mut TestAppCont
 
 /// Across the gap between two rings, an open card moves to the next ring at once.
 #[gpui::test]
-fn an_open_card_follows_the_pointer_down_the_rings(cx: &mut TestAppContext) {
+fn an_open_card_follows_the_pointer_along_the_rings(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     let (first, second) = (bounds(cx, "ring-0").unwrap(), bounds(cx, "ring-1").unwrap());
     cx.simulate_mouse_move(first.center(), None, Modifiers::default());
     cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
     cx.run_until_parked();
     assert!(bounds(cx, "ring-card").is_some());
-    // Into the gap, then onto the next ring: no wait, the card beside it.
-    cx.simulate_mouse_move(gpui::point(first.center().x, (first.bottom() + second.top()) / 2.), None, Modifiers::default());
+    // Into the gap, then onto the next ring: no wait, the card above it.
+    cx.simulate_mouse_move(gpui::point((first.right() + second.left()) / 2., first.center().y), None, Modifiers::default());
     cx.run_until_parked();
     cx.simulate_mouse_move(second.center(), None, Modifiers::default());
     cx.run_until_parked();
     let card = bounds(cx, "ring-card").expect("the card, at once");
-    assert!((card.top() - second.top()).abs() < px(1.), "beside the second ring, top-aligned: {card:?} {second:?}");
+    // (The card's own padding, under what's seen of it, reaches the ring.)
+    assert!(card.bottom() - kuvo_ui::theme::space::S2 <= second.top() + px(0.5) && card.left() <= second.left() && second.right() <= card.right(), "above the second ring: {card:?} {second:?}");
 }
 
 /// The coding agents restarting keep the rings' last readings, marked as updating, their card saying
@@ -699,7 +706,7 @@ fn back_passes_over_a_session_gone_since(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "session-project-ses_signup");
     click(cx, "session-project-ses_webhook");
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     // The webhook session is archived elsewhere, and the list says so.
     stand_in.set_facts("ses_webhook", |facts| facts["archived"] = serde_json::json!(true));
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
@@ -735,15 +742,16 @@ fn a_held_older_box_shows_each_areas_title_and_one_quiet_line_with_what_moves_it
     // (Beside its line, never under a page's middle.)
     let (line, action) = (bounds(cx, "area-quiet-line").unwrap(), bounds(cx, "blocked-action").expect("Update Now"));
     assert!(action.top() >= line.top() && action.bottom() <= line.bottom());
-    for (rail, empty, name) in [("rail-bots", "bots-empty", "Bots"), ("rail-queue", "queue-empty", "Work Queue")] {
-        click(cx, rail);
+    for (shown, empty, name) in [(Area::Bots, "bots-empty", "Bots"), (Area::Queue, "queue-empty", "Work Queue")] {
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_area(shown, window, cx));
+        cx.run_until_parked();
         assert!(bounds(cx, "update-chip").is_some());
-        assert!(bounds(cx, "area-quiet-line").is_some(), "{rail}: one quiet line");
-        assert_eq!(title(&workspace, cx).as_deref(), Some(name), "{rail}: its title");
-        assert!(bounds(cx, empty).is_none(), "{rail}: never opened empty");
-        assert!(bounds(cx, "held-area-sidebar").is_none(), "{rail}: no empty sidebar beside it");
+        assert!(bounds(cx, "area-quiet-line").is_some(), "{name}: one quiet line");
+        assert_eq!(title(&workspace, cx).as_deref(), Some(name), "its title");
+        assert!(bounds(cx, empty).is_none(), "{name}: never opened empty");
+        assert!(bounds(cx, "bots-empty").is_none() && bounds(cx, "column-foot").is_some(), "{name}: beside it no list drawn empty, and the way to the rest");
     }
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     assert!(bounds(cx, "blocked-held").is_none());
     assert!(bounds(cx, "row-editor").is_some(), "your own settings remain available");
 }
@@ -775,7 +783,7 @@ fn a_box_behind_on_a_feature_is_used_as_it_is_with_its_update_offered(cx: &mut T
     cx.run_until_parked();
     assert!(bounds(cx, "blocked-held").is_none());
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.lists().clone()), kuvo::workspace::Lists::Ready);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert!(bounds(cx, "blocked-held").is_none());
     assert!(bounds(cx, "held-area").is_none());
     assert!(bounds(cx, "bot-bot_mira").is_some(), "its bots, as it says them");
@@ -809,7 +817,6 @@ fn opening_the_gate_refreshes_the_area_already_on_screen(cx: &mut TestAppContext
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_older(true);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
     assert!(bounds(cx, "held-area").is_some());
     assert!(bounds(cx, "bots-empty").is_none());
     stand_in.set_older(false);
@@ -822,8 +829,8 @@ fn opening_the_gate_refreshes_the_area_already_on_screen(cx: &mut TestAppContext
     });
     cx.run_until_parked();
     assert!(bounds(cx, "update-chip").is_none());
-    assert!(bounds(cx, "bot-bot_mira").is_some(), "already shown area is read again");
-    click(cx, "rail-sessions");
+    assert!(bounds(cx, "bot-bot_mira").is_some(), "the column's bots are read, whichever place is open");
+    cx.dispatch_action(kuvo::area::ShowSessions);
     workspace.update_in(cx, |workspace, window, cx| {
         window.focus(&gpui::Focusable::focus_handle(workspace.landing().read(cx), cx), cx);
     });
@@ -834,7 +841,7 @@ fn opening_the_gate_refreshes_the_area_already_on_screen(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn title_bar_button_and_command_b_toggle_the_same_sidebar_as_the_rail(cx: &mut TestAppContext) {
+fn title_bar_button_and_command_b_hide_and_show_the_column(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     assert!(bounds(cx, "area-sidebar").is_some());
     assert!(bounds(cx, "computer-switcher").is_none(), "the title bar has no computer picker");
@@ -846,64 +853,56 @@ fn title_bar_button_and_command_b_toggle_the_same_sidebar_as_the_rail(cx: &mut T
     cx.simulate_keystrokes("cmd-b");
     cx.run_until_parked();
     assert!(bounds(cx, "area-sidebar").is_none());
-    click(cx, "rail-sessions");
-    assert!(bounds(cx, "area-sidebar").is_some());
-    click(cx, "toggle-sidebar");
     click(cx, "toggle-sidebar");
     assert!(bounds(cx, "area-sidebar").is_some());
 }
 
-/// The title bar's sidebar button is only on a page with a sidebar (Insights and the Marketplace have none), and
-/// there it hides and shows that sidebar.
+/// The column and its button are on every page, and the button hides and shows it there. Search and +
+/// go with it to the page's side of the bar, never away.
 #[gpui::test]
-fn the_sidebar_button_is_only_where_there_is_a_sidebar_and_toggles_it(cx: &mut TestAppContext) {
+fn the_column_and_its_button_are_on_every_page(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     for shown in Area::ALL {
         workspace.update_in(cx, |workspace, window, cx| workspace.show_area(shown, window, cx));
         cx.run_until_parked();
         let at = area(&workspace, cx);
-        if matches!(at, Area::Insights | Area::Marketplace) {
-            assert!(bounds(cx, "area-sidebar").is_none(), "{at:?} has no sidebar");
-            assert!(bounds(cx, "toggle-sidebar").is_none(), "no sidebar button on {at:?}");
-            continue;
-        }
-        assert!(bounds(cx, "area-sidebar").is_some(), "{at:?} has a sidebar");
+        assert_eq!(at, shown);
+        let column = bounds(cx, "area-sidebar").unwrap_or_else(|| panic!("{at:?} has the column"));
+        assert!(bounds(cx, "open-search").unwrap().right() <= column.right() && bounds(cx, "new-menu").unwrap().right() <= column.right(), "{at:?}");
+        assert_eq!(bounds(cx, "leave-settings").is_some(), at == Area::Settings, "{at:?}");
         click(cx, "toggle-sidebar");
-        assert!(bounds(cx, "area-sidebar").is_none(), "the button hides {at:?}'s sidebar");
+        assert!(bounds(cx, "area-sidebar").is_none(), "the button hides it on {at:?}");
+        assert!(bounds(cx, "open-search").is_some(), "the search stays on {at:?}");
         click(cx, "toggle-sidebar");
         assert!(bounds(cx, "area-sidebar").is_some(), "and shows it again on {at:?}");
     }
 }
 
-/// The sidebar toggle, back and forward are over the sidebar side, the toggle by the window's
-/// buttons and back and forward at its end; a thin divider ends it where the
-/// sidebar column ends, and the title starts after it. There is no
-/// + in the bar (New Session is ⌘N and File › New Session), and with the sidebar hidden the group
-/// and the divider stay together, then the title.
+/// Over the column: the toggle by the window's buttons, Search and + at the column's end. Over the
+/// page: back and forward, a thin divider, the title. With the column hidden all of it is one row,
+/// in the same order, without +.
 #[gpui::test]
-fn title_bar_groups_the_sidebar_side_buttons_before_a_divider_and_the_title(cx: &mut TestAppContext) {
+fn the_title_bar_has_the_columns_buttons_over_it_and_the_pages_beside(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    click(cx, "rail-queue");
-    assert!(bounds(cx, "new-session").is_none(), "the title bar has no + of its own");
-    let order = |cx: &mut gpui::VisualTestContext| {
-        ["toggle-sidebar", "back", "forward", "title-bar-divider", "window-title"].map(|name| bounds(cx, name).unwrap_or_else(|| panic!("{name} is drawn")))
+    click(cx, "column-queue");
+    assert!(bounds(cx, "new-session").is_none(), "New Session is in the menu + opens");
+    let order = |cx: &mut gpui::VisualTestContext, names: &[&str]| {
+        let all: Vec<_> = names.iter().map(|name| bounds(cx, name).unwrap_or_else(|| panic!("{name} is drawn"))).collect();
+        for pair in all.windows(2) {
+            assert!(pair[0].right() <= pair[1].left(), "left to right: {pair:?}");
+        }
+        all
     };
-    let shown = order(cx);
-    for pair in shown.windows(2) {
-        assert!(pair[0].right() <= pair[1].left(), "left to right: {pair:?}");
-    }
-    let divider = shown[3];
-    assert!(divider.size.width <= gpui::px(2.) && divider.size.height < gpui::px(kuvo::title_bar::HEIGHT) / 2., "thin and short: {divider:?}");
-    let sidebar = bounds(cx, "area-sidebar").unwrap();
-    assert!((divider.right() - sidebar.right()).abs() <= gpui::px(2.), "the divider sits where the sidebar column ends: {divider:?} / {sidebar:?}");
-    assert!(divider.left() - shown[2].right() <= gpui::px(8.), "forward ends the row, against the divider: {:?} / {divider:?}", shown[2]);
-    assert!(shown[1].left() - shown[0].right() > gpui::px(40.), "back and forward stand apart from the toggle: {shown:?}");
+    let shown = order(cx, &["toggle-sidebar", "open-search", "new-menu", "back", "forward", "title-bar-divider", "window-title"]);
+    let divider = shown[5];
+    assert!(divider.size.width <= px(2.) && divider.size.height < px(kuvo::title_bar::HEIGHT) / 2., "thin and short: {divider:?}");
+    let (column, bar) = (bounds(cx, "area-sidebar").unwrap(), bounds(cx, "title-bar-column").unwrap());
+    assert_eq!(bar.right(), column.right(), "the bar's column ends where the column does");
+    assert!(shown[2].right() <= column.right() && shown[3].left() >= column.right(), "{shown:?}");
+    assert!(shown[1].left() - shown[0].right() > px(40.), "search and + stand apart from the toggle: {shown:?}");
     click(cx, "toggle-sidebar");
-    let hidden = order(cx);
-    for pair in hidden.windows(2) {
-        assert!(pair[0].right() <= pair[1].left(), "left to right, sidebar hidden: {pair:?}");
-    }
-    assert!(hidden[3].left() - hidden[2].right() <= gpui::px(16.), "the divider stays with the group");
+    let hidden = order(cx, &["toggle-sidebar", "open-search", "back", "forward", "title-bar-divider", "window-title"]);
+    assert!(hidden[4].left() - hidden[3].right() <= px(16.), "the divider stays with the group");
 }
 
 fn drag_sidebar(cx: &mut VisualTestContext, delta: f32) {
@@ -918,16 +917,16 @@ fn drag_sidebar(cx: &mut VisualTestContext, delta: f32) {
 
 fn resizable_sidebar_width(cx: &mut VisualTestContext) -> Pixels {
     let sidebar = bounds(cx, "area-sidebar").unwrap();
-    let divider = bounds(cx, "title-bar-divider").unwrap();
-    assert_eq!(divider.right(), sidebar.right(), "the border and divider share the same edge");
-    assert!(bounds(cx, "toggle-sidebar").unwrap().right() <= divider.left());
-    for name in ["back", "forward"] {
-        let button = bounds(cx, name).unwrap();
-        if sidebar.size.width == px(64.) {
-            assert!(button.left() >= divider.right(), "{name} sits beside the title in compact mode");
-        } else {
-            assert!(button.right() <= divider.left(), "{name} fits");
+    let toggle = bounds(cx, "toggle-sidebar").unwrap();
+    if sidebar.size.width == px(64.) {
+        assert!(bounds(cx, "back").unwrap().left() >= toggle.right(), "one row over the page, dragged narrow");
+        assert!(bounds(cx, "open-search").unwrap().right() <= sidebar.right(), "the search is on top of the strip");
+    } else {
+        assert_eq!(bounds(cx, "title-bar-column").unwrap().right(), sidebar.right(), "the bar's column shares the column's edge");
+        for name in ["toggle-sidebar", "open-search", "new-menu"] {
+            assert!(bounds(cx, name).unwrap().right() <= sidebar.right(), "{name} fits");
         }
+        assert!(bounds(cx, "back").unwrap().left() >= sidebar.right());
     }
     sidebar.size.width
 }
@@ -941,10 +940,10 @@ fn resizable_sidebar_keeps_a_long_computer_name_inside_the_header(cx: &mut TestA
     stand_in.set_computer_name(name);
     let (workspace, cx) = open(cx, stand_in);
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.box_name().to_string()), name);
-    click(cx, "rail-queue");
-    assert_eq!(resizable_sidebar_width(cx), px(272.));
-    drag_sidebar(cx, 160.);
-    assert_eq!(resizable_sidebar_width(cx), px(432.));
+    click(cx, "column-queue");
+    assert_eq!(resizable_sidebar_width(cx), px(280.));
+    drag_sidebar(cx, 150.);
+    assert_eq!(resizable_sidebar_width(cx), px(430.));
 }
 
 #[gpui::test]
@@ -952,13 +951,14 @@ fn resizable_sidebar_switches_to_avatars_below_the_threshold(cx: &mut TestAppCon
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW }));
     let (workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
-    drag_sidebar(cx, -56.);
+    cx.dispatch_action(kuvo::area::ShowBots);
+    drag_sidebar(cx, -64.);
     assert_eq!(resizable_sidebar_width(cx), px(216.));
     assert!(bounds(cx, "bot-bot_mira").is_some());
     drag_sidebar(cx, -1.);
     assert_eq!(resizable_sidebar_width(cx), px(64.));
     assert!(bounds(cx, "bot-bot_mira").is_none());
+    assert!(bounds(cx, "session-project-ses_signup").is_none(), "sessions have no face to show");
     assert!(bounds(cx, "bot-avatar-at-work").is_some());
     assert!(bounds(cx, "bot-avatar-needs-you").is_some());
     // The compact sidebar keeps group chats below the bots, in tiles like theirs, marked as they are.
@@ -977,7 +977,8 @@ fn resizable_sidebar_switches_to_avatars_below_the_threshold(cx: &mut TestAppCon
     cx.simulate_keystrokes("cmd-b");
     cx.run_until_parked();
     assert!(bounds(cx, "area-sidebar").is_none());
-    click(cx, "rail-bots");
+    cx.simulate_keystrokes("cmd-b");
+    cx.run_until_parked();
     assert_eq!(resizable_sidebar_width(cx), px(64.));
     drag_sidebar(cx, 152.);
     assert_eq!(resizable_sidebar_width(cx), px(216.));
@@ -991,11 +992,11 @@ fn resizable_sessions_sidebar_fits_rows_and_times_inside_sidebar_width(cx: &mut 
         facts["title"] = serde_json::json!("Fix the sign-up form wiping on a taken email when the previous invitation has expired");
     });
     let (_, cx) = open(cx, stand_in);
-    for (delta, expected) in [(-56., px(216.)), (144., px(360.))] {
+    for (delta, expected) in [(-64., px(216.)), (144., px(360.))] {
         drag_sidebar(cx, delta);
         assert_eq!(resizable_sidebar_width(cx), expected);
         let sidebar = bounds(cx, "area-sidebar").unwrap();
-        let search = bounds(cx, "sidebar-search").unwrap();
+        let search = bounds(cx, "open-search").unwrap();
         let row = bounds(cx, "session-project-ses_dark").unwrap();
         let when = bounds(cx, "session-when-project-ses_dark").unwrap();
         assert!(search.right() <= sidebar.right(), "search fits in sidebar: {search:?} / {sidebar:?}");
@@ -1013,9 +1014,9 @@ fn resizable_sidebar_search_opens_bots_and_sessions_without_expanding(cx: &mut T
         facts["title"] = serde_json::json!("Fix the sign-up form wiping on a taken email when the previous invitation has expired");
     });
     let (workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     drag_sidebar(cx, -200.);
-    click(cx, "bots-search");
+    click(cx, "open-search");
     assert!(bounds(cx, "search").is_some());
     assert_eq!(resizable_sidebar_width(cx), px(64.));
 
@@ -1028,23 +1029,23 @@ fn resizable_sidebar_search_opens_bots_and_sessions_without_expanding(cx: &mut T
     assert_eq!(area(&workspace, cx), Area::Bots);
     assert_eq!(resizable_sidebar_width(cx), px(64.));
 
-    click(cx, "bots-search");
+    click(cx, "open-search");
     cx.simulate_input("inbox helper");
     cx.simulate_keystrokes("enter");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Inbox Helper"));
     assert!(bounds(cx, "search").is_none());
     assert_eq!(resizable_sidebar_width(cx), px(64.));
 
-    click(cx, "bots-search");
+    click(cx, "open-search");
     cx.simulate_input("redis");
     click(cx, "search-said/ses_limits");
     assert_eq!(area(&workspace, cx), Area::Sessions);
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_limits"));
     assert!(bounds(cx, "search").is_none());
     assert_eq!(resizable_sidebar_width(cx), px(64.));
-    assert!(bounds(cx, "bots-search").is_some());
+    assert!(bounds(cx, "open-search").is_some());
 
-    click(cx, "bots-search");
+    click(cx, "open-search");
     cx.simulate_input("zzzz");
     assert!(bounds(cx, "search-nothing").is_some());
     cx.simulate_keystrokes("enter");
@@ -1060,10 +1061,10 @@ fn resizable_sidebar_saves_width_on_this_device_and_double_click_resets_it(cx: &
     drag_sidebar(cx, 400.);
     assert_eq!(resizable_sidebar_width(cx), px(440.));
     assert_eq!(kuvo::yours::Store::read(Some(path.clone())).now().sidebar_width, Some(440.));
-    cx.simulate_resize(size(px(820.), px(800.)));
+    cx.simulate_resize(size(px(780.), px(TALL)));
     cx.run_until_parked();
-    assert_eq!(resizable_sidebar_width(cx), px(413.));
-    cx.simulate_resize(size(px(1200.), px(800.)));
+    assert_eq!(resizable_sidebar_width(cx), px(420.), "the conversation keeps its 360");
+    cx.simulate_resize(size(px(1200.), px(TALL)));
     cx.run_until_parked();
     assert_eq!(resizable_sidebar_width(cx), px(440.));
 
@@ -1073,8 +1074,8 @@ fn resizable_sidebar_saves_width_on_this_device_and_double_click_resets_it(cx: &
     cx.simulate_event(MouseDownEvent { button, position, modifiers, click_count: 2, first_mouse: false });
     cx.simulate_event(MouseUpEvent { button, position, modifiers, click_count: 2 });
     cx.run_until_parked();
-    assert_eq!(resizable_sidebar_width(cx), px(272.));
-    assert_eq!(kuvo::yours::Store::read(Some(path)).now().sidebar_width, Some(272.));
+    assert_eq!(resizable_sidebar_width(cx), px(280.));
+    assert_eq!(kuvo::yours::Store::read(Some(path)).now().sidebar_width, Some(280.));
 }
 
 #[gpui::test]
@@ -1086,7 +1087,7 @@ fn resizable_sidebar_handles_one_bot_and_a_computer_going_away(cx: &mut TestAppC
         "color": "mint", "shape": "round", "face": "calm",
     }));
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     drag_sidebar(cx, -200.);
     assert_eq!(resizable_sidebar_width(cx), px(64.));
     click(cx, "bot-avatar-bot:solo");
@@ -1103,9 +1104,9 @@ fn resizable_sidebar_handles_one_bot_and_a_computer_going_away(cx: &mut TestAppC
 #[gpui::test]
 fn the_search_stays_when_the_sidebar_is_folded(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     drag_sidebar(cx, -210.);
-    click(cx, "bots-search");
+    click(cx, "open-search");
     cx.simulate_input("Mira");
     cx.simulate_keystrokes("cmd-b");
     assert!(bounds(cx, "area-sidebar").is_none());
@@ -1117,7 +1118,7 @@ fn the_search_stays_when_the_sidebar_is_folded(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_keyboard_goes_back_to_the_message_as_the_search_closes_also_with_the_sidebar_folded(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     if bounds(cx, "bot-chat").is_some() {
         click(cx, "bot-chat");
@@ -1142,7 +1143,7 @@ fn the_compact_sidebar_keeps_its_bots_when_their_computer_goes_away(cx: &mut Tes
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     drag_sidebar(cx, -210.);
     assert!(bounds(cx, "bot-avatar-bot:bot_mira").is_some());
     stand_in.set_down(true);
@@ -1151,7 +1152,7 @@ fn the_compact_sidebar_keeps_its_bots_when_their_computer_goes_away(cx: &mut Tes
     // Its rows as last read, and the search over them still opens: no page of its own instead.
     assert!(bounds(cx, "blocked-unreached").is_none());
     assert!(bounds(cx, "bot-avatar-bot:bot_mira").is_some());
-    click(cx, "bots-search");
+    click(cx, "open-search");
     cx.simulate_input("Mira");
     cx.run_until_parked();
     assert!(bounds(cx, "search").is_some());
@@ -1159,21 +1160,21 @@ fn the_compact_sidebar_keeps_its_bots_when_their_computer_goes_away(cx: &mut Tes
 }
 
 #[gpui::test]
-fn compact_sidebar_keyboard_search_reveals_strip_and_accepts_input(cx: &mut TestAppContext) {
+fn the_keyboard_opens_the_search_with_the_strip_hidden(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     drag_sidebar(cx, -210.);
-    click(cx, "bots-search");
+    click(cx, "open-search");
     cx.simulate_input("redis");
     click(cx, "search-said/ses_limits");
     cx.simulate_keystrokes("cmd-b");
     assert!(bounds(cx, "area-sidebar").is_none());
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_keystrokes("cmd-k");
     cx.simulate_input("Mira");
     assert!(bounds(cx, "search").is_some());
     assert!(bounds(cx, "search-bots/bot:bot_mira").is_some());
     assert!(bounds(cx, "search-bots/bot:bot_inbox").is_none());
-    assert_eq!(resizable_sidebar_width(cx), px(64.));
+    assert!(bounds(cx, "area-sidebar").is_none(), "searching doesn't bring the column back");
 }
 
 #[gpui::test]
@@ -1184,15 +1185,16 @@ fn compact_sidebar_width_leaves_room_for_the_conversation_with_both_panes(cx: &m
     click(cx, "toggle-panel");
     // (Narrow enough that the sidebar gives way for the panel to stay beside the conversation; a
     // window narrower still shows the panel as a sheet over it.)
-    cx.simulate_resize(size(px(1000.), px(800.)));
+    cx.simulate_resize(size(px(1000.), px(TALL)));
     cx.run_until_parked();
     assert!(bounds(cx, "area-sidebar").is_some());
     assert!(bounds(cx, "panel-edge").is_some());
     assert!(resizable_sidebar_width(cx) < px(440.), "the sidebar gives way");
-    assert!(bounds(cx, "workspace-content").unwrap().size.width >= px(360.));
+    // (But for the panel's hairline.)
+    assert!(bounds(cx, "workspace-content").unwrap().size.width >= px(359.));
     drag_sidebar(cx, 100.);
-    assert!(bounds(cx, "workspace-content").unwrap().size.width >= px(360.));
-    cx.simulate_resize(size(px(1400.), px(800.)));
+    assert!(bounds(cx, "workspace-content").unwrap().size.width >= px(359.));
+    cx.simulate_resize(size(px(1400.), px(TALL)));
     cx.run_until_parked();
     assert_eq!(resizable_sidebar_width(cx), px(440.));
 }
@@ -1202,16 +1204,16 @@ fn compact_sidebar_selection_follows_the_open_sessions_bot(cx: &mut TestAppConte
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_facts("ses_signup", |facts| facts["bot"] = serde_json::json!("bot_inbox"));
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     drag_sidebar(cx, -210.);
     click(cx, "bot-avatar-bot:bot_mira");
     assert!(bounds(cx, "bot-avatar-bot:bot_mira-selected").is_some());
-    click(cx, "bots-search");
+    click(cx, "open-search");
     cx.simulate_input("sign-up");
     click(cx, "search-sessions/ses_signup");
     assert!(bounds(cx, "bot-avatar-bot:bot_inbox-selected").is_some());
     assert!(bounds(cx, "bot-avatar-bot:bot_mira-selected").is_none());
-    click(cx, "bots-search");
+    click(cx, "open-search");
     cx.simulate_input("redis");
     click(cx, "search-said/ses_limits");
     assert!(bounds(cx, "bot-avatar-bot:bot_mira-selected").is_none());
@@ -1224,7 +1226,7 @@ fn compact_sidebar_has_the_same_local_and_remote_reply_on_hover(cx: &mut TestApp
     stand_in.set_bot_reply("bot_release", "All checks passed.");
     stand_in.set_bot_reply("bot_wren", "The backup finished.");
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     drag_sidebar(cx, -210.);
     for (row, title, words) in [
         ("bot:bot_release", format!("Release Captain · {}", kuvo::launch::HERE), "All checks passed."),
@@ -1253,7 +1255,7 @@ fn compact_sidebar_shows_a_scheduled_wake_badge_and_tooltip(cx: &mut TestAppCont
         "id": "at-build", "due": NOW / 1000. + 180., "summary": "Check the build", "cancelKey": "build",
     })], vec![]);
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     drag_sidebar(cx, -210.);
 
     let avatar = bounds(cx, "bot-avatar-bot:bot_mira").unwrap();
@@ -1273,7 +1275,7 @@ fn compact_sidebar_marks_remote_bot_changes(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.refuse_bot_edit("bot_wren", "lab", "The change was declined.");
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
 
     // Full rows: offline Scout (with a waiting change) shows Offline, online Wren (refused) shows ChangeRefused.
     let scout_row_face = bounds(cx, "bot-bot_scout-avatar").unwrap();
@@ -1315,9 +1317,15 @@ fn compact_sidebar_marks_remote_bot_changes(cx: &mut TestAppContext) {
     assert!(bounds(cx, "tooltip-Scout · studio-mini").is_some() && bounds(cx, "tooltip-detail-Waiting for studio-mini").is_some());
 }
 
+/// One of Help's entries: ⋯, then Help, then it.
+fn pick_in_help(cx: &mut VisualTestContext, entry: &str) {
+    click(cx, "column-more");
+    click(cx, "menu-item-Help");
+    click(cx, &format!("menu-item-{entry}"));
+}
+
 fn open_feedback(cx: &mut VisualTestContext) {
-    click(cx, "rail-help");
-    click(cx, "menu-label-6");
+    pick_in_help(cx, "Send Feedback");
     assert!(bounds(cx, "feedback-form").is_some());
 }
 
@@ -1348,8 +1356,7 @@ fn a_feedback_draft_that_couldnt_be_read_keeps_its_sheet_and_is_read_again(cx: &
     let stand = StandIn::at(Replies::Never, NOW);
     stand.feedback_unread(true);
     let (_workspace, cx) = open(cx, stand.clone());
-    click(cx, "rail-help");
-    click(cx, "menu-label-6");
+    pick_in_help(cx, "Send Feedback");
     let failed = bounds(cx, "feedback-unavailable").expect("the sheet");
     assert!(bounds(cx, "feedback-load-error-words").is_some());
     assert!(bounds(cx, "feedback-x").is_none() && bounds(cx, "feedback-close").is_some());
@@ -1435,8 +1442,7 @@ fn feedback_and_public_issues_are_separate_help_actions(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert!(cx.opened_url().is_none());
     click(cx, "feedback-close");
-    click(cx, "rail-help");
-    click(cx, "menu-label-7");
+    pick_in_help(cx, "Report an Issue on GitHub");
     let url = cx.opened_url().unwrap();
     assert!(url.contains("/issues/new?template=feedback.yml"));
     assert!(!url.contains("Private"));

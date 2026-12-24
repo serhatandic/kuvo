@@ -1,7 +1,7 @@
 //! The Help sheet. The local computer keeps the draft and sends it only on request.
 use super::*;
 use kuvo_box::help::{Draft, Environment, State};
-use kuvo_ui::{Button, CouldntLoad, LoadingLabel, Modal, ModalWidth, Notice, TextInput, Tone, small::Checkbox, theme::space};
+use kuvo_ui::{Button, CouldntLoad, LoadingLabel, Modal, ModalWidth, Notice, TextInput, Tone, small::Checkbox, text_field::{TextField, TextFieldEvent}, theme::space};
 
 impl Workspace {
     pub fn show_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {

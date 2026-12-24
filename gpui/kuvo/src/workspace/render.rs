@@ -15,27 +15,29 @@ impl Workspace {
             let (title, beside) = self.marketplace.read(cx).title();
             return (Some(title), beside);
         }
-        // A bot's conversation, titled as Sessions titles one: the bot's name, and beside it what
-        // its move is at, or its job.
+        // A bot's conversation, titled as Sessions titles one: the bot's name, and beside it what its
+        // move is at, else the computer it's on, where you have more than one, or its job.
         if let Some((bot, _)) = self.bot_chat() {
             let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Bot, bot);
             let moving = self.moves.read(cx).row_status_words(&target).map(|words| SharedString::from(words.to_owned()));
-            let listed = self.area_view(Area::Bots).and_then(|view| match view.read(cx).bots() {
-                // (Here, or on another of your computers.)
-                Reading::Ready(bots) => bots.bots.iter().find(|each| each.id == bot).map(|bot| (bot.name.clone(), bot.job.clone()))
-                    .or_else(|| bots.there().into_iter().find(|there| there.id == bot).map(|there| (there.name, there.job))),
-                _ => None,
-            });
-            let (name, job) = listed.unzip();
+            let listed = self.area_view(Area::Bots).and_then(|view| view.read(cx).titled(bot));
             // (Chief's is just its name: what it's for is said on its page.)
             let chief = self.primary_bot(cx).is_some_and(|primary| primary.bot == bot);
-            let job = job.filter(|job| !chief && !job.trim().is_empty()).map(SharedString::from);
-            return (Some(name.map_or_else(|| SharedString::from(Area::Bots.name()), SharedString::from)), moving.or(job));
+            let (name, beside) = listed.map_or_else(|| (Area::Bots.name().to_owned(), None), |listed| {
+                let job = Some(listed.job).filter(|job| !chief && !job.trim().is_empty());
+                (listed.name, listed.computer.or(job))
+            });
+            return (Some(name.into()), moving.or(beside.map(SharedString::from)));
         }
         if self.area != Area::Sessions {
             let Some(view) = self.area_view(self.area) else { return (None, None) };
             let title = view.read(cx).title(cx);
-            let area = if view.read(cx).selected().is_some_and(|key| key.starts_with("group_chat:") || key.starts_with("group:")) { "Group Chat" } else { self.area.name() };
+            let picked = view.read(cx).selected().unwrap_or_default();
+            // (A bot's page: the computer it's on, where you have more than one, as in its conversation.)
+            if let Some(bot) = picked.strip_prefix("bot:").or_else(|| picked.strip_prefix("elsewhere:")) {
+                return (Some(title), view.read(cx).titled(bot).and_then(|listed| listed.computer).map(SharedString::from));
+            }
+            let area = if picked.starts_with("group_chat:") || picked.starts_with("group:") { "Group Chat" } else { self.area.name() };
             let beside = (title.as_ref() != area).then(|| SharedString::from(area));
             return (Some(title), beside);
         }
@@ -48,6 +50,7 @@ impl Workspace {
                 let project = facts.and_then(|facts| facts.project.clone()).or_else(|| self.started.get(session).cloned().flatten()).map(|project| self.project_name(&project));
                 (Some(title.into()), project.map(SharedString::from))
             }
+            None if self.sessions_page().is_some() => (Some(Area::Sessions.name().into()), None),
             None => (None, None),
         }
     }
@@ -88,6 +91,7 @@ impl Render for Workspace {
         let narrow = self.narrow_at(viewport);
         if self.narrow != narrow {
             self.shown_narrow = false;
+            self.out_for_settings = false;
         }
         self.narrow = narrow;
         self.layout = self.layout_widths(viewport, cx);
@@ -206,6 +210,10 @@ impl Render for Workspace {
             let bots = self.library_bots(cx);
             library.update(cx, |view, cx| view.set_bots(bots, cx));
         }
+        if self.area == Area::Queue && let Some(queue) = self.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page()).cloned() {
+            let room = viewport - layout.sidebar.unwrap_or(px(0.));
+            queue.update(cx, |queue, cx| queue.set_room(room, cx));
+        }
         let sessions = self.area == Area::Sessions;
         // A computer whose Kuvo this app can't read (older, held) is each area's title and one
         // quiet line, with what moves it on, in every area but Settings: never a page of its own,
@@ -232,70 +240,23 @@ impl Render for Workspace {
                 (None, None, Some(main)) => main.into_any_element(),
                 (None, None, None) => areas::placeholder(self.area, view.read(cx).title(cx)),
             },
-            (Open::Conversation { view, .. }, _) => view.clone().into_any_element(),
+            (Open::Conversation { view, .. }, _) => kept_view(view),
+            (Open::List(page), _) => {
+                let page = page.clone();
+                self.draw_sessions_page(&page, cx)
+            }
             // Last time's conversation, till the list says whether it's there: nothing yet, not
             // the landing view first.
             _ if self.restoring.session.is_some() => div().debug_selector(|| "restoring".into()).size_full().into_any_element(),
             _ => landing::render(self, window, cx),
         } };
-        let width = layout.sidebar;
-        let sidebar_area = if compact && !in_library { Area::Bots } else { self.area };
-        let area_view = self.area_view(sidebar_area).cloned();
-        if let Some(view) = &area_view {
-            let mode = match (compact, sessions) {
-                (false, _) => areas::SidebarMode::Full,
-                (true, false) => areas::SidebarMode::Avatars,
-                (true, true) => areas::SidebarMode::SessionAvatars(
-                    self.opened().and_then(|id| self.listing.facts(id)).and_then(|facts| facts.bot.clone()),
-                ),
-            };
-            view.update(cx, |view, cx| view.set_sidebar_mode(mode, cx));
-        }
-        // The offer of a computer from Kuvo at the sidebar's foot, while nothing's rented and until
-        // it's closed: not in Settings, which lists your computers and plans already.
-        let closed = crate::yours::now(cx).offer_closed;
-        let offer = (!compact && sidebar_area != Area::Settings && !in_library && crate::plans::promo::foot_offered(self.account.read(cx), &self.computers, closed))
-            .then(|| self.account.read(cx).from_price())
-            .flatten()
-            .map(|from| {
-                let (plans, close) = (cx.entity().downgrade(), cx.entity().downgrade());
-                crate::plans::promo::foot_card(
-                    &from,
-                    move |_, window, cx| {
-                        plans.update(cx, |workspace, cx| workspace.show_in_computers("plans", window, cx)).ok();
-                    },
-                    move |_, _, cx| {
-                        crate::yours::change(crate::yours::Change::OfferClosed, cx);
-                        close.update(cx, |_, cx| cx.notify()).ok();
-                    },
-                    cx,
-                )
-            });
-        let sessions_visible = sessions && width.is_some() && area_view.is_none() && !self.client.gate().is_held();
+        let sessions_visible = layout.sidebar.is_some() && !compact && !self.settings_in_column() && !self.client.gate().is_held();
         let opened_area = crate::usage_note::opened_area(self.area, self.is_landing(), in_library, in_market);
         crate::usage_note::workspace_frame(sessions_visible, matches!(self.lists, Lists::Ready), opened_area, cx);
-        let sidebar = width.map(|width| {
-            let content = match area_view {
-                _ if in_library => library.update(cx, |view, cx| view.sidebar(cx)),
-                Some(view) => view.into_any_element(),
-                None => sidebar::render(self, window, cx),
-            };
-            div()
-                .id("area-sidebar")
-                .debug_selector(|| "area-sidebar".into())
-                .relative()
-                .w(width)
-                .h_full()
-                .flex_none()
-                .bg(c.sidebar)
-                .border_r_1()
-                .border_color(c.border)
-                .flex()
-                .flex_col()
-                .child(div().flex_1().min_h_0().w_full().child(content))
-                .children(offer)
-                .child(self.sidebar_handle(width, cx))
-        });
+        let bar = title_bar::render(self, layout.sidebar, compact, window, cx);
+        let column = layout.sidebar.map(|width| self.draw_column(width, window, cx));
+        // (What was just done to a row is said over the page where the column has no room for it.)
+        let toast = (compact || column.is_none() || self.settings_in_column()).then(|| self.column_toast(cx)).flatten();
         let back = crate::restart::went_back(cx).filter(|_| !self.noted).map(|(version, words)| crate::restart::back_card(words, version, self.bar_over_conversation(cx), cx));
         let docks = layout.docks;
         let activity = self.activity.as_ref().zip(layout.activity).map(|((_, card), width)| crate::work_bars::column(card, width));
@@ -318,7 +279,9 @@ impl Render for Workspace {
                     cx.stop_propagation();
                 }
             })
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.open_quick_search(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &search::OpenSearch, window, cx| {
                 this.open_quick_search(window, cx);
             }))
@@ -392,7 +355,7 @@ impl Render for Workspace {
                         if event.pressed_button != Some(MouseButton::Left) {
                             this.end_sidebar_resize(cx);
                         } else {
-                            let bots = this.can_show_bot_strip();
+                            let bots = this.can_be_narrow();
                             let viewport = this.layout_widths(window.viewport_size().width, cx).sidebar_viewport;
                             let Some(drag) = &mut this.sidebar_drag else { return };
                             let width = drag.initial + event.position.x - drag.from;
@@ -425,30 +388,20 @@ impl Render for Workspace {
             .bg(c.background)
             .text_ui(TypeSize::Small)
             .text_color(c.text)
-            .child(title_bar::render(self, width.map(|width| rail::WIDTH + CARD_EDGE + width), compact, window, cx))
+            .child(bar)
             .child(
-                div().flex_1().min_h_0().flex().child(rail::render(self, cx)).child(
-                    // The area's sidebar and its main view share one raised panel, its corner
-                    // rounded against the rail.
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .bg(c.surface)
-                        .rounded_tl(radius::CARD)
-                        .border_t_1()
-                        .border_l_1()
-                        .border_color(c.border)
-                        .overflow_hidden()
-                        .relative()
-                        .children(sidebar)
-                        .child(div().debug_selector(|| "workspace-content".into()).relative().flex_1().min_w_0().h_full().child(content).children(back))
-                        .children(activity)
-                        .children(panel)
-                        .children(sheet)
-                        .child(card_corner(c.background)),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .bg(c.surface)
+                    .overflow_hidden()
+                    .relative()
+                    .children(column)
+                    .child(div().debug_selector(|| "workspace-content".into()).relative().flex_1().min_w_0().h_full().child(content).children(back).children(toast))
+                    .children(activity)
+                    .children(panel)
+                    .children(sheet),
             )
             .children(self.render_quick_search(window, cx))
             .children(self.create_project.as_ref().map(|(sheet, _)| sheet.clone()))
@@ -460,4 +413,10 @@ impl Render for Workspace {
             .children(whats_new)
             .children(self.feedback.clone())
     }
+}
+
+/// A conversation as it was last drawn while nothing in it changed: a bot's face moving in the column
+/// beside it, or a line typed in the search over it, doesn't lay it out again.
+pub(super) fn kept_view(view: &Entity<ConversationView>) -> AnyElement {
+    gpui::AnyView::from(view.clone()).cached(gpui::StyleRefinement::default().size_full()).into_any_element()
 }

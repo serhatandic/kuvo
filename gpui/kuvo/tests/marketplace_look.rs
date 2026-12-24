@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use gpui::{Bounds, Entity, ExternalPaths, FileDropEvent, InputEvent as _, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, ExternalPaths, FileDropEvent, Focusable, InputEvent as _, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::marketplace::Half;
 use kuvo::stand_in::marketplace::{Sample, looks};
 use kuvo::stand_in::{Replies, StandIn};
@@ -31,12 +31,14 @@ fn open(cx: &mut TestAppContext) -> (StandIn, Entity<Workspace>, &mut VisualTest
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.update(|window, _| window.activate_window());
     cx.simulate_resize(size(px(1320.), px(1400.)));
-    workspace.update_in(cx, |workspace, _, cx| {
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
+        // (As the app opens it: the keyboard is in the window.)
+        window.focus(&workspace.focus_handle(cx), cx);
     });
     cx.run_until_parked();
-    click(cx, "rail-marketplace");
+    cx.dispatch_action(kuvo::area::ShowMarketplace);
     (stand_in, workspace, cx)
 }
 

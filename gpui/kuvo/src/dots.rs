@@ -11,10 +11,6 @@ use kuvo_ui::{ActiveTheme, DotSize, StatusDot, menu::Tooltip, theme::{APCA_MARK,
 const ROW: DotSize = DotSize::Small;
 /// The square a row's mark sits in, the size of its icons, so marks and icons line up.
 pub(crate) const SLOT: Pixels = px(16.);
-/// The ring cut around a rail icon's dot in what's behind it.
-const CUT: Pixels = px(2.);
-/// How far the dot sits past the icon's top-right corner, so it rests on the glyph's shoulder.
-const OVER: Pixels = px(-2.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dot {
@@ -90,25 +86,5 @@ impl Dot {
     pub(crate) fn row_on(self, behind: Hsla, cx: &App) -> AnyElement {
         let color = ensure_minimum_contrast(self.color(cx), behind, APCA_MARK);
         self.drawn(color).into_any_element()
-    }
-
-    /// The dot on a rail icon, at the icon's own top-right corner whether the icon is selected or
-    /// not. `behind` is what shows around the icon (its tile, or the rail), and `hovered` that
-    /// colour while the pointer is over the element `group` names, so the cut stays clean. It's
-    /// found as `{name}-dot-new` or `{name}-dot-needs-you`.
-    pub(crate) fn on_icon(self, name: &str, behind: Hsla, hovered: Hsla, group: SharedString, cx: &App) -> AnyElement {
-        let color = self.color(cx);
-        let selector = format!("{name}-dot-{}", match self {
-            Dot::AtWork => "at-work",
-            Dot::NeedsYou => "needs-you",
-            Dot::New => "new",
-        });
-        div()
-            .debug_selector(move || selector)
-            .absolute()
-            .top(OVER)
-            .right(OVER)
-            .child(StatusDot::new(color).cut(behind, CUT).cut_hover(group, hovered))
-            .into_any_element()
     }
 }

@@ -466,13 +466,13 @@ fn follow_sessions(client: BoxClient, timing: Timing, latest: &Latest<ListUpdate
     let listing = Arc::new(Mutex::new((Listing::new(), true)));
     // (Only what changed comes, not every session again. A box from before `changes=rows` reads
     // the route without it and says the whole list on every line, each `full`: taken whole.)
-    let route_for = |merged| if merged { sessions::MERGED_SESSIONS_CHANGES_ROUTE.into() } else { sessions::events_route(None) };
-    let route = route_for(client.advertised(sessions::MERGED_SESSIONS));
+    let route_for = |merged, by_bots| if merged { sessions::merged_changes_route(by_bots) } else { sessions::events_route(None) };
+    let route = route_for(client.advertised(sessions::MERGED_SESSIONS), client.advertised(sessions::BY_BOTS));
     let unconfirmed = client.gate() == Gate::Unknown;
     let box_ = client.clone();
     let theirs = latest.clone();
     let watch = client.line().watch_negotiated(route, unconfirmed, move || {
-        box_.connect().ok().map(|info| route_for(info.has(sessions::MERGED_SESSIONS)))
+        box_.connect().ok().map(|info| route_for(info.has(sessions::MERGED_SESSIONS), info.has(sessions::BY_BOTS)))
     }, move |said| {
         let mut now = listing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match said {

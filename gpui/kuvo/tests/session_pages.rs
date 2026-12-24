@@ -50,11 +50,11 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 /// What shows under the Website project: its sessions (a subagent marked `sub:`), then "more" and
 /// "fewer" where they show.
 fn website_rows(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
-    let lines = workspace.read_with(cx, |workspace, cx| kuvo::sidebar::lines(workspace, cx));
+    let lines = workspace.read_with(cx, |workspace, _| kuvo::sidebar::lines(workspace));
     let at = lines.iter().position(|line| *line == Line::Project(website())).expect("Website");
     lines[at + 1..]
         .iter()
-        .take_while(|line| !matches!(line, Line::Project(_) | Line::Header(_)))
+        .take_while(|line| !matches!(line, Line::Project(_) | Line::Chats | Line::ByBots(_) | Line::Archived))
         .map(|line| match line {
             Line::Session { id, section: "sub", .. } => format!("sub:{id}"),
             Line::Session { id, .. } => id.clone(),
@@ -163,11 +163,11 @@ fn a_subagent_sits_under_its_session_and_says_what_it_runs_with(cx: &mut TestApp
 
 /// What shows under Chats: its chats, then "more" and "fewer" where they show.
 fn chat_rows(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
-    let lines = workspace.read_with(cx, |workspace, cx| kuvo::sidebar::lines(workspace, cx));
-    let Some(at) = lines.iter().position(|line| *line == Line::Header("Chats")) else { return Vec::new() };
+    let lines = workspace.read_with(cx, |workspace, _| kuvo::sidebar::lines(workspace));
+    let Some(at) = lines.iter().position(|line| *line == Line::Chats) else { return Vec::new() };
     lines[at + 1..]
         .iter()
-        .take_while(|line| !matches!(line, Line::Project(_) | Line::Header(_)))
+        .take_while(|line| !matches!(line, Line::Project(_) | Line::Chats | Line::ByBots(_) | Line::Archived))
         .map(|line| match line {
             Line::Session { id, .. } => id.clone(),
             Line::More(_) => "more".into(),

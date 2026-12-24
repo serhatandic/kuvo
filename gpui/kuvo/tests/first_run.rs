@@ -71,7 +71,7 @@ fn a_box_youve_had_the_first_run_with_opens_the_app(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_none()));
-    assert!(shown(cx, "rail-settings") && !shown(cx, "first-run"));
+    assert!(shown(cx, "column-settings") && !shown(cx, "first-run"));
     assert!(stand_in.seen_at("POST", "kuvo/setup/welcomed").is_empty());
 }
 
@@ -80,12 +80,12 @@ fn on_a_new_computer_sign_in_and_start_a_chat_without_picking_a_folder(cx: &mut 
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
     let (workspace, cx) = open(cx, stand_in.clone());
     // The first run has the window to itself: no rail, no sidebar, none of the app's keys.
-    assert!(shown(cx, "first-run-card") && !shown(cx, "rail-settings") && !shown(cx, "area-sidebar"));
+    assert!(shown(cx, "first-run-card") && !shown(cx, "column-settings") && !shown(cx, "area-sidebar"));
     cx.simulate_keystrokes("ctrl-5");
     cx.simulate_keystrokes("cmd-n");
     cx.run_until_parked();
     assert_eq!(step(&workspace, cx), Step::Welcome);
-    assert!(!shown(cx, "rail-settings"));
+    assert!(!shown(cx, "column-settings"));
 
     assert!(shown(cx, "first-run-next") && !shown(cx, "first-run-continue"));
     // Install, then its sign-in opens in place, under its row.
@@ -105,7 +105,7 @@ fn on_a_new_computer_sign_in_and_start_a_chat_without_picking_a_folder(cx: &mut 
     assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_none()));
     assert!(stand_in.welcomed());
     assert_eq!(stand_in.seen_at("POST", "kuvo/setup/welcomed").into_iter().filter_map(|seen| seen.body).collect::<Vec<_>>(), [json!({ "welcomed": true })]);
-    assert!(shown(cx, "rail-settings"));
+    assert!(shown(cx, "column-settings"));
     assert!(workspace.read_with(cx, |workspace, _| workspace.is_landing() && workspace.area() == Area::Sessions));
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.landing_place()), StartIn::Chat);
     assert!(stand_in.seen_at("GET", "kuvo/folders/suggested").is_empty());
@@ -204,7 +204,7 @@ fn a_box_that_turns_out_older_holds_the_first_run_until_it_has_updated(cx: &mut 
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     assert!(shown(cx, "first-run-held"));
-    assert!(!shown(cx, "first-run-next") && !shown(cx, "first-run-agent-cursor-act") && !shown(cx, "rail-settings"));
+    assert!(!shown(cx, "first-run-next") && !shown(cx, "first-run-agent-cursor-act") && !shown(cx, "column-settings"));
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(step(&workspace, cx), Step::Welcome);
@@ -303,15 +303,15 @@ fn until_the_box_has_said_the_window_waits_rather_than_show_the_app_and_take_it_
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
     let (workspace, cx) = starting(cx, stand_in.clone());
     // Being reached: neither the app nor the welcome yet.
-    assert!(shown(cx, "window-waiting") && !shown(cx, "rail-settings") && !shown(cx, "first-run"));
+    assert!(shown(cx, "window-waiting") && !shown(cx, "column-settings") && !shown(cx, "first-run"));
     // It can't be reached: said, still without the app a first run would then take away.
     workspace.update_in(cx, |workspace, _, cx| workspace.connected(Err(kuvo_box::Error::NotRunning("Kuvo isn’t answering on this Mac.".into())), cx));
     cx.run_until_parked();
-    assert!(shown(cx, "window-waiting-why") && !shown(cx, "rail-settings") && !shown(cx, "first-run"));
+    assert!(shown(cx, "window-waiting-why") && !shown(cx, "column-settings") && !shown(cx, "first-run"));
     // Reached: it says the first run hasn't been had, and the welcome is what shows.
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
-    assert!(shown(cx, "first-run-card") && !shown(cx, "window-waiting") && !shown(cx, "rail-settings"));
+    assert!(shown(cx, "first-run-card") && !shown(cx, "window-waiting") && !shown(cx, "column-settings"));
 }
 
 #[gpui::test]
@@ -320,7 +320,7 @@ fn a_box_youve_had_it_with_opens_the_app_once_reached(cx: &mut TestAppContext) {
     assert!(shown(cx, "window-waiting"));
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
-    assert!(shown(cx, "rail-settings") && !shown(cx, "window-waiting") && !shown(cx, "first-run"));
+    assert!(shown(cx, "column-settings") && !shown(cx, "window-waiting") && !shown(cx, "first-run"));
 }
 
 #[gpui::test]
@@ -341,7 +341,7 @@ fn a_box_that_couldnt_say_keeps_the_window_waiting_saying_why_until_it_can(cx: &
     cx.run_until_parked();
     // Reached, but it couldn't say: not the app (which a first run would then take away, with
     // whatever was being typed), but why, in its words.
-    assert!(shown(cx, "window-waiting-why") && !shown(cx, "rail-settings") && !shown(cx, "first-run"));
+    assert!(shown(cx, "window-waiting-why") && !shown(cx, "column-settings") && !shown(cx, "first-run"));
     // Asked again, it says the first run hasn't been had, and that's what shows.
     stand_in.set_first_run(|first_run| first_run.setup_fails = false);
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
@@ -398,7 +398,7 @@ fn skip_stays_in_view_during_install_even_in_a_small_window(cx: &mut TestAppCont
     let skip = bounds(cx, "first-run-next").unwrap();
     assert!(skip.bottom() <= px(480.) && skip.top() >= bounds(cx, "first-run-body").unwrap().bottom());
     click(cx, "first-run-next");
-    assert!(stand_in.welcomed() && shown(cx, "rail-settings"));
+    assert!(stand_in.welcomed() && shown(cx, "column-settings"));
     assert!(stand_in.seen_at("POST", "kuvo/sign-in/start").is_empty());
 }
 
@@ -515,7 +515,7 @@ fn not_now_puts_off_what_the_step_asks_about_and_goes_on(cx: &mut TestAppContext
     let later: Vec<_> = stand_in.seen_at("POST", "kuvo/box/permissions").iter().map(|seen| seen.body.as_ref().map(|body| body["later"].clone())).collect();
     assert_eq!(later, [Some(json!("screenRecording")), Some(json!("accessibility")), Some(json!("fullDiskAccess"))]);
     assert_eq!(cx.opened_url(), None);
-    assert!(shown(cx, "rail-settings") && !shown(cx, "permissions-step"));
+    assert!(shown(cx, "column-settings") && !shown(cx, "permissions-step"));
 }
 
 #[gpui::test]
@@ -540,7 +540,7 @@ fn desktop_welcome_is_kept_across_launches_and_does_not_depend_on_the_box(cx: &m
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
     let (workspace, cx) = open(cx, stand_in.clone());
     assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_none()));
-    assert!(shown(cx, "rail-settings") && !shown(cx, "first-run"));
+    assert!(shown(cx, "column-settings") && !shown(cx, "first-run"));
     assert!(stand_in.seen_at("GET", "kuvo/setup/welcomed").is_empty());
 }
 

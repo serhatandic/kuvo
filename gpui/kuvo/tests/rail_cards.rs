@@ -53,6 +53,11 @@ fn rest_on(cx: &mut VisualTestContext, ring: &str) {
     assert!(shown(cx, "ring-card"), "{ring}'s card opens");
 }
 
+/// The card's frame. Under it, `ring-card` reaches on to the ring, unseen, for the pointer to cross.
+fn card_frame(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+    bounds(cx, "ring-card").map(|card| Bounds { size: gpui::size(card.size.width, card.size.height - px(8.)), ..card })
+}
+
 /// Draws the frames a card takes to move in.
 fn settle(cx: &mut VisualTestContext) {
     for _ in 0..12 {
@@ -157,7 +162,8 @@ fn the_card_keeps_its_height_and_place_through_every_switch(cx: &mut TestAppCont
             let first = bounds(cx, "ring-card").unwrap_or_else(|| panic!("{ring}'s card at {height}"));
             rest_on(cx, ring);
             let card = bounds(cx, "ring-card").unwrap();
-            assert_eq!((card.top(), card.bottom()), (first.top(), first.bottom()), "{ring} at {height}: no jump after its first frame");
+            // (It rises into place by a few points.)
+            assert!(card.size == first.size && (first.top() - card.top()).abs() <= px(4.), "{ring} at {height}: no jump after its first frame: {first:?}, {card:?}");
             assert!(card.top() >= px(0.) && card.bottom() <= px(height), "inside the window at {height}: {card:?}");
             for plan in &plans {
                 let at = bounds(cx, plan).unwrap_or_else(|| panic!("{plan} at {height}")).center();
@@ -208,7 +214,8 @@ fn a_card_in_a_short_window_keeps_its_foot_on_screen(cx: &mut TestAppContext) {
             let (_stand_in, workspace, cx) = open(cx, UsageSample::CardsTall);
             open_card(&workspace, cx, 2, height, text);
             let at = format!("{text:?} at {height}");
-            let card = bounds(cx, "ring-card").unwrap_or_else(|| panic!("the card, {at}"));
+            settle(cx);
+            let card = card_frame(cx).unwrap_or_else(|| panic!("the card, {at}"));
             let list = bounds(cx, "ledger-rows").unwrap();
             let line = scaled(COLUMN_ROW);
             assert!(card.top() >= px(8.) && card.bottom() <= px(height - 8.), "inside the window, {at}: {card:?}");
@@ -218,16 +225,13 @@ fn a_card_in_a_short_window_keeps_its_foot_on_screen(cx: &mut TestAppContext) {
             } else if height == 480. {
                 assert!(list.size.height < line * 5.5, "the list gave way, {at}: {list:?}");
             }
-            settle(cx);
             let same = |cx: &mut VisualTestContext, after: &str| {
-                assert_eq!(bounds(cx, "ring-card").map(|now| (now.top(), now.bottom())), Some((card.top(), card.bottom())), "{after}, {at}: same height, same place");
+                assert_eq!(card_frame(cx).map(|now| (now.top(), now.bottom())), Some((card.top(), card.bottom())), "{after}, {at}: same height, same place");
                 assert_eq!(bounds(cx, "ledger-rows").map(|now| (now.top(), now.bottom())), Some((list.top(), list.bottom())), "{after}, {at}: the list too");
                 let details = bounds(cx, "ledger-details").unwrap();
                 assert!(details.top() >= list.bottom() && details.bottom() <= card.bottom(), "{after}, {at}: the details whole: {details:?} in {card:?}");
             };
             same(cx, "moved in");
-            // (Its place once it's moved in from the side.)
-            let list = bounds(cx, "ledger-rows").unwrap();
             for plan in ["Lab 07", "Lab 12", "Research"] {
                 let row = bounds(cx, &format!("ledger-antigravity-{plan}")).unwrap();
                 assert!(list.contains(&row.center()), "{plan} in the list, {at}: {row:?} in {list:?}");
@@ -262,13 +266,14 @@ fn a_window_made_shorter_shrinks_an_open_card(cx: &mut TestAppContext) {
     let (_stand_in, workspace, cx) = open(cx, UsageSample::CardsTall);
     open_card(&workspace, cx, 2, 900., TextSize::Larger);
     settle(cx);
-    let tall = bounds(cx, "ring-card").unwrap().size.height;
+    let tall = card_frame(cx).unwrap().size.height;
     cx.simulate_resize(size(px(1200.), px(480.)));
     // (Its ring is behind "+N" in a window that short: out, with its card.)
     let rings = workspace.read_with(cx, |workspace, _| workspace.rings().clone());
     rings.update(cx, |rings, cx| rings.show_more(cx));
     cx.run_until_parked();
-    let short = bounds(cx, "ring-card").expect("still open");
+    settle(cx);
+    let short = card_frame(cx).expect("still open");
     assert!(short.size.height < tall && short.top() >= px(8.) && short.bottom() <= px(472.), "inside the window: {short:?}");
 }
 
@@ -494,6 +499,8 @@ fn each_ring_is_drawn_from_its_own_state(cx: &mut TestAppContext) {
 /// since (a box that's away, or late): never a colour for a number that may be wrong by then.
 #[gpui::test]
 fn a_ring_greys_at_its_own_deadline_with_no_new_data(cx: &mut TestAppContext) {
+    // (Hours pass here at once: the bots' faces hold still for them.)
+    cx.update(|cx| cx.set_reduce_motion(true));
     let (stand_in, workspace, cx) = open(cx, UsageSample::CardsAsOf);
     before_meters(&stand_in, &workspace, cx);
     let refreshes = stand_in.usage_refreshes();
@@ -514,6 +521,8 @@ fn a_ring_greys_at_its_own_deadline_with_no_new_data(cx: &mut TestAppContext) {
 /// throughout; Claude's, read as Codex's, greys with it.
 #[gpui::test]
 fn a_rings_meter_greys_at_its_own_deadline_with_no_new_data(cx: &mut TestAppContext) {
+    // (Hours pass here at once: the bots' faces hold still for them.)
+    cx.update(|cx| cx.set_reduce_motion(true));
     let (stand_in, _workspace, cx) = open(cx, UsageSample::CardsOneOld);
     assert!(shown(cx, "ring-codex-arc-0-level") && !shown(cx, "ring-codex-arc-1"), "one arc, current, in its tone");
     assert!(shown(cx, "ring-antigravity-Lab 12-arc-0-muted"), "Antigravity's, all old, muted");
@@ -605,6 +614,7 @@ fn a_signed_out_account_offers_sign_in_which_opens_accounts(cx: &mut TestAppCont
         std::thread::sleep(std::time::Duration::from_millis(5));
         cx.run_until_parked();
     }
+    click(cx, "leave-settings");
     leave_card(cx);
     rest_on(cx, "ring-0");
     assert!(!shown(cx, "card-claude-$20-action") && shown(cx, "ledger-claude-Max-selected"));
@@ -1073,17 +1083,17 @@ fn rail_keeps_the_pointed_ring_until_the_pointer_leaves(cx: &mut TestAppContext)
     stand_in.set_first_ring("codex");
     read_limits(&workspace, cx);
     assert!(shown(cx, "ledger-claude-Max-selected"));
-    let claude_above_codex = |cx: &mut VisualTestContext| {
-        bounds(cx, "ring-claude-Max-arc-0").unwrap().top() < bounds(cx, "ring-codex-arc-0").unwrap().top()
+    let claude_before_codex = |cx: &mut VisualTestContext| {
+        bounds(cx, "ring-claude-Max-arc-0").unwrap().left() < bounds(cx, "ring-codex-arc-0").unwrap().left()
     };
-    assert!(claude_above_codex(cx));
-    let at = bounds(cx, "rail-sessions").unwrap().center();
+    assert!(claude_before_codex(cx));
+    let at = bounds(cx, "column-queue").unwrap().center();
     cx.simulate_mouse_move(at, None, Modifiers::default());
     settle(cx);
-    assert!(claude_above_codex(cx));
+    assert!(claude_before_codex(cx));
     cx.simulate_mouse_move(gpui::point(px(600.), px(400.)), None, Modifiers::default());
     settle(cx);
-    assert!(!claude_above_codex(cx));
+    assert!(!claude_before_codex(cx));
 }
 
 #[gpui::test]

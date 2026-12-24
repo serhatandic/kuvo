@@ -133,6 +133,8 @@ impl Opened<'_> {
 
 #[gpui::test]
 fn it_never_restarts_by_itself(cx: &mut TestAppContext) {
+    // (Hours pass here at once: the bots' faces hold still for them.)
+    cx.update(|cx| cx.set_reduce_motion(true));
     let folder = tempfile::tempdir().unwrap();
     let mut app = open(cx, folder.path());
     app.waits(Some("0.8.1"));
@@ -211,7 +213,7 @@ fn a_new_item_thats_typed_is_asked_about_until_its_closed(cx: &mut TestAppContex
     let folder = tempfile::tempdir().unwrap();
     let mut app = open(cx, folder.path());
     app.waits(Some("0.8.1"));
-    app.click("rail-queue");
+    app.click("column-queue");
     app.click("queue-new");
     app.cx.simulate_input("Fix the form");
     let lost = |app: &mut Opened<'_>| app.cx.update(|_, cx| kuvo_ui::text_field::written_in(cx));
@@ -452,6 +454,7 @@ fn the_card_of_going_back_covers_nothing_thats_worked_with(cx: &mut TestAppConte
         assert!(app.cx.debug_bounds("went-back-close").is_some());
     }
     // Over the conversation, the panel is over the card too: what's pressed there is the panel's.
+    app.cx.simulate_resize(gpui::size(gpui::px(740.), gpui::px(820.)));
     app.home.update(app.cx, |home, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_panel(cx)));
     app.cx.run_until_parked();
     assert!(app.shows("panel-sheet"));
