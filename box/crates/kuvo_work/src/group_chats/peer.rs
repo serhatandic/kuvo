@@ -1086,6 +1086,7 @@ impl GroupChats {
                 | Result { .. }
                 | Settle { .. }
                 | Limited { .. }
+                | Files { .. }
                 | CheckTask { .. }
                 | StartTask { .. }
                 | TaskReport { .. },
@@ -1144,18 +1145,33 @@ impl GroupChats {
             delivery: request.clone(),
         };
         match &mail.body {
-            Client { command, before } => {
+            Client { command, before, files } => {
                 rules::require(!self.stopped_since(sender, &request), "You stopped the chat before this was sent.")?;
+                if files.iter().any(|file| file.computer != sender) {
+                    return Err(GroupChatError::Conflict);
+                }
                 self.done_with(sender, before).await?;
                 Ok(ClientReceipt {
                     request,
-                    receipt: self.hosted_client(sender.into(), command.clone()).await?,
+                    receipt: self.hosted_client(sender.into(), command.clone(), files.clone()).await?,
                 })
             }
-            Action { call } => Ok(Receipt {
-                request,
-                receipt: self.hosted_tool(sender, call.clone()).await?,
-            }),
+            Action { call } => {
+                let mut receipt = self.hosted_tool(sender, call.clone()).await?;
+                if let ToolOutcome::Read { page } = &mut receipt.outcome {
+                    self.leave_files(page, &call.member, sender).await?;
+                }
+                Ok(Receipt { request, receipt })
+            }
+            Files { group_chat, member, files } if group_chat.host == self.here() => {
+                let chat = self.0.actor.watch(group_chat)?.borrow().clone();
+                if chat.member(member).is_none_or(|m| m.admission.computer.as_deref() != Some(sender)) {
+                    self.require_owner(member, sender)?;
+                }
+                let got = Command::Files { member: member.clone(), files: files.clone() };
+                self.submit(group_chat.clone(), got).await?;
+                Ok(ack)
+            }
             Invite { invitation } | Start { invitation, .. }
                 if invitation.group_chat.host == sender
                     && invitation.computer == self.here() =>
@@ -1189,8 +1205,13 @@ impl GroupChats {
                     return Err(GroupChatError::Conflict);
                 }
                 let chats = Arc::downgrade(&self.0);
+                let begin = async {
+                    let mut page = page.clone();
+                    self.bring_files(&mut page, &key.member, &key.conversation).await;
+                    self.noting_limits(key, self.0.voice.prompt(grant.clone(), page)).await
+                };
                 let begun = tokio::select! {
-                    begun = self.noting_limits(key, self.0.voice.prompt(grant.clone(), page.clone())) => Some(begun?),
+                    begun = begin => Some(begun?),
                     _ = taken_back(&chats, key) => None,
                 };
                 if begun.is_none() || cancelled(&self.0.network.book.lock().unwrap(), key) {

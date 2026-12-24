@@ -267,6 +267,7 @@ impl GroupChats {
                 let mut detail = view::detail(chat, reader, after, &facts)?;
                 if for_client {
                     view::detail_faces(&mut detail, reader);
+                    group_chats.show_files(&mut detail);
                 }
                 Ok::<_, GroupChatError>(detail)
             };
@@ -330,6 +331,7 @@ impl GroupChats {
             };
             if for_client {
                 view::detail_faces(&mut detail, &group_chats.0.reader);
+                group_chats.show_files(&mut detail);
             }
             for receipt in group_chats.deliveries(&group_chat) {
                 if !detail
@@ -720,6 +722,9 @@ impl GroupChats {
                             page.after = after.into();
                         }
                         cursor = page.through.as_u64();
+                    }
+                    if !self.takes_files(peer) {
+                        self.show_without_files(&mut detail);
                     }
                     Some(MailKind::Detail {
                         request: id.into(),

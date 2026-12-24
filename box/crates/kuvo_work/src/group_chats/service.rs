@@ -159,6 +159,7 @@ impl GroupChats {
         &self,
         origin: String,
         command: ClientCommand,
+        files: Vec<SharedFile>,
     ) -> Reply<ClientReceipt> {
         let (host, op, existing) = target(&command)?;
         operation(op)?;
@@ -178,7 +179,7 @@ impl GroupChats {
             }
         };
         match self
-            .submit(group_chat, Command::Client { origin, command })
+            .submit(group_chat, Command::Client { origin, command, files })
             .await?
         {
             Outcome::Receipt(Response::Client(receipt)) => Ok(receipt),
@@ -252,6 +253,34 @@ impl GroupChats {
         match self.submit(group_chat, Command::Tool(call)).await? {
             Outcome::Receipt(Response::Tool(receipt)) => Ok(receipt),
             _ => Err(GroupChatError::Conflict),
+        }
+    }
+
+    /// A member's call, here or on the group chat's computer.
+    async fn act(&self, call: ToolCall) -> Reply<ToolReceipt> {
+        let here = self.here();
+        if call.computer != here {
+            return Err(GroupChatError::Conflict);
+        }
+        let group_chat = self.tool_group_chat(&call)?;
+        if group_chat.host == here {
+            return self.hosted_tool(&here, call).await;
+        }
+        self.require_owner(&call.member, &here)?;
+        let reads = matches!(call.tool, GroupChatTool::GroupChatRead(_));
+        let id = digest(&("action", &call.conversation, &call.operation))?;
+        self.enqueue(group_chat.host.clone(), id.clone(), MailKind::Action { call })?;
+        match self
+            .response(&group_chat.host, &id, std::time::Duration::from_secs(30))
+            .await?
+        {
+            Some(MailKind::Receipt { receipt, .. }) => Ok(receipt),
+            Some(MailKind::Refused { reason, .. }) => Err(GroupChatError::Refused(reason)),
+            _ if reads => Err(GroupChatError::Unavailable("The group chat’s computer can’t be reached now.".into())),
+            // It stays in this computer's outbox, whatever the turn does next.
+            _ => Err(GroupChatError::Unavailable(
+                "The group chat’s computer can’t be reached now. This is kept and goes there once it’s back, so don’t send it again.".into(),
+            )),
         }
     }
 
@@ -359,7 +388,7 @@ impl GroupChats {
                 if snapshot.grant.as_ref() != Some(&grant) {
                     return Err(GroupChatError::Conflict);
                 }
-                let page = prompt_page(&snapshot, &grant);
+                let mut page = prompt_page(&snapshot, &grant);
                 if grant.key.computer == self.here() {
                     let key = grant.key.clone();
                     if delivery.status == DeliveryStatus::Pending {
@@ -371,6 +400,7 @@ impl GroupChats {
                                 .await?;
                         }
                         let through = page.through;
+                        self.bring_files(&mut page, &key.member, &key.conversation).await;
                         self.noting_limits(&key, self.0.voice.prompt(grant, page)).await?;
                         self.submit(
                             group_chat.group_chat.clone(),
@@ -384,7 +414,9 @@ impl GroupChats {
                     self.follow(key)?;
                     return Ok(());
                 }
-                (grant.key.computer.clone(), MailKind::Grant { grant, page })
+                let peer = grant.key.computer.clone();
+                self.leave_files(&mut page, &grant.key.member, &peer).await?;
+                (peer, MailKind::Grant { grant, page })
             }
             Effect::Cancel(key) => {
                 if key.computer == self.here() {
@@ -504,17 +536,28 @@ pub(super) fn prompt_page(group_chat: &GroupChat, grant: &Grant) -> ReadPage {
 }
 
 impl GroupChatService for GroupChats {
-    fn client(&self, origin: String, command: ClientCommand) -> Pending<'_, ClientReceipt> {
+    fn client(&self, origin: String, mut command: ClientCommand) -> Pending<'_, ClientReceipt> {
         Box::pin(async move {
             if origin != self.here() {
                 return Err(GroupChatError::Conflict);
             }
+            let given: Vec<_> = match &mut command {
+                ClientCommand::Send(send) => send.files.take().into_iter().flatten().map(files::Given::from).collect(),
+                _ => vec![],
+            };
             let (host, op, group_chat) = target(&command)?;
             operation(op)?;
-            if host == origin {
-                return self.hosted_client(origin, command).await;
-            }
             let (host, op) = (host.to_owned(), op.to_owned());
+            if host == origin {
+                // (Sent again after it arrived, its files may be gone by now.)
+                if !given.is_empty()
+                    && let Some(sent) = group_chat.as_ref().and_then(|chat| self.sent_before(chat, &origin, &op))
+                {
+                    return Ok(sent);
+                }
+                let files = self.share(given).await?;
+                return self.hosted_client(origin, command, files).await;
+            }
             let id = digest(&("client", &origin, &op))?;
             let computer = self.computer(&host)?;
             let stop = matches!(command, ClientCommand::Stop(_));
@@ -525,7 +568,15 @@ impl GroupChatService for GroupChats {
                 return Err(GroupChatError::Unavailable(computer.notice.unwrap_or_default()));
             }
             let before = group_chat.as_ref().filter(|_| stop).map(|chat| self.unanswered(&host, &id, chat)).unwrap_or_default();
-            self.enqueue(host.clone(), id.clone(), MailKind::Client { command, before })?;
+            if given.is_empty() || !self.queued(&host, &id) {
+                let mut files = vec![];
+                if self.takes_files(&host) {
+                    files = self.share(given).await?;
+                } else if let ClientCommand::Send(send) = &mut command {
+                    self.name_files(&mut send.text, &given);
+                }
+                self.enqueue(host.clone(), id.clone(), MailKind::Client { command, before, files })?;
+            }
             let pending = || ClientReceipt {
                 group_chat: group_chat.as_ref().map(view::link),
                 operation: op,
@@ -557,30 +608,13 @@ impl GroupChatService for GroupChats {
     }
     fn tool(&self, call: ToolCall) -> Pending<'_, ToolReceipt> {
         Box::pin(async move {
-            let here = self.here();
-            if call.computer != here {
-                return Err(GroupChatError::Conflict);
+            let (member, conversation) = (call.member.clone(), call.conversation.clone());
+            let mut receipt = self.act(call).await?;
+            if let ToolOutcome::Read { page } = &mut receipt.outcome {
+                self.bring_files(page, &member, &conversation).await;
+                files::as_read(page);
             }
-            let group_chat = self.tool_group_chat(&call)?;
-            if group_chat.host == here {
-                return self.hosted_tool(&here, call).await;
-            }
-            self.require_owner(&call.member, &here)?;
-            let reads = matches!(call.tool, GroupChatTool::GroupChatRead(_));
-            let id = digest(&("action", &call.conversation, &call.operation))?;
-            self.enqueue(group_chat.host.clone(), id.clone(), MailKind::Action { call })?;
-            match self
-                .response(&group_chat.host, &id, std::time::Duration::from_secs(30))
-                .await?
-            {
-                Some(MailKind::Receipt { receipt, .. }) => Ok(receipt),
-                Some(MailKind::Refused { reason, .. }) => Err(GroupChatError::Refused(reason)),
-                _ if reads => Err(GroupChatError::Unavailable("The group chat’s computer can’t be reached now.".into())),
-                // It stays in this computer's outbox, whatever the turn does next.
-                _ => Err(GroupChatError::Unavailable(
-                    "The group chat’s computer can’t be reached now. This is kept and goes there once it’s back, so don’t send it again.".into(),
-                )),
-            }
+            Ok(receipt)
         })
     }
     fn receive(&self, sender: String, mail: GroupChatMail) -> Pending<'_, ()> {

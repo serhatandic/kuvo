@@ -83,6 +83,68 @@ impl Attachments {
         }
         kept
     }
+
+    /// Files already in the conversation's folder. Pictures its model can read go with the message
+    /// too, together within what one message may hold. Each one's path is said.
+    pub async fn here(engine: &Engine, session: &str, paths: Vec<PathBuf>) -> Self {
+        let mut kept = Self::default();
+        let mut input = None;
+        let mut room = MODEL_BYTES as u64;
+        for path in paths {
+            let said = path.to_string_lossy().into_owned();
+            let picture = match fs::metadata(&path).await {
+                Ok(file) if file.len() <= room => fs::read(&path).await.ok().and_then(|bytes| Some((picture_mime(&bytes)?, bytes))),
+                _ => None,
+            };
+            if let Some((mime, bytes)) = picture {
+                if input.is_none() {
+                    input = Some(model_input(engine, session, &HeaderMap::new()).await);
+                }
+                if accepts_input(input.as_ref().and_then(Option::as_deref), "image") {
+                    room -= bytes.len() as u64;
+                    kept.files.push(serde_json::json!({
+                        "uri": format!("data:{mime};base64,{}", STANDARD.encode(bytes)),
+                        "name": path.file_name().map(|name| name.to_string_lossy()),
+                    }));
+                    kept.included.push(said);
+                    continue;
+                }
+            }
+            kept.paths.push(said);
+        }
+        kept
+    }
+}
+
+/// The kinds of picture every agent takes, by their first bytes.
+fn picture_mime(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// `name` as the last part of a path, whatever computer it comes from.
+pub fn attachment_name(name: &str) -> &str {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    if Path::new(last).file_name() == Some(std::ffi::OsStr::new(last)) { last } else { "attachment" }
+}
+
+/// The file kept here for others under that SHA-256 (`Engine::share_attachment`).
+pub fn shared_attachment(home: &Path, id: &str) -> Option<PathBuf> {
+    if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let files = std::fs::read_dir(home.join("attachments").join(id)).ok()?;
+    // (Not what a file manager or an app leaves beside it.)
+    let beside = |name: &std::ffi::OsStr| {
+        let shown = name.to_string_lossy();
+        shown.starts_with('.') || shown.starts_with("~$") || kuvo_store::files::is_write_draft(name)
+    };
+    files.flatten().filter(|file| !beside(&file.file_name())).map(|file| file.path()).find(|path| path.is_file())
 }
 
 pub(crate) fn session_folder(name: &str) -> bool {
@@ -104,6 +166,42 @@ impl Engine {
         let root = self.home.join("attachments");
         self.attachment_expiry.schedule(root.clone());
         save(&root.join(session), name, bytes).await
+    }
+
+    /// Keeps a file as it is now for this computer's and others' agents to get, by its SHA-256,
+    /// as long as other attachments. Shared again, that time starts over.
+    pub async fn share_attachment(&self, name: &str, bytes: Vec<u8>) -> std::io::Result<String> {
+        let root = self.home.join("attachments");
+        self.attachment_expiry.schedule(root.clone());
+        let name = attachment_name(name).to_owned();
+        tokio::task::spawn_blocking(move || {
+            use sha2::Digest as _;
+            let id = hex::encode(sha2::Sha256::digest(&bytes));
+            let folder = root.join(&id);
+            let _change = kuvo_store::attachment_changes::begin();
+            std::fs::create_dir_all(&folder)?;
+            kuvo_store::files::write_atomic(&folder.join(name), &bytes)?;
+            Ok(id)
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
+    /// Where a conversation's attachments are kept.
+    pub fn attachments_of(&self, session: &str) -> Option<PathBuf> {
+        session_folder(session).then(|| self.home.join("attachments").join(session))
+    }
+
+    /// A whole file brought to `from`, in the conversation's folder, under its own name.
+    pub async fn keep_brought(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.attachment_expiry.schedule(self.home.join("attachments"));
+        let (from, to) = (from.to_owned(), to.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _change = kuvo_store::attachment_changes::begin();
+            kuvo_store::files::replace_synced(&from, &to)
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 }
 
@@ -321,12 +419,7 @@ fn accepts_input(input: Option<&[String]>, kind: &str) -> bool {
 }
 
 async fn save(folder: &Path, name: &str, bytes: &[u8]) -> Option<std::path::PathBuf> {
-    let basename = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
-    let basename = if Path::new(basename).file_name() != Some(std::ffi::OsStr::new(basename)) {
-        "attachment"
-    } else {
-        basename
-    };
+    let basename = attachment_name(name);
     fs::create_dir_all(folder).await.ok()?;
     for _ in 0..10 {
         let mut random = [0; 4];

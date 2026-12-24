@@ -359,7 +359,7 @@ fn last_line(group_chat: &GroupChat) -> Option<String> {
             }),
             _ => None,
         };
-        crate::preview::said_by(name, &message.text)
+        crate::preview::said_by(name, &files::said(message))
     })
 }
 
@@ -633,6 +633,7 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts
             reply_to: m.reply_to.map(Into::into),
             mentions: (!m.mentions.is_empty()).then(|| m.mentions.iter().map(pick).collect()),
             attachments: (!m.attachments.is_empty()).then(|| m.attachments.clone()),
+            files: (!m.files.is_empty()).then(|| m.files.iter().map(files::shown).collect()),
             result_id: m.result_id.clone(),
             answers: m.answers.clone(),
         })

@@ -938,6 +938,7 @@ impl Writer {
                 from: "Work Queue",
                 words: &line,
                 steer: false,
+                files: vec![],
             })
             .await;
         Ok(())

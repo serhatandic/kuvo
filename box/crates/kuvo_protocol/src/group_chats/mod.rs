@@ -75,6 +75,9 @@ pub const PEER_FEATURE: &str = "group_chats.v2";
 /// Reads what the person asked for with a part (`GroupChatAssignment.asked`) and lets whoever got
 /// it say no after it began. Without it, work starts only once the person said yes on the card.
 pub const WISHES_FEATURE: &str = "group_chats.wishes";
+/// Takes files with a message and brings them to its members. A computer without it reads where
+/// each file is, in the message's words.
+pub const FILES_FEATURE: &str = "group_chats.files";
 
 /// Host-generated opaque component. Never accept paths or the peer spool.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -148,6 +151,8 @@ pub struct Message {
     pub reply_to: Option<u64>,
     pub mentions: Vec<MemberId>,
     pub attachments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<SharedFile>,
     pub result_id: Option<String>,
     /// The question of a result the person answers with this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,6 +160,30 @@ pub struct Message {
     /// The turn that wrote it. The host stamps it from the authenticated call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
+}
+
+/// A file that came with a message. It stays on `computer`, where it was attached, named by its
+/// SHA-256. Each member's computer brings its own copy from there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedFile {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub computer: String,
+    /// Members that couldn't open it when they last tried.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<MissingFile>,
+    /// Where the member reading this has it. Never leaves its computer.
+    #[serde(skip)]
+    pub path: Option<String>,
+}
+
+/// `why` goes on from "can't be opened:", in plain words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingFile {
+    pub member: MemberId,
+    pub why: String,
 }
 
 /// One exact turn in a member's own conversation.

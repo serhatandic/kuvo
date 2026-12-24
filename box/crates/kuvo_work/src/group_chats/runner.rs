@@ -161,10 +161,11 @@ struct Actor {
 
 fn identity(command: &Command) -> Reply<Option<(String, String, String)>> {
     let (origin, op, bytes) = match command {
-        Command::Client { origin, command } => (
+        Command::Client { origin, command, files } => (
             format!("client/{origin}"),
             discussion::client_operation(command),
-            serde_json::to_vec(command)?,
+            // (Without files, the same bytes as before they could be sent.)
+            if files.is_empty() { serde_json::to_vec(command)? } else { serde_json::to_vec(&(command, files))? },
         ),
         Command::Tool(c) => (
             serde_json::to_string(&(&c.computer, &c.conversation, &c.member))?,
@@ -561,6 +562,7 @@ mod tests {
             Command::Client {
                 origin: "user".into(),
                 command: serde_json::from_value(json!({"action":action,"body":body})).unwrap(),
+                files: vec![],
             }
         }
         async fn open(&self, members: Value) {

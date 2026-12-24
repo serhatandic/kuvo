@@ -1565,7 +1565,7 @@ async fn a_message_is_marked_the_persons_only_by_their_own_apps() {
         let wake = engine.agents_wake_engine().unwrap();
         wake.tell(SESSION, crate::BoxMessage {
             id: "msg_later".into(), text: "Hello".into(), metadata: Some(json!({ "kuvo": { "hologram": {} } })),
-            from: "Kuvo", words: "Hello", steer: false,
+            from: "Kuvo", words: "Hello", steer: false, files: vec![],
         }).await.unwrap();
         wanted.insert("msg_later".into(), false);
 

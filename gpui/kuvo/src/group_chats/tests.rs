@@ -33,6 +33,7 @@ struct State {
     earlier: bool,
     /// Its computer takes an answer at once.
     confirms: bool,
+    takes_files: bool,
 }
 const NOW: f64 = 1_794_650_000_000.;
 fn fixture() -> Value {
@@ -68,6 +69,7 @@ impl Host {
             offers: true,
             earlier: true,
             confirms: true,
+            takes_files: false,
         };
         Self {
             base: StandIn::at(Replies::Never, NOW),
@@ -94,7 +96,11 @@ impl Transport for Host {
         if path == "kuvo/info" && self.state.lock().unwrap().offers {
             let mut response = self.base.send(r)?;
             let mut info: Value = serde_json::from_slice(&response.body).unwrap();
-            info["features"].as_array_mut().unwrap().push("group_chats".into());
+            let features = info["features"].as_array_mut().unwrap();
+            features.push("group_chats".into());
+            if self.state.lock().unwrap().takes_files {
+                features.push("group_chats.files".into());
+            }
             response.body = serde_json::to_vec(&info).unwrap();
             return Ok(response);
         }
@@ -128,6 +134,14 @@ impl Transport for Host {
                         {"sequence":1,"at":123,"timeWords":"Now","kind":"user","text":request["text"]},
                         {"sequence":2,"at":124,"timeWords":"Now","kind":"added","text":"Mira added Neon, a session on Atlas."}
                     ]});
+                    // As a box keeps them.
+                    if let Some(files) = request["files"].as_array() {
+                        d["page"]["messages"][0]["files"] = files.iter().map(|file| {
+                            let name = file["name"].as_str().unwrap();
+                            json!({"id":"a1","name":name,"size":4,"kind":"pdf","kindLabel":"PDF","computer":"Studio",
+                                "path":format!("/kept/{name}"),"uri":format!("file:///kept/{name}")})
+                        }).collect();
+                    }
                 } else if path.ends_with("/stop") {
                     d["summary"]["state"] = "resting".into();
                     d["summary"]["revision"] = 3.into();
@@ -777,9 +791,7 @@ fn a_chat_that_goes_on_keeps_each_result_where_it_was_written(cx: &mut TestAppCo
     assert!(cx.debug_bounds("composer-card").is_some());
 }
 
-#[gpui::test]
-fn another_computer_gets_the_file_name_and_location_without_a_local_path(cx: &mut TestAppContext) {
-    let host = Host::new();
+fn attach(cx: &mut TestAppContext, host: &Host, path: &std::path::Path) -> (Entity<super::Chat>, Entity<crate::composer::Composer>) {
     let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
     click(cx, "group-group_chat_search");
     let chat = workspace.read_with(cx, |w, cx| {
@@ -789,16 +801,55 @@ fn another_computer_gets_the_file_name_and_location_without_a_local_path(cx: &mu
     let composer = chat.read_with(cx, |chat, _| chat.composer.clone());
     composer.update(cx, |c, cx| {
         assert!(c.chip_label().is_none());
-        c.attach_named([std::path::PathBuf::from("/local/Booking.pdf")], cx);
+        c.attach_named([path.to_owned()], cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
+    (chat, composer)
+}
+
+#[gpui::test]
+fn an_attached_file_goes_with_the_message_and_shows_as_the_box_keeps_it(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Booking.pdf");
+    std::fs::write(&path, b"%PDF").unwrap();
+    let host = Host::new();
+    host.state.lock().unwrap().takes_files = true;
+    let (chat, composer) = attach(cx, &host, &path);
+    let sent = &host.writes("kuvo/group_chats/group_chat_search/send")[0];
+    assert_eq!(sent["files"], json!([{"uri":format!("file://{}", path.display()),"name":"Booking.pdf"}]));
+    assert!(!sent["text"].as_str().unwrap().contains("is on"));
+    assert!(composer.read_with(cx, |c, _| c.attached().is_empty()));
+    let drawn = chat.read_with(cx, |chat, _| chat.rows.iter().find_map(|row| match &row.drawn {
+        Some(kuvo_box::messages::Message::User(message)) => message.attachments.clone(),
+        _ => None,
+    }));
+    let tile = &drawn.unwrap()[0];
+    assert_eq!((tile.name.as_str(), tile.kind, tile.size), ("Booking.pdf", kuvo_box::attachments::TileKind::Pdf, Some(4)));
+    assert_eq!(tile.path.as_deref(), Some("/kept/Booking.pdf"));
+}
+
+#[gpui::test]
+fn a_file_that_cant_be_read_stays_with_the_message(cx: &mut TestAppContext) {
+    let host = Host::new();
+    host.state.lock().unwrap().takes_files = true;
+    let (chat, composer) = attach(cx, &host, std::path::Path::new("/local/Booking.pdf"));
+    assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
+    assert_eq!(chat.read_with(cx, |chat, _| chat.error.clone()).as_deref(), Some("“Booking.pdf” couldn’t be read."));
+    assert_eq!(composer.read_with(cx, |c, _| c.attached().len()), 1);
+}
+
+#[gpui::test]
+fn an_older_box_gets_the_file_name_and_location_without_a_local_path(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let (_, composer) = attach(cx, &host, std::path::Path::new("/local/Booking.pdf"));
     let sent = host.writes("kuvo/group_chats/group_chat_search/send");
     let text = sent[0]["text"].as_str().unwrap();
     assert!(text.contains("Booking.pdf is on Studio"), "{text}");
     assert!(!text.contains("/local/"));
-    assert!(chat.read_with(cx, |chat, _| chat.files.contains_key(&1)));
+    assert!(sent[0].get("files").is_none());
+    assert!(composer.read_with(cx, |c, _| c.attached().is_empty()));
 }
 
 /// A group chat under way, holding what Neon and Mira wrote, open.

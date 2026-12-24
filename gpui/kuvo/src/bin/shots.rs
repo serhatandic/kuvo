@@ -1387,6 +1387,7 @@ const SCREENS: &[Screen] = &[
     // A session answering its group chat's leader, including both member stacks.
     Screen { slug: "group-chat-live", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
     // Waiting for a member; its result with what it asks; answered, who does what; handed out.
+    Screen { slug: "group-chat-files", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-waits", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-offline", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-limit", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
@@ -6938,6 +6939,10 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             "group-chat-live" => stand_in.live_group_chat(),
+            "group-chat-files" => {
+                stand_in.put_file("/Users/sam/Projects/website/shots/pricing-hero.png", encode_png(pricing_hero_image()));
+                stand_in.files_group_chat();
+            },
             "group-chat-steps" | "group-chat-steps-pointed" => {
                 stand_in.live_group_chat();
                 let ran = |id: &str, name: &str, input: serde_json::Value| serde_json::json!({ "type": "tool", "id": id, "name": name, "state": { "status": "completed", "input": input, "content": [{ "type": "text", "text": "ok" }] } });

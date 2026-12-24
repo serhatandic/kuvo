@@ -184,10 +184,10 @@ async fn connect(
     enabled: bool,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 ) -> (ResidentPeers, TestRelay) {
-    connect_as(home, key, other, enabled, 2, clock).await
+    connect_as(home, key, other, enabled, 3, clock).await
 }
 
-/// `served`: how many of the features of Group chats it has. An older Kuvo has the first alone.
+/// `served`: how many of the features of Group chats it has. An older Kuvo has the first ones alone.
 async fn connect_as(
     home: &std::path::Path,
     key: [u8; 32],
@@ -228,7 +228,7 @@ async fn connect_as(
         None,
         clock,
         None,
-        if enabled { &[FEATURE, WISHES_FEATURE][..served] } else { &[] },
+        if enabled { &[kuvo_peers::project_link::FEATURE, FEATURE, WISHES_FEATURE, FILES_FEATURE][..=served] } else { &[] },
         false,
         false,
     )
@@ -425,6 +425,7 @@ fn post(group_chat: &mut GroupChat, author: Option<MemberId>, text: String) {
         reply_to: None,
         mentions: vec![],
         attachments: vec![],
+        files: vec![],
         result_id: None,
         answers: None,
         turn: None,

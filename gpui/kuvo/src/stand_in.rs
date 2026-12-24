@@ -2319,6 +2319,38 @@ impl StandIn {
         self.state().group_steps = steps;
     }
 
+    /// The same chat with files of yours, from this computer and from another, and one a member
+    /// couldn't open and then could.
+    pub fn files_group_chat(&self) {
+        self.live_group_chat();
+        let mut state = self.state();
+        let Some(detail) = &mut state.live_group_chat else { return };
+        for over in ["speaker", "line"] {
+            detail.as_object_mut().unwrap().remove(over);
+        }
+        detail["status"] = "".into();
+        let file = |name: &str, size: u64, kind: &str, label: &str, path: Option<&str>| {
+            let mut file = json!({"id":name,"name":name,"size":size,"kind":kind,"kindLabel":label,"computer":if path.is_some() { "Studio" } else { "Atlas" }});
+            if let Some(path) = path {
+                file["path"] = path.into();
+                file["uri"] = kuvo_box::pictures::file_uri(path).into();
+            }
+            file
+        };
+        detail["page"] = json!({"after":0,"through":6,"more":false,"messages":[
+            {"sequence":1,"at":123,"timeWords":"10:14","kind":"user","text":"Is this what we agreed for the pricing page?","files":[
+                file("pricing-hero.png", 412_000, "picture", "PNG", Some("/Users/sam/Projects/website/shots/pricing-hero.png")),
+                file("Booking.pdf", 184_000, "pdf", "PDF", Some("/Users/sam/Documents/Booking.pdf"))]},
+            {"sequence":2,"at":124,"timeWords":"10:15","kind":"notice","text":"Neon couldn’t open Booking.pdf: Studio is off or offline."},
+            {"sequence":3,"at":125,"timeWords":"10:16","kind":"notice","text":"Neon has Booking.pdf now."},
+            {"sequence":4,"at":126,"timeWords":"10:17","kind":"speech","author":{"session":"ses_neon"},"text":"It is. The dates match too."},
+            {"sequence":5,"at":127,"timeWords":"10:18","kind":"user","text":"And these, from Atlas.","files":[
+                file("map.png", 96_000, "picture", "PNG", None), file("Plan.key", 2_400_000, "file", "KEY", None)]},
+            {"sequence":6,"at":128,"timeWords":"10:19","kind":"speech","author":{"bot":"bot_mira"},"text":"I put it together."}
+        ]});
+        detail["summary"]["activity"] = "Mira: I put it together.".into();
+    }
+
     /// The same chat, waiting.
     pub fn waiting_group_chat(&self, what: GroupWaits) {
         self.live_group_chat();

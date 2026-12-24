@@ -102,6 +102,7 @@ pub use agent_sessions::{
     HeardUntil, LineGate, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
 pub use sessions::SIDE_OF;
+pub use attachments::{attachment_name, shared_attachment};
 pub use attachment_retention::{AttachmentRead, AttachmentSource, AttachmentVisitor};
 pub use external_asks::{
     ProposalPress, AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,

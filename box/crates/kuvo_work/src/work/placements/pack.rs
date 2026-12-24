@@ -417,7 +417,11 @@ pub fn chunk(home: &Path, from: &str, id: &str, offset: u64, len: u32) -> io::Re
     if !valid_id(id) { return Err(gone()); }
     let owner = std::fs::read_to_string(owner_path(home, id)).map_err(|_| gone())?;
     if owner.trim() != from { return Err(gone()); }
-    let mut file = File::open(pack_path(home, id)).map_err(|_| gone())?;
+    part_of(&pack_path(home, id), offset, len).map_err(|error| if error.kind() == io::ErrorKind::NotFound { gone() } else { error })
+}
+
+pub(super) fn part_of(file: &Path, offset: u64, len: u32) -> io::Result<Vec<u8>> {
+    let mut file = File::open(file)?;
     io::Seek::seek(&mut file, io::SeekFrom::Start(offset))?;
     let mut bytes = Vec::with_capacity(len as usize);
     file.take(u64::from(len)).read_to_end(&mut bytes)?;

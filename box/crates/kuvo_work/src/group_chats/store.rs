@@ -3,7 +3,7 @@
 //! written, so going back to it finds its own chats as it left them.
 //! The actor serializes changes. The disk lock also fences an overlapping
 //! resident during restart, including the version check before replacement.
-use super::{PeerJournal, earlier, service, Reply, GroupChat, GroupChatError, GroupChatId, GroupChatStore};
+use super::{MailKind, PeerJournal, earlier, service, Reply, GroupChat, GroupChatError, GroupChatId, GroupChatStore};
 use kuvo_store::{files, locks::LineLock};
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -15,6 +15,10 @@ use std::{
 
 const VERSION: u64 = 2;
 const EARLIER: u64 = 1;
+const PEER: &str = "peer-v2";
+/// Journals of mail about files. A Kuvo from before them can't read those, and opens no group chat
+/// over one it can't read, so they're where it doesn't look.
+const PEER_FILES: &str = "peer-v2-files";
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -57,14 +61,25 @@ impl Store {
 
     // Peer keys and remote delivery IDs never become path components.
     fn journal_path(&self, journal: &PeerJournal) -> Reply<PathBuf> {
-        Ok(self.folder("peer-v2")?.join(journal_name(journal)?))
+        let folder = if has_files(&journal.mail.body) { PEER_FILES } else { PEER };
+        Ok(self.folder(folder)?.join(journal_name(journal)?))
     }
 
     fn current_journal(&self, journal: &PeerJournal) -> Reply<Option<PeerJournal>> {
-        if let Some(saved) = read(&self.journal_path(journal)?, VERSION)? {
-            return Ok(Some(saved));
+        for folder in [PEER, PEER_FILES] {
+            if let Some(saved) = read(&self.folder(folder)?.join(journal_name(journal)?), VERSION)? {
+                return Ok(Some(saved));
+            }
         }
         earlier_journal(&self.folder("peer")?.join(journal_name(journal)?))
+    }
+}
+
+fn has_files(body: &MailKind) -> bool {
+    match body {
+        MailKind::Client { files, .. } => !files.is_empty(),
+        MailKind::Files { .. } => true,
+        _ => false,
     }
 }
 
@@ -206,8 +221,8 @@ impl GroupChatStore for Store {
     fn journals(&self) -> Reply<Vec<PeerJournal>> {
         let mut journals = vec![];
         let mut seen = std::collections::HashSet::new();
-        for current in [true, false] {
-            let folder = self.folder(if current { "peer-v2" } else { "peer" })?;
+        for (folder, current) in [(PEER, true), (PEER_FILES, true), ("peer", false)] {
+            let folder = self.folder(folder)?;
             let mut names = files::list_checked(&folder)?;
             names.sort();
             for name in names {

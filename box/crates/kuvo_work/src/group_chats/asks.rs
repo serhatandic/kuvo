@@ -222,7 +222,7 @@ impl GroupChat {
                 recorded.answers.push(Answered { question, text: text.clone(), at });
                 let Some(text) = text else { return Ok(None) };
                 // It's something the person said: the leader hears it like any other message.
-                let sequence = self.send(host, text, vec![])?;
+                let sequence = self.send(host, text, vec![], vec![])?;
                 self.messages.last_mut().expect("sent").answers = Some(words);
                 Ok(Some(sequence))
             }

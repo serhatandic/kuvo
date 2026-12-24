@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::{
     AgentSessionSource, Engine, api,
+    attachments::Attachments,
     queue::{self, Delivery, Prompt, Target},
 };
 
@@ -89,6 +90,8 @@ pub struct BoxMessage<'a> {
     pub from: &'a str,
     pub words: &'a str,
     pub steer: bool,
+    /// Files in the conversation's own folder that go with it.
+    pub files: Vec<std::path::PathBuf>,
 }
 
 /// The coding agents' conversations, for a round of wake-ups.
@@ -276,6 +279,7 @@ impl WakeEngine {
             from: WAKE_FROM,
             words: note,
             steer: false,
+            files: vec![],
         };
         self.tell(session, message).await
     }
@@ -309,6 +313,7 @@ impl WakeEngine {
             from: ANSWER_FROM,
             words: answer.line,
             steer: true,
+            files: vec![],
         }).await
     }
 
@@ -348,21 +353,23 @@ impl WakeEngine {
             from,
             words,
             steer,
+            files,
         } = message;
         let _rental = kuvo_os::rental::enter().map_err(|_| Unreachable("The rented computer cannot take work right now.".into()))?;
         let _turn = self.engine.turn(session).await;
         let _admitted = crate::session_move::admit(&self.engine, session, None)
             .await
             .map_err(|_| Unreachable("The conversation is moving.".into()))?;
+        let files = Attachments::here(&self.engine, session, files).await;
         let prompt = Prompt {
             id,
-            text,
+            text: crate::parts::with_attachment_note(&text, &files, false),
             delivery: if steer {
                 Delivery::Steer
             } else {
                 Delivery::Queue
             },
-            files: Vec::new(),
+            files: files.files,
             metadata,
             send_now: false,
         };
