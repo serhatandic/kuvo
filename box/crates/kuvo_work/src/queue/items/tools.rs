@@ -12,7 +12,7 @@ pub(super) use read::item_name;
 pub(super) use receipt::{InFlight, kept, kept_answer};
 
 use super::*;
-use kuvo_engine::{ActiveTool, QueueToolOrigin};
+use kuvo_engine::{ActiveTool, QueueToolOrigin, ToolApproval, ToolApproved};
 use kuvo_protocol::routes::{
     get_kuvo_work_queue_tools as list, post_kuvo_work_queue_tools as route,
 };
@@ -68,34 +68,25 @@ impl Writer {
                     return typed(previous);
                 }
                 let origin = call.extension::<QueueToolOrigin>();
-                let caller = engine.queue_active_tool(session, name, args, origin, &call.cancel).await;
-                // COMPAT(2027-03-11): A native relay call has its approval here; a legacy direct
-                // call naming the child must also use its parent's approval.
-                // A legacy direct root call retains its existing vendor approval path.
-                // Goes when all supported peers, clients and rollback releases use the replacement.
-                let needs_approval = |caller: &ActiveTool| origin.is_some() || caller.root != session;
-                let approved = if let Some(caller) = caller.as_ref().filter(|caller| needs_approval(caller)) {
+                let approved = engine.approved_tool(
+                    session, name, args, origin, ToolApproval::Queue { writing: !reading },
+                    operation.as_ref().map(|op| op.id.as_str()), &call.cancel,
+                ).await
                     // Another retry of the same operation may already be
                     // asking. An interrupted or duplicate permission request
                     // is not a decision to keep in the operation receipt.
-                    engine.approve_queue_tool(
-                        caller, name, !reading, operation.as_ref().map(|op| op.id.as_str()), call.cancel.clone(),
-                    ).await.map_err(|_| Refusal::json(
+                    .map_err(|_| Refusal::json(
                         StatusCode::SERVICE_UNAVAILABLE,
                         json!({"retryToolCall":true,"message":"Waiting for the conversation's Work Queue approval."}),
-                    ))?
-                } else {
-                    true
+                    ))?;
+                let step = match &approved {
+                    ToolApproved::Yes(caller) if name == "queue_add" => caller.call.clone().map(|call| (caller.session.clone(), call)),
+                    _ => None,
                 };
-                let step = caller.as_ref().filter(|_| name == "queue_add")
-                    .and_then(|caller| Some((caller.session.clone(), caller.call.clone()?)));
-                let mut answer = match caller {
-                    Some(_) if !approved => refused("The conversation's permissions don't allow this Work Queue call."),
-                    Some(caller) if needs_approval(&caller)
-                        && !engine.queue_tool_still_active(session, name, args, origin, &caller).await =>
-                        refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
-                    Some(_) if call.cancel.is_cancelled() => refused("The call was stopped."),
-                    Some(caller) => {
+                let mut answer = match approved {
+                    ToolApproved::Denied => refused("The conversation's permissions don't allow this Work Queue call."),
+                    ToolApproved::Yes(_) if call.cancel.is_cancelled() => refused("The call was stopped."),
+                    ToolApproved::Yes(caller) => {
                         let mut args = args.clone();
                         let fields = args.as_object_mut().expect("tool arguments");
                         // Lifecycle records are made by this computer, not submitted
@@ -125,7 +116,7 @@ impl Writer {
                             },
                         }
                     },
-                    None => refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
+                    ToolApproved::NotRunning => refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
                 };
                 let number = answer.as_object_mut().and_then(|fields| fields.remove("queueNumber"));
                 if let Some((session, (row, call))) = step

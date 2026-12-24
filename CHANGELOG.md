@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Cursor is now called Grok Build, with Grok’s logo, everywhere in Kuvo. It’s the same agent: your sign-in, settings, bots and conversations go on as they were, and searching for “cursor” still finds it.
 - Kuvo no longer runs Grok’s separate command line, which Grok Build replaces. Your old Grok conversations stay to read: choose another model to go on with one. Bots and defaults set to Grok ask for another model too. Past Grok usage stays in your totals, and the `grok` program and its sign-in on your computer aren’t touched. Grok models through OpenCode work as before.
 - Bots keep a more useful memory: what they’d get wrong without it, not a log of what was said. When a bot’s memory has grown long, Kuvo asks the bot to tidy it along with its next message, and keeps a copy of it as it was first.
+- An agent that uses one of Kuvo’s tools twice in a row for the same thing is no longer refused the second time.
 - Agents fill their context more slowly. Bots on Claude Code start with about 5,000 tokens less, all agents are told to print only what they need, and when Kuvo’s instructions change, what no longer holds is named instead of repeated.
 - An agent can ask you to save a key, sign-in, file or note in your Vault without getting to use it. Its card says what, under which name and why; you paste it there, and the agent only hears that it’s saved.
 - Your answer to an agent’s Vault request is no longer lost, nor its request refused, when Kuvo happens to start a program at that moment.
@@ -155,6 +156,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When GitHub takes no more requests for a while, Kuvo keeps your pasted link in **Yours** and looks again by itself, also after you leave the page or quit the app. Then it tells you what it found, and you decide. **Stop** ends it.
 - **Browse** in Marketplace also lists collections of skills by others, like Anthropic’s, OpenAI’s and Vercel’s. Kuvo hasn’t checked them, and says so.
 - **New Skill** in Marketplace opens a new session with “Write a skill for” typed: finish the sentence, and you get the skill on a card to read and change before you add it. **Change…** on a skill opens a chat with the skill as it is, to fix by hand or to tell an agent what should be different. The page for writing skills is gone. What you had begun there and not saved comes along once.
+- Ask any agent to add a skill or connect a service: “Add the skills from this repository”, “Connect Linear”, “Add this MCP server”. A card in the chat shows exactly what would be added, and nothing is before you say yes. To sign in or give a key, the card takes you to Marketplace: the agent never sees either. Agents also turn skills and services off, update, restore and remove them for you, with **Undo** where it can be undone and a card where it can’t.
+- A skill has the same name everywhere in Marketplace, on cards and in chats: “PR checklist”, not “pr-checklist” in one list and “PR checklist” in another.
+- The chat behind a skill’s **Change…** is called after the skill from the start, not “New Session”.
+- In narrow Marketplace rows, “Only on Studio” and similar notes are no longer cut off.
 - Marketplace takes larger skills from GitHub: up to 2,000 files and 20 MB, the same as one from a folder. A computer that hasn’t updated yet keeps and uses them too.
 
 - A session its bot stopped while it waited at a usage limit stays stopped when the limit resets, and its row says it’s stopped. **Stop All** stops the sessions waiting at a limit too. A message, or Resume, starts one again. A bot’s own schedule isn’t touched.

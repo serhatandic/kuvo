@@ -55,7 +55,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // act; `state`: its word at the end; `find`: what typed words are looked for in). A row's
     // details are its item's, by id, in `areas`.
     let row = json!({"object":{
-        "id":"string","kind":"string","title":"string","by?":"string","line":"string","needs?":"bool","picture?":"string","icon?":"string",
+        "id":"string","kind":"string","title":"string","by?":"string","place?":"string","line":"string","needs?":"bool","picture?":"string","icon?":"string",
         // `look`: the text pressing it looks at. A `wait`'s line has `{time}` where `until` goes.
         "look?":"string","until?":"number",
         "state?":"string","action?":{"object":{"id":"string","title":"string"}},"on?":"bool","onWhy?":"string","find":"string"

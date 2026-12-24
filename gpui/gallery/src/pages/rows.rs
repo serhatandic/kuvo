@@ -94,6 +94,7 @@ fn asks(cx: &App) -> impl IntoElement {
             .child(AskFrame::new("a-part", IconName::Bot, "1 of 2 bots created").lifted()
                 .row(AskRow::new("a-part-1", face(IconName::Bot, LEAD), "Digest", "Sums up what changed").came(Tone::Success).end(small("a-part-open", "Open Chat").outlined()))
                 .row(AskRow::new("a-part-2", face(IconName::Bot, LEAD), "Review Buddy", "Reads new pull requests").came(Tone::Warning))
+                .row(AskRow::new("a-part-3", AskLead::from(IconName::Library).alone(cx), "Release notes", "Writing release notes").came(Tone::Success).on_press(|_, _| {}))
                 .said(Some(Tone::Warning), "Review Buddy couldn’t be made: studio-mini didn’t answer.")
                 .action(small("a-part-no", "Not Now").ghost()).action(small("a-part-yes", "Try Again").primary()))
             .child(bot("a-working").lifted().part(changed("Every Monday at 09:00", cx)).working("Creating…"))

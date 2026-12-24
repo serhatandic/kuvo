@@ -423,9 +423,29 @@ impl MarketplaceService {
         (status, value)
     }
 
+    /// Turns a server in this computer's settings off or on.
+    fn turn_local(&self, server: &str, on: bool) -> (u16, Value) {
+        let settings = match self.config.read_settings() {
+            SettingsRead::Ok(settings) => settings,
+            SettingsRead::Problem(message) => return no(409, &message),
+        };
+        let Some(entry) = map_value_at(&settings, &[SERVERS[0], SERVERS[1], server])
+            .filter(|entry| removable_local_name(server) && matches!(entry["type"].as_str(), Some("local" | "remote")))
+        else { return no(404, MISSING) };
+        let was = entry.get("disabled").cloned().unwrap_or(Value::Null);
+        let value = if on { Value::Null } else { json!(true) };
+        match self.config.change_settings(&json!([{"path":[SERVERS[0],SERVERS[1],server,"disabled"],"value":value,"was":was}])) {
+            SettingsChanged::Ok(_) => (200, json!({"kind":"local","server":server})),
+            SettingsChanged::Err { status, message, .. } => no(status, &message),
+        }
+    }
+
     pub(super) fn local_action(&self, action: &str, body: &Value) -> (u16, Value) {
         if !self.config.owns_settings() {
             return no(409, "This computer’s settings aren't available.");
+        }
+        if let "turn-off-local" | "turn-on-local" = action {
+            return self.turn_local(str_at(body, "server"), action == "turn-on-local");
         }
         let settings = match self.config.read_settings() {
             SettingsRead::Ok(settings) => settings,
