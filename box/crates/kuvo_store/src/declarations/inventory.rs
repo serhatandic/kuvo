@@ -1622,6 +1622,18 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
+    // The bots and group chats pinned on top of the sidebar (box/pins.json). The setup's choices
+    // have them too, each by itself: an old copy brought back would send old places to every computer.
+    DataDeclaration {
+        kind: "pinnedBots",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Pinned bots and group chats"],
+        shared: None,
+        external: None,
+    },
     // The daily skill update check keeps run/skill-updates.json: when it last ran and which
     // versions the bell has told. Only the computer that keeps the skill list writes it.
     DataDeclaration {

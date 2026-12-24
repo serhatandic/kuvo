@@ -37,6 +37,20 @@ pub const START: &str = "startMode";
 /// One computer's own: whether the others may start work there.
 pub const OTHER_COMPUTERS: &str = "otherComputers";
 
+/// Where one bot or group chat is pinned (`pin:<its id>`): its place among them, or false once it
+/// was unpinned.
+const PIN: &str = "pin:";
+
+/// The key of what's pinned.
+pub fn of_pin(id: &str) -> String {
+    format!("{PIN}{id}")
+}
+
+/// The bot or group chat whose pin `choice` is.
+pub fn pinned(choice: &str) -> Option<&str> {
+    choice.strip_prefix(PIN).filter(|id| kuvo_store::pins::can_be_pinned(id))
+}
+
 const MOST_RULES: usize = 500;
 const MOST_SITES: usize = 1000;
 /// A list goes to every computer with each copy of the setup.
@@ -145,6 +159,9 @@ pub fn checked(key: &str, value: &Value) -> Option<Value> {
         };
         return fits.then(|| value.clone());
     }
+    if pinned(key).is_some() {
+        return kuvo_store::pins::place_of(value).map(|_| value.clone());
+    }
     let fits = match key {
         MODEL | SUBAGENT_MODEL | SUGGESTION_MODEL => value.is_null() || text(value, 300) && value != "",
         // (Empty is a choice of its own: branches start with nothing.)
@@ -211,11 +228,13 @@ mod tests {
             (&of_computer(OTHER_COMPUTERS, KEY), json!(false), Value::Null),
             (START, json!("acceptEdits"), json!("auto")),
             (&of_computer(START, KEY), Value::Null, json!(true)),
+            (&of_pin("bot_mira"), json!(1048576), Value::Null),
+            (&of_pin("group_chat_a1"), json!(false), json!(true)),
         ] {
             assert_eq!(checked(key, &good), Some(good), "{key}");
             assert_eq!(checked(key, &bad), None, "{key}");
         }
-        for unknown in ["somethingElse", "otherComputers", "otherComputers:mini", &of_computer("model", KEY)] {
+        for unknown in ["somethingElse", "otherComputers", "otherComputers:mini", &of_computer("model", KEY), &of_pin("folder_a"), &of_pin("bot_../a")] {
             assert_eq!(checked(unknown, &json!(true)), None, "{unknown}");
         }
         assert_eq!(accepted(MODEL, &made(json!("a/b"), KEY, 7)), Some(made(json!("a/b"), KEY, 7)));

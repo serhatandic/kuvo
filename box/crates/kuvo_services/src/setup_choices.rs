@@ -7,7 +7,7 @@ use kuvo_agents::{program_updates::notices, removed::EARLY};
 use kuvo_os::watch::{FileSet, WatchHub};
 use kuvo_protocol::settings_pages::updates::AgentUpdates;
 use kuvo_setup::{SetupHandle, choices::{self, SetupChoices}};
-use kuvo_store::{files, format::ObjectFormat, kuvo_updates, new_sessions};
+use kuvo_store::{files, format::ObjectFormat, kuvo_updates, new_sessions, pins};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -136,10 +136,10 @@ pub fn use_before(paths: &ConfigPaths, named: &[String]) -> Result<(), String> {
         return Err("what was chosen here before can’t be read any more".into());
     }
     let kept = Kept { paths: paths.clone(), own: Arc::new(Nothing), key: String::new() };
-    let now = kept.read();
+    let now = kept.read(&SetupChoices::default());
     kept.write(&had, &now)?;
     // (One changed at that very moment stays as it was changed.)
-    let now = kept.read();
+    let now = kept.read(&SetupChoices::default());
     if had.iter().any(|(key, value)| now.get(key) != Some(value)) {
         return Err("it was changed just now. Try again".into());
     }
@@ -220,6 +220,12 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
     for (key, mine) in own {
         let theirs = accepted.fields.get(key);
         let agreed = common.agreed.get(key);
+        let pin = choices::pinned(key).is_some();
+        // (Nothing's ever unpinned by its absence: that's said.)
+        if pin && mine.is_null() {
+            steps.take.extend(theirs.map(|theirs| (key.clone(), theirs.clone())));
+            continue;
+        }
         // Changed again since it was sent: that goes too, but only once the one before is settled. (Told
         // apart from it till then, neither the setup's copy without it nor the one with it counts here.)
         if let Some(sent) = common.sent.get(key).filter(|sent| &sent.value != mine) {
@@ -244,8 +250,9 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
                 (Fate::Waiting, _) => {}
                 // (Accepted, and the copy that says so is on its way.)
                 (Fate::Accepted, _) if accepted.sequence <= sent.sequence => {}
-                // Nobody else changed it.
-                (Fate::Stale, theirs) if theirs == agreed || theirs.is_none() => {
+                // Nobody else changed it. (Or somebody unpinned it here, and elsewhere it was only
+                // moved, or had its place said for it, meanwhile: it's still to be unpinned.)
+                (Fate::Stale, theirs) if theirs == agreed || theirs.is_none() || pin && *mine == json!(false) => {
                     steps.tell.insert(key.clone(), mine.clone());
                 }
                 (_, Some(theirs)) if Some(theirs) != agreed || fate(sent) == Fate::Accepted => {
@@ -264,7 +271,8 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
         }
         match (theirs, agreed) {
             // What's this computer's own, only it can say.
-            (None, _) if choices::whose(key).is_some() => {
+            // (And nobody pins or unpins but a person.)
+            (None, _) if pin || choices::whose(key).is_some() => {
                 steps.tell.insert(key.clone(), mine.clone());
             }
             // The setup has never had it: the main computer's choice starts it, and so does one
@@ -291,7 +299,7 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
             (Some(theirs), agreed) => {
                 steps.take.insert(key.clone(), theirs.clone());
                 // The first of the setup's to come here: it counts.
-                if agreed.is_none() && !mine.is_null() && choices::whose(key).is_none() {
+                if agreed.is_none() && !mine.is_null() && !pin && choices::whose(key).is_none() {
                     steps.before.insert(key.clone(), mine.clone());
                 }
             }
@@ -310,8 +318,8 @@ struct Kept {
 
 impl Kept {
     /// What this computer's files say now. One that can't be read, or holds what no page offers, is
-    /// left out.
-    fn read(&self) -> Map<String, Value> {
+    /// left out. What's pinned in the setup's `accepted` alone is null.
+    fn read(&self, accepted: &SetupChoices) -> Map<String, Value> {
         let mut own = Map::new();
         let mut take = |kept: &Map<String, Value>, names: &[(&str, &str)]| {
             for (key, name) in names {
@@ -343,6 +351,13 @@ impl Kept {
         for (name, value) in self.own.read() {
             let key = choices::of_computer(&name, &self.key);
             own.extend(choices::checked(&key, &value).map(|value| (key, value)));
+        }
+        if let Ok(kept) = pins::read(&self.paths.home) {
+            own.extend(kept.said().map(|(id, place)| (choices::of_pin(id), place)));
+            let theirs = accepted.fields.keys().filter(|key| choices::pinned(key).is_some());
+            for key in theirs {
+                own.entry(key.clone()).or_insert(Value::Null);
+            }
         }
         own
     }
@@ -402,12 +417,20 @@ impl Kept {
                 failed = Some(error);
             }
         }
+        let theirs: Vec<_> = taken.iter().filter_map(|(key, value)| Some((choices::pinned(key)?, value, was.get(key).unwrap_or(&Value::Null)))).collect();
+        if !theirs.is_empty() && let Err(error) = pins::change(&self.paths.home, |kept| {
+            for (id, value, was) in theirs {
+                kept.take(id, value, was);
+            }
+        }) {
+            failed = Some(error.to_string());
+        }
         failed.map_or(Ok(()), Err)
     }
 
     fn files(&self) -> Vec<PathBuf> {
         let home = &self.paths.home;
-        let mut files = vec![self.paths.config_file.clone(), home.join("browser/settings.json"), home.join(new_sessions::FILE), home.join(FILE), home.join(kuvo_updates::FILE), home.join(notices::THEMSELVES), home.join(EARLY)];
+        let mut files = vec![self.paths.config_file.clone(), home.join("browser/settings.json"), home.join(new_sessions::FILE), home.join(FILE), home.join(kuvo_updates::FILE), home.join(notices::THEMSELVES), home.join(EARLY), home.join(pins::FILE)];
         files.extend(self.own.files());
         files
     }
@@ -457,8 +480,8 @@ fn keep_before(home: &Path, before: &Map<String, Value>) -> io::Result<()> {
 /// One look at both sides. Whether something is on its way, and wants another look soon.
 async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first: bool) -> Result<bool, String> {
     let words = |error: io::Error| error.to_string();
-    let blocking = kept.clone();
-    let (common, mut own) = off(move || (read(&blocking.paths.home), blocking.read())).await?;
+    let (blocking, theirs) = (kept.clone(), accepted.clone());
+    let (common, mut own) = off(move || (read(&blocking.paths.home), blocking.read(&theirs))).await?;
     let mut common = common.map_err(words)?;
     let known = common.sent.clone();
     if common.setup != accepted.setup {
@@ -542,6 +565,8 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
             for key in taken.keys() {
                 let made = accepted.made.get(key).filter(|made| made.by != accepted.own);
                 match made.filter(|_| !steps.before.contains_key(key) && !not_here.contains(key) && !(own_start && key == choices::START)) {
+                    // (A pin says itself where it is.)
+                    Some(_) if choices::pinned(key).is_some() => None,
                     Some(made) => next.changed.insert(key.clone(), Changed { by: made.by.clone(), at: made.at, was: was.get(key).cloned().unwrap_or_default() }),
                     None => next.changed.remove(key),
                 };
@@ -575,7 +600,7 @@ async fn off<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Re
 /// long in saying that a file changed. (What's changed by hand is seen by its file.)
 static CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
-pub(crate) fn look() {
+pub fn look() {
     CHANGED.notify_one();
 }
 
@@ -705,12 +730,12 @@ mod tests {
     fn a_computer_where_nobody_chose_has_nothing_to_tell() {
         let home = tempfile::tempdir().unwrap();
         let kept = Kept { paths: ConfigPaths::for_home(home.path(), true), own: Arc::new(Nothing), key: String::new() };
-        let own = kept.read();
+        let own = kept.read(&SetupChoices::default());
         assert!(!own.is_empty() && own.values().all(Value::is_null), "{own:?}");
         assert_eq!(steps(&own, &setup(true, 0, json!({})), &Common::default(), never).tell, Map::new());
         // One somebody made is told, also where it's what held anyway, and one taken is kept.
         kept.write(&map(json!({ (choices::AGENT_UPDATES): "asks" })), &own).unwrap();
-        let chosen = kept.read();
+        let chosen = kept.read(&SetupChoices::default());
         assert_eq!(steps(&chosen, &setup(true, 0, json!({})), &Common::default(), never).tell, map(json!({ (choices::AGENT_UPDATES): "asks" })));
     }
 
@@ -810,6 +835,38 @@ mod tests {
         let agreed = Common { setup: "s".into(), agreed: own(true), ..Default::default() };
         let made = steps(&own(true), &theirs, &agreed, never);
         assert_eq!((made.take, made.before), (own(false), Map::new()));
+    }
+
+    #[test]
+    fn a_pin_goes_from_any_computer_at_once_and_is_never_unpinned_by_its_absence() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = Kept { paths: ConfigPaths::for_home(home.path(), true), own: Arc::new(Nothing), key: String::new() };
+        let now = pins::Now { chief: None, there: &|_| true };
+        pins::change(home.path(), |pins| pins.pin("bot_a", None, &now)).unwrap().unwrap();
+        // A computer that isn't the main one tells its first.
+        let alone = setup(false, 0, json!({}));
+        assert_eq!(steps(&kept.read(&alone), &alone, &Common::default(), never).tell, map(json!({ "pin:bot_a": 0 })));
+        // One pinned elsewhere comes here, also where this computer had it once and lost its file.
+        let theirs = setup(false, 3, json!({ "pin:bot_a": 7, "pin:bot_b": 9, "pin:bot_c": false }));
+        for known in [Common::default(), common(json!({ "pin:bot_b": 9 }))] {
+            let own = kept.read(&theirs);
+            let made = steps(&own, &theirs, &known, never);
+            assert_eq!((&made.take, &made.before, &made.tell.contains_key("pin:bot_b")), (&theirs.fields, &Map::new(), &false));
+            kept.write(&made.take, &own).unwrap();
+            assert_eq!(pins::read(home.path()).unwrap().order(&now), ["bot_a", "bot_b"]);
+            std::fs::remove_file(home.path().join(pins::FILE)).unwrap();
+        }
+        // Unpinned here while this computer was away, it's unpinned for all, however its place was
+        // said or changed elsewhere meanwhile; a move that comes late gives way.
+        let late = |mine: Value| Common { sent: BTreeMap::from([("pin:bot_a".into(), Sent { value: mine, operation: "op".into(), sequence: 2, held: false })]), ..common(json!({})) };
+        for (mine, tells) in [(json!(false), true), (json!(3), false)] {
+            let own = map(json!({ "pin:bot_a": mine.clone() }));
+            let made = steps(&own, &theirs, &late(mine), |_| Fate::Stale);
+            assert_eq!((made.tell.contains_key("pin:bot_a"), made.take.contains_key("pin:bot_a")), (tells, !tells));
+        }
+        // One that can't be read tells nothing and takes nothing.
+        std::fs::write(home.path().join(pins::FILE), "{").unwrap();
+        assert!(!kept.read(&theirs).keys().any(|key| choices::pinned(key).is_some()));
     }
 
     #[test]

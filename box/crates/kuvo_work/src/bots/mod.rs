@@ -21,6 +21,8 @@ pub(crate) use primary::is_primary;
 pub mod move_port;
 pub mod now;
 pub mod own_keys;
+mod order;
+mod pins;
 pub(crate) mod reach;
 mod replies;
 mod routes;
@@ -47,7 +49,7 @@ use now::{Rest, Told};
 use setup::{Setup, ZoneFiles};
 
 /// What these routes answer whole.
-pub const FEATURES: &[&str] = &["bots.describe", "bots.import", "bots.import.reminders", "bots.elsewhere", "bots.held", "bots.job-base", "bots.make", "bots.make.job", "bots.memory", "bots.memory.remove", "bots.page", "bots.primary", "bots.primary.dismiss", "bots.state"];
+pub const FEATURES: &[&str] = &["bots.describe", "bots.import", "bots.import.reminders", "bots.elsewhere", "bots.held", "bots.job-base", "bots.make", "bots.make.job", "bots.memory", "bots.memory.remove", "bots.page", pins::FEATURE, "bots.primary", "bots.primary.dismiss", "bots.state"];
 
 /// What's said while a bot runs with the coding agents, whose bridge isn't in this box yet.
 pub const AGENTS_DOWN: &str = "The coding agents are restarting. This takes a few seconds.";
@@ -418,6 +420,7 @@ impl Bots {
         // What's held for your other computers and what they refused, and their bots with both
         // marked: not while this box can't tell its own from what's planted (no secret of its
         // own), and a client keeps what it last heard.
+        let mut order = order::Order::here(&said["bots"], &view.roster);
         if let Some((held, refused)) = self.held_lists(&view) {
             let elsewhere = elsewhere::bots_elsewhere(
                 &view,
@@ -442,12 +445,14 @@ impl Bots {
                 onboarding_done = Some(true);
                 checklist = false;
             }
+            order.there(&elsewhere);
             let listed = elsewhere.iter().map(elsewhere::Elsewhere::said).collect();
             let here = |id: &str| here::BotHere::read(&self.inner.bots, id).is_some();
             said["elsewhere"] = json!(held::elsewhere_said(listed, &held, &refused, here));
             said["held"] = json!(held);
             said["refused"] = json!(refused);
         }
+        said["order"] = json!(order.ids(primary_id.as_deref()));
         let mut turns = turns;
         if let Some(id) = primary_id {
             let name = match &primary_there {
@@ -465,6 +470,9 @@ impl Bots {
                 said["primaryOnboardingDone"] = json!(done);
             }
         }
+        if let Some(pins) = self.pins(&said) {
+            said["pins"] = pins;
+        }
         (said, turns)
     }
 
@@ -478,7 +486,7 @@ impl Bots {
             .filter_map(|bot| {
                 let id = bot.get("id")?.as_str()?.to_owned();
                 let mut activity = Map::new();
-                for field in ["session", "name", "now", "paused", "wakes", "look", "job", "unfinished", "lastReply", "first"] {
+                for field in ["session", "name", "now", "paused", "wakes", "look", "job", "unfinished", "lastReply", "first", "created"] {
                     if let Some(value) = bot.get(field) {
                         activity.insert(field.into(), value.clone());
                     }

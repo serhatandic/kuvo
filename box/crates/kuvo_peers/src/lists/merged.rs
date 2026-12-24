@@ -35,8 +35,8 @@ pub(super) struct PeerParts {
 #[derive(Default)]
 pub struct MergedList {
     kept: Option<Kept>,
-    /// Its lists have a session another started only under that one (`list_under`).
-    under: bool,
+    /// Which sessions its lists have beside each other (`list_under`).
+    listed: Beside,
     /// How many times it was made whole.
     #[cfg(test)]
     wholes: usize,
@@ -51,7 +51,7 @@ struct Kept {
     /// Those Chats lists, and those Pinned lists.
     chats: BTreeSet<String>,
     pinned: BTreeSet<String>,
-    under: bool,
+    listed: Beside,
     from: MadeFrom,
 }
 
@@ -141,6 +141,12 @@ fn hints(view: &View, now: Millis) -> Vec<(String, String, Millis)> {
         .collect()
 }
 
+/// This computer's projects in their order.
+fn local_order(projects: &BTreeMap<String, ProjectFacts>) -> Vec<String> {
+    let here = projects.iter().filter(|(_, facts)| facts.on.is_none()).map(|(id, facts)| (id.clone(), facts.clone())).collect();
+    ordered_projects(&here)
+}
+
 /// What a follower is told next.
 pub enum Next {
     /// Nothing to list yet.
@@ -154,9 +160,9 @@ pub enum Next {
 }
 
 impl MergedList {
-    /// The list for a follower that draws what a session started `under` it, or beside it.
-    pub fn new(under: bool) -> Self {
-        Self { under, ..Self::default() }
+    /// The list for a follower whose lists are as `listed` says.
+    pub fn new(listed: Beside) -> Self {
+        Self { listed, ..Self::default() }
     }
 
     /// The list as it is now.
@@ -179,10 +185,15 @@ impl MergedList {
             self.kept = None;
             return Next::Unlisted;
         };
-        if self.under {
-            list_under(&made.leads, &made.line.sessions, &mut made.line.projects, &mut made.line.chats);
+        if self.listed != Beside::All {
+            list_under(&made.leads, &made.line.sessions, &mut made.line.projects, &mut made.line.chats, self.listed);
         }
-        let kept = Kept::new(made, self.under, MadeFrom::of(view, now));
+        if self.listed == Beside::BotsApart && view.local.list.is_some() {
+            let order = local_order(&made.line.projects);
+            made.line.start_project = Some(order.first().cloned().map_or(Nullable::Null(Null), Nullable::Value));
+            made.line.project_order = Some(order);
+        }
+        let kept = Kept::new(made, self.listed, MadeFrom::of(view, now));
         let next = match self.kept.take() {
             None => Next::Whole,
             Some(before) => match sidebar_changes(&before.made.line, &kept.made.line) {
@@ -226,13 +237,13 @@ impl MergedList {
 }
 
 impl Kept {
-    fn new(made: Made, under: bool, from: MadeFrom) -> Self {
+    fn new(made: Made, listed: Beside, from: MadeFrom) -> Self {
         let rows = |keep: fn(&Facts) -> bool| -> BTreeSet<String> {
             made.line.sessions.iter().filter(|(_, facts)| keep(facts)).map(|(id, _)| id.clone()).collect()
         };
         let (unread, asked) = (rows(|facts| facts.unread.is_some()), rows(|facts| facts.asked.is_some()));
         let (chats, pinned) = (rows(in_chats), rows(in_pinned));
-        Self { made, unread, asked, chats, pinned, under, from }
+        Self { made, unread, asked, chats, pinned, listed, from }
     }
 
     /// The list after a change of this computer's rows alone, applied to it row by row; none
@@ -308,7 +319,6 @@ impl Kept {
                 (id.clone(), named_project(id, facts))
             })
             .collect();
-        let project_order = ordered_projects(&projects);
         let names = |projects: &BTreeMap<String, ProjectFacts>| {
             projects.iter().map(|(id, facts)| (id.clone(), facts.name.clone())).collect::<Vec<_>>()
         };
@@ -356,9 +366,10 @@ impl Kept {
             cut_list(ids.iter().filter_map(|id| line.sessions.get_key_value(id)), FIRST_SHOWN)
         };
         let (mut chats, pinned) = (Some(cut(&self.chats)), cut(&self.pinned));
-        if self.under {
-            list_under(&self.made.leads, &line.sessions, &mut projects, &mut chats);
+        if self.listed != Beside::All {
+            list_under(&self.made.leads, &line.sessions, &mut projects, &mut chats, self.listed);
         }
+        let project_order = local_order(&projects);
         let mut pull_reasons = BTreeMap::new();
         if let Some(reason) = &list.pull_reason {
             pull_reasons.insert(local.id.clone(), reason.clone());

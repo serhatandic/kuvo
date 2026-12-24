@@ -85,7 +85,7 @@ fn refused((status, message): (u16, String)) -> Refusal {
     Refusal::new(status, message)
 }
 
-fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusal> {
+pub(super) fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusal> {
     serde_json::from_value(value)
         .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
@@ -99,7 +99,7 @@ fn bot_of<T>(call: &kuvo_server::RouteCall<T>) -> Result<String, Refusal> {
 }
 
 /// A request's body read as JSON, as TypeScript's `parsed` reads it: none for none or what isn't.
-fn body_of<T>(call: &kuvo_server::RouteCall<T>) -> Value {
+pub(super) fn body_of<T>(call: &kuvo_server::RouteCall<T>) -> Value {
     serde_json::from_slice(&call.request.body).unwrap_or(Value::Null)
 }
 
@@ -267,6 +267,7 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
 
 pub(super) fn register(bots: Bots, routes: &mut Registry, marketplace: Option<Arc<MarketplaceService>>) {
     page::register(&bots, routes);
+    super::pins::register(&bots, routes);
     register_changes(&bots, routes, marketplace);
     let here = bots.clone();
     routes.register::<list::Spec, _, _>(Access::Any, move |_| {
@@ -290,7 +291,8 @@ pub(super) fn register(bots: Bots, routes: &mut Registry, marketplace: Option<Ar
                 let mut peers = bots.inner.peers.clone();
                 let hub = kuvo_os::watch::WatchHub::default();
                 let mut files = kuvo_os::watch::FileSet::new(hub.clone());
-                files.set_targets(vec![bots.inner.run.join("bots-seen/seen.json"), bots.inner.run.join("link.json")],
+                files.set_targets(vec![bots.inner.run.join("bots-seen/seen.json"), bots.inner.run.join("link.json"),
+                    bots.inner.home.join(kuvo_store::pins::FILE), bots.inner.home.join(kuvo_services::setup_choices::FILE)],
                     vec![(bots.inner.run.join("bots-held"), false), (bots.inner.run.join("moves"), false)]);
                 let mut bot_files = kuvo_os::watch::FileSet::new(hub);
                 bot_files.set_child_files(bots.inner.bots.clone(), ["bot.json", "session", "job.json", "MEMORY.md", "paused", "wakes", "watches", "summaries", "setup-state.json"]);
