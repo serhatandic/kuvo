@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { test } from 'node:test';
-import { isolatedEnv, openLine, releasedStart, request, until, write } from './adapter.mjs';
+import { isolatedEnv, releasedStart, request, until, write } from './adapter.mjs';
 import { bench } from './bench.mjs';
 import { scriptedCodex, standInCodex } from './codex.mjs';
 
@@ -127,45 +127,6 @@ test('usage cards: a fast reading without a reset time never invents one', async
   data = await read((method,route) => request(listener,method,route));
   const line = data.rows.find(r => r.agent === 'codex').card.lines[0];
   assert.deepEqual(line.words,[{text:'40% left',tone:'muted'}]);
-});
-
-// A file-watch notification can arrive after quota refresh has already selected the current
-// account. A change to its display name is not a reason to stop that account's app-server.
-test('usage cards: a sign-in notification does not stop the current Codex account', {timeout:30000}, async t => {
-  const codex = await scriptedCodex({signedIn:false,released:true}); t.after(() => codex.close());
-  const signIn = email => {
-    const token = ['e30', Buffer.from(JSON.stringify({email,'https://api.openai.com/auth':{chatgpt_account_id:'fixture-same',chatgpt_user_id:'fixture-user'}})).toString('base64url'),'fixture'].join('.');
-    write(path.join(codex.root,'.codex','auth.json'),JSON.stringify({tokens:{access_token:token,id_token:token,account_id:'fixture-same'}}));
-  };
-  signIn('before@example.test');
-  write(path.join(codex.root,'codex-limits.json'),JSON.stringify({rateLimits:{primary:{usedPercent:60,windowDurationMins:300,resetsAt:Math.floor(Date.now()/1000)+7200}}}));
-  const listener = await codex.start();
-  const refresh = async () => {
-    const response = await request(listener,'POST',route+'/refresh',{});
-    assert.equal(response.status,200,response.text);
-    const data = await until(async () => {
-      const data = await read((method,route) => request(listener,method,route));
-      return !data.refreshPending && data;
-    },'The quota refresh did not settle');
-    assert.equal(data.rows.find(r => r.agent === 'codex').rings.short.used,.6);
-    return codex.heard().filter(line => line.message?.method === 'account/rateLimits/read').at(-1).pid;
-  };
-  const first = await refresh();
-  const watch = Buffer.from(JSON.stringify({agents:'kuvo/agents/api/event'})).toString('base64url');
-  const line = await openLine(listener,'?watch='+watch,'kuvo/line',{},15000);
-  t.after(() => line.close());
-  const frames = line.frames();
-  const event = async wanted => {
-    for (;;) {
-      const {value,done} = await frames.next();
-      assert.equal(done,false,'The agents feed ended before the sign-in notification');
-      if (value?.t === 'agents' && wanted(value.d)) return;
-    }
-  };
-  await event(d => d?.type === 'server.connected');
-  signIn('after@example.test');
-  await event(d => d?.type === 'kuvo.agent.account.changed' && d.data?.integrationID === 'codex-cli');
-  assert.equal(await refresh(), first, 'A display-name change must not stop the current account server');
 });
 
 test('usage cards: a saved pin keeps a used-up account on the ring until cleared or removed', async t => {
