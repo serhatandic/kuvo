@@ -43,7 +43,7 @@ To read its notes, click **Bot Settings** in its chat, then **Memory**. Click a 
 
 Tell a bot when to work, like "every weekday at 9", and it schedules its own wake-ups. A watch is a check it runs, like a page or a command, that wakes it only when what it sees changes.
 
-On the bot's page, the **Work** tab lists them: click **⋯** beside one to cancel it. You can do it from its chat too: click **Activity**. When there's a schedule, **Wake-ups** says what's next: click it to see them all. You can cancel a wake-up or stop a check there. If it's hidden, click **Customize** at the foot of that card and turn it on. Times follow the time zone in **Settings › General › Clock**.
+On the bot's page, the **Work** tab lists them: click **⋯** beside one to cancel it. You can do it from its chat too: click **Activity**. When there's a schedule, **Wake-ups** says what's next: click it to see them all. You can cancel a wake-up or stop a check there. If it's hidden, click **Customize** at the foot of that card and turn it on. Times follow the **Time zone** in **Settings › General**.
 
 ## A bot's sessions
 

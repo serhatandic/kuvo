@@ -22,7 +22,7 @@ Click **Add…** and pick what it is:
 
 Under **Who can use it**, pick **My Bots**, **Only Some**, or **Nobody for Now**. To keep an item on one computer only, turn on **Only on** and that computer's name.
 
-To change who can use an item later, choose **Who Can Use It…** on it. Add a bot, all your bots or every agent, and pick **Without asking** or **Ask each time** for each. You can also pause that one item for all agents there.
+To change who can use an item later, click it. Under **Who Can Use It**, click **Add a Bot or Project…**, pick one, and choose **Without asking** or **Ask each time**. Then click **Add** and **Save**. To stop everyone from using that one item for a while, click **Add a Bot or Project…**, then **Back**. Tick **Pause access for all agents** and click **Save**.
 
 When Kuvo's browser sees you type a sign-in, it offers to save it to the Vault.
 
@@ -41,13 +41,15 @@ A notice and a notification name the bot and the item, never a value.
 
 ## Pause bots
 
-**Pause Agents' Use** stops every bot from using the Vault at once. A computer that's away stops when it reconnects. A paused bot shows under **Waiting for You**: click **Let Go On** to let it use the Vault again.
+To stop every bot from using the Vault at once, open the **…** menu beside **Add…** and choose **Pause Agents' Use**. A computer that's away stops when it reconnects. The page then says the Vault is paused: click **Let Them Go On** to end it.
+
+A single bot that's paused shows under **Waiting for You**: click **Let Go On** to let it use the Vault again.
 
 **Activity** lists what each bot used, and when, on every computer.
 
 ## Import from a password manager
 
-Click **Add…**, then **Import from a Password Manager…**. Kuvo reads an unencrypted export from 1Password (.1pux, .csv), Bitwarden or Vaultwarden (.json, .csv) and Proton Pass (.zip, .json, .csv):
+Open the **…** menu beside **Add…** and choose **Import from a Password Manager…**. While your Vault is empty, click **Import…** instead. Kuvo reads an unencrypted export from 1Password (.1pux, .csv), Bitwarden or Vaultwarden (.json, .csv) and Proton Pass (.zip, .json, .csv):
 
 1. Drop the export file in the sheet, or choose it.
 2. Pick the items to add. Ones already in your Vault are marked, and what can't come over is listed.
@@ -57,7 +59,7 @@ The file is read only on this computer and isn't kept. Delete it afterwards: Kuv
 
 ## Export your items
 
-Under **Export**, click **Export…** to save your sign-ins, API keys, SSH keys and notes to a file in Bitwarden's format. Other password managers and Kuvo's own import can read it. Files in the Vault and integration tokens aren't included.
+In the same **…** menu, choose **Export…** to save your sign-ins, API keys, SSH keys and notes to a file in Bitwarden's format. Other password managers and Kuvo's own import can read it. Files in the Vault and integration tokens aren't included.
 
 The file isn't encrypted, so anyone who has it can read your passwords and keys. Keep it somewhere safe, and delete it once you're done with it.
 

@@ -1,10 +1,10 @@
 ---
 title: Privacy
 description: What Kuvo keeps, where it keeps it, and what leaves your computers.
-updated: 2026-12-12
+updated: 2026-12-24
 ---
 
-Kuvo has no account of its own and no servers that keep your work.
+You don't need an account to use Kuvo, and no server of ours keeps your work.
 
 ## What Kuvo keeps, and where
 
@@ -14,7 +14,7 @@ The app keeps its own settings on this Mac, in `~/.kuvo-code/desktop`.
 
 Sign-ins and keys you save in the **Vault** are kept in the Keychain on a Mac, and in encrypted files on other computers. Coding agents keep their own sign-ins where they always do.
 
-Logs stay on the computer that wrote them. Kuvo doesn't send them anywhere.
+Logs stay on the computer that wrote them. A few lines leave it only if you send them yourself, in a [bug report](/docs/troubleshooting/#send-a-bug-report) whose text you see first.
 
 ## Between your computers
 

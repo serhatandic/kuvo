@@ -14,11 +14,11 @@ Sessions can't start and usage circles go quiet. Kuvo says why where you'd use t
 
 ## A computer can't be reached
 
-In **Settings**, a computer says **Can't be reached**. Check that it's on and online. Then open its page and click **Connect**. Its sessions and bots carry on once it's back.
+In **Settings**, a computer says **Offline**. Check that it's on and online. Kuvo keeps trying by itself. To try at once, open its page and click **Try Now**. Its sessions and bots carry on once it's back.
 
 ## An agent needs a sign-in or an update
 
-If an agent stops with a sign-in that's over, or says it **Needs an update**, sign in again in **Settings › Accounts**, which says on which computer. To update it, open **Settings › Updates** and click **Update**. If Kuvo can't update it, update it the way you installed it.
+If an agent stops because its sign-in is over, sign in again in **Settings › Accounts**, which says on which computer. If its version is too old, open **Settings › Updates**, which says a newer one is out, and click **Update**. If Kuvo can't update it, update it the way you installed it.
 
 ## A computer's Kuvo is older than the app
 
