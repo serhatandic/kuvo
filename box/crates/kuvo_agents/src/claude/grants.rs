@@ -29,7 +29,7 @@ struct Grants {
 struct Cached {
     mark: String,
     tried: u64,
-    /// Until when its maker asked for no more.
+    /// Until when its maker asked for no more, also with a renewed token.
     wait: u64,
     /// The last inventory its maker gave, and when it was asked for.
     status: Option<(u64, Grants)>,
@@ -39,6 +39,7 @@ impl Cached {
         if self.mark != mark {
             *self = Self {
                 mark: mark.to_owned(),
+                wait: self.wait,
                 ..Default::default()
             };
         }
@@ -262,7 +263,7 @@ impl Reader {
                 if reply.status().as_u16() == 429 {
                     let asked = reply.headers().get("retry-after").and_then(|v| v.to_str().ok());
                     let wait = asked.and_then(|v| v.trim().parse::<u64>().ok()).map(|s| s.saturating_mul(1000));
-                    cache.wait = at + wait.unwrap_or(HOUR / 12).min(HOUR);
+                    cache.wait = at.saturating_add(wait.unwrap_or(HOUR / 12));
                 }
                 if !reply.status().is_success() {
                     return None;
@@ -442,9 +443,11 @@ mod tests {
         );
         assert_eq!(cache.status.as_ref().unwrap().0, START + HOUR, "and says when it was read");
         assert!(!cache.begin("own", START + 2 * HOUR + HOUR / 4, false));
-        cache.wait = START + 3 * HOUR;
-        assert!(!cache.begin("own", START + 2 * HOUR + HOUR / 4, true), "its maker asked for a pause");
         assert!(cache.begin("other", START + 2 * HOUR + HOUR / 4, false));
         assert!(cache.status.is_none());
+        cache.wait = START + 9 * HOUR;
+        assert!(!cache.begin("other", START + 8 * HOUR, true), "its maker asked for a pause");
+        assert!(!cache.begin("renewed", START + 8 * HOUR, true), "also with a new token");
+        assert!(cache.begin("renewed", START + 9 * HOUR, false));
     }
 }

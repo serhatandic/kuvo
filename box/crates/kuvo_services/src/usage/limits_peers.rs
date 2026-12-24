@@ -73,10 +73,10 @@ pub struct Reading {
     pub passive_refresh: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_setup: Option<String>,
-    /// The signs the sender noticed itself that a reset of an account may have been used, by
-    /// account row. Never what it heard from another: the times are its own.
+    /// The signs that a reset of an account may have been used, by account row and the computer
+    /// that noticed, as that one told them: nobody converts their times.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub resets_used: BTreeMap<String, Sign>,
+    pub resets_used: BTreeMap<String, BTreeMap<String, Sign>>,
     /// Counts of resets the receiver is asked for, each at most this many milliseconds old.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub count_within: BTreeMap<String, u64>,
@@ -409,7 +409,10 @@ impl Reading {
                 .collect(),
             passive_refresh: value["passiveRefresh"] == true,
             notice_setup,
-            resets_used: by_row(&value["resetsUsed"]),
+            resets_used: by_row::<Value>(&value["resetsUsed"])
+                .into_iter()
+                .map(|(row, signs)| (row, by_row(&signs)))
+                .collect(),
             count_within: by_row(&value["countWithin"]),
         })
     }
@@ -642,9 +645,7 @@ impl Book {
             .collect::<BTreeSet<_>>();
         let mut trails = BTreeMap::new();
         let mut notices = vec![];
-        for (row, sign) in &reading.resets_used {
-            self.hear_reset(key, row, *sign, now);
-        }
+        self.hear_resets(key, &reading, now);
         for account in &mut reading.accounts {
             let row = account.row(key);
             let used = self.reset_known(&row, now, true);

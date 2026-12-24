@@ -45,7 +45,7 @@ impl Told {
 }
 /// What another computer hears at once rather than within a minute: a maker's answer, about the
 /// limits or about the resets left, and that a reset was used.
-fn checks(snapshot: &Reading) -> Vec<Option<u64>> {
+fn checks(service: &Service, snapshot: &Reading) -> Vec<Option<u64>> {
     let counted = |extra: &Extra| match extra {
         Extra::Resets { read, .. } => *read,
         _ => None,
@@ -54,8 +54,15 @@ fn checks(snapshot: &Reading) -> Vec<Option<u64>> {
         .accounts
         .iter()
         .flat_map(|a| [a.facts.checked, a.facts.extras.iter().find_map(counted)])
-        .chain(snapshot.resets_used.values().map(|sign| Some(sign.at)))
+        .chain(service.noticed(snapshot).into_iter().map(Some))
         .collect()
+}
+/// What makes a snapshot another one. How long ago a reset was used grows by itself.
+fn contents(snapshot: &Reading) -> Value {
+    let signs = snapshot.resets_used.iter().map(|(row, signs)| {
+        (row, signs.iter().map(|(by, sign)| (by, sign.at)).collect::<BTreeMap<_, _>>())
+    });
+    json!([snapshot.accounts, snapshot.notice_setup, signs.collect::<BTreeMap<_, _>>()])
 }
 fn can_answer(last: Option<u64>, now: u64) -> bool {
     last.is_none_or(|at| now.saturating_sub(at) >= 60_000)
@@ -141,8 +148,8 @@ pub async fn follow_limits(
         if connected && !names.is_empty() {
             let at = limits::now();
             let snapshot = service.peer_snapshot(scope.clone(), at);
-            let contents = json!([snapshot.accounts, snapshot.notice_setup, snapshot.resets_used]);
-            let checked = checks(&snapshot);
+            let contents = contents(&snapshot);
+            let checked = checks(&service, &snapshot);
             for member in &view.roster.members {
                 let Some(host) = member.host() else {
                     continue;
@@ -220,8 +227,8 @@ pub async fn follow_limits(
                     service.take_peer(&id,&member.name,reading,now);
                     if ask && can_answer(answered.get(&id).copied(),now) && let Some(host)=member.host() {
                         let snapshot=service.peer_snapshot(scope.clone(),now);
-                        let contents=json!([snapshot.accounts,snapshot.notice_setup,snapshot.resets_used]);
-                        let checked=checks(&snapshot);
+                        let contents=contents(&snapshot);
+                        let checked=checks(&service,&snapshot);
                         if send(&relay,host,snapshot).await {
                             answered.insert(id.clone(),now);
                             told.insert(id,Told{at:now,contents,checked,scope});

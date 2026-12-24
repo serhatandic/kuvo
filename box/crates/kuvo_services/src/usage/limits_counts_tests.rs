@@ -122,7 +122,10 @@ impl Mac {
             refresh: vec![],
             passive_refresh: false,
             notice_setup: None,
-            resets_used: signs,
+            resets_used: signs
+                .into_iter()
+                .map(|(row, sign)| (row, BTreeMap::from([(key.to_owned(), sign)])))
+                .collect(),
             count_within: BTreeMap::new(),
         };
         let reading = Reading::from(&reading.wire(), at, None).unwrap();
@@ -165,7 +168,7 @@ async fn a_count_from_before_the_week_started_over_is_neither_offered_nor_kept()
     assert_eq!(asks.keys().collect::<Vec<_>>(), ["linux"]);
     let row = mac.row(at)["id"].as_str().unwrap().to_owned();
     assert_eq!(asks["linux"][&row], EVERY);
-    let sign = mac.service.peer_snapshot(None, at).resets_used[&row];
+    let sign = mac.service.peer_snapshot(None, at).resets_used[&row]["mini"];
 
     // An answer to an ask from before it knew says nothing, however late it comes.
     mac.hears("linux", "hetzner", 0.88, before, resets(1, Some(at + 1), expires), at + 1);
@@ -190,7 +193,7 @@ async fn what_is_left_is_offered_once_it_was_counted_again() {
     mac.reads(0.0, at);
     assert!(!mac.offers(at));
     let row = mac.row(at)["id"].as_str().unwrap().to_owned();
-    let sign = mac.service.peer_snapshot(None, at).resets_used[&row];
+    let sign = mac.service.peer_snapshot(None, at).resets_used[&row]["mini"];
     let counted = after(resets(1, Some(at + 1), expires), &[("mini", sign.at)]);
     mac.hears("linux", "hetzner", 0.9, at - MINUTE, counted, at + 2);
     assert_eq!(mac.resets(at + 2)["count"], 1);
@@ -231,27 +234,98 @@ async fn an_older_computers_count_is_as_old_as_it_can_be() {
     assert!(!mac.offers(at + MINUTE));
 }
 
-/// Two computers whose clocks are minutes apart tell each other the same signs again and again:
-/// they stay what they were, and the count that knew them is offered on both.
+/// Three computers whose clocks are minutes apart tell each other everything they know, again and
+/// again: the signs stay what they were, reach a computer that never met the one that noticed,
+/// and go once they no longer matter.
 #[tokio::test]
 async fn signs_settle_between_clocks_that_differ() {
     let at = now();
-    let mac = Mac::new(at, &[("linux", "hetzner")]).await;
-    let expires = at + 5 * DAY;
-    mac.hears("linux", "hetzner", 0.9, at - MINUTE, resets(2, Some(at - MINUTE), expires), at - MINUTE);
-    mac.reads(0.0, at);
-    let row = mac.row(at)["id"].as_str().unwrap().to_owned();
-    let own = mac.service.peer_snapshot(None, at).resets_used.clone();
-    let theirs = Sign { at: at + 7 * MINUTE, sure: true };
-    let counted = after(resets(1, Some(at), expires), &[("mini", own[&row].at), ("linux", theirs.at)]);
-    for mail in 1..5 {
-        let now = at + mail * 1000;
-        let signs = BTreeMap::from([(row.clone(), theirs)]);
-        mac.hears_signs("linux", "hetzner", 0.0, at, counted.clone(), signs, now);
-        assert!(mac.offers(now), "{}", mac.resets(now));
-        assert_eq!(mac.service.peer_snapshot(None, now).resets_used, own, "only its own, unchanged");
-        assert!(!mac.service.reset_known_since(&row, at + 1001), "nothing new was learned");
+    let roster = |others: &[&str]| -> BTreeMap<String, String> {
+        others.iter().map(|key| ((*key).into(), (*key).into())).collect()
+    };
+    // (Behind, right and ahead by minutes: each book has its own time.)
+    let mut books = [("a", 0), ("b", 7 * MINUTE), ("c", 90 * MINUTE)].map(|(me, ahead)| {
+        let book = Book { roster: roster(&["a", "b", "c"]), ..Default::default() };
+        (me, ahead, book)
+    });
+    books[0].2.notice_reset("a", "row", true, at);
+    let mut tell = |from: usize, to: usize, after: u64| {
+        let (key, ahead, book) = &books[from];
+        let sent = at + after + ahead;
+        let mail = Reading {
+            at: sent,
+            accounts: vec![],
+            ask: false,
+            refresh: vec![],
+            passive_refresh: false,
+            notice_setup: None,
+            resets_used: book.signs_to_tell(sent),
+            count_within: BTreeMap::new(),
+        };
+        let (key, wire) = (key.to_owned(), mail.wire());
+        let (_, ahead, book) = &mut books[to];
+        let heard = at + after + *ahead + 40;
+        book.take(key, key, Reading::from(&wire, heard, None).unwrap(), heard);
+        book.reset_known("row", heard, true).map(|learned| learned - at - *ahead)
+    };
+    // C never hears from A itself.
+    assert_eq!(tell(0, 1, 1000), Some(1040));
+    assert_eq!(tell(1, 2, 2000), Some(2040));
+    for round in 2..60 {
+        let after = round * 2 * MINUTE;
+        for (from, to, learned) in [(0, 1, 1040), (1, 2, 2040), (2, 1, 1040), (1, 0, 0)] {
+            assert_eq!(tell(from, to, after), Some(learned), "round {round}: {from} to {to}");
+        }
     }
+    for after in [HOLDS + MINUTE, 2 * HOLDS + MINUTE, 3 * HOLDS] {
+        for (from, to) in [(0, 1), (1, 2), (2, 1), (1, 0)] {
+            assert_eq!(tell(from, to, after), None, "it no longer matters to anyone");
+        }
+    }
+}
+
+/// A sign of a computer that was removed doesn't keep a count from being offered.
+#[tokio::test]
+async fn a_removed_computers_sign_goes_with_it() {
+    let at = now();
+    let mac = Mac::new(at, &[("linux", "hetzner"), ("laptop", "MacBook")]).await;
+    let expires = at + 5 * DAY;
+    let row = account().row("mini");
+    let sign = BTreeMap::from([(row, Sign { at, age: 0, sure: true })]);
+    mac.reads(0.4, at);
+    let none = resets(1, Some(at - DAY), expires);
+    mac.hears_signs("laptop", "MacBook", 0.4, at, none, sign, at);
+    mac.hears("linux", "hetzner", 0.4, at, resets(1, Some(at), expires), at + 1);
+    assert!(!mac.offers(at + 2));
+    let left = BTreeMap::from([("linux".to_owned(), "hetzner".to_owned())]);
+    mac.service.peer_roster(&left, None, at + 3);
+    assert!(mac.offers(at + 3));
+}
+
+/// Times this computer kept before its clock was set back give way to what it reads now.
+#[tokio::test]
+async fn a_clock_set_back_doesnt_freeze_a_count() {
+    let at = now();
+    let mac = Mac::new(at, &[]).await;
+    let expires = at + 5 * DAY;
+    let reads = |count: u32, read: u64, at: u64| {
+        let counted = facts(read, vec![resets(count, Some(read), expires)]);
+        mac.service.observe_facts(account(), vec![], Some(counted), at).unwrap();
+    };
+    let wrong = at + 3 * EVERY;
+    reads(2, wrong, wrong);
+    let row = account().row("mini");
+    {
+        let mut book = mac.service.peer_book.lock().unwrap();
+        book.notice_reset("mini", &row, true, wrong + 1);
+    }
+    assert!(mac.service.count_due("claude-code", at));
+    mac.service.count_tried("claude-code", at);
+    assert!(!mac.service.count_due("claude-code", at + MINUTE), "and no more often than otherwise");
+    reads(1, at + MINUTE, at + MINUTE);
+    let count = mac.resets(at + 2 * MINUTE);
+    assert_eq!((count["count"].as_u64(), &count["old"]), (Some(1), &Value::Null));
+    assert!(!mac.service.count_due("claude-code", at + 2 * MINUTE));
 }
 
 /// The first of several expired: the others are counted again rather than hidden for an hour.
@@ -265,6 +339,21 @@ async fn a_count_is_asked_again_once_its_first_reset_expired() {
     assert!(mac.service.peer_count_asks(at + 4 * MINUTE, false).is_empty());
     assert!(!mac.offers(at + 5 * MINUTE));
     assert_eq!(mac.service.peer_count_asks(at + 5 * MINUTE, false).len(), 1);
+}
+
+/// A computer whose own sign-in fails asks another that can count.
+#[tokio::test]
+async fn a_computer_that_fails_to_count_asks_another() {
+    let at = now();
+    let mac = Mac::new(at, &[("linux", "hetzner")]).await;
+    let old = at - 3 * EVERY;
+    let counted = facts(old, vec![resets(1, Some(old), at + 5 * DAY)]);
+    mac.service.observe_facts(account(), vec![], Some(counted), old).unwrap();
+    mac.hears("linux", "hetzner", 0.4, old, resets(1, Some(old - 1), at + 5 * DAY), at);
+    assert!(mac.service.peer_count_asks(at, false).is_empty(), "it can do so itself");
+    mac.service.count_tried("claude-code", at);
+    assert!(mac.service.peer_count_asks(at + 1000, false).is_empty(), "and is doing so");
+    assert_eq!(mac.service.peer_count_asks(at + MINUTE, false).len(), 1);
 }
 
 /// The computer that can count: asked for what it knows to be behind, at most once each time, and

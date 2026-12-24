@@ -384,7 +384,10 @@ impl Service {
         // Fewer resets left: one was used, which also explains a window starting over early.
         let fell = count.as_ref().zip(count_before.as_ref()).is_some_and(|(n, old)| n.fell(old));
         // An agent can give again what it was told before, with the time of then.
-        let counted = count.filter(|n| count_before.as_ref().is_none_or(|old| n.read > old.read));
+        let counted = count.filter(|n| count_before.as_ref().is_none_or(|old| {
+            // (One from later than now was read before this computer's clock was set back.)
+            n.read > old.read || old.read > now
+        }));
         if let Some(mut facts) = facts {
             if counted.is_none() && let Some(before) = &count_before {
                 before.stay(&mut facts);
@@ -681,7 +684,8 @@ impl Service {
         let reset_noticed = fell || refilled;
         if let Some(count) = counted {
             // What this same answer showed of a used reset is in its count too.
-            let by = reset_noticed.then_some(self.key.as_str());
+            let same = maker_started.is_none_or(|started| count.read >= started);
+            let by = (reset_noticed && same).then_some(self.key.as_str());
             say_known(&mut entry.facts, known_at(book.resets_used.get(&row_id), count.read, by));
         }
         // Keep the chosen forwarder pinned to the fact. A peer merely relaying it cannot

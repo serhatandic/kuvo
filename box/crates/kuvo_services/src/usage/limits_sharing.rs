@@ -79,7 +79,7 @@ impl Service {
             refresh: vec![],
             passive_refresh: false,
             notice_setup: scope,
-            resets_used: book.own_signs(&self.key, now),
+            resets_used: book.signs_to_tell(now),
             count_within: BTreeMap::new(),
         }
     }
@@ -90,6 +90,9 @@ impl Service {
             let (marker_changed, replaced_scope) =
                 update_notice_scope(&mut state, book.scope.as_deref(), scope);
             let roster_changed = book.roster(names, scope);
+            if roster_changed {
+                book.forget_signs(&self.key);
+            }
             let (local_changed, peer_changed) =
                 if marker_changed || roster_changed || replaced_scope {
                     reconcile_notice_pins(&mut state, &mut book, &self.key, now)

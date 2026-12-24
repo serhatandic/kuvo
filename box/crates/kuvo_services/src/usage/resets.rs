@@ -138,6 +138,9 @@ pub struct RemoteAnswer {
     pub until: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// That a reset may have been used, as this computer tells it with its limits too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign: Option<super::limits::Sign>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemoteDecision {

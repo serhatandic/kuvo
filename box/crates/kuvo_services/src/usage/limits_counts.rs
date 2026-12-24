@@ -3,8 +3,9 @@
 //! limits beside it, so a count goes by its own time, never by theirs.
 //!
 //! What makes a count old is a sign that a reset was used: a limit that started over early, fewer
-//! resets left, a use in Kuvo. Each computer tells the others only the signs it noticed itself, and
-//! a count names those its computer knew of when it asked. No clock is compared with another's.
+//! resets left, a use in Kuvo. A sign keeps the name of the computer that noticed it and the time
+//! that one gave it, also when another passes it on, and a count names those its computer knew of
+//! when it asked. No clock is compared with another's.
 use super::super::plan_facts::{Extra, Facts};
 use super::*;
 
@@ -15,26 +16,34 @@ const HOLDS: u64 = 2 * EVERY;
 /// A read that failed, or that didn't settle the count, waits this long for another.
 const RETRY: u64 = super::super::readings::REFRESH_INTERVAL_MS;
 
-/// That a reset of an account may have been used, as the computer that noticed tells it.
+/// This computer's own times can be later than now once its clock was set back: from this much on
+/// they say nothing.
+const AHEAD: u64 = 60_000;
+
+/// That a reset of an account may have been used, as computers tell each other.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sign {
-    /// When, by that computer's clock: it only tells its signs apart.
+    /// When, by the clock of the computer that noticed: it only tells that one's signs apart.
     pub at: u64,
+    /// How long ago it was noticed when this was sent.
+    #[serde(default)]
+    pub age: u64,
     /// One was used for certain, not only a limit that started over early.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sure: bool,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Known {
-    #[serde(flatten)]
-    sign: Sign,
-    /// When this computer learned of it, by its own clock.
+    at: u64,
+    sure: bool,
+    /// When it was noticed and when this computer learned of it, by its own clock.
+    noticed: u64,
     learned: u64,
 }
 impl Known {
     /// (A count from before it has aged out by itself by then.)
     fn matters(&self, now: u64) -> bool {
-        self.learned.saturating_add(HOLDS) > now
+        self.noticed.saturating_add(HOLDS) > now && self.learned <= now.saturating_add(AHEAD)
     }
 }
 /// The last sign of each computer, by its key.
@@ -81,10 +90,11 @@ impl Count {
     }
     /// Whether nothing is known that would change it, however long ago it was read.
     fn stands(&self, signs: Option<&Signs>, now: u64) -> bool {
-        self.expires.is_none_or(|at| at > now)
+        self.read <= now.saturating_add(AHEAD)
+            && self.expires.is_none_or(|at| at > now)
             && signs.into_iter().flatten().filter(|(_, known)| known.matters(now)).all(
                 |(by, known)| match &self.knew {
-                    Some(knew) => knew.get(by).is_some_and(|at| *at >= known.sign.at),
+                    Some(knew) => knew.get(by).is_some_and(|at| *at >= known.at),
                     None => self.read >= known.learned,
                 },
             )
@@ -119,7 +129,7 @@ pub(super) fn known_at(signs: Option<&Signs>, asked: u64, by: Option<&str>) -> B
         .into_iter()
         .flatten()
         .filter(|(key, known)| known.learned <= asked || by == Some(key.as_str()))
-        .map(|(by, known)| (by.clone(), known.sign.at))
+        .map(|(by, known)| (by.clone(), known.at))
         .collect()
 }
 /// Puts what a count was asked after beside it.
@@ -177,6 +187,25 @@ impl Service {
             self.save_peers(&book);
         }
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// What this computer noticed itself of `row`'s resets, for the one it used a reset for.
+    pub(crate) fn own_sign(&self, row: &str) -> Option<Sign> {
+        let book = self.peer_book.lock().expect("peer limits");
+        book.signs_to_tell(now()).get(row)?.get(&self.key).copied()
+    }
+    /// The computer `key` used a reset of `row` for this one, and says so with its answer.
+    pub(crate) fn hear_reset(&self, key: &str, row: &str, sign: Sign) {
+        {
+            let mut book = self.peer_book.lock().expect("peer limits");
+            book.hear_reset(key, row, sign, now());
+            self.save_peers(&book);
+        }
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+    /// The signs in `mail` that this computer noticed itself: news for the others.
+    pub fn noticed(&self, mail: &Reading) -> Vec<u64> {
+        mail.resets_used.values().filter_map(|signs| Some(signs.get(&self.key)?.at)).collect()
     }
 
     /// Whether this computer learned since `at` that a reset of `row` may have been used.
@@ -331,10 +360,20 @@ impl Service {
     pub fn peer_count_asks(&self, now: u64, press: bool) -> BTreeMap<String, BTreeMap<String, u64>> {
         let state = self.state.lock().expect("limits lock");
         let book = self.peer_book.lock().expect("peer limits");
+        let asked = self.counts.lock().expect("reset counts");
+        // (Not one whose last try gave no newer count: another computer may do better.)
+        let answers = |entry: &Entry, count: &Count| {
+            asked.tried.get(&entry.account.provider).is_none_or(|(_, at)| {
+                *at <= count.read || now.saturating_sub(*at) < RETRY / 10
+            })
+        };
         let own = state
             .entries
             .values()
-            .filter(|entry| Count::of(&entry.account.service, &entry.facts).is_some())
+            .filter(|entry| {
+                Count::of(&entry.account.service, &entry.facts)
+                    .is_some_and(|count| answers(entry, &count))
+            })
             .map(|entry| entry.account.row(&self.key))
             .collect::<BTreeSet<_>>();
         let mut holders = BTreeMap::<String, (u64, &str)>::new();
@@ -351,8 +390,7 @@ impl Service {
                 }
             }
         }
-        let pressed = self.counts.lock().expect("reset counts").pressed;
-        let within = if press { now.saturating_sub(pressed).min(EVERY) } else { EVERY };
+        let within = if press { now.saturating_sub(asked.pressed).min(EVERY) } else { EVERY };
         let mut asks = BTreeMap::<String, BTreeMap<String, u64>>::new();
         for (row, (_, key)) in holders {
             let signs = book.resets_used.get(&row);
@@ -401,20 +439,22 @@ impl Book {
     pub(super) fn notice_reset(&mut self, me: &str, row: &str, sure: bool, now: u64) {
         let last = self.resets_used.get(row).and_then(|signs| signs.get(me));
         // (Later than its last one, also where the clock was set back.)
-        let at = last.map_or(now, |last| now.max(last.sign.at.saturating_add(1)));
-        self.keep_sign(me, row, Known { sign: Sign { at, sure }, learned: now });
+        let at = last.map_or(now, |last| now.max(last.at.saturating_add(1)));
+        self.keep_sign(me, row, Known { at, sure, noticed: now, learned: now });
     }
-    /// The computer `key` noticed one. It says so in each of its mails.
-    pub(crate) fn hear_reset(&mut self, key: &str, row: &str, sign: Sign, now: u64) {
+    /// The computer `key` noticed one, as it or another says in each mail.
+    pub(super) fn hear_reset(&mut self, key: &str, row: &str, sign: Sign, now: u64) {
         let last = self.resets_used.get(row).and_then(|signs| signs.get(key));
-        if last.is_none_or(|last| last.sign.at != sign.at) {
-            self.keep_sign(key, row, Known { sign, learned: now });
+        let stale = |last: &Known| last.learned > now.saturating_add(AHEAD);
+        if last.is_none_or(|last| sign.at > last.at || stale(last)) {
+            let noticed = now.saturating_sub(sign.age);
+            self.keep_sign(key, row, Known { at: sign.at, sure: sign.sure, noticed, learned: now });
         }
     }
     fn keep_sign(&mut self, by: &str, row: &str, known: Known) {
-        // Kept for longer than it matters: its computer may still tell it for a while.
+        // Kept for longer than it matters: another computer may still tell it for a while.
         self.resets_used.retain(|_, signs| {
-            signs.retain(|_, old| old.learned.saturating_add(2 * HOLDS) > known.learned);
+            signs.retain(|_, old| old.noticed.saturating_add(2 * HOLDS) > known.learned);
             !signs.is_empty()
         });
         self.resets_used.entry(row.to_owned()).or_default().insert(by.to_owned(), known);
@@ -425,18 +465,42 @@ impl Book {
         self.resets_used
             .get(row)?
             .values()
-            .filter(|known| known.matters(now) && (known.sign.sure || !sure))
+            .filter(|known| known.matters(now) && (known.sure || !sure))
             .map(|known| known.learned)
             .max()
     }
-    /// The signs this computer (`me`) noticed itself, to tell the others.
-    pub(super) fn own_signs(&self, me: &str, now: u64) -> BTreeMap<String, Sign> {
+    /// The signs to tell other computers, whoever noticed them: that one may be away by now.
+    pub(super) fn signs_to_tell(&self, now: u64) -> BTreeMap<String, BTreeMap<String, Sign>> {
+        let tell = |known: &Known| Sign {
+            at: known.at,
+            age: now.saturating_sub(known.noticed),
+            sure: known.sure,
+        };
         self.resets_used
             .iter()
-            .filter_map(|(row, signs)| Some((row, signs.get(me)?)))
-            .filter(|(_, known)| known.matters(now))
-            .map(|(row, known)| (row.clone(), known.sign))
+            .map(|(row, signs)| {
+                let signs = signs.iter().filter(|(_, known)| known.matters(now));
+                (row.clone(), signs.map(|(by, known)| (by.clone(), tell(known))).collect())
+            })
+            .filter(|(_, signs): &(_, BTreeMap<_, _>)| !signs.is_empty())
             .collect()
+    }
+    /// Takes the signs in a peer's mail: its own, and those of computers in this setup.
+    pub(crate) fn hear_resets(&mut self, key: &str, mail: &Reading, now: u64) {
+        for (row, signs) in &mail.resets_used {
+            for (by, sign) in signs {
+                if by == key || self.roster.contains_key(by) {
+                    self.hear_reset(by, row, *sign, now);
+                }
+            }
+        }
+    }
+    /// Lets go of the signs of computers no longer in this setup.
+    pub(super) fn forget_signs(&mut self, me: &str) {
+        self.resets_used.retain(|_, signs| {
+            signs.retain(|by, _| by == me || self.roster.contains_key(by));
+            !signs.is_empty()
+        });
     }
 }
 
