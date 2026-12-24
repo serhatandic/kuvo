@@ -347,6 +347,16 @@ impl SignIn {
         })
     }
 
+    /// What else changes what `told` says, beside the agents' own events and OpenCode's files:
+    /// GitHub for Work Queue signed in or out, here or in a terminal.
+    pub fn github_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.github.changes()
+    }
+
+    pub fn github_file(&self) -> Option<PathBuf> {
+        GitHubSignIn::accounts_file()
+    }
+
     async fn catalog(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Value {
         // Help must not wake OpenCode just to answer a question about the app.
         let passive = query(&asked.path, "passive").as_deref() == Some("1");
@@ -370,7 +380,7 @@ impl SignIn {
                             "message": "OpenCode hasn’t answered there yet.",
                             "reason": "notRunning",
                         }))?;
-                        let github = self.github.told().await;
+                        let github = self.github.told();
                         if !github.is_null() {
                             accounts.push(github);
                         }

@@ -351,54 +351,118 @@ impl AccountRows {
         self.0.agents.feed()
     }
 
-    /// Check all installed programs at startup and every four hours, without a client.
+    /// Checks all installed programs a while after a start and every four hours, without a client.
+    /// From the start, what the last check found counts: starting alone runs none of them, but one
+    /// whose update the last stop cut short.
     /// The shared maintenance cache limits ordinary remote checks to the same interval;
     /// locally replaced executables invalidate cached readings and retire their notices.
     fn check_programs(&self) {
         let rows = Arc::downgrade(&self.0);
         tokio::spawn(async move {
-            let mut first = true;
             // (How they're updated: chosen anew, it counts at once.)
             let mut choice = FileSet::new(WatchHub::default());
-            loop {
-                let mut newest = Newest::Kept;
-                if !first {
-                    tokio::select! {
-                        () = timer_fires::sleep(Timer::AgentProgramCheck, CHECKED_FOR) => {}
-                        () = choice.changed() => newest = Newest::Read,
-                    }
-                }
+            let mut chosen;
+            {
                 let Some(inner) = rows.upgrade() else { return };
                 let rows = AccountRows(inner);
-                if first {
-                    choice.set_files(vec![rows.0.home.join(THEMSELVES), rows.0.home.join(EARLY)]);
+                choice.set_files(rows.choice_files().into());
+                chosen = rows.chosen();
+                for entry in rows.programs() {
+                    rows.remember_program(&entry).await;
                 }
-                if !first { crate::login_path::refresh(&rows.0.home).await; }
-                first = false;
-                let mut programs: Vec<Entry> = Vec::new();
-                for entry in rows.0.agents.roster().all() {
-                    if !rows.0.agents.removed().has(entry.account.kind) && !programs
-                        .iter()
-                        .any(|each| each.account.kind == entry.account.kind)
-                    {
-                        programs.push(entry.clone());
+            }
+            let mut due = tokio::time::Instant::now() + crate::program_updates::first_check();
+            loop {
+                let newest = tokio::select! {
+                    () = timer_fires::sleep_until(Timer::AgentProgramCheck, due) => Newest::Kept,
+                    () = choice.changed() => Newest::Read,
+                };
+                let Some(inner) = rows.upgrade() else { return };
+                let rows = AccountRows(inner);
+                // (The files are also looked at as their watch begins, with nothing chosen anew.)
+                let before = std::mem::replace(&mut chosen, rows.chosen());
+                if newest == Newest::Read && before == chosen {
+                    continue;
+                }
+                due = tokio::time::Instant::now() + CHECKED_FOR;
+                crate::login_path::refresh(&rows.0.home).await;
+                for entry in rows.programs() {
+                    if let Some(value) = rows.read_program(&entry, newest, true).await {
+                        rows.provision(&entry, &value);
                     }
                 }
-                for entry in programs {
-                    let opencode = entry.account.kind == AgentKind::OpenCode;
-                    let Some(value) = rows.read_program(&entry, newest, true).await else { continue };
-                    // Provision an admitted rental even with automatic upgrades
-                    // off. An Accounts refresh never reinstalls a removed agent.
-                    if opencode && kuvo_os::rental::rented(&rows.0.home)
-                        && crate::program_updates::rental::needs_install(&rows.0.home, value.installed.as_deref())
-                        && !rows.0.agents.removed().has(AgentKind::OpenCode)
-                    {
-                        drop(rows.0.updates.update(Arc::new(entry.clone())));
-                    }
-                }
-                drop(rows);
             }
         });
+    }
+
+    /// Where how the agents are updated is kept.
+    fn choice_files(&self) -> [PathBuf; 2] {
+        [THEMSELVES, EARLY].map(|file| self.0.home.join(file))
+    }
+
+    fn chosen(&self) -> [Option<Vec<u8>>; 2] {
+        self.choice_files().map(|file| std::fs::read(file).ok())
+    }
+
+    /// An account of each program here, but of those removed.
+    fn programs(&self) -> Vec<Entry> {
+        let mut programs: Vec<Entry> = Vec::new();
+        for entry in self.0.agents.roster().all() {
+            if !self.0.agents.removed().has(entry.account.kind) && !programs.iter().any(|each| each.account.kind == entry.account.kind) {
+                programs.push(entry.clone());
+            }
+        }
+        programs
+    }
+
+    /// A program as its last check left it, for the rows until the next one.
+    async fn remember_program(&self, entry: &Entry) {
+        let known = match entry.agent.program() {
+            Some(definition) => self.0.updates.known(&definition).await,
+            None => None,
+        };
+        if let Some(value) = &known {
+            // (Someone may have looked meanwhile, which counts more.)
+            let mut maintained = lock(&self.0.maintained);
+            if let std::collections::hash_map::Entry::Vacant(place) = maintained.entry(entry.account.kind.name().into()) {
+                place.insert(value.clone());
+                drop(maintained);
+                tell(self.feed(), &self.0.agents, entry.account.kind.name());
+            }
+        }
+        // (An update cut short by the last stop: its notice waits for what came of it.)
+        if self.0.notices.interrupted(entry.account.kind.name()) {
+            if let Some(value) = self.read_program(entry, Newest::Kept, true).await {
+                self.provision(entry, &value);
+            }
+            return;
+        }
+        if entry.account.kind != AgentKind::OpenCode {
+            return;
+        }
+        // A sandbox comes with its OpenCode, so it's needed from the start. Elsewhere, only that it's
+        // gone is noted, which runs nothing.
+        let sandbox = kuvo_os::rental::rented(&self.0.home);
+        let value = match known {
+            Some(value) => value,
+            None if sandbox || entry.agent.program().is_none() => {
+                let Some(value) = self.read_program(entry, Newest::Kept, true).await else { return };
+                value
+            }
+            None => return,
+        };
+        self.provision(entry, &value);
+    }
+
+    /// Provision an admitted rental even with automatic upgrades off. An Accounts refresh never
+    /// reinstalls a removed agent.
+    fn provision(&self, entry: &Entry, value: &Maintenance) {
+        if entry.account.kind == AgentKind::OpenCode && kuvo_os::rental::rented(&self.0.home)
+            && crate::program_updates::rental::needs_install(&self.0.home, value.installed.as_deref())
+            && !self.0.agents.removed().has(AgentKind::OpenCode)
+        {
+            drop(self.0.updates.update(Arc::new(entry.clone())));
+        }
     }
 
     /// A program replaced outside Kuvo (updated in Terminal) is read as soon as its file changes,
