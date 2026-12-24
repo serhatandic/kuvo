@@ -24,6 +24,8 @@ use std::{
 
 /// How often uncertain handoffs are looked at again.
 const CHECK_STEERS: Duration = Duration::from_secs(1);
+/// How long a wake-up that's due waits to look again at a queue that couldn't be read.
+const UNREAD_QUEUE: Duration = Duration::from_secs(3);
 /// The next lease deadline, always later than the one it replaces so an old timer never ends
 /// a renewed edit.
 fn next_edit_lease(previous: u64) -> u64 {
@@ -1630,7 +1632,6 @@ impl Service {
         if matches!(conversation.doing, Doing::Idle) && conversation.handing.is_empty() {
             conversation.go = next;
         }
-        let continue_after_exit = conversation.continue_after_exit;
         if !taken {
             if cancelled {
                 let _ = self.cancel(state, &session, &id, true).await;
@@ -1652,7 +1653,7 @@ impl Service {
                         }
                     });
                 }
-            } else if next || continue_after_exit {
+            } else if next {
                 self.advance(state, &session, None).await;
             } else if matches!(&state.conversation(&session).doing, Doing::Running(live)
                 if live.id == turn && !live.turn.control().thread.takes_steers())
@@ -1676,9 +1677,6 @@ impl Service {
             return;
         }
         self.settle_unread(state, &session).await;
-        if continue_after_exit {
-            self.advance(state, &session, None).await;
-        }
     }
 
     /// When a message a turn here took counts as read, whatever became of the turn since (a Stop, a
@@ -2189,7 +2187,7 @@ impl Service {
         let succeeded = self.last_succeeded(session).await;
         let conversation = state.conversation(session);
         if matches!(conversation.doing, Doing::Idle)
-            && (retry || conversation.go || conversation.continue_after_exit)
+            && (retry || conversation.go)
         {
             let ended = retry.then_some(succeeded);
             self.advance(state, session, ended).await;
@@ -2246,9 +2244,9 @@ impl Service {
             }
             return Ok(());
         }
-        if retry {
+        if delivery == Delivery::Steer {
             let input = self.store.line(session).await?.and_then(|line| line.into_iter().find(|input| input.id == id));
-            let recorded = match input.as_ref().and_then(|input| input.start_state) {
+            let recorded = retry && match input.as_ref().and_then(|input| input.start_state) {
                 Some(StartState::Handing) => self.start_seen(session, id).await?,
                 Some(StartState::Preparing) => false,
                 None => self.store.has_message(session, id).await?,
@@ -2415,9 +2413,6 @@ impl Service {
                 session: session.to_owned(),
                 id: id.to_owned(),
             });
-            if state.conversation(session).continue_after_exit {
-                self.advance(state, session, None).await;
-            }
         }
         Ok(outcome)
     }
@@ -2835,7 +2830,6 @@ impl Service {
             // not yet reached us. The decline flag also catches a late offer.
             declined_own |= self.discard_pending_own(session).await;
             if self.stop_native_children(session).await {
-                state.conversation(session).continue_after_exit = false;
                 return Stopping::Child;
             }
         }
@@ -2864,8 +2858,6 @@ impl Service {
             Doing::Idle => {
                 if resume {
                     self.wake(state, session).await;
-                } else {
-                    conversation.continue_after_exit = false;
                 }
                 if declined_own {
                     Stopping::Starting
@@ -2916,7 +2908,6 @@ impl Service {
         }
         if goes {
             conversation.go |= asked.go;
-            conversation.continue_after_exit |= asked.after_exit;
             conversation.cleared = true;
             self.advance(state, session, asked.ended).await;
             state.conversation(session).cleared = false;
@@ -2953,19 +2944,27 @@ impl Service {
                 return;
             }
         }
-        let Ok(Some((line, held, in_turn))) = self
-            .store
-            .admitted_line(session)
-            .await
-        else {
-            return;
+        let (line, held, in_turn) = match self.store.admitted_line(session).await {
+            Ok(Some(admitted)) => admitted,
+            Ok(None) => return,
+            Err(_) => {
+                // A wake-up due while the queue can't be read has no timer left: it's looked at
+                // again until it can be.
+                if let Ok(Some(line)) = self.store.line(session).await
+                    && let Some(at) = line.iter().filter_map(Input::routine_at).min()
+                {
+                    let again = kuvo_store::now_ms_u64().saturating_add(UNREAD_QUEUE.as_millis() as u64);
+                    self.arm_routine(state, session, at.max(again));
+                }
+                return;
+            }
         };
         if line.iter().any(|input| stopped_answer(input) && input.steer_receipt.is_none() && input.start_state.is_none()) {
             self.check_steers_soon(state, session);
             return;
         }
         let conversation = state.conversation(session);
-        let (go, after_exit) = (conversation.go, conversation.continue_after_exit);
+        let go = conversation.go;
         // (One the box holds isn't started: it waits until it's steered.)
         let handing =
             |id: &str| conversation.handing.contains_key(id) || held.iter().any(|kept| kept == id);
@@ -2991,17 +2990,6 @@ impl Service {
                 return;
             }
             routine_due
-        } else if conversation.continue_after_exit {
-            // An uncertain handoff is settled before the next in line goes.
-            if line
-                .first()
-                .is_some_and(|first| first.steer_receipt.is_some()
-                    || first.start_state == Some(StartState::Handing) || handing(&first.id))
-            {
-                return;
-            }
-            conversation.continue_after_exit = false;
-            line.iter().position(|input| !input.is_routine() && !input.edit_hold && !handing(&input.id) && !held_letter(input)).or(routine_due)
         } else {
             // (Where the box hands what's queued over in its order, only what's steered goes.)
             next_in_line(&line, ended == Some(true), conversation.go, |id| handing(id)
@@ -3067,11 +3055,11 @@ impl Service {
         // It may have joined the line before the person set a usage cap that's reached now: the box
         // looks, away from this actor, and answers (`answered`) or holds it, with the rest in
         // order. Send Now, and one already being started, go on.
-        if (ended.is_some() || after_exit) && !conversation.cleared
+        if ended.is_some() && !conversation.cleared
             && !input.is_compaction() && !input.send_now && input.start_state.is_none()
             && self.line_gate.get().is_some_and(|gate| gate(session))
         {
-            conversation.asked = Some(super::Asked { ended, go, after_exit });
+            conversation.asked = Some(super::Asked { ended, go });
             return;
         }
         let routine_selected = input.is_routine();
@@ -3439,14 +3427,15 @@ impl Service {
                     }
                 }
             }
-            let (line, held) = match self.store.restore_admission(&session).await {
-                Ok(Some(restored)) => restored,
+            let admitted = match self.store.restore_admission(&session).await {
+                Ok(Some(admitted)) => Some(admitted),
                 Ok(None) => continue,
                 Err(error) => {
                     eprintln!("Kuvo could not restore the queue in {session}: {error}");
-                    continue;
+                    None
                 }
             };
+            let line = admitted.as_ref().map_or(&line, |(line, _)| line);
             if line
                 .iter()
                 .any(|input| input.can_steer_now() && input.delivery == Delivery::Steer)
@@ -3456,6 +3445,12 @@ impl Service {
             if line.iter().any(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing) || stopped_answer(input)) {
                 self.check_steers_soon(state, &session);
             }
+            if let Some(at) = line.iter().filter_map(Input::routine_at).min() {
+                self.arm_routine(state, &session, at);
+            }
+            // With the queue unread, nobody knows what may start: what waits keeps its restart
+            // marker, for the next start that can read it.
+            let Some((_, held)) = &admitted else { continue };
             for input in line.iter().filter(|input| (input.send_now || input.start_state == Some(StartState::Preparing)) && input.steer_receipt.is_none() && input.start_state != Some(StartState::Handing) && !input.edit_hold && !held.contains(&input.id)) {
                 // In a recovered active turn, use its normal step boundary rather
                 // than interrupting work merely because the resident restarted.
@@ -3463,9 +3458,6 @@ impl Service {
                 if let Err(error) = self.set_delivery(state, &session, &input.id, Delivery::Steer, true, now, false).await {
                     eprintln!("Kuvo could not resume Send Now in {session}: {error}");
                 }
-            }
-            if let Some(at) = line.iter().filter_map(Input::routine_at).min() {
-                self.arm_routine(state, &session, at);
             }
             let kept = line.iter().any(|input| input.held && !input.is_routine());
             if !kept && !released_edit {

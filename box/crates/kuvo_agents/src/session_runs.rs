@@ -375,9 +375,6 @@ struct Conversation {
     routine_timer: Option<u64>,
     routine_ready: u64,
     routine_judging: Option<Vec<routine::Candidate>>,
-    /// Its agent's process ended under the last turn: what waits goes on, in
-    /// order, once uncertain handoffs are settled.
-    continue_after_exit: bool,
     /// The box looks at whether the line may go on (`LineGate`): nothing goes by itself until it
     /// answers. Over once a turn starts, or a Stop.
     asked: Option<Asked>,
@@ -433,7 +430,6 @@ pub type LineGate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 struct Asked {
     ended: Option<bool>,
     go: bool,
-    after_exit: bool,
 }
 
 #[derive(Clone)]
@@ -1240,6 +1236,24 @@ impl SessionRuns {
     /// What waits in the conversation's line, as clients list it.
     pub async fn inbox(&self, session: &str) -> io::Result<Option<Vec<Input>>> {
         self.store.line(session).await
+    }
+
+    /// The same, each as clients read it.
+    pub async fn listed(&self, session: &str) -> io::Result<Option<Vec<Value>>> {
+        let mut turn = None;
+        loop {
+            let Some(line) = self.store.line(session).await? else { return Ok(None) };
+            let known = turn.as_ref().and_then(Option::as_deref);
+            if line.iter().any(|input| input.begins_unanswered() && known != Some(input.id.as_str())) {
+                // (Read again after: the turn could have ended, or the next begun, in between.)
+                let now = self.current_turn(session.to_owned()).await?;
+                if turn.as_ref() != Some(&now) {
+                    turn = Some(now);
+                    continue;
+                }
+            }
+            return Ok(Some(line.iter().map(|input| input.listed_in(session, known)).collect()));
+        }
     }
 
     /// Steer (it goes next, and now if nothing runs) or queue a waiting
@@ -2220,7 +2234,6 @@ impl Service {
                         tokio::spawn(async move { let _ = turn.interrupt().await; });
                     }
                     let conversation = state.conversation(session);
-                    conversation.continue_after_exit = false;
                     conversation.go = false;
                     let _ = self.stop_background(session).await;
                 }
@@ -2243,7 +2256,7 @@ impl Service {
             Command::RentalBusy { reply } => {
                 let busy = !state.preparations.is_empty() || !state.files.is_empty() || !state.turns.is_empty()
                     || state.conversations.values().any(|c| !matches!(c.doing, Doing::Idle)
-                        || c.go || c.continue_after_exit || c.asked.is_some() || c.editing || c.checking || c.own.is_some()
+                        || c.go || c.asked.is_some() || c.editing || c.checking || c.own.is_some()
                         || c.recovered.is_some() || !c.handing.is_empty()
                         || !c.child_inputs.is_empty() || !c.waiting_files.is_empty())
                     || !state.parked.is_empty()
@@ -2808,7 +2821,6 @@ impl Service {
             } => {
                 if result.is_ok() {
                     let conversation = state.conversation(&session);
-                    conversation.continue_after_exit = false;
                     conversation.own = None;
                     self.agents.feed().emit_from(
                         "session.revert.committed",
@@ -2933,12 +2945,8 @@ impl Service {
             interrupted_followup,
             sequence,
         });
-        let exited = !stopped && matches!(outcome, Some(Outcome::AgentExited(_)));
         let succeeded = !stopped && matches!(outcome, Some(Outcome::Succeeded));
         let conversation = state.conversation(session);
-        if exited {
-            conversation.continue_after_exit = true;
-        }
         if conversation.retired {
             return;
         }

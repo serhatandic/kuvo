@@ -903,6 +903,9 @@ impl AgentSessionSource for Inventory {
 
     fn line<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
         Box::pin(async move {
+            if let Some(runs) = &self.running {
+                return runs.listed(id).await;
+            }
             Ok(self
                 .store
                 .line(id)
