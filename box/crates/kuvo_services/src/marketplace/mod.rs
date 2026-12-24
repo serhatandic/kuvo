@@ -125,10 +125,11 @@ impl ResidentMarketplace {
         let initial_state = recheck(&initial, None, true).await;
         let projection = tokio::spawn(async move {
             let mut previous = initial_state;
+            let mut computers = bg.peers.changes();
             loop {
                 let force = tokio::select! {
                     // (A card about a computer says when that one is away.)
-                    () = bg.peers.changed() => {
+                    () = computers.changed() => {
                         if let Some(proposals) = bg.proposals.get() { proposals.changed(); }
                         continue;
                     }

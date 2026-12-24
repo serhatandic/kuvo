@@ -180,8 +180,10 @@ impl Reader {
         self.views.changed().await
     }
     /// A reader whose `changed()` waits for a view change published after this call, not one
-    /// this reader already missed.
-    fn watch(&self) -> Self {
+    /// this reader already missed. Each loop that waits keeps one of its own across its waits: a
+    /// change is seen once by each, and one cloned anew for every wait returns the same missed
+    /// change again and again.
+    pub fn watch(&self) -> Self {
         let mut watch = self.clone();
         watch.views.mark_unchanged();
         watch
@@ -223,22 +225,6 @@ impl Reader {
         } else {
             list.complete.then_some(false)
         }
-    }
-}
-
-/// Waits for changes to a reader's view, keeping one receiver across waits. Cloning the reader
-/// for each wait from one that had already missed a change returned that change at once every
-/// time, spinning a wait loop.
-pub struct ChangeWatch {
-    reader: tokio::sync::Mutex<Reader>,
-}
-
-impl ChangeWatch {
-    pub fn new(reader: Reader) -> Self {
-        Self { reader: tokio::sync::Mutex::new(reader.watch()) }
-    }
-    pub async fn changed(&self) -> Result<(), watch::error::RecvError> {
-        self.reader.lock().await.changed().await
     }
 }
 
@@ -2236,11 +2222,12 @@ mod announced_tests {
         let mut changed = view.clone();
         changed.relay_connected = !view.relay_connected;
         views.send_replace(Arc::new(changed));
-        let watch = ChangeWatch::new(reader);
+        let (mut watch, mut another) = (reader.watch(), reader.watch());
         assert!(watch.changed().now_or_never().is_none(), "a watch returned a change from before it was made");
         views.send_replace(Arc::new(view.clone()));
         assert!(matches!(watch.changed().await, Ok(())), "the view changed");
         assert!(watch.changed().now_or_never().is_none(), "a watch returned the same change twice");
+        assert!(matches!(another.changed().now_or_never(), Some(Ok(()))), "one watch took the change from another");
     }
 
     /// A box just restarted, its own bots not read yet: it still says it takes your other
