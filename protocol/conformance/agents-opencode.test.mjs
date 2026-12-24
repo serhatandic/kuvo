@@ -407,10 +407,8 @@ describe("OpenCode conversations", { skip }, () => {
     assert.deepEqual(await permission(), []);
   });
 
-  test("a command it asks to run waits on the app's asks; Allow Once runs it", { timeout: 90000 }, async () => {
-    script.push({ tools: [{ name: "shell", args: { command: "echo made > made.txt", description: "Make a file" } }] }, { text: "Made it." });
-    const id = await begin({ approval: "askFirst" });
-    await send(id, "Make a file.");
+  /** Allows the command the conversation asks to run, as its card's Allow Once does. */
+  async function allowOnce(id) {
     const ask = await until(async () => {
       const reply = await call("GET", `kuvo/sessions/${id}/asks`);
       assert.equal(reply.status, 200, reply.text);
@@ -418,6 +416,13 @@ describe("OpenCode conversations", { skip }, () => {
     }, "No permission ask for the command.", 60000, 250);
     const reply = await call("POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(ask.id)}`, { answer: "once" });
     assert.ok(reply.status < 300, reply.text);
+  }
+
+  test("a command it asks to run waits on the app's asks; Allow Once runs it", { timeout: 90000 }, async () => {
+    script.push({ tools: [{ name: "shell", args: { command: "echo made > made.txt", description: "Make a file" } }] }, { text: "Made it." });
+    const id = await begin({ approval: "askFirst" });
+    await send(id, "Make a file.");
+    await allowOnce(id);
     const rows = await answered(id, "Made it.");
     assert.ok(fs.existsSync(path.join(work, "made.txt")), "The command didn't run.");
     assert.ok(tools(rows).some(part => part.state?.status === "completed"), JSON.stringify(tools(rows)));
@@ -438,6 +443,8 @@ describe("OpenCode conversations", { skip }, () => {
     const id = await begin();
     script.push({ tools: [{ name: "shell", args: { command: "echo after > edit-undo.txt", description: "Change the file" } }] }, { text: "Original done." });
     await send(id, "Original editable words", "msg_originalEdit");
+    // (A new conversation asks first.)
+    await allowOnce(id);
     await answered(id, "Original done.");
     assert.equal(fs.readFileSync(file, "utf8").trim(), "after");
     const note = path.join(home, "agents/sessions", id, "agent.json");
