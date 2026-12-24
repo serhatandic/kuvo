@@ -2650,3 +2650,57 @@ async fn an_item_you_gave_the_bot_counts_until_you_take_it_back() {
     .await
     .unwrap()
 }
+
+// In a chat you made, the leader tells you there. If it doesn't, or you stop it as it's about to,
+// the chat itself says how the work ended: once, and nobody is asked again.
+#[tokio::test]
+async fn you_hear_how_the_work_ended_also_when_the_leader_says_nothing() {
+    timeout(LONG, async {
+        for how in ["says", "silent", "stopped"] {
+            let mut a = Machine::single().await;
+            let r = a.create().await;
+            a.send(&r, "Get search working offline.", json!([])).await;
+            a.joined(&r).await;
+            a.take(LEAD).await;
+            a.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"go":true,"assignments":[{"member":{"bot":"bot_ivy"},"task":"Write the index"}]})).await;
+            a.take(LEAD).await;
+            a.wait_saved(&r, |chat| chat.tasks().all(|t| t.status == TaskStatus::Started)).await;
+            a.complete(LEAD).await;
+            assert!(a.looks_after().await.contains("All the work you handed out has ended"));
+            match how {
+                "says" => { a.call(LEAD, "group_chat_say", json!({"text":"Search works offline now."})).await; }
+                "stopped" => {
+                    let body = json!({"groupChat":r,"operation":"stop"});
+                    request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/stop", r.id), Some(body), 200).await;
+                }
+                _ => {}
+            }
+            a.complete(LEAD).await;
+            a.wait_saved(&r, |chat| chat.grant.is_none()).await;
+            later(&a, 5).await;
+            assert!(a.messages.try_recv().is_err(), "{how}");
+            let told = a.saved(&r).messages.iter().filter(|m| m.text.contains("Write the index”: It’s done.")).count();
+            assert_eq!(told, usize::from(how != "says"), "{how}");
+        }
+    })
+    .await
+    .unwrap()
+}
+
+// Whether its computer got the start isn't known, and nobody waits for it any more.
+#[test]
+fn the_leader_can_drop_a_part_whose_start_left() {
+    let (one, _two, r) = run_cold(started_and_gone());
+    run_cold_within(LONG, async {
+        let (mut a, one) = Machine::boot(one, true, true).await;
+        let relay = alone(one.unwrap());
+        off(&a).await;
+        later(&a, 31).await;
+        a.looks_after().await;
+        a.part(json!({"part":"1.1","choice":"drop"})).await;
+        a.complete(LEAD).await;
+        assert_eq!(a.rows(&r).await, rows(&[("Neon", "Cancelled, may have begun")]));
+        assert!(a.told().await.contains("Ivy dropped it after its start had left, so it may have begun."));
+        relay.abort();
+    });
+}

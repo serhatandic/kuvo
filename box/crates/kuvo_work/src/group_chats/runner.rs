@@ -268,7 +268,7 @@ impl Actor {
         >::new();
         let mut active = HashMap::<String, AbortHandle>::new();
         let mut alarm = None;
-        // When to try again to tell the bot the person asked, or to hand out work.
+        // When to try again to tell the bot the person asked, to hand out work or to reach the leader.
         let mut again = None;
         let mut retry = Duration::from_secs(1);
         let mut reload = false;
@@ -359,6 +359,9 @@ impl Actor {
                 continue;
             }
             retry = Duration::from_secs(1);
+            if again.is_none() && current.as_ref().is_some_and(|group_chat| group_chat.work_waits()) {
+                again = Some(Instant::now() + Duration::from_secs(60));
+            }
             alarm = due.map(|d| {
                 clock
                     .0

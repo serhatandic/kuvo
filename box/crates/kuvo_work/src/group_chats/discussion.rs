@@ -571,11 +571,16 @@ impl GroupChat {
         }
         // What it handed out waits for the discussion, never the other way around.
         while !first && !due && self.reserved.is_empty()
-            && let Some(brief) = self.work_brief()
+            && let Some((news, brief)) = self.work_brief()
         {
-            self.work_told();
+            self.work_told(news);
             if self.grant(host, self.leader_id(), GrantKind::Plan, brief, vec![], self.grant_id(), None, true) {
                 return;
+            }
+            // A bot that moves or has only just started is there again soon.
+            if news == parts::News::Parts && !self.waited_out() {
+                self.work_untold();
+                break;
             }
             self.work_heard();
         }
@@ -898,6 +903,7 @@ impl GroupChat {
                 self.heard_everyone(g)?;
                 require(!self.undecided(), "First say with group_chat_part what becomes of the parts that can’t start.")?;
                 let result = result::finish(self, f, host)?;
+                self.work_said();
                 self.take_grant()?;
                 self.dealt_with(g);
                 return Ok(ToolOutcome::Finished { result });
@@ -1097,6 +1103,9 @@ impl GroupChat {
                 && reply_to.is_none_or(|seq| self.messages.iter().any(|m| m.sequence == seq)),
             "Give a public reply to a message in this group chat.",
         )?;
+        if self.grant.as_ref().is_some_and(|g| g.work && g.key.prompt == prompt) {
+            self.work_said();
+        }
         let msg = self.post(MessageKind::Speech, Some(member), text);
         msg.reply_to = reply_to;
         msg.turn = Some(Turn { computer, conversation, prompt });

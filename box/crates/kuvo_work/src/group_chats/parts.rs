@@ -69,6 +69,13 @@ fn label(result: usize, part: usize) -> String {
     format!("{}.{}", result + 1, part + 1)
 }
 
+/// What a turn about its work tells the leader: parts that can't start, or that all of it ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum News {
+    Parts,
+    Ended,
+}
+
 impl GroupChat {
     fn part(&self, attempt: &str) -> Option<(usize, usize)> {
         self.results.iter().enumerate().find_map(|(r, recorded)| {
@@ -150,11 +157,13 @@ impl GroupChat {
         let name = self.name_of(&task.assignment.member).to_owned();
         let declined = gone.is_some_and(|s| matches!(s.why, Why::Declined(_)));
         // (Nothing after this can refuse: it's taken back.)
-        if !host.withdraw(&self.group_chat, &attempt) && !declined && !(choice.choice == PartChoice::Drop && gone.is_some()) {
+        let free = host.withdraw(&self.group_chat, &attempt) || declined;
+        let left = !free && host.left(&self.group_chat, &attempt);
+        if !free && !(choice.choice == PartChoice::Drop && (left || gone.is_some())) {
             let computer = self.member(&task.assignment.member).and_then(|m| m.computer_name.clone()).unwrap_or_else(|| "its computer".into());
             return Err(GroupChatError::Refused(match gone {
                 Some(_) => format!("Its start had left before that, so {name} may have begun it. It isn’t given to anyone else. Drop it."),
-                None => format!("Its start is on its way to {computer} and can’t be called back, so it would be done twice. Let it wait: it begins once {computer} is there."),
+                None => format!("Its start is on its way to {computer} and can’t be called back, so it would be done twice. Let it wait: it begins once {computer} is there. Or drop it."),
             }));
         }
         let leader = self.name_of(&self.leader_id()).to_owned();
@@ -171,7 +180,11 @@ impl GroupChat {
             task.stuck = None;
             self.post(MessageKind::Notice, Some(to), text);
         } else {
-            self.give_up(r, p);
+            if left {
+                self.let_go(r, p, format!("{leader} dropped it after its start had left, so it may have begun."));
+            } else {
+                self.give_up(r, p);
+            }
             self.post(MessageKind::Notice, Some(task.assignment.member), format!("{leader} dropped {name}’s part."));
         }
         work::schedule(self, r, mode);
@@ -188,9 +201,17 @@ impl GroupChat {
         });
     }
 
+    /// Its start isn't sent again. If it did arrive, its row says so once that computer tells.
+    fn let_go(&mut self, r: usize, p: usize, report: String) {
+        let at = self.updated_at;
+        let task = &mut self.results[r].tasks[p];
+        task.status = TaskStatus::Cancelled;
+        task.stuck = Some(Stuck { why: Why::Chosen, at, heard: Heard::Yes, on_its_way: true });
+        task.report = Some(report);
+    }
+
     /// The person stopped the chat: what hasn't started doesn't. What has goes on, and is theirs to
-    /// stop where it runs. A start that left without an answer isn't sent again, and if it did
-    /// arrive its row says so once that computer tells.
+    /// stop where it runs. They see what comes of this now, so no turn begins to tell them.
     pub(super) fn stop_work(&mut self, host: &dyn Host) {
         let mut any = false;
         for r in 0..self.results.len() {
@@ -206,12 +227,15 @@ impl GroupChat {
                     continue;
                 }
                 self.call_off(&attempt);
-                let at = self.updated_at;
+                stopped = true;
+                if on_its_way {
+                    self.let_go(r, p, "You stopped the chat after its start had left, so it may have begun.".into());
+                    continue;
+                }
                 let task = &mut self.results[r].tasks[p];
                 task.status = TaskStatus::Cancelled;
-                task.stuck = on_its_way.then_some(Stuck { why: Why::Chosen, at, heard: Heard::Yes, on_its_way });
+                task.stuck = None;
                 task.report = Some("You stopped the chat.".into());
-                stopped = true;
             }
             any |= stopped;
             if stopped {
@@ -226,6 +250,7 @@ impl GroupChat {
         if any && self.state == GroupChatState::Resting {
             self.post(MessageKind::Notice, None, "You stopped the work that hadn’t begun.".into());
         }
+        self.say_endings(|heard| heard != Heard::Yes);
     }
 
     /// Every part of that result has ended: the person is told once. Whoever they asked tells them,
@@ -253,7 +278,7 @@ impl GroupChat {
             let mut how = match t.status {
                 TaskStatus::Completed => "It’s done.".to_owned(),
                 TaskStatus::Failed => format!("It began and didn’t finish.{}", t.report.as_ref().map(|r| format!(" {r}")).unwrap_or_default()),
-                TaskStatus::Cancelled if t.stuck.is_some() => "You stopped the chat after its start had left, so it may have begun.".into(),
+                TaskStatus::Cancelled if t.stuck.is_some() => t.report.clone().unwrap_or_default(),
                 TaskStatus::Cancelled if t.report.is_none() => "It was stopped.".into(),
                 _ => format!("It never began: {}", t.report.as_deref().unwrap_or("nobody took it.")),
             };
@@ -273,7 +298,7 @@ impl GroupChat {
     }
 
     /// What the leader hasn't heard of its work, as its next turn says it. None: nothing.
-    pub(super) fn work_brief(&self) -> Option<String> {
+    pub(super) fn work_brief(&self) -> Option<(News, String)> {
         let mut lines = vec![];
         for (r, recorded) in self.results.iter().enumerate() {
             for (p, task) in recorded.tasks.iter().enumerate() {
@@ -296,7 +321,7 @@ impl GroupChat {
         }
         if !lines.is_empty() {
             lines.insert(0, "Work you handed out can’t start. The person left it to you, so decide for each part with group_chat_part: give it to another member or do it yourself (to), let it wait if only its computer can do it, or drop it if nobody can.".into());
-            return Some(lines.join("\n"));
+            return Some((News::Parts, lines.join("\n")));
         }
         let over: Vec<_> = self.results.iter().filter(|r| r.closed.is_some_and(|h| h != Heard::Yes)).collect();
         if over.is_empty() {
@@ -306,28 +331,61 @@ impl GroupChat {
         for ending in over.iter().flat_map(|r| self.endings(r)) {
             text.push_str(&format!("\n- {} ({}): {} {}", ending.who, ending.conversation.as_deref().unwrap_or("no conversation"), ending.task, ending.how));
         }
-        Some(text)
+        Some((News::Ended, text))
     }
 
-    fn heard(&mut self, from: Heard, to: Heard) {
+    fn heard(&mut self, news: News, from: Heard, to: Heard) {
         for recorded in &mut self.results {
-            for stuck in recorded.tasks.iter_mut().filter_map(|t| t.stuck.as_mut()).filter(|s| s.heard == from) {
-                stuck.heard = to;
-            }
-            if recorded.closed == Some(from) {
-                recorded.closed = Some(to);
+            match news {
+                News::Parts => recorded.tasks.iter_mut().filter_map(|t| t.stuck.as_mut()).filter(|s| s.heard == from).for_each(|s| s.heard = to),
+                News::Ended if recorded.closed == Some(from) => recorded.closed = Some(to),
+                News::Ended => {}
             }
         }
     }
 
-    /// The leader's turn about its work begins.
-    pub(super) fn work_told(&mut self) {
-        self.heard(Heard::No, Heard::Now);
+    /// The leader's turn about its work begins, with what `work_brief` said.
+    pub(super) fn work_told(&mut self, news: News) {
+        self.heard(news, Heard::No, Heard::Now);
     }
 
     /// That turn was taken back, so it's told again.
     pub(super) fn work_untold(&mut self) {
-        self.heard(Heard::Now, Heard::No);
+        self.heard(News::Parts, Heard::Now, Heard::No);
+        self.heard(News::Ended, Heard::Now, Heard::No);
+    }
+
+    /// The leader wrote to the person in the turn it has for that.
+    pub(super) fn work_said(&mut self) {
+        self.heard(News::Ended, Heard::Now, Heard::Yes);
+    }
+
+    /// Nobody told the person how the work of these ended, so the chat itself does.
+    fn say_endings(&mut self, open: impl Fn(Heard) -> bool) {
+        for r in 0..self.results.len() {
+            if !self.results[r].closed.is_some_and(&open) {
+                continue;
+            }
+            self.results[r].closed = Some(Heard::Yes);
+            let mut text = "All of this work has ended.".to_owned();
+            for ending in self.endings(&self.results[r]) {
+                let task: String = ending.task.lines().next().unwrap_or_default().chars().take(120).collect();
+                text.push_str(&format!("\n{}, “{task}”: {}", ending.who, ending.how));
+            }
+            self.post(MessageKind::Notice, None, text);
+        }
+    }
+
+    /// Whether the leader has to hear of its work and couldn't be given a turn for it.
+    pub(super) fn work_waits(&self) -> bool {
+        self.grant.is_none() && self.state == GroupChatState::Resting && self.work_brief().is_some()
+    }
+
+    /// Nobody waits for the leader any longer than for a computer.
+    pub(super) fn waited_out(&self) -> bool {
+        self.tasks().any(|t| t.status == TaskStatus::Pending && t.stuck.as_ref().is_some_and(|s| {
+            s.heard == Heard::No && self.updated_at.saturating_sub(s.at) > LOST_AFTER
+        }))
     }
 
     /// That turn ended, or nobody can have it. What the leader said nothing of waits where it still
@@ -347,14 +405,8 @@ impl GroupChat {
                 work::schedule(self, r, mode);
             }
         }
-        // (What just ended with it has to be told yet.)
-        let closed: Vec<_> = self.results.iter().map(|r| r.closed).collect();
-        self.heard(Heard::Now, Heard::Yes);
-        for (recorded, was) in self.results.iter_mut().zip(closed) {
-            if was == Some(Heard::No) {
-                recorded.closed = was;
-            }
-        }
+        self.heard(News::Parts, Heard::Now, Heard::Yes);
+        self.say_endings(|heard| heard == Heard::Now);
     }
 
     pub(super) fn undecided(&self) -> bool {
