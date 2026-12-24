@@ -303,7 +303,7 @@ test("what an agent may not add is refused with the way to it, and nothing is as
   assert.deepEqual(kept, []);
 });
 
-test("a server for a computer that's off waits on its card until that computer is back", { timeout: 240000 }, async t => {
+test("a server for a computer that's off waits on its card until that computer is back", { timeout: 360000 }, async t => {
   const d = await desk(t, offline);
   const lab = await d.computer("Lab", undefined, () => offline);
   write(path.join(lab.home, "box/opencode.json"), "{}");
@@ -315,8 +315,11 @@ test("a server for a computer that's off waits on its card until that computer i
   assert.equal(joined.code, 0, joined.log);
   let resident = lab.start();
   await resident.ready();
+  // A computer counts as off once it's been quiet for a minute (PROTOCOL.md, `standingOf`), from
+  // when the others hear that it went: at once, or at the next minute's message to it. So both, and
+  // some more for a busy computer: a limit of a minute would be over just as it's shown.
   const available = on => until(async () => (await d.call("GET", "kuvo/marketplace", undefined, app)).json?.computers?.find(each => each.name === "Lab")?.available === on,
-    `Lab never ${on ? "came" : "went"}.`, 60000);
+    `Lab never ${on ? "came" : "went"}.`, 150000);
   await available(true);
   await resident.stop();
   await available(false);
