@@ -17,9 +17,15 @@ pub enum Error {
     /// The box is older than this client needs (PROTOCOL.md, "The update gate"): it lacks these
     /// features, and is asked nothing but what keeps work under way going until it's updated.
     NeedsUpdating { missing: Vec<String> },
-    /// The box answered something this client can't read.
+    /// The box's answer doesn't hold what was asked for, in words.
     BadAnswer(String),
+    /// The box answered something this client can't read: it may be newer. (What it couldn't read
+    /// goes to the log, never into words.)
+    Unreadable,
 }
+
+/// What [`Error::Unreadable`] says. Asked again it's the same: only a newer app can read it.
+pub const UNREADABLE: &str = "This version of Kuvo can’t read what this computer sent.";
 
 /// What a box said when it said no.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +139,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::NotRunning(why) | Error::Unreachable(why) | Error::BadAnswer(why) => f.write_str(why),
+            Error::Unreadable => f.write_str(UNREADABLE),
             Error::NotFound => f.write_str("That file isn’t there anymore."),
             Error::Refused(refusal) => f.write_str(&refusal.message),
             Error::NeedsUpdating { .. } => f.write_str("This computer’s Kuvo is older than this app."),

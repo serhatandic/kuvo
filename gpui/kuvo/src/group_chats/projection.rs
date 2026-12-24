@@ -244,13 +244,10 @@ impl Projection {
         )
         .into_any_element()
     }
-    pub fn retry(view: &Entity<Self>, why: &str) -> AnyElement {
+    pub fn retry(view: &Entity<Self>, why: &str, cx: &App) -> AnyElement {
         let view = view.clone();
-        CouldntLoad::new("group-chat-error", "Couldn’t read the group chat.")
-            .dense()
-            .then(why.to_owned())
-            .on_retry(move |_, _, cx| view.update(cx, |v, cx| v.read(cx)))
-            .into_any_element()
+        let failed = CouldntLoad::new("group-chat-error", "Couldn’t read the group chat.").dense();
+        crate::restart::or_retry(failed, why, move |_, _, cx| view.update(cx, |v, cx| v.read(cx)), cx).into_any_element()
     }
 }
 

@@ -1192,8 +1192,8 @@ impl AreaView {
     }
 
     fn failed_list(&self, id: &'static str, title: &'static str, why: &str, cx: &Context<Self>) -> AnyElement {
-        CouldntLoad::new(id, title).then(why.to_owned()).dense()
-            .on_retry(cx.listener(|this, _, _, cx| this.read_list(cx)))
+        let retry = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.read_list(cx));
+        crate::restart::or_retry(CouldntLoad::new(id, title).dense(), why, retry, cx)
             .retrying(self.reading.is_some())
             .into_any_element()
     }

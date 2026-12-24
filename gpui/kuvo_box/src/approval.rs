@@ -203,10 +203,7 @@ impl BoxClient {
         if response.status == 409 && reason(&response.body).as_deref() == Some("fullAccessOff") {
             return Ok(Picked::ConfirmFirst);
         }
-        if !response.is_success() {
-            return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
-        }
-        serde_json::from_slice(&response.body).map(Picked::Set).map_err(|error| Error::BadAnswer(error.to_string()))
+        crate::client::decode(&request, &response).map(Picked::Set)
     }
 
     /// This computer's modes.

@@ -134,10 +134,7 @@ fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
         rows.push(there("ses_there4", "Put away there", json!({"archived": true})));
         rows.push(there("ses_there5", "Peer app", json!({"kind": "project", "directory": "/work/peer", "project": "/work/peer", "updated": 30})));
         rows.sort_by(|a, b| a.id.cmp(&b.id));
-        Arc::new(ListCopy {
-            at: NOW,
-            seen: NOW,
-            value: Lists {
+        Arc::new(ListCopy::new(NOW, NOW, Lists {
                 sessions: rows,
                 projects: vec![Project { directory: "/work/peer".into(), facts: project("Peer", 1) }],
                 waiting: vec![serde_json::from_value(json!({"session": "ses_there2", "since": 20, "asks": {"kind": "question", "summary": "asks there"}, "actions": []})).unwrap()],
@@ -146,8 +143,7 @@ fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
                 agent_signed_in: None, accounts: None, asked: None,
                 bots: None,
                 pull_reason: Some("signed out".into()),
-            },
-        })
+            }))
     };
     let mut over_there = there("ses_there1", "Over there", json!({}));
     Arc::make_mut(&mut over_there).agent = Some("codex-cli".into());
@@ -318,7 +314,7 @@ fn chats_and_pinned_are_cut_across_computers_with_an_older_ones_rows_named() {
             projects: vec![Project { directory: r"C:\work\billing".into(), facts: serde_json::from_value(json!({"asking": 0, "working": 0})).unwrap() }],
             waiting: vec![], queues: vec![], catalog: Catalog::default(), agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
         };
-        view.lists.insert(PEER, Arc::new(ListCopy { at: NOW, seen: NOW, value }));
+        view.lists.insert(PEER, Arc::new(ListCopy::new(NOW, NOW, value)));
         view.sidebar(NOW).unwrap()
     };
     let more = |count: usize| json!({"cursor": "m5000.0", "count": count});
@@ -383,11 +379,11 @@ fn a_sandbox_is_on_standby_only_while_it_said_so_and_its_plan_is_live() {
     let mut view = (*reader.view()).clone();
     // Heard from long ago, and since then not answering.
     let then = NOW - 24 * 60 * 60_000;
-    view.lists.insert(PEER, Arc::new(ListCopy { at: then, seen: then, value: Lists {
+    view.lists.insert(PEER, Arc::new(ListCopy::new(then, then, Lists {
         sessions: vec![there("ses_sandbox", "On the sandbox", json!({}))],
         projects: vec![], waiting: vec![], queues: vec![], catalog: Catalog::default(),
         agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
-    } }));
+    })));
     let away = |view: &View| {
         let (_, origin) = view.list_origins(NOW).next().unwrap();
         origin.remote(&[SessionAction::Open]).away
@@ -449,14 +445,10 @@ fn a_session_lists_everything_it_started_and_says_so_only_when_that_changes() {
     put(&mut list, "ses_bots", "chat", json!({"line": ["ses_bot"]}));
     put(&mut list, "ses_chats", "subagent", json!({"parent": "ses_talk"}));
     // One of them runs on the other computer.
-    let copy = |rows: Vec<Arc<Session>>| Arc::new(ListCopy {
-        at: NOW,
-        seen: NOW,
-        value: Lists {
+    let copy = |rows: Vec<Arc<Session>>| Arc::new(ListCopy::new(NOW, NOW, Lists {
             sessions: rows, projects: vec![], waiting: vec![], queues: vec![], catalog: Catalog::default(),
             agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
-        },
-    });
+        }));
     view.lists.insert(PEER, copy(vec![there("ses_there", "Over there", json!({"line": ["ses_lead"], "created": 9}))]));
     let mut merged = MergedList::default();
     let mut told = BTreeMap::new();
@@ -701,11 +693,11 @@ fn sessions_bots_started_are_counted_and_paged_apart_from_yours() {
         there("ses_there2", "A bot's there", json!({"kind": "project", "directory": "/work/peer", "project": "/work/peer", "updated": 40, "bot": "bot_there"})),
     ];
     rows.sort_by(|a, b| a.id.cmp(&b.id));
-    view.lists.insert(PEER, Arc::new(ListCopy { at: NOW, seen: NOW, value: Lists {
+    view.lists.insert(PEER, Arc::new(ListCopy::new(NOW, NOW, Lists {
         sessions: rows,
         projects: vec![Project { directory: "/work/peer".into(), facts: project("Peer", 2) }],
         waiting: vec![], queues: vec![], catalog: Catalog::default(), agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
-    } }));
+    })));
 
     let mut merged = MergedList::new(Beside::BotsApart);
     let step = |merged: &mut MergedList, view: &mut View, list: &LocalList| {
