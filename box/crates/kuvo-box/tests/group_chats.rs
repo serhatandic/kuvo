@@ -1350,7 +1350,7 @@ fn forward(one: TestRelay, two: TestRelay) -> tokio::task::JoinHandle<()> {
     forward_while(one, two, watch::channel(true).1)
 }
 
-/// What's sent while `connected` is false is lost.
+/// What's sent while `connected` is false is lost, and the relay says that computer isn't there.
 fn forward_while(mut one: TestRelay, mut two: TestRelay, connected: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
     let task = tokio::spawn(async move {
         loop {
@@ -1367,6 +1367,10 @@ fn forward_while(mut one: TestRelay, mut two: TestRelay, connected: watch::Recei
             if frame.first() == Some(&2) && *connected.borrow() {
                 to.send(frames::relay_send(&address_of(&from), &frame[17..]))
                     .await;
+            } else if frame.first() == Some(&2) {
+                let mut gone = vec![3];
+                gone.extend_from_slice(&frame[1..17]);
+                back.send(gone).await;
             }
         }
     });

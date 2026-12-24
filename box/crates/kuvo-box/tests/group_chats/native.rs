@@ -1223,6 +1223,7 @@ async fn user_starts_the_saved_remote_split_once_in_dependency_order() {
         let (mut a,mut b,relay)=machines().await;
         let r=a.open("Plan the handoff",json!([{"session":BUILD},{"session":NEON}])).await;
         a.take(LEAD).await;
+        a.joined(&r).await;
         let result=a.finish_now(json!({"summary":"Build then review","decided":[],"open":[],"go":true,
             "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":NEON},"task":"Review","dependsOn":[{"session":BUILD}]}]})).await;
         let group_chat=a.wait_saved(&r,|r|r.outbox.iter().all(|d|d.status!=DeliveryStatus::Pending)).await;
@@ -1344,6 +1345,7 @@ async fn a_new_leader_hands_work_to_a_member_on_another_computer() {
         let (mut a, mut b, relay) = machines().await;
         let r = a.open("Who checks the archive?", json!([{"bot":"bot_expert"},{"session":NEON}])).await;
         a.take(LEAD).await;
+        a.joined(&r).await;
         let post = async |what: &str, body: Value| request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/{what}", r.id), Some(body), 200).await;
         post("lead", json!({"operation":"lead","groupChat":r,"leader":"bot_expert"})).await;
         a.take(EXPERT).await;
@@ -1464,6 +1466,7 @@ async fn work_reports_back_while_nobody_knows_where_its_member_is() {
         let (mut a, mut b, relay) = machines().await;
         let r = a.open("Review", json!([{"session":NEON}])).await;
         a.take(LEAD).await;
+        a.joined(&r).await;
         let result = a
             .finish_now(json!({"summary":"Review","decided":[],"open":[],
             "assignments":[{"member":{"session":NEON},"task":"Review"}]}))
@@ -1934,4 +1937,30 @@ async fn work_whose_go_ahead_you_took_back_never_starts() {
     })
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn a_task_for_someone_who_hasnt_joined_is_refused_saying_so() {
+    timeout(LONG, async {
+        let link = watch::channel(true).0;
+        let (mut a, _b, relay) = machines_on(link.subscribe()).await;
+        link.send_replace(false);
+        off(&a).await;
+        a.open("Review", json!([{"session":NEON}])).await;
+        a.take(LEAD).await;
+        let no = a.refused(LEAD, "group_chat_finish", json!({"summary":"Review","decided":[],"open":[],
+            "assignments":[{"member":{"session":NEON},"task":"Review"}]})).await;
+        assert!(no.contains("Neon hasn’t joined"), "{no}");
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+/// Until this computer knows that Atlas is off, which is where its time away counts from.
+async fn off(a: &Machine) {
+    let mut reader = a.peers.reader();
+    while !reader.view().away(&public(ATLAS)) {
+        reader.changed().await.unwrap();
+    }
 }

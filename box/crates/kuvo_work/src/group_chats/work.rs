@@ -28,11 +28,13 @@ pub fn accepts_bot(
 pub(super) fn proposal(group_chat: &GroupChat, result: &GroupChatResult) -> Reply<Vec<Task>> {
     let mut ids = HashMap::new();
     for (index, a) in result.assignments.iter().enumerate() {
+        let member = group_chat.member(&a.member);
+        if let Some(m) = member.filter(|m| m.admission.status != Admission::Joined) {
+            return Err(GroupChatError::Refused(format!("{} hasn’t joined this group chat yet, so it can’t have a task.", m.name)));
+        }
         require(
             !a.task.trim().is_empty()
-                && group_chat
-                    .member(&a.member)
-                    .is_some_and(|m| m.admission.status == Admission::Joined)
+                && member.is_some()
                 && ids
                     .insert(a.member.clone(), format!("{}_task_{index}", result.id))
                     .is_none(),
