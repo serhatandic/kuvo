@@ -1126,7 +1126,7 @@ async fn one_of_several_accounts_is_counted_by_its_row_and_a_computer_out_of_rea
     let used = |params: &[(&str, &str)]| {
         let mut params: BTreeMap<String, String> = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
         params.insert("period".into(), "7".into());
-        insights.summary(params).unwrap()["data"].clone()
+        insights.summary_reply(params).unwrap()["data"].clone()
     };
     assert_eq!(used(&[])["totals"]["tokens"], 135);
     let used_words::Whose::Account { id, .. } = used_words::whose("work", &accounts, &Value::Null) else { panic!("{accounts:?}") };
@@ -1134,7 +1134,22 @@ async fn one_of_several_accounts_is_counted_by_its_row_and_a_computer_out_of_rea
     assert_eq!((&work["state"], &work["totals"]["tokens"]), (&json!("ready"), &json!(35)), "{work}");
     let other = accounts.iter().find(|account| account.id != id).unwrap();
     assert_eq!(used(&[("account", &other.id)])["totals"]["tokens"], 100);
-    assert_eq!(work["behindComputers"], json!([{ "id": "mini", "name": "Mini" }]));
+    assert_eq!(work["behindComputers"], json!([{ "id": "mini", "name": "Mini", "away": true }]));
+    // Connected, and all of its usage came: nothing is missing, however long ago it last ran something.
+    let mut scope = insights.scope();
+    scope.connected.insert("mini".into());
+    insights.peer_roster(scope.clone()).unwrap();
+    let quiet: crate::usage::insight_mail::Mail = serde_json::from_value(json!({
+        "action":"page","epoch":"e1","after":0,"next":0,"records":[],"more":false,"scanned":now - 9 * 60 * 60 * 1000,"issues":[]
+    })).unwrap();
+    assert!(insights.take_page("mini", quiet).unwrap().is_none(), "An empty last page ends the exchange.");
+    assert_eq!(used(&[]).get("behindComputers"), None, "{}", used(&[]));
+    // Out of reach again, it's named with the time all of it came.
+    scope.connected.clear();
+    insights.peer_roster(scope).unwrap();
+    let away = used(&[]);
+    assert_eq!(away["behindComputers"][0]["away"], true);
+    assert!(away["behindComputers"][0]["at"].as_i64().unwrap() >= now, "{away}");
 }
 
 /// Two real indexes and the actual multipart mail codec. The clock stands in for

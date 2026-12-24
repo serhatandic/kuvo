@@ -273,24 +273,25 @@ impl Service {
         });
         Ok(pending)
     }
-    /// The person's other computers whose latest usage may be missing, though earlier usage came: out
-    /// of reach now, or silent for an hour. `at`: up to when it's here, unset where none came.
-    pub(super) fn behind_computers(&self, db: &Connection, scope: &Scope, selected: &[String], now: i64) -> Result<Vec<Value>> {
-        let mut behind = vec![];
-        for (id, name) in scope.peers.iter().filter(|(id, _)| selected.contains(id)) {
-            let at = self.peer_scan(db, id)?.and_then(|scan| scan["scanned"].as_i64());
+    /// The person's other computers whose latest usage may be missing though earlier usage came:
+    /// out of reach (`away`), or connected without all of it for an hour. `at`: when all of it last
+    /// came, unset where it hasn't since this process started.
+    pub(super) fn behind_computers(&self, selected: Option<&str>, pending: &Value, now: i64) -> Vec<Value> {
+        let scope = self.scope();
+        let whole = self.peer_whole.lock().expect("whole peer usage");
+        scope.peers.iter().filter(|(id, _)| selected.is_none_or(|key| key == *id)).filter_map(|(id, name)| {
+            let at = whole.get(id).copied();
             let connected = scope.connected.contains(id);
-            // (Connected and nothing came yet: `pending_computers`.)
-            if connected && at.is_none_or(|at| at > now - 60 * 60 * 1000) {
-                continue;
+            let waited = pending.as_array().is_some_and(|pending| pending.iter().any(|each| each["id"] == **id));
+            if waited || connected && at.is_some_and(|at| at > now - 60 * 60 * 1000) {
+                return None;
             }
-            let mut row = json!({"id":id,"name":name});
+            let mut row = json!({"id":id,"name":name,"away":!connected});
             if let Some(at) = at {
                 row["at"] = json!(at);
             }
-            behind.push(row);
-        }
-        Ok(behind)
+            Some(row)
+        }).collect()
     }
     fn peer_cursor_from(db: &Connection, sender: &str, scope: &Scope) -> Result<Cursor> {
         let scope_hash = history_scope(scope);
@@ -534,6 +535,9 @@ impl Service {
         }
         let changed = tx.total_changes() != before;
         tx.commit()?;
+        if !more {
+            self.peer_whole.lock().expect("whole peer usage").insert(sender.to_owned(), now);
+        }
         if let Some(observation) = observed {
             self.peer_observations
                 .lock()

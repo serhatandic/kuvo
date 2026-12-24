@@ -1931,7 +1931,11 @@ What a client must know that the routes don't say.
 - **Insights.** The box makes the whole screen (`…/insights/summary`); a client draws it as it
   comes. An answer with `asOf` is the last usable one for that query while it is being refreshed:
   draw its numbers and ask again shortly. A computer still sending its usage does not withhold
-  numbers already counted here; `pendingComputers` names the parts still awaited. Peers sync
+  numbers already counted here; `pendingComputers` names the parts still awaited. `settling` says newer
+  numbers of this computer's own are being counted. `behindComputers` names others whose latest may be
+  missing: `away` (out of reach) or silent for an hour, with `at`, when all of theirs last came, where
+  known. `unpriced` and `partial` on totals and rows count calls with no known price, and calls whose
+  agent doesn't give all their tokens. Peers sync
   usage records (`insights` mail), and each computer prices them with its own catalog. A `pull` with
   `packed: true` may be answered by a page whose `packed` replaces `records`: the same list, zlib
   then base64, a `key` of `engine`, `kuvo` or `native` standing for the hash the reader makes from

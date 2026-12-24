@@ -164,9 +164,12 @@ pub fn describe(summary: &Value, asked: &Asked, accounts: &[(String, Option<Valu
     let ran: Vec<&Value> = summary["lists"].as_array().into_iter().flatten().filter(|list| list["key"] == "computers").flat_map(|list| list["rows"].as_array().into_iter().flatten()).map(|row| &row["id"]).collect();
     for each in summary["behindComputers"].as_array().into_iter().flatten().filter(|each| !asked.session || ran.is_empty() || ran.contains(&&each["id"])) {
         let name = each["name"].as_str().unwrap_or("Another computer");
+        let away = each["away"] == true;
         behind.push(match each["at"].as_u64().and_then(|at| asked.moment(at)) {
-            Some(at) => format!("{name} was last heard from at {at}: what ran there since isn't in it."),
-            None => format!("{name} hasn't been heard from: what ran there isn't in it."),
+            Some(at) if away => format!("{name} is out of reach: what ran there after {at} isn't in it."),
+            Some(at) => format!("{name} last sent its usage at {at}: what ran there since isn't in it."),
+            None if away => format!("{name} is out of reach: what ran there lately may not be in it."),
+            None => format!("{name} hasn't sent its latest yet: what ran there lately may not be in it."),
         });
     }
     let behind = (!behind.is_empty()).then(|| behind.join(" "));
@@ -186,7 +189,7 @@ pub fn describe(summary: &Value, asked: &Asked, accounts: &[(String, Option<Valu
         Some(rate) => { let _ = write!(out, " ({:.0}% of the input was).", rate * 100.); }
         None => out.push('.'),
     }
-    if let Some(at) = summary["asOf"].as_u64() {
+    if summary["settling"] == true && let Some(at) = summary["asOf"].as_u64() {
         if summary["countedAt"].is_null() {
             out.push_str(" Kuvo is still counting for the first time, so there's more than this. Ask again in a minute for all of it.");
         } else if let Some(at) = asked.moment(at) {
@@ -270,8 +273,8 @@ mod tests {
         let mut grok = row("provider", "cursor", "Grok Build", 0., 0);
         (grok["unpriced"], grok["partial"]) = (json!(12), json!(12));
         let summary = json!({
-            "state": "ready", "totals": { "cost": 9.5, "tokens": 5_200_000, "cacheRate": 0.83 }, "asOf": 1_766_556_000_000_u64, "countedAt": 1_766_556_000_000_u64,
-            "pendingComputers": [{ "id": "k", "name": "Lab" }], "behindComputers": [{ "id": "a", "name": "Attic", "at": 1_766_555_000_000_u64 }],
+            "state": "ready", "totals": { "cost": 9.5, "tokens": 5_200_000, "cacheRate": 0.83 }, "settling": true, "asOf": 1_766_556_000_000_u64, "countedAt": 1_766_556_000_000_u64,
+            "pendingComputers": [{ "id": "k", "name": "Lab" }], "behindComputers": [{ "id": "a", "name": "Attic", "away": true, "at": 1_766_555_000_000_u64 }],
             "lists": [
                 { "key": "bots", "rows": [bot, row("session", "ses_b", "Fix login", 2.5, 2_000_000), row("session", "ses_gone", "Secret plan", 1., 200_000)] },
                 { "key": "providers", "rows": [row("provider", "claude", "Claude Code", 9.5, 5_200_000), grok] },
@@ -280,7 +283,7 @@ mod tests {
         });
         let said = describe(&summary, &asked(1), &[], &|row| row["id"] != "ses_gone");
         assert!(said.starts_with("Used today, as the Insights page counts it: $9.50, 5.2M tokens.\n"), "{said}");
-        for words in ["83% of the input was", "Counted up to 06:00.", "What ran on Lab isn't counted yet", "Attic was last heard from at 05:43: what ran there since isn't in it.", "- Mira (bot, 2 sessions): $6.00, 3.0M tokens\n  - of it “Nightly run” (ses_a1): $5.00",
+        for words in ["83% of the input was", "Counted up to 06:00.", "What ran on Lab isn't counted yet", "Attic is out of reach: what ran there after 05:43 isn't in it.", "- Mira (bot, 2 sessions): $6.00, 3.0M tokens\n  - of it “Nightly run” (ses_a1): $5.00",
             "- “Fix login” (ses_b): $2.50, 2.0M tokens", "- 1 you can't read (archived, deleted or in a group chat): $1.00, 200K tokens",
             "- Grok Build: not known, as no token count is given for its 12 calls"] {
             assert!(said.contains(words), "{words}\n---\n{said}");

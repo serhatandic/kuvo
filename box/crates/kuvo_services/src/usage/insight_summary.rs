@@ -37,6 +37,7 @@ impl KeptSummaries {
         if answer["data"]["asOf"].is_null() {
             answer["data"]["asOf"] = json!(found.at);
         }
+        answer["data"]["settling"] = json!(true);
         Some(answer)
     }
     fn keep(&mut self, key: String, now: i64, answer: &Value) -> bool {
@@ -401,9 +402,20 @@ impl Service {
         .previous(&query.kept_key)
     }
 
-    /// The route returns the last usable projection immediately; a dirty or
-    /// expired projection is refreshed independently, once per query.
+    /// The answer to a query, with what isn't kept in it: which computers it may lack the latest of.
     pub(super) fn summary_reply(&self, params: BTreeMap<String, String>) -> Result<Value> {
+        let computer = params.get("computer").cloned();
+        let mut answer = self.summary_answer(params)?;
+        let behind = self.behind_computers(computer.as_deref(), &answer["data"]["pendingComputers"], kuvo_store::now_ms());
+        if !behind.is_empty() {
+            answer["data"]["behindComputers"] = json!(behind);
+        }
+        Ok(answer)
+    }
+
+    /// The last usable projection immediately; a dirty or expired projection is refreshed
+    /// independently, once per query.
+    fn summary_answer(&self, params: BTreeMap<String, String>) -> Result<Value> {
         self.touch();
         let query = self.summary_query(params)?;
         if let Some(answer) = self.current_summary(&query) {
@@ -781,15 +793,15 @@ impl Service {
             "loading"
         };
         let mut answer = json!({"data":{"state":state,"period":period,"zone":zone.iana_name().unwrap_or("UTC"),"pendingComputers":pending,"totals":measures(&total,overall),"change":change,"trend":trend,"lists":[{"key":if scoped{"sessions"}else{"bots"},"name":if scoped{"Sessions"}else{"Bots"},"rows":sessions},{"key":"providers","name":"Providers","rows":providers},{"key":"models","name":"Models","rows":models},{"key":"computers","name":"Computers","rows":computers}],"standouts":standouts(&tops,overall)}});
-        let behind = self.behind_computers(&db, &scope, &selected, now)?;
-        if !behind.is_empty() {
-            answer["data"]["behindComputers"] = json!(behind);
-        }
         if let Some(counted) = counted {
             answer["data"]["countedAt"] = json!(counted);
         }
         if !complete && state != "loading" {
             answer["data"]["asOf"] = json!(counted.unwrap_or(now));
+        }
+        // (`asOf` stands for another computer's part too: this is only for what's counted here.)
+        if !ready {
+            answer["data"]["settling"] = json!(true);
         }
         // Persist a usable answer even if another computer has not sent its part.
         // The current computer's figures must survive the next restart too.

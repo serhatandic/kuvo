@@ -203,6 +203,8 @@ pub struct Service {
         Arc<Mutex<BTreeMap<String, (Option<Value>, super::engine_index::Checkpoint)>>>,
     account_scans: Arc<Mutex<BTreeMap<(String, String), i64>>>,
     peer_observations: Arc<Mutex<BTreeMap<String, (Value, Value)>>>,
+    // When all of a computer's usage was last here, by this one's clock.
+    peer_whole: Arc<Mutex<BTreeMap<String, i64>>>,
     prices: Arc<Mutex<Option<PriceBook>>>,
     history: Option<HistoryContext>,
     directory: Option<kuvo_peers::setup_lists::Reader>,
@@ -252,6 +254,7 @@ impl Service {
             engine_observations: Arc::default(),
             account_scans: Arc::default(),
             peer_observations: Arc::default(),
+            peer_whole: Arc::default(),
             prices: Arc::default(),
             history: None,
             directory: None,

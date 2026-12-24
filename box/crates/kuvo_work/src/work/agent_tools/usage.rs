@@ -18,7 +18,6 @@ const DAYS: [u64; 4] = [1, 7, 30, 90];
 /// once, so it waits a moment for the new ones.
 const LOOKS: usize = 8;
 const LOOK: Duration = Duration::from_secs(1);
-const OLD: u64 = 2 * 60_000;
 
 /// Whether `args` ask what was used, not only how the limits stand.
 pub(super) fn asked(args: &Map<String, Value>) -> bool {
@@ -26,7 +25,7 @@ pub(super) fn asked(args: &Map<String, Value>) -> bool {
 }
 
 impl Work {
-    async fn summary(&self, days: u64, zone: &str, narrowed: Option<(&str, &str)>, most: usize) -> Result<Value, String> {
+    async fn summary(&self, days: u64, zone: &str, narrowed: Option<(&str, &str)>) -> Result<Value, String> {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("period", &days.to_string())
             .append_pair("zone", zone)
@@ -39,9 +38,7 @@ impl Work {
                 Err(refusal) => return Err(words_of(refusal).await),
             };
             looks += 1;
-            // (Without `countedAt` its first count is still under way.)
-            let old = read["asOf"].as_u64().is_some_and(|at| read["countedAt"].is_null() || kuvo_store::now_ms_u64().saturating_sub(at) > OLD);
-            if looks >= most || !(old || read["state"] == "loading") { return Ok(read); }
+            if looks >= LOOKS || !unsettled(&read) { return Ok(read); }
             kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::UsageAnswerSettle, LOOK).await;
         }
     }
@@ -104,7 +101,7 @@ impl Work {
             let bot = if bot && !session_id(wanted) { self.bot_counted(days, &zone, &id, &name).await } else { None };
             let narrowed = bot.as_deref().map_or(("session", id.as_str()), |bot| ("bot", bot));
             let about = if bot.is_some() { format!("{name} and its sessions") } else { format!("“{name}”") };
-            return match self.summary(days, &zone, Some(narrowed), LOOKS).await {
+            return match self.summary(days, &zone, Some(narrowed)).await {
                 Ok(summary) => said(format!("{}\n\n{NO_SHARE}", words(Some(about), bot.is_none(), &summary, &[]))),
                 Err(why) => refused(why),
             };
@@ -121,7 +118,7 @@ impl Work {
             let mut whose = used_words::whose(wanted, &accounts, &Value::Null);
             if whose == Whose::Nobody {
                 // (A provider without limits is known by what was used on it.)
-                whose = match self.summary(90, &zone, None, LOOKS).await {
+                whose = match self.summary(90, &zone, None).await {
                     Ok(summary) => used_words::whose(wanted, &accounts, &list(&summary, "providers")),
                     Err(why) => return refused(why),
                 };
@@ -133,7 +130,7 @@ impl Work {
                 Whose::Nobody => return refused(format!("No account or agent is called {wanted}, and nothing was used on one in the last 90 days. plan_limits without arguments lists the accounts.")),
             }
         }
-        let summary = match self.summary(days, &zone, narrowed.as_ref().map(|(kind, id)| (*kind, id.as_str())), LOOKS).await {
+        let summary = match self.summary(days, &zone, narrowed.as_ref().map(|(kind, id)| (*kind, id.as_str()))).await {
             Ok(summary) => summary,
             Err(why) => return refused(why),
         };
@@ -156,12 +153,12 @@ impl Work {
                 }
             }
         }
-        // (Read together, once each: what the first count hasn't reached is said as that.)
-        let read = futures_util::future::join_all(several.iter().map(|account| self.summary(days, &zone, Some(("account", &account.id)), 1))).await;
+        // (Read together, so they wait as one. An older count beside today's would mislead.)
+        let read = futures_util::future::join_all(several.iter().map(|account| self.summary(days, &zone, Some(("account", &account.id))))).await;
         let mut by_account = Vec::new();
         for (account, read) in several.iter().zip(read) {
             let read = match read { Ok(read) => read, Err(why) => return refused(why) };
-            match read["state"].as_str() {
+            match read["state"].as_str().filter(|_| !unsettled(&read)) {
                 Some("ready") => by_account.push((account.title.clone(), Some(read["totals"].clone()))),
                 Some("empty") => {}
                 _ => by_account.push((account.title.clone(), None)),
@@ -185,13 +182,18 @@ impl Work {
     /// The bot the summary counts the conversation `session`, called `name`, under.
     async fn bot_counted(&self, days: u64, zone: &str, session: &str, name: &str) -> Option<String> {
         if let Some(bot) = self.bot_of_conversation(session) { return Some(bot.id); }
-        let summary = self.summary(days, zone, None, 1).await.ok()?;
+        let summary = self.summary(days, zone, None).await.ok()?;
         let bots = list(&summary, "bots");
         let bots: Vec<&Value> = bots.as_array()?.iter().filter(|row| row["kind"] == "bot").collect();
         // (By its own conversation first: one that's gone may have had the same name.)
         bots.iter().find(|row| row["sessions"].as_array().is_some_and(|own| own.iter().any(|each| each["id"] == session)))
             .or_else(|| bots.iter().find(|row| row["name"] == name))?["id"].as_str().map(str::to_owned)
     }
+}
+
+/// Whether newer figures than these are being counted.
+fn unsettled(read: &Value) -> bool {
+    read["state"] == "loading" || read["settling"] == true
 }
 
 fn list(summary: &Value, key: &str) -> Value {
