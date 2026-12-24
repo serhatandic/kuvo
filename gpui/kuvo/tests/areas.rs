@@ -905,6 +905,39 @@ fn the_title_bar_has_the_columns_buttons_over_it_and_the_pages_beside(cx: &mut T
     assert!(hidden[4].left() - hidden[3].right() <= px(16.), "the divider stays with the group");
 }
 
+/// In full screen macOS hides the window's buttons: the toggle starts at the column's own inset, over
+/// the strip's middle once it's dragged narrow, and gives the room back in a window.
+#[gpui::test]
+fn the_toggle_takes_the_window_buttons_room_in_full_screen(cx: &mut TestAppContext) {
+    use kuvo::chrome::Frame;
+    let (_, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    let toggle = |cx: &mut VisualTestContext, frame: Frame| {
+        cx.update(|window, cx| { cx.set_global(frame); window.refresh(); });
+        cx.run_until_parked();
+        bounds(cx, "toggle-sidebar").unwrap()
+    };
+    let switch = |cx: &mut VisualTestContext| cx.update(|window, _| window.toggle_fullscreen());
+    let windows = Frame::Windows { maximized: false };
+    let there = toggle(cx, windows);
+    let in_window = toggle(cx, Frame::Mac).left();
+    assert_eq!(in_window, px(kuvo::title_bar::LIGHTS));
+    switch(cx);
+    let inset = px(8.);
+    assert_eq!(toggle(cx, Frame::Mac).left(), inset);
+    assert_eq!(bounds(cx, "title-bar-column").unwrap().right(), bounds(cx, "area-sidebar").unwrap().right());
+    assert_eq!(toggle(cx, windows), there, "Windows' stays where it was");
+    click(cx, "toggle-sidebar");
+    assert_eq!(toggle(cx, Frame::Mac).left(), inset, "the column hidden");
+    cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SidebarWidth(kuvo::sidebar::COMPACT_WIDTH), cx));
+    click(cx, "toggle-sidebar");
+    let strip = bounds(cx, "area-sidebar").unwrap();
+    assert_eq!(strip.size.width, px(kuvo::sidebar::COMPACT_WIDTH));
+    assert_eq!(toggle(cx, Frame::Mac).center().x, strip.center().x, "over the strip's middle");
+    assert!(bounds(cx, "back").unwrap().left() >= strip.right());
+    switch(cx);
+    assert_eq!(toggle(cx, Frame::Mac).left(), in_window);
+}
+
 fn drag_sidebar(cx: &mut VisualTestContext, delta: f32) {
     let from = bounds(cx, "sidebar-edge").unwrap().center();
     let to = point(from.x + px(delta), from.y);

@@ -2263,6 +2263,16 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "column-first-day", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-narrow", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-hidden", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::hidden) },
+    // In full screen, where macOS hides the window's buttons.
+    Screen { slug: "column-full-screen", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::full_screen) },
+    Screen { slug: "column-full-screen-narrow", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::full_screen) },
+    Screen { slug: "column-full-screen-hidden", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::full_screen_hidden) },
+    // Group chats of bots and of sessions: their rows, the title bar's faces, the members and who said what.
+    Screen { slug: "column-group-sessions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::group) },
+    Screen { slug: "column-group-bots", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::group) },
+    Screen { slug: "column-group-mixed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::group) },
+    Screen { slug: "column-group-no-logo", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::group) },
+    Screen { slug: "column-group-members", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::group) },
     Screen { slug: "column-smallest", width: 720., height: 480., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-more", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-help", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
@@ -6850,7 +6860,7 @@ fn main() -> anyhow::Result<()> {
                     "sidebar-wide" => 420.,
                     "sidebar-narrow-sessions" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
-                    "sidebar-narrow-bots" | "column-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
+                    "sidebar-narrow-bots" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
                 change(Change::SidebarWidth(width), cx);
@@ -9493,6 +9503,15 @@ fn main() -> anyhow::Result<()> {
                 cx.advance_clock(std::time::Duration::from_millis(350));
             }
             // Pointed at, what a turn does also shows the way on without it; pressed, who could lead.
+            if screen.slug == "column-group-members" {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+                let position = gpui::point(px(575.), px(22.));
+                cx.update_window(any, |_, window, cx| {
+                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
+                })?;
+                cx.run_until_parked();
+            }
             if matches!(screen.slug, "group-chat-working-pointed" | "group-chat-leaders" | "group-chat-steps" | "group-chat-steps-pointed") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
                 let position = if screen.slug.starts_with("group-chat-steps") { STEPS_AT } else { gpui::point(px(1050.), px(770.)) };

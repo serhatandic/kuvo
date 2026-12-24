@@ -25,6 +25,12 @@ pub const HEIGHT: f32 = 44.;
 /// The room for macOS's traffic lights.
 pub const LIGHTS: f32 = 76.;
 
+/// The room the window's own buttons take at the left of its top: none in full screen, where macOS
+/// hides them.
+pub fn lights(window: &gpui::Window) -> Pixels {
+    if window.is_fullscreen() { px(0.) } else { px(LIGHTS) }
+}
+
 /// `column`: how wide the column under it is, while it shows; `narrow`: as a strip.
 pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, window: &gpui::Window, cx: &mut Context<Workspace>) -> AnyElement {
     let viewport = window.viewport_size();
@@ -114,7 +120,13 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
         });
     // (A custom Linux left group goes before the rest, the column hidden or not.)
     let start = div().flex().flex_none().items_center().h_full().map(|start| if mac {
-        start.pl(px(LIGHTS)).children(toggle)
+        let lights = lights(window);
+        let strip = column.filter(|_| narrow);
+        match strip {
+            // (Over the strip's faces, in its middle.)
+            Some(strip) if lights == px(0.) => start.w(strip).justify_center().children(toggle),
+            _ => start.pl(lights.max(space::S2)).children(toggle),
+        }
     } else {
         start.children(left).child(crate::chrome::menu_button()).children(toggle.map(|toggle| div().flex_none().w(crate::chrome::SLOT).flex().justify_center().child(toggle)))
     });
