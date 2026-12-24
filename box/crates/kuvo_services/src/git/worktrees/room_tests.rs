@@ -205,6 +205,12 @@ impl Here {
         self.away_as(Rule { keep: true, unused: None, or_merged: false, now: SystemTime::now(), low: false }).await
     }
 
+    /// Not put away as `rule` says, for `why`.
+    async fn refuses(&self, rule: Rule, why: &str) {
+        let said = self.away_as(rule).await.expect_err(why);
+        assert!(said.contains(why), "expected “{why}”, was told: {said}");
+    }
+
     async fn away_as(&self, rule: Rule) -> Result<u64, String> {
         let rows = self.owner.conversations().await.unwrap();
         self.owner.put_away(&self.root, &rows, rule).await.map_err(|stays| stays.why)
@@ -479,21 +485,23 @@ async fn unused_counts_from_the_last_session_in_any_of_its_folders_and_the_last_
     let unused = |now| Rule { keep: true, unused: Some(14 * DAY), or_merged: false, now, low: false };
     let later = SystemTime::now() + 15 * DAY;
     // Used today by its session: not in fourteen days from now, but fifteen.
-    assert!(here.away_as(unused(SystemTime::now() + 13 * DAY)).await.unwrap_err().contains("session was used"));
+    here.refuses(unused(SystemTime::now() + 13 * DAY), "session was used").await;
     // One in a folder of it, used two days before that.
     here.agents.rows.lock().unwrap().clear();
     here.session("ses_one", &here.root, 90);
     let recent = kuvo_store::now_ms_u64() + 13 * 86_400_000;
     here.agents.rows.lock().unwrap().push(json!({"id":"ses_two","title":"Two","location":{"directory":here.root.join("web")},"time":{"created":1,"activity":recent}}));
-    assert!(here.away_as(unused(later)).await.unwrap_err().contains("session was used"));
+    here.refuses(unused(later), "session was used").await;
     here.agents.rows.lock().unwrap().pop();
     // A file someone changed in an editor, and one a build made.
     for place in ["code.txt", "node_modules/fresh.js"] {
         write(&here.root.join(place), "changed\n");
-        let file = std::fs::File::options().write(true).open(here.root.join(place)).unwrap();
-        file.set_modified(SystemTime::now() + 13 * DAY).unwrap();
-        assert!(here.away_as(unused(later)).await.unwrap_err().contains("files changed"), "{place}");
-        file.set_modified(SystemTime::now()).unwrap();
+        // (Closed again before it's asked: a program another test starts meanwhile has what's open here
+        // open too, until it runs.)
+        let changed = |at| std::fs::File::options().write(true).open(here.root.join(place)).unwrap().set_modified(at).unwrap();
+        changed(SystemTime::now() + 13 * DAY);
+        here.refuses(unused(later), "files changed").await;
+        changed(SystemTime::now());
     }
     // A session that doesn't say when it was used counts as used.
     here.agents.rows.lock().unwrap().push(json!({"id":"ses_two","title":"Two","location":{"directory":here.root}}));
