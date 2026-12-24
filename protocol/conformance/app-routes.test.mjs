@@ -82,7 +82,6 @@ async function checkRoutes(t, mac) {
     ["projects", ["worktrees"]],
     ["accounts", ["accounts", "usage"]],
     ["agents", ["conversations"]],
-    ["permissions", ["permissions"]],
     ["vault", ["vault"]],
     ["storage", ["storage"]],
     ["advanced", ["advanced"]]
