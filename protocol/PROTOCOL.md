@@ -575,6 +575,11 @@ delivered once.
   newer snapshot from a current peer, and stamps each row with its computer, reach and actions.
   Its `bots` give each bot's state now, counting that bot's sessions on every computer, and are
   mailed again when it changes, whether or not a conversation is open. Live reads of another computer's conversation (`sessionFollow`) are leased, for reads only.
+  Between two with `line.peer-conversation.together`, `open.together` leaves each follow's own `keep`
+  and `beat` out: every 30 seconds one `sessionFollows` with `keep` (the IDs followed there) is
+  answered with `serves` (each ID and how many of its parts have gone, null for one that's over). A
+  follower with fewer parts, or that gets no answer to two, opens again; the owner ends what nobody
+  kept for 75 seconds.
 - **Agents mail** (`agents`: `at`, `list`, `features`, `setup`, `computer`, `owns`, `moved`, `zone`)
   goes out on each change and every ten minutes. It carries the box's bots and its 40 latest
   sessions. `owns` holds 6-character hash prefixes of up to 5,000 record ids: that's how any

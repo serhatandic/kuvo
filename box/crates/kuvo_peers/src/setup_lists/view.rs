@@ -674,6 +674,7 @@ impl View {
         features.push(crate::copy_delta::FEATURE);
         features.push(USAGE_FALLBACK_REVISION);
         features.push(USAGE_ON_DEMAND);
+        features.push(crate::session_follow::TOGETHER_FEATURE);
         features.push(lists::accounts::FEATURE);
         features.push(lists::asked::FEATURE);
         features.push(crate::outbox::LETTER_PARTS);

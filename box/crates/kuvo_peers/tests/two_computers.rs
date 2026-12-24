@@ -352,3 +352,159 @@ async fn a_computer_back_after_hours_gets_what_changed() {
     two.has(1, &lab).unwrap();
     assert!(!said.iter().any(|(_, about, _)| about == "setupLists"), "{said:?}");
 }
+
+/// A turn's events on one computer, and those of its conversation another follows.
+struct Followed {
+    says: tokio::sync::broadcast::Sender<Value>,
+    from: kuvo_server::Dispatcher,
+    _owner: kuvo_server::Dispatcher,
+    _serves: Option<tokio::task::JoinHandle<()>>,
+}
+
+async fn followed(two: &Two) -> Followed {
+    use kuvo_peers::{devices::Devices, ownership::{Handle, SetupState}, session_follow};
+    let (says, _) = tokio::sync::broadcast::channel(4096);
+    let mut built = vec![];
+    let mut serves = None;
+    for side in [1, 0] {
+        let at = two.at(side);
+        let devices = Devices::load(two.homes[side].path(), NAMES[side].into(), ComputerKind::Machine).await.unwrap().devices;
+        let owners = Handle::new(at.reader(), at.relay_handle(), devices.clone(), SetupState::default);
+        let mut routes = kuvo_server::Registry::new();
+        let events = says.clone();
+        routes.register::<kuvo_protocol::routes::get_kuvo_agents_api_event::Spec, _, _>(kuvo_server::Access::Any, move |_| {
+            let connected = futures_util::stream::once(async { json!({"type":"server.connected","data":{}}) });
+            let events = futures_util::stream::unfold(events.subscribe(), |mut events| async move { Some((events.recv().await.ok()?, events)) });
+            let body = connected.chain(events).map(|event| Ok(bytes::Bytes::from(format!("data: {event}\n\n"))));
+            async { Ok(kuvo_server::RouteReply::stream::<200>("text/event-stream", body)) }
+        });
+        let follows = session_follow::Follows::new(at.reader(), at.relay_handle(), at.reach_again());
+        kuvo_peers::routes::register(&mut routes, at.reader(), devices, follows, Default::default, None, None, None);
+        let dispatcher = routes.build(Default::default());
+        if side == 1 {
+            serves = session_follow::serve(at.reader(), at.relay_handle().unwrap(), dispatcher.downgrade(), owners);
+        }
+        built.push(dispatcher);
+    }
+    Followed { says, from: built.pop().unwrap(), _owner: built.pop().unwrap(), _serves: serves }
+}
+
+impl Followed {
+    /// The events of Lab's conversation `n` as Studio hears them, until the follow is over.
+    async fn follow(&self, n: usize) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
+        use kuvo_server::{Caller, DispatchRequest, LocalOrigin, Transport};
+        let answer = self.from.dispatch(DispatchRequest {
+            method: http::Method::GET,
+            path: format!("kuvo/peer-session/{}/ses_lab{n:04}/events", kuvo_wire::keys::encode(&public(KEYS[1]))),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        }, Default::default()).await;
+        let status = answer.status;
+        let mut body = http_body_util::BodyStream::new(answer.body);
+        assert_eq!(status, http::StatusCode::OK, "{:?}", body.next().await);
+        let (heard, hears) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(frame)) = body.next().await {
+                for event in String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap().lines().filter_map(|line| line.strip_prefix("data: ")) {
+                    let _ = heard.send(serde_json::from_str(event).unwrap());
+                }
+            }
+        });
+        hears
+    }
+
+    fn says(&self, n: usize, kind: &str, delta: &str) {
+        self.says.send(json!({"type":kind,"data":{"sessionID":format!("ses_lab{n:04}"),"delta":delta}})).unwrap();
+    }
+}
+
+async fn hears(events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> Option<Value> {
+    tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("nothing came")
+}
+
+#[tokio::test]
+async fn an_agents_words_reach_another_computer_twice_a_second_each_in_its_place() {
+    let (two, _, _) = both().await;
+    let followed = followed(&two).await;
+    let mut events = followed.follow(1).await;
+    assert_eq!(hears(&mut events).await.unwrap()["type"], "server.connected");
+    two.settled().await;
+    let mut said = String::new();
+    for n in 0..100 {
+        let word = format!("word {n} ");
+        followed.says(1, "session.text.delta", &word);
+        said += &word;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // What isn't words goes at once, after the words before it.
+    followed.says(1, "session.step.ended", "");
+    let mut heard = String::new();
+    loop {
+        let event = hears(&mut events).await.unwrap();
+        match event["type"].as_str().unwrap() {
+            "session.text.delta" => heard += event["data"]["delta"].as_str().unwrap(),
+            "session.step.ended" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(heard, said);
+    let mails = two.settled().await;
+    let parts = kinds(&mails, 1, "sessionFollow").len();
+    assert!((4..=8).contains(&parts), "{parts} for two seconds of words");
+}
+
+#[tokio::test]
+async fn all_thats_followed_on_a_computer_is_kept_with_one_message_and_a_lost_one_shows() {
+    let (two, _, _) = both().await;
+    let followed = followed(&two).await;
+    let mut one = followed.follow(1).await;
+    let mut other = followed.follow(2).await;
+    for events in [&mut one, &mut other] {
+        assert_eq!(hears(events).await.unwrap()["type"], "server.connected");
+    }
+    two.settled().await;
+    let quiet = two.minutes(5).await;
+    assert_eq!(kinds(&quiet, 0, "sessionFollows").len(), 10, "{quiet:?}");
+    assert_eq!(kinds(&quiet, 1, "sessionFollows").len(), 10);
+    assert!(!quiet.iter().any(|(_, about, _)| about == "sessionFollow"), "{quiet:?}");
+    for events in [&mut one, &mut other] {
+        for _ in 0..10 {
+            assert_eq!(hears(events).await.expect("still followed")["type"], "server.heartbeat");
+        }
+    }
+
+    // A word is lost: it says so within half a minute, and what's opened again misses nothing more.
+    let mut lost = false;
+    two.lose(move |from, mail| from == 1 && mail.0.contains_key("sessionFollow") && !std::mem::replace(&mut lost, true));
+    followed.says(1, "session.text.delta", "lost");
+    two.settled().await;
+    two.minutes(1).await;
+    assert_eq!(hears(&mut one).await, None);
+    followed.says(2, "session.text.delta", "still here");
+    loop {
+        let event = hears(&mut other).await.expect("the other goes on");
+        if event["type"] == "session.text.delta" { break; }
+    }
+    let mut again = followed.follow(1).await;
+    assert_eq!(hears(&mut again).await.unwrap()["type"], "server.connected");
+
+    // Closed here, it isn't kept there; with nothing followed nothing is said.
+    drop((again, other));
+    drop(followed);
+    two.settled().await;
+    let after = two.minutes(3).await;
+    assert!(kinds(&after, 0, "sessionFollows").len() <= 6, "{after:?}");
+}
+
+#[tokio::test]
+async fn a_follow_ends_when_its_computer_stops_answering() {
+    let (two, _, _) = both().await;
+    let followed = followed(&two).await;
+    let mut events = followed.follow(1).await;
+    assert_eq!(hears(&mut events).await.unwrap()["type"], "server.connected");
+    // Its connection stands and nothing comes: as from a computer that hangs.
+    two.lose(|from, _| from == 1);
+    two.minutes(2).await;
+    assert_eq!(hears(&mut events).await, None);
+}

@@ -8,7 +8,7 @@ use std::{
     io::{self, Write},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -42,6 +42,16 @@ use crate::{
 
 const LEASE: Duration = Duration::from_secs(35);
 const RENEW: Duration = Duration::from_secs(10);
+/// All that's followed on one computer is kept with one mail this often, answered with one, where
+/// both know `TOGETHER_FEATURE`.
+const TOGETHER: Duration = Duration::from_secs(30);
+/// How long that answer may take before it's asked once more, and then before it's taken to be gone.
+const ANSWER: Duration = Duration::from_secs(8);
+/// What nobody kept for this long ends on its owner: over two of those mails lost.
+const TOGETHER_LEASE: Duration = Duration::from_secs(75);
+/// An agent's words go this often at most, everything else at once.
+const WORDS: Duration = Duration::from_millis(500);
+const MOST_WORDS: usize = 64 * 1024;
 const MAX_STREAMS: usize = 128;
 const CHUNK: usize = 32_000;
 // Compress a bounded block of the unmodified response; older peers still get raw chunks.
@@ -55,6 +65,7 @@ const HELD_FOR: Duration = Duration::from_secs(120);
 /// A newest page carried larger than this isn't kept.
 const MOST_KEPT_PAGE: usize = 16 * 1024 * 1024;
 pub const FEATURE: &str = "line.peer-conversation";
+pub const TOGETHER_FEATURE: &str = "line.peer-conversation.together";
 const SUGGESTIONS: &str = "sessions.suggestion";
 const UNAVAILABLE: &str = "The conversation’s computer isn’t answering.";
 const NO_COMPUTER: &str = "There’s no such computer in this setup.";
@@ -152,6 +163,20 @@ fn mail(id: &str, contents: Value) -> Envelope {
     fields.insert("at".into(), at.into());
     fields.insert("sessionFollow".into(), follow);
     Envelope(fields)
+}
+
+/// Keeps every follow in `ids` on the computer that has them (`keep`), or answers how many parts of
+/// each have gone, null for one that's over (`serves`).
+fn mail_together(contents: Value) -> Envelope {
+    let mut fields = serde_json::Map::new();
+    fields.insert("at".into(), kuvo_store::now_ms_u64().into());
+    fields.insert("sessionFollows".into(), contents);
+    Envelope(fields)
+}
+
+fn together_of<'a>(event: &'a RelayEvent, what: &str) -> Option<(&'a ComputerKey, &'a Value)> {
+    let RelayEvent::Mail { key, envelope, .. } = event else { return None };
+    Some((key, envelope.0.get("sessionFollows")?.get(what)?))
 }
 
 fn follow_of(event: &RelayEvent) -> Option<(&ComputerKey, &serde_json::Map<String, Value>)> {
@@ -351,6 +376,12 @@ fn next_block(bytes: &[u8]) -> Option<(usize, usize)> {
     }
 }
 
+/// What an event says it is.
+fn event_kind(block: &[u8]) -> Option<String> {
+    let data = std::str::from_utf8(block).ok()?.lines().find_map(|line| line.strip_prefix("data:"))?;
+    Some(serde_json::from_str::<Value>(data).ok()?.get("type")?.as_str()?.to_owned())
+}
+
 fn event_for(block: &[u8], session: &str) -> bool {
     let text = String::from_utf8_lossy(block);
     let lines: Vec<&str> = text
@@ -397,8 +428,87 @@ pub struct Follows {
     open: Arc<AtomicUsize>,
     pages: Arc<Mutex<Vec<HeldPage>>>,
     followed: Followed,
+    kept: KeptTogether,
     given: Arc<Mutex<page::Given>>,
     rentals: Option<ownership::Handle>,
+}
+
+/// What's followed on each computer and kept with one mail, by its ID: cancelled when that computer
+/// stops answering.
+type KeptTogether = Arc<Mutex<HashMap<ComputerKey, HashMap<String, CancellationToken>>>>;
+
+/// One of them, for as long as this is kept.
+struct Kept {
+    peer: ComputerKey,
+    id: String,
+    over: CancellationToken,
+    kept: KeptTogether,
+}
+
+impl Kept {
+    /// (Made once its `open` has gone, so that no mail keeps it before that.)
+    fn new(follows: &Follows, relay: &RelayHandle, host: &kuvo_wire::keys::Host, peer: ComputerKey, id: &str) -> Self {
+        let over = CancellationToken::new();
+        if let Ok(mut kept) = follows.kept.lock() {
+            let keeps = kept.contains_key(&peer);
+            kept.entry(peer).or_default().insert(id.to_owned(), over.clone());
+            if !keeps {
+                tokio::spawn(keep_together(follows.kept.clone(), follows.reader.clone(), relay.clone(), host.clone(), peer));
+            }
+        }
+        Self { peer, id: id.to_owned(), over, kept: follows.kept.clone() }
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if let Ok(mut kept) = self.kept.lock() && let Some(ids) = kept.get_mut(&self.peer) {
+            ids.remove(&self.id);
+        }
+    }
+}
+
+/// Keeps all that's followed on `peer` until nothing is, or it stops answering.
+async fn keep_together(kept: KeptTogether, reader: Reader, relay: RelayHandle, host: kuvo_wire::keys::Host, peer: ComputerKey) {
+    loop {
+        tokio::time::sleep(TOGETHER).await;
+        let ids: Vec<String> = {
+            let Ok(mut kept) = kept.lock() else { return };
+            match kept.get(&peer) {
+                Some(ids) if !ids.is_empty() => ids.keys().cloned().collect(),
+                _ => {
+                    kept.remove(&peer);
+                    return;
+                }
+            }
+        };
+        let mut answered = false;
+        for _ in 0..2 {
+            let view = reader.view();
+            let Some(mut events) = relay.subscribe().filter(|_| view.relay_connected && view.roster.member(&peer).is_some()) else { break };
+            if relay.sender.mail(host.clone(), mail_together(json!({"keep": ids}))).await.is_err() {
+                break;
+            }
+            answered = tokio::time::timeout(ANSWER, async {
+                loop {
+                    match events.recv().await {
+                        Ok(event) if together_of(&event, "serves").is_some_and(|(key, _)| *key == peer) => return true,
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => return false,
+                    }
+                }
+            }).await.unwrap_or(false);
+            if answered {
+                break;
+            }
+        }
+        if !answered {
+            if let Some(ids) = kept.lock().ok().and_then(|mut kept| kept.remove(&peer)) {
+                ids.values().for_each(CancellationToken::cancel);
+            }
+            return;
+        }
+    }
 }
 
 /// A conversation on another computer.
@@ -464,6 +574,7 @@ impl Follows {
             open: Arc::default(),
             pages: Arc::default(),
             followed: Arc::default(),
+            kept: Arc::default(),
             given: Arc::default(),
             rentals: None,
         }
@@ -678,12 +789,15 @@ impl Follows {
         let Ok(id) = subscription_id() else {
             return refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE);
         };
-        let opened = Opened {
+        let together = view.announced.get(computer).is_some_and(|said| said.supports(TOGETHER_FEATURE));
+        let mut opened = Opened {
             follows: self.clone(),
             relay: relay.clone(),
             host,
             peer: peer.clone(),
             id,
+            kept: None,
+            events: resource == Resource::Events,
             _following: (resource == Resource::Events).then(|| Following::new((peer.key, session.to_owned()), &self.followed)),
         };
         self.open.fetch_add(1, Ordering::SeqCst);
@@ -699,6 +813,9 @@ impl Follows {
         let had = (newest && go_on).then(|| self.held(peer.key, session, query)).flatten();
         let mut open =
             json!({"open": {"resource": resource_path, "client": client, "compressed": true, "flowing": true}});
+        if together {
+            open["open"]["together"] = true.into();
+        }
         if newest {
             open["open"]["since"] = had.as_ref().map_or("", |had| &had.name).into();
         }
@@ -706,6 +823,9 @@ impl Follows {
             .sender
             .mail(opened.host.clone(), mail(&opened.id, open))
             .await;
+        if together && sent.is_ok() {
+            opened.kept = Some(Kept::new(self, relay, &opened.host, peer.key, &opened.id));
+        }
         let unanswered = if sent.is_ok() {
             match opened.head(events, newest).await {
                 Ok(answer) => {
@@ -801,9 +921,14 @@ struct Opened {
     host: kuvo_wire::keys::Host,
     peer: Member,
     id: String,
+    /// Kept with the others there, rather than on its own.
+    kept: Option<Kept>,
+    events: bool,
     /// While its events are followed, its page is kept.
     _following: Option<Following>,
 }
+
+const STILL_THERE: &[u8] = b"data: {\"type\":\"server.heartbeat\",\"data\":{}}\n\n";
 
 impl Drop for Opened {
     fn drop(&mut self) {
@@ -813,6 +938,8 @@ impl Drop for Opened {
 
 enum Heard {
     Part(Part),
+    /// It's still there, and all it sent came.
+    Kept,
     Over,
     Nothing,
 }
@@ -831,18 +958,25 @@ impl Opened {
             .await;
     }
 
-    /// What came next from the owner for this follow, keeping it while it waits.
+    /// What came next from the owner for this follow, of which `had` parts came, keeping it while
+    /// it waits.
     async fn hear(
         &self,
+        had: u64,
         events: &mut broadcast::Receiver<Arc<RelayEvent>>,
         heard: &mut Instant,
         renew: &mut tokio::time::Interval,
     ) -> Heard {
         loop {
             tokio::select! {
+                () = async { self.kept.as_ref().expect("kept together").over.cancelled().await }, if self.kept.is_some() => return Heard::Over,
                 _ = renew.tick() => {
-                    if !self.still_allowed() || heard.elapsed() >= LEASE {
+                    // (Kept together, it's quiet for as long as it's kept, once it answered.)
+                    if !self.still_allowed() || heard.elapsed() >= LEASE && (self.kept.is_none() || had == 0) {
                         return Heard::Over;
+                    }
+                    if self.kept.is_some() {
+                        continue;
                     }
                     if self.relay.sender.mail(self.host.clone(), mail(&self.id, json!({"keep": true}))).await.is_err() {
                         return Heard::Over;
@@ -855,6 +989,14 @@ impl Opened {
                                 if *address == self.host.address => return Heard::Over,
                             RelayEvent::Disconnected(_) => return Heard::Over,
                             _ => {}
+                        }
+                        if let Some((key, serves)) = together_of(&event, "serves") {
+                            match serves.get(&self.id).filter(|_| *key == self.peer.key) {
+                                None => continue,
+                                Some(sent) if sent.as_u64().is_some_and(|sent| sent <= had) => return Heard::Kept,
+                                // Over there, or a part of it never came.
+                                Some(_) => return Heard::Over,
+                            }
                         }
                         let Some((key, follow)) = follow_of(&event) else { continue };
                         if *key != self.peer.key || follow.get("id").and_then(Value::as_str) != Some(&self.id) {
@@ -883,8 +1025,10 @@ impl Opened {
         let mut renew = tokio::time::interval_at(Instant::now() + RENEW, RENEW);
         let mut sequence = 0;
         let (status, kind, first) = loop {
-            let Heard::Part(part) = self.hear(&mut events, &mut heard, &mut renew).await else {
-                return Err(Box::new(self));
+            let part = match self.hear(sequence, &mut events, &mut heard, &mut renew).await {
+                Heard::Part(part) => part,
+                Heard::Kept => continue,
+                Heard::Over | Heard::Nothing => return Err(Box::new(self)),
             };
             if part.sequence != sequence {
                 return Err(Box::new(self));
@@ -946,10 +1090,23 @@ impl Opened {
                 Some(part) => Heard::Part(part),
                 None => tokio::select! {
                     () = tx.closed() => break,
-                    heard = self.hear(&mut events, &mut heard, &mut renew) => heard,
+                    heard = self.hear(sequence, &mut events, &mut heard, &mut renew) => heard,
                 },
             };
-            let Heard::Part(part) = part else { break };
+            let part = match part {
+                Heard::Part(part) => part,
+                // (Its feed's own word for that isn't sent along.)
+                Heard::Kept => {
+                    if self.events {
+                        queued.fetch_add(STILL_THERE.len(), Ordering::SeqCst);
+                        if tx.send(Ok(Bytes::from_static(STILL_THERE))).await.is_err() {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Heard::Over | Heard::Nothing => break,
+            };
             if part.sequence != sequence
                 || part.failed
                 || (part.raw_bytes.is_some() && part.body.is_none())
@@ -1001,6 +1158,21 @@ pub fn serve(
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => return,
             };
+            if let Some((key, ids)) = together_of(&event, "keep") {
+                let Some(host) = reader.view().roster.member(key).and_then(Member::host) else { continue };
+                let serves: serde_json::Map<String, Value> = {
+                    let Ok(serving) = serving.lock() else { continue };
+                    ids.as_array().into_iter().flatten().filter_map(Value::as_str).take(MAX_STREAMS).map(|id| {
+                        let kept = serving.get(&(*key, id.to_owned())).filter(|kept| !kept.end.is_cancelled());
+                        if let Some(mut renewed) = kept.and_then(|kept| kept.renewed.lock().ok()) {
+                            *renewed = Instant::now();
+                        }
+                        (id.to_owned(), kept.map_or(Value::Null, |kept| kept.sent.load(Ordering::SeqCst).into()))
+                    }).collect()
+                };
+                let _ = relay.sender.mail(host, mail_together(json!({"serves": serves}))).await;
+                continue;
+            }
             let Some((key, follow)) = follow_of(&event) else {
                 continue;
             };
@@ -1058,6 +1230,8 @@ pub fn serve(
             let state = Serving {
                 end: CancellationToken::new(),
                 renewed: Arc::new(Mutex::new(Instant::now())),
+                together: follow["open"]["together"].as_bool() == Some(true),
+                sent: Arc::default(),
             };
             if let Ok(mut map) = serving.lock() {
                 map.insert(slot.clone(), state.clone());
@@ -1092,6 +1266,9 @@ pub fn serve(
 struct Serving {
     end: CancellationToken,
     renewed: Arc<Mutex<Instant>>,
+    together: bool,
+    /// How many of its parts have gone.
+    sent: Arc<AtomicU64>,
 }
 
 fn read_of(open: Option<&Value>) -> Option<(String, Resource, String, Client)> {
@@ -1141,7 +1318,7 @@ impl Answer {
                 .state
                 .renewed
                 .lock()
-                .is_ok_and(|at| at.elapsed() < LEASE)
+                .is_ok_and(|at| at.elapsed() < if self.state.together { TOGETHER_LEASE } else { LEASE })
     }
 
     async fn send(&mut self, part: Part) -> bool {
@@ -1154,7 +1331,9 @@ impl Answer {
             .mail(self.host.clone(), mail(&self.id, json!({"part": value})))
             .await
             .is_ok();
-        if !sent {
+        if sent {
+            self.state.sent.store(self.sequence, Ordering::SeqCst);
+        } else {
             self.state.end.cancel();
         }
         sent
@@ -1168,7 +1347,7 @@ impl Answer {
         query: String,
     ) {
         let end = self.state.end.clone();
-        // The remote event stream is a live view too. Its existing 35-second renewal lease
+        // The remote event stream is a live view too. Its lease
         // releases the admission even when the viewer disappears without closing it.
         let admission = if resource == Resource::Location { Ok(None) } else { kuvo_os::rental::enter() };
         let reply = if let Err(reason) = &admission {
@@ -1200,6 +1379,8 @@ impl Answer {
         let mut body = reply.body.into_data_stream();
         let mut beat = tokio::time::interval_at(Instant::now() + RENEW, RENEW);
         let mut whole = false;
+        // An agent's words that wait to go together, and when the next may go.
+        let (mut words, mut next_words) = (Vec::new(), Instant::now());
         if self
             .send(Part {
                 status: Some(reply.status.as_u16()),
@@ -1212,11 +1393,32 @@ impl Answer {
                 tokio::select! {
                     () = end.cancelled() => break,
                     _ = beat.tick() => {
-                        if !self.live() || !self.send(Part { beat: true, ..Part::default() }).await {
+                        if !self.live() || !self.state.together && !self.send(Part { beat: true, ..Part::default() }).await {
+                            break;
+                        }
+                    }
+                    () = tokio::time::sleep_until(next_words), if !words.is_empty() => {
+                        next_words = Instant::now() + WORDS;
+                        if !self.send_bytes(&std::mem::take(&mut words)).await {
                             break;
                         }
                     }
                     piece = body.next() => match piece {
+                        Some(Ok(bytes)) if resource == Resource::Events => {
+                            let kind = event_kind(&bytes);
+                            if self.state.together && kind.as_deref() == Some("server.heartbeat") {
+                                continue;
+                            }
+                            // (In the order they came, whatever comes after words.)
+                            words.extend_from_slice(&bytes);
+                            if kind.is_some_and(|kind| kind.ends_with(".delta")) && Instant::now() < next_words && words.len() < MOST_WORDS {
+                                continue;
+                            }
+                            next_words = Instant::now() + WORDS;
+                            if !self.send_bytes(&std::mem::take(&mut words)).await {
+                                break;
+                            }
+                        }
                         Some(Ok(bytes)) => {
                             if !self.send_bytes(&bytes).await {
                                 break;
@@ -1224,7 +1426,7 @@ impl Answer {
                         }
                         Some(Err(_)) => break,
                         None => {
-                            whole = self.live();
+                            whole = self.live() && (words.is_empty() || self.send_bytes(&std::mem::take(&mut words)).await);
                             break;
                         }
                     },
