@@ -1,8 +1,8 @@
 //! A group chat's members' faces. Its row in the Bots sidebar starts with its first two, one over
 //! the other in the room a bot's face has ([`pair`]), so its name starts where a bot's does: its
 //! bots only. The title bar has up to three members, sessions too, left to right in the chat's own
-//! order, and "+N" in the third place when there are more ([`faces`]): bots overlap (the left-most on
-//! top), a session's logo stands beside them. Faces are drawn at rest, never animated.
+//! order, and "+N" in the third place when there are more ([`faces`]), or its leader and "+N" where
+//! its title needs the room: bots overlap (the left-most on top), a session's logo stands beside them. Faces are drawn at rest, never animated.
 
 use gpui::{AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, canvas, div, px};
 use kuvo_box::areas::Look;
@@ -21,6 +21,8 @@ const FACE: f32 = 20.;
 /// How far each next face starts from the one before it.
 const STEP: f32 = 12.;
 const PLACES: usize = 3;
+/// How many there are where the title needs the room.
+const FEWER: usize = 2;
 /// How much of a bot's face each of a [`pair`] takes.
 const PAIR_FACE: f32 = 27. / 40.;
 /// Where "+N" starts from the face before it: under its edge only a little, so the "+" shows.
@@ -43,7 +45,7 @@ pub enum Place {
 /// A chat's places, in its member order: every member's face up to three; past that, two faces
 /// and "+N" for the rest.
 pub fn places(members: &[GroupMember], bots: &Bots) -> Vec<Place> {
-    stack(members.iter().map(|member| bot(&member.id, member.look.as_ref(), bots)))
+    stack(members.iter().map(|member| bot(&member.id, member.look.as_ref(), bots)).collect(), PLACES)
 }
 
 /// The bots of a chat, for its row: its leader first.
@@ -52,11 +54,12 @@ pub fn bots_of(chat: &GroupChatSummary, bots: &Bots) -> Vec<Place> {
         Member::Bot(m) => Some(m.bot.as_str()),
         Member::Session(_) => None,
     });
-    stack(std::iter::once(chat.leader.as_str()).chain(others).map(|id| bot(id, None, bots)))
+    stack(std::iter::once(chat.leader.as_str()).chain(others).map(|id| bot(id, None, bots)).collect(), PLACES)
 }
 
-/// Everyone in a chat, its sessions too, for the title bar.
-pub fn participants(chat: &GroupChatSummary, bots: &Bots) -> Vec<Place> {
+/// Everyone in a chat, its sessions too, for the title bar: as many as it shows, then the fewer it
+/// shows where there's less room (nothing, where that would be as many).
+pub fn participants(chat: &GroupChatSummary, bots: &Bots) -> Vec<Vec<Place>> {
     let leader = bot(&chat.leader, None, bots);
     let others = chat.other_members.iter().flatten().map(|member| match member {
         Member::Bot(m) => bot(&m.bot, None, bots),
@@ -65,13 +68,14 @@ pub fn participants(chat: &GroupChatSummary, bots: &Bots) -> Vec<Place> {
             provider: chat.session_providers.as_ref().and_then(|providers| providers.get(&m.session)).cloned(),
         },
     });
-    stack(std::iter::once(leader).chain(others))
+    let everyone: Vec<_> = std::iter::once(leader).chain(others).collect();
+    let fewer = (everyone.len() > FEWER).then(|| stack(everyone.clone(), FEWER));
+    std::iter::once(stack(everyone, PLACES)).chain(fewer).collect()
 }
 
-fn stack(places: impl Iterator<Item = Place>) -> Vec<Place> {
-    let mut places: Vec<_> = places.collect();
-    if places.len() > PLACES {
-        let shown = PLACES - 1;
+fn stack(mut places: Vec<Place>, most: usize) -> Vec<Place> {
+    if places.len() > most {
+        let shown = most - 1;
         let more = places.len() - shown;
         places.truncate(shown);
         places.push(Place::More(more));

@@ -2327,6 +2327,11 @@ impl StandIn {
         }).collect();
     }
 
+    /// What its group chat is called, once it has one.
+    pub fn group_chat_is_called(&self, name: &str) {
+        if let Some(detail) = &mut self.state().live_group_chat { detail["summary"]["name"] = name.into(); }
+    }
+
     /// Who is in its group chat beside Mira: bots, then sessions by their names, each with the agent
     /// it runs on (none: its computer doesn't say). Each session has said something.
     pub fn group_chat_has(&self, bots: &[(&str, &str)], sessions: &[(&str, Option<&str>)]) {

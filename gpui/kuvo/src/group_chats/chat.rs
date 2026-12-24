@@ -152,6 +152,9 @@ impl Chat {
     pub fn title(&self, cx: &App) -> Option<String> {
         Some(self.data.read(cx).detail.as_ref()?.summary.name.clone())
     }
+    pub(super) fn members_open(&self) -> bool {
+        self.roster
+    }
     pub fn keep(&self, cx: &App) -> bool {
         !self.message(cx).is_empty() || self.composer.read(cx).replying_to().is_some() || self.sending.is_some() || self.stopping.is_some() || self.moving.is_some() || self.error.is_some()
     }

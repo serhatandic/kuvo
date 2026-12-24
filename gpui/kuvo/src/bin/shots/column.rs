@@ -46,9 +46,25 @@ pub fn stand_in(stand_in: &StandIn, slug: &str, now: f64) {
         };
         stand_in.group_chat_has(bots, sessions);
     }
+    if let Some(case) = slug.strip_prefix("column-title-") {
+        titled(stand_in, case);
+    }
     if slug == "column-archived" {
         super::archived_setup(stand_in, "archived-list");
     }
+}
+
+/// A group chat whose title and members want more room than a narrow window has, or less.
+fn titled(stand_in: &StandIn, case: &str) {
+    let bots = [("bot_docs", "Docs"), ("bot_inbox", "Inbox")];
+    let sessions = [("Neon", Some("codex")), ("Argon", Some("claude-code")), ("Xenon", Some("grok-cli"))];
+    let case = case.split_once('-').map_or(case, |(case, _)| case);
+    match case {
+        "session" => stand_in.group_chat_has(&[], &sessions[..1]),
+        "alone" => stand_in.group_chat_has(&[], &[]),
+        _ => stand_in.group_chat_has(&bots, &sessions),
+    }
+    stand_in.group_chat_is_called(if case == "short" { "Offline search" } else { "What people can still find without Wi-Fi" });
 }
 
 /// Its bots read, as they are a moment after Kuvo opened.

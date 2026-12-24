@@ -12,13 +12,16 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
     menu::{OwnTrigger, PopoverMenu},
     small::{Chip, spinner, status_dot},
-    theme::{TextSize, radius, space},
+    theme::{radius, space},
 };
 
 use crate::area::{Area, Back, Forward};
 use crate::session_menu::{ActivePopover, title_anchored_popover};
 use crate::workspace::Workspace;
 use crate::workspace::update_reads::{HERE_ROW, HereSays};
+
+pub mod words;
+use words::Words;
 
 /// How tall it is.
 pub const HEIGHT: f32 = 44.;
@@ -39,10 +42,6 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
     let left = frame.left(cx);
     let c = cx.theme().colors.clone();
     let (title, beside) = workspace.title(cx);
-    // Keep the project at the default text size. At larger sizes give
-    // the title its space first when the window is too narrow for both.
-    let larger = matches!(TextSize::of(cx), TextSize::Large | TextSize::Larger);
-    let beside = beside.filter(|_| mac || !larger || viewport.width >= crate::workspace::NARROW + column.unwrap_or_default());
     let in_sessions = workspace.area() == Area::Sessions && !workspace.client().gate().is_held();
     let archived = in_sessions && workspace.opened_is_archived();
     let more_menu = (in_sessions).then(|| workspace.opened().map(|session| session_more_menu(workspace, session, cx))).flatten();
@@ -118,6 +117,16 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
             let chats = area.read(cx).group_chats()?.clone();
             crate::group_chats::GroupChats::title_members(&chats, area, cx)
         });
+    let (members, members_open) = members.unwrap_or_default();
+    // The title is the bar's strongest words; where it is, quieter beside it.
+    let words = Words {
+        face: bot_face.map(|face| div().debug_selector(|| "bot-chat-title".into()).child(face).into_any_element()),
+        title: title.map(|title| div().debug_selector(|| "window-title".into()).truncate().text_role(TextRole::WindowTitle).text_color(c.text).child(title).into_any_element()),
+        beside: beside.map(|beside| div().debug_selector(|| "window-context".into()).truncate().text_role(TextRole::WindowContext).text_color(c.text_faint).child(beside).into_any_element()),
+        after: members.into_iter().map(|members| buttons(members).into_any_element())
+            .chain(archived.then(|| div().child(Chip::new("is-archived", "Archived")).into_any_element())).collect(),
+        after_stays: members_open,
+    };
     // (A custom Linux left group goes before the rest, the column hidden or not.)
     let start = div().flex().flex_none().items_center().h_full().map(|start| if mac {
         let lights = lights(window);
@@ -165,16 +174,7 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
                 .pr(space::S3)
                 .child(navigation)
                 .child(divider)
-                // The title is the bar's strongest words; where it is, quieter beside it.
-                .children(bot_face.map(|face| div().debug_selector(|| "bot-chat-title".into()).flex_none().child(face)))
-                .children(title.map(|title| div().debug_selector(|| "window-title".into()).min_w_0().truncate().when(mac && in_bot_chat, |d| d.flex_none()).text_role(TextRole::WindowTitle).text_color(c.text).child(title)))
-                // (Short beside a session's title; a bot's job truncates.)
-                .children(beside.map(|beside| div().min_w_0().truncate()
-                    .when(!mac && !in_bot_chat, |d| d.max_w(space::S10 * 3.).flex_shrink(0.001))
-                    .text_role(TextRole::WindowContext).text_color(c.text_faint).child(beside)))
-                .children(members.map(buttons))
-                .when(archived, |d| d.child(div().flex_none().child(Chip::new("is-archived", "Archived"))))
-                .child(div().flex_1())
+                .child(words)
                 .children(crate::restart::button(cx).map(buttons))
                 .children(fleet_chip(workspace, viewport, cx))
                 .children(more_menu)
