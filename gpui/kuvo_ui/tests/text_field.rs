@@ -323,3 +323,36 @@ fn a_code_groups_itself_as_its_typed_pasted_and_corrected(cx: &mut TestAppContex
     cx.simulate_keystrokes("secondary-a secondary-v");
     assert_eq!((text(&field, cx).as_str(), caret(cx)), ("K7QF-2MXD-AB2G", 14));
 }
+
+/// Three fields in a column.
+struct Three([Entity<TextField>; 3]);
+
+impl Render for Three {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(400.)).children(self.0.clone())
+    }
+}
+
+/// Tab goes past a field that can't be typed in, and stops at it again once it can.
+#[gpui::test]
+fn tab_passes_a_disabled_field(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo_ui::bind_keys(cx);
+    });
+    let (host, cx) = cx.add_window_view(|_, cx| Three(std::array::from_fn(|_| cx.new(TextField::new))));
+    let fields = cx.read(|cx| host.read(cx).0.clone());
+    let next = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.focus(&fields[0].focus_handle(cx), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            fields.iter().position(|field| field.focus_handle(cx).is_focused(window))
+        })
+    };
+    assert_eq!(next(cx), Some(1));
+    fields[1].update(cx, |field, cx| field.set_disabled(true, cx));
+    assert_eq!(next(cx), Some(2));
+    fields[1].update(cx, |field, cx| field.set_disabled(false, cx));
+    assert_eq!(next(cx), Some(1));
+}

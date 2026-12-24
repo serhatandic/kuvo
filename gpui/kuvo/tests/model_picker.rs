@@ -148,6 +148,23 @@ fn return_on_a_star_stars_it_and_picks_nothing(cx: &mut TestAppContext) {
     panic!("Tab never reached a star");
 }
 
+/// A star clicked leaves the keyboard in the search: the arrows and Return go on to pick a model.
+#[gpui::test]
+fn return_after_clicking_a_star_picks_the_row_highlighted(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, cx) = conversation(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    click(cx, "model-chip");
+    click(cx, "model-star-anthropic/claude-opus-5-5");
+    let starred = vec![("anthropic".to_owned(), "claude-opus-5-5".to_owned())];
+    assert_eq!(stand_in.starred(), starred);
+    cx.simulate_keystrokes("down enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert_eq!(picked(&stand_in), vec![json!({ "providerID": "anthropic", "id": "claude-sonnet-5-5" })]);
+    assert_eq!(stand_in.starred(), starred, "Return isn't the star's");
+}
+
 #[gpui::test]
 fn a_star_is_kept_by_the_box_and_starred_models_show_together(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
