@@ -76,6 +76,42 @@ fn needs_invite_lease(invite: &crate::installer::Invitation, now: u64, left: &[S
 }
 
 impl Owner {
+    /// Until when a code to add a computer runs, or the adding it was used for (`lease::wall`): the
+    /// computer that has it writes to this one before it's one of the setup. A while longer, and
+    /// for a cancelled one too: whoever still tries it is told so.
+    pub(super) fn code_until(&self) -> Option<u64> {
+        const AFTER: u64 = 5 * 60_000;
+        let (now, left) = (lease::wall(), self.roster().map(|roster| roster.left).unwrap_or_default());
+        self.link
+            .installer_invites
+            .values()
+            .filter(|invite| {
+                !invite.claim.as_ref().is_some_and(|claim| left.contains(&claim.key))
+                    && !["activated", "credentialsCompleted"].iter().any(|flag| invite.extra.get(*flag) == Some(&Value::Bool(true)))
+            })
+            .map(|invite| invite.claim.as_ref().map_or(invite.expires, |claim| claim.until).saturating_add(AFTER))
+            .filter(|until| *until > now)
+            .max()
+    }
+
+    /// Tells the relay connection what it stays for. It knows by itself whom it lets write: the
+    /// setup's other computers and older paired ones. What it can't know is here, and is all there
+    /// is: whoever else can reach this computer through the relay was given a code by it, or is a
+    /// computer that a removal is still to be told to or that may not know yet it's done with, or its
+    /// old main that must hear it's done.
+    pub(super) fn stay_connected(&self) {
+        let Some(network) = &self.network else { return };
+        let awaited = self.awaited();
+        let stay = self.code_until().is_some()
+            || !awaited.is_empty()
+            || self.recorded_unheard()
+            || installer_pending(&self.link)
+            || ["localUnlink", "setupMerge"].iter().any(|field| {
+                self.link.extra.get(*field).is_some_and(|value| !value.is_null())
+            });
+        network.relay.stay(stay, awaited);
+    }
+
     pub(super) fn relay_roster_dirty(&self) -> bool {
         self.roster()
             .is_ok_and(|roster| roster.boxes.len() == 1 && !roster.left.is_empty())
@@ -489,12 +525,20 @@ impl Owner {
             } => {
                 self.receive_unlink(*hinted_key, *from, envelope).await?;
             }
+            // (A computer that was removed and hasn't heard, or not finished with it.)
+            relay::RelayEvent::Back(_) => {
+                self.tell_unlinks_back().await;
+            }
             relay::RelayEvent::Connected(_) => {
                 if let Some(peers) = self.handle.heard.get() {
                     peers.confirm_documents(None);
                 }
                 self.next = Some(Instant::now());
                 self.next_edits = Some(Instant::now());
+                if self.pending_unlinks() || self.link.extra.contains_key("localUnlink") {
+                    self.tell_unlinks_now();
+                    self.tell_unlinks().await;
+                }
                 // A socket opening tells us nothing about the remote disk.
                 // Ask for inventories before sending checkpoints or replicas.
                 if self.link.setup().is_ok_and(|setup| setup.role == Role::Primary) && self.identity.is_some() {

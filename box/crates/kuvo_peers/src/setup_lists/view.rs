@@ -352,7 +352,7 @@ impl View {
                 self.announced.get(&key).is_some_and(|said| !said.announces(scope, id))
                     && (key != last || answers(&key))
             })
-            && (here || self.relay_connected)
+            && (here || self.relay_connected || self.roster.members.is_empty())
     }
 
     /// A peer has announced itself on the wire, including older peers without features.

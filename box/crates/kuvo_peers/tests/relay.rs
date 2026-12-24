@@ -320,13 +320,7 @@ async fn pass(seconds: u64) {
 #[tokio::test]
 async fn a_computer_the_relay_pings_only_answers() {
     let (mut relay, mut wire) = TestRelay::connect().await;
-    // The relay pings every 30 seconds: ten minutes of it.
-    for minute in 0..20 {
-        pass(30).await;
-        wire.0.send(Ws::Ping(vec![minute].into())).await.unwrap();
-        let answer = tokio::time::timeout(Duration::from_secs(3), wire.0.next()).await.unwrap();
-        assert!(matches!(&answer, Some(Ok(Ws::Pong(told))) if told[..] == [minute]), "said by itself: {answer:?}");
-    }
+    pinged(&mut wire, 20).await;
     assert!(relay.events.try_recv().is_err(), "it stays connected");
 }
 
@@ -352,6 +346,71 @@ async fn a_computer_that_hears_nothing_checks_its_connection_and_leaves_a_dead_o
     pass(3).await;
     let over = tokio::time::timeout(Duration::from_secs(3), relay.events.recv()).await.expect("a dead connection is left");
     assert!(matches!(over, Some(Event::Disconnected(Error::HeartbeatTimeout))), "{over:?}");
+}
+
+/// Nobody dials within ten minutes, with the clock moved on in steps a timer can't slip through.
+async fn stays_away(listener: &TcpListener) {
+    for _ in 0..20 {
+        pass(30).await;
+        let dialed = tokio::time::timeout(Duration::from_millis(30), listener.accept()).await;
+        assert!(dialed.is_err(), "a computer alone reached for the relay");
+    }
+}
+
+async fn dials(listener: &TcpListener) -> TestRelay {
+    tokio::time::timeout(Duration::from_secs(3), TestRelay::accept(listener, RUST_SECRET)).await.expect("it connects")
+}
+
+/// The relay pings, `times` 30 seconds apart, and gets only its answers.
+async fn pinged(wire: &mut TestRelay, times: u8) {
+    for time in 0..times {
+        pass(30).await;
+        wire.0.send(Ws::Ping(vec![time].into())).await.unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(3), wire.0.next()).await.unwrap();
+        assert!(matches!(&answer, Some(Ok(Ws::Pong(told))) if told[..] == [time]), "said by itself: {answer:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_computer_alone_sends_nothing_and_connects_once_there_is_somebody() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut alone = config(format!("ws://{}", listener.local_addr().unwrap()));
+    let peers = std::mem::take(&mut alone.peers);
+    let grants = std::mem::take(&mut alone.grants);
+    let mut relay = Relay::start_resident(alone);
+    stays_away(&listener).await;
+    assert!(relay.events.try_recv().is_err(), "nothing was lost");
+
+    // A code is given out: whoever uses it writes here.
+    relay.handle().stay(true, vec![]);
+    let mut wire = dials(&listener).await;
+    assert!(matches!(relay.events.recv().await, Some(Event::Connected(_))));
+    // It joined, and the code is over.
+    relay.sender.trust(HashMap::new(), peers).await.unwrap();
+    relay.handle().stay(false, vec![]);
+    pinged(&mut wire, 10).await;
+
+    // Removed again, and it has heard: a little later the connection goes, and nothing follows.
+    relay.handle().stay(true, vec![PEER_ADDRESS]);
+    relay.sender.trust(HashMap::new(), vec![]).await.unwrap();
+    let mut back = relay.handle().subscribe().unwrap();
+    wire.send([&[2][..], &PEER_ADDRESS, b"anything"].concat()).await;
+    let heard = tokio::time::timeout(Duration::from_secs(3), back.recv()).await.unwrap().unwrap();
+    assert!(matches!(&*heard, RelayEvent::Back(from) if *from == PEER_ADDRESS), "{heard:?}");
+    relay.handle().stay(false, vec![]);
+    // (Heard, before the clock moves on.)
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    pinged(&mut wire, 3).await;
+    assert!(relay.events.try_recv().is_err(), "the last word can still come again");
+    pass(35).await;
+    let over = tokio::time::timeout(Duration::from_secs(3), relay.events.recv()).await.unwrap();
+    assert!(matches!(over, Some(Event::Disconnected(Error::Alone))), "{over:?}");
+    drop(wire);
+    stays_away(&listener).await;
+
+    // An older paired computer has access: that is somebody.
+    relay.sender.trust(grants, vec![]).await.unwrap();
+    dials(&listener).await;
 }
 
 #[tokio::test]

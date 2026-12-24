@@ -46,6 +46,18 @@ const ALIVE_FOR: Duration = Duration::from_secs(90);
 /// ninety.
 const PROBE_EVERY: Duration = Duration::from_secs(10);
 const PROBES: u32 = 7;
+/// How long the resident's connection stays once nobody is left to write to it: the end of a removal
+/// or of adding a computer still goes, and comes again if it was lost.
+const LINGER: Duration = Duration::from_secs(120);
+fn linger() -> Duration {
+    cfg!(debug_assertions)
+        .then(|| std::env::var("KUVO_TEST_RELAY_LINGER_MS").ok()?.parse().ok())
+        .flatten()
+        .map_or(LINGER, Duration::from_millis)
+}
+
+/// The reason a connection ends that nobody needs.
+pub const ALONE: &str = "no other computer to reach";
 const INSTALLER: &[u8] = b"kuvo installer v1\0";
 const INSTALLER_LIMIT: usize = 50_000;
 const WRITE_WITHIN: Duration = Duration::from_secs(15);
@@ -95,6 +107,9 @@ pub enum RelayEvent {
     Connected(Address),
     Disconnected(String),
     Unreachable(Address),
+    /// Something came from a computer that isn't trusted any more and that `RelayHandle::stay`
+    /// named, at most every 30 seconds. What it said isn't read.
+    Back(Address),
     Gone {
         address: Address,
         replaced: bool,
@@ -165,6 +180,14 @@ pub struct RelayHandle {
     from_start: Arc<std::sync::Mutex<Option<broadcast::Receiver<Arc<RelayEvent>>>>>,
     peer_mail: PeerMailSlot,
     delivery_pending: watch::Sender<bool>,
+    stay: watch::Sender<Stay>,
+}
+
+/// Why a connection stays though nobody it trusts is left.
+#[derive(Clone, Default, PartialEq)]
+struct Stay {
+    on: bool,
+    awaited: Vec<Address>,
 }
 
 impl RelayHandle {
@@ -173,6 +196,17 @@ impl RelayHandle {
         self.delivery_pending.send_if_modified(|before| {
             let changed = *before != pending;
             *before = pending;
+            changed
+        });
+    }
+
+    /// Whether to stay connected with no other computer or paired device left to write here, and
+    /// whom to look out for (`RelayEvent::Back`). Heard at once, connected or not.
+    pub fn stay(&self, on: bool, awaited: Vec<Address>) {
+        let next = Stay { on, awaited };
+        self.stay.send_if_modified(|before| {
+            let changed = *before != next;
+            *before = next;
             changed
         });
     }
@@ -226,6 +260,8 @@ pub enum Error {
     WrongWelcome,
     #[error("computer resumed")]
     Resumed,
+    #[error("{ALONE}")]
+    Alone,
     #[error("relay heartbeat timed out")]
     HeartbeatTimeout,
     #[error("relay write timed out")]
@@ -468,6 +504,16 @@ impl Drop for Relay {
 
 impl Relay {
     pub fn start(config: Config) -> Self {
+        Self::open(config, true)
+    }
+
+    /// The resident's: connected only while somebody could write to this computer, which is
+    /// whoever `config` trusts, or whoever `RelayHandle::stay` waits for. Alone, it sends nothing.
+    pub fn start_resident(config: Config) -> Self {
+        Self::open(config, false)
+    }
+
+    fn open(config: Config, stay: bool) -> Self {
         let (commands, rx) = mpsc::channel(64);
         let (events, event_rx) = mpsc::channel(128);
         let (observations, _) = broadcast::channel(128);
@@ -475,6 +521,7 @@ impl Relay {
         let sender = Sender(commands, replace);
         let peer_mail = Arc::new(std::sync::OnceLock::new());
         let (delivery_pending, pending) = watch::channel(false);
+        let (stay, staying) = watch::channel(Stay { on: stay, awaited: Vec::new() });
         let resumes = kuvo_os::power::watch_resumes();
         let handle = RelayHandle {
             sender: sender.clone(),
@@ -482,6 +529,7 @@ impl Relay {
             from_start: Arc::new(std::sync::Mutex::new(Some(observations.subscribe()))),
             peer_mail: peer_mail.clone(),
             delivery_pending,
+            stay,
         };
         let endpoint = Endpoint {
             address: address_of(&config.secret),
@@ -501,6 +549,9 @@ impl Relay {
                 sessions: Sessions::default(),
                 work_queue_parts: WorkQueueParts::default(),
                 quiet: Fences::default(),
+                stay: staying,
+                alone: None,
+                back: HashMap::new(),
             }
             .run(resumes, pending, replacements),
         );
@@ -622,6 +673,11 @@ struct Owner {
     work_queue_parts: WorkQueueParts,
     quiet: Fences,
     peer_mail: PeerMailSlot,
+    stay: watch::Receiver<Stay>,
+    /// Since when nobody is left to write here, while still connected.
+    alone: Option<Instant>,
+    /// When each awaited computer was last said to be back.
+    back: HashMap<Address, Instant>,
 }
 
 impl Owner {
@@ -656,6 +712,14 @@ impl Owner {
     async fn connect_loop(&mut self, resumes: &mut watch::Receiver<u64>, pending: &mut watch::Receiver<bool>) {
         let mut attempts = 0;
         loop {
+            if !self.needed() {
+                if !self.while_alone().await {
+                    return;
+                }
+                // (Slept and woken meanwhile: there was no connection to replace.)
+                resumes.borrow_and_update();
+                attempts = 0;
+            }
             let url = self.config.url.clone();
             let opening = time::timeout(WELCOME_WITHIN, connect(&url, self.config.secret));
             let mut since = None;
@@ -710,7 +774,7 @@ impl Owner {
                 return;
             }
             let healthy = since.is_some_and(|since| since.elapsed() >= Duration::from_secs(60));
-            if resumed {
+            if resumed || !self.needed() {
                 attempts = 0;
                 continue;
             }
@@ -727,6 +791,30 @@ impl Owner {
                 }
             }
         }
+    }
+
+    /// Whether anyone could write to this computer. Everything `receive` takes comes from one of
+    /// these: a paired device, one of your computers, or whoever `stay` is on for.
+    fn needed(&self) -> bool {
+        !self.config.peers.is_empty()
+            || !self.config.grants.is_empty()
+            || !self.config.legacy_enrollers.is_empty()
+            || self.stay.borrow().on
+    }
+
+    /// Waits, not connected, until it's needed. False once the relay's owner is gone.
+    async fn while_alone(&mut self) -> bool {
+        while !self.needed() {
+            tokio::select! {
+                command = self.rx.recv() => match command {
+                    Some(command) => command.offline(&mut self.config),
+                    None => return false,
+                },
+                Ok(()) = self.stay.changed() => {}
+                _ = self.events.closed() => return false,
+            }
+        }
+        true
     }
 
     async fn while_offline<T>(&mut self, future: impl Future<Output = T>) -> Option<T> {
@@ -749,7 +837,10 @@ impl Owner {
         let mut asked = false;
         let quiet = timer_fires::sleep_until(Timer::RelayHeartbeat, heard + CHECK_AFTER);
         tokio::pin!(quiet);
+        self.alone = None;
         loop {
+            let alone = if self.needed() { None } else { Some(*self.alone.get_or_insert_with(Instant::now)) };
+            self.alone = alone;
             let paused = !self.pending_events.is_empty();
             let capacity = self.events.clone();
             tokio::select! {
@@ -796,6 +887,10 @@ impl Owner {
                     let next = heard + if asked { ALIVE_FOR } else { CHECK_AFTER };
                     quiet.set(timer_fires::sleep_until(Timer::RelayHeartbeat, next));
                 }
+                () = async { time::sleep_until(alone.expect("alone") + linger()).await }, if alone.is_some() => {
+                    return Err(Error::Alone);
+                }
+                Ok(()) = self.stay.changed() => {}
                 command = self.rx.recv() => {
                     let Some(command) = command else { return Ok(()) };
                     self.command(socket, command).await?;
@@ -813,6 +908,7 @@ impl Owner {
         match relay {
             FromRelay::Deliver { from, payload } if from == own => self.quiet.echo(&payload),
             FromRelay::Deliver { from, payload } if from != own => {
+                self.note_back(from);
                 let Some((kind, number, body)) = frames::read_frame(&payload) else {
                     return Ok(());
                 };
@@ -851,6 +947,18 @@ impl Owner {
         Ok(())
     }
 
+    fn note_back(&mut self, from: Address) {
+        const AGAIN: Duration = Duration::from_secs(30);
+        if !self.stay.borrow().awaited.contains(&from)
+            || self.back.get(&from).is_some_and(|at| at.elapsed() < AGAIN)
+        {
+            return;
+        }
+        self.back.retain(|_, at| at.elapsed() < AGAIN);
+        self.back.insert(from, Instant::now());
+        let _ = self.observations.send(Arc::new(RelayEvent::Back(from)));
+    }
+
     fn receive_mail(&mut self, from: Address, body: &[u8], frame_len: usize) -> Result<(), Error> {
         if let Some(sealed) = body.strip_prefix(INSTALLER) {
             if body.len() <= INSTALLER_LIMIT
@@ -868,6 +976,8 @@ impl Owner {
             return Ok(());
         }
         if let Some((hinted_key, envelope)) = Envelope::open_removal(body, &self.config.key) {
+            // (The other side may not have heard the last word yet.)
+            self.alone = self.alone.map(|_| Instant::now());
             return self.emit(Event::Removal {
                 from,
                 hinted_key,
