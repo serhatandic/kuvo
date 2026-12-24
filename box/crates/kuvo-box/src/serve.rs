@@ -136,7 +136,6 @@ pub async fn run(
     #[cfg(target_os = "macos")]
     let authenticated_helper = prepared.has_mac_identity();
     let bootstrap = Devices::load(home, name, kind).await?;
-    let primary_bot_origin = prepared.primary_bot_origin();
     let accepted_roster = prepared.peer_roster();
     let managed = accepted_roster.is_some() || prepared.is_set_aside();
     let roster = accepted_roster.unwrap_or(bootstrap.roster);
@@ -1122,35 +1121,44 @@ pub async fn run(
     stamp("joined primaries finished");
     // Creation runs before the resident publishes its routes, so Delete cannot race its receipt.
     // (Chief never holds up the start: one that can't be made now, say with an unreadable
-    // deletion list that mustn't bring a deleted one back, is tried again at the next start.)
-    let starting_primary = match primary_bot_origin {
-        // Once a complete guide exists, seal its receipt before allowing moves or deletion.
-        Some((id, setup_id)) => Some((id, setup_id, false)),
-        None => setup.handle().primary_bot_adoption().map(|(id, setup_id)| (id, setup_id, true)),
+    // deletion list that mustn't bring a deleted one back, is tried again below.)
+    let make_primary = {
+        let bots = bots.clone();
+        move |wanted: kuvo_setup::PrimaryBot| {
+            let bots = bots.clone();
+            async move {
+                // Once a complete guide exists, seal its receipt before allowing moves or deletion.
+                match bots.ensure_primary(&wanted.id, &wanted.setup, wanted.ready).await {
+                    Ok(()) => Some(wanted),
+                    Err(error) => {
+                        eprintln!("Kuvo could not make Chief this time: {error}");
+                        None
+                    }
+                }
+            }
+        }
     };
-    if let Some((id, setup_id, ready)) = starting_primary
-        && let Err(error) = bots.ensure_primary(&id, &setup_id, ready).await
-    {
-        eprintln!("Kuvo could not make Chief this time: {error}");
+    let (mut made, mut failed) = (None, false);
+    if let Some(wanted) = setup.handle().primary_bot() {
+        made = make_primary(wanted).await;
+        failed = made.is_none();
     }
     // An existing setup's one Chief, once the setup decides it (`kuvo_setup` primary_bot): made
-    // here by the computer that decided it, as soon as it does, and retried at each start until
-    // its receipt.
+    // here by the computer that decided it, as soon as it does. One that couldn't be made is tried
+    // again after a while, and at each start until its receipt.
     let primary_bot_made = {
-        let bots = bots.clone();
         let mut setup = setup.handle();
         tokio::spawn(async move {
-            let mut made = None;
-            while setup.changed().await {
-                let wanted = setup.primary_bot_adoption();
-                if wanted.is_none() || wanted == made {
-                    continue;
+            loop {
+                if failed {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                } else if !setup.changed().await {
+                    break;
                 }
-                if let Some((id, setup_id)) = &wanted {
-                    match bots.ensure_primary(id, setup_id, true).await {
-                        Ok(()) => made = wanted,
-                        Err(error) => eprintln!("Kuvo could not make Chief: {error}"),
-                    }
+                failed = false;
+                if let Some(wanted) = setup.primary_bot().filter(|wanted| made.as_ref() != Some(wanted)) {
+                    made = make_primary(wanted).await;
+                    failed = made.is_none();
                 }
             }
         })

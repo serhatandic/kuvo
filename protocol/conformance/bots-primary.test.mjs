@@ -301,6 +301,28 @@ test("an unreadable deletion list neither stops the computer nor makes a decided
   assert.ok(!fs.existsSync(path.join(a.home, "bots", bot.id)));
 });
 
+for (const fresh of [true, false]) test(`Chief that ${fresh ? "a new" : "an updated"} setup couldn't make as it started is made a while later, once`, { timeout: 180000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  if (fresh) installKit(a, true); else updated(a);
+  // (Without the words bots are made with, none can be made.)
+  const words = path.join(a.home, "bin/bot-words.json");
+  fs.unlinkSync(words);
+  const process = a.start();
+  const ask = a.connect(await process.ready());
+  await until(() => /could not make Chief/.test(process.log()), () => `Chief was never tried: ${process.log()}`, 30000);
+  assert.deepEqual((await ask("GET", "kuvo/bots")).json.bots, []);
+  write(words, kit);
+  const bot = await until(async () => {
+    const listed = (await ask("GET", "kuvo/bots")).json;
+    return listed.bots.find(row => row.id === listed.primaryBot);
+  }, "Chief was not tried again.", 60000, 250);
+  await until(() => fs.existsSync(path.join(a.home, "run", "primary-bots", bot.id + ".json")), "Chief's receipt was never written.");
+  const listed = (await ask("GET", "kuvo/bots")).json;
+  assert.deepEqual(listed.bots.map(row => row.id), [bot.id]);
+  assert.equal(listed.primaryOnboardingDone === true, !fresh);
+});
+
 async function joinAndWait(b, main, bot, leases, welcomed) {
   const setup = (await main("GET", "kuvo/setup")).json;
   const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });

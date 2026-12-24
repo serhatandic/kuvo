@@ -376,6 +376,28 @@ mod tests {
         assert_eq!(report(link).evidence, Some(Evidence::Id(CHIEF.into())));
     }
 
+    /// Either can be taken first, so it's done several times over.
+    #[tokio::test]
+    async fn a_request_as_it_starts_does_not_cost_a_setup_its_chief() {
+        for _ in 0..24 {
+            let root = tempfile::tempdir().unwrap();
+            Files::new(root.path().to_owned()).write("run/welcomed.json", &json!({"formatVersion": 1})).unwrap();
+            let mut prepared = crate::SetupRuntime::prepare(root.path(), "Desk".into(), false, None).await.unwrap();
+            // (As a setup from before Chief has none.)
+            prepared.link.extra.shift_remove("primaryBotOrigin").unwrap();
+            let runtime = prepared.start(None).unwrap();
+            let mut setup = runtime.handle();
+            setup.request(crate::actor::Command::Welcome(true)).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while setup.primary_bot().is_none() {
+                    assert!(setup.changed().await);
+                }
+            })
+            .await
+            .expect("no Chief was decided");
+        }
+    }
+
     #[test]
     fn a_report_keeps_only_its_known_fields() {
         assert!(checked_report(&json!({"welcomed": true, "id": "bot_other"})).is_none());
