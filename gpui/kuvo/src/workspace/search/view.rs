@@ -38,8 +38,9 @@ impl Workspace {
         let mut heading = None;
         let items: Vec<PickerItem> = rows
             .iter()
-            .map(|row| {
-                let item = self.search_row(search, row, cx);
+            .enumerate()
+            .map(|(ix, row)| {
+                let item = self.search_row(search, row, highlighted == Some(ix), cx);
                 let first = heading.replace(row.heading()) != Some(row.heading());
                 if first { item.header(row.heading().title()) } else { item }
             })
@@ -94,7 +95,7 @@ impl Workspace {
         ))
     }
 
-    fn search_row(&self, search: &Search, row: &Row<'_>, cx: &Context<Self>) -> PickerItem {
+    fn search_row(&self, search: &Search, row: &Row<'_>, highlighted: bool, cx: &Context<Self>) -> PickerItem {
         let key = row.key();
         let id = SharedString::from(format!("search-{key}"));
         let item = match row {
@@ -102,7 +103,7 @@ impl Workspace {
                 let found = |words: &str| bold(words, &search.query);
                 let (opens, title) = (hit.opens.clone(), hit.title.clone());
                 let mut item = PickerItem::new(id, hit.title.clone())
-                    .leading(self.search_face(&hit.face, search, cx))
+                    .leading(self.search_face(&hit.face, search, highlighted, cx))
                     .found(found(&hit.title), hit.line.as_deref().map(found).unwrap_or_default(), if hit.named { found(&hit.detail) } else { Vec::new() })
                     .on_click(cx.listener(move |this, _, window, cx| this.press_result(opens.clone(), title.clone(), window, cx)));
                 if !hit.detail.is_empty() {
@@ -135,7 +136,7 @@ impl Workspace {
         }))
     }
 
-    fn search_face(&self, face: &Face, search: &Search, cx: &App) -> AnyElement {
+    fn search_face(&self, face: &Face, search: &Search, highlighted: bool, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         let bots = self.area_view(Area::Bots);
         match face {
@@ -143,7 +144,11 @@ impl Workspace {
                 Some(view) => face_slot(view.read(cx).still_bot_avatar(id, FACE)),
                 None => face_slot(Icon::new(IconName::Bot).size(IconSize::Nav)),
             },
-            Face::GroupChat { id, places } => face_slot(avatars::pair(id, places.clone(), FACE, c.surface, cx)),
+            Face::GroupChat { id, places } => {
+                // (The pointer over a row highlights it.)
+                let behind = if highlighted { c.surface.blend(c.hover) } else { c.surface };
+                face_slot(avatars::pair(id, places.clone(), FACE, &avatars::Behind { rest: behind, hovered: behind, group: id.clone().into() }, cx))
+            }
             Face::Session(id) => match search.marks.get(id).and_then(|agent| crate::work_bars::session_mark(agent.as_deref()?)) {
                 Some((service, path, color)) => face_slot(
                     AvatarFrame::new(px(20.)).selector(format!("search-mark-{id}-{service}")).child(Mark::new(path).size(px(11.)).color(color.unwrap_or(c.text))),

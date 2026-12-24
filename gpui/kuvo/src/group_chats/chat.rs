@@ -531,7 +531,7 @@ impl Chat {
         div()
             .relative()
             .flex_none()
-            .child(trigger.around(div().debug_selector(|| "group-chat-roster".into()).child(button)))
+            .child(trigger.around(div().debug_selector(|| "group-chat-roster".into()).group("group-chat-members").child(button)))
             .children(popover)
             .into_any_element()
     }
