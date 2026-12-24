@@ -62,10 +62,22 @@ impl Owner {
             {
                 let term = value["term"].as_u64().unwrap_or_default();
                 let expires = value["expires"].as_u64().unwrap_or_default();
-                if self.lease.seen.as_ref().is_none_or(|seen| {
-                    term > seen.term || term == seen.term && expires > seen.expires
-                }) {
-                    self.next = Some(Instant::now());
+                if !self.lease.news(term, expires) {
+                    return Ok(());
+                }
+                // The main's own word that it's still there puts off this member's next question
+                // to the relay, and does all else that came with it. One already due is asked.
+                let follows = setup.role == Role::Member && setup.position.primary == from
+                    && epoch == Some(setup.position.epoch) && self.next.is_none_or(|at| at > Instant::now());
+                match follows.then(|| self.lease.vouch(&self.link, term, expires)).flatten() {
+                    Some(lease) => {
+                        // (An earlier Kuvo doesn't say which library it has: it's asked each time.)
+                        if value["marketplaceSequence"].as_u64() != Some(self.link.marketplace_reported()) {
+                            self.say_available(false).await;
+                        }
+                        Box::pin(self.tick_with(Some(lease))).await?;
+                    }
+                    None => self.next = Some(Instant::now()),
                 }
             }
             Some("device-save") => self.receive_device_change(from, value).await?,

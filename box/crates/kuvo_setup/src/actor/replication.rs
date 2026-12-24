@@ -138,6 +138,11 @@ impl Owner {
     }
 
     pub(super) async fn tick(&mut self) -> Result<(), Error> {
+        self.tick_with(None).await
+    }
+
+    /// `vouched`: the lease by its main's word (`Client::vouch`), where the relay needn't be asked.
+    pub(super) async fn tick_with(&mut self, vouched: Option<lease::Observation>) -> Result<(), Error> {
         if self.subagents_dirty && super::subagents::mirror(&self.files, &self.link).is_ok() {
             self.subagents_dirty = false;
             self.refresh();
@@ -161,7 +166,7 @@ impl Owner {
         // (Before the lease, which can take a while to hear back: a member's report goes as soon
         // as its copy of the reports allows.)
         self.primary_bot_tick().await;
-        self.observe_lease().await
+        self.observe_lease(vouched).await
     }
 
     /// (Chief's report and decision never hold up the lease: a failure is retried next tick.)
@@ -173,25 +178,30 @@ impl Owner {
     }
 
     pub(super) async fn tick_for_add(&mut self) -> Result<(), Error> {
-        self.observe_lease().await
+        self.observe_lease(None).await
     }
 
     pub(super) async fn announce_lease(&self) {
         let Some(seen) = &self.lease.seen else { return };
         let Ok(own) = self.own() else { return };
         let Ok(roster) = self.roster() else { return };
-        for peer in roster.boxes.iter().filter(|peer| peer.key != own.public) {
-            // This message is only a hint to read the authoritative relay, not a lease grant.
+        let library = self.link.marketplace_sequence();
+        for peer in roster.hosts(&own.public) {
+            // (One that's away asks the relay itself once it's back.)
+            if self.handle.heard.get().is_some_and(|peers| peers.view().away(&peer.key)) {
+                continue;
+            }
+            // Never a grant: it only shows a member that the main is still there.
             self.send_authority(
-                &peer.key,
-                json!({"kind":"lease-changed", "term":seen.term, "expires":seen.expires}),
+                &encode(&peer.key),
+                json!({"kind":"lease-changed", "term":seen.term, "expires":seen.expires, "marketplaceSequence":library}),
             )
             .await;
         }
     }
 
-    async fn observe_lease(&mut self) -> Result<(), Error> {
-        let observed = self.read_lease().await;
+    async fn observe_lease(&mut self, vouched: Option<lease::Observation>) -> Result<(), Error> {
+        let observed = self.read_lease(vouched).await;
         if observed.is_err() {
             // (No word now on who is main.)
             *self.handle.lease_holder.lock().unwrap() = None;
@@ -199,7 +209,7 @@ impl Owner {
         observed
     }
 
-    async fn read_lease(&mut self) -> Result<(), Error> {
+    async fn read_lease(&mut self, vouched: Option<lease::Observation>) -> Result<(), Error> {
         let Ok(setup) = self.link.setup().cloned() else {
             return Ok(());
         };
@@ -226,10 +236,11 @@ impl Owner {
         } else {
             (Action::Read, 0)
         };
-        let mut observation = self
-            .lease
-            .request(&self.files, &self.link, own, action, term, None)
-            .await?;
+        let by_word = vouched.is_some();
+        let mut observation = match vouched {
+            Some(lease) => Some((lease, 0)),
+            None => self.lease.request(&self.files, &self.link, own, action, term, None).await?,
+        };
         if setup.role == Role::Primary {
             match observation.as_ref() {
                 None if self.lease.seen.is_none() => {
@@ -346,14 +357,9 @@ impl Owner {
                 self.next_digest = Instant::now() + Duration::from_secs(10);
                 self.publish(true).await?;
             }
-            self.send_authority(
-                &primary,
-                json!({
-                    "kind": "available", "wantsTip": wants_tip,
-                    "marketplaceSequence": self.link.marketplace_reported(), "largeSkills": true, "skillFiles": true,
-                }),
-            )
-            .await;
+            if !by_word || wants_tip {
+                self.say_available(wants_tip).await;
+            }
             if let Some(lease) = self
                 .lease
                 .seen
@@ -368,6 +374,19 @@ impl Owner {
             }
         }
         self.unlink_previous_main().await
+    }
+
+    /// Asks the main for what this member lacks.
+    pub(super) async fn say_available(&self, wants_tip: bool) {
+        let Ok(setup) = self.link.setup() else { return };
+        self.send_authority(
+            &setup.position.primary,
+            json!({
+                "kind": "available", "wantsTip": wants_tip,
+                "marketplaceSequence": self.link.marketplace_reported(), "largeSkills": true, "skillFiles": true,
+            }),
+        )
+        .await;
     }
 
     pub(super) fn provisional(&self, key: &str) -> bool {
@@ -1366,6 +1385,10 @@ pub(super) fn provisional_in(link: &crate::model::Link, key: &str) -> bool {
 #[cfg(test)]
 #[path = "marketplace_replication_tests.rs"]
 mod marketplace_replication_tests;
+
+#[cfg(test)]
+#[path = "lease_word_tests.rs"]
+mod lease_word_tests;
 
 #[cfg(test)]
 #[path = "older_computer_tests.rs"]

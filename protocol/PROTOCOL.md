@@ -397,7 +397,10 @@ One **main computer** (`primary`) signs who is in the setup, and every other com
 goes down on any box. The setup's id is `set_` followed by 16 random bytes. The first box you set up
 on its own makes epoch 1. See [membership](../docs/architecture/membership-lifecycle.md).
 
-- **Lease.** The main holds a 60-second relay lease (`POST /setup-lease`) and renews it every 10 s.
+- **Lease.** The main holds a 60-second relay lease (`POST /setup-lease`) and renews it every 40 s.
+  It tells each member that's there (`lease-changed`), which then needn't read the lease itself: a
+  member reads it as it connects, when it hears of another grant, and once the main has said nothing
+  for the length of a lease. The main's word never lets a member claim or lead.
   When the lease expires, an always-on enrolled computer may claim it at once; others wait one more
   minute. The new holder signs the next epoch's certificate from the accepted snapshot. A transfer
   starts when the previous lease expires, which fences the old holder out. Without a fresh lease,
