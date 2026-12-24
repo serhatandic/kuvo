@@ -190,7 +190,7 @@ impl Settings {
             Section::Conversations => vec!["box/conversation-compaction.json", kuvo_agents::session_view::BOTS_FILE, kuvo_agents::session_view::SESSIONS_FILE],
             Section::Activity => vec![],
             Section::Away => vec![],
-            Section::Permissions => vec![kuvo_store::new_sessions::APPROVALS],
+            Section::Permissions => vec![kuvo_store::new_sessions::APPROVALS, kuvo_store::asked::FILE],
             Section::Advanced | Section::Accounts | Section::EveryAccount => vec![],
             Section::Updates => updates::FILES.to_vec(),
             Section::Models => vec!["run/engine.json", kuvo_store::subagents::FILE],

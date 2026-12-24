@@ -180,6 +180,9 @@ pub struct Lists {
     /// Its coding agents and their accounts. None until they're read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accounts: Option<std::sync::Arc<accounts::Accounts>>,
+    /// What was asked on it this week. None until it's read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<std::sync::Arc<asked::Week>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bots: Option<BTreeMap<String, BotActivity>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -408,6 +411,7 @@ pub struct Local {
     pub catalog_pending: bool,
     pub agent_signed_in: Option<bool>,
     pub accounts: Option<std::sync::Arc<accounts::Accounts>>,
+    pub asked: Option<std::sync::Arc<asked::Week>>,
     pub queues: Vec<Queued>,
     pub bots: Option<BTreeMap<String, BotActivity>>,
     pub ownership: Ownership,
@@ -581,6 +585,7 @@ impl Local {
             catalog: self.catalog.clone(),
             agent_signed_in: self.agent_signed_in,
             accounts: self.accounts.clone(),
+            asked: self.asked.clone(),
             bots: self.bots.clone(),
             pull_reason: list.pull_reason.clone(),
         })
@@ -1754,6 +1759,7 @@ fn peer_projects(
 }
 
 pub mod accounts;
+pub mod asked;
 mod merged;
 pub use merged::{MergedList, Next};
 

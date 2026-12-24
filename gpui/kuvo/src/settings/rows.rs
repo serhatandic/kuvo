@@ -478,7 +478,9 @@ pub enum Leading {
 /// it in every window; closing the menu without picking puts back the one picked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemePick {
-    pub dark: bool,
+    /// "light" or "dark", and its icon.
+    pub mode: &'static str,
+    pub icon: IconName,
     pub shown: String,
     pub choices: Vec<(&'static str, &'static str, bool, Act)>,
 }
@@ -861,10 +863,11 @@ fn general(facts: &YoursFacts) -> Vec<Block> {
     let pick = |label: &str, change: Change, chosen: bool| (label.to_owned(), None, None, Some(Act::Yours(change)), chosen);
     let menu = |shown: &str, choices: Vec<(String, Option<String>, Option<String>, Option<Act>, bool)>| Control::Menu { lines: Vec::new(), shown: Some(shown.to_owned()), choices };
     let look = Row::new("row-theme", "Light or dark", "", menu(mode.title(), Theme::ALL.iter().map(|each| pick(each.title(), Change::Theme(*each), *each == mode)).collect()));
-    let themes = [kuvo_ui::Appearance::Light, kuvo_ui::Appearance::Dark].map(|appearance| {
+    let themes = [(kuvo_ui::Appearance::Light, "light", IconName::Sun), (kuvo_ui::Appearance::Dark, "dark", IconName::Moon)].map(|(appearance, mode, icon)| {
         let picked = now.picks().theme_for(appearance);
         ThemePick {
-            dark: appearance.is_dark(),
+            mode,
+            icon,
             shown: picked.name.to_owned(),
             choices: kuvo_ui::theme::of_appearance(appearance).map(|theme| (theme.id, theme.name, theme.id == picked.id, Act::Yours(Change::ThemeFor(appearance, theme.id.to_owned())))).collect(),
         }

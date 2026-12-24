@@ -234,14 +234,17 @@ impl Publisher {
 // ACKs can release a queued edit outside a publication round. Both paths
 // must compare the same projection against the recipient's baseline.
 pub(super) fn lists_for(known: &Announcement, lists: &Arc<Lists>, older: &mut OlderLists) -> Arc<Lists> {
-    let (primary, accounts) = (known.supports("bots.primary"), known.supports(lists::accounts::FEATURE));
-    if primary && accounts {
+    let (primary, accounts, asked) = (known.supports("bots.primary"), known.supports(lists::accounts::FEATURE), known.supports(lists::asked::FEATURE));
+    if primary && accounts && asked {
         return lists.clone();
     }
-    older.entry((primary, accounts)).or_insert_with(|| {
+    older.entry((primary, accounts, asked)).or_insert_with(|| {
         let mut copy = lists.as_ref().clone();
         if !accounts {
             copy.accounts = None;
+        }
+        if !asked {
+            copy.asked = None;
         }
         if !primary {
             copy.agent_signed_in = None;
@@ -256,8 +259,8 @@ pub(super) fn lists_for(known: &Announcement, lists: &Arc<Lists>, older: &mut Ol
 }
 
 /// The lists as computers from before some of what they say get them, made once a round: by whether
-/// they read a primary bot's facts, and accounts.
-pub(super) type OlderLists = BTreeMap<(bool, bool), Arc<Lists>>;
+/// they read a primary bot's facts, accounts, and what was asked.
+pub(super) type OlderLists = BTreeMap<(bool, bool, bool), Arc<Lists>>;
 
 async fn publish_round(
     relay: &relay::Sender,

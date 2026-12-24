@@ -222,6 +222,13 @@ check a signed document inventory (`docs.same`) and the main computer’s Work Q
 position (`workQueue.copyAt` with `check`). Older readers keep their separate exchanges.
 Client topics are unchanged.
 
+With `line.asked`, `setupLists` also carries `asked`: `{asked: [{action, resource, project?, days}],
+unread?}`, what that computer's agents asked the person most in the last eight days, by day
+(`YYYY-MM-DD`, there), at most 40. A `resource` is what a rule would name (`npm test *`, a website, a
+folder, a file), never a whole command or address. `unread`: its counts can't be read. Settings ›
+Permissions adds every computer's week together (its rows `asked-*`, with `stop` or, for an hour where
+it was pressed, `undo`).
+
 With `line.accounts`, `setupLists` also carries `accounts`: that computer's coding agents' accounts
 and OpenCode's providers as its own Accounts lists them (names, states and what's offered; never a
 key, a token or a path), and why some couldn't be read. What's done to an account from another

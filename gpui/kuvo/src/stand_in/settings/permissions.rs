@@ -3,7 +3,8 @@
 
 use kuvo_protocol::approval::{Asks, FIRST};
 use kuvo_protocol::settings_pages::damaged;
-use kuvo_protocol::settings_pages::permissions::{self as page, Agent, Computer, Rules};
+use kuvo_protocol::settings_pages::every_account::Standing;
+use kuvo_protocol::settings_pages::permissions::{self as page, Agent, Asked, Computer, Counts, Now, Rules, Week};
 use serde_json::{Value, json};
 
 use super::super::work_bars::Here;
@@ -35,6 +36,12 @@ pub struct Permissions {
     /// As this computer's settings have them.
     pub rules: Value,
     pub agents: Vec<Agent<'static>>,
+    /// What was asked this week, whatever the rules come to for it.
+    pub asked: Vec<Asked>,
+    /// What each computer told of it.
+    pub told: Vec<Counts<'static>>,
+    /// What was stopped a moment ago.
+    pub stopped: Vec<String>,
     /// The computer's approvals can't be read.
     pub start_unread: bool,
     /// Why nothing chosen can be saved.
@@ -51,9 +58,19 @@ pub fn rule(action: &str, resource: &str, effect: &str) -> Value {
     json!({ "action": action, "resource": resource, "effect": effect })
 }
 
+/// Something asked for this week.
+pub fn asked(action: &str, resource: &str, times: u64, projects: &[&str]) -> Asked {
+    Asked { action: action.into(), resource: resource.into(), times, projects: projects.iter().map(|each| (*each).to_owned()).collect(), elsewhere: false, now: Now::Still }
+}
+
+/// What the computer called `name` told of what was asked on it.
+pub const fn counts(name: &'static str, standing: Standing<'static>, known: bool) -> Counts<'static> {
+    Counts { id: name, name, standing, known, unread: false }
+}
+
 impl Default for Permissions {
     fn default() -> Self {
-        Permissions { computers: Vec::new(), rules: json!([rule("shell", "git push *", "ask"), rule("shell", "npm test *", "allow")]), agents: vec![CLAUDE, CODEX], start_unread: false, unsaved: None }
+        Permissions { computers: Vec::new(), rules: json!([rule("shell", "git push *", "ask"), rule("shell", "npm test *", "allow")]), agents: vec![CLAUDE, CODEX], asked: vec![asked("shell", "npm run build *", 31, &["web-shop"]), asked("shell", "gh pr view *", 18, &["web-shop", "newsletter"])], told: vec![counts("This Mac", Standing::Answers, true)], stopped: Vec::new(), start_unread: false, unsaved: None }
     }
 }
 
@@ -63,7 +80,16 @@ impl Permissions {
         let rules = Rules::Are(self.rules.as_array().map(Vec::as_slice).unwrap_or_default());
         let file = "/Users/sam/.kuvo-code/box/approval.json";
         let mode = if self.start_unread { Err(damaged::card(&page::damaged("this Mac", file, Some(format!("file://{file}"))))) } else { Ok(start.default.as_str()) };
-        page::page(&computers, mode, rules, Some(&self.agents))
+        let own = self.rules.as_array().map(Vec::as_slice).unwrap_or_default();
+        let asked: Vec<Asked> = self.asked.iter().map(|each| {
+            let now = match page::effect(own, &each.action, &each.resource) {
+                None => Now::Still,
+                Some("allow") if self.stopped.contains(&page::asked_id(&each.action, &each.resource)) => Now::Stopped { until: i64::MAX },
+                Some(_) => Now::Settled,
+            };
+            Asked { now, ..each.clone() }
+        }).collect();
+        page::page(&computers, mode, rules, Some(&self.agents), &Week { asked: &asked, computers: &self.told })
     }
 
     fn keep(&mut self, action: &str, resource: &str, effect: Option<&str>) {
@@ -86,7 +112,16 @@ impl Permissions {
     }
 
     /// What a row offers, done; the words on a field that can't be taken.
-    pub(super) fn act(&mut self, start: &Here, action: &str, values: &Value) -> Result<(), (u16, Value)> {
+    pub(super) fn act(&mut self, start: &Here, row: &str, action: &str, values: &Value) -> Result<(), (u16, Value)> {
+        if let Some((what, resource)) = page::asked_of(row) {
+            let stops = action == page::STOP;
+            self.keep(&what, &resource, stops.then_some("allow"));
+            self.stopped.retain(|each| each != row);
+            if stops {
+                self.stopped.push(row.to_owned());
+            }
+            return Ok(());
+        }
         if let Some(key) = action.strip_prefix("on-") {
             if let Some(its) = self.computers.iter_mut().find(|its| its.id == key) {
                 its.own = Some(if start.default.is_empty() { FIRST.to_owned() } else { start.default.clone() });

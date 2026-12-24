@@ -951,13 +951,12 @@ impl SettingsView {
             Control::Menu { shown, choices, lines } => self.choice_menu(key, shown, choices, Vec::new(), lines.into_iter().map(|at| (at, true, None)).collect(), cx),
             Control::Themes(picks) => {
                 let picks = picks.into_iter().map(|pick| {
-                    let mode = if pick.dark { "dark" } else { "light" };
                     div()
                         .flex()
                         .items_center()
                         .gap(space::S2)
-                        .child(Icon::new(if pick.dark { IconName::Moon } else { IconName::Sun }).size(IconSize::Nav).color(c.icon))
-                        .child(self.theme_menu(&format!("{key}-{mode}"), pick, cx))
+                        .child(Icon::new(pick.icon).size(IconSize::Nav).color(c.icon))
+                        .child(self.theme_menu(&format!("{key}-{}", pick.mode), pick, cx))
                 });
                 div().flex().flex_wrap().justify_end().items_center().gap(space::S3).children(picks.collect::<Vec<_>>()).into_any_element()
             }

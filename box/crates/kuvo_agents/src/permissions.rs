@@ -180,6 +180,7 @@ pub fn check(
     if effect == Some(Effect::Deny) {
         return Some(Decision::Deny);
     }
+    let rules_for_lines = rules.clone();
     let outside = outside_paths(policy, ask, owns);
     if !outside.is_empty() {
         let (folders, files) = outside_targets(policy, &outside, action);
@@ -215,7 +216,8 @@ pub fn check(
     {
         return Some(Decision::Ask);
     }
-    let policy_asks = effect == Some(Effect::Ask) || (command && policy.auto_without_sandbox);
+    let asks = effect == Some(Effect::Ask) && !(command && each_command_allowed(rules_for_lines, action, &ask.resources));
+    let policy_asks = asks || (command && policy.auto_without_sandbox);
     (policy_asks
         && !previously_allowed(
             &policy.allowed,
@@ -430,6 +432,35 @@ fn strictest_named<'a>(
         .max()
 }
 
+/// Whether rules allow each command that `lines` run, where only what's asked for every command
+/// stands against the line as a whole. Going to a folder is no command to ask about, as with an
+/// approval given before (`covered`); a line that isn't understood isn't allowed.
+fn each_command_allowed<'a>(
+    rules: impl DoubleEndedIterator<Item = &'a Rule> + Clone,
+    action: &str,
+    lines: &[String],
+) -> bool {
+    let decides = |name: &str| rules.clone().rev().find(|rule| same_action(&rule.action, action) && matches_glob(&rule.resource, name));
+    let allows = |rule: Option<&Rule>| rule.is_some_and(|rule| rule.effect == Effect::Allow);
+    let is_for_all = |rule: Option<&Rule>| rule.is_none_or(|rule| rule.resource.bytes().all(|each| each == b'*'));
+    !lines.is_empty() && lines.iter().all(|line| {
+        let whole = decides(line.trim());
+        let found = shell::commands(line);
+        found.known
+            && (allows(whole) || is_for_all(whole))
+            && found.parts().iter().any(|command| !only_moves(command))
+            && found.parts().iter().all(|command| {
+                let rule = decides(command);
+                allows(rule) || only_moves(command) && is_for_all(rule)
+            })
+    })
+}
+
+/// Whether `command` only goes to a folder.
+fn only_moves(command: &str) -> bool {
+    command.split_whitespace().next() == Some("cd")
+}
+
 /// Every name a rule can have `file` by: as the agent wrote it, in full, within the conversation's
 /// folder, and from the person's home. One agent asks with the full path, another with the short
 /// one, and a rule holds for both.
@@ -518,11 +549,7 @@ fn covered(patterns: &[String], action: &str, name: &str) -> bool {
             matches(name.trim())
         } else {
             found.parts().iter().all(|command| {
-                command == "cd"
-                    || command
-                        .strip_prefix("cd")
-                        .is_some_and(|rest| rest.starts_with(char::is_whitespace))
-                    || matches(command)
+                only_moves(command) || matches(command)
             })
         }
 }

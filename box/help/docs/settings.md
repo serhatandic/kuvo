@@ -38,6 +38,8 @@ In **Settings › Permissions**, choose what new sessions start in: **Ask First*
 
 A session's own mode menu changes how much that session asks, and nothing else.
 
+**Asked Most This Week** lists what your agents asked you about most, on all your computers together. **Stop Asking** lets them go on without asking from then on, in every session, and **Undo** takes that back. Kuvo keeps only what a rule would name, like `npm test`, with how often and in which project, for eight days and only on your computers.
+
 Under **Always the Same, in Every Session**, add a command, a file or a website and pick **Never ask**, **Always ask** or **Never allow**. That holds whatever a session is set to, in Full Access too, and for every coding agent that asks Kuvo first. Where one of yours doesn't, the row names it.
 
 ## Ask an agent to change it

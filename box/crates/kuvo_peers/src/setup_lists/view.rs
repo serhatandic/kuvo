@@ -658,6 +658,7 @@ impl View {
         features.push(crate::copy_delta::FEATURE);
         features.push(USAGE_FALLBACK_REVISION);
         features.push(lists::accounts::FEATURE);
+        features.push(lists::asked::FEATURE);
         features.push(crate::outbox::LETTER_PARTS);
         // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
         // answer groups elsewhere, in their own conversations: `groups.seats` says so to the

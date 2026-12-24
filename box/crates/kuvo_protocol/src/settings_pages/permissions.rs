@@ -5,7 +5,7 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
-use super::{damaged::Damaged, everywhere::{and, saved_for}, in_words, titled};
+use super::{damaged::Damaged, every_account::Standing, everywhere::{NotTold, Telling, and, line, not_told, saved_for}, in_words, titled, untitled};
 use crate::approval::{Asks, FIRST, OFFERED, offered};
 
 pub const SECTION: &str = "permissions";
@@ -20,7 +20,11 @@ pub const DIFFERENT: &str = "different";
 pub const ADD: &str = "add";
 /// A rule's value that takes it away.
 pub const REMOVE: &str = "remove";
-
+/// Of what's asked most (`asked-*`): your own rule lets agents go on, or is taken back.
+pub const STOP: &str = "stop";
+pub const UNDO: &str = "undo";
+/// How much of what's asked most is listed.
+const MOST: usize = 5;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Computer<'a> {
@@ -49,6 +53,51 @@ pub enum Rules<'a> {
     Are(&'a [Value]),
     /// Why they couldn't be read.
     Unread(&'a str),
+}
+
+/// What your own rules come to for what was asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Now {
+    /// None is for it: it's asked again.
+    Still,
+    /// It was stopped here a moment ago, and that can be undone there `until` then (Unix ms).
+    Stopped { until: i64 },
+    /// One decides it.
+    Settled,
+}
+
+/// One kind of thing agents asked for this week, on all of the computers together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub action: String,
+    /// As a rule names it.
+    pub resource: String,
+    pub times: u64,
+    /// The projects it was asked in, the most first.
+    pub projects: Vec<String>,
+    /// It was asked in no project too: in a chat, or by a bot.
+    pub elsewhere: bool,
+    pub now: Now,
+}
+
+/// What one of the computers told of its week.
+#[derive(Clone, Copy, Debug)]
+pub struct Counts<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub standing: Standing<'a>,
+    /// It has told it, now or before.
+    pub known: bool,
+    /// It couldn't be read there.
+    pub unread: bool,
+}
+
+/// What agents asked this week.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Week<'a> {
+    pub asked: &'a [Asked],
+    /// This one too.
+    pub computers: &'a [Counts<'a>],
 }
 
 /// One kind of thing an agent wants to do that a rule can be for.
@@ -97,12 +146,30 @@ fn is_shown(rule: &Value) -> bool {
 
 /// A rule's row, from what it's for.
 pub fn rule_id(action: &str, resource: &str) -> String {
-    format!("rule-{}", URL_SAFE_NO_PAD.encode(format!("{action} {resource}")))
+    row_id("rule", action, resource)
+}
+
+/// The row of something asked for.
+pub fn asked_id(action: &str, resource: &str) -> String {
+    row_id("asked", action, resource)
+}
+
+fn row_id(of: &str, action: &str, resource: &str) -> String {
+    format!("{of}-{}", URL_SAFE_NO_PAD.encode(format!("{action} {resource}")))
 }
 
 /// What the row `id` is a rule for: its action and its resource.
 pub fn rule_of(id: &str) -> Option<(String, String)> {
-    let bytes = URL_SAFE_NO_PAD.decode(id.strip_prefix("rule-")?).ok()?;
+    named(id.strip_prefix("rule-")?)
+}
+
+/// What was asked for in the row `id`: its action, and the resource a rule for it has.
+pub fn asked_of(id: &str) -> Option<(String, String)> {
+    named(id.strip_prefix("asked-")?)
+}
+
+fn named(id: &str) -> Option<(String, String)> {
+    let bytes = URL_SAFE_NO_PAD.decode(id).ok()?;
     let (action, resource) = std::str::from_utf8(&bytes).ok()?.split_once(' ')?;
     Some((action.to_owned(), resource.to_owned()))
 }
@@ -250,6 +317,81 @@ fn start(computers: &[Computer], mode: Result<&str, Value>) -> Value {
     titled(START, "New Sessions Start In", rows)
 }
 
+/// What an ask for all of a kind is called (`*`); none: a kind this page doesn't list so.
+fn asked_title(each: &Asked) -> Option<(&str, bool)> {
+    match (each.action.as_str(), everything(&each.resource)) {
+        ("edit", true) => Some(("Change files", false)),
+        ("websearch", true) => Some(("Search the web", false)),
+        ("shell" | "read" | "webfetch" | "external_directory", false) => Some((shown(&each.action, &each.resource), true)),
+        _ => None,
+    }
+}
+
+/// How often it was asked, and where.
+fn asked_line(each: &Asked) -> String {
+    let times = if each.times == 1 { "once".to_owned() } else { format!("{} times", each.times) };
+    let does = match each.action.as_str() {
+        "read" => Some("read it"),
+        "webfetch" => Some("open it"),
+        "external_directory" => Some("work there"),
+        _ => None,
+    };
+    let mut line = match does {
+        Some(does) => format!("Asked to {does} {times}"),
+        None if each.times == 1 => "Once".to_owned(),
+        None => times,
+    };
+    let projects: Vec<&str> = each.projects.iter().map(String::as_str).collect();
+    let within = match projects[..] {
+        [] => return line,
+        [first, second, _, ..] => format!("{first}, {second} and {} more", projects.len() - 2),
+        _ if each.elsewhere => format!("{} and outside a project", projects.join(", ")),
+        _ => and(&projects),
+    };
+    line.push_str(", in ");
+    line.push_str(&within);
+    line
+}
+
+/// What agents asked most this week, and hasn't one of your rules yet: with none, a line under the
+/// heading, once every computer that can has told.
+fn asked(week: &Week) -> Vec<Value> {
+    const TITLE: &str = "Asked Most This Week";
+    let mut all: Vec<(&Asked, (&str, bool))> = week.asked.iter().filter(|each| each.times > 0 || matches!(each.now, Now::Stopped { .. })).filter_map(|each| Some((each, asked_title(each)?))).collect();
+    all.sort_by(|(one, _), (other, _)| other.times.cmp(&one.times).then_with(|| (&one.action, &one.resource).cmp(&(&other.action, &other.resource))));
+    let rows: Vec<Value> = all.iter().filter(|(each, _)| each.now != Now::Settled).take(MOST).map(|(each, (title, mono))| {
+        let until = if let Now::Stopped { until } = each.now { Some(until) } else { None };
+        let (action, words) = if until.is_some() { (UNDO, "Undo") } else { (STOP, "Stop Asking") };
+        let mut row = json!({ "id": asked_id(&each.action, &each.resource), "title": title, "kind": "actions", "actions": [{ "id": action, "title": words }],
+            "line": if until.is_some() { "Never asks now.".to_owned() } else { asked_line(each) } });
+        if *mono {
+            row["mono"] = true.into();
+        }
+        if let Some(until) = until {
+            row["state"] = "done".into();
+            row["wordsChangeAt"] = until.into();
+        }
+        row
+    }).collect();
+    let told: Vec<Telling> = week.computers.iter().map(|each| Telling { id: each.id, name: each.name, standing: each.standing, known: each.known }).collect();
+    let mut lines = not_told(&told, &NotTold { unknown: ["What was asked there isn’t known yet."; 2], shows: ["counts", "count"] });
+    let unread: Vec<String> = week.computers.iter().filter(|each| each.unread).map(|each| in_words(each.name)).collect();
+    if !unread.is_empty() {
+        lines.push(line("asked-unread".into(), format!("What agents asked on {} couldn’t be read.", and(&unread.iter().map(String::as_str).collect::<Vec<_>>()))));
+    }
+    let mut group = titled("asked", TITLE, rows);
+    if group["rows"].as_array().is_some_and(Vec::is_empty) {
+        // (Nothing is only said to be nothing once every computer that can has told.)
+        let certain = unread.is_empty() && !week.computers.iter().any(|each| each.standing == Standing::Checking);
+        group["note"] = if !certain { lines.remove(0)["title"].take() } else if all.is_empty() { "Nothing so far. What agents ask you most will be here.".into() } else { "What agents asked is all settled below.".into() };
+    }
+    let mut groups = vec![group];
+    if !lines.is_empty() {
+        groups.push(untitled("asked-on", lines));
+    }
+    groups
+}
+
 fn rule(rule: &Value, effect: &str, agents: Option<&[Agent]>) -> Value {
     let (action, resource) = (rule["action"].as_str().unwrap_or_default(), rule["resource"].as_str().unwrap_or_default());
     let kind = kind(action);
@@ -302,8 +444,14 @@ fn rules(rules: Rules, agents: Option<&[Agent]>) -> Value {
 
 /// The page. `mode`: how sessions start on every computer, or the card in its place (`damaged`).
 /// `agents`: those set up on any of the computers; none where that couldn't be read.
-pub fn page(computers: &[Computer], mode: Result<&str, Value>, own: Rules, agents: Option<&[Agent]>) -> Value {
-    super::page(SECTION, TITLE, vec![start(computers, mode), rules(own, agents)])
+pub fn page(computers: &[Computer], mode: Result<&str, Value>, own: Rules, agents: Option<&[Agent]>, week: &Week) -> Value {
+    let mut groups = vec![start(computers, mode)];
+    // (What has no rule yet can't be said while the rules can't be read.)
+    if matches!(own, Rules::Are(_)) {
+        groups.extend(asked(week));
+    }
+    groups.push(rules(own, agents));
+    super::page(SECTION, TITLE, groups)
 }
 
 /// What an agent may do on this page by itself (`marks`): each gives agents more power, or less.
@@ -311,6 +459,8 @@ pub const MARKS: &[super::marks::Marked] = &[
     super::marks::asks(START, None),
     super::marks::asks("start:*", None),
     super::marks::asks(DIFFERENT, Some("on-*")),
+    super::marks::asks("asked-*", Some(STOP)),
+    super::marks::asks("asked-*", Some(UNDO)),
     super::marks::asks("rule-*", None),
     super::marks::asks(ADD, Some(ADD)),
 ];
@@ -333,8 +483,8 @@ mod tests {
     }
 
     fn lines(all: &[Value], agents: &[Agent]) -> Vec<(String, String)> {
-        let page = page(&[], Ok("askFirst"), Rules::Are(all), Some(agents));
-        let mut rows = rows(&page, 1);
+        let page = page(&[], Ok("askFirst"), Rules::Are(all), Some(agents), &Week::default());
+        let mut rows = rows(&page, 2);
         assert_eq!(rows.pop().unwrap()["id"], ADD);
         rows.iter().map(|row| (row["title"].as_str().unwrap().to_owned(), row["line"].as_str().unwrap().to_owned())).collect()
     }
@@ -346,7 +496,7 @@ mod tests {
     #[test]
     fn one_computer_has_only_the_modes_and_full_access_is_asked_first() {
         let alone = [Computer { id: "here", name: "This Mac", here: true, ..Computer::default() }];
-        let page = page(&alone, Ok("acceptEdits"), Rules::Are(&[]), Some(&[]));
+        let page = page(&alone, Ok("acceptEdits"), Rules::Are(&[]), Some(&[]), &Week::default());
         let rows = rows(&page, 0);
         assert_eq!(rows.len(), 1);
         assert_eq!((&rows[0]["value"], &rows[0]["look"]), (&json!("acceptEdits"), &json!("rows")));
@@ -361,7 +511,7 @@ mod tests {
             Computer { id: "mini", name: "studio-mini", own: Some("fullAccess"), waits: true, ..Computer::default() },
             Computer { id: "old", name: "old-mini", older: true, ..Computer::default() },
         ];
-        let page = page(&computers, Ok("askFirst"), Rules::Are(&[]), Some(&[]));
+        let page = page(&computers, Ok("askFirst"), Rules::Are(&[]), Some(&[]), &Week::default());
         let rows = rows(&page, 0);
         assert_eq!(rows.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), [START, "start:mini", DIFFERENT]);
         assert_eq!(rows[0]["choices"][2]["confirm"]["title"], "Let new sessions on all your computers do anything?");
@@ -370,7 +520,7 @@ mod tests {
         assert_eq!(rows[1]["said"]["words"], "Saved. It counts once studio-mini is back.");
         assert_eq!(rows[2]["actions"][0]["menu"], json!([{ "id": "on-here", "title": "This Mac" }]));
         let every = [Computer { own: Some("askFirst"), ..computers[0] }, computers[1]];
-        assert!(!super::page(&every, Ok("askFirst"), Rules::Are(&[]), Some(&[])).to_string().contains(DIFFERENT), "none is left");
+        assert!(!super::page(&every, Ok("askFirst"), Rules::Are(&[]), Some(&[]), &Week::default()).to_string().contains(DIFFERENT), "none is left");
     }
 
     #[test]
@@ -393,9 +543,9 @@ mod tests {
             says("~/Documents", "When an agent works there. Doesn’t hold for Grok Build, which works there without asking Kuvo. Codex and Antigravity don’t ask before they read there."),
         ]);
         assert!(lines(&rules, &[CLAUDE]).iter().all(|(_, line)| !line.contains("Kuvo")), "one that asks everything is held to each");
-        let unread = page(&[], Ok("askFirst"), Rules::Are(&[of("read", "*.pem", "deny"), of("shell", "make *", "allow")]), None);
-        assert_eq!(rows(&unread, 1)[0]["line"], "When an agent reads it. Not every agent asks Kuvo first.", "which there are couldn't be read");
-        assert_eq!(rows(&unread, 1)[1]["line"], "When an agent runs it");
+        let unread = page(&[], Ok("askFirst"), Rules::Are(&[of("read", "*.pem", "deny"), of("shell", "make *", "allow")]), None, &Week::default());
+        assert_eq!(rows(&unread, 2)[0]["line"], "When an agent reads it. Not every agent asks Kuvo first.", "which there are couldn't be read");
+        assert_eq!(rows(&unread, 2)[1]["line"], "When an agent runs it");
     }
 
     #[test]
@@ -424,13 +574,80 @@ mod tests {
     #[test]
     fn what_couldnt_be_read_is_said_and_offers_nothing() {
         let card = || super::super::damaged::card(&damaged("this Mac", "~/.kuvo-code/box/approval.json", None));
-        let unread = page(&[], Err(card()), Rules::Unread("It didn’t answer."), None);
+        let unread = page(&[], Err(card()), Rules::Unread("It didn’t answer."), None, &Week::default());
         assert_eq!((rows(&unread, 0).len(), rows(&unread, 1).len()), (1, 1));
         assert!(!unread.to_string().contains(ADD_BUTTON) && !unread.to_string().contains("choices"));
         // One of its two files damaged: said for what's in it, and the rest goes on.
-        let page = page(&[], Err(card()), Rules::Are(&[]), None);
+        let page = page(&[], Err(card()), Rules::Are(&[]), None, &Week::default());
         assert_eq!(rows(&page, 0)[0]["line"], "They start in Ask First until the file is put right. It’s ~/.kuvo-code/box/approval.json.");
         assert!(page.to_string().contains(ADD_BUTTON));
+    }
+
+    fn asked(action: &str, resource: &str, times: u64, projects: &[&str], now: Now) -> Asked {
+        Asked { action: action.into(), resource: resource.into(), times, projects: projects.iter().map(|each| (*each).to_owned()).collect(), elsewhere: false, now }
+    }
+
+    fn counts<'a>(name: &'a str, standing: Standing<'a>, known: bool) -> Counts<'a> {
+        Counts { id: name, name, standing, known, unread: false }
+    }
+
+    /// The groups between how sessions start and your rules.
+    fn week(asked: &[Asked], computers: &[Counts]) -> Vec<Value> {
+        let page = page(&[], Ok("askFirst"), Rules::Are(&[]), Some(&[]), &Week { asked, computers });
+        let groups = page["groups"].as_array().unwrap();
+        groups[1..groups.len() - 1].to_vec()
+    }
+
+    fn words(group: &Value, of: &str) -> Vec<String> {
+        group["rows"].as_array().unwrap().iter().map(|row| row[of].as_str().unwrap_or_default().to_owned()).collect()
+    }
+
+    const HERE: Counts = Counts { id: "here", name: "This Mac", standing: Standing::Answers, known: true, unread: false };
+
+    #[test]
+    fn whats_asked_most_comes_first_and_what_has_a_rule_isnt_listed() {
+        let all = [
+            asked("shell", "make *", 1, &["web-shop"], Now::Still),
+            asked("shell", "git push *", 50, &["web-shop"], Now::Settled),
+            asked("shell", "npm test *", 31, &["web-shop", "newsletter"], Now::Still),
+            Asked { elsewhere: true, ..asked("edit", "*", 12, &["web-shop"], Now::Still) },
+            asked("webfetch", "docs.rs", 9, &["a", "b", "c", "d"], Now::Still),
+            asked("external_directory", "~/Documents", 8, &[], Now::Stopped { until: 7 }),
+            asked("websearch", "*", 7, &[], Now::Still),
+            asked("browser_of_a_newer_kuvo", "x", 90, &[], Now::Still),
+        ];
+        let groups = week(&all, &[HERE]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(words(&groups[0], "title"), ["npm test", "Change files", "docs.rs", "~/Documents", "Search the web"]);
+        assert_eq!(words(&groups[0], "line"), ["31 times, in web-shop and newsletter", "12 times, in web-shop and outside a project", "Asked to open it 9 times, in a, b and 2 more", "Never asks now.", "7 times"]);
+        let row = |at: usize| groups[0]["rows"][at].clone();
+        assert_eq!((&row(0)["mono"], &row(0)["actions"][0]["title"], row(1).get("mono")), (&json!(true), &json!("Stop Asking"), None));
+        assert_eq!((&row(3)["state"], &row(3)["actions"][0]["id"]), (&json!("done"), &json!(UNDO)));
+        assert_eq!(asked_of(row(0)["id"].as_str().unwrap()), Some(("shell".to_owned(), "npm test *".to_owned())));
+        assert_eq!(words(&week(&all[..1], &[HERE])[0], "line"), ["Once, in web-shop"]);
+    }
+
+    /// Nothing is only said to be nothing once every computer that can has told.
+    #[test]
+    fn with_nothing_asked_its_one_line_and_a_computer_that_hasnt_told_is_named() {
+        let nothing = "Nothing so far. What agents ask you most will be here.";
+        let said = |computers: &[Counts]| {
+            let groups = week(&[], computers);
+            assert_eq!(groups[0]["rows"], json!([]));
+            (groups[0]["note"].as_str().unwrap().to_owned(), groups.get(1).map(|lines| words(lines, "title")).unwrap_or_default())
+        };
+        assert_eq!(said(&[HERE]), (nothing.into(), vec![]));
+        assert_eq!(said(&[HERE, counts("devbox", Standing::Checking, false)]), ("Checking devbox…".into(), vec![]));
+        assert_eq!(said(&[Counts { unread: true, ..HERE }]), ("What agents asked on this Mac couldn’t be read.".into(), vec![]));
+        assert_eq!(said(&[HERE, counts("studio-mini", Standing::Away(None), false), counts("old-mini", Standing::Older, false)]), (nothing.into(), vec![
+            "studio-mini isn’t answering. What was asked there isn’t known yet.".into(), "old-mini counts here once it updates.".into(),
+        ]));
+        let settled = week(&[asked("shell", "git push *", 5, &[], Now::Settled)], &[HERE]);
+        assert_eq!(settled[0]["note"], "What agents asked is all settled below.");
+        let some = week(&[asked("shell", "npm test *", 5, &[], Now::Still)], &[HERE, counts("studio-mini", Standing::Away(Some("at 14:05")), true)]);
+        assert_eq!(words(&some[1], "title"), ["studio-mini isn’t answering. This is how it was at 14:05."]);
+        let unread = page(&[], Ok("askFirst"), Rules::Unread("It didn’t answer."), None, &Week::default());
+        assert!(!unread.to_string().contains("Asked Most"), "which have a rule isn't known");
     }
 
     const ADD_BUTTON: &str = "Add a Command";

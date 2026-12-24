@@ -92,6 +92,8 @@ fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>
     on_row(&[], "measuring", r#""bool""#)?;
     // (What's said of its choice: another computer changed it, with the value to go back to, or it waits.)
     on_row(&[], "said", r#"{"object":{"words":"string","undo?":{"object":{"title":"string","value":"any"}},"wordsChangeAt?":"number"}}"#)?;
+    // (When it says something else by the clock alone.)
+    on_row(&[], "wordsChangeAt", r#""number""#)?;
     on_row(&[], "pick", PICK)?;
     on_row(&["folder"], "button", r#""string""#)?;
     let form = ["actions", "*", "form"];

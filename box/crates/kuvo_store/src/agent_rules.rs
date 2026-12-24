@@ -37,6 +37,12 @@ pub fn held<'a>(rules: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>, pe
     held
 }
 
+/// What `rules` come to for one thing an agent asks by `name`; none: no rule is for it.
+pub fn says<'a>(rules: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>, person: Option<&Path>, action: &str, name: &str) -> Option<String> {
+    let name = at_home(name, person);
+    held(rules, person).into_iter().rev().find(|rule| rule.action == action && crate::skills::matches_glob(&rule.resource, &name)).map(|rule| rule.effect)
+}
+
 fn spelled(action: &str, pattern: &str, effect: &str, person: Option<&Path>) -> Vec<String> {
     if pattern.chars().all(|each| each == '*') {
         return vec![if denies(effect) { "*" } else { EVERYTHING }.to_owned()];
@@ -94,8 +100,7 @@ mod tests {
     use super::*;
 
     fn says(rules: &[(&str, &str, &str)], action: &str, name: &str) -> Option<String> {
-        held(rules.iter().copied(), Some(Path::new("/Users/sam"))).into_iter().rev()
-            .find(|rule| rule.action == action && crate::skills::matches_glob(&rule.resource, name)).map(|rule| rule.effect)
+        super::says(rules.iter().copied(), Some(Path::new("/Users/sam")), action, name)
     }
 
     #[test]
