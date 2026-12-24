@@ -440,12 +440,8 @@ fn editing_a_chat_sends_only_what_changed_and_delete_is_asked_first(cx: &mut Tes
 
     // Delete: asked first, then gone, and the chat below it in the sidebar picked (or the one
     // above where it was the last; #5335).
-    let listed: Vec<String> = workspace.read_with(cx, |workspace, cx| match workspace.area_view(Area::Bots).unwrap().read(cx).bots() {
-        kuvo::areas::Reading::Ready(bots) => bots.groups.iter().map(|group| group.id.clone()).collect(),
-        _ => Vec::new(),
-    });
-    let at = listed.iter().position(|id| id == "grp_launch").expect("listed");
-    let next = listed.get(at + 1).or_else(|| at.checked_sub(1).and_then(|above| listed.get(above))).cloned().expect("another chat");
+    let next = "grp_planning";
+    assert!(bounds(cx, "group-grp_launch").unwrap().bottom() <= bounds(cx, "group-grp_planning").unwrap().top());
     click(cx, "group-edit");
     click(cx, "group-delete");
     assert!(shown(cx, "group-delete-ask"));

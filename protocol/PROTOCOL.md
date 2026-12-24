@@ -653,8 +653,10 @@ agent's `settings_read` and `settings_change` of the page `app`.
   32 at rest (`state: "resting"`) to the live list. For more of those, call
   `GET kuvo/group_chats?host=<key>&before=<id>` with the ID of that host’s resting
   group chat that spoke longest ago (`activityAt`; of those equally long ago, the last by ID). Continue with
-  the last ID of each full page. The list is in the order to draw it in, by name: nothing said in one moves
-  it, here and in `kuvo/bots`’ `groups`. The detail route still accepts
+  the last ID of each full page. The list is in name order, here and in `kuvo/groups`, and says when each chat
+  was made (`createdAt`, milliseconds; `created` in `kuvo/groups`, seconds). A client draws both kinds
+  together, the one made last on top, and those that don’t say when after them. A computer tells another
+  only where that one has `group_chats.created`, as an older one refuses a list that says it. The detail route still accepts
   any saved group chat link. Use the detail revision for actions.
   Every group chat takes messages, also at rest. `results` lists each result, oldest first, and
   `result` is the latest one. `rest` says why nothing goes on.

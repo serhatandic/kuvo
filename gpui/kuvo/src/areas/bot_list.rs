@@ -2,6 +2,8 @@
 //! that work never changes. Every bot, here or on another of your computers, and every group chat is
 //! one [`Entry`], drawn as a row, a pinned face, or a face in the narrow sidebar.
 
+use std::cmp::Reverse;
+
 use kuvo_ui::row::{NARROW_FACE, PINNED_FACE, PinnedFace, narrow_face, pinned_faces};
 use kuvo_ui::{LoadingRows, RowShape};
 
@@ -229,9 +231,13 @@ impl AreaView {
         entries.extend(there.map(|there| self.bot_there(there)));
         let place = |id: &str| bots.order.iter().position(|each| each == id).unwrap_or(usize::MAX);
         entries.sort_by_key(|entry| place(&entry.id));
+        // The group chats, those made last on top. Those of an older computer, which doesn't say
+        // when, come after them by name.
         let led = self.led_group_chats(cx);
-        entries.extend(led.iter().map(|chat| self.led_chat(chat, bots)));
-        entries.extend(bots.groups.iter().map(|group| self.group(group, bots)));
+        let mut chats: Vec<(Option<u64>, Entry)> = led.iter().map(|chat| (chat.created_at.as_ref().and_then(|at| at.as_u64()), self.led_chat(chat, bots))).collect();
+        chats.extend(bots.groups.iter().map(|group| (group.created.map(|at| (at * 1000.) as u64), self.group(group, bots))));
+        chats.sort_by_cached_key(|(made, chat)| (Reverse(*made), made.is_none().then(|| chat.name.to_lowercase()), chat.id.clone()));
+        entries.extend(chats.into_iter().map(|(_, chat)| chat));
         entries
     }
 

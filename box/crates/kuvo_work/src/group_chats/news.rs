@@ -73,8 +73,9 @@ impl GroupChats {
             if let Some(native) = &group_chats.0.native {
                 native.work.group_chat_asks().follow(group_chat);
             }
-            let summary =
+            let mut summary =
                 view::summary(group_chat, group_chats.0.reader.view().roster.local().name, group_chats.now());
+            summary.created_at = Some(group_chat.created_at.into());
             let news = &group_chats.0.news;
             let mut state = news.state.lock().unwrap();
             if let Some(old) = state.local.get(&group_chat.group_chat) {
@@ -135,8 +136,8 @@ impl GroupChats {
                 view::session_faces(row, &self.0.reader);
             }
         }
-        // (Clients draw them in this order, which nothing said in one changes. Another computer pages
-        // through the resting ones by when they last spoke.)
+        // (By name, which nothing said in one changes: a client draws those that say when they were
+        // made newest first. Another computer pages through the resting ones by when they last spoke.)
         if merged {
             group_chats.sort_by_cached_key(|r| (r.name.to_lowercase(), r.group_chat.id.clone()));
         } else {
@@ -153,6 +154,18 @@ impl GroupChats {
             group_chats,
             sequence: 1.into(),
         }
+    }
+
+    /// The list as that computer can read it. When a chat was made never changes, so it's never why
+    /// a list is sent.
+    fn readable(&self, peer: &str, mut list: GroupChatList) -> GroupChatList {
+        let view = self.0.reader.view();
+        if !view.confirmed_announcement(peer).is_some_and(|a| a.supports(CREATED_FEATURE)) {
+            for row in &mut list.group_chats {
+                row.created_at = None;
+            }
+        }
+        list
     }
 
     fn directory_page(&self, before: Option<&GroupChatId>) -> Reply<GroupChatList> {
@@ -603,7 +616,7 @@ impl GroupChats {
         }
         if let MailKind::Older { before } = &mail.body {
             let body = match self.directory_page(Some(before)) {
-                Ok(list) => directory(list),
+                Ok(list) => directory(self.readable(sender, list)),
                 Err(e) => MailKind::Refused {
                     delivery: mail.delivery.clone(),
                     reason: e.to_string(),
@@ -712,7 +725,7 @@ impl GroupChats {
                         }
                         sequence += 1;
                         frame.sequence = sequence.into();
-                        Some(directory(frame))
+                        Some(directory(self.readable(peer, frame)))
                     } else {
                         None
                     }

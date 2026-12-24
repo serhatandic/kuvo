@@ -283,6 +283,7 @@ fn listed_at(kept: &Kept, bots: &[Member], state: &State, now: i64) -> Option<Va
     });
     let mut value = json!({"id":group.id,"name":group.name,"members":members,"discussing":state.discussing,
         "paused":state.paused || kept.record.restore_review,"unread":unread});
+    date_field(&mut value, "created", &group.created);
     if let Some(purpose) = group
         .purpose
         .as_deref()
@@ -454,6 +455,7 @@ mod tests {
             json!({"next":seconds("2026-10-22T10:05:00Z"),"topic":"Plan","nextWords":"in 2h","nextShort":"2h"})
         );
         assert!(listed.get("purpose").is_none());
+        assert_eq!(listed["created"], seconds("2026-10-22T08:00:00Z").unwrap());
         assert!(listed["last"].get("steps").is_none());
         assert!(listed["last"]["tasks"][0].get("lost").is_none());
         assert_eq!(
