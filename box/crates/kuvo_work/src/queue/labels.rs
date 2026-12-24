@@ -13,7 +13,7 @@ use kuvo_protocol::routes::{
     get_kuvo_work_queue_labels as get, post_kuvo_work_queue_labels as post,
 };
 use kuvo_server::{Access, Caller, Refusal, Registry, RouteReply};
-use kuvo_setup::{QueueLabel, QueueLabelLibrary, QueueSetup, SetupHandle};
+use kuvo_setup::{LabelsNotSaved, QueueLabel, QueueLabelLibrary, QueueSetup, Receipt, SetupHandle};
 use kuvo_store::{
     format::Fields,
     locks::{OnBusy, StaleLock},
@@ -586,7 +586,7 @@ fn bad(message: String) -> Refusal {
 fn changed_library(
     store: &Store,
     selected: QueueSetup,
-    edit: Edit,
+    edit: &Edit,
 ) -> Result<(QueueLabelLibrary, QueueLabel), Refusal> {
     migration::migrate(&store.root).map_err(super::routes::storage_refusal)?;
     let mut library = match selected.labels {
@@ -601,18 +601,47 @@ fn changed_library(
     Ok((library, changed))
 }
 
-async fn managed_value(
-    store: Store,
-    setup: SetupHandle,
-    selected: QueueSetup,
-    caller: Option<Caller>,
+/// How long a label change goes on being made anew on the newest list, when others keep being
+/// accepted before it.
+const OUTRUN_FOR: Duration = Duration::from_secs(10);
+
+/// Changes the setup's labels: prepared on the list as it's known here and saved only if that's
+/// still the newest. Two made at the same moment on two computers both hold: the later is made
+/// again on the list with the first in it.
+async fn managed_change(
+    store: &Store,
+    setup: &SetupHandle,
+    mut selected: QueueSetup,
+    caller: Option<&Caller>,
     edit: Edit,
-) -> Result<Value, Refusal> {
+    actor: Option<Value>,
+) -> Result<(QueueLabel, Vec<QueueLabel>, Receipt), Refusal> {
+    let edit = std::sync::Arc::new(edit);
+    let until = tokio::time::Instant::now() + OUTRUN_FOR;
+    loop {
+        match managed_once(store, setup, &selected, caller, edit.clone(), actor.clone()).await {
+            Err(LabelsNotSaved::Outrun(refusal)) => {
+                let left = until.saturating_duration_since(tokio::time::Instant::now());
+                selected = setup.queue_labels_after(&selected, left).await.ok_or(refusal)?;
+            }
+            done => return Ok(done?),
+        }
+    }
+}
+
+async fn managed_once(
+    store: &Store,
+    setup: &SetupHandle,
+    selected: &QueueSetup,
+    caller: Option<&Caller>,
+    edit: std::sync::Arc<Edit>,
+    actor: Option<Value>,
+) -> Result<(QueueLabel, Vec<QueueLabel>, Receipt), LabelsNotSaved> {
     let removal = edit.removal();
     let fixture = store.clone();
     let selection = selected.clone();
     let (library, done) =
-        tokio::task::spawn_blocking(move || changed_library(&fixture, selection, edit))
+        tokio::task::spawn_blocking(move || changed_library(&fixture, selection, &edit))
             .await
             .map_err(super::routes::internal)??;
     let prepared = if removal {
@@ -622,11 +651,11 @@ async fn managed_value(
     };
     let receipt = if let Some(caller) = caller {
         setup
-            .save_queue_labels(&caller, &selected, library.clone())
+            .save_queue_labels(caller, selected, library.clone())
             .await?
     } else {
         setup
-            .save_queue_labels_on_this_computer(&selected, library.clone())
+            .save_queue_labels_on_this_computer(selected, library.clone())
             .await?
     };
     if let Some((guard, documents)) = prepared {
@@ -634,11 +663,23 @@ async fn managed_value(
         let store = store.clone();
         super::routes::blocking(move || {
             let _guard = guard;
-            strip_documents(&store, documents, &[gone], None)
+            strip_documents(&store, documents, &[gone], actor.as_ref())
         })
         .await?;
     }
-    let mut response = answer(library.labels, done, removal);
+    Ok((done, library.labels, receipt))
+}
+
+async fn managed_value(
+    store: Store,
+    setup: SetupHandle,
+    selected: QueueSetup,
+    caller: Option<Caller>,
+    edit: Edit,
+) -> Result<Value, Refusal> {
+    let removal = edit.removal();
+    let (done, labels, receipt) = managed_change(&store, &setup, selected, caller.as_ref(), edit, None).await?;
+    let mut response = answer(labels, done, removal);
     let fields = response.as_object_mut().expect("Work Queue label reply");
     fields.extend([
         ("setup".into(), receipt.setup.into()),
@@ -813,31 +854,9 @@ pub(super) async fn tool(
     };
     let edit = Edit::parse(&supplied).map_err(bad)?;
     let store_owned = store.clone();
-    let selected = kept.clone();
-    let (done, next, save, finished) = if let Some(selected) = selected {
-        let expected = selected.clone();
-        let (library, changed) =
-            tokio::task::spawn_blocking(move || changed_library(&store_owned, expected, edit))
-                .await
-                .map_err(super::routes::internal)??;
-        let prepared = if action == "remove" {
-            Some(prepare_strip(store.clone()).await?)
-        } else {
-            None
-        };
-        let save = setup
-            .save_queue_labels_on_this_computer(&selected, library.clone())
-            .await?;
-        if let Some((guard, documents)) = prepared {
-            let removed = [changed.id.clone()];
-            let store = store.clone();
-            super::routes::blocking(move || {
-                let _guard = guard;
-                strip_documents(&store, documents, &removed, Some(&who))
-            })
-            .await?;
-        }
-        (changed, library.labels, Some(save), true)
+    let (done, next, save, finished) = if let Some(selected) = kept {
+        let (changed, labels, save) = managed_change(store, setup, selected, None, edit, Some(who)).await?;
+        (changed, labels, Some(save), true)
     } else {
         let (label, labels, finished) =
             tokio::task::spawn_blocking(move || local_change(&store_owned, edit, Some(&who)))

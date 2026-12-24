@@ -7597,8 +7597,9 @@ test("signed label IDs survive a member restore, concurrent edits and a change o
   await add(main, "Initial");
   await check(member, ["lbl_initial"]);
   const backup = readJSON(link);
-  await Promise.all([add(main, "Studio"), add(member, "Lab")]);
-  const expected = ["lbl_initial", "lbl_lab", "lbl_studio"];
+  // (At one moment on both computers, and two on each: every one holds.)
+  await Promise.all([add(main, "Studio"), add(member, "Lab"), add(main, "Desk"), add(member, "Bench")]);
+  const expected = ["lbl_bench", "lbl_desk", "lbl_initial", "lbl_lab", "lbl_studio"];
   for (const ask of [main, member]) await check(ask, expected);
   await labProcess.stop();
   write(link, JSON.stringify(backup));

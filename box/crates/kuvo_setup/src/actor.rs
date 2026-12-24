@@ -66,7 +66,7 @@ pub use marketplace::MarketplaceSetup;
 pub use vault_catalog::{VaultCatalogChanges, VaultSetup};
 pub use model_stars::ModelStar;
 pub use work_queue::{
-    AcceptedQueueLabels, QueueLabel, QueueLabelLibrary, QueueNumberAllocation, QueueNumberLease,
+    AcceptedQueueLabels, LabelsNotSaved, QueueLabel, QueueLabelLibrary, QueueNumberAllocation, QueueNumberLease,
     QueueSetup,
 };
 

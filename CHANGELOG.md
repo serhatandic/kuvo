@@ -31,6 +31,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - An open Accounts tab no longer starts looking up your Codex sign-in again and again while the first look is still waiting, as when macOS asks you about the Keychain.
 - After an update or a restart, every bot is told what’s new for it. One the app was just listing could be passed over until the next start.
 - A chat or side chat moved to another computer is listed there by when it was last used, not by when it was made.
+- Labels added or changed on two computers at the same moment are both kept. The later one used to be refused.
 - A message sent from a computer still on a much older beta reaches a conversation on an updated one again. It used to wait there until that computer had updated too.
 - After losing its connection for a moment, a computer says it’s checking your Marketplace list until the main computer has confirmed it, instead of showing the old one as confirmed.
 - A computer on its own that should get Chief as Kuvo starts now always does. Now and then it stayed without Chief until a later start.
