@@ -1,7 +1,7 @@
 ---
 title: Get started
 description: Download Kuvo, sign in to your coding agents, and start your first session.
-updated: 2026-12-12
+updated: 2026-12-24
 ---
 
 ## Supported platforms and how to install Kuvo
@@ -16,7 +16,7 @@ Kuvo runs on macOS, Windows and Linux. On the [Kuvo releases page](https://githu
 
 When you first open the app, Kuvo sets itself up on this computer. On a Mac with sessions from an earlier version, Kuvo moves them over first.
 
-On the welcome screen, choose **Sign in** next to the account you use. Kuvo installs what it needs, then opens the sign-in page. Choose **More** to see other accounts or **Use an API key** to enter a key.
+On the welcome screen, choose **Sign In** next to the account you use. Kuvo installs what it needs, then opens the sign-in page. Choose **More** to see other accounts or **Use an API key** to enter a key.
 
 Once you’re signed in, choose **Continue**. You can choose **Skip for now** at any time and sign in later. Free models need no account.
 
@@ -38,4 +38,4 @@ Open **Settings** and pick the computer. Choose **Remove…** from the **…** m
 
 Choose **Keep what Kuvo has there** to keep Kuvo's folder for a reinstall, or **Delete it too** to erase it, including sessions, bots, the Vault and worktrees Kuvo made. Check the choice before you confirm. Your own project folders, coding agents and their sign-ins stay. On a Mac, quit Kuvo and move it from Applications to the Trash.
 
-To remove another computer, see [Computers](/docs/computers/). For a rented sandbox, use **Cancel Sandbox…** on its page.
+To remove another computer, see [Computers](/docs/computers/).

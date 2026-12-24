@@ -20,7 +20,7 @@ An MCP server is a program or a web service that gives agents more tools. To add
 
 Or give an agent the server's link or its instructions and ask it to add the server. Its card shows the whole command or address before you choose **Add**. An agent can turn a server off for you at once, with **Undo** in the chat. Turning one on and removing it wait for your answer.
 
-For a server that takes a key, open **Advanced** as you add it: a link gets **Headers**, a command **Environment Variables**. An Authorization header names an environment variable rather than holding the key, like `Bearer {env:NAME}`.
+If a link needs a key, paste it into **Key** as you add it. Kuvo keeps it in your Vault. If it needs headers of its own instead, leave **Key** empty and add them under **Advanced**, at **Headers**. For a command, **Advanced** has **Environment variables**.
 
 ## Skills
 
@@ -30,7 +30,7 @@ To write one yourself, use **Marketplace › Add › New Skill**. A new session 
 
 An agent does all of this too when you ask: “Add the skills from this repository”, “Turn off the release skill here” or “Update my skills”. New skills and updates come on a card with their text and scripts, for you to add or not. Turning a skill on again and restoring one ask on a card too. Turning one off and deleting it happen at once, with **Undo** in the chat.
 
-Turn a skill off or open it in **Marketplace › Yours**. Its page shows its files and where it came from, with **Check for Update** and **Remove…** in the **…** menu. A skill you removed stays under **Recently Deleted**, at the foot of **Yours**, for 30 days. Kuvo's own are in **Marketplace › Browse**, and under them collections by others, which Kuvo hasn't checked.
+Turn a skill off or open it in **Marketplace › Yours**. Its page shows its files and where it came from, with **Check for an Update** and **Remove…** in the **…** menu. A skill you removed stays under **Recently Deleted**, at the foot of **Yours**, for 30 days. Kuvo's own are in **Marketplace › Browse**, and under them collections by others, which Kuvo hasn't checked.
 
 When GitHub takes no more requests from your computer for a while, your link stays at the top of the skills in **Marketplace › Yours** with the time Kuvo looks again. You can leave the page. Kuvo tells you what it found and adds nothing by itself. **Stop** ends it.
 
@@ -46,4 +46,4 @@ When a page needs you to sign in, the agent asks you in the conversation. Type t
 
 Kuvo can save what you type for next time, in the computer's **Vault**. Sign-ins and keys in the vault are used by agents without their ever seeing them.
 
-**Settings › General** sets the browser's search engine, whether Kuvo offers to save sign-ins, and the sites you told it never to offer for. **Settings › Vault** lists what's saved.
+**Settings › Vault** lists what's saved. Once something is saved, you can also choose there whether Kuvo offers to save sign-ins, and see the sites you told it never to offer for. The browser's **Search engine** is in **Settings › General**.

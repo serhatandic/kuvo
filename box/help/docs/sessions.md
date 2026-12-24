@@ -1,7 +1,7 @@
 ---
 title: Sessions
 description: Talk to a coding agent in a project, steer it while it works, and review what it changed.
-updated: 2026-12-08
+updated: 2026-12-24
 ---
 
 A session is a conversation with a coding agent. It runs on one of your computers, in a project, and keeps going while the app is closed.
@@ -22,9 +22,9 @@ To add a project, click **+** beside **Projects**, or choose **File › Open Fol
 - **⌘Return** queues the message for after this run. Queued messages wait above the field. **Send Now** stops the agent's current step and gives it the message.
 - **Stop** stops the current step.
 
-After an answer, the field can suggest what you'd write next, in faint words: **Tab** or **→** puts it in the field to change or send, **Esc** puts it away. It's off until you pick a model in **Settings**, under **Agents**, at **Suggest what to write next**. The model you pick counts on all your computers. Your recent messages go to that model, and each suggestion uses a little of its plan.
+After an answer, the field can suggest what you'd write next, in faint words: **Tab** or **→** puts it in the field to change or send, **Esc** puts it away. It's off until you turn it on: open **Settings › Sessions** and pick a model at **Suggest what to write next**. The model you pick counts on all your computers. Your recent messages go to that model, and each suggestion uses a little of its plan.
 
-Type `@` to mention a bot or session. Drop files on the field, or click **Attach**, to send them along.
+Type `@` to mention a bot or session. Drop files on the field, or click **+** (**Attach Files**) in it, to send them along.
 
 <!-- picture: a session with the side panel open on Changes -->
 
@@ -48,4 +48,4 @@ Kuvo makes room by itself: a worktree nobody used for 14 days is put away, or so
 
 Right-click a session in the sidebar to rename it (⌘R), pin it, archive it (⌘⌫), delete it (⇧⌘⌫), or **Move to…** another of your computers. Archived sessions leave the list, and the sidebar's search still finds them.
 
-Sessions waiting for you show under **Needs you**, at the top of the sidebar.
+Sessions waiting for you show under **Needs You**, at the top of the sidebar.

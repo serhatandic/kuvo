@@ -1,7 +1,7 @@
 ---
 title: Computers
 description: Add your Macs, Windows PCs and Linux computers, so sessions and bots run there too.
-updated: 2026-12-12
+updated: 2026-12-24
 ---
 
 Every computer you add is yours, and each runs Kuvo on its own: its own sessions, bots and coding agents. Use **Runs on** to choose where to start work.
@@ -20,7 +20,7 @@ You can add your own Mac, Windows PC or Linux computer, or a server.
 
 Joining takes about a minute, and you can leave the page meanwhile.
 
-If Kuvo is already set up on the computer you want to add, open **Settings** there, click **Add a Computer…**, then **Join Your Computers**. It works while that computer isn’t with others yet.
+If Kuvo is already set up on the computer you want to add, open **Settings** there, click **Add a Computer…**, then **Join Your Computers…**. It works while that computer isn’t with others yet.
 
 Once a computer has joined, it appears in **Settings**, and its sessions and bots show in the app too.
 
