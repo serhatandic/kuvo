@@ -312,12 +312,47 @@ fn signed_in(connection: &rusqlite::Connection) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// The existing provider records whose changes can change the sign-in fact.
+/// The files whose changes can change what's said of the provider sign-ins.
 pub(super) fn provider_sign_in_files(home: &Path) -> Vec<PathBuf> {
     let db = database(home);
     let mut wal = db.clone().into_os_string();
     wal.push("-wal");
-    vec![file(home), agent_file(home), db, PathBuf::from(wal), home.join("data/opencode-native-migration.json")]
+    vec![file(home), agent_file(home), db, PathBuf::from(wal), home.join("data/opencode-native-migration.json"), home.join(crate::ended_sign_ins::RECORD)]
+}
+
+/// What's saved of the sign-ins, to compare with what it was: never what it says.
+#[derive(PartialEq)]
+pub(super) struct Saved([u8; 32]);
+
+/// Every row of OpenCode's sign-ins, its saved provider catalog, and the other files of
+/// `provider_sign_in_files` and `beside`. None while another holds the database for itself.
+pub(super) fn saved_sign_ins(home: &Path, beside: &[PathBuf]) -> Option<Saved> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let db = database(home);
+    if let Some(connection) = open(&db) {
+        for query in [
+            "SELECT * FROM credential ORDER BY id",
+            "SELECT key, time_updated FROM kv WHERE key GLOB 'models-dev:v[2-7]:catalog' ORDER BY key",
+        ] {
+            let rows = every_row(&connection, query);
+            if rows.as_ref().is_err_and(|error| matches!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))) {
+                return None;
+            }
+            hash.update(format!("{rows:?}\n"));
+        }
+    }
+    let own = provider_sign_in_files(home).into_iter().filter(|path| !path.as_os_str().as_encoded_bytes().starts_with(db.as_os_str().as_encoded_bytes()));
+    for path in own.chain(beside.iter().cloned()) {
+        hash.update(format!("{:?}\n", std::fs::read(path).ok().map(Sha256::digest)));
+    }
+    Some(Saved(hash.finalize().into()))
+}
+
+fn every_row(connection: &rusqlite::Connection, query: &str) -> rusqlite::Result<Vec<Vec<rusqlite::types::Value>>> {
+    let mut query = connection.prepare(query)?;
+    let columns = query.column_count();
+    query.query_map([], |row| (0..columns).map(|at| row.get(at)).collect())?.collect()
 }
 
 /// The active credential IDs, not their secrets. An unavailable database is

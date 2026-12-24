@@ -3,11 +3,13 @@
 mod cache;
 mod early;
 mod plan;
+mod sign_in_files;
 pub(crate) mod order;
 #[cfg(test)]
 mod picker_catalog;
 pub(crate) mod kept;
 pub(crate) use cache::CatalogCache;
+pub use sign_in_files::SignInFiles;
 
 use std::{
     collections::BTreeSet,
@@ -813,10 +815,6 @@ impl Engine {
             }));
         }
         Some(models)
-    }
-
-    pub fn provider_sign_in_files(&self) -> Vec<std::path::PathBuf> {
-        kept::provider_sign_in_files(&self.home)
     }
 
     /// A confirmed sign-in from OpenCode's saved provider catalog. Never starts the

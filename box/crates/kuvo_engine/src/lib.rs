@@ -119,7 +119,7 @@ pub use queue::{StoppedBy, WorkStopped, WorkStops, sending_offer};
 pub use read::Read;
 pub use queue::limit::{LimitResume, limit_reached, reset_time, resets_in, when as moment_words};
 pub use model_preferences::{ModelStar, ModelStarSource, StarSave};
-pub use models::{EngineModels, ModelSpeed, OfferedModels, SettingsModel, is_search_integration};
+pub use models::{EngineModels, ModelSpeed, OfferedModels, SettingsModel, SignInFiles, is_search_integration};
 pub use notes::NoteEdits;
 pub use opencode_server::{OpenCodeServer, Requests, SERVER_EXITED, ServerUse};
 pub use ownership::{
