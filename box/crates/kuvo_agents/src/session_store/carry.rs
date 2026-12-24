@@ -1382,10 +1382,6 @@ fn place_now(
         placed.sessions.push(session.id.clone());
         placed.save(keep)?;
         files::write_new(
-            &destination.join("session.json"),
-            &serde_json::to_vec(&FORMAT.encode(header))?,
-        )?;
-        files::write_new(
             &destination.join("agent.json"),
             &serde_json::to_vec(&agent)?,
         )?;
@@ -1407,6 +1403,12 @@ fn place_now(
                 .map(|_| ())
             })?;
         }
+        // Its header last: that's what lists it, and only a change to it wakes the session list.
+        // Listed before its messages, it stayed at the time it was made, not when it was last used.
+        files::write_new(
+            &destination.join("session.json"),
+            &serde_json::to_vec(&FORMAT.encode(header))?,
+        )?;
     }
     Ok(Placement {
         sessions: manifest
@@ -1727,5 +1729,43 @@ mod tests {
         assert!(source.read(&ids[0]).await.unwrap().is_some());
         fs::write(stage.join("sessions/ses_root/messages.json"), "[]").unwrap();
         assert!(manifest(&stage, &ids[0]).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_moved_conversation_is_listed_only_once_its_messages_are_there() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = SessionStore::new(temp.path().join("source"));
+        let target = SessionStore::new(temp.path().join("target"));
+        let roster = Roster::default();
+        let ids = vec!["ses_root".to_owned()];
+        let header = json!({"id":ids[0],"time":{"created":21,"updated":21},"location":{"directory":temp.path().join("old")}});
+        source.create(header.as_object().unwrap().clone()).await.unwrap();
+        source
+            .write_messages(&ids[0], vec![json!({"type":"user","id":"msg_1","text":"A request","time":{"created":2}})])
+            .await
+            .unwrap();
+        let stage = temp.path().join("stage");
+        files::private_folder(&stage).unwrap();
+        let (packed, _) = read(&source, &roster, &ids[0], &ids, false, Some(&stage), u64::MAX).unwrap();
+        files::write_new(&stage.join("carry.json"), &serde_json::to_vec(&packed).unwrap()).unwrap();
+        let checked = manifest(&stage, &ids[0]).unwrap();
+        let place = |keep: &str| {
+            place_now(
+                &target, &roster, &BTreeMap::new(), &checked, &stage, &temp.path().join(keep),
+                &temp.path().join("new"), &BTreeMap::new(), &BTreeSet::new(), true,
+            )
+        };
+        // Stopped at its messages: whoever lists the conversations then doesn't see it yet.
+        let (messages, aside) = (stage.join("sessions/ses_root/messages.json"), temp.path().join("aside"));
+        fs::rename(&messages, &aside).unwrap();
+        assert!(place("stopped").is_err());
+        assert!(target.listing().await.unwrap().is_empty());
+        undo_now(&target, &temp.path().join("stopped")).unwrap();
+        // Whole, it's listed at when it was last used.
+        fs::rename(&aside, &messages).unwrap();
+        place("whole").unwrap();
+        let listed = target.headers().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].fields["time"]["activity"], 2);
     }
 }

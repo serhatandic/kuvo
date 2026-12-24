@@ -30,6 +30,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo now notifies you while it’s in front too, except about the session or chat you’re looking at. The bell lists everything it did before, whatever you switch off.
 - An open Accounts tab no longer starts looking up your Codex sign-in again and again while the first look is still waiting, as when macOS asks you about the Keychain.
 - After an update or a restart, every bot is told what’s new for it. One the app was just listing could be passed over until the next start.
+- A chat or side chat moved to another computer is listed there by when it was last used, not by when it was made.
 - Picking a mode in a session changes only that session. New ones keep starting as you chose in Settings.
 - On a computer with many worktrees, a renamed, pinned, archived or deleted session no longer takes a second or more to change in the lists now and then. A worktree you’re done with leaves the list sooner after you delete its last session.
 - Cursor is now called Grok Build, with Grok’s logo, everywhere in Kuvo. It’s the same agent: your sign-in, settings, bots and conversations go on as they were, and searching for “cursor” still finds it.
