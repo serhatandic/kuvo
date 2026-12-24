@@ -139,7 +139,7 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
         }
         Some(page::AGENTS) => {
             let chosen = AgentUpdates::parse(given).ok_or_else(no)?;
-            tokio::task::spawn_blocking(move || notices::choose_agent_updates(&home, chosen)).await
+            tokio::task::spawn_blocking(move || notices::choose_agent_updates(&home, Some(chosen))).await
         }
         _ => return Err(bad("That isn't something to change.")),
     };

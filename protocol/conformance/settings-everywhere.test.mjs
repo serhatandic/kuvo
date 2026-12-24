@@ -21,6 +21,16 @@ const codex = (signedIn, version = "0.1.0") => folder => {
   write(path.join(root, "codex-version"), version);
   return { CODEX_HOME: path.join(root, ".codex"), KUVO_CODEX_ROOT: root };
 };
+/** GitHub CLI there, never signed in: it notes each time it's started. */
+const github = folder => {
+  const bin = path.join(folder, "github");
+  const windows = process.platform === "win32";
+  write(path.join(bin, windows ? "gh.cmd" : "gh"), windows
+    ? '@echo off\r\necho %* >> "%KUVO_TEST_GH_STARTED%"\r\nexit /b 1\r\n'
+    : '#!/bin/sh\necho "$@" >> "$KUVO_TEST_GH_STARTED"\nexit 1\n', { mode: 0o700 });
+  return { PATH: bin + path.delimiter + (process.env.PATH ?? ""), KUVO_TEST_GH_STARTED: path.join(bin, "started"),
+    GH_CONFIG_DIR: path.join(bin, "account"), GH_TOKEN: "", GITHUB_TOKEN: "" };
+};
 const heard = (computer, what) => {
   const file = path.join(computer.env.HOME, "codex-heard.jsonl");
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(line => line[what]).length : 0;
@@ -80,7 +90,7 @@ test("each account is on the page once, for three computers, also while one is a
   const npm = await registry("0.1.0");
   t.after(() => npm.close());
   const { computer, leases } = await bench(t, { agents: true });
-  const [a, b, c] = [await computer("Studio", undefined, codex("chatgpt")), await computer("Lab", undefined, codex("chatgpt")), await computer("Attic", undefined, codex("apiKey"))];
+  const [a, b, c] = [await computer("Studio", undefined, codex("chatgpt")), await computer("Lab", undefined, codex("chatgpt")), await computer("Attic", undefined, folder => ({ ...codex("apiKey")(folder), ...github(folder) }))];
   for (const each of [a, b, c]) each.env.KUVO_TEST_NPM_REGISTRY = npm.url;
   const studio = a.connect(await a.start().ready());
   const lab = await joins(leases, studio, b);
@@ -93,6 +103,8 @@ test("each account is on the page once, for three computers, also while one is a
   assert.ok(key && key.id !== you, "the key is an account of its own");
   assert.equal(key.value.where, "Only on Attic");
   assert.equal(button(both, "signIn@" + attic.key).accountAction.computer, attic.key, "it's signed in there from here");
+  // Attic told its accounts, GitHub's too, without starting GitHub CLI: nobody signed in to it there.
+  assert.equal(fs.existsSync(c.env.KUVO_TEST_GH_STARTED), false, "GitHub CLI was started");
   // (Lab's own page says the same.)
   await shows(lab.ask, "every-account", you, "Lab has another page.", row => row.value.where === "Not on Attic");
   assert.equal(keeps(a.home, "sk-fixture"), false, "Attic's key never comes along");

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use kuvo_agents::{
-    account_rows::{AccountRows, Refused},
+    account_rows::{AccountRows, Refused, Versions},
     feed::{Feed, FeedEvent},
     program_updates::Target,
     session_runs::SessionRuns,
@@ -124,7 +124,9 @@ pub(crate) fn register(
             let data = if passive {
                 rows.list_passive().await
             } else if query(&call.request.path, "deferVersions") == Some("1") {
-                rows.list_deferred().await
+                // (`versions=known`: for the setup's other computers, which start nothing here.)
+                let known = query(&call.request.path, "versions") == Some("known");
+                rows.list_deferred(if known { Versions::Known } else { Versions::Later }).await
             } else {
                 rows.list(fresh).await
             };
