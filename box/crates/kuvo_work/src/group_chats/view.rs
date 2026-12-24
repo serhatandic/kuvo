@@ -11,8 +11,7 @@ use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsIdStatus200Actions as Actions, GetKuvoGroupChatsIdStatus200MembersItem as Seat,
     GetKuvoGroupChatsIdStatus200Page as Page, GetKuvoGroupChatsIdStatus200PageMessagesItem as Line,
     GetKuvoGroupChatsIdStatus200Rest as Resting, GetKuvoGroupChatsIdStatus200RestReason as Reason,
-    GetKuvoGroupChatsIdStatus200Result as ResultCard, GetKuvoGroupChatsIdStatus200ResultNote as Note,
-    GetKuvoGroupChatsIdStatus200ResultNoteStatus as Saved,
+    GetKuvoGroupChatsIdStatus200Result as ResultCard,
     GetKuvoGroupChatsIdStatus200ResultTasksItem as Part, GetKuvoGroupChatsIdStatus200Wait as Waiting,
     GetKuvoGroupChatsIdStatus200WaitingKind as WaitingKind,
     GetKuvoGroupChatsStatus200ComputersItem as Computer,
@@ -468,31 +467,6 @@ fn result(
             words: part_words(group_chat, recorded, t, away(&t.assignment.member)),
         });
     }
-    let note = group_chat.outbox.iter().find_map(|d| {
-        let Effect::Note { item, result } = &d.effect else {
-            return None;
-        };
-        if *result != r.id {
-            return None;
-        }
-        let number = item.number;
-        let (status, words) = match d.status {
-            DeliveryStatus::Pending => (Saved::Pending, format!("Waiting to save to #{number}")),
-            DeliveryStatus::Accepted => (Saved::Saved, format!("Saved to #{number}")),
-            DeliveryStatus::Failed => (
-                Saved::Failed,
-                d.reason
-                    .clone()
-                    .unwrap_or_else(|| format!("Couldn’t save to #{number}")),
-            ),
-        };
-        Some(Note {
-            item: item.id.clone(),
-            number: number.into(),
-            status,
-            words,
-        })
-    });
     let mut open = vec![];
     for (i, q) in r.open.iter().enumerate() {
         let waits = waiting.iter().any(|w| matches!(w, asks::Waits::Question(of, n) if of.result.id == r.id && *n == i));
@@ -517,14 +491,12 @@ fn result(
         id: r.id.clone(),
         at: recorded.at.into(),
         leader: recorded.leader.clone(),
-        newer: group_chat.results.get(index + 1).map(|next| next.result.id.clone()),
         end: r.end,
         fallback: r.fallback,
         summary: r.summary.clone(),
         decided: serde_json::from_value(serde_json::to_value(&r.decided)?)?,
         open: serde_json::from_value(open.into())?,
         tasks,
-        note,
     })
 }
 
@@ -628,6 +600,8 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts
                 && let Some(author) = m.author.as_ref().and_then(|id| group_chat.member(id))
             {
                 format!("{} wants to add something. “{}”", author.name, m.text)
+            } else if let Some(r) = m.result_id.as_ref().and_then(|id| group_chat.recorded(id)) {
+                super::result::words(group_chat, &r.result)
             } else {
                 m.text.clone()
             },

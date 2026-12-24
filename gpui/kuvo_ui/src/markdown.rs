@@ -405,7 +405,6 @@ pub struct Markdown {
     id: ElementId,
     blocks: Arc<[Block]>,
     wrap_code: bool,
-    quiet: bool,
     selectable: Option<Selectable>,
     pictures: Option<Pictures>,
     on_link: Option<LinkClick>,
@@ -538,16 +537,6 @@ pub fn plain_items(text: &str) -> String {
     out
 }
 
-/// Markdown that reads as `text`: its punctuation escaped.
-pub fn escaped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 8);
-    for ch in text.chars() {
-        if ch.is_ascii_punctuation() { out.push('\\'); }
-        out.push(ch);
-    }
-    out
-}
-
 /// `runs` with the stretch `range` in `color` (split where it starts and ends).
 pub fn recolor(runs: Vec<TextRun>, range: Range<usize>, color: Hsla) -> Vec<TextRun> {
     let mut out = Vec::with_capacity(runs.len() + 2);
@@ -667,18 +656,12 @@ impl Markdown {
 
     /// Draw already parsed blocks (a file preview or a literal table).
     pub fn from_blocks(id: impl Into<ElementId>, blocks: impl Into<Arc<[Block]>>) -> Self {
-        Self { id: id.into(), blocks: blocks.into(), wrap_code: false, quiet: false, selectable: None, pictures: None, on_link: None, item_chip: None, inline_items: None, links_from: crate::links::Place::Conversation }
+        Self { id: id.into(), blocks: blocks.into(), wrap_code: false, selectable: None, pictures: None, on_link: None, item_chip: None, inline_items: None, links_from: crate::links::Place::Conversation }
     }
 
     /// Wrap long code lines in narrow document previews; chat keeps its scrolling code cards.
     pub fn wrap_code(mut self) -> Self {
         self.wrap_code = true;
-        self
-    }
-
-    /// Small and muted: it says more about the words above it.
-    pub fn quiet(mut self) -> Self {
-        self.quiet = true;
         self
     }
 
@@ -729,11 +712,9 @@ impl RenderOnce for Markdown {
         let colors = cx.theme().colors.clone();
         let mut path = Vec::new();
         let draw = Draw { id: &self.id, wrap_code: self.wrap_code, c: &colors, sel: self.selectable.as_ref(), pictures: self.pictures.as_ref(), on_link: self.on_link.as_ref(), item_chip: self.item_chip.as_ref(), inline_items: self.inline_items.as_ref(), links_from: self.links_from, cx };
-        let (level, color) = if self.quiet { (TextLevel::Quoted, colors.text_muted) } else { (TextLevel::Normal, colors.text) };
-        blocks(&draw, &mut path, &self.blocks, level)
+        blocks(&draw, &mut path, &self.blocks, TextLevel::Normal)
             .text_role(TextRole::Reading)
-            .when(self.quiet, |text| text.text_ui(TypeSize::Small))
-            .text_color(color)
+            .text_color(colors.text)
     }
 }
 

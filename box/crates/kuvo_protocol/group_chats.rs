@@ -81,9 +81,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let page = json!({"object":{"after":"number","through":"number","more":"bool","messages":{"list":message}}});
 
     // Host result writer freezes the leader's validated findings. Every result
-    // stays, oldest first; `newer` is the one after it. `fallback` marks what
-    // older versions wrote by themselves. Task dispatcher and queue outbox
-    // supply live statuses.
+    // stays, oldest first. `fallback` marks what older versions wrote by
+    // themselves. The task dispatcher supplies live statuses. A result's message
+    // says it in words: its conclusion, what happens now and what's yours to say.
     let citations = json!({"object":{"messages":{"list":"number"},"evidence":{"list":"string"}}});
     let decision = json!({"object":{
         "point":"string","text":"string","why":"string","recommendation":"bool","cites":citations
@@ -101,12 +101,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "words":"string"
     }});
     let result = json!({"object":{
-        "id":"string","at":"number","leader":"string","newer?":"string",
+        "id":"string","at":"number","leader":"string",
         "end":end,"fallback":"bool","summary":"string",
-        "decided":{"list":decision},"open":{"list":open},"tasks":{"list":task},
-        "note?":{"object":{
-            "item":"string","number":"number","status":choices(&["pending","saved","failed"]),"words":"string"
-        }}
+        "decided":{"list":decision},"open":{"list":open},"tasks":{"list":task}
     }});
     // The serving computer tracks pending delivery. The host alone confirms
     // acceptance with a revision and the sequence of any published message.

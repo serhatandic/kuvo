@@ -26,7 +26,7 @@ const HOUR: f64 = 60. * MINUTE;
 
 const AT_WORK: [(&str, f64, &str); 5] = [
     ("Cart: keep it when a card is declined", 12., "claude-code"), ("Search: match singular and plural", 31., "codex-cli"),
-    ("Invoices: one total in every currency", 48., "claude-code"), ("Installer: ask before it closes the app", 60., "claude-code"),
+    ("Invoices: a number for each year", 48., "claude-code"), ("Installer: ask before it closes the app", 60., "claude-code"),
     ("Shop: load the pictures as you scroll", 65., "codex-cli"),
 ];
 

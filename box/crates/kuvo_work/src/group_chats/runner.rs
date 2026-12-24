@@ -782,6 +782,26 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_result_reads_as_the_leaders_message() {
+        let said = |chat: &GroupChat| result::words(chat, chat.result().unwrap());
+        let mut s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.act("group_chat_finish",json!({"summary":"**No database.** The faults have small fixes.","next":"I fix the first one today. ",
+            "decided":[{"point":"p","text":"No database before the release.","why":"Nothing needs one.","cites":{}}],
+            "open":[{"point":"q","question":"Should I time saving first? I'd say yes.","forYou":true,"cites":{}}]})).await;
+        assert_eq!(said(&s.group_chat()), "**No database.** The faults have small fixes.\n\n**What happens now:** I fix the first one today.\n\n**Your call:** Should I time saving first? I'd say yes.");
+
+        // A leader that left out what happens now still says who does what, and what's open.
+        let mut s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        let builder = s.group_chat().members.iter().find(|m| matches!(&m.admission.member, Some(MemberId::Session(_)))).unwrap().name.clone();
+        s.act("group_chat_finish",json!({"summary":"Titles first.","decided":[],
+            "open":[{"point":"p","question":"Is it fast?","missing":"a measurement","cites":{}},{"point":"q","question":"Phones too?","cites":{}}],
+            "assignments":[{"member":{"session":"builder"},"task":"Build it."}]})).await;
+        assert_eq!(said(&s.group_chat()), format!("Titles first.\n\n**What happens now:** {builder}: Build it.\n\n**Still open:**\n\n- Is it fast? Missing: a measurement.\n- Phones too?"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_expert_moves_and_only_the_new_owner_can_answer_the_next_grant() {
         let mut s = Script::new();
         s.open(json!([{"session":"builder"}])).await;

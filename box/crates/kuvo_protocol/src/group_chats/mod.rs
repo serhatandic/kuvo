@@ -280,6 +280,8 @@ pub struct GroupChatResult {
     pub end: EndKind,
     pub fallback: bool,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
     pub decided: Vec<Decision>,
     pub open: Vec<OpenPoint>,
     pub assignments: Vec<Assignment>,

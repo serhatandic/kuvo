@@ -661,7 +661,8 @@ agent's `settings_read` and `settings_change` of the page `app`.
   `group_chats.created` too. The detail route still accepts
   any saved group chat link. Use the detail revision for actions.
   Every group chat takes messages, also at rest. `results` lists each result, oldest first, and
-  `result` is the latest one. `rest` says why nothing goes on.
+  `result` is the latest one. In `page`, a result is its leader's message (`kind` `result`): its
+  `text` holds the conclusion, what happens now, what's still open and what's the person's call. `rest` says why nothing goes on.
   `asks` is what the chat asks the person, in the shape of a conversation’s asks: the questions its
   results leave to them (`question:<result>:<n>`), then who does what (`split:<result>`).
   `POST kuvo/group_chats/:id/answer` answers one, from any computer. A question’s answer is also a

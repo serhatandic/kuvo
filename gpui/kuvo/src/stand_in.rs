@@ -2520,6 +2520,14 @@ impl StandIn {
         }
     }
 
+    /// A result that leaves a lot, by a leader that didn't keep it short.
+    pub fn long_group_chat_result(&self) {
+        self.rested_group_chat(0);
+        let mut state = self.state();
+        let said = state.live_group_chat.as_mut().and_then(|detail| detail["page"]["messages"].as_array_mut()?.last_mut()).unwrap();
+        said["text"] = "**Search works without Wi-Fi for titles and tags first, and for what’s inside files as a second step.** Titles and tags are already saved on every computer, so nothing new has to be kept. The inside of files needs an index of its own, which Neon expects to take about 40 MB for 10,000 files. We looked at keeping everything on the server and dropped it, as it fails exactly when you need it.\n\n**What happens now:**\n\n- Neon: Build the local index for titles and tags\n- Mira: Write what search says while you’re offline\n- Argon: Measure the index of what’s inside files on a slow laptop\n\n**Still open:** Does it hold up with 100,000 files? Missing: a measurement.\n\n**Your call:**\n\n- How long is a file kept? Two weeks covers a holiday and stays small.\n- May it use the disk of a computer that’s nearly full? I’d say no.".into();
+    }
+
     /// The same chat at rest after its result: what it leaves to the person is asked, then
     /// (`answered` 1) who does what, and with both answered (2) the work is under way.
     pub fn rested_group_chat(&self, answered: usize) {
@@ -2533,23 +2541,12 @@ impl StandIn {
         let mut result = fixture["result"].clone();
         result["leader"] = "bot_mira".into();
         result["summary"] = "Search works without Wi-Fi for titles and tags first. What’s inside files follows.".into();
-        result["decided"][0]["text"] = "1. Titles\n2. Tags\n3. The last 50 files you opened".into();
-        result["decided"][0]["why"] = "All three are already saved on this computer.".into();
-        result["open"][0]["question"] = "How long is a file kept?".into();
-        result["open"][0]["positions"] = json!(["Mira: Two weeks", "Neon: Until the disk is nearly full"]);
-        let mut settled = result["open"][0].clone();
-        settled["id"] = "open_1".into();
-        settled["question"] = "Does it hold up with 100,000 files?".into();
-        settled["positions"] = json!(["Neon measures it tomorrow."]);
-        settled.as_object_mut().unwrap().remove("forYou");
-        result["open"].as_array_mut().unwrap().push(settled);
         result["tasks"][0]["task"] = "Build the local index".into();
         let mut words = result["tasks"][0].clone();
         words["id"] = "task_words".into();
         words["member"] = json!({"bot":"bot_mira"});
         words["task"] = "Write what search says offline".into();
         result["tasks"].as_array_mut().unwrap().push(words);
-        result["note"] = json!({"item":"item_search","number":418,"status":"saved","words":"Saved to #418"});
         let mut asks = fixture["asks"].clone();
         for ask in asks.as_array_mut().unwrap() {
             ask["shown"]["from"] = json!({"name":"Mira","bot":"bot_mira"});
@@ -2571,11 +2568,10 @@ impl StandIn {
             {"key":"task_words","title":"Mira","style":"line","now":"Write what search says offline","editable":false,"bot":"bot_mira"}
         ]);
         let mut said = detail["page"]["messages"].as_array().unwrap().clone();
-        said.push(json!({"sequence":4,"at":126,"timeWords":"2m","kind":"result","text":result["summary"],"resultId":"result_search"}));
+        let words = "**Titles and tags first.** Both are already on this computer, so search answers without Wi-Fi from the first day. What’s inside files follows.\n\n**What happens now:** Neon builds the local index, and I write what search says while you’re offline.\n\n**Your call:** How long is a file kept? I’d say two weeks: that covers a holiday, and it stays small.";
+        said.push(json!({"sequence":4,"at":126,"timeWords":"2m","kind":"result","author":{"bot":"bot_mira"},"text":words,"resultId":"result_search"}));
         if answered > 0 {
             let answer = "Two weeks";
-            result["open"][0].as_object_mut().unwrap().remove("forYou");
-            result["open"][0]["answer"] = json!({"text":answer,"by":"You","at":127,"timeWords":"now"});
             said.push(json!({"sequence":5,"at":127,"timeWords":"now","kind":"user","text":answer,"answers":"How long is a file kept?"}));
         }
         if answered > 1 {

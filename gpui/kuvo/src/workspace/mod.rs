@@ -633,7 +633,6 @@ impl Workspace {
                         }
                     }
                 }
-                Go::BotItem(id) => this.open_queue_reference(id, window, cx),
                 Go::BotChat { bot, session, draft } => this.open_bot_chat(bot, session, draft.as_deref(), window, cx),
                 Go::BotFile { bot, session, path } => {
                     this.panel_shown_later.insert(session.clone(), (Kind::File(path.clone()), None));

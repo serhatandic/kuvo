@@ -71,7 +71,6 @@ pub(super) struct Chat {
     last_result: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
-impl EventEmitter<Event> for Chat {}
 impl Focusable for Chat {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.focus_handle(cx)
@@ -624,7 +623,6 @@ impl Render for Chat {
                 None => LoadingLabel::new("group-chat-loading", "Loading group chat…").fill().into_any_element(),
             };
         };
-        let compact = window.viewport_size().width < kuvo_ui::theme::scaled(px(1080.)) || kuvo_ui::theme::TextSize::of(cx).scale() > 1.;
         let main = col().size_full().debug_selector(|| "group-chat-page".into()).on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, window, cx| {
             dock::tab(&v.composer, std::slice::from_ref(&v.asks), event, window, cx);
         }));
@@ -653,7 +651,7 @@ impl Render for Chat {
                 .child(self.data.read(cx).status(&d, cx))
                 .into_any_element()
         } else {
-            self.transcript(compact, cx)
+            self.transcript(cx)
         };
         self.beside.keep(std::slice::from_ref(&self.asks), &self.composer, window, cx);
         let mut over = self.notices(&d, cx);
