@@ -677,12 +677,13 @@ impl LineLock {
     }
 }
 
-/// This process's place in line for one lock path.
+/// This process's place in line for one lock path. On its own (with no file), for what only one
+/// program changes.
 #[derive(Debug)]
-struct Turn(std::sync::Arc<Line>);
+pub struct Turn(std::sync::Arc<Line>);
 
 /// How long a writer waits for its turn behind this process's own: far longer than any hold.
-const LINE_LIMIT: Duration = Duration::from_secs(120);
+pub const LINE_LIMIT: Duration = Duration::from_secs(120);
 
 /// The tickets given out for one lock path in this process, the one whose turn it is, and the
 /// ones given up while waiting (skipped when their turn comes).
@@ -725,7 +726,7 @@ impl Turn {
             .clone())
     }
 
-    fn take(path: &Path, limit: Duration) -> io::Result<Self> {
+    pub fn take(path: &Path, limit: Duration) -> io::Result<Self> {
         let line = Self::line(path)?;
         let mut tickets = line.tickets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let busy = || io::Error::new(io::ErrorKind::WouldBlock, "another writer in this program holds the lock");
