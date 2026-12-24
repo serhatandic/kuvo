@@ -8,7 +8,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use kuvo_os::power::Sleep;
 use serde_json::Value;
 
-use crate::{Engine, conversation::turn_words, logs, models::{ModelRef, Names}, queue::HeldBy, transcript::TranscriptError};
+use crate::{Engine, conversation::turn_words, logs, models::{ModelRef, Names}, queue::{HeldBy, LastStop}, transcript::TranscriptError};
 
 /// The rows read for it: the last turn, and those before it back to one that didn't finish.
 const ROWS: u32 = 120;
@@ -27,10 +27,9 @@ struct Facts<'a> {
     /// A turn is under way (never the asker's own, which says nothing).
     running: bool,
     asks: usize,
-    /// Its queue as the app shows it, who holds it, and when it was last stopped.
+    /// Its queue as the app shows it, and when and by whom it was last stopped.
     queue: Value,
-    held_by: Option<HeldBy>,
-    stopped: Option<u64>,
+    stopped: Option<LastStop>,
     sleeps: Vec<Sleep>,
     log: Vec<String>,
     now: u64,
@@ -160,13 +159,13 @@ impl Facts<'_> {
         }
         if end["outcome"] == "interrupted" {
             let at = made(end).unwrap_or_default();
-            let theirs = self.stopped.is_some_and(|stopped| stopped.abs_diff(at) <= NEAR);
+            let by = self.stopped.filter(|stop| stop.at.abs_diff(at) <= NEAR).map(|stop| stop.by);
             return match end["reason"].as_str() {
                 Some("restart") => ("Kuvo or this computer restarted while it ran. It didn't fail by itself.".into(), Some(AGAIN.into())),
                 Some("agent-exit") => ("its agent's program quit while it ran. Why isn't recorded.".into(), Some(format!("{AGAIN} If it quits again, look for an update of the agent in Settings › Updates."))),
-                _ if turn.latest && self.held_by == Some(HeldBy::Lead) => ("the agent that started this session stopped it.".into(), Some(AGAIN.into())),
-                _ if turn.latest && self.held_by == Some(HeldBy::Person) => ("the user stopped it.".into(), Some(AGAIN.into())),
-                _ if theirs => ("it was stopped on purpose, by the user or by the agent that started it.".into(), Some(AGAIN.into())),
+                _ if by == Some(HeldBy::Lead) => ("the agent that started this session stopped it.".into(), Some(AGAIN.into())),
+                _ if by == Some(HeldBy::Person) => ("the user stopped it.".into(), Some(AGAIN.into())),
+                _ if by.is_some() => ("it was stopped on purpose, by the user or by the agent that started it.".into(), Some(AGAIN.into())),
                 _ => ("it was stopped, not by an error. Who stopped it isn't recorded.".into(), Some(AGAIN.into())),
             };
         }
@@ -248,8 +247,7 @@ impl Engine {
         let facts = Facts {
             title, rows, earlier, running, asks,
             queue: queue.shown(&self.home),
-            held_by: queue.held_by(),
-            stopped: queue.stopped_at(),
+            stopped: queue.last_stop(),
             sleeps: kuvo_os::power::sleeps(),
             log,
             now: crate::disk::now(),
@@ -281,7 +279,7 @@ mod tests {
     }
 
     fn facts(rows: Vec<Value>) -> Facts<'static> {
-        Facts { title: "Fix login", rows, earlier: false, running: false, asks: 0, queue: json!({ "paused": false }), held_by: None, stopped: None,
+        Facts { title: "Fix login", rows, earlier: false, running: false, asks: 0, queue: json!({ "paused": false }), stopped: None,
             sleeps: vec![], log: vec![], now: AT + 5 * MINUTE, zone: TimeZone::UTC }
     }
 
@@ -296,14 +294,15 @@ mod tests {
         let said = told(&restart);
         assert!(said.starts_with("The last turn of “Fix login” that ended did so at 06:10, before it was finished:\n- What ran: OpenCode with KIMI-K3. Its last step: Ran curl"), "{said}");
         assert!(said.contains("restarted while it ran") && !said.contains("abc.def-secret"), "{said}");
-        // Its queue says who held it, whoever that was.
+        // Its queue says whose stop it was, where that's known.
         restart.rows = turn(interrupted(json!({})), AT - MINUTE);
-        for (held, words) in [(Some(HeldBy::Person), "the user stopped it"), (Some(HeldBy::Lead), "the agent that started this session stopped it"), (None, "Who stopped it isn't recorded")] {
-            restart.held_by = held;
+        assert!(told(&restart).contains("Who stopped it isn't recorded"));
+        for (by, words) in [(HeldBy::Person, "the user stopped it"), (HeldBy::Lead, "the agent that started this session stopped it"), (HeldBy::Unknown, "by the user or by the agent that started it")] {
+            restart.stopped = Some(LastStop { at: AT - 100, by });
             assert!(told(&restart).contains(words), "{}", told(&restart));
         }
-        restart.stopped = Some(AT - 100);
-        assert!(told(&restart).contains("by the user or by the agent that started it"));
+        restart.stopped = Some(LastStop { at: AT + 10 * MINUTE, by: HeldBy::Person });
+        assert!(told(&restart).contains("Who stopped it isn't recorded"), "That was another stop.");
         // An error in the app's words, with what it was and what helps.
         let signed_out = told(&facts(turn(json!({ "outcome": "failed", "error": { "type": "signin", "message": "Codex isn’t signed in on Studio." } }), AT - MINUTE)));
         assert!(signed_out.contains("The app says: “Codex isn’t signed in on Studio.”\n- What helps: the user signs in again in Settings › Accounts"), "{signed_out}");
@@ -334,7 +333,6 @@ mod tests {
         assert!(told(&done).contains("finished normally: nothing stopped it.\nNone before it failed"), "{}", told(&done));
         let mut both = facts(turn(json!({ "outcome": "interrupted", "reason": "restart" }), AT - MINUTE));
         both.rows.push(json!({ "type": "idle", "outcome": "succeeded", "time": { "created": AT + MINUTE } }));
-        both.held_by = Some(HeldBy::Person);
         let said = told(&both);
         assert!(said.contains("finished normally") && said.contains("The last one that didn't finish ended at 06:10:") && said.contains("restarted"), "{said}");
         assert!(!said.contains("What helps"), "It went on since: {said}");

@@ -109,6 +109,10 @@ pub(crate) struct Queue {
     /// a turn ended at by then, heard of only afterwards, isn't one it waits at.
     #[serde(skip_serializing_if = "Option::is_none")]
     stopped: Option<u64>,
+    /// Whose stop that was. It counts only while its `at` is `stopped`'s: an older version writes
+    /// that alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopped_by: Option<LastStop>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     inbox_moved: Vec<String>,
     /// Tries Kuvo made by itself (at a reset, or a limit's `checkAt`) since the person last sent,
@@ -124,6 +128,12 @@ pub(crate) struct Queue {
     handoffs: handoff::Handoffs,
     #[serde(flatten)]
     unknown: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct LastStop {
+    pub(crate) at: u64,
+    pub(crate) by: HeldBy,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -835,10 +845,11 @@ impl Queue {
         self.held_by.is_some()
     }
 
-    pub(crate) fn held_by(&self) -> Option<HeldBy> { self.held_by }
-
-    /// When it was last stopped, by the person or its lead.
-    pub(crate) fn stopped_at(&self) -> Option<u64> { self.stopped }
+    /// When it was last stopped, and whose stop it was (`Unknown`: that isn't recorded).
+    pub(crate) fn last_stop(&self) -> Option<LastStop> {
+        let at = self.stopped?;
+        Some(self.stopped_by.filter(|stop| stop.at == at).unwrap_or(LastStop { at, by: HeldBy::Unknown }))
+    }
 
     pub(crate) fn letter_wait_reason(&self, home: &Path) -> String {
         let returns = "Its answer, if it writes one, comes to you as a message.";
@@ -1138,7 +1149,13 @@ impl Queue {
             self.hold_for_person();
         }
         self.cancel_send_now();
-        self.stopped = Some(disk::now());
+        self.note_stop(how);
+    }
+
+    fn note_stop(&mut self, how: Hold) {
+        let at = disk::now();
+        self.stopped = Some(at);
+        self.stopped_by = Some(LastStop { at, by: if how == Hold::LeadStop { HeldBy::Lead } else { HeldBy::Person } });
     }
 
     /// The person's to let go from here, whatever held it before: a limit's reset or another model
@@ -1674,7 +1691,7 @@ async fn hold_admitted(
         }
         .map_err(queue_failed)?;
         // (A turn the interrupt found ended had ended by itself before now, at a limit perhaps.)
-        engine.queues.put(session, |queue| queue.stopped = Some(disk::now())).await.map_err(save_failed)?;
+        engine.queues.put(session, |queue| queue.note_stop(how)).await.map_err(save_failed)?;
     }
     Ok(queue.shown(&engine.home))
 }

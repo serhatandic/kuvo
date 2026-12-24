@@ -1088,6 +1088,55 @@ async fn rail_counts_bot_started_opencode_go_turns_from_another_computer() {
     assert_eq!(order, ["opencode#abcdefabcdefabcd", "claude#abcdefabcdefabcd", "codex#abcdefabcdefabcd"]);
 }
 
+#[tokio::test]
+async fn one_of_several_accounts_is_counted_by_its_row_and_a_computer_out_of_reach_is_named() {
+    use crate::usage::{insight_mail::Scope, limits, readings::{Source, Window}, settings, used_words};
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let settings = settings::Service::new(home.path().into(), setup.handle());
+    let limits = limits::Service::new(home.path().into(), settings.clone(), Default::default(), "Studio".into(), "studio".into());
+    // (The index was made before this computer had its key: its calls go by another name.)
+    let insights = Service::new(home.path().into(), "Studio".into(), "studio".into(), "local").with_history(settings, limits.clone());
+    insights.peer_roster(Scope {
+        setup: Some("setup".into()), own: Some("studio".into()),
+        peers: BTreeMap::from([("mini".into(), "Mini".into())]), ..Default::default()
+    }).unwrap();
+    let now = kuvo_store::now_ms();
+    for (provider, identity, label) in [("claude-code", "aaaaaaaaaaaaaaaa", None), ("claude-code@work", "bbbbbbbbbbbbbbbb", Some("Work"))] {
+        let account = limits::Account {
+            provider: provider.into(), service: serde_json::from_value(json!("claude")).unwrap(), account: Some(provider.into()),
+            identity: Some(identity.into()), sign_in: provider.into(), label: label.map(str::to_owned), login: None, notice_card: None,
+        };
+        limits.observe(account, vec![Window {
+            id: "weekly".into(), used: 0.2, minutes: Some(10080), resets_at: Some((now + 7 * DAY) as u64), read: now as u64,
+            source: Source::Usage, model: None, name: None, amount: None,
+        }], now as u64).unwrap();
+    }
+    let db = insights.open().unwrap();
+    let mut seq = 0;
+    for (at, (provider, input)) in [("claude-code", 100), ("claude-code@work", 30), ("claude-code@work", 5)].into_iter().enumerate() {
+        save_event(&db, &mut seq, now, json!({
+            "key":format!("event-{at}"),"session":format!("ses_{at}"),"computer":insights.alias(),"provider":"claude",
+            "account":format!("{}/{provider}", insights.alias()),"at":now - 1000,"human":false
+        }), None, Some(input), Some(input), Some(input), None, None, None).unwrap();
+    }
+    drop(db);
+    let accounts = limits.accounts_named();
+    let used = |params: &[(&str, &str)]| {
+        let mut params: BTreeMap<String, String> = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
+        params.insert("period".into(), "7".into());
+        insights.summary(params).unwrap()["data"].clone()
+    };
+    assert_eq!(used(&[])["totals"]["tokens"], 135);
+    let used_words::Whose::Account { id, .. } = used_words::whose("work", &accounts, &Value::Null) else { panic!("{accounts:?}") };
+    let work = used(&[("account", &id)]);
+    assert_eq!((&work["state"], &work["totals"]["tokens"]), (&json!("ready"), &json!(35)), "{work}");
+    let other = accounts.iter().find(|account| account.id != id).unwrap();
+    assert_eq!(used(&[("account", &other.id)])["totals"]["tokens"], 100);
+    assert_eq!(work["behindComputers"], json!([{ "id": "mini", "name": "Mini" }]));
+}
+
 /// Two real indexes and the actual multipart mail codec. The clock stands in for
 /// a minute of calls in one long conversation, one completed call each second.
 #[test]

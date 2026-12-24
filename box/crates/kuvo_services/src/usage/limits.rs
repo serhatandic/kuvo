@@ -1047,6 +1047,15 @@ impl Service {
         rows.as_array().is_some_and(|rows| !rows.is_empty())
             .then(|| super::plan_tool_words::describe(&self.name, &rows, now, zone))
     }
+    /// What Insights may have counted the usage of the account with this row's id under.
+    pub(super) fn counted_as(&self, account: &str) -> BTreeSet<String> {
+        let answer = self.answer(now());
+        let joined = self.joined.lock().expect("joined sign-ins").clone().unwrap_or_default();
+        answer["data"]["rows"].as_array().into_iter().flatten()
+            .map(|row| project::counted_as(row, &joined))
+            .find(|ids| ids.contains(account))
+            .unwrap_or_else(|| BTreeSet::from([account.to_owned()]))
+    }
     /// Every account Usage reads, as an agent may name it.
     pub fn accounts_named(&self) -> Vec<super::used_words::Account> {
         super::used_words::accounts(&self.answer(now())["data"]["rows"])

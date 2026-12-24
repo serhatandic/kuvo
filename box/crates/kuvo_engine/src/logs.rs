@@ -35,7 +35,8 @@ pub fn tail(run: &Path, name: &str, bytes: u64) -> io::Result<Option<(String, bo
 /// `text` as it may be handed on: no key, token or password, no name of the person's own folder.
 pub fn clean(text: &str) -> String {
     static FOLDER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?:/Users|/home)/[^/\s"']+|(?i:[a-z]:\\+Users\\+)[^\\\s"']+"#).expect("a home folder's pattern")
+        // (A Windows name can hold spaces: it ends where its folder does.)
+        Regex::new(r#"(?i:[a-z]:[\\/]+Users[\\/]+)[^\\/\r\n"']+|(?:/Users|/home)/[^/\s"']+"#).expect("a home folder's pattern")
     });
     static SESSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bses_[A-Za-z0-9]+").expect("an address's pattern"));
     let text = FOLDER.replace_all(text, "~");
@@ -93,7 +94,7 @@ mod tests {
              ses_mine: Authorization: Bearer {} password: \"{}\"\n",
             secrets[0], secrets[4], secrets[1], secrets[3], secrets[2],
         )).unwrap();
-        std::fs::write(run.path().join("keeper.log"), "Started 0.8.0 for C:\\Users\\Ada\\kuvo\n").unwrap();
+        std::fs::write(run.path().join("keeper.log"), "Started 0.8.0 for C:\\Users\\Ada Lovelace\\kuvo\n").unwrap();
         let about = about(run.path(), "ses_mine", 5);
         assert_eq!(about.len(), 3, "{about:?}");
         assert!(about[0].starts_with("Kuvo could not start coding-agent session ses_…: "), "{about:?}");
@@ -103,7 +104,7 @@ mod tests {
         assert_eq!(latest(run.path(), 1).len(), 1);
         for line in about.iter().chain(&all) {
             for secret in secrets { assert!(!line.contains(secret), "{line}"); }
-            assert!(!line.to_lowercase().contains("ada"), "{line}");
+            assert!(!line.to_lowercase().contains("ada") && !line.contains("Lovelace"), "{line}");
         }
     }
 

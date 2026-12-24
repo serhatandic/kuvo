@@ -26,7 +26,7 @@ pub(super) fn asked(args: &Map<String, Value>) -> bool {
 }
 
 impl Work {
-    async fn summary(&self, days: u64, zone: &str, narrowed: Option<(&str, &str)>) -> Result<Value, String> {
+    async fn summary(&self, days: u64, zone: &str, narrowed: Option<(&str, &str)>, most: usize) -> Result<Value, String> {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("period", &days.to_string())
             .append_pair("zone", zone)
@@ -39,8 +39,9 @@ impl Work {
                 Err(refusal) => return Err(words_of(refusal).await),
             };
             looks += 1;
-            let old = read["asOf"].as_u64().is_some_and(|at| kuvo_store::now_ms_u64().saturating_sub(at) > OLD);
-            if looks >= LOOKS || !(old || read["state"] == "loading") { return Ok(read); }
+            // (Without `countedAt` its first count is still under way.)
+            let old = read["asOf"].as_u64().is_some_and(|at| read["countedAt"].is_null() || kuvo_store::now_ms_u64().saturating_sub(at) > OLD);
+            if looks >= most || !(old || read["state"] == "loading") { return Ok(read); }
             kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::UsageAnswerSettle, LOOK).await;
         }
     }
@@ -78,7 +79,7 @@ impl Work {
                 readable.contains(id)
             }
         };
-        let words = |about: Option<String>, session: bool, summary: &Value, accounts: &[(String, Value)]| {
+        let words = |about: Option<String>, session: bool, summary: &Value, accounts: &[(String, Option<Value>)]| {
             let asked = Asked {
                 days: days as u16, about: about.as_deref(), session, now: kuvo_store::now_ms_u64(),
                 zone: TimeZone::get(&zone).unwrap_or_else(|_| TimeZone::system()),
@@ -103,7 +104,7 @@ impl Work {
             let bot = if bot && !session_id(wanted) { self.bot_counted(days, &zone, &id, &name).await } else { None };
             let narrowed = bot.as_deref().map_or(("session", id.as_str()), |bot| ("bot", bot));
             let about = if bot.is_some() { format!("{name} and its sessions") } else { format!("“{name}”") };
-            return match self.summary(days, &zone, Some(narrowed)).await {
+            return match self.summary(days, &zone, Some(narrowed), LOOKS).await {
                 Ok(summary) => said(format!("{}\n\n{NO_SHARE}", words(Some(about), bot.is_none(), &summary, &[]))),
                 Err(why) => refused(why),
             };
@@ -120,7 +121,7 @@ impl Work {
             let mut whose = used_words::whose(wanted, &accounts, &Value::Null);
             if whose == Whose::Nobody {
                 // (A provider without limits is known by what was used on it.)
-                whose = match self.summary(90, &zone, None).await {
+                whose = match self.summary(90, &zone, None, LOOKS).await {
                     Ok(summary) => used_words::whose(wanted, &accounts, &list(&summary, "providers")),
                     Err(why) => return refused(why),
                 };
@@ -132,7 +133,7 @@ impl Work {
                 Whose::Nobody => return refused(format!("No account or agent is called {wanted}, and nothing was used on one in the last 90 days. plan_limits without arguments lists the accounts.")),
             }
         }
-        let summary = match self.summary(days, &zone, narrowed.as_ref().map(|(kind, id)| (*kind, id.as_str()))).await {
+        let summary = match self.summary(days, &zone, narrowed.as_ref().map(|(kind, id)| (*kind, id.as_str())), LOOKS).await {
             Ok(summary) => summary,
             Err(why) => return refused(why),
         };
@@ -140,32 +141,39 @@ impl Work {
         if let Some(("provider", id)) = &narrowed {
             let used = providers.as_array().into_iter().flatten().find(|row| row["id"] == **id).and_then(|row| row["name"].as_str());
             about = Some(used.map(str::to_owned).or_else(|| {
-                let title = &accounts.iter().find(|account| account.provider == *id)?.title;
+                let title = &accounts.iter().find(|account| account.providers.contains(id))?.title;
                 Some(title.split(" · ").next().unwrap_or(title).to_owned())
             }).unwrap_or_else(|| id.clone()));
         }
         // An agent on several accounts: what each used, as the page has it narrowed to one.
-        let mut by_account = Vec::new();
+        let mut several: Vec<&used_words::Account> = Vec::new();
         if !matches!(narrowed, Some(("account", _))) {
             for row in providers.as_array().into_iter().flatten() {
-                let its: Vec<_> = accounts.iter().filter(|account| row["id"] == *account.provider).collect();
+                let its: Vec<_> = accounts.iter().filter(|account| account.providers.iter().any(|provider| row["id"] == **provider)).collect();
                 if its.len() < 2 { continue; }
                 for account in its {
-                    match self.summary(days, &zone, Some(("account", &account.id))).await {
-                        Ok(summary) if summary["state"] == "ready" => by_account.push((account.title.clone(), summary["totals"].clone())),
-                        Ok(_) => {}
-                        Err(why) => return refused(why),
-                    }
+                    if !several.iter().any(|each| each.id == account.id) { several.push(account); }
                 }
+            }
+        }
+        // (Read together, once each: what the first count hasn't reached is said as that.)
+        let read = futures_util::future::join_all(several.iter().map(|account| self.summary(days, &zone, Some(("account", &account.id)), 1))).await;
+        let mut by_account = Vec::new();
+        for (account, read) in several.iter().zip(read) {
+            let read = match read { Ok(read) => read, Err(why) => return refused(why) };
+            match read["state"].as_str() {
+                Some("ready") => by_account.push((account.title.clone(), Some(read["totals"].clone()))),
+                Some("empty") => {}
+                _ => by_account.push((account.title.clone(), None)),
             }
         }
         let mut told = words(about, false, &summary, &by_account);
         if let (Some((kind, id)), Some(limits)) = (narrowed, limits) {
-            let ids: Vec<String> = accounts.iter().filter(|account| if kind == "account" { account.id == id } else { account.provider == id }).map(|account| account.id.clone()).collect();
+            let ids: Vec<String> = accounts.iter().filter(|account| if kind == "account" { account.id == id } else { account.providers.contains(&id) }).map(|account| account.id.clone()).collect();
             let zone = zone.clone();
             match tokio::task::spawn_blocking(move || limits.describe_these(Some(&zone), &ids)).await {
                 Ok(Some(limits)) => told.push_str(&format!("\n\n{limits}\n\n{NO_SHARE}")),
-                Ok(None) => told.push_str("\n\nKuvo reads no plan limits for it."),
+                Ok(None) => told.push_str("\n\nKuvo reads no plan limits for this agent or account, so how much is left isn't known."),
                 Err(error) => return refused(error.to_string()),
             }
         } else {
@@ -177,11 +185,12 @@ impl Work {
     /// The bot the summary counts the conversation `session`, called `name`, under.
     async fn bot_counted(&self, days: u64, zone: &str, session: &str, name: &str) -> Option<String> {
         if let Some(bot) = self.bot_of_conversation(session) { return Some(bot.id); }
-        let summary = self.summary(days, zone, None).await.ok()?;
+        let summary = self.summary(days, zone, None, 1).await.ok()?;
         let bots = list(&summary, "bots");
-        bots.as_array()?.iter().find(|row| {
-            row["kind"] == "bot" && (row["name"] == name || row["sessions"].as_array().is_some_and(|own| own.iter().any(|each| each["id"] == session)))
-        })?["id"].as_str().map(str::to_owned)
+        let bots: Vec<&Value> = bots.as_array()?.iter().filter(|row| row["kind"] == "bot").collect();
+        // (By its own conversation first: one that's gone may have had the same name.)
+        bots.iter().find(|row| row["sessions"].as_array().is_some_and(|own| own.iter().any(|each| each["id"] == session)))
+            .or_else(|| bots.iter().find(|row| row["name"] == name))?["id"].as_str().map(str::to_owned)
     }
 }
 

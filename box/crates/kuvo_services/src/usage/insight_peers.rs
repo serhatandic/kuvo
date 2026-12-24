@@ -273,6 +273,25 @@ impl Service {
         });
         Ok(pending)
     }
+    /// The person's other computers whose latest usage may be missing, though earlier usage came: out
+    /// of reach now, or silent for an hour. `at`: up to when it's here, unset where none came.
+    pub(super) fn behind_computers(&self, db: &Connection, scope: &Scope, selected: &[String], now: i64) -> Result<Vec<Value>> {
+        let mut behind = vec![];
+        for (id, name) in scope.peers.iter().filter(|(id, _)| selected.contains(id)) {
+            let at = self.peer_scan(db, id)?.and_then(|scan| scan["scanned"].as_i64());
+            let connected = scope.connected.contains(id);
+            // (Connected and nothing came yet: `pending_computers`.)
+            if connected && at.is_none_or(|at| at > now - 60 * 60 * 1000) {
+                continue;
+            }
+            let mut row = json!({"id":id,"name":name});
+            if let Some(at) = at {
+                row["at"] = json!(at);
+            }
+            behind.push(row);
+        }
+        Ok(behind)
+    }
     fn peer_cursor_from(db: &Connection, sender: &str, scope: &Scope) -> Result<Cursor> {
         let scope_hash = history_scope(scope);
         let stored = string(db, &format!("cursor-scope/{sender}"))?;

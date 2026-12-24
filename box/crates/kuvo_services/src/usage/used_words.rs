@@ -15,8 +15,9 @@ const UNDER: usize = 3;
 #[derive(Clone, Debug)]
 pub struct Account {
     pub id: String,
-    /// Whose usage the page counts it under ("claude", "openrouter").
-    pub provider: String,
+    /// Whose usage the page counts it under ("claude", "github-copilot"): its own first, and any
+    /// other it's signed in to with the same subscription.
+    pub providers: Vec<String>,
     pub title: String,
     names: Vec<String>,
 }
@@ -32,9 +33,16 @@ pub(super) fn accounts(rows: &Value) -> Vec<Account> {
             Some(more) => format!("{named} · {more}"),
             None => named.clone(),
         });
+        let slots = std::iter::once(&row["provider"]).chain(row["boxes"].as_array().into_iter().flatten().map(|place| &place["provider"]));
+        let mut providers: Vec<String> = Vec::new();
+        for provider in slots.filter_map(Value::as_str).filter(|provider| !provider.is_empty()) {
+            let provider = super::insights::provider_name(provider).to_owned();
+            if !providers.contains(&provider) { providers.push(provider); }
+        }
+        if providers.is_empty() { providers.push(agent.unwrap_or(service)); }
         let mut names: Vec<String> = [Some(id.clone()), Some(title.clone()), text(&row["label"]), text(&row["login"]), text(&row["provider"])].into_iter().flatten().collect();
         names.extend(row["boxes"].as_array().into_iter().flatten().filter_map(|place| text(&place["provider"])));
-        Some(Account { id, provider: agent.unwrap_or(service), title, names })
+        Some(Account { id, providers, title, names })
     }).collect()
 }
 
@@ -55,14 +63,15 @@ pub fn whose(wanted: &str, accounts: &[Account], providers: &Value) -> Whose {
     let wanted = folded(wanted);
     let exact: Vec<&Account> = accounts.iter().filter(|account| account.names.iter().any(|name| folded(name) == wanted)).collect();
     let found = if exact.is_empty() {
-        accounts.iter().filter(|account| account.names.iter().any(|name| folded(name).contains(&wanted)) || folded(&account.provider).contains(&wanted)).collect()
+        accounts.iter().filter(|account| account.names.iter().any(|name| folded(name).contains(&wanted)) || account.providers.iter().any(|provider| folded(provider).contains(&wanted))).collect()
     } else {
         exact
     };
     if let Some(first) = found.first() {
-        let of_agent = accounts.iter().filter(|account| account.provider == first.provider).count();
-        if found.iter().all(|account| account.provider == first.provider) && found.len() == of_agent {
-            return Whose::Provider(first.provider.clone());
+        let of_agent = |account: &Account| account.providers[0] == first.providers[0];
+        // (One that's used as several isn't all of any of them.)
+        if found.iter().all(|account| of_agent(account) && account.providers.len() == 1) && found.len() == accounts.iter().filter(|account| account.providers.contains(&first.providers[0])).count() {
+            return Whose::Provider(first.providers[0].clone());
         }
         return match found.as_slice() {
             [one] => Whose::Account { id: one.id.clone(), title: one.title.clone() },
@@ -106,19 +115,20 @@ fn number(row: &Value, field: &str) -> f64 {
     row[field].as_f64().unwrap_or_default()
 }
 
+/// "$6.00, 3.0M tokens", with what of its calls that leaves out. What nothing is known of is said as
+/// that, not as a zero.
 fn figures(row: &Value) -> String {
-    format!("{}, {} tokens", cost(number(row, "cost")), tokens(number(row, "tokens")))
-}
-
-/// What of its calls the figures leave out, where any.
-fn missing(row: &Value) -> Option<String> {
     let (unpriced, partial) = (row["unpriced"].as_u64().unwrap_or(0), row["partial"].as_u64().unwrap_or(0));
     let calls = |n: u64| format!("{n} call{}", if n == 1 { "" } else { "s" });
+    let (spent, used) = (number(row, "cost"), number(row, "tokens"));
+    if used == 0. && partial > 0 { return format!("not known, as no token count is given for its {}", calls(partial)); }
+    let mut said = if spent == 0. && unpriced > 0 { format!("{} tokens, no list price known", tokens(used)) } else { format!("{}, {} tokens", cost(spent), tokens(used)) };
+    let mut less = Vec::new();
+    if partial > 0 { less.push(format!("{} not all in it, as their token counts aren't given", calls(partial))); }
     let unpriced = unpriced.saturating_sub(partial);
-    let mut said = Vec::new();
-    if partial > 0 { said.push(format!("{} not in it: it gives no token count for them", calls(partial))); }
-    if unpriced > 0 { said.push(format!("no list price is known for {}, so only their tokens count", calls(unpriced))); }
-    (!said.is_empty()).then(|| said.join("; "))
+    if unpriced > 0 && spent > 0. { less.push(format!("no list price known for {}, so only their tokens count", calls(unpriced))); }
+    if !less.is_empty() { said.push_str(&format!(" ({})", less.join("; "))); }
+    said
 }
 
 pub struct Asked<'a> {
@@ -143,12 +153,23 @@ impl Asked<'_> {
 }
 
 /// Usage in words. `reaches`: whether the asker may read a row's conversation or bot; one it
-/// can't is only counted. `accounts`: what each account of an agent with several used.
-pub fn describe(summary: &Value, asked: &Asked, accounts: &[(String, Value)], reaches: &dyn Fn(&Value) -> bool) -> String {
+/// can't is only counted. `accounts`: what each account of an agent with several used, none where
+/// that isn't counted yet.
+pub fn describe(summary: &Value, asked: &Asked, accounts: &[(String, Option<Value>)], reaches: &dyn Fn(&Value) -> bool) -> String {
     let about = asked.about.map(|about| format!(" by {about}")).unwrap_or_default();
     let period = asked.period();
     let pending: Vec<&str> = summary["pendingComputers"].as_array().into_iter().flatten().filter_map(|each| each["name"].as_str()).collect();
-    let behind = (!pending.is_empty()).then(|| format!("Not all of what ran on {} is counted yet: it hasn't sent its latest.", pending.join(", ")));
+    let mut behind: Vec<String> = pending.iter().map(|name| format!("What ran on {name} isn't counted yet: it hasn't sent it.")).collect();
+    // (Another computer has none of a session that ran here.)
+    let ran: Vec<&Value> = summary["lists"].as_array().into_iter().flatten().filter(|list| list["key"] == "computers").flat_map(|list| list["rows"].as_array().into_iter().flatten()).map(|row| &row["id"]).collect();
+    for each in summary["behindComputers"].as_array().into_iter().flatten().filter(|each| !asked.session || ran.is_empty() || ran.contains(&&each["id"])) {
+        let name = each["name"].as_str().unwrap_or("Another computer");
+        behind.push(match each["at"].as_u64().and_then(|at| asked.moment(at)) {
+            Some(at) => format!("{name} was last heard from at {at}: what ran there since isn't in it."),
+            None => format!("{name} hasn't been heard from: what ran there isn't in it."),
+        });
+    }
+    let behind = (!behind.is_empty()).then(|| behind.join(" "));
     match summary["state"].as_str() {
         Some("ready") => {}
         Some("empty") => {
@@ -165,7 +186,13 @@ pub fn describe(summary: &Value, asked: &Asked, accounts: &[(String, Value)], re
         Some(rate) => { let _ = write!(out, " ({:.0}% of the input was).", rate * 100.); }
         None => out.push('.'),
     }
-    if let Some(at) = summary["asOf"].as_u64().and_then(|at| asked.moment(at)) { let _ = write!(out, " Counted up to {at}."); }
+    if let Some(at) = summary["asOf"].as_u64() {
+        if summary["countedAt"].is_null() {
+            out.push_str(" Kuvo is still counting for the first time, so there's more than this. Ask again in a minute for all of it.");
+        } else if let Some(at) = asked.moment(at) {
+            let _ = write!(out, " Counted up to {at}.");
+        }
+    }
     if let Some(behind) = behind { let _ = write!(out, " {behind}"); }
 
     let list = |key: &str| summary["lists"].as_array().into_iter().flatten().find(|list| list["key"] == key).and_then(|list| list["rows"].as_array()).cloned().unwrap_or_default();
@@ -175,14 +202,13 @@ pub fn describe(summary: &Value, asked: &Asked, accounts: &[(String, Value)], re
     };
     let plain = |rows: &[Value]| -> Vec<String> {
         let mut lines: Vec<String> = rows.iter().take(MOST).map(|row| {
-            let less = missing(row).map(|less| format!(" ({less})")).unwrap_or_default();
-            format!("- {}: {}{less}", named(row), figures(row))
+            format!("- {}: {}", named(row), figures(row))
         }).collect();
         if rows.len() > MOST { lines.push(format!("- {} more, each less", rows.len() - MOST)); }
         lines
     };
     section(&mut out, "By agent or provider", plain(&list("providers")));
-    section(&mut out, "By account", accounts.iter().map(|(title, totals)| format!("- {title}: {}", figures(totals))).collect());
+    section(&mut out, "By account", accounts.iter().map(|(title, totals)| format!("- {title}: {}", totals.as_ref().map_or_else(|| "not counted yet".into(), figures))).collect());
     section(&mut out, "By model", plain(&list("models")));
     let computers = list("computers");
     if computers.len() > 1 { section(&mut out, "By computer", plain(&computers)); }
@@ -209,7 +235,9 @@ pub fn describe(summary: &Value, asked: &Asked, accounts: &[(String, Value)], re
     if more > 0 { lines.push(format!("- {more} more, each less")); }
     if !hidden.is_empty() {
         let sum = |field: &str| hidden.iter().map(|row| number(row, field)).sum::<f64>();
-        lines.push(format!("- {} you can't read (archived, deleted or in a group chat): {}, {} tokens", hidden.len(), cost(sum("cost")), tokens(sum("tokens"))));
+        let calls = |field: &str| hidden.iter().filter_map(|row| row[field].as_u64()).sum::<u64>();
+        let sum = serde_json::json!({ "cost": sum("cost"), "tokens": sum("tokens"), "unpriced": calls("unpriced"), "partial": calls("partial") });
+        lines.push(format!("- {} you can't read (archived, deleted or in a group chat): {}", hidden.len(), figures(&sum)));
     }
     section(&mut out, "By bot and session, most first", lines);
     out
@@ -242,8 +270,8 @@ mod tests {
         let mut grok = row("provider", "cursor", "Grok Build", 0., 0);
         (grok["unpriced"], grok["partial"]) = (json!(12), json!(12));
         let summary = json!({
-            "state": "ready", "totals": { "cost": 9.5, "tokens": 5_200_000, "cacheRate": 0.83 }, "asOf": 1_766_556_000_000_u64,
-            "pendingComputers": [{ "id": "k", "name": "Lab" }],
+            "state": "ready", "totals": { "cost": 9.5, "tokens": 5_200_000, "cacheRate": 0.83 }, "asOf": 1_766_556_000_000_u64, "countedAt": 1_766_556_000_000_u64,
+            "pendingComputers": [{ "id": "k", "name": "Lab" }], "behindComputers": [{ "id": "a", "name": "Attic", "at": 1_766_555_000_000_u64 }],
             "lists": [
                 { "key": "bots", "rows": [bot, row("session", "ses_b", "Fix login", 2.5, 2_000_000), row("session", "ses_gone", "Secret plan", 1., 200_000)] },
                 { "key": "providers", "rows": [row("provider", "claude", "Claude Code", 9.5, 5_200_000), grok] },
@@ -252,12 +280,17 @@ mod tests {
         });
         let said = describe(&summary, &asked(1), &[], &|row| row["id"] != "ses_gone");
         assert!(said.starts_with("Used today, as the Insights page counts it: $9.50, 5.2M tokens.\n"), "{said}");
-        for words in ["83% of the input was", "Counted up to 06:00.", "ran on Lab is counted yet", "- Mira (bot, 2 sessions): $6.00, 3.0M tokens\n  - of it “Nightly run” (ses_a1): $5.00",
+        for words in ["83% of the input was", "Counted up to 06:00.", "What ran on Lab isn't counted yet", "Attic was last heard from at 05:43: what ran there since isn't in it.", "- Mira (bot, 2 sessions): $6.00, 3.0M tokens\n  - of it “Nightly run” (ses_a1): $5.00",
             "- “Fix login” (ses_b): $2.50, 2.0M tokens", "- 1 you can't read (archived, deleted or in a group chat): $1.00, 200K tokens",
-            "- Grok Build: $0.00, 0 tokens (12 calls not in it: it gives no token count for them)"] {
+            "- Grok Build: not known, as no token count is given for its 12 calls"] {
             assert!(said.contains(words), "{words}\n---\n{said}");
         }
+        assert_eq!(figures(&json!({ "cost": 0, "tokens": 5000, "unpriced": 2 })), "5K tokens, no list price known");
+        assert_eq!(figures(&json!({ "cost": 1.5, "tokens": 5000, "unpriced": 2, "partial": 1 })), "$1.50, 5K tokens (1 call not all in it, as their token counts aren't given; no list price known for 1 call, so only their tokens count)");
         assert!(!said.contains("Secret plan") && !said.contains("ses_gone") && !said.contains("By computer"), "{said}");
+        let mut first = summary.clone();
+        first.as_object_mut().unwrap().remove("countedAt");
+        assert!(describe(&first, &asked(1), &[], &|_| true).contains("still counting for the first time"));
         // What isn't counted yet is never a zero.
         let loading = describe(&json!({ "state": "loading", "totals": { "cost": 0, "tokens": 0 } }), &asked(7), &[], &|_| true);
         assert!(loading.contains("isn't known yet") && !loading.contains('0'), "{loading}");
@@ -280,5 +313,8 @@ mod tests {
         assert_eq!(whose("OpenCode"), Whose::Provider("opencode".into()));
         assert_eq!(whose("open"), Whose::Several(vec!["OpenCode".into(), "OpenRouter".into()]));
         assert_eq!(whose("Gemini"), Whose::Nobody);
+        // One subscription used through OpenCode is counted under OpenCode's name for it.
+        let through = super::accounts(&json!([{ "id": "copilot#1", "provider": "github-copilot", "service": "copilot", "title": "Copilot", "boxes": [{ "provider": "github-copilot" }] }]));
+        assert_eq!(super::whose("Copilot", &through, &used), Whose::Provider("github-copilot".into()));
     }
 }
