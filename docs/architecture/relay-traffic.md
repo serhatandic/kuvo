@@ -1,4 +1,58 @@
-# Relay traffic on three computers
+# What the relay is used for
+
+## The whole bill
+
+Two scripts, so a before and an after are counted the same way. Both run the relay's own code on
+one Linux computer, never against the live relay. Do `npm ci` in `relay/` first.
+
+- **What is said**, situation by situation, by real computers with the scripted agent:
+  `KUVO_BOX_BIN=… node protocol/conformance/relay-bill.mjs <plan> [--size small|real] [--out file]`.
+  Plans: `alone`, `pair`, `three`, `lost`, `work`, `big`. `--only "a;b"` measures only the situations
+  whose names have those words. A debug box also says what each message is about.
+- **What it costs**, per message or request, with thousands of made-up computers connected through
+  nginx and TLS: `node --experimental-strip-types relay/measure-fleet.mjs --computers 4000 --nginx`,
+  and `--mix` for a whole load at once.
+
+Not counted by either: Cloudflare, bare TCP answers, and an app's own connection to another
+computer (one more, only while it asks that computer something).
+
+### Costs (December 24, 4,000 connected, µs of processor)
+
+| | Relay | nginx |
+|---|---:|---:|
+| Message to itself | 62 | 69 |
+| Mail of 400 B | 58 | 73 |
+| Mail of 48 KB | 435 | 599 |
+| Mail to one who is away | 55 | 67 |
+| Ping and its answer | about 60 | about 70 |
+| Lease read or renewed (HTTP; 250 of it is checking the signature) | 880 | 330 |
+| Lease renewed with more numbers (and 4 KB of disk) | 2,142 | 397 |
+| A rented computer asking for held mail (HTTP) | 1,113 | 260 |
+| A new connection | 1,362 | 1,815 |
+
+An open connection takes 9 KB of the relay's memory and 54 KB of nginx's.
+
+### Said by each computer in ten minutes, with nobody at work
+
+The main has 2,000 sessions, 270 worktrees and 1,500 Work Queue items, the other 400 sessions. A
+computer alone was measured with 20.
+
+| | Alone | Main of two | Other of two |
+|---|---:|---:|---:|
+| To itself (every 10 s) | 60 | 60 | 60 |
+| Answers to the relay's ping (every 30 s) | 19 | 20 | 20 |
+| Lease (every 40 s) | – | 15 renewed | 15 read |
+| Mail about the lease | – | 15 | 15 |
+| `activity`, the minute's sign of life and marks | – | 10 | 11 |
+| Usage and Insights | – | 6 | 6 |
+| `agents`, the directory again after ten minutes | – | 1 (33 KB) | 1 (23 KB) |
+| Other mail | – | 3 | 2 |
+
+An app open here or there changes none of this. An agent at work adds an Insights page every five
+seconds and its answer. A conversation followed from another computer adds a renewal and a beat
+every ten seconds for each of its four topics.
+
+## Traffic by kind on three computers
 
 Run `scripts/cargo-box.sh build -p kuvo-box` then
 `KUVO_BOX_BIN=$PWD/box/target/debug/kuvo-box scripts/heavy.sh box node protocol/conformance/relay-traffic.mjs`.
