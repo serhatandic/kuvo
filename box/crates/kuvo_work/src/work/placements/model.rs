@@ -235,8 +235,9 @@ pub struct Changes {
 }
 
 impl Placement {
-    /// As a client reads it: with what changed here since, and its words.
-    pub fn told(&self, changes: Option<Changes>, brought_current: bool, local: bool, names: super::project_shown::Names<'_>) -> Value {
+    /// As a client reads it: with what changed here since, and its words. `out`: files here that
+    /// couldn't go back in their place, by the folder they're in.
+    pub fn told(&self, changes: Option<Changes>, brought_current: bool, local: bool, out: &[(String, Vec<String>)], names: super::project_shown::Names<'_>) -> Value {
         let mut told = serde_json::to_value(self).unwrap_or_default();
         if let Some(fields) = told.as_object_mut() {
             fields.remove("placed");
@@ -253,6 +254,9 @@ impl Placement {
             // without an action. Give the destination the reason on its line.
             if local && choice.take().is_some() && let Some(line) = &mut shown {
                 line.words.push_str(&format!(" Only {}, where this project comes from, can share its .env files.", names.from));
+            }
+            for (folder, files) in out {
+                super::project_shown::out_of_place(&mut shown, &self.name, folder, files, names);
             }
             fields.insert("shown".into(), serde_json::to_value(shown).unwrap_or_default());
             if let Some(env) = fields.get_mut("env").and_then(Value::as_object_mut) {

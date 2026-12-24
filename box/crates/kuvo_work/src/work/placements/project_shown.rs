@@ -104,17 +104,17 @@ pub fn shown(placement: &Placement, changes: Option<&Changes>, brought_current: 
         State::Cancelled => line(Tone::Attention, format!("Stopped getting {name} ready on {here}."), "Stopped", true, Some(("retry", "Try Again"))),
         State::Ready => {
             let kept_here = placement.placed.as_ref().filter(|p| !p.kept.is_empty());
-            let whole = matches!(placement.behind_reason.as_deref(), Some("local_files" | "open_files"));
+            let whole = matches!(placement.behind_reason.as_deref(), Some("local_files" | "staged_files" | "open_files"));
             let kept = (whole || placement.behind_reason.as_deref() == Some("local_env")).then(|| {
                 let Some(placed) = kept_here else {
                     return (format!("Local configuration files on {here} were kept."), ".env");
                 };
                 if whole {
                     let (listed, them) = (named(&placed.kept), if placed.kept.len() == 1 { "it" } else { "them" });
-                    let why = if placement.behind_reason.as_deref() == Some("open_files") {
-                        format!("another program has {listed} open. Close {them} on {here}, then try again.")
-                    } else {
-                        format!("the update from {from} would replace {listed}. Move or rename {them} on {here}, then try again.")
+                    let why = match placement.behind_reason.as_deref() {
+                        Some("open_files") => format!("another program has {listed} open. Close {them} on {here}, then try again."),
+                        Some("staged_files") => format!("the update from {from} would replace what’s staged of {listed}. Commit or unstage {them} on {here}, then try again."),
+                        _ => format!("the update from {from} would replace {listed}. Move or rename {them} on {here}, then try again."),
                     };
                     return (format!("{name} wasn’t updated on {here}: {why}"), "Not updated");
                 }
@@ -135,6 +135,20 @@ pub fn shown(placement: &Placement, changes: Option<&Changes>, brought_current: 
             line(Tone::Quiet, words, "Changed", false, Some(("bring_back", &format!("Bring Changes to {from}"))))
         }
     })
+}
+
+/// Says at the end of the placement's line, or on one of its own, that `files` couldn't go back in
+/// their place, and that they're in `folder`.
+pub fn out_of_place(shown: &mut Option<Shown>, name: &str, folder: &str, files: &[String], names: Names<'_>) {
+    let (place, kept) = if files.len() == 1 { ("its place", "It’s kept") } else { ("their place", "They’re kept") };
+    let words = format!("{} couldn’t go back in {place} in {name} on {}. {kept} in {folder}.", named(files), names.here);
+    match shown {
+        Some(shown) => {
+            if !shown.words.ends_with(['.', '…']) { shown.words.push('.'); }
+            shown.words.push_str(&format!(" {words}"));
+        }
+        None => *shown = Some(line(Tone::Quiet, words, "File kept", false, None)),
+    }
 }
 
 /// The `.env` choice, while the copy runs: none once it was made, with nothing to choose, or once
@@ -250,6 +264,7 @@ mod tests {
         copy.placed = Some(crate::work::placements::model::Placed { kept: vec![".env".into()], ..Default::default() });
         for (reason, words) in [
             ("local_files", "website wasn’t updated on Mini: the update from This Mac would replace .env. Move or rename it on Mini, then try again."),
+            ("staged_files", "website wasn’t updated on Mini: the update from This Mac would replace what’s staged of .env. Commit or unstage it on Mini, then try again."),
             ("open_files", "website wasn’t updated on Mini: another program has .env open. Close it on Mini, then try again."),
         ] {
             copy.behind_reason = Some(reason.into());
@@ -259,6 +274,19 @@ mod tests {
             let said = shown(&copy, Some(&changes), false, NAMES).unwrap();
             assert!(said.words.contains(words) && said.action.unwrap().id == "bring_back");
         }
+    }
+
+    #[test]
+    fn a_file_that_couldnt_go_back_is_named_with_where_it_is() {
+        let mut shown = None;
+        out_of_place(&mut shown, "website", "~/.kuvo-code/box/kept-files/plc_1/1", &["lib.rs".into()], NAMES);
+        let kept = "lib.rs couldn’t go back in its place in website on Mini. It’s kept in ~/.kuvo-code/box/kept-files/plc_1/1.";
+        assert_eq!(shown.unwrap().words, kept);
+        let mut shown = super::shown(&placement(State::Ready), Some(&Changes { commits: 0, files: 1 }), false, NAMES);
+        out_of_place(&mut shown, "website", "/there", &["a".into(), "b".into()], NAMES);
+        let said = shown.unwrap();
+        assert_eq!(said.words, "Mini changed 1 file in website. a and b couldn’t go back in their place in website on Mini. They’re kept in /there.");
+        assert_eq!(said.action.map(|action| action.id), Some("bring_back"));
     }
 
     #[test]

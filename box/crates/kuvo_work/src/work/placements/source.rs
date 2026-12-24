@@ -78,10 +78,10 @@ pub async fn facts(box_home: &Path, directory: &str) -> Option<Facts> {
         Some(_) => git(&folder, &["rev-list", "--count", "HEAD", "--not", "--remotes"], &[]).await
             .and_then(|count| count.parse::<u64>().ok()).is_none_or(|count| count > 0),
     };
-    let ignored = git(&folder, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"], &[]).await.unwrap_or_default();
+    let ignored = git(&folder, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"], &[]).await.unwrap_or_default();
     // (And those git would add: they go only where the project says, too.)
-    let untracked = git(&folder, &["ls-files", "--others", "--exclude-standard"], &[]).await.unwrap_or_default();
-    facts.env = ignored.lines().chain(untracked.lines()).filter(|path| !path.ends_with('/') && env_like(path)).take(MOST_ENV).map(str::to_owned).collect();
+    let untracked = git(&folder, &["ls-files", "--others", "--exclude-standard", "-z"], &[]).await.unwrap_or_default();
+    facts.env = ignored.split('\0').chain(untracked.split('\0')).filter(|path| !path.ends_with('/') && env_like(path)).take(MOST_ENV).map(str::to_owned).collect();
     Some(facts)
 }
 
