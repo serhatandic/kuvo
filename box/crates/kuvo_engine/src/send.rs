@@ -404,12 +404,29 @@ pub(crate) async fn post(
         })
 }
 
+/// Takes a message into its conversation. One the person wrote brings an archived conversation back
+/// to the lists: they go on with it.
 async fn deliver(
     engine: &Engine,
     list: &crate::LocalSessions,
     session: &str,
     arrival: Arrival,
 ) -> Result<Value, Refusal> {
+    let (answer, persons) = take(engine, list, session, arrival).await?;
+    if persons {
+        engine.bring_back(session).await;
+    }
+    Ok(answer)
+}
+
+/// The answer, and whether this took a message of the person's (one taken before, asked again, is
+/// only answered).
+async fn take(
+    engine: &Engine,
+    list: &crate::LocalSessions,
+    session: &str,
+    arrival: Arrival,
+) -> Result<(Value, bool), Refusal> {
     let _turn = engine.turn(session).await;
     let _admitted = crate::session_move::admit(engine, session, None).await?;
     let path = receipt_path(engine, session, &arrival.id);
@@ -425,7 +442,7 @@ async fn deliver(
                 .await
                 .map_err(disk_failure)?;
         }
-        return Ok(answer.value.clone());
+        return Ok((answer.value.clone(), false));
     }
     let interrupted = saved.is_some();
     // Resolve a new send before inspecting its attachment capabilities. Those
@@ -551,6 +568,7 @@ async fn deliver(
     }
     let undo = receipt.request.undo;
     let id = receipt.request.prompt.id.clone();
+    let persons = message_origin::persons_mark(receipt.request.prompt.metadata.as_ref()) == Some(true);
     receipt.answer = Some(Answer {
         value: answer.clone(),
         delivered,
@@ -561,7 +579,7 @@ async fn deliver(
             .await
             .map_err(disk_failure)?;
     }
-    Ok(answer)
+    Ok((answer, persons))
 }
 
 async fn delivery_target(engine: &Engine, session: &str) -> Result<queue::Place, Refusal> {

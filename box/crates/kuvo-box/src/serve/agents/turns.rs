@@ -209,13 +209,19 @@ pub(crate) fn register(
             if let Some(pasted) = call.body.get("pasted") {
                 input.other.insert("pasted".into(), pasted.clone());
             }
-            input.other.insert(BY_PERSON.into(), kuvo_engine::from_persons_app(&call.request.caller).into());
-            let _admitted = engine.admit_agent_prompt(&session).await?;
+            let person = kuvo_engine::from_persons_app(&call.request.caller);
+            input.other.insert(BY_PERSON.into(), person.into());
+            let admitted = engine.admit_agent_prompt(&session).await?;
             let names = engine.edit_name_lookup(&list, &session, &input.text).await;
             let answer = runs
-                .edit_resend(session, message, input, Arc::new(names))
+                .edit_resend(session.clone(), message, input, Arc::new(names))
                 .await
                 .map_err(turn_error)?;
+            drop(admitted);
+            // (Written in, as a new message is: an archived conversation is back in the lists.)
+            if person {
+                engine.bring_back(&session).await;
+            }
             Ok(RouteReply::json::<200>(serde_json::json!({"data":answer})))
         }
     });

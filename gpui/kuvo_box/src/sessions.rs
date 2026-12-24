@@ -33,7 +33,7 @@ pub struct Kind(pub String);
 
 impl Kind {
     /// A project's session.
-    pub(crate) fn is_project(&self) -> bool {
+    pub fn is_project(&self) -> bool {
         self.0 == "project"
     }
     /// A conversation of no project.
@@ -572,11 +572,18 @@ impl Listing {
         self.start_project.as_ref().map(Option::as_deref)
     }
 
-    /// "Needs you": the sessions waiting on you, in the box's order, each with what it asks.
+    /// Every archived session, in the box's groups and order.
     pub fn archived_groups(&self) -> &[ArchivedGroup] {
         &self.archived_groups
     }
 
+    /// The archived groups of the sessions the lists show, projects' and chats': a bot's stay with
+    /// their bot.
+    pub fn archived_yours(&self) -> impl Iterator<Item = &ArchivedGroup> {
+        self.archived_groups.iter().filter(|group| matches!(group.kind.as_str(), "project" | "chat") && !group.sessions.is_empty())
+    }
+
+    /// "Needs you": the sessions waiting on you, in the box's order, each with what it asks.
     pub fn needs_you(&self) -> &[NeedsYou] {
         &self.needs_you
     }

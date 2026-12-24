@@ -344,7 +344,7 @@ pub fn build_menu_items(
 fn shortcut_for(id: &str) -> Option<&'static str> {
     match id {
         "rename" => Some("⌘R"),
-        "archive" => Some("⌘⌫"),
+        "archive" | "unarchive" => Some("⌘⌫"),
         "delete" => Some("⇧⌘⌫"),
         _ => None,
     }
@@ -435,9 +435,7 @@ pub struct PopoverTarget {
     pub workspace: WeakEntity<Workspace>,
 }
 
-// BOX-NEEDED: whether an archived session can still be written to should be stated by the box in
-// `GET kuvo/sessions/<id>/actions` or readiness (today the composer remains open on archived
-// sessions). Also `confirm` currently carries a single `message` string rather than structured
+// BOX-NEEDED: `confirm` currently carries a single `message` string rather than structured
 // worktree name / uncommitted-file-count facts if a richer confirm layout is desired later.
 
 /// Small popover under a row (or the title bar's "•••") for renaming a session.

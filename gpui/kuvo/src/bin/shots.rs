@@ -2104,6 +2104,19 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "session-menu-rename", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(session_menu_rename) },
     Screen { slug: "session-menu-delete-worktree", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(session_menu_delete_worktree) },
     Screen { slug: "session-menu-pinned", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(session_menu_pinned) },
+    Screen { slug: "archived-none", width: 1280., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "archived-line", width: 1280., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "archived-list", width: 1280., height: 820., session: Some("ses_lost"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(archived_opened) },
+    Screen { slug: "archived-list-keys", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(archived_by_keys) },
+    Screen { slug: "archived-many", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(archived_opened) },
+    Screen { slug: "archived-row-pointer", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(archived_pointed) },
+    Screen { slug: "archived-found-name", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: Some("checkout"), walks: 0, attach: &[], panel: None },
+    Screen { slug: "archived-found-words", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: Some("norway"), walks: 0, attach: &[], panel: None },
+    Screen { slug: "archived-away", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(archived_away) },
+    Screen { slug: "archived-found-away", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: Some("invoices"), walks: 0, attach: &[], panel: None },
+    Screen { slug: "archived-undo", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(archived_undo) },
+    Screen { slug: "archived-last-gone", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(archived_last_gone) },
+    Screen { slug: "archived-narrow", width: 760., height: 640., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(archived_narrow) },
     Screen { slug: "session-menu-archived", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(session_menu_archived) },
     Screen { slug: "session-menu-held", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // The conversation header, its activity popover, and the composer’s message queue.
@@ -6382,10 +6395,74 @@ fn session_menu_pinned(workspace: &mut Workspace, _: &mut Window, cx: &mut Conte
     workspace.pin_session("ses_dark", true, cx);
 }
 
+/// What's archived in the "archived-" screens: some by hand, one from last month by Kuvo itself.
+fn archived_setup(stand_in: &StandIn, slug: &str) {
+    let ago = |hours: f64| NOW - hours * 3_600_000.;
+    let row = |id: &str, project: &str, title: &str, hours: f64| {
+        let folder = format!("/Users/sam/Projects/{project}");
+        stand_in.add_sub_session("ses_webhook", id, title, ago(hours), serde_json::json!({ "kind": "project", "project": folder, "directory": folder, "archived": true }));
+    };
+    match slug {
+        "archived-none" | "archived-undo" => return,
+        "archived-last-gone" => return stand_in.set_facts("ses_dark", |facts| facts["archived"] = serde_json::json!(true)),
+        _ => {}
+    }
+    row("ses_lost", "website", "Checkout totals", 31. * 24.);
+    row("ses_footer", "website", "Tidy the footer links", 60.);
+    row("ses_keys", "api", "Rotate the signing keys", 90.);
+    stand_in.add_message("ses_lost", serde_json::json!({ "id": "msg_lost", "type": "user", "text": "The checkout totals round the wrong way in Norway. Can you see why?", "time": { "created": ago(31. * 24.) } }));
+    stand_in.set_facts("ses_signup", |facts| facts["title"] = serde_json::json!("Checkout sign-up"));
+    stand_in.add_message("ses_webhook", serde_json::json!({ "id": "msg_norway", "type": "user", "text": "Do the calls from Norway count too?", "time": { "created": ago(1.) } }));
+    stand_in.set_facts("ses_recipes", |facts| facts["archived"] = serde_json::json!(true));
+    if slug == "archived-many" {
+        for n in 0..2_000 {
+            row(&format!("ses_old{n}"), if n % 3 == 0 { "api" } else { "website" }, ["Try a wider layout", "Move the pictures to one folder", "Fix the broken anchors", "Name the error codes"][n % 4], 100. + n as f64);
+        }
+    }
+    if slug.ends_with("away") {
+        stand_in.share_setup_lists();
+        let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+        devbox.set_facts("ses_invoices", |facts| facts["archived"] = serde_json::json!(true));
+        stand_in.setup_away("key_devbox", ago(2.), false);
+    }
+}
+
+fn archived_opened(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.open_archived(false, window, cx);
+}
+
+fn archived_narrow(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.toggle_sidebar(window, cx);
+    workspace.open_archived(false, window, cx);
+}
+
+fn archived_by_keys(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.open_archived(true, window, cx);
+}
+
+fn archived_pointed(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.open_archived(false, window, cx);
+    workspace.set_hovered_row(Some("session-archived-project:ses_footer".into()), cx);
+}
+
+fn archived_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.open_archived(false, window, cx);
+    workspace.archive_session("ses_invoices", false, window, cx);
+}
+
+fn archived_undo(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.archive_session("ses_dark", true, window, cx);
+}
+
+fn archived_last_gone(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.open_archived(false, window, cx);
+    workspace.archive_session("ses_dark", false, window, cx);
+}
+
 fn session_menu_archived(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.archive_session("ses_dark", true, window, cx);
     workspace.archive_session("ses_recipes", true, window, cx);
-    workspace.set_archived_filter(true, window, cx);
+    workspace.open_archived(false, window, cx);
     workspace.set_hovered_row(Some("session-archived-project:ses_dark".into()), cx);
 }
 
@@ -6783,6 +6860,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_elsewhere(true);
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
             },
+            _ if screen.slug.starts_with("archived-") => archived_setup(&stand_in, screen.slug),
             _ if screen.slug.starts_with("caps-") => plan_caps::stand_in(&stand_in, screen.slug, NOW),
             "settings5799-vault" => stand_in.with_vault(|vault| vault.drawn("three")),
             _ if screen.slug.starts_with("tabs5807-") => {

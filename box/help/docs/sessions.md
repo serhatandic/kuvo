@@ -46,6 +46,6 @@ Kuvo makes room by itself: a worktree nobody used for 14 days is put away, or so
 
 ## Manage sessions
 
-Right-click a session in the sidebar to rename it (⌘R), pin it, archive it (⌘⌫), delete it (⇧⌘⌫), or **Move to…** another of your computers. Archived sessions leave the list, and the sidebar's search still finds them.
+Right-click a session in the sidebar to rename it (⌘R), pin it, archive it (⌘⌫), delete it (⇧⌘⌫), or **Move to…** another of your computers. Archived sessions leave the list. The sidebar's search still finds them, below the others and marked Archived, and **Archived** at the end of the list opens them all. Open one to read it, bring it back with **Unarchive** (⌘⌫) or delete it. Writing in one brings it back by itself.
 
 Sessions waiting for you show under **Needs You**, at the top of the sidebar.

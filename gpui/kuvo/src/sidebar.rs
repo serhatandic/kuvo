@@ -2,9 +2,10 @@
 //! waiting on you across projects ("Needs You"), then the box's sessions: each project with its
 //! sessions nested under it (pinned raised to the top once and marked with a pin, then newest
 //! first), and chats (pinned raised to top). Under the pointer (or while a row's menu/popover is
-//! open), separated Pin and Archive buttons appear on the row (Unarchive and Delete… when viewing
-//! archived); right-click opens the full box-driven menu, and Rename / Delete confirm anchor as
-//! popovers beneath the row.
+//! open), separated Pin and Archive buttons appear on the row (Unarchive and Delete… on an archived
+//! one); right-click opens the full box-driven menu, and Rename / Delete confirm anchor as
+//! popovers beneath the row. What's archived leaves the list but never the sidebar: "Archived", the
+//! list's last line, opens it all, and the search finds it below the rest.
 
 
 use gpui::{
@@ -19,7 +20,7 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole,
     menu::ContextMenuArea,
     row::{NAV_ROW_HEIGHT, NavRow, SectionHeader},
-    small::{Chip, status_dot},
+    small::status_dot,
     theme::{
         APCA_FAINT, APCA_MARK, ensure_minimum_contrast, radius, space,
     },
@@ -64,6 +65,10 @@ pub const CHATS: &str = "chats";
 /// How many sessions "Needs You" shows before "N more", and what that row goes by.
 pub const NEEDS_SHOWN: usize = 3;
 pub const NEEDS: &str = "needs-you";
+/// The one word that marks an archived session among others.
+const ARCHIVED: &str = "Archived";
+/// What "Show more" under the archived sessions a search found by name goes by.
+pub const FOUND: &str = "found";
 /// Where a row's words start past its mark: under the name of the folder over them.
 const PAST_MARK: Pixels = px(24.);
 /// The key context of the list while the keyboard walks it, and of the search around its field.
@@ -108,8 +113,12 @@ pub enum Line {
     /// A project with no sessions yet, under it.
     Empty(String),
     Project(String),
-    /// A project header in the archived filter list (folder + name, non-collapsible).
-    ArchivedProject { directory: String, title: String },
+    /// The list's last line: opens the archived sessions.
+    Archived,
+    /// Over a project's archived sessions, or a computer's archived chats (`chats`), in that list.
+    ArchivedGroup { key: String, title: String, chats: bool },
+    /// "Show 10 more of 44" under archived sessions.
+    MoreArchived { key: String, shown: usize, next: usize, total: usize },
     /// A session; `section` tells apart the section where it shows (`project`, `chat`, `found`,
     /// `archived-project`, `archived-chat`, `sub`: under the session it's a sub-session of),
     /// `nested`: under its project.
@@ -134,14 +143,16 @@ impl Line {
     /// Whether the keyboard stops on it.
     pub fn walkable(&self) -> bool {
         // (Chats' header folds them, as a project's row does.)
-        matches!(self, Line::Project(_) | Line::Header("Chats") | Line::Session { .. } | Line::AllSubs(_) | Line::More(_) | Line::Fewer(_) | Line::Found { .. } | Line::Needs { .. })
+        matches!(self, Line::Project(_) | Line::Header("Chats") | Line::Session { .. } | Line::AllSubs(_) | Line::More(_) | Line::Fewer(_) | Line::Found { .. } | Line::Needs { .. } | Line::Archived | Line::MoreArchived { .. })
     }
 
     /// What it's known by while the list changes under it.
     pub fn key(&self) -> String {
         match self {
             Line::Project(directory) => format!("project:{directory}"),
-            Line::ArchivedProject { directory, .. } => format!("archived-project:{directory}"),
+            Line::Archived => "archived".into(),
+            Line::ArchivedGroup { key, .. } => format!("archived-group:{key}"),
+            Line::MoreArchived { key, .. } => format!("more-archived:{key}"),
             Line::Session { id, section, .. } => format!("session-{section}:{id}"),
             Line::AllSubs(id) => format!("all-subs:{id}"),
             Line::More(directory) => format!("more:{directory}"),
@@ -338,6 +349,9 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
             }
         }
     }
+    if listing.archived_yours().next().is_some() {
+        lines.push(Line::Archived);
+    }
     lines
 }
 
@@ -394,31 +408,52 @@ fn subagent_lines(workspace: &Workspace, id: &str) -> Vec<Line> {
         .collect()
 }
 
-/// Archived sessions grouped by project (folder header + nested rows) and Chats, newest first.
+/// The archived sessions by project and Chats, in the box's order: the first few of each, then
+/// "Show more". One named as another computer's is says which computer it's on.
 fn archived_lines(workspace: &Workspace) -> Vec<Line> {
+    let listing = workspace.listing();
+    let groups: Vec<_> = listing.archived_yours().collect();
     let mut lines = Vec::new();
-    for group in workspace.listing().archived_groups() {
-        if group.kind == "chat" {
-            lines.push(Line::Header("Chats"));
-        } else {
-            lines.push(Line::ArchivedProject { directory: group.directory.clone(), title: group.title.clone() });
-        }
-        lines.extend(group.sessions.iter().map(|id| Line::Session {
-            id: id.clone(),
-            section: if group.kind == "chat" { "archived-chat" } else { "archived-project" },
-            nested: group.kind != "chat",
-        }));
+    for group in &groups {
+        let chats = group.kind == "chat";
+        let on = group.sessions.first().and_then(|id| listing.computer_of(id));
+        let title = match on {
+            Some(on) if groups.iter().filter(|each| each.title == group.title).count() > 1 => format!("{} · {}", group.title, on.name),
+            _ => group.title.clone(),
+        };
+        let key = format!("{}:{}:{}", group.kind, on.map_or("", |on| on.id.as_str()), group.directory);
+        lines.push(Line::ArchivedGroup { key: key.clone(), title, chats });
+        lines.extend(first_archived(workspace, &key, &group.sessions, if chats { "archived-chat" } else { "archived-project" }));
+    }
+    lines
+}
+
+/// The first of `ids`, archived sessions, as far as "Show more" under them went, and that line
+/// while there are more: thousands never draw at once, and what's under them stays near.
+fn first_archived(workspace: &Workspace, key: &str, ids: &[String], section: &'static str) -> Vec<Line> {
+    let steps = workspace.archived_more(key);
+    // (As a project's list goes on: 10 more, then 20, then 40.)
+    let step = 10usize << steps.min(16);
+    let shown = (SHOWN + step - 10).min(ids.len());
+    let mut lines: Vec<Line> = ids[..shown].iter().map(|id| Line::Session { id: id.clone(), section, nested: section == "archived-project" }).collect();
+    if shown < ids.len() {
+        lines.push(Line::MoreArchived { key: key.to_owned(), shown, next: step.min(ids.len() - shown), total: ids.len() });
     }
     lines
 }
 
 /// What a search finds: sessions by their names, then (from three characters) the conversations
-/// the box found the words in, less those found by name. When `archived_only` is on, only
-/// archived sessions show.
+/// the box found the words in, less those found by name. In each, archived ones are below the rest;
+/// with `archived_only` (the archived list's own search) they're all there is.
 fn found_lines(workspace: &Workspace, query: &str, archived_only: bool) -> Vec<Line> {
-    let (named, matches) = matched_sessions(workspace.listing(), query, archived_only, workspace.finds());
+    let (listed, archived) = matched_sessions(workspace.listing(), query, workspace.finds());
+    let listed = if archived_only { Matched::default() } else { listed };
+    let named: Vec<Line> = listed.named.into_iter()
+        .map(|id| Line::Session { id, section: "found", nested: false })
+        .chain(first_archived(workspace, FOUND, &archived.named, "found"))
+        .collect();
     let searched = query.chars().count() >= SEARCHED_FROM;
-    let in_conversations: Vec<Line> = matches.into_iter()
+    let in_conversations: Vec<Line> = listed.said.into_iter().chain(archived.said)
         .map(|found| Line::Found { id: found.session.clone(), snippet: found.snippet.clone() })
         .collect();
     let mut lines = Vec::new();
@@ -428,7 +463,7 @@ fn found_lines(workspace: &Workspace, query: &str, archived_only: bool) -> Vec<L
     if named.is_empty() && in_conversations.is_empty() && !workspace.is_finding() {
         lines.push(Line::Quiet("Nothing matches.".into()));
     }
-    lines.extend(named.into_iter().map(|id| Line::Session { id, section: "found", nested: false }));
+    lines.extend(named);
     let failed = workspace.find_failed();
     if searched && (workspace.is_finding() || !in_conversations.is_empty() || failed.is_some()) {
         lines.push(Line::Header("In Conversations"));
@@ -443,19 +478,33 @@ fn found_lines(workspace: &Workspace, query: &str, archived_only: bool) -> Vec<L
     lines
 }
 
-/// The same title, project and conversation matches for both sidebar searches.
-pub(crate) fn matched_sessions<'a>(
-    listing: &Listing,
-    query: &str,
-    archived_only: bool,
-    finds: &'a [kuvo_box::search::Found],
-) -> (Vec<String>, Vec<&'a kuvo_box::search::Found>) {
-    let in_scope = |id: &str| listing.facts(id).is_some_and(|facts| facts.is_archived() == archived_only);
-    let named: Vec<_> = listing.named(query).into_iter().filter(|id| in_scope(id)).collect();
-    let conversations = finds.iter()
-        .filter(|found| !named.contains(&found.session) && in_scope(&found.session))
-        .collect();
-    (named, conversations)
+/// What a search matched: sessions by title or project, and conversations by what was said in them.
+#[derive(Default)]
+pub(crate) struct Matched<'a> {
+    pub named: Vec<String>,
+    pub said: Vec<&'a kuvo_box::search::Found>,
+}
+
+/// The matches of both sidebar searches: the sessions in the lists, then the archived ones (not a
+/// bot's, which stay with their bot).
+pub(crate) fn matched_sessions<'a>(listing: &Listing, query: &str, finds: &'a [kuvo_box::search::Found]) -> (Matched<'a>, Matched<'a>) {
+    let is_archived = |id: &str| listing.facts(id).is_some_and(Facts::is_archived);
+    let (archived, listed): (Vec<_>, Vec<_>) = listing.named(query).into_iter().partition(|id| is_archived(id));
+    let mut matched = (Matched { named: listed, said: Vec::new() }, Matched { named: archived, said: Vec::new() });
+    for found in finds {
+        let Some(facts) = listing.facts(&found.session) else { continue };
+        let into = if !facts.is_archived() {
+            &mut matched.0
+        } else if facts.kind.is_project() || facts.kind.is_chat() {
+            &mut matched.1
+        } else {
+            continue;
+        };
+        if !into.named.contains(&found.session) {
+            into.said.push(found);
+        }
+    }
+    matched
 }
 
 pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
@@ -471,10 +520,14 @@ pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     };
     let archived = workspace.archived_filter();
     let action_error = workspace.session_menu().action_error.clone();
-    let workspace_handle = cx.entity();
+    let toast = workspace.just_archived().map(|just| {
+        kuvo_ui::Toast::new(format!("archived-toast-{}", just.id), format!("Archived “{}”", just.title))
+            .action(Button::new("undo-archive", "Undo").on_click(cx.listener(|this, _, window, cx| this.undo_archive(window, cx))))
+    });
 
     div()
         .id("sidebar")
+        .relative()
         .on_action(cx.listener(|this, _: &WalkNext, window, cx| this.walk(1, window, cx)))
         .on_action(cx.listener(|this, _: &WalkPrevious, window, cx| this.walk(-1, window, cx)))
         .on_action(cx.listener(|this, _: &WalkOpen, window, cx| this.open_walked(window, cx)))
@@ -494,18 +547,7 @@ pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
                 .pb(space::S2)
                 .child(search_field(workspace, cx))
                 .when(archived, |d| {
-                    let handle = workspace_handle.clone();
-                    d.child(
-                        div().flex().items_center().child(
-                            Chip::new("showing-archived", "Archived")
-                                .selected(true)
-                                .on_remove(move |window, cx| {
-                                    handle.update(cx, |this, cx| {
-                                        this.set_archived_filter(false, window, cx);
-                                    });
-                                }),
-                        ),
-                    )
+                    d.child(kuvo_ui::summary::SummaryHeader::new("showing-archived", "Archived", "Back to Sessions", cx.listener(|this, _, window, cx| this.leave_archived(false, window, cx))))
                 })
                 .when_some(action_error, |d, error| {
                     let actions = div().flex().items_center().gap(space::S1)
@@ -551,11 +593,11 @@ pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
                 .pb(space::S4)
                 .children(lists),
         )
+        .children(toast)
         .into_any_element()
 }
 
-/// The search: a field with its glass, and × to clear while it has words. (Archived
-/// sessions are listed and restored in Settings › Archived Sessions.)
+/// The search: a field with its glass, and × to clear while it has words.
 fn search_field(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     div()
         .key_context(SEARCH)
@@ -654,7 +696,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             crate::shot_points::capture("header-projects".into(), div().child(ContextMenuArea::new("ctx-projects", header, build))).into_any_element()
         }
         // (Chats fold as a project does: its header opens and closes them.)
-        Line::Header("Chats") if !workspace.archived_filter() => {
+        Line::Header("Chats") => {
             let collapsed = workspace.is_collapsed(CHATS);
             let fold = kuvo_ui::Disclosure::new(!collapsed).nav().strong();
             // New Chat: a session in no project, as a project's + starts one in it.
@@ -697,7 +739,34 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
         Line::Quiet(words) => kuvo_ui::Empty::new("sessions-quiet", words.clone()).dense().into_any_element(),
         Line::Searching => kuvo_ui::small::LoadingLabel::new("session-search", "Searching conversations…").compact().into_any_element(),
         Line::Empty(directory) => kuvo_ui::Empty::new(SharedString::from(format!("project-empty-{directory}")), "No sessions yet.").dense().into_any_element(),
-        Line::ArchivedProject { title, .. } => {
+        // (Quiet, and only there while something's archived: no count, no mark.)
+        Line::Archived => {
+            let row = NavRow::new("archived", "Archived")
+                .icon(IconName::Archive)
+                .trailing(kuvo_ui::OpensMark::new())
+                .muted(true)
+                .cursor(cursor)
+                .on_click(cx.listener(|this, _, window, cx| this.open_archived(false, window, cx)));
+            div().debug_selector(|| "open-archived".into()).pt(space::S2).child(row).into_any_element()
+        }
+        Line::MoreArchived { key, shown, next, total } => {
+            let (selector, more) = (format!("more-archived-{key}"), key.clone());
+            let label = more_words(*shown as u64, *next as u64, Some(*total as u64));
+            let row = NavRow::new(SharedString::from(selector.clone()), label)
+                .leading(div())
+                .muted(true)
+                .cursor(cursor)
+                .on_click(cx.listener(move |this, _, _, cx| this.show_more_archived(&more, cx)));
+            div().debug_selector(move || selector).child(row).into_any_element()
+        }
+        Line::ArchivedGroup { key, title, chats: true } => {
+            let selector = format!("header-{title}");
+            div()
+                .debug_selector(move || selector)
+                .child(SectionHeader::new(SharedString::from(format!("header-{key}")), title.clone()))
+                .into_any_element()
+        }
+        Line::ArchivedGroup { title, .. } => {
             let name = title.clone();
             let selector = format!("archived-project-{name}");
             div()
@@ -962,7 +1031,7 @@ fn row_hover_actions(
                     )
                     .ghost()
                     .size(ButtonSize::Small)
-                    .tooltip(label)
+                    .tooltip(format!("{label} ⌘⌫"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.archive_session(&target_id, false, window, cx)
                     })),
@@ -1115,11 +1184,16 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         Some(on) if on.updating => "Updating…".to_owned(),
         Some(on) if on.away => on.last_seen.map(|seen| format!("seen {}", time::relative(seen, workspace.now(), time::Direction::Past).short)).unwrap_or_default(),
         // (In Chats, where nothing else says which computer it's on.)
-        Some(on) if section == "chat" => match still {
+        Some(on) if matches!(section, "chat" | "archived-chat") => match still {
             Some(still) => format!("{} · {still}", on.name),
             None => on.name.clone(),
         },
         _ => still.unwrap_or_default(),
+    };
+    let when = match archived && section == "found" && !workspace.archived_filter() {
+        true if when.is_empty() => ARCHIVED.to_owned(),
+        true => format!("{ARCHIVED} · {when}"),
+        false => when,
     };
     let opens = on.as_ref().is_none_or(|on| on.opens());
     let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, id);
@@ -1222,6 +1296,11 @@ fn found_row(workspace: &mut Workspace, id: &str, snippet: &str, cursor: bool, c
     let facts = workspace.listing().facts(id).cloned();
     let title = facts.as_ref().map_or(UNTITLED, Facts::shown_title).to_owned();
     let archived = facts.as_ref().is_some_and(Facts::is_archived);
+    // (In the archived list's own search every one is.)
+    let marked = (archived && !workspace.archived_filter()).then(|| {
+        let selector = format!("found-archived-{id}");
+        div().debug_selector(move || selector).flex_none().text_role(TextRole::Meta).text_color(cx.theme().colors.text_faint).child(ARCHIVED)
+    });
     let selected = workspace.opened() == Some(id);
     let open = id.to_owned();
     let row_key = format!("found:{id}");
@@ -1249,6 +1328,11 @@ fn found_row(workspace: &mut Workspace, id: &str, snippet: &str, cursor: bool, c
             }
         }))
         .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)));
+
+    let row = match marked {
+        Some(marked) => row.trailing(marked),
+        None => row,
+    };
 
     let with_menu = ContextMenuArea::new(SharedString::from(format!("ctx-{row_key}")), row, move |window, cx| {
         workspace_handle.update(cx, |workspace, cx| workspace.open_row_menu(&menu_session, &menu_key, window, cx))

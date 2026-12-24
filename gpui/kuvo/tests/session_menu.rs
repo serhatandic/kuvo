@@ -148,7 +148,7 @@ fn row_hover_buttons_only_appear_under_pointer_and_pin_archive_work(cx: &mut Tes
 }
 
 #[gpui::test]
-fn archived_filter_chip_search_unarchive_and_engine_archived_work(cx: &mut TestAppContext) {
+fn the_archived_list_its_search_and_engine_archived_sessions_follow_the_boxs_actions(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let client = workspace.read_with(cx, |workspace, _| workspace.client().clone());
@@ -157,21 +157,20 @@ fn archived_filter_chip_search_unarchive_and_engine_archived_work(cx: &mut TestA
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
 
-    // Active search excludes archived sessions in both named and in-conversations results (MUST 1).
+    // The search finds archived sessions by name and by what was said in them.
     click(cx, "sidebar-search");
     cx.simulate_input("risotto");
     cx.run_until_parked();
-    assert!(bounds(cx, "found-ses_recipes").is_none(), "archived chat must stay hidden in active in-conversations search");
+    assert!(bounds(cx, "found-ses_recipes").is_some() && bounds(cx, "found-archived-ses_recipes").is_some());
     click(cx, "sidebar-search-clear");
     click(cx, "sidebar-search");
     cx.simulate_input("Dark mode");
     cx.run_until_parked();
-    assert!(bounds(cx, "session-found-ses_dark").is_none(), "archived session must stay hidden in active named search");
+    assert!(bounds(cx, "session-found-ses_dark").is_some());
     click(cx, "sidebar-search-clear");
 
-    // The Archived filter (no longer offered beside the search) shows the chip and placeholder
-    // "Search archived".
-    workspace.update_in(cx, |workspace, window, cx| workspace.set_archived_filter(true, window, cx));
+    // The list's last line opens them, with a search of their own.
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_archived(false, window, cx));
     cx.run_until_parked();
     assert!(bounds(cx, "showing-archived").is_some());
     assert_eq!(
@@ -219,8 +218,8 @@ fn archived_filter_chip_search_unarchive_and_engine_archived_work(cx: &mut TestA
     click(cx, "dismiss-session-error");
     assert!(bounds(cx, "session-action-error").is_none());
 
-    // Clicking the chip's remove button turns Archived off and restores active sessions.
-    click(cx, "showing-archived-remove");
+    // Back shows the sessions again.
+    click(cx, "showing-archived-back");
     assert!(bounds(cx, "showing-archived").is_none());
     assert!(bounds(cx, "session-project-ses_signup").is_some());
 }
@@ -741,15 +740,6 @@ fn point_outside_sidebar() -> Point<Pixels> {
     gpui::point(px(900.), px(400.))
 }
 
-
-#[gpui::test]
-fn the_sidebar_search_has_no_archived_filter_button(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_workspace, cx) = open(cx, stand_in);
-    assert!(bounds(cx, "sidebar-search").is_some(), "the sidebar's search is drawn");
-    assert!(bounds(cx, "toggle-archived").is_none(), "no filter button beside the search (Settings › Archived Sessions lists them)");
-}
-
 /// Create Project (#823): the + at Projects opens its sheet, with the project's name and its
 /// folders. This computer's come from the system's picker, several at once; the first names the
 /// project and is its folder, the others its folders, all on one computer.
@@ -1114,7 +1104,7 @@ fn peer_session_hover_archive_then_delete_from_archived_search(cx: &mut TestAppC
     cx.run_until_parked();
     click(cx, "archive-session-project:ses_invoices");
     assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").unwrap().is_archived()));
-    workspace.update_in(cx, |w, window, cx| w.set_archived_filter(true, window, cx));
+    workspace.update_in(cx, |w, window, cx| w.open_archived(false, window, cx));
     cx.run_until_parked();
     click(cx, "sidebar-search");
     cx.simulate_input("invoices");
