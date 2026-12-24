@@ -4,7 +4,7 @@
 //! checklist right under it; before any coding agent is signed
 //! in, the sign-in has the composer's place; once one is, starters; each step's mark follows what
 //! the box says (to do, under way, done), "Ready to go" once the steps the setup needs are done;
-//! × puts it away for good (told once); it's pinned first in Bots as Main; the rail and ⇧⌘C open
+//! × puts it away for good (told once); it's pinned first in Bots as Main; ⌃1 and ⇧⌘C open
 //! it; its title is just its name. Everything drawn is the box's (`primaryBot`, `primaryGuide`):
 //! the stand-in says it as a box does. Clicks and keys go through the window.
 
@@ -274,7 +274,7 @@ fn chief_is_pinned_on_top_of_bots(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_bots_rail_and_the_shortcut_open_chief_unless_another_bot_was_last_open(cx: &mut TestAppContext) {
+fn control_1_and_the_shortcut_open_chief_unless_another_bot_was_last_open(cx: &mut TestAppContext) {
     let stand_in = with_chief(true);
     let (workspace, cx) = open(cx, stand_in.clone());
     cx.dispatch_action(kuvo::area::ShowBots);

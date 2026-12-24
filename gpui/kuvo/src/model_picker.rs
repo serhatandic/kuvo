@@ -1637,6 +1637,7 @@ impl ModelPicker {
                                 .ghost()
                                 .size(ButtonSize::Small)
                                 .tab_stop(selected)
+                                .keeps_focus()
                                 .icon_color(if on { name_color } else { muted_color })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -1886,6 +1887,7 @@ impl ModelPicker {
         let choices = std::iter::once((None, "Standard".to_owned(), None)).chain(entry.speeds.iter().map(|speed| (Some(speed.id.clone()), speed.name.clone(), speed.description.clone())));
         Some(
             kuvo_ui::Segmented::new("model-speed")
+                .keeps_focus()
                 .segments(choices.map(|(id, name, description)| {
                     let on = picked == id;
                     let selector = format!("model-speed-{}", id.as_deref().unwrap_or("standard"));
@@ -1960,7 +1962,7 @@ impl ModelPicker {
                 .popover_content(cx)
                 .occlude()
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Permissions"))
-                .child(kuvo_ui::Segmented::new("model-permissions").full_width().segments(modes.into_iter().map(|approval| {
+                .child(kuvo_ui::Segmented::new("model-permissions").full_width().keeps_focus().segments(modes.into_iter().map(|approval| {
                     let on = approval == shown.approval;
                     let choice = shown.choice(&approval);
                     let refused = choice.and_then(|choice| choice.unavailable.as_ref()).filter(|why| why.reason != "fullAccessOff").map(|why| why.why.clone());
@@ -2021,6 +2023,7 @@ impl ModelPicker {
                     div().flex_none().debug_selector(|| "model-signed-out-action".into()).child(
                         kuvo_ui::button::Button::new("model-signed-out-action", label)
                             .size(kuvo_ui::button::ButtonSize::Small)
+                            .keeps_focus()
                             .on_click(move |_, window, cx| on_action(window, cx)),
                     )
                 }))
@@ -2148,7 +2151,8 @@ impl Render for ModelPicker {
                 if this.effort_highlight.take().is_some() { cx.notify() } else { cx.propagate() }
             }))
             .on_action(cx.listener(|this, _: &Pick, window, cx| {
-                // (Return on a button Tab reached, a row's star say, presses it.)
+                // (Return on a button Tab reached, a row's star say, presses it. One clicked leaves
+                // the keyboard in the search.)
                 let typing = [&this.field, &this.account_filter].iter().any(|field| field.focus_handle(cx).is_focused(window));
                 if typing { this.pick(window, cx) } else { cx.propagate() }
             }))

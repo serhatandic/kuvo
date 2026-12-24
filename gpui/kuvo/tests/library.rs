@@ -1,5 +1,5 @@
 //! The Library as someone uses it, against the stand-in box (nothing real is reached): opened from
-//! the rail on what every computer handed over, narrowed by a bot or a kind through the box's own
+//! the ⋯ menu on what every computer handed over, narrowed by a bot or a kind through the box's own
 //! filters (the box decides; the window draws), named in the title bar by what's picked, and an item
 //! removed from it through its menu, the box told. Clicks go through the window as AppKit hands them on.
 
@@ -16,7 +16,7 @@ fn open(cx: &mut TestAppContext, empty: bool) -> (StandIn, Entity<Workspace>, &m
     open_with(cx, |stand_in| stand_in.library_sample(empty))
 }
 
-/// The Library opened from the rail on what `sample` gave the stand-in box.
+/// The Library opened from the ⋯ menu on what `sample` gave the stand-in box.
 fn open_with(cx: &mut TestAppContext, sample: impl FnOnce(&StandIn)) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
@@ -75,7 +75,7 @@ fn asked(stand_in: &StandIn) -> Vec<String> {
 }
 
 #[gpui::test]
-fn the_library_opens_from_the_rail_on_what_every_computer_handed_over(cx: &mut TestAppContext) {
+fn the_library_opens_from_the_menu_on_what_every_computer_handed_over(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, false);
     assert_eq!(title(&workspace, cx), (Some("Library".into()), None));
     assert_eq!(asked(&stand_in), vec![String::new()]);

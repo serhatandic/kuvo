@@ -27,9 +27,6 @@ pub struct Queue {
     pub starting: bool,
     /// Its view fails outright (500): a real failure, not a computer still starting.
     pub broken: bool,
-    /// Whether the app on its computer shows the Work Queue, as it last said
-    /// (`work-queue.preferences`): agents there use it only when asked while it's hidden.
-    pub visible: Option<bool>,
     /// Whether sessions work from the Work Queue (`useWorkQueue`, on unless turned off).
     pub use_work_queue: bool,
     /// What it says a new item starts as (a status and a priority), where a test says otherwise
@@ -55,7 +52,7 @@ pub struct Queue {
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It predates the separate count of open items without a label.
     pub before_no_label: bool,
-    /// It words its lists and keeps the rail's count (#5622): what a list says when it lists
+    /// It words its lists and keeps its count (#5622): what a list says when it lists
     /// nothing, and the count until the Work Queue's opened (`POST kuvo/work-queue/seen`).
     pub says: (String, usize),
 }
@@ -456,14 +453,7 @@ impl Queue {
             }
             ("GET", ["preferences"]) => (200, self.preferences()),
             ("PATCH", ["preferences"]) => {
-                let (visible, using) = (body.get("visible").and_then(Value::as_bool), body.get("useWorkQueue").and_then(Value::as_bool));
-                if visible.is_none() && using.is_none() {
-                    return Some((400, json!({ "message": "Say whether it shows (visible)." })));
-                }
-                if visible.is_some() {
-                    self.visible = visible;
-                }
-                if let Some(using) = using {
+                if let Some(using) = body.get("useWorkQueue").and_then(Value::as_bool) {
                     self.use_work_queue = using;
                 }
                 (200, self.preferences())
@@ -474,7 +464,7 @@ impl Queue {
 
     /// Its choices as `kuvo/work-queue/preferences` answers them.
     fn preferences(&self) -> Value {
-        json!({ "visible": self.visible.unwrap_or(true), "useWorkQueue": self.use_work_queue })
+        json!({ "useWorkQueue": self.use_work_queue })
     }
 
     fn find(&self, id: &str) -> Option<&Value> {

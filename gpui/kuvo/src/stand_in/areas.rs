@@ -1,4 +1,4 @@
-//! What the stand-in box says of the rail's areas, in a box's own shapes (PROTOCOL.md): your
+//! What the stand-in box says of the app's areas, in a box's own shapes (PROTOCOL.md): your
 //! computers; the accounts' limits, each row with its rings and every window its level; and how
 //! many things wait on you. As a box does, it counts, levels and picks the rings itself: the app
 //! draws what it says.
@@ -243,7 +243,7 @@ pub enum UsageSample {
     Landing,
     /// The same, Max's 5-hour used up until it resets at 15:11.
     LandingOut,
-    /// The box's cards and rail (#952): Claude's two accounts behind one ring (Max active, $20 used up), Codex with two resets, and 20 Antigravity accounts behind one ring.
+    /// The box's cards and rings (#952): Claude's two accounts behind one ring (Max active, $20 used up), Codex with two resets, and 20 Antigravity accounts behind one ring.
     Cards,
     /// The same with four Antigravity accounts, Claude before its first reading, and Codex with no reset.
     CardsFew,
@@ -1238,7 +1238,7 @@ fn say_moments(drawn: &mut Value, time: &str, changes_at: f64) {
     }
 }
 
-/// What the box says of accounts with their cards and the rail's rings (#952, PROTOCOL.md "Cards
+/// What the box says of accounts with their cards and rings (#952, PROTOCOL.md "Cards
 /// and the rail"), worded as the box words them, for the samples that show them.
 /// When each card's newest numbers were read, as the box says it beside its ↻ (`updated`), old
 /// or not (an old line says so itself), and a shared ring's, the newest of its accounts.

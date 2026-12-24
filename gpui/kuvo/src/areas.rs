@@ -1,8 +1,8 @@
-//! The sidebars of the areas past Sessions, beside the rail: Bots (its bots, with what each is
-//! doing now, and group chats), the Work Queue (its statuses and labels, with the box's
-//! counts), Computers (yours, as the box lists them) and Settings (its sections). Each is its own
-//! view, kept while another area shows and drawn only while its own does; Bots and the Work Queue
-//! ask the box as they open, and the window hands Computers the list its title bar draws too.
+//! What the areas past Sessions keep and show: Bots (its bots, with what each is doing now, and
+//! group chats, listed in the sidebar), the Work Queue, Computers (yours, as the box lists them) and
+//! Settings (its sections, in the sidebar while it's open). Each is its own view, kept while another
+//! area shows; Bots and the Work Queue ask the box as they open, and the window hands Computers the
+//! list its title bar draws too.
 //!
 //! Bots' main view is its own (`crate::bots`): a bot's page, New Bot; and a group chat's
 //! (`crate::groups`): its conversation and its editor. So is the Work Queue's
@@ -206,7 +206,7 @@ pub(crate) enum Marked {
     Bot(Option<String>),
 }
 
-/// One area's sidebar.
+/// One area: what's picked in it, and its pages.
 pub struct AreaView {
     /// Computers' main view, in the Computers area.
     computers_page: Option<gpui::Entity<ComputersView>>,

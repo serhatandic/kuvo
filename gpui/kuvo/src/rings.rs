@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder as _, px, relative,
 };
-use kuvo_box::areas::{Account, Card, CardLine, CardResets, CardTone, CardWord, Level, RailItem, RingPinOutcome, UsageSnapshot};
+use kuvo_box::areas::{Account, Card, CardLine, CardResets, CardTone, CardWord, Level, RingItem, RingPinOutcome, UsageSnapshot};
 use kuvo_box::error::Offered;
 use kuvo_box::{BoxClient, Refusal, follow::Followed};
 use kuvo_ui::{
@@ -95,7 +95,7 @@ pub struct Rings {
     live: bool,
     accounts: Option<Vec<Account>>,
     waiting_for_row: Option<(String, Accounts)>,
-    rail: Vec<RailItem>,
+    items: Vec<RingItem>,
     /// The pointer is among them.
     pointed_at: bool,
     shape: Shape,
@@ -149,8 +149,8 @@ pub struct Rings {
     on_card: bool,
     opening: Option<Task<()>>,
     closing: Option<Task<()>>,
-    /// The rings past the rail's room, open in a popover beside "+N"; whether the pointer is on
-    /// "+N" or that popover; how many rings the rail drew (the rest are the popover's).
+    /// The rings past the room for them, open in a popover beside "+N"; whether the pointer is on
+    /// "+N" or that popover; how many rings were drawn (the rest are the popover's).
     more: bool,
     on_more: bool,
     more_closing: Option<Task<()>>,
@@ -171,7 +171,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { controls: Default::default(), client, live, accounts: None, waiting_for_row: None, rail: Vec::new(), pointed_at: false, shape: Shape::Strip, drawn_keys: Vec::new(), selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pin_task: None, pin_wait: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, words_change_at: None, wording: None, attended: None, attending: None, _waking: None };
+        let mut rings = Rings { controls: Default::default(), client, live, accounts: None, waiting_for_row: None, items: Vec::new(), pointed_at: false, shape: Shape::Strip, drawn_keys: Vec::new(), selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pin_task: None, pin_wait: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, words_change_at: None, wording: None, attended: None, attending: None, _waking: None };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -245,10 +245,10 @@ impl Rings {
     /// line in its card. A fixed clock (shots, tests) moves on to that moment.
     fn grey_on_time(&mut self, cx: &mut Context<Self>) {
         let now = self.now();
-        let arcs = self.rail.iter().filter_map(|item| item.meter.as_ref()?.fresh_until).filter(|until| *until > now);
+        let arcs = self.items.iter().filter_map(|item| item.meter.as_ref()?.fresh_until).filter(|until| *until > now);
         let deadlines = self.accounts.iter().flatten().filter_map(|account| account.next_old_at(now));
         // While the card is open, tick the ages even when no more answers arrive.
-        let ages = self.card.and_then(|ix| self.rail.get(ix)).into_iter()
+        let ages = self.card.and_then(|ix| self.items.get(ix)).into_iter()
             .flat_map(|item| &item.rows)
             .filter_map(|id| self.accounts.as_ref()?.iter().find(|row| row.id.as_ref() == Some(id)))
             .map(|account| &account.card)
@@ -336,14 +336,14 @@ impl Rings {
             Ok(snapshot) => {
                 self.read_caps(cx);
                 self.accounts = Some(snapshot.rows);
-                self.rail = snapshot.rail;
+                self.items = snapshot.rings;
                 self.box_reading = snapshot.refresh_pending;
                 self.ring_pins_version = snapshot.ring_pins_version;
                 self.words_change_at = snapshot.words_change_at;
                 self.agents = None;
-                let rail = &self.rail;
+                let items = &self.items;
                 if let Some(asked) = self.pin_wait.as_mut() {
-                    asked.limits_read(rail);
+                    asked.limits_read(items);
                 }
                 self.grey_on_time(cx);
             }
@@ -397,7 +397,7 @@ impl Rings {
         }));
     }
 
-    /// Pins `row` to an agent's ring (its rail `key`), or (`None`) lets the box choose again, as of
+    /// Pins `row` to an agent's ring (its `key`), or (`None`) lets the box choose again, as of
     /// the pins last read. Saved, the card shows it at once; waiting for the main computer, its pin
     /// turns until a reading has it; changed since it was read, it's read again; refused, its head
     /// says why. What's selected in the card stays as it was.
@@ -510,7 +510,7 @@ impl Rings {
     fn shown(&self) -> Vec<Shown> {
         let rows = self.accounts.as_deref().unwrap_or_default();
         let find = |id: &str| rows.iter().find(|row| row.id.as_deref() == Some(id)).cloned();
-        let mut shown: Vec<_> = self.rail.iter().filter_map(|item| {
+        let mut shown: Vec<_> = self.items.iter().filter_map(|item| {
             let ring = find(&item.ring)?;
             let members = item.rows.iter().filter_map(|id| find(id)).collect();
             Some(Shown { item: item.clone(), ring, members })
@@ -1193,13 +1193,13 @@ fn arcs(size: Pixels, stroke: Pixels, share: f32, color: Hsla, track: Hsla) -> i
     kuvo_ui::small::ring(size, stroke, share, color, track)
 }
 
-// MARK: The box's cards (PROTOCOL.md, "Cards and the rail")
+// MARK: The box's cards (PROTOCOL.md, "Cards and the rail": `rail` is the rings' name there)
 
-/// A ring on the rail: the account it draws, its item, and the
+/// A ring: the account it draws, its item, and the
 /// accounts it stands for (one, or an agent's many, in the strip's order).
 #[derive(Clone)]
 struct Shown {
-    item: RailItem,
+    item: RingItem,
     ring: Account,
     members: Vec<Account>,
 }
@@ -1368,14 +1368,14 @@ fn sized(size: Pixels) -> Pixels {
     kuvo_ui::theme::scaled(size)
 }
 
-/// A ring's card, framed as the rail's cards are, at its own width.
+/// A ring's card, framed as every ring's is, at its own width.
 fn ledger_frame(content: impl IntoElement, cx: &App) -> gpui::Div {
     div().w(sized(LEDGER_WIDTH)).popover_surface(cx).child(content)
 }
 
 /// The card's first line: the agent's name, and at its right what became of pinning an account to
 /// its ring.
-fn card_name(item: &RailItem, said: Option<(&'static str, String, bool)>, cx: &App) -> AnyElement {
+fn card_name(item: &RingItem, said: Option<(&'static str, String, bool)>, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     // COMPAT(2027-03-11): a box from before `name` has the agent's name first in the title. Goes
     // with the app's other old-box fallbacks.
@@ -1547,7 +1547,7 @@ struct Pin {
     pointed: bool,
 }
 
-fn pin_of(item: &RailItem, account: &Account, card: &Card, state: &CardState) -> Pin {
+fn pin_of(item: &RingItem, account: &Account, card: &Card, state: &CardState) -> Pin {
     let row = account.id.clone().unwrap_or_default();
     let offer = card.ring_pin.as_ref();
     let allowed = offer.is_some_and(|offer| offer.allowed) && item.pin_options.contains(&row);

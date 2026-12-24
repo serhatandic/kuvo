@@ -640,7 +640,7 @@ private struct RingTile: View {
     }
 }
 
-/// The rail's double rings: short window outside, long inside, each filled with what's left and
+/// An account's double rings: short window outside, long inside, each filled with what's left and
 /// coloured by the box card's tone. Never renders an empty ring with no numbers.
 private struct RingsView: View {
     let service: String

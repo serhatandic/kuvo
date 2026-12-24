@@ -148,12 +148,13 @@ pub struct Segmented {
     wraps: bool,
     disabled: bool,
     pill: bool,
+    keeps_focus: bool,
 }
 
 impl Segmented {
     /// A control found by tests as `id`.
     pub fn new(id: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, segments: Vec::new(), size: SegmentedSize::Default, full_width: false, wraps: false, disabled: false, pill: false }
+        Self { id: id.into(), selector: None, segments: Vec::new(), size: SegmentedSize::Default, full_width: false, wraps: false, disabled: false, pill: false, keeps_focus: false }
     }
 
     /// A page's one big switch: round ends, 30 px segments, the chosen one raised on the card
@@ -197,6 +198,12 @@ impl Segmented {
     /// More choices than fit go on to another line in the same track (a form's longer choice).
     pub fn wraps(mut self) -> Self {
         self.wraps = true;
+        self
+    }
+
+    /// A press leaves the keyboard where it was, as `Button::keeps_focus`. Tab still reaches it.
+    pub fn keeps_focus(mut self) -> Self {
+        self.keeps_focus = true;
         self
     }
 
@@ -254,6 +261,7 @@ impl RenderOnce for Segmented {
                     .when(!chosen, |d| d.text_color(c.text_muted))
                     .when(off, |d| d.opacity(0.5))
                     .when(focusable, |d| d.tab_index(0).focus_visible(|s| s.shadow(crate::button::focus_ring(c.focus_ring))))
+                    .when(self.keeps_focus, |d| d.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default()))
                     .when_some(on_click, |d, on_click| {
                         d.cursor_pointer().hover(|s| s.text_color(c.text)).on_click(move |event, window, cx| on_click(event, window, cx))
                     })

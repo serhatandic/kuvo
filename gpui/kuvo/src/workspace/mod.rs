@@ -33,12 +33,12 @@ use crate::areas::{AreaView, Go, Picked, PickedAfterDelete, Reachability, Readin
 use crate::composer::{Composer, ComposerEvent, Target};
 use crate::first_run::{Finished, FirstRun};
 use crate::conversation::ConversationView;
-use crate::rail::{self, Rings};
+use crate::rings::{self, Rings};
 use crate::session_menu::{
     self, ActivePopover, ArchiveSession, ConfirmDeletePopover, DeleteSession, PopoverAnchor,
     RenamePopover, RenameSession, SessionMenu,
 };
-use crate::sidebar::{FocusSearch, Line};
+use crate::sidebar::Line;
 use crate::panel::{self, Kind, PanelEvent, Place, SidePanel};
 use crate::this_kuvo::{Stands, ThisKuvo, ThisKuvoEvent, Unchecked};
 use crate::{NewSession, OpenFolder, ShowChanges, ShowFiles, ToggleAppearance, TogglePanel, ToggleSidebar, areas, landing, sidebar, time, title_bar};
@@ -431,10 +431,7 @@ pub struct Workspace {
     pub(crate) removing_project: Option<crate::remove_project::Removing>,
     /// How many times Remove Project was asked for: only the last one's confirm opens.
     pub(crate) removals_asked: u64,
-    /// Whether the Work Queue shows, as this computer's box was last told (none: not told since it
-    /// was reached), and whether it's being told now.
-    queue_told: bool,
-    /// The area open, the other areas' sidebars (kept while hidden), and the accounts' rings.
+    /// The area open, the areas' views (kept while hidden), and the accounts' rings.
     area: Area,
     areas: Vec<(Area, Entity<AreaView>)>,
     /// The setup's account, as the box holds it (#5112): Plans, Settings › Account, the sidebar's
@@ -504,7 +501,7 @@ pub struct Workspace {
     computers_task: Option<Task<()>>,
     _waiting_follow: Option<Follow<Followed<Waiting>>>,
     _computers_follow: Option<Follow<Followed<kuvo_box::areas::Computers>>>,
-    /// The area's sidebar folded away by its button (a wide window), or brought out (a narrow
+    /// The sidebar folded away by its button (a wide window), or brought out (a narrow
     /// one, where it starts folded); and whether the window was narrow when last drawn.
     folded: bool,
     shown_narrow: bool,
@@ -691,7 +688,7 @@ impl Workspace {
             area_subscriptions.push(cx.observe_in(bots, window, |this: &mut Workspace, _, window, cx| { this.bots_changed(window, cx); cx.notify(); }));
         }
         let rings = cx.new(|cx| Rings::new(client.clone(), live, cx));
-        area_subscriptions.push(cx.subscribe_in(&rings, window, |this: &mut Workspace, _, target: &rail::Accounts, window, cx| {
+        area_subscriptions.push(cx.subscribe_in(&rings, window, |this: &mut Workspace, _, target: &rings::Accounts, window, cx| {
             this.show_setting(crate::settings::ACCOUNTS, window, cx);
             if let Some(settings) = this.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned() {
                 settings.update(cx, |settings, cx| settings.reveal_account(&target.account, &target.computer, cx));
@@ -809,7 +806,6 @@ impl Workspace {
             bot_reminder_task: None,
             removing_project: None,
             removals_asked: 0,
-            queue_told: false,
             area: Area::Sessions,
             areas,
             account,

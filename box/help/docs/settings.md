@@ -64,7 +64,6 @@ If the other computer is off, the agent tells you, and nothing is changed later 
 | ⌥⌘0 | Show or hide the side panel |
 | ⌥⌘I | Show Changes |
 | ⌥⌘F | Show Files |
-| ⇧⌘F | Search the sidebar |
 | ⌘R | Rename a session |
 | ⌘⌫ | Archive a session |
 | ⇧⌘⌫ | Delete a session |

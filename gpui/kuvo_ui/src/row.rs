@@ -58,7 +58,6 @@ pub struct NavRow {
     hovered: bool,
     inert: bool,
     tight_end: bool,
-    popover: bool,
     fold: Option<Fold>,
     said: Option<SharedString>,
     unfolded: Option<bool>,
@@ -96,7 +95,6 @@ impl NavRow {
             hovered: false,
             inert: false,
             tight_end: false,
-            popover: false,
             fold: None,
             said: None,
             unfolded: None,
@@ -162,12 +160,6 @@ impl NavRow {
     /// Less room after its end, for buttons that bring their own (a row's hover actions).
     pub fn tight_end(mut self, tight: bool) -> Self {
         self.tight_end = tight;
-        self
-    }
-
-    /// Align the leading mark with headings inside a popover.
-    pub fn in_popover(mut self) -> Self {
-        self.popover = true;
         self
     }
 
@@ -296,8 +288,7 @@ impl RenderOnce for NavRow {
         );
         let group: SharedString = format!("row-{:?}", self.id).into();
 
-        let side = if self.popover { crate::popover::bordered_row_side() } else { space::S2 };
-        let mark = self.popover.then(|| format!("{}-mark", self.id));
+        let side = space::S2;
         let fold_id = SharedString::from(format!("{}-fold", self.id));
         let said: SharedString = match &self.said {
             Some(said) => format!("{}, {said}", self.label).into(),
@@ -428,7 +419,6 @@ impl RenderOnce for NavRow {
         let two_lines = self.detail.is_some();
         let leading = leading.map(|l| {
             div().flex().flex_none().justify_center().items_center().min_w(IconSize::Nav.pixels())
-                .when_some(mark, |d, id| d.debug_selector(move || id))
                 .when(two_lines, |d| d.pt(px(5.))).child(l)
         });
         let words = match self.detail {

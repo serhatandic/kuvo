@@ -172,6 +172,12 @@ fn fast_is_offered_where_the_provider_has_it_and_kept_by_the_box(cx: &mut TestAp
     assert_eq!(stand_in.speed_of("codex-cli").as_deref(), Some("priority"));
     click(cx, "model-speed-standard");
     assert_eq!(stand_in.speed_of("codex-cli"), None);
+    // One clicked leaves the keyboard in the search: Return still picks, and closes the picker.
+    click(cx, "model-speed-priority");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!shown(cx, "model-picker"));
+    assert_eq!(stand_in.speed_of("codex-cli").as_deref(), Some("priority"));
 }
 
 #[gpui::test]

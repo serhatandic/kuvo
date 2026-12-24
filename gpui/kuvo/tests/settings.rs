@@ -361,7 +361,7 @@ fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut Te
 }
 
 #[gpui::test]
-fn the_rails_accounts_and_usage_are_the_windows_computers_whichever_settings_shows(cx: &mut TestAppContext) {
+fn the_rings_accounts_and_usage_are_the_windows_computers_whichever_settings_shows(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "advanced");
@@ -2795,8 +2795,6 @@ fn a_group_without_a_heading_is_drawn_under_the_one_before_it(cx: &mut TestAppCo
     assert_eq!(untitled.origin.y, titled.origin.y + titled.size.height, "in the same card, right under it");
 }
 
-/// Appearance › Show in Sidebar: each area's row has its icon before its name, the one the rail
-/// draws it with (both from `Area::icon`, #5805).
 /// Diagnostics' Copy says Copied, with a check, for two seconds after each click (as a message's
 /// Copy does), and stays the same button to click again meanwhile.
 #[gpui::test]

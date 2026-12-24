@@ -144,10 +144,6 @@ impl Workspace {
                 if was_held {
                     self.read_once_usable(cx);
                 }
-                // Reached (perhaps restarted or updated since): told again whether the Work Queue
-                // shows.
-                self.queue_told = false;
-                self.tell_queue_shown(cx);
                 // Reached (perhaps updated since): what it says of its accounts is asked again, and
                 // of your computers where they aren't followed.
                 if self.live {
@@ -189,26 +185,6 @@ impl Workspace {
                 view.update(cx, |view, cx| view.shown(cx));
             }
         }
-    }
-
-    /// Tells this computer's box once that the Work Queue shows in the app. COMPAT(2027-06-24): An
-    /// earlier Kuvo could hide it, and its box still keeps that. Goes when none updates from it.
-    pub(super) fn tell_queue_shown(&mut self, cx: &mut Context<Self>) {
-        // (Only this computer's own box keeps it: a window on another computer's tells nothing.)
-        if self.queue_told || !self.client.here() || !matches!(self.box_state, BoxState::Connected) {
-            return;
-        }
-        self.queue_told = true;
-        let client = self.client.clone();
-        if !self.live {
-            self.queue_told = client.tell_work_queue_shown(true).is_ok();
-            return;
-        }
-        // (Not told: told again as it's next reached.)
-        self.tasks.push(cx.spawn(async move |this, cx| {
-            let told = cx.background_executor().spawn(async move { client.tell_work_queue_shown(true) }).await;
-            this.update(cx, |this, _| this.queue_told = told.is_ok()).ok();
-        }));
     }
 
     // MARK: The first run
@@ -352,7 +328,7 @@ impl Workspace {
         self.landing.update(cx, |composer, cx| composer.read_models(cx));
         let landing = self.landing.clone();
         self.show_composer(Some(&landing), cx);
-        // (What was signed in to on the way: the rail's accounts are read again.)
+        // (What was signed in to on the way: the rings' accounts are read again.)
         if self.live {
             self.rings.update(cx, |rings, cx| rings.read_again(cx));
         }

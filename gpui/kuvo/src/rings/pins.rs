@@ -2,7 +2,7 @@
 //! the main computer, the receipt of its operation.
 
 use gpui::Task;
-use kuvo_box::areas::{RailItem, RingPinOutcome, RingPinReceipt};
+use kuvo_box::areas::{RingItem, RingPinOutcome, RingPinReceipt};
 
 /// How a pin asked for stands, as far as it's known.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub enum PinStands {
 }
 
 pub(super) struct PinAsked {
-    /// The ring (its rail key) and the row asked for (none: the box chooses).
+    /// The ring (its key) and the row asked for (none: the box chooses).
     key: String,
     row: Option<String>,
     /// What its receipt is under, where it waits and the box named it.
@@ -110,9 +110,9 @@ impl PinAsked {
 
     /// The limits were read. Where there's no receipt to tell how it went, their showing it is how
     /// it's known to be taken.
-    pub(super) fn limits_read(&mut self, rail: &[RailItem]) {
+    pub(super) fn limits_read(&mut self, items: &[RingItem]) {
         let no_receipt = self.stands == PinStands::Unknown || (self.stands == PinStands::Waiting && self.operation.is_none());
-        if no_receipt && rail.iter().any(|item| item.key == self.key && item.pinned == self.row) {
+        if no_receipt && items.iter().any(|item| item.key == self.key && item.pinned == self.row) {
             self.stands = PinStands::Accepted;
         }
     }
@@ -160,12 +160,12 @@ mod tests {
     /// The limits can show an older pin of the same row: one with a receipt waits for its own.
     #[test]
     fn the_limits_settle_only_a_pin_with_no_receipt() {
-        let rail: Vec<RailItem> = vec![serde_json::from_str(r#"{"key":"claude","rows":["claude#one"],"ring":"claude#one","selected":"claude#one","pinned":"claude#one"}"#).unwrap()];
+        let items: Vec<RingItem> = vec![serde_json::from_str(r#"{"key":"claude","rows":["claude#one"],"ring":"claude#one","selected":"claude#one","pinned":"claude#one"}"#).unwrap()];
         let (mut named, mut unnamed) = (waiting(Some("op_1")), waiting(None));
-        named.limits_read(&rail);
+        named.limits_read(&items);
         unnamed.limits_read(&[]);
         assert_eq!((&named.stands, &unnamed.stands), (&PinStands::Waiting, &PinStands::Waiting));
-        unnamed.limits_read(&rail);
+        unnamed.limits_read(&items);
         assert_eq!(unnamed.stands, PinStands::Accepted);
     }
 }

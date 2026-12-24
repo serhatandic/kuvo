@@ -284,9 +284,6 @@ impl Render for Workspace {
                     cx.stop_propagation();
                 }
             })
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                this.open_quick_search(window, cx);
-            }))
             .on_action(cx.listener(|this, _: &search::OpenSearch, window, cx| {
                 this.open_quick_search(window, cx);
             }))

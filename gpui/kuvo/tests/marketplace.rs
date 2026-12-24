@@ -1,5 +1,5 @@
 //! The Marketplace as someone uses it, against the stand-in box (nothing real is reached; it
-//! serves the catalog the box ships, logos and all): opened from the rail, what's had and what
+//! serves the catalog the box ships, logos and all): opened from the ⋯ menu, what's had and what
 //! there is to add, an app connected with its token, a skill updated; and where it took over,
 //! Settings. (What the field's text leads to: marketplace_look.rs.) Clicks and keys go through the window as AppKit hands them on.
 
@@ -1697,9 +1697,9 @@ fn checking_a_skill_for_an_update_answers_where_it_was_asked(cx: &mut TestAppCon
     assert!(shown(cx, "market-tabs"));
 }
 
-/// Marketplace pressed again is its first page, as every place in the rail.
+/// Marketplace pressed again is its first page, as every place.
 #[gpui::test]
-fn the_rail_leads_back_to_the_first_page(cx: &mut TestAppContext) {
+fn its_own_row_leads_back_to_the_first_page(cx: &mut TestAppContext) {
     let (_, _, cx) = open(cx, Sample::InUse);
     cx.dispatch_action(kuvo::area::ShowMarketplace);
     click(cx, "market-item-notion");

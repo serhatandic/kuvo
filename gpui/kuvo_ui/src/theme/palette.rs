@@ -13,9 +13,9 @@ use super::Appearance;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Palette {
     // Surfaces, from the window back to things lifted over it.
-    /// The window behind everything: the rail and the title bar sit straight on it.
+    /// The window behind everything: the title bar sits straight on it.
     pub background: Hsla,
-    /// The areas' sidebars and the Settings pages, a step off `background`.
+    /// The sidebar and the Settings pages, a step off `background`.
     pub sidebar: Hsla,
     /// Main content.
     pub surface: Hsla,

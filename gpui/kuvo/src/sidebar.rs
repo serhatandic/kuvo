@@ -29,7 +29,7 @@ use crate::session_menu::{PopoverAnchor, row_anchored_popover};
 use crate::time;
 use crate::workspace::{Lists, SessionsPage, Workspace, by_bots_of, page_key};
 
-actions!(sidebar, [WalkNext, WalkPrevious, WalkOpen, WalkLeave, WalkUnfold, WalkFold, FocusSearch]);
+actions!(sidebar, [WalkNext, WalkPrevious, WalkOpen, WalkLeave, WalkUnfold, WalkFold]);
 
 /// The column's width, until it's dragged.
 pub const WIDTH: f32 = 280.;
@@ -67,13 +67,10 @@ pub const NEEDS: &str = "needs-you";
 const PAST_MARK: Pixels = px(24.);
 /// The key context of a list the keyboard walks: the column's, and a page of sessions'.
 pub const CONTEXT: &str = "Sidebar";
-pub(crate) const QUICK_SEARCH: &str = "SidebarQuickSearch";
 
 /// The keys of a list while it has the keyboard.
 pub fn bind_keys(cx: &mut App) {
     let list = Some(CONTEXT);
-    let quick = format!("{QUICK_SEARCH} > {}", kuvo_ui::text_field::CONTEXT);
-    let quick = Some(quick.as_str());
     cx.bind_keys([
         KeyBinding::new("down", WalkNext, list),
         KeyBinding::new("up", WalkPrevious, list),
@@ -81,11 +78,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", WalkLeave, list),
         KeyBinding::new("right", WalkUnfold, list),
         KeyBinding::new("left", WalkFold, list),
-        KeyBinding::new("down", WalkNext, quick),
-        KeyBinding::new("up", WalkPrevious, quick),
-        KeyBinding::new("enter", WalkOpen, quick),
-        KeyBinding::new("escape", WalkLeave, quick),
-        KeyBinding::new("cmd-shift-f", FocusSearch, Some("Workspace")),
     ]);
 }
 

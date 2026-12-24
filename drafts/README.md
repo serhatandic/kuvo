@@ -38,4 +38,4 @@ Read the three Activity cards from left to right. Context stays at 246k while th
 
 ## Rendering
 
-From `gpui/`, run `../scripts/cargo-locked.sh run --locked --offline -p kuvo --features shots --bin shots -- caps-card rail-card-pinned`. The built screens are written to `gpui/shots/`. The approved gallery drafts above are preserved for comparison.
+From `gpui/`, run `../scripts/cargo-locked.sh run --locked --offline -p kuvo --features shots --bin shots -- caps-card ring-card-pinned`. The built screens are written to `gpui/shots/`. The approved gallery drafts above are preserved for comparison.

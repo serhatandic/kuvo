@@ -280,7 +280,7 @@ pub struct Panel {
 
 /// Where the window was, kept as you go (so a quit, a closed window or a crash leaves it), to
 /// open there again: the computer it showed, and on each computer the area in front, what was
-/// open in each area and whether the area's sidebar was folded away. Nothing here is a
+/// open in each area and whether the sidebar was folded away. Nothing here is a
 /// computer's: it's only where this device's window was. Kept quietly ([`keep`]): what follows
 /// your settings doesn't hear it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

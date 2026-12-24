@@ -267,7 +267,7 @@ impl BrowserView {
                 .on_drop(cx.listener(|this, drag: &Dragged, _, _| {
                     this.tab_command(Command::MoveTab { target_id: drag.0.clone(), before: None })
                 }))
-                .child(Icon::new(IconName::Plus).size(IconSize::Rail).color(cx.theme().colors.icon_on)),
+                .child(Icon::new(IconName::Plus).size(IconSize::XLarge).color(cx.theme().colors.icon_on)),
         )
     }
 }

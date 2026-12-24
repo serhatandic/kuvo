@@ -31,7 +31,7 @@ use kuvo_ui::{Appearance, Assets, Theme};
 #[path = "shots/pieces.rs"]
 mod pieces;
 
-/// Drafts of the rail's usage card at one height (`usage-card-*`).
+/// Drafts of a ring's usage card at one height (`usage-card-*`).
 #[path = "shots/usage_card.rs"]
 mod usage_card;
 
@@ -1124,7 +1124,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-many-tabs", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_many_tabs) },
     Screen { slug: "panel-bot-chat", width: 1340., height: 840., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_bot_chat) },
     Screen { slug: "panel-bot-side-chat", width: 1340., height: 840., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_bot_side_chat) },
-    // The rail's areas (`kuvo/src/rail.rs`, `areas.rs`): Sessions with what needs you on top, each
+    // The areas (`areas.rs`): Sessions with what needs you on top, each
     // other area with a row picked, a narrow window folded and opened, and the first run.
     Screen { slug: "area-sessions", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "area-bots", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
@@ -1154,7 +1154,7 @@ const SCREENS: &[Screen] = &[
     // and forward at the sidebar side's end (#5315); a priority mark's tooltip and the queue's
     // total (#5174, #5173); a long Chats list, open and folded (#5170).
     // Batch 2: the last icon-only marks' tooltips (#5174); sub-items under their parent and an
-    // item's Related (#5247); Remove Project (#5169); the rail's sections (#5178); Chats' + and
+    // item's Related (#5247); Remove Project (#5169); the sidebar's sections (#5178); Chats' + and
     // Move to Project (#5204).
     Screen { slug: "tooltip-bot-mark", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "tooltip-computer-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
@@ -1437,7 +1437,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-row-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_row_hover) },
     Screen { slug: "queue-loading", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_loading) },
     // Its computer started again while the Work Queue was open: loading, in its words, and the
-    // rail's dots as last checked, until it answers.
+    // sidebar's dots as last checked, until it answers.
     Screen { slug: "queue-starting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_all) },
     Screen { slug: "queue-status", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_status) },
     Screen { slug: "queue-label", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_label) },
@@ -1723,69 +1723,69 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "projects-header-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "remove-project-elsewhere-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
-    // The rail's rings, each filled with what's left, and a ring's card open beside it.
-    Screen { slug: "rail-ring-card", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    // The rings past the rail's room, open beside "+2", and one of their cards.
-    Screen { slug: "rail-more", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(rings_more) },
-    Screen { slug: "rail-more-card", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(rings_more_card) },
+    // The rings, each filled with what's left, and a ring's card open beside it.
+    Screen { slug: "ring-card", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    // The rings past the room for them, open beside "+2", and one of their cards.
+    Screen { slug: "rings-more", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(rings_more) },
+    Screen { slug: "rings-more-card", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(rings_more_card) },
     // The box's cards (#952): used up, Codex's resets and its confirm, an
     // agent's many accounts (20, and 4), one before its first reading, and one Google doesn't count.
-    Screen { slug: "rail-card-claude-max", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-claude-used-up", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-codex-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_1) },
+    Screen { slug: "ring-card-claude-max", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-claude-used-up", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-codex-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_1) },
     // A card's ↻ beside when its numbers were read (#5067), at rest and turning while the box
     // reads them again.
-    Screen { slug: "rail-card-refresh", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_1) },
-    Screen { slug: "rail-card-refresh-turning", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_refreshing) },
-    Screen { slug: "rail-card-codex-confirm", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_confirm) },
-    Screen { slug: "rail-card-antigravity-20", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_2) },
-    Screen { slug: "rail-card-antigravity-4", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-codex-no-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_1) },
-    Screen { slug: "rail-card-pinned", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_pinned) },
-    Screen { slug: "rail-card-antigravity-as-of", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-refresh", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_1) },
+    Screen { slug: "ring-card-refresh-turning", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_refreshing) },
+    Screen { slug: "ring-card-codex-confirm", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_confirm) },
+    Screen { slug: "ring-card-antigravity-20", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_2) },
+    Screen { slug: "ring-card-antigravity-4", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-codex-no-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_1) },
+    Screen { slug: "ring-card-pinned", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_pinned) },
+    Screen { slug: "ring-card-antigravity-as-of", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
     // #5305: its ↻ while Antigravity isn't running: reading (its last numbers kept, the ↻ turning),
     // then read, as the Mac mini's ↻ read it.
-    Screen { slug: "rail-card-antigravity-reading", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(first_card_refreshing) },
-    Screen { slug: "rail-card-antigravity-read", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-antigravity-reading", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(first_card_refreshing) },
+    Screen { slug: "ring-card-antigravity-read", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
     // #5283, #5916: the Ledger: one plan's windows; an agent's plans, a line each, the selected
     // one's details under them at one height: the ring's at first, then another picked; a week used
     // up; a plan not read yet; four plans; twenty, the list scrolling.
-    Screen { slug: "rail-card-ledger-one", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_1) },
-    Screen { slug: "rail-card-ledger-several", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-ledger-second", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_second) },
-    Screen { slug: "rail-card-plans-week-used-up", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-plans-not-read", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_not_read) },
-    Screen { slug: "rail-card-plans-four", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-plans-twenty", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_2) },
+    Screen { slug: "ring-card-ledger-one", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_1) },
+    Screen { slug: "ring-card-ledger-several", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-ledger-second", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_second) },
+    Screen { slug: "ring-card-plans-week-used-up", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-plans-not-read", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_not_read) },
+    Screen { slug: "ring-card-plans-four", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-plans-twenty", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_2) },
     // A plan pinned to its agent's ring (#5916): the pin at a line's end, under the pointer; a
     // plan pinned (what's selected stays); a pin waiting for the main computer; a used-up week pinned.
-    Screen { slug: "rail-card-pin-pointed", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_pin_pointed) },
-    Screen { slug: "rail-card-pin-pinned", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_pin_twenty) },
-    Screen { slug: "rail-card-pin-waiting", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_pin_twenty) },
-    Screen { slug: "rail-card-plans-week-pinned", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_pin_week) },
-    Screen { slug: "rail-rings-one-old", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "rail-card-codex-old-week", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_1) },
+    Screen { slug: "ring-card-pin-pointed", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_pin_pointed) },
+    Screen { slug: "ring-card-pin-pinned", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_pin_twenty) },
+    Screen { slug: "ring-card-pin-waiting", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_pin_twenty) },
+    Screen { slug: "ring-card-plans-week-pinned", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_pin_week) },
+    Screen { slug: "rings-one-old", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "ring-card-codex-old-week", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_1) },
     // #6550: every state of a card (`usage_rows::CASES`), each in the same rows.
-    Screen { slug: "rail-card-case-claude-reset", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-codex-pause", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-antigravity-old", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-go-one", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-go-two", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-cursor-credits", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-near", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-used-up", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-paused", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-never-read", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-failed", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-signed-out", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-one-older", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-case-refreshing", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(first_card_refreshing) },
-    Screen { slug: "rail-card-case-eight-accounts", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-every-kind-0", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-every-kind-1", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_1) },
-    Screen { slug: "rail-card-every-kind-2", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_2) },
-    Screen { slug: "rail-card-every-kind-3", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_3) },
-    Screen { slug: "rail-card-every-kind-4", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_4) },
+    Screen { slug: "ring-card-case-claude-reset", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-codex-pause", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-antigravity-old", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-go-one", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-go-two", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-cursor-credits", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-near", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-used-up", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-paused", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-never-read", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-failed", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-signed-out", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-one-older", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-case-refreshing", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(first_card_refreshing) },
+    Screen { slug: "ring-card-case-eight-accounts", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-every-kind-0", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ring-card-every-kind-1", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_1) },
+    Screen { slug: "ring-card-every-kind-2", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_2) },
+    Screen { slug: "ring-card-every-kind-3", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_3) },
+    Screen { slug: "ring-card-every-kind-4", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card_4) },
     Screen { slug: "settings-row-archived", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(row_archived) },
     // Settings › Vault (`kuvo/settings/vault`), a machine's, as your other devices read it: what
     // agents wait for, its items, Pause and activity; an item's Edit and Who Can Use It sheets; Add
@@ -1898,11 +1898,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-a-clock", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(clock) },
     Screen { slug: "settings-no-whose-line", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(clock) },
     // The coding agents not running (PROTOCOL.md, "The coding agents' state"): Usage,
-    // the rail's rings (their card open) and the line over a conversation's composer.
+    // the rings (their card open) and the line over a conversation's composer.
     Screen { slug: "agents-usage-down", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "agents-usage-restarting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(usage) },
-    Screen { slug: "agents-rail-down", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "agents-rail-restarting", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "agents-rings-down", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "agents-rings-restarting", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // One standard for warnings and errors (#339): each placement in the real views.
     Screen { slug: "warn-failed-send", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(warn_failed_send) },
     Screen { slug: "warn-stopped-turn", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2141,7 +2141,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "ui1127-bot-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_bot_elsewhere) },
     // #5076, #5075: an agent's two accounts as one ring with its card open; pictures shown at their
     // own shape (one, three in a row, a tall one) and yours on your messages.
-    Screen { slug: "ui1127b-rail-two-accounts", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ui1127b-rings-two-accounts", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
     Screen { slug: "ui1127b-pictures-one-and-three", width: 1280., height: 1080., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "ui1127b-pictures-tall", width: 1280., height: 1080., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "ui1127b-pictures-yours", width: 1280., height: 1500., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2929,7 +2929,7 @@ fn bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
 }
 
-/// Chief's conversation, as the Bots rail opens it.
+/// Chief's conversation, as Bots opens it.
 fn chief_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
     workspace.open_chief(window, cx);
@@ -6996,7 +6996,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.peer_box("key_devbox").expect("devbox").add_bot("bot_mira", "Mira", serde_json::json!({ "color": "lime", "shape": "pebble", "face": "calm" }));
             },
             "ui1127-create-project-empty" | "ui1127-create-project-browse" => stand_in.share_setup_lists(),
-            "ui1127-use-reset" | "ui1127b-rail-two-accounts" => stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::Cards),
+            "ui1127-use-reset" | "ui1127b-rings-two-accounts" => stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::Cards),
             _ => if let Some(rest) = screen.slug.strip_prefix("long-messages") {
                 long_messages(&stand_in, rest.starts_with("-typed"));
             },
@@ -7228,18 +7228,18 @@ fn main() -> anyhow::Result<()> {
                 "usage-one" => stand_in.set_usage_sample(UsageSample::One),
                 "usage-failed" => stand_in.set_usage_sample(UsageSample::Failed),
                 "usage-stale" => stand_in.set_usage_sample(UsageSample::Stale),
-                "rail-card-antigravity-4" | "rail-card-codex-no-resets" | "rail-card-pinned" | "rail-card-plans-four" => stand_in.set_usage_sample(UsageSample::CardsFew),
-                "rail-card-plans-week-used-up" | "rail-card-plans-not-read" | "rail-card-plans-week-pinned" => stand_in.set_usage_sample(UsageSample::CardsPlans),
-                "rail-card-pin-waiting" => {
+                "ring-card-antigravity-4" | "ring-card-codex-no-resets" | "ring-card-pinned" | "ring-card-plans-four" => stand_in.set_usage_sample(UsageSample::CardsFew),
+                "ring-card-plans-week-used-up" | "ring-card-plans-not-read" | "ring-card-plans-week-pinned" => stand_in.set_usage_sample(UsageSample::CardsPlans),
+                "ring-card-pin-waiting" => {
                     stand_in.set_usage_sample(UsageSample::Cards);
                     stand_in.hold_ring_pins();
                 }
-                "rail-card-antigravity-as-of" | "rail-card-antigravity-reading" | "rail-card-codex-old-week" => stand_in.set_usage_sample(UsageSample::CardsAsOf),
-                "rail-card-antigravity-read" => stand_in.set_usage_sample(UsageSample::CardsRead),
-                "rail-rings-one-old" => stand_in.set_usage_sample(UsageSample::CardsOneOld),
-                slug if slug.starts_with("rail-card-case-") => stand_in.set_usage_sample(UsageSample::Case(&slug["rail-card-case-".len()..])),
-                slug if slug.starts_with("rail-card-every-kind-") => stand_in.set_usage_sample(UsageSample::CardsEveryKind),
-                slug if slug.starts_with("rail-card-") => stand_in.set_usage_sample(UsageSample::Cards),
+                "ring-card-antigravity-as-of" | "ring-card-antigravity-reading" | "ring-card-codex-old-week" => stand_in.set_usage_sample(UsageSample::CardsAsOf),
+                "ring-card-antigravity-read" => stand_in.set_usage_sample(UsageSample::CardsRead),
+                "rings-one-old" => stand_in.set_usage_sample(UsageSample::CardsOneOld),
+                slug if slug.starts_with("ring-card-case-") => stand_in.set_usage_sample(UsageSample::Case(&slug["ring-card-case-".len()..])),
+                slug if slug.starts_with("ring-card-every-kind-") => stand_in.set_usage_sample(UsageSample::CardsEveryKind),
+                slug if slug.starts_with("ring-card-") => stand_in.set_usage_sample(UsageSample::Cards),
                 _ => {}
             },
             _ if screen.slug.starts_with("model-picker") => {
@@ -7799,7 +7799,7 @@ fn main() -> anyhow::Result<()> {
                 ];
                 let mut cloud = match screen.slug {
                     slug if slug.starts_with("c4-buy-") => Cloud { sandbox_limit: Some(10), ..Cloud::signed_out() },
-                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-rail-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
+                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-foot-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1-paused-plans-granted" => Cloud { granted: Some("starter"), ..Cloud::signed_in(Vec::new(), Licence::None) },
                     "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
@@ -8589,7 +8589,7 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             _ => match screen.slug {
-                "agents-usage-down" | "agents-rail-down" => stand_in.agents_down("The coding agents keep stopping. Kuvo tries again in about 5 minutes.", true),
+                "agents-usage-down" | "agents-rings-down" => stand_in.agents_down("The coding agents keep stopping. Kuvo tries again in about 5 minutes.", true),
                 _ => {}
             },
             _ => if let Some(scene) = screen.slug.strip_prefix("site-") {
@@ -8993,7 +8993,7 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
             }
             // Restarting after the rings and limits were read: they're kept, marked as updating.
-            if matches!(screen.slug, "agents-rail-restarting" | "agents-usage-restarting") {
+            if matches!(screen.slug, "agents-rings-restarting" | "agents-usage-restarting") {
                 agents.agents_restarting();
                 cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
@@ -9698,20 +9698,20 @@ fn group_faces_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::pa
     Ok(())
 }
 
-/// The quiet dots (`dots1127-*`): the rail with a grey dot, a blue dot and none; the Bots list;
+/// The quiet dots (`dots1127-*`): the sidebar's foot with a grey dot, a blue dot and none; the Bots list;
 /// the sessions list; and the usage circles, in light and dark.
 fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
     use serde_json::json;
 
     // (slug, what's marked, the area open)
     let cases = [
-        ("dots1127-rail-new", "new", Area::Queue),
-        ("dots1127-rail-needs-you", "needs-you", Area::Queue),
-        ("dots1127-rail-none", "none", Area::Bots),
+        ("dots1127-foot-new", "new", Area::Queue),
+        ("dots1127-foot-needs-you", "needs-you", Area::Queue),
+        ("dots1127-foot-none", "none", Area::Bots),
         ("dots1127-bots", "mixed", Area::Bots),
         ("dots1127-sessions", "mixed", Area::Sessions),
         ("dots1127-rings", "none", Area::Queue),
-        // New blue, waiting on you amber (#5104): the rail and the Bots list.
+        // New blue, waiting on you amber (#5104): the foot and the Bots list.
         ("small1128-dots-bots", "mixed", Area::Bots),
     ];
     for (slug, marked, open) in cases {
@@ -9758,7 +9758,7 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_now(NOW, cx);
                     workspace.read_at_once(cx);
-                    // (The Bots list read once, so the rail knows what's new there.)
+                    // (The Bots list read once, so the foot knows what's new there.)
                     workspace.show_area(Area::Bots, window, cx);
                     workspace.show_area(open, window, cx);
                     if open == Area::Sessions {

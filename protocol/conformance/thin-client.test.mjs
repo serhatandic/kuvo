@@ -544,11 +544,11 @@ describe("a client with no rules of its own", () => {
     assert.equal(listed.status, "in-progress");
   });
 
-  test("shows a Work Queue item's history, its empty lists and the rail's count from the box", { timeout: 60000 }, async () => {
+  test("shows a Work Queue item's history, its empty lists and its count from the box", { timeout: 60000 }, async () => {
     const added = await client.addItem("thin-client-history", { title: "Look at the build", status: "needs-you" });
     assert.equal(added.status, 200, added.text);
     const { id } = added.json.item;
-    // The rail's count, as the box keeps it: this Needs you item is new until the Work Queue's opened.
+    // The count, as the box keeps it: this Needs you item is new until the Work Queue's opened.
     const counted = async () => draw.workQueue((await client.workQueue("owner=all&counts=1")).json).badge;
     assert.ok(await counted() >= 1);
     const opened = await client.seenWorkQueue();

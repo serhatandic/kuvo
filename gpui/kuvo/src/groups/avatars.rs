@@ -110,7 +110,7 @@ pub fn pair(group: &str, places: Vec<Place>, size: Pixels, row: Hsla, cx: &App) 
     let mut places: Vec<Place> = places.into_iter().filter(|place| !matches!(place, Place::More(_))).collect();
     places.truncate(2);
     if places.is_empty() {
-        return slot.flex().items_center().justify_center().child(Icon::new(IconName::Message).size(IconSize::Rail).color(c.icon)).into_any_element();
+        return slot.flex().items_center().justify_center().child(Icon::new(IconName::Message).size(IconSize::XLarge).color(c.icon)).into_any_element();
     }
     // (27 of a row's 40.)
     let face = px((f32::from(size) * PAIR_FACE).round());

@@ -297,7 +297,7 @@ impl Workspace {
         }
     }
 
-    /// Opens Chief's conversation (the Bots rail's own, and ⇧⌘C); false where the box names none
+    /// Opens Chief's conversation (Bots' own, and ⇧⌘C); false where the box names none
     /// (yet), or it has no conversation to open.
     pub fn open_chief(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(primary) = self.primary_bot(cx) else { return false };
@@ -397,7 +397,7 @@ impl Workspace {
         }));
     }
 
-    /// The Bots rail and ⌃1: Bots opens on Chief's conversation, unless you were last at another
+    /// ⌃1: Bots opens on Chief's conversation, unless you were last at another
     /// of its places (a bot, a group chat, New Bot), which opens again. (Back, Forward and a move
     /// go to Bots as they say, never to Chief.)
     pub fn show_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
