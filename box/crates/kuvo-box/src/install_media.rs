@@ -9,6 +9,7 @@ use std::{
 };
 
 use kuvo_keeper::{
+    left_running,
     mac_helper::LaunchAgent,
     manifest::{SignedRelease, update_keys},
     staging::{self, MAX_ENVELOPE},
@@ -27,10 +28,10 @@ pub fn run(source: &OsStr, root: &OsStr, bundle: &OsStr, restart: bool) -> ExitC
     ) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            println!(
-                "{}",
-                json!({"result":"failed", "message":error.to_string()})
-            );
+            let message = error
+                .downcast_ref::<kuvo_move::Error>()
+                .map_or_else(|| error.to_string(), kuvo_move::Error::said);
+            println!("{}", json!({"result":"failed", "message":message}));
             ExitCode::FAILURE
         }
     }
@@ -202,6 +203,10 @@ fn move_app(
     let _lock = locks::try_file_lock(&home.updates().join(".install-media.lock"))?;
     if kuvo_setup::wipe::installer_wipe(home.root(), false)?.waiting() {
         return Ok(wipe_waiting(&home, restart));
+    }
+    // Kuvo's folder may have been deleted while it ran: what still runs of it would write in this one.
+    if before.verdict != Verdict::Ours {
+        left_running::stop(&home, LaunchAgent::for_account(&profile, real).as_ref())?;
     }
     let media = staging::prepare_install(&home, &signed, source)?;
     if restart {
