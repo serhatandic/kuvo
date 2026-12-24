@@ -53,6 +53,7 @@ bots.memory.remove
 bots.now
 bots.page
 bots.peer-activity
+bots.pins
 bots.primary
 bots.primary.dismiss
 bots.state
@@ -270,6 +271,7 @@ sessions.archived-groups
 sessions.asks
 sessions.asks.box
 sessions.asks.proposals
+sessions.by-bots
 sessions.chat
 sessions.glance
 sessions.list

@@ -130,6 +130,7 @@ pub use search::{
     PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult, words_around,
 };
 pub use session_list::{
+    Beside,
     Activity, ActivityState, ArchiveRevision, ListedRow, LocalSessions, PullFolders, PullUpdate, Revision,
     SessionCatalog, rows::Rows,
 };
@@ -155,7 +156,7 @@ impl Engine {
     pub fn register_with_merged_pages(
         &self,
         routes: &mut Registry,
-        merged_page: impl Fn(&str, usize, u32, bool) -> Option<page::Status200> + Send + Sync + 'static,
+        merged_page: impl Fn(&str, usize, u32, Beside) -> Option<page::Status200> + Send + Sync + 'static,
     ) -> LocalSessions {
         let list = LocalSessions::start(self.clone());
         session_list::register(list.clone(), routes, merged_page);

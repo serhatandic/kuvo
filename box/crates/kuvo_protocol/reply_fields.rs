@@ -67,7 +67,10 @@ pub(super) const FINISHED: &str = r#"{"list":{"object":{"session":"string","titl
 
 /// A list that isn't a project's, cut as a project's is: its first sessions in the order they show,
 /// how many it has, when its newest changed, and what "Show more" adds.
-const CUT_LIST: &str = r#"{"object":{"shown":{"list":"string"},"total":"number","updated?":"number","more?":{"object":{"cursor":"string","count":"number"}}}}"#;
+const CUT_LIST: &str = r#"{"object":{"shown":{"list":"string"},"total":"number","updated?":"number","more?":{"object":{"cursor":"string","count":"number"}},"byBots?":{"object":{"total":"number","working":"number","unread":"number"}}}}"#;
+
+/// How many sessions bots started, in a project or in Chats (`bots=apart`).
+const BY_BOTS: &str = r#"{"object":{"total":"number","working":"number","unread":"number"}}"#;
 
 /// What a row of a settings page opens to pick several from.
 const PICK: &str = r#"{"object":{"title":"string","line?":"string","action":"string","none":"string","some":"string","button":"string","buttonSome":"string","items":{"list":{"object":{"id":"string","title":"string","line?":"string","can":{"oneOf":[{"literal":true},{"object":{"why":"string"}}]},"state?":{"literal":"going"},"value?":"number","aside?":"string","measuring?":"bool"}}}}}"#;
@@ -235,6 +238,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 // Chats and Pinned in the order they show, cut as a project's list is.
                 add(answer, &[], "chats", CUT_LIST)?;
                 add(answer, &[], "pinned", CUT_LIST)?;
+                // The sessions bots started, as the merged list alone counts them.
+                add(answer, &["projects", "*"], "byBots", BY_BOTS)?;
             }
             "GET kuvo/projects" | "GET kuvo/projects/events" => {
                 add(answer, &["projects", "*"], "displayName", r#""string""#)?;
@@ -243,6 +248,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["projects", "*", "facts"], "folders", r#"{"list":"string"}"#)?;
                 add(answer, &["sessions", "*", "facts"], "atWork", r#""bool""#)?;
                 add(answer, &["projects", "*", "facts"], "displayName", r#""string""#)?;
+                add(answer, &["projects", "*", "facts"], "byBots", BY_BOTS)?;
                 add(answer, &["sessions", "*", "facts"], "displayTitle", r#""string""#)?;
                 add(answer, &["sessions", "*", "facts"], "subSessions", r#"{"list":"string"}"#)?;
             }

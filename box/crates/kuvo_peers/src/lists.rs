@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use kuvo_engine::Beside;
 use kuvo_protocol::{
     json::{Null, Nullable},
     routes::{self, types::*},
@@ -31,6 +32,8 @@ pub type Queue = GetKuvoSessionsQueuesEventsStatus200QueuesItem;
 type NeedsYou = GetKuvoSessionsListStatus200NeedsYouItem;
 /// Chats or Pinned, cut as a project's list is.
 type CutList = GetKuvoSessionsListStatus200Chats;
+/// The sessions bots started in a project or Chats, counted.
+type ByBots = GetKuvoSessionsListStatus200ProjectsItemByBots;
 
 /// One of your other computers' bots as it last told this box (`View::bots_told`).
 pub struct BotsTold<'a> {
@@ -130,6 +133,9 @@ pub struct BotActivity {
     /// How its first work goes, where an agent proposed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first: Option<FirstWork>,
+    /// When it was made, for the order bots are listed in on every computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
     /// The name of a bot here, for the menu announcements (not sent with its activity).
     #[serde(default, skip_serializing)]
     pub name: Option<String>,
@@ -1501,6 +1507,7 @@ fn cut_list<'a>(rows: impl Iterator<Item = (&'a String, &'a Facts)>, shown: usiz
             cursor: format!("m{MOST_SHOWN}.0"),
             count: count.into(),
         }),
+        by_bots: None,
     }
 }
 
@@ -1590,37 +1597,149 @@ pub fn page(
     page_beside(sessions, project, shown, step, &sub_sessions::Under::default())
 }
 
-/// A page of a list as `list_under` makes it.
-pub(crate) fn page_under(view: &View, now: Millis, project: &str, shown: usize, step: u32) -> Option<routes::get_kuvo_sessions_page::Status200> {
+/// A page of a list as `list_under` makes it, or of only the sessions bots started.
+pub(crate) fn page_listed(
+    view: &View,
+    now: Millis,
+    project: &str,
+    shown: usize,
+    step: u32,
+    listed: Beside,
+) -> Option<routes::get_kuvo_sessions_page::Status200> {
     let made = view.sidebar_made(now)?;
-    let under = made.leads.under(&made.line.sessions);
-    let mut page = page_beside(&made.line.sessions, project, shown, step, &under);
+    let sessions = &made.line.sessions;
+    let mut page = match listed {
+        Beside::All => page(sessions, project, shown, step),
+        Beside::Under => page_beside(sessions, project, shown, step, &made.leads.under(sessions)),
+        Beside::BotsApart => page_beside(sessions, project, shown, step, &without_bots(&made.leads, sessions, &by_bots(sessions))),
+        Beside::ByBots => page_by_bots(sessions, project, shown, step),
+    };
     if let Nullable::Value(more) = &mut page.more {
-        more.cursor = under_cursor(&more.cursor);
+        more.cursor = listed.cursor(&more.cursor);
     }
     Some(page)
 }
 
-/// The cursor of a list with the sessions another started under it: "Show more" asks for that list.
-fn under_cursor(cursor: &str) -> String {
-    format!("u{}", cursor.trim_start_matches(['s', 'm']))
+/// The sessions a project or Chats lists that a bot started, itself or by one it started: their rows
+/// are the bots' own, but one you pinned stays among yours.
+fn by_bots(sessions: &BTreeMap<String, Facts>) -> BTreeMap<&str, &Facts> {
+    let a_bots = |facts: &Facts| facts.bot.is_some();
+    sessions
+        .iter()
+        .filter(|(_, facts)| {
+            matches!(facts.kind, Kind::Project | Kind::Chat)
+                && facts.pinned != Some(true)
+                && facts.archived != Some(true)
+                && (a_bots(facts) || facts.line.iter().flatten().any(|id| sessions.get(id).is_some_and(a_bots)))
+        })
+        .map(|(id, facts)| (id.as_str(), facts))
+        .collect()
+}
+
+/// The rows left out of your own lists where the sessions bots started are apart.
+fn without_bots<'a>(leads: &'a sub_sessions::Leads, sessions: &'a BTreeMap<String, Facts>, by_bots: &BTreeMap<&'a str, &'a Facts>) -> sub_sessions::Under<'a> {
+    let mut under = leads.under(sessions);
+    under.rows.extend(by_bots.keys());
+    under
+}
+
+/// The sessions bots started in a project, or in Chats: those waiting on you, those at work, then
+/// the newest.
+fn page_by_bots(sessions: &BTreeMap<String, Facts>, project: &str, shown: usize, step: u32) -> routes::get_kuvo_sessions_page::Status200 {
+    let mut rows: Vec<_> = by_bots(sessions)
+        .into_iter()
+        .filter(|(_, facts)| match facts.kind {
+            Kind::Chat => project == "chats",
+            _ => facts.project.as_deref() == Some(project),
+        })
+        .collect();
+    let rank = |facts: &Facts| match facts.away {
+        Some(true) => 2,
+        _ if facts.asked.is_some() => 0,
+        _ if at_work(facts) => 1,
+        _ => 2,
+    };
+    rows.sort_by(|(id, a), (other, b)| rank(a).cmp(&rank(b)).then(newest(&a.updated, &b.updated)).then(id.cmp(other)));
+    let total = rows.len();
+    let count = total.saturating_sub(shown).min(10 << step).min(MOST_SHOWN - shown);
+    routes::get_kuvo_sessions_page::Status200 {
+        project: project.into(),
+        sessions: rows.into_iter().take(shown).map(|(id, _)| id.to_owned()).collect(),
+        total: total.into(),
+        more: (count > 0)
+            .then(|| GetKuvoSessionsListStatus200ProjectsItemMore { cursor: format!("s{}.{}", shown + count, step + 1), count: count.into() })
+            .map_or(Nullable::Null(Null), Nullable::Value),
+    }
+}
+
+/// How many sessions bots started in each project (by its key) and in Chats (none).
+fn counts_by_bots<'a>(by_bots: &BTreeMap<&str, &'a Facts>) -> BTreeMap<Option<&'a str>, ByBots> {
+    let mut counts: BTreeMap<Option<&str>, [u64; 3]> = BTreeMap::new();
+    for facts in by_bots.values() {
+        let place = if facts.kind == Kind::Chat { None } else { Some(facts.project.as_deref().unwrap_or(&facts.directory)) };
+        let [total, working, unread] = counts.entry(place).or_default();
+        *total += 1;
+        *working += u64::from(facts.away != Some(true) && facts.asked.is_none() && at_work(facts));
+        *unread += u64::from(facts.away != Some(true) && facts.unread.is_some());
+    }
+    counts
+        .into_iter()
+        .map(|(place, [total, working, unread])| (place, ByBots { total: total.into(), working: working.into(), unread: unread.into() }))
+        .collect()
+}
+
+/// The lists as a client that keeps the sessions bots started apart draws them (`bots=apart`):
+/// without those rows, with how many there are. A project is as new as your own newest session
+/// there, so none moves because a bot works.
+fn list_apart(
+    sessions: &BTreeMap<String, Facts>,
+    by_bots: &BTreeMap<&str, &Facts>,
+    projects: &mut BTreeMap<String, ProjectFacts>,
+    chats: &mut Option<CutList>,
+) {
+    let mut counts = counts_by_bots(by_bots);
+    if let Some(chats) = chats {
+        chats.by_bots = counts.remove(&None);
+    }
+    let mut own: BTreeMap<&str, &Number> = BTreeMap::new();
+    for (_, facts) in sessions.iter().filter(|(id, facts)| facts.kind == Kind::Project && facts.archived != Some(true) && !by_bots.contains_key(id.as_str())) {
+        let updated = own.entry(facts.project.as_deref().unwrap_or(&facts.directory)).or_insert(&facts.updated);
+        if number(&facts.updated) > number(updated) {
+            *updated = &facts.updated;
+        }
+    }
+    for (key, facts) in projects {
+        if let Some(count) = counts.remove(&Some(key.as_str())) {
+            facts.by_bots = Some(count);
+            facts.updated = own.get(key.as_str()).map(|updated| (*updated).clone());
+        }
+    }
 }
 
 /// The projects' lists and Chats for a client that draws what a session started under it
 /// (`started=under`): such a row is only there, not beside it too (`sub_sessions::Under`). Pinned
-/// is as it was.
+/// is as it was. With `bots=apart` the sessions bots started are left out too (`list_apart`).
 fn list_under(
     leads: &sub_sessions::Leads,
     sessions: &BTreeMap<String, Facts>,
     projects: &mut BTreeMap<String, ProjectFacts>,
     chats: &mut Option<CutList>,
+    listed: Beside,
 ) {
-    let under = leads.under(sessions);
+    let by_bots = if listed == Beside::BotsApart { by_bots(sessions) } else { BTreeMap::new() };
+    let under = without_bots(leads, sessions, &by_bots);
     let rows = || under.rows.iter().filter_map(|id| sessions.get(*id));
     let fewer: BTreeSet<&str> = rows().filter(|facts| facts.kind == Kind::Project).filter_map(|facts| facts.project.as_deref()).collect();
-    for (key, facts) in projects {
-        if fewer.contains(key.as_str()) {
-            let page = page_beside(sessions, key, FIRST_SHOWN, 0, &under);
+    // (Every project's rows in one pass over them all, however many projects there are.)
+    let mut listed_in: BTreeMap<&str, Vec<(&String, &Facts)>> = fewer.iter().map(|key| (*key, Vec::new())).collect();
+    for (id, facts) in sessions.iter().filter(|(id, facts)| in_projects(facts) && !under.rows.contains(id.as_str())) {
+        if let Some(rows) = facts.project.as_deref().and_then(|key| listed_in.get_mut(key)) {
+            rows.push((id, facts));
+        }
+    }
+    for (key, facts) in &mut *projects {
+        if let Some(rows) = listed_in.remove(key.as_str()) {
+            let page = page_of(rows, key, FIRST_SHOWN, 0, &under);
             facts.shown = Some(page.sessions);
             facts.total = Some(page.total);
             facts.more = match page.more {
@@ -1629,14 +1748,17 @@ fn list_under(
             };
         }
         if let Some(more) = &mut facts.more {
-            more.cursor = under_cursor(&more.cursor);
+            more.cursor = listed.cursor(&more.cursor);
         }
     }
     if rows().any(|facts| facts.kind == Kind::Chat) {
         *chats = Some(cut_list(sessions.iter().filter(|(id, facts)| in_chats(facts) && !under.rows.contains(id.as_str())), FIRST_SHOWN));
     }
     if let Some(more) = chats.as_mut().and_then(|chats| chats.more.as_mut()) {
-        more.cursor = under_cursor(&more.cursor);
+        more.cursor = listed.cursor(&more.cursor);
+    }
+    if listed == Beside::BotsApart {
+        list_apart(sessions, &by_bots, projects, chats);
     }
 }
 
@@ -1664,15 +1786,25 @@ fn page_beside(
             more: list.more.map_or(Nullable::Null(Null), Nullable::Value),
         };
     }
-    let mut rows: Vec<_> = sessions
+    let rows = sessions
         .iter()
-        .filter(|(id, facts)| {
-            facts.kind == Kind::Project
-                && facts.archived != Some(true)
-                && facts.project.as_deref() == Some(project)
-                && !under.rows.contains(id.as_str())
-        })
+        .filter(|(id, facts)| in_projects(facts) && facts.project.as_deref() == Some(project) && !under.rows.contains(id.as_str()))
         .collect();
+    page_of(rows, project, shown, step, under)
+}
+
+fn in_projects(facts: &Facts) -> bool {
+    facts.kind == Kind::Project && facts.archived != Some(true)
+}
+
+/// A page of a project's `rows`, in the order it shows them.
+fn page_of(
+    mut rows: Vec<(&String, &Facts)>,
+    project: &str,
+    shown: usize,
+    step: u32,
+    under: &sub_sessions::Under,
+) -> routes::get_kuvo_sessions_page::Status200 {
     // (One with a row under it at work or waiting on you is up with those that are.)
     let rank = |id: &String, facts: &Facts| rank(facts).min(if under.busy.contains(id.as_str()) { 1 } else { 2 });
     rows.sort_by(|(id, a), (other, b)| {
@@ -1752,6 +1884,7 @@ fn peer_projects(
                 shown: Some(page.sessions),
                 total: Some(page.total),
                 more,
+                by_bots: None,
             });
             (project, facts)
         })
@@ -1765,6 +1898,8 @@ pub use merged::{MergedList, Next};
 
 mod sub_sessions;
 pub use sub_sessions::FEATURE as SUB_SESSIONS_FEATURE;
+/// The merged list may keep the sessions bots started apart, and page them alone.
+pub const BY_BOTS_FEATURE: &str = "sessions.by-bots";
 
 #[cfg(test)]
 mod tests {

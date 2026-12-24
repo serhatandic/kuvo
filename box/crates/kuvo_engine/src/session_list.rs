@@ -2750,6 +2750,61 @@ fn project_rows<'a>(
     ProjectRows { rows, total, asking, working, updated }
 }
 
+/// Which sessions a project's list and Chats have beside each other, as a client asks for them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Beside {
+    /// Every one.
+    #[default]
+    All,
+    /// One another started only under that one (`started=under`).
+    Under,
+    /// That, and those bots started left out and counted (`bots=apart`).
+    BotsApart,
+    /// Only those bots started (`bots=only`, a page's alone).
+    ByBots,
+}
+
+impl Beside {
+    /// What the merged list's `path` asks for.
+    pub fn asked(path: &str) -> Self {
+        let is = |name, value| crate::query(path, name).as_deref() == Some(value);
+        match (is("started", "under"), is("bots", "apart")) {
+            (true, true) => Self::BotsApart,
+            (true, false) => Self::Under,
+            _ => Self::All,
+        }
+    }
+
+    /// What its cursors begin with, so "Show more" goes on with the same list.
+    fn letter(self) -> Option<char> {
+        match self {
+            Self::All => None,
+            Self::Under => Some('u'),
+            Self::BotsApart => Some('b'),
+            Self::ByBots => Some('o'),
+        }
+    }
+
+    /// The list a cursor goes on with.
+    fn of_cursor(cursor: &str) -> Self {
+        [Self::Under, Self::BotsApart, Self::ByBots]
+            .into_iter()
+            .find(|listed| listed.letter().is_some_and(|letter| cursor.starts_with(letter)))
+            .unwrap_or_default()
+    }
+
+    /// `cursor` of every session's list, as this one's.
+    pub fn cursor(self, cursor: &str) -> String {
+        match self.letter() {
+            Some(letter) => format!("{letter}{}", cursor.trim_start_matches(['s', 'm'])),
+            None => cursor.to_owned(),
+        }
+    }
+}
+
+/// How many of the sessions bots started a page has at first, and the step "Show more" goes on
+/// from.
+const FIRST_BY_BOTS: (usize, u32) = (50, 3);
 /// How many sessions a list shows before "Show more".
 const FIRST_SHOWN: usize = 6;
 /// The most a list shows however often it's opened.
@@ -2888,7 +2943,7 @@ fn sides_answer(snapshot: &Arc<Snapshot>, main: &str) -> Value {
 pub(crate) fn register(
     list: LocalSessions,
     routes: &mut Registry,
-    merged_page: impl Fn(&str, usize, u32, bool) -> Option<page::Status200> + Send + Sync + 'static,
+    merged_page: impl Fn(&str, usize, u32, Beside) -> Option<page::Status200> + Send + Sync + 'static,
 ) {
     let local = list.clone();
     routes.register::<sides::Spec, _, _>(Access::Any, move |call| {
@@ -2976,11 +3031,15 @@ pub(crate) fn register(
             let cut = CutList::named(&project);
             let cursor = crate::query(&call.request.path, "cursor").filter(|value| !value.is_empty());
             // (Chats and Pinned are in the setup's list too, by the same key: its cursor says so. So
-            // does one of a list with the sessions another started under it, `started=under`.)
-            let under = cursor.as_deref().is_some_and(|cursor| cursor.starts_with('u'));
-            let setup = under || (cut.is_some() && cursor.as_deref().is_some_and(|cursor| cursor.starts_with('m')));
+            // does one of a list without some of them, or of only those bots started: `Beside`.)
+            let listed = match crate::query(&call.request.path, "bots").as_deref() {
+                Some("only") => Beside::ByBots,
+                _ => cursor.as_deref().map_or(Beside::All, Beside::of_cursor),
+            };
+            let first = if listed == Beside::ByBots { FIRST_BY_BOTS } else { (FIRST_SHOWN, 0) };
+            let setup = listed != Beside::All || (cut.is_some() && cursor.as_deref().is_some_and(|cursor| cursor.starts_with('m')));
             let (shown, step) = cursor
-                .map_or(Some((FIRST_SHOWN, 0)), |cursor| parse_cursor(&cursor, if under { 'u' } else if setup { 'm' } else { 's' }))
+                .map_or(Some(first), |cursor| parse_cursor(&cursor, listed.letter().unwrap_or(if setup { 'm' } else { 's' })))
                 .ok_or_else(|| {
                     Refusal::new(StatusCode::BAD_REQUEST, "That cursor isn't one this box gave. Read the list again.")
                 })?;
@@ -3000,7 +3059,7 @@ pub(crate) fn register(
             }
             // Page keys only select facts from the local or merged inventory.
             if peer_project.is_some() || setup {
-                return merged_page(&project, shown, step, under)
+                return merged_page(&project, shown, step, listed)
                     .map(RouteReply::json::<200>)
                     .ok_or_else(|| {
                         Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The session list isn’t ready.")
