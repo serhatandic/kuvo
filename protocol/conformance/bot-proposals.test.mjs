@@ -733,7 +733,7 @@ test("Undo takes back only what the agent changed, whatever the person changes a
 
 /** Another of the person's computers, joined to `d`'s through the relay. */
 async function add(d, name, implementation) {
-  const lab = await d.computer(name, implementation);
+  const lab = await d.computer(name);
   prepared(lab);
   const invite = await d.call("POST", "kuvo/computers/add/code", {}, app, 30000);
   assert.equal(invite.status, 201, invite.text);
@@ -741,6 +741,7 @@ async function add(d, name, implementation) {
   await until(() => d.leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
   const joined = await lab.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
+  // (A released program asks the real service about a setup code: this version joined for it.)
   const resident = lab.start(implementation);
   const ask = lab.connect(await resident.ready());
   await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1", undefined, app, 30000)).json?.models?.length, `${name} offered no model.`, 45000, 250);

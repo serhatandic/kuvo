@@ -33,7 +33,7 @@ function hands(d) {
 /** Studio with the chat, and Lab in its setup; `older`: Lab runs that box. */
 async function two(t, { older } = {}) {
   const d = await desk(t, offline);
-  const lab = await d.computer("Lab", older ? boxBinary(older) : undefined, () => offline);
+  const lab = await d.computer("Lab", undefined, () => offline);
   write(path.join(lab.home, "box/opencode.json"), "{}");
   const setup = (await d.call("GET", "kuvo/setup")).json;
   const invite = await d.call("POST", "kuvo/computers/add/code", {}, app);
@@ -43,7 +43,8 @@ async function two(t, { older } = {}) {
   assert.equal(joined.code, 0, joined.log);
   const far = {
     async start() {
-      far.resident = lab.start();
+      // (A released program asks the real service about a setup code: this version joined for it.)
+      far.resident = lab.start(older ? boxBinary(older) : undefined);
       far.record = await far.resident.ready();
       far.ask = lab.connect(far.record);
     },
