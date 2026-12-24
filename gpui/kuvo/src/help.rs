@@ -20,8 +20,6 @@ use crate::workspace::Workspace;
 const MENU_WIDTH: f32 = 274.;
 /// The sheet's width.
 const SHEET_WIDTH: f32 = 480.;
-/// Where Keyboard Shortcuts opens.
-const SHORTCUTS: &str = "yours/shortcuts";
 /// The mark after an item that opens the browser.
 const OPENS_BROWSER: &str = "↗";
 
@@ -46,7 +44,7 @@ pub fn menu(help: Option<&Help>, workspace: WeakEntity<Workspace>, cx: &mut App)
         }
         let feedback = workspace.clone();
         menu = menu.entry(MenuEntry::new("Keyboard Shortcuts").on_select(move |window, cx| {
-            workspace.update(cx, |workspace, cx| workspace.show_setting(SHORTCUTS, window, cx)).ok();
+            workspace.update(cx, |workspace, cx| workspace.show_shortcuts("", window, cx)).ok();
         }));
         if let Some(help) = help {
             menu = menu.separator();

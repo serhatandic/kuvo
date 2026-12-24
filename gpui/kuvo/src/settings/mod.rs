@@ -105,6 +105,9 @@ pub struct OpenIntegration {
     pub computer: Option<String>,
 }
 
+/// Help › Keyboard Shortcuts was asked for, with this searched for.
+pub struct ShowShortcuts(pub String);
+
 /// The topic with your accounts on all your computers.
 pub const ACCOUNTS: &str = "yours/accounts";
 
@@ -491,8 +494,6 @@ enum Item {
     Title(String, Option<Box<rows::TitleAction>>),
     Group { label: String, words: String },
     Row { row: Box<Row>, first: bool, last: bool },
-    /// One of Keyboard's shortcuts, a row of its group's card.
-    Keys { row: keyboard::KeyRow, first: bool, last: bool },
     Note { key: String, words: String, busy: bool, warning: bool },
     /// What's still being asked while the rest shows.
     Asked { key: String, words: String },
@@ -526,6 +527,7 @@ impl Item {
 impl EventEmitter<Pick> for SettingsView {}
 impl EventEmitter<ShowInComputers> for SettingsView {}
 impl EventEmitter<OpenIntegration> for SettingsView {}
+impl EventEmitter<ShowShortcuts> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
 
 /// What a row opened, opened already: an address (a web page), or the permission whose list this
@@ -1065,7 +1067,8 @@ impl SettingsView {
         self.scrolled.insert(before.clone(), top);
         if let Some(id) = key.strip_prefix("yours/") {
             self.side = Side::Yours;
-            self.yours = id.to_owned();
+            // (A place kept from before these became rows of General.)
+            self.yours = if matches!(id, "appearance" | "privacy" | "shortcuts") { "general" } else { id }.to_owned();
             self.turn_home_for_shared(cx);
         } else {
             let (computer, id) = match key.strip_prefix("box/").and_then(|rest| rest.rsplit_once('/')) {
@@ -1288,7 +1291,7 @@ impl SettingsView {
         match entry.drawn {
             Drawn::Yours => {
                 let (yours, problem) = &self.yours_now;
-                rows::yours(&entry.id, &rows::YoursFacts { yours, plan_notices: &self.plan_notices, computers: &self.computers, tray: &self.tray, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notifications_refused: self.notifications_refused.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts) })
+                rows::yours(&entry.id, &rows::YoursFacts { yours, plan_notices: &self.plan_notices, computers: &self.computers, tray: &self.tray, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, problem: problem.as_deref(), notifications_refused: self.notifications_refused.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts) })
             }
             Drawn::Described => match self.pages.get(&entry.id) {
                 Some(Reading::Ready(page)) if entry.id == "vault" => self.vault_blocks(page),
@@ -1323,6 +1326,34 @@ impl SettingsView {
                 }).collect()
             }
         }
+    }
+
+    /// General's rows that your computers share, each by itself where it isn't read yet or can't be.
+    /// None that a computer on an older Kuvo doesn't have.
+    fn general_shared(&self, entry: &Entry) -> Vec<Row> {
+        [("browser", "search-engine", "Search engine"), ("clock", "time-zone", "Time zone")].into_iter().filter_map(|(section, id, title)| {
+            let key = described::key(id);
+            let reading = || Some(Row::new(key.clone(), title, "", Control::Thing { buttons: Vec::new(), menu: Vec::new(), switch: None, busy: Some("Reading…".into()) }));
+            let failed = |why: &str| Some(Row::new(key.clone(), title, format!("Couldn’t read this. {why}"), Control::Buttons(vec![Push::new("Try Again", Act::ReadAgain)])).warning(true));
+            match &self.sections {
+                Reading::Failed(why) => return failed(why),
+                Reading::NotYet => return reading(),
+                Reading::Ready(_) if !entry.sections.iter().any(|each| each.id == section) => return None,
+                Reading::Ready(_) => {}
+            }
+            match self.pages.get(section) {
+                Some(Reading::Ready(page)) => page.row(id).map(|row| described::row(row, &self.drawing(section))),
+                Some(Reading::Failed(why)) => failed(why),
+                _ => reading(),
+            }
+        }).collect()
+    }
+
+    /// What the sections General's shared rows come from say beside them: which computer keeps its own.
+    fn general_notes(&self, entry: &Entry) -> Vec<Block> {
+        let mut notes: Vec<Block> = entry.sections.iter().filter(|section| matches!(self.pages.get(&section.id), Some(Reading::Ready(_)))).flat_map(|section| self.blocks(section)).filter(|block| matches!(block, Block::Note { .. })).collect();
+        rows::say_once(&mut notes);
+        notes
     }
 
     /// The blocks of the sections drawn on a topic that are the same on all your computers.
@@ -1442,7 +1473,7 @@ impl SettingsView {
             Item::Row { row, .. } if row.key == key => match &row.control {
                 rows::Control::Menu { shown, .. } => shown.clone(),
                 rows::Control::ModelChoice { shown, .. } => Some(shown.clone()),
-                rows::Control::Themes { shown, .. } => Some(shown.clone()),
+                rows::Control::Themes(picks) => Some(picks.iter().map(|pick| pick.shown.as_str()).collect::<Vec<_>>().join(", ")),
                 rows::Control::Segments(choices) => choices.iter().find(|(_, _, chosen)| *chosen).map(|(label, ..)| label.clone()),
                 rows::Control::Options(picks) => picks.iter().find(|pick| pick.chosen).map(|pick| pick.title.clone()),
                 _ => None,
@@ -1637,6 +1668,7 @@ impl SettingsView {
                 let blocks = match entry.id.as_str() {
                     "agents" => [shared, own],
                     "updates" => [rows::with_the_app(own, shared), Vec::new()],
+                    "general" => [rows::with_shared(own, self.general_shared(&entry)), self.general_notes(&entry)],
                     _ => [own, shared],
                 };
                 for blocks in blocks {
@@ -1690,13 +1722,6 @@ impl SettingsView {
                             Block::Title(offered) => if writes && let Some(Item::Title(_, action)) = items.iter_mut().find(|item| matches!(item, Item::Title(..))) {
                                 *action = Some(offered);
                             },
-                            Block::Keys(groups) => {
-                                for group in groups {
-                                    items.push(Item::Group { label: group.title, words: group.words });
-                                    let count = group.rows.len();
-                                    items.extend(group.rows.into_iter().enumerate().map(|(ix, row)| Item::Keys { row, first: ix == 0, last: ix + 1 == count }));
-                                }
-                            }
                         }
                     }
                 }
@@ -1737,15 +1762,6 @@ impl SettingsView {
             self.list.scroll_to(back);
         }
         cx.notify();
-    }
-
-    /// Keyboard's search, typed as a person would (for the screenshots).
-    pub fn search_shortcuts(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.list_filters.insert("row-shortcut-search".into(), text.into());
-        if let Some((field, _, _)) = self.fields.get("row-shortcut-search") {
-            field.update(cx, |field, cx| field.set_text(text.to_owned(), cx));
-        }
-        self.rebuild(cx);
     }
 
     /// The fields of the rows that take typing: each made once and kept (typing never rebuilds
@@ -2325,7 +2341,7 @@ impl SettingsView {
             self.read_plan_notices(true, cx);
             self.read_notifications_refused(cx);
         }
-        if self.side == Side::Yours && self.yours == "privacy" {
+        if self.side == Side::Yours && self.yours == "general" {
             let home = self.home.clone();
             self.run_on(home, "read-analytics", |client| client.analytics(), |this, read, _| this.analytics = reading(read, &this.analytics), cx);
         }
@@ -3153,6 +3169,11 @@ impl SettingsView {
                 return;
             }
             Act::Filter => {},
+            Act::Shortcuts(query) => {
+                self.leave_search(cx);
+                cx.emit(ShowShortcuts(query));
+            }
+            Act::ReadAgain => self.retry_read(cx),
             Act::Folder { at, words } => {
                 let path = at.original.as_ref().and_then(Value::as_str).filter(|path| !path.is_empty()).unwrap_or("~").to_owned();
                 self.folder_picker = Some(FolderPicker { at, for_form: None, words, path: path.clone(), back: None, folder: None, problem: None });

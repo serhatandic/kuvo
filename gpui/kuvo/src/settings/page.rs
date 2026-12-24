@@ -208,7 +208,6 @@ impl SettingsView {
             }
             Item::PickHead { back, title, line } => self.pick_head(back, title, line, cx),
             Item::Pick { item, on, first, last } => self.pick_row(item, on, first, last, cx),
-            Item::Keys { row, first, last } => super::keyboard::line(row, first, last, cx),
             Item::Note { key, words, busy: true, .. } => {
                 let first = self.items.iter().find_map(|item| match item { Item::Note { key, busy: true, .. } => Some(key), _ => None });
                 if first == Some(&key) {
@@ -926,30 +925,17 @@ impl SettingsView {
             Control::Fold { .. } => div().into_any_element(),
             Control::Opens(act) => Button::icon_only(SharedString::from(format!("{key}-open")), IconName::ChevronRight, "Open").ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element(),
             Control::Menu { shown, choices, lines } => self.choice_menu(key, shown, choices, Vec::new(), lines.into_iter().map(|at| (at, true, None)).collect(), cx),
-            Control::Themes { shown, choices } => {
-                let this = cx.entity().downgrade();
-                let id = SharedString::from(format!("{key}-menu"));
-                let picked = choices.iter().find(|(_, _, picked, _)| *picked).map(|(id, ..)| *id);
-                let trigger = kuvo_ui::Dropdown::new(id.clone(), shown)
-                    .min_width(px(200.))
-                    .when_some(picked, |d, id| d.leading(kuvo_ui::menu::swatch_drawn(swatch(id))));
-                PopoverMenu::new(SharedString::from(format!("{key}-popover")), trigger, move |_, cx| {
-                    let (choices, this) = (choices.clone(), this.clone());
-                    cx.new(|cx| {
-                        let ids: Vec<&'static str> = choices.iter().map(|(id, ..)| *id).collect();
-                        // Pointing at one (or moving to it with the keys) tries it; none puts back the one picked.
-                        let mut menu = Menu::new(cx).width(px(240.)).check_at_end().on_highlight(move |ix, cx| crate::yours::preview(ix.and_then(|ix| ids.get(ix).copied()), cx), cx);
-                        for (id, name, picked, act) in choices {
-                            let this = this.clone();
-                            menu = menu.entry(MenuEntry::new(name).checked(picked).swatch(swatch(id)).on_select(move |_, cx| {
-                                this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
-                            }));
-                        }
-                        menu
-                    })
-                })
-                .align_right()
-                .into_any_element()
+            Control::Themes(picks) => {
+                let picks = picks.into_iter().map(|pick| {
+                    let mode = if pick.dark { "dark" } else { "light" };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::S2)
+                        .child(Icon::new(if pick.dark { IconName::Moon } else { IconName::Sun }).size(IconSize::Nav).color(c.icon))
+                        .child(self.theme_menu(&format!("{key}-{mode}"), pick, cx))
+                });
+                div().flex().flex_wrap().justify_end().items_center().gap(space::S3).children(picks.collect::<Vec<_>>()).into_any_element()
             }
             Control::Windows(meters) => windows(key, &meters, self.now.unwrap_or_else(time::now_ms), cx),
             Control::Thing { buttons, menu, switch, busy } => {
@@ -968,6 +954,31 @@ impl SettingsView {
 }
 
 impl SettingsView {
+    /// The themes for light or for dark: pointing at one tries it, picking keeps it.
+    fn theme_menu(&self, key: &str, pick: super::rows::ThemePick, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let super::rows::ThemePick { shown, choices, .. } = pick;
+        let picked = choices.iter().find(|(_, _, picked, _)| *picked).map(|(id, ..)| *id);
+        let trigger = kuvo_ui::Dropdown::new(SharedString::from(format!("{key}-menu")), shown).when_some(picked, |d, id| d.leading(kuvo_ui::menu::swatch_drawn(swatch(id))));
+        PopoverMenu::new(SharedString::from(format!("{key}-popover")), trigger, move |_, cx| {
+            let (choices, this) = (choices.clone(), this.clone());
+            cx.new(|cx| {
+                let ids: Vec<&'static str> = choices.iter().map(|(id, ..)| *id).collect();
+                // Pointing at one (or moving to it with the keys) tries it; none puts back the one picked.
+                let mut menu = Menu::new(cx).width(px(240.)).check_at_end().on_highlight(move |ix, cx| crate::yours::preview(ix.and_then(|ix| ids.get(ix).copied()), cx), cx);
+                for (id, name, picked, act) in choices {
+                    let this = this.clone();
+                    menu = menu.entry(MenuEntry::new(name).checked(picked).swatch(swatch(id)).on_select(move |_, cx| {
+                        this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
+                    }));
+                }
+                menu
+            })
+        })
+        .align_right()
+        .into_any_element()
+    }
+
     /// A field's common values, under a small chevron at its end.
     fn picks_menu(&mut self, id: &str, choices: Vec<(String, Option<String>, Option<Act>, bool)>, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();

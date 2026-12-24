@@ -204,11 +204,10 @@ impl SettingsView {
             for block in self.blocks(&entry) {
                 match block {
                     Block::Group(_, _, rows) => found.extend(rows.into_iter().filter(|row| !row.title.is_empty() && words.iter().all(|word| row.matches(word))).map(|row| result(format!("found-{}", row.key), &row.title, &row.detail, &place, Some(row.key.clone())))),
-                    Block::Keys(groups) => found.extend(groups.into_iter().flat_map(|group| group.rows.into_iter().map(move |row| (group.title.clone(), row))).filter(|(_, row)| words.iter().all(|word| row.matches(word))).map(|(group, row)| result(format!("found-{}", row.key), &row.title, row.place.as_deref().unwrap_or(&group), &place, Some(row.key.clone())))),
                     Block::Note { .. } | Block::Asking { .. } | Block::Title(_) => {}
                 }
             }
-            let shared = home.into_iter().flat_map(|searched| &searched.found).filter(|each| layout::shared_on(&entry.id).any(|section| section == each.section));
+            let shared = home.into_iter().flat_map(|searched| &searched.found).filter(|each| layout::topic_with(&each.section, each.row.as_deref()) == Some(entry.id.as_str()));
             found.extend(shared.map(|each| found_row("", &place, each)));
             if !found.is_empty() {
                 groups.push((entry.title.clone(), found));
@@ -225,6 +224,10 @@ impl SettingsView {
                     groups.push((format!("{} › {}", asked.name, tab.title), rows));
                 }
             }
+        }
+        let elsewhere = self.found_elsewhere(&words);
+        if !elsewhere.is_empty() {
+            groups.push(("Elsewhere in Kuvo".into(), elsewhere));
         }
         let mut items = vec![Item::Title("Search".into(), None)];
         let asking = self.searches.asked.iter().any(|each| matches!(each.answer, Answer::Asking));
@@ -244,6 +247,21 @@ impl SettingsView {
             items.push(Item::Note { key: format!("search-no-answer-{key}"), words: format!("{} didn’t answer.", asked.name), busy: false, warning: true });
         }
         items
+    }
+
+    /// What people look for in Settings and is somewhere else: where it is, opened from here where
+    /// it can be.
+    fn found_elsewhere(&self, words: &[&str]) -> Vec<Row> {
+        let mut found = Vec::new();
+        let named = has_all("keyboard shortcuts keys hotkeys keymap", words);
+        if named || !super::keyboard::groups(&self.shortcuts, &self.query.to_lowercase()).is_empty() {
+            let query = if named { String::new() } else { self.query.clone() };
+            found.push(Row::new("found-shortcuts", "Keyboard shortcuts", "Help › Keyboard Shortcuts", Control::Opens(Act::Shortcuts(query))));
+        }
+        if has_all("what the activity card shows context wake-ups outputs subagents side chats processes customize", words) {
+            found.push(Row::new("found-activity-card", "What the Activity card shows", "Customize, at the foot of the card in a session", Control::None));
+        }
+        found
     }
 
     /// The results' headings, in order, as drawn (where they live: "General", "devbox › Agents").
@@ -289,7 +307,6 @@ impl SettingsView {
         }
         let at = self.items.iter().position(|item| match item {
             Item::Row { row, .. } => row.key == *key,
-            Item::Keys { row, .. } => row.key == *key,
             _ => false,
         });
         if let Some(mut ix) = at {

@@ -1080,7 +1080,18 @@ impl StandIn {
     }
 
     pub fn request_setup_approval(&self, name: &str) {
-        self.state().areas.setup_applicant = Some(name.to_owned());
+        let areas = &mut self.state().areas;
+        areas.setup_applicant = Some((name.to_owned(), format!("private-ticket-{}", areas.setup_codes)));
+    }
+
+    /// Whether that request is still on its way (a code typed just before another is made).
+    pub fn request_waits(&self, waits: bool) {
+        self.state().areas.setup_request_waits = waits;
+    }
+
+    /// Whether it doesn't reach the relay: it makes no setup code, and hears nothing about one.
+    pub fn relay_away(&self, away: bool) {
+        self.state().areas.relay_away = away;
     }
 
     /// A server joined with a setup code: it's listed among your computers as `name`.
@@ -3090,6 +3101,11 @@ impl StandIn {
     /// Those following what's suggested in `session` now.
     pub fn follows_suggestions(&self, session: &str) -> usize {
         self.state().followers.values().filter(|(followed, what, _)| followed == session && *what == Followed::Suggestion).count()
+    }
+
+    /// Its desktop has no place for Kuvo's icon.
+    pub fn without_tray(&self) {
+        self.state().settings.tray_missing = true;
     }
 
     /// A box from before it suggested anything: no such route, and no row in Settings.

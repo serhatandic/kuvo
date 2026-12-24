@@ -554,14 +554,13 @@ fn each_conversation_keeps_its_own_tabs_and_the_panel_follows_the_one_in_view(cx
         workspace.resize_to(px(750.), px(1280.), cx);
         workspace.end_resize(cx);
     });
-    // Another conversation starts closed, with its own width and strip.
+    // Another conversation starts closed, with its own width and strip, and opens on the tab last open.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_limits", window, cx));
     cx.run_until_parked();
     assert!(bounds(cx, "side-panel").is_none());
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.panel_width()), width);
     click(cx, "toggle-panel");
-    assert_eq!(showing(&workspace, cx), Some(Kind::New));
-    assert!(bounds(cx, "new-tab").is_some());
+    assert_eq!(showing(&workspace, cx), Some(Kind::Changes));
     click(cx, "toggle-panel");
     assert!(bounds(cx, "change-Staged:src/components/SignupForm.tsx").is_none());
 
@@ -1417,7 +1416,8 @@ fn a_folder_shown_before_the_place_is_known_opens_once_it_is(cx: &mut TestAppCon
 fn a_bots_panel_starts_on_its_files_not_on_changes(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
-    cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::PanelStart(kuvo::yours::PanelStart::Changes), cx));
+    workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::Changes, cx));
+    cx.run_until_parked();
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.show_area(kuvo::area::Area::Bots, window, cx);
         workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);

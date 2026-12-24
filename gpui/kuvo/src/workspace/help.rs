@@ -51,6 +51,23 @@ impl Workspace {
         self.read_help(cx);
     }
 
+    /// The app's shortcuts over the window: all of them, or what `query` finds.
+    pub fn show_shortcuts(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let sheet = cx.new(|cx| crate::shortcuts_sheet::ShortcutsSheet::new(query, cx));
+        let closed = cx.subscribe_in(&sheet, window, |this, _, _: &crate::shortcuts_sheet::Closed, window, cx| {
+            this.shortcuts = None;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        self.shortcuts = Some((sheet, closed));
+        cx.notify();
+    }
+
+    /// The shortcuts over the window, while they show.
+    pub fn shortcuts(&self) -> Option<&Entity<crate::shortcuts_sheet::ShortcutsSheet>> {
+        self.shortcuts.as_ref().map(|(sheet, _)| sheet)
+    }
+
     fn read_help(&mut self, cx: &mut Context<Self>) {
         if self.help_asking {
             return;

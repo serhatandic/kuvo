@@ -289,7 +289,7 @@ fn the_bots_rail_and_the_shortcut_open_chief_unless_another_bot_was_last_open(cx
     cx.run_until_parked();
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Bots);
-    // Settings › Keyboard lists it.
+    // Help › Keyboard Shortcuts lists it.
     let listed = cx.update(|_, cx| kuvo::settings::shortcuts::read(cx));
     assert!(listed.iter().any(|shortcut| shortcut.title == "Show Chief" && shortcut.keys == "⇧⌘C"), "{listed:?}");
 }

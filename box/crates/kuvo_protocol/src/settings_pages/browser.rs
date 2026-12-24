@@ -17,7 +17,7 @@ pub fn page(settings: &Value) -> Value {
         .collect();
     made("browser", "Browser", vec![
         titled("browser", "Browsing", vec![
-            json!({ "id": "search-engine", "title": "Search engine", "line": "For anything typed in the address field that isn’t an address.", "kind": "choice", "value": settings["searchEngine"], "choices": engines, "can": true }),
+            json!({ "id": "search-engine", "title": "Search engine", "line": "For Kuvo’s browser.", "kind": "choice", "value": settings["searchEngine"], "choices": engines, "can": true }),
             json!({ "id": "offers", "title": "Offer to save sign-ins", "line": "When you sign in to a site in the browser.", "kind": "switch", "value": settings["offersToSave"] == true, "can": true }),
         ]),
         untitled("never", vec![json!({ "id": "never", "title": "Never Offered", "line": "Sites you said Never to when it offered to save a sign-in.", "kind": "list", "empty": "None yet.", "items": never })]),

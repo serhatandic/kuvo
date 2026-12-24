@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{App, Context, EventEmitter, Subscription, SystemNotification, Task};
+use gpui::{App, Context, EventEmitter, SystemNotification, Task};
 
 /// A notification to post: its tag (where a click opens: [`Open::tag`]), its words, and whether
 /// it comes with the system's notification sound.
@@ -551,7 +551,7 @@ impl Notifier {
     }
 
     /// What waits for you on a computer, as its box counts it.
-    pub fn take_waiting(&mut self, computer: &str, waiting: Waiting, cx: &mut Context<Self>) {
+    pub fn take_waiting(&mut self, computer: &str, waiting: Waiting, _: &mut Context<Self>) {
         self.waiting.insert(computer.to_owned(), waiting.dock.unwrap_or(waiting.sessions + waiting.bots));
         self.update_badge();
     }

@@ -1,16 +1,19 @@
-//! Settings › Account (#5112): who the setup is signed in as, each rented sandbox with its plan, price
-//! and renewal, the work licence (included, bought on its own, or not yet), and invoices through
-//! Creem's portal in the browser. Signing in here ends on this page.
+//! Settings › Kuvo Account (#5112): who the setup is signed in as, and what's paid for: the work
+//! licence, each rented sandbox and the invoices (Creem's portal, in the browser), each with the
+//! words its box says. Signing in here ends on this page.
 
 use gpui::{AnyElement, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px};
 use kuvo_box::accounts::said;
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, ListHeader, ListRow, Notice, StyledType, Tone, TypeSize,
+    ActiveTheme, Icon, IconName, IconSize, ListHeader, ListRow, Notice, StyledType, Tone, TypeSize,
     button::{Button, ButtonSize},
-    theme::{radius, space},
+    theme::space,
 };
 
-use super::{Account, Held, long_day, sign_in::Sheet};
+use kuvo_box::plans::Paid;
+
+use super::{Account, Held, sign_in::Sheet};
+use crate::areas::Reading;
 
 pub enum AccountEvent {
     /// Computers › Plans.
@@ -19,12 +22,20 @@ pub enum AccountEvent {
     Show(String),
 }
 
-/// A question before something that can't be taken back.
+/// What a question's button does.
+enum Does {
+    SignOut,
+    /// Cancels this subscription.
+    Cancel(String),
+}
+
+/// A question before something that can't be taken back at once.
 struct Asking {
     title: String,
     words: String,
+    keep: &'static str,
     go: String,
-    subscription: String,
+    does: Does,
 }
 
 pub struct AccountView {
@@ -80,12 +91,12 @@ impl AccountView {
         }
     }
 
-    fn sign_in(&mut self, title: &'static str, cx: &mut Context<Self>) {
+    fn sign_in(&mut self, cx: &mut Context<Self>) {
         self.problem = None;
         self.sign_in = Some(Sheet::open(
             self.account.clone(),
-            title,
-            "We’ll email you a code. When you enter it, we’ll sign you in or create an account if you’re new.",
+            "Sign in to Kuvo",
+            "We’ll email you a code. New here? This makes your account.",
             None,
             cx,
             |this, _, cx| {
@@ -110,10 +121,14 @@ impl AccountView {
         }, cx);
     }
 
-    fn cancel(&mut self, cx: &mut Context<Self>) {
-        let Some(asking) = self.asking.take() else { return };
-        let id = asking.subscription;
-        self.run(move |client| client.cancel_subscription(&id), |_, _, _| {}, cx);
+    /// What was asked about, done.
+    fn go(&mut self, cx: &mut Context<Self>) {
+        match self.asking.take().map(|asking| asking.does) {
+            Some(Does::SignOut) => self.sign_out(cx),
+            Some(Does::Cancel(id)) => self.run(move |client| client.cancel_subscription(&id), |_, _, _| {}, cx),
+            None => {}
+        }
+        cx.notify();
     }
 
     /// A row of a card of its own (`first`, `last`: where it stands in its card).
@@ -122,143 +137,146 @@ impl AccountView {
         ListRow::new(SharedString::from(key.clone()), title).selector(key).description(line).in_card(first, last)
     }
 
-    fn group(key: &'static str, label: &'static str) -> ListHeader {
-        ListHeader::new(key, label)
+    /// See Plans, while anything is on sale.
+    fn see_plans(&self, key: &'static str, style: fn(Button) -> Button, cx: &mut Context<Self>) -> Option<Button> {
+        self.account.read(cx).on_sale().then(|| style(Button::new(key, "See Plans").size(ButtonSize::Row)).on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
     }
 
     fn page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let account = self.account.read(cx);
         let busy = self.busy.is_some();
-        let email = account.email().map(str::to_owned);
-        let title = if email.is_some() { "Signed In As" } else { "Sign In or Sign Up" };
-        let page = div()
-            .pt(space::S8)
-            .flex()
-            .flex_col()
-            .child(Self::group("account-heading", title).selector(format!("account-heading-{title}")));
-        let Some(email) = email else {
+        let page = div().flex().flex_col();
+        let Some(email) = self.account.read(cx).email().map(str::to_owned) else {
+            let plans = self.see_plans("account-see-plans", Button::outlined, cx);
+            let words = if plans.is_some() {
+                "Kuvo is free for personal use. An account is for a work licence or a rented computer."
+            } else {
+                "Kuvo is free for personal use. An account holds what you pay for."
+            };
             let actions = div().flex().items_center().gap(space::S2)
-                .child(Button::new("account-sign-up", "Sign Up").size(ButtonSize::Row).outlined()
-                    .on_click(cx.listener(|this, _, _, cx| this.sign_in("Sign up for Kuvo", cx))))
-                .child(Button::new("account-sign-in", "Sign In").size(ButtonSize::Row).outlined()
-                    .on_click(cx.listener(|this, _, _, cx| this.sign_in("Sign in to Kuvo", cx))))
-                .child(Button::new("account-see-plans", "See Plans").size(ButtonSize::Row).outlined()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))));
-            let row = Self::row("account-signed-out", "Not signed in", "Kuvo is free for personal use. No plan required.", true, true)
-                .end_slot(actions);
-            return page.child(row).into_any_element();
+                .child(Button::new("account-sign-in", "Sign In…").size(ButtonSize::Row).outlined().on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))))
+                .children(plans);
+            return page.child(Self::row("account-signed-out", "You don’t need an account", words, true, true).end_slot(actions)).into_any_element();
         };
-        let who = Self::row("account-who", email, "Signed in on all your computers", true, true)
-            .end_slot(Button::new("account-sign-out", "Sign Out").size(ButtonSize::Row).outlined().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))));
-        // Each sandbox: its plan, price, and its renewal or how it stands.
-        let sandboxes: Vec<(String, String, String, Option<String>)> = account
-            .sandboxes()
-            .into_iter()
-            .map(|(subscription, sandbox)| {
-                let name = sandbox.name.clone().unwrap_or_else(|| "Sandbox".into());
-                // (A granted plan has no price or renewal: its box's grant line says so.)
-                if let Some(grant) = &sandbox.grant {
-                    let line = grant.title.clone();
-                    let key = sandbox.computer_key.clone().unwrap_or_else(|| format!("sandbox:{}", sandbox.id));
-                    return (sandbox.id.clone(), name, line, Some(key));
-                }
-                let mut parts = vec![account.plan_name(&sandbox.plan).map_or_else(|| "Sandbox".into(), |size| format!("{size} sandbox"))];
-                parts.extend(account.plan_price(&sandbox.plan, sandbox.billing));
-                parts.push(match sandbox.state.as_str() {
-                    "starting" => "getting ready".into(),
-                    "failed" => "couldn’t be made".into(),
-                    "renewal_failed" => "its renewal didn’t go through".into(),
-                    "paused" => "paused".into(),
-                    _ => subscription.period_end.as_deref().and_then(long_day).map_or_else(String::new, |day| format!("renews {day}")),
+        let who = Self::row("account-who", email.clone(), "", true, true)
+            .start_slot(div().flex().flex_none().items_center().justify_center().size(px(28.)).rounded_full().bg(c.sunken).child(Icon::new(IconName::User).size(IconSize::Nav).color(c.icon)))
+            .end_slot(Button::new("account-sign-out", "Sign Out…").size(ButtonSize::Row).outlined().disabled(busy).on_click(cx.listener(move |this, _, _, cx| {
+                this.asking = Some(Asking {
+                    title: format!("Sign out of {email}?"),
+                    words: "It signs out on all your computers. What you pay for goes on until you cancel it.".into(),
+                    keep: "Stay Signed In",
+                    go: "Sign Out".into(),
+                    does: Does::SignOut,
                 });
-                let key = sandbox.computer_key.clone().unwrap_or_else(|| format!("sandbox:{}", sandbox.id));
-                (sandbox.id.clone(), name, parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · "), Some(key))
-            })
-            .collect();
-        let count = sandboxes.len();
-        let sandbox_rows: Vec<AnyElement> = if sandboxes.is_empty() {
-            vec![Self::row("account-no-sandboxes", "No sandboxes", "Rent one to keep agents working while your computers sleep.", true, true)
-                .end_slot(Button::new("account-sandboxes-plans", "See Plans").size(ButtonSize::Row).outlined().on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
-                .into_any_element()]
-        } else {
-            sandboxes
-                .into_iter()
-                .enumerate()
-                .map(|(ix, (id, name, line, key))| {
-                    Self::row(format!("account-sandbox-{id}"), name, line, ix == 0, ix + 1 == count)
-                        .start_slot(div().flex().flex_none().items_center().justify_center().size(px(32.)).rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).child(Icon::new(IconName::Cloud).color(c.icon)))
-                        .opens(cx.listener(move |_, _, _, cx| {
-                            if let Some(key) = key.clone() {
-                                cx.emit(AccountEvent::Show(key));
-                            }
-                        }))
-                        .into_any_element()
-                })
-                .collect()
-        };
-        // The work licence: included with a plan, bought on its own, or not yet.
-        let licence = match account.licence_now() {
+                cx.notify();
+            })));
+        let problem = self.problem.clone().map(|problem| div().pt(space::S3).child(Notice::said("account-problem", Tone::Error, problem)));
+        page.child(who).children(problem).children(self.paid_for(busy, cx)).into_any_element()
+    }
+
+    /// What's paid for, or that nothing is; and nothing of the kind until it's known.
+    fn paid_for(&mut self, busy: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let c = cx.theme().colors.clone();
+        let account = self.account.read(cx);
+        let heading = || ListHeader::new("account-paid", "What You Pay For");
+        match &account.billing {
+            Reading::Ready(()) => {}
+            Reading::NotYet => return vec![
+                heading().into_any_element(),
+                ListRow::new("account-paid-reading", "").selector("account-paid-reading").body(kuvo_ui::small::LoadingLabel::new("account-paid-loading", "Reading what you pay for…")).in_card(true, true).into_any_element(),
+            ],
+            Reading::Failed(why) => {
+                let why = why.clone();
+                return vec![
+                    heading().into_any_element(),
+                    kuvo_ui::CouldntLoad::new("account-paid-unread", "What you pay for couldn’t be read").then(why).on_retry(cx.listener(|this, _, _, cx| this.shown(cx))).in_card(true, true).into_any_element(),
+                ];
+            }
+        }
+        /// A thing paid for, as its row draws it.
+        struct Thing {
+            key: String,
+            title: String,
+            paid: Paid,
+            opens: Option<String>,
+            subscription: Option<String>,
+        }
+        let mut things = Vec::new();
+        match account.licence_now() {
+            Held::None => {
+                // (One whose payment failed for good isn't active, and is still what needs doing.)
+                if let Some(due) = account.subscriptions.iter().find(|each| each.kind == "licence" && each.paid.as_ref().is_some_and(|paid| paid.billing_label.is_some())) {
+                    things.push(Thing { key: "account-licence".into(), title: "Work licence".into(), paid: due.paid.clone().unwrap_or_default(), opens: None, subscription: None });
+                }
+            }
             Held::Included(id) => {
-                let named = account.subscription(&id).and_then(|subscription| subscription.sandbox.as_ref()).and_then(|sandbox| Some((sandbox.name.clone()?, account.plan_name(&sandbox.plan)?)));
-                let line = match named {
-                    Some((name, plan)) => format!("Included with {name}’s {plan} plan. It covers you on all your computers."),
-                    None => "Included with your plan. It covers you on all your computers.".into(),
-                };
-                Self::row("account-licence", "Active", line, true, true).into_any_element()
+                let with = account.subscription(&id).and_then(|subscription| subscription.rentals().next()).and_then(|sandbox| sandbox.name.clone());
+                let words = with.map_or_else(|| "Included with your plan.".to_owned(), |name| format!("Included with {name}."));
+                things.push(Thing { key: "account-licence".into(), title: "Work licence".into(), paid: Paid { words, ..Paid::default() }, opens: None, subscription: None });
             }
             Held::Own(id) => {
-                let subscription = id.as_deref().and_then(|id| account.subscription(id)).cloned();
-                let mut parts = Vec::new();
-                if let Some(subscription) = &subscription {
-                    parts.extend(account.licence_price(subscription.billing));
-                    parts.extend(subscription.period_end.as_deref().and_then(long_day).map(|day| format!("renews {day}")));
-                }
-                parts.push("covers you on all your computers".into());
-                let cancel = subscription.map(|subscription| {
-                    let ends = subscription.period_end.as_deref().and_then(long_day);
-                    Button::new("account-licence-cancel", "Cancel…").size(ButtonSize::Row).removal().disabled(busy).on_click(cx.listener(move |this, _, _, cx| {
-                        this.asking = Some(Asking {
-                            title: "Cancel your work licence?".into(),
-                            words: match &ends {
-                                Some(day) => format!("It stays active until {day}, and isn’t renewed."),
-                                None => "It stays active until the end of what you paid for, and isn’t renewed.".into(),
-                            },
-                            go: "Cancel Licence".into(),
-                            subscription: subscription.id.clone(),
-                        });
-                        cx.notify();
-                    }))
-                });
-                let row = Self::row("account-licence", "Active", parts.join(" · "), true, true);
-                match cancel {
-                    Some(cancel) => row.end_slot(cancel),
-                    None => row,
-                }
-                .into_any_element()
+                let paid = id.as_deref().and_then(|id| account.subscription(id)).and_then(|subscription| subscription.paid.clone()).unwrap_or_default();
+                things.push(Thing { key: "account-licence".into(), title: "Work licence".into(), paid, opens: None, subscription: id });
             }
-            Held::None => Self::row("account-licence", "Not active", "Kuvo is free for personal use. For your job or for clients, you need a work licence.", true, true)
-                .end_slot(Button::new("account-licence-plans", "See Plans").size(ButtonSize::Row).outlined().on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
-                .into_any_element(),
-        };
-        let billing = Self::row("account-billing", "Invoices and payment method", "Kept by Creem, who takes the payments.", true, true)
-            .end_slot(Button::new("account-billing-open", "Open in Browser").size(ButtonSize::Row).outlined().away().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.billing(cx))));
-        let add = (count > 0).then(|| Button::new("account-add-sandbox", "Add a Sandbox").size(ButtonSize::Row).outlined().on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))));
-        let problem = self.problem.clone().map(|problem| div().pt(space::S3).child(Notice::said("account-problem", Tone::Error, problem)));
-        let sandboxes = Self::group("account-sandboxes", "Sandboxes");
-        let sandboxes = match add {
-            Some(add) => sandboxes.end_slot(add),
-            None => sandboxes,
-        };
-        page.child(who)
-            .children(problem)
-            .child(sandboxes)
-            .children(sandbox_rows)
-            .child(Self::group("account-licence-group", "Work Licence"))
-            .child(licence)
-            .child(Self::group("account-billing-group", "Billing"))
-            .child(billing)
-            .into_any_element()
+        }
+        things.extend(account.sandboxes().into_iter().map(|(_, sandbox)| Thing {
+            key: format!("account-sandbox-{}", sandbox.id),
+            title: sandbox.name.clone().unwrap_or_else(|| "Sandbox".into()),
+            // (A granted plan has nothing to pay: its grant's own title.)
+            paid: match &sandbox.grant {
+                Some(grant) => Paid { words: grant.title.clone(), ..Paid::default() },
+                None => sandbox.paid.clone().unwrap_or_default(),
+            },
+            opens: Some(sandbox.computer_key.clone().unwrap_or_else(|| format!("sandbox:{}", sandbox.id))),
+            subscription: None,
+        }));
+        // (Whoever ever paid has invoices, also once nothing goes on.)
+        let invoices = account.subscriptions.iter().any(|subscription| !subscription.granted);
+        let mut drawn = Vec::new();
+        if things.is_empty() {
+            let row = Self::row("account-pays-nothing", "You pay nothing", "Kuvo is free for personal use. For your job or clients you need a work licence.", true, !invoices);
+            let row = match self.see_plans("account-see-plans", Button::outlined, cx) {
+                Some(plans) => row.end_slot(plans),
+                None => row,
+            };
+            drawn.push(div().pt(space::S8).child(row).into_any_element());
+        } else {
+            let heading = heading();
+            drawn.push(match self.see_plans("account-see-plans", Button::ghost, cx) {
+                Some(plans) => heading.end_slot(plans),
+                None => heading,
+            }.into_any_element());
+        }
+        let count = things.len();
+        for (ix, thing) in things.into_iter().enumerate() {
+            let Paid { words, warning, billing_label, cancel } = thing.paid;
+            let row = ListRow::new(SharedString::from(thing.key.clone()), thing.title).selector(thing.key.clone()).in_card(ix == 0, ix + 1 == count && !invoices);
+            let row = if warning {
+                row.description_element(div().debug_selector(move || format!("{}-warning", thing.key)).text_ui(TypeSize::Small).text_color(c.warning_text).child(words))
+            } else {
+                row.description(words)
+            };
+            let row = if let Some(key) = thing.opens {
+                row.opens(cx.listener(move |_, _, _, cx| cx.emit(AccountEvent::Show(key.clone()))))
+            } else if let Some(label) = billing_label {
+                row.end_slot(Button::new("account-fix-payment", label).size(ButtonSize::Row).primary().away().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.billing(cx))))
+            } else if let (Some(cancel), Some(subscription)) = (cancel, thing.subscription) {
+                row.end_slot(Button::new("account-licence-cancel", "Cancel…").size(ButtonSize::Row).outlined().disabled(busy).on_click(cx.listener(move |this, _, _, cx| {
+                    this.asking = Some(Asking { title: cancel.title.clone(), words: cancel.message.clone(), keep: "Keep It", go: cancel.label.clone(), does: Does::Cancel(subscription.clone()) });
+                    cx.notify();
+                })))
+            } else {
+                row
+            };
+            drawn.push(row.into_any_element());
+        }
+        if invoices {
+            drawn.push(Self::row("account-billing", "Invoices and payment method", "", false, true)
+                .wrap_title()
+                .end_slot(Button::new("account-billing-open", "Open in Browser").size(ButtonSize::Row).outlined().away().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.billing(cx))))
+                .into_any_element());
+        }
+        drawn
     }
 
     fn asking_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -267,11 +285,11 @@ impl AccountView {
             .occlude()
             .width(kuvo_ui::ModalWidth::Small)
             .description(asking.words.clone())
-            .button(Button::new("account-asking-keep", "Keep It").ghost().on_click(cx.listener(|this, _, _, cx| {
+            .button(Button::new("account-asking-keep", asking.keep).ghost().on_click(cx.listener(|this, _, _, cx| {
                 this.asking = None;
                 cx.notify();
             })))
-            .button(div().debug_selector(|| "account-asking-go".into()).child(Button::new("account-asking-go", asking.go.clone()).destructive().on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))));
+            .button(div().debug_selector(|| "account-asking-go".into()).child(Button::new("account-asking-go", asking.go.clone()).destructive().on_click(cx.listener(|this, _, _, cx| this.go(cx)))));
         Some(crate::overlay::sheet(
             "account-asking-sheet",
             card,
@@ -289,31 +307,31 @@ impl Render for AccountView {
         let c = cx.theme().colors.clone();
         let account = self.account.read(cx);
         let body: AnyElement = if !account.supported {
-            div().pt(space::S8).text_ui(TypeSize::Body).text_color(c.text_muted).child("Your account comes with the next Kuvo update on your main computer.").into_any_element()
+            div().text_ui(TypeSize::Body).text_color(c.text_muted).child("Your account comes with the next Kuvo update on your main computer.").into_any_element()
         } else if let Some(offer) = &account.holder_away {
             let sign_in = Button::new("account-sign-in", offer.label.clone()).size(ButtonSize::Row).outlined()
-                .on_click(cx.listener(|this, _, _, cx| this.sign_in("Sign in to Kuvo", cx)));
-            div().pt(space::S8)
+                .on_click(cx.listener(|this, _, _, cx| this.sign_in(cx)));
+            div()
                 .child(Self::row("account-holder-away", offer.title.clone(), offer.message.clone(), true, true).end_slot(sign_in))
                 .into_any_element()
         } else if let (None, Some(problem)) = (&account.me, account.problem.clone()) {
             // Never read: why, in the box's words, and Try Again.
             div()
-                .pt(space::S8)
                 .child(kuvo_ui::CouldntLoad::new("account-unread", "Your account couldn’t be read").then(problem).on_retry(cx.listener(|this, _, _, cx| this.shown(cx))).in_card(true, true))
                 .into_any_element()
         } else if account.me.is_none() {
-            div().pt(space::S8).child(kuvo_ui::small::LoadingLabel::new("account-loading", "Loading your account…")).into_any_element()
+            kuvo_ui::small::LoadingLabel::new("account-loading", "Loading your account…").into_any_element()
         } else {
             self.page(cx)
         };
+        let title = div().debug_selector(|| "account-title".into()).pt(space::S8).pb(space::S4).text_ui(TypeSize::Title).medium().text_color(c.text).child("Kuvo Account");
         div()
             .id("account-page")
             .debug_selector(|| "account-page".into())
             .relative()
             .size_full()
             .bg(c.sidebar)
-            .child(div().id("account-scroll").size_full().overflow_y_scroll().child(div().w_full().flex().justify_center().px(space::S8).pb(space::S10).child(div().w_full().max_w(px(crate::settings::PAGE_WIDTH)).child(body))))
+            .child(div().id("account-scroll").size_full().overflow_y_scroll().child(div().w_full().flex().justify_center().px(space::S8).pb(space::S10).child(div().w_full().max_w(px(crate::settings::PAGE_WIDTH)).child(title).child(body))))
             .children(self.sign_in.as_ref().map(|sheet| sheet.view.clone()))
             .children(self.asking_view(cx))
     }

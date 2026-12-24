@@ -517,6 +517,9 @@ them as they are and draws no plan row the box hasn't said. Plans draws availabi
 words per plan (each billing's price, the line under it, the buy label and total for one to ten),
 `licenceShown`, `from`, `saving`, and `room`, how many more the account can rent now (absent while
 that isn't known: one at a time). A subscription's `sandboxes` lists every sandbox it bills.
+Settings › Kuvo Account draws a subscription's `paid` (the licence's) or its sandboxes' `paid` as it is: `words` (its
+cost and renewal, or what's wrong), `warning`, `billingLabel` where paying it needs doing (the billing
+action), and `cancel` (`label`, `title`, `message`). A cost or day the box doesn't know isn't said.
 A rented computer is on standby only while its plan runs; one whose plan ended is never woken.
 `GET kuvo/account/rentals/:id/export/file` (`rental.export.file`, this computer's app only) streams
 the export as one tar (`README.txt`, then the files the account service lists, naming no provider),

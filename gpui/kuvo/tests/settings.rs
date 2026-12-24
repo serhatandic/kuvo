@@ -231,7 +231,7 @@ fn settings_comes_back_as_it_was_left_after_another_area(cx: &mut TestAppContext
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     assert!(shown(cx, "row-starts-from"), "its Projects, as it was left");
     // A topic, then the computer again: the tab last open there, not its first.
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     click(cx, "settings-computer-here");
     assert!(shown(cx, "row-starts-from"), "its last tab");
     // Another computer opens at the tab open here.
@@ -403,7 +403,7 @@ fn sections_that_couldnt_be_read_say_so_and_are_asked_for_again(cx: &mut TestApp
     assert!(shown(cx, "note-sections") && !shown(cx, "settings-sections-problem"), "said once, by the page");
     // Where the page has nothing of it to say, the sidebar's foot does, whole in any window.
     cx.simulate_resize(size(px(1280.), px(600.)));
-    click(cx, "setting-shortcuts");
+    click(cx, "setting-notifications");
     let foot = bounds(cx, "settings-sections-problem").expect("said at the sidebar's foot");
     assert!(foot.bottom() <= px(600.), "{foot:?}");
     stand_in.settings_readable(true);
@@ -735,12 +735,11 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     park(cx);
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["General".to_owned()]);
     assert!(shown(cx, "found-here-browser-search-engine") && !shown(cx, "found-key_devbox-browser-search-engine"));
-    assert!(shown(cx, "found-here-browser-browser"), "the section, by the words its box gave it");
     // Your own topics are found here, each under its own name, before the computers.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("dark");
     park(cx);
-    assert_eq!(view.read_with(cx, |view, _| view.found_groups()).first().map(String::as_str), Some("Appearance"));
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()).first().map(String::as_str), Some("General"));
     assert!(shown(cx, "found-row-theme"));
     // Full Access is a choice under Permissions alone, found once; what each system allows (Full
     // Disk Access) is said on its computer's Overview.
@@ -842,7 +841,7 @@ fn a_result_opens_its_page_at_its_row_on_its_computer(cx: &mut TestAppContext) {
     cx.simulate_input("dark");
     park(cx);
     click(cx, "found-row-theme");
-    assert_eq!(view.read_with(cx, |view, _| view.place()), "yours/appearance");
+    assert_eq!(view.read_with(cx, |view, _| view.place()), "yours/general");
     assert!(shown(cx, "row-theme"));
     // Picking from the sidebar leaves the search too.
     click(cx, "settings-search");
@@ -1220,7 +1219,7 @@ fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     // isn't opened. (The press dismisses the sheet, as Escape does, and goes no further: #5475.)
     let window = cx.update(|window, _| window.viewport_size());
     assert_eq!(bounds(cx, "settings-sheet").map(|dim| (dim.origin, dim.size)), Some((gpui::Point::default(), window)));
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     assert!(!shown(cx, "sign-in") && !shown(cx, "row-theme"));
     add_account(cx, "OpenCode provider");
     assert!(shown(cx, "sign-in"));
@@ -2626,16 +2625,18 @@ fn a_locked_vault_says_so_and_lists_nothing(cx: &mut TestAppContext) {
 /// What the Activity Card shows is the same on all your computers: it's on Appearance, once, and
 /// not on a computer's Agents tab (#5210); a switch goes to the box.
 #[gpui::test]
-fn the_activity_card_is_on_appearance_not_on_a_computers_agents_tab(cx: &mut TestAppContext) {
+fn what_the_activity_card_shows_is_chosen_on_the_card_and_settings_search_says_so(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-general");
+    assert!(shown(cx, "row-theme") && !shown(cx, "row-activity-outputs"));
     section(&workspace, cx, "agents");
     assert!(!shown(cx, "row-activity-outputs"));
-    click(cx, "setting-appearance");
-    assert!(shown(cx, "row-theme") && shown(cx, "row-activity-outputs"));
-    click(cx, "row-activity-side-chats-switch");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/activity");
-    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("activity-side-chats"), json!(false)));
+    click(cx, "settings-search");
+    cx.simulate_input("activity card");
+    park(cx);
+    assert!(shown(cx, "found-activity-card"));
 }
 
 /// Your instructions for every session are on the Agents topic (with what else counts on every
@@ -2739,19 +2740,6 @@ fn a_group_without_a_heading_is_drawn_under_the_one_before_it(cx: &mut TestAppCo
 
 /// Appearance › Show in Sidebar: each area's row has its icon before its name, the one the rail
 /// draws it with (both from `Area::icon`, #5805).
-#[gpui::test]
-fn show_in_sidebar_draws_each_area_with_its_rail_icon(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_workspace, cx) = open(cx, stand_in);
-    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(1400.)));
-    click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    for area in Area::HIDEABLE {
-        let row = format!("row-show-{}", area.slug());
-        assert!(shown(cx, &format!("{row}-icon")), "{row} has its icon");
-    }
-}
-
 /// Diagnostics' Copy says Copied, with a check, for two seconds after each click (as a message's
 /// Copy does), and stays the same button to click again meanwhile.
 #[gpui::test]
@@ -3809,7 +3797,7 @@ fn general_shows_and_hides_the_local_icon(cx: &mut TestAppContext) {
     pick(&workspace, cx, "devbox");
     click(cx, "setting-general");
     click(cx, "row-tray-switch");
-    click(cx, "setting-appearance");
+    click(cx, "setting-notifications");
     click(cx, "setting-general");
     click(cx, "row-tray-switch");
     assert_eq!(bodies(&stand_in, "PUT", "kuvo/box/tray"), vec![json!({"enabled":false}), json!({"enabled":true})]);

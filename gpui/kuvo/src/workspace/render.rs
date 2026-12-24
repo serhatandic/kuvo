@@ -440,6 +440,7 @@ impl Render for Workspace {
             .children(self.render_remove_project(cx))
             .child(self.moves.clone())
             .child(self.image_viewer.clone())
+            .children(self.shortcuts().cloned())
             .children(whats_new)
             .children(self.feedback.clone())
     }

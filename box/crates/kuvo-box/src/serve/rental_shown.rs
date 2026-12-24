@@ -81,6 +81,35 @@ pub(super) fn price(availability: &serde_json::Value, plan: &str, billing: &str)
     Some(format!("{}{period}", money(cents, offer["currency"].as_str().unwrap_or_default())))
 }
 
+/// Says into a subscription what it costs and when it renews, or what's wrong with paying it, for
+/// the licence and for each sandbox (`kuvo_protocol::paid`). A grant has nothing to pay.
+pub(super) fn say_paid(subscription: &mut serde_json::Value, availability: Option<&serde_json::Value>) {
+    use kuvo_protocol::paid::{self, Paid};
+    if subscription["granted"] == true {
+        return;
+    }
+    let text = |field: &str| subscription[field].as_str().unwrap_or_default().to_owned();
+    let (status, billing, is_licence) = (text("status"), text("billing"), subscription["kind"] == "licence");
+    let day = text("periodEnd").parse::<jiff::Timestamp>().ok().map(|at| at.to_zoned(jiff::tz::TimeZone::system()).strftime("%-d %B %Y").to_string());
+    let costs = |offer: &serde_json::Value| {
+        let (field, per) = if billing == "yearly" { ("yearlyCents", "a year") } else { ("monthlyCents", "a month") };
+        Some(format!("{} {per}", money(offer[field].as_u64()?, offer["currency"].as_str().unwrap_or_default())))
+    };
+    if is_licence {
+        let price = availability.and_then(|known| costs(&known["licence"]));
+        subscription["paid"] = paid::licence(&Paid { price: price.as_deref(), status: &status, day: day.as_deref() });
+        return;
+    }
+    let say = |sandbox: &mut serde_json::Value| {
+        let price = availability.and_then(|known| costs(known["plans"].as_array()?.iter().find(|plan| plan["id"] == sandbox["plan"])?));
+        sandbox["paid"] = paid::sandbox(&Paid { price: price.as_deref(), status: &status, day: day.as_deref() }, sandbox["state"].as_str().unwrap_or_default());
+    };
+    if let Some(sandbox) = subscription.get_mut("sandbox").filter(|sandbox| sandbox.is_object()) {
+        say(sandbox);
+    }
+    subscription.get_mut("sandboxes").and_then(serde_json::Value::as_array_mut).into_iter().flatten().for_each(say);
+}
+
 /// A size as far as the service says it: "4 CPUs · 8 GB memory · 80 GB disk".
 pub(super) fn size(cpus: Option<u64>, memory: Option<u64>, disk: Option<u64>) -> Option<String> {
     let parts: Vec<String> = [cpus.map(|n| format!("{n} CPUs")), memory.map(|n| format!("{n} GB memory")), disk.map(|n| format!("{n} GB disk"))].into_iter().flatten().collect();
@@ -543,5 +572,22 @@ mod tests {
         assert_eq!(new_name([]), "Sandbox");
         assert_eq!(new_name(["Studio", "Sandbox"]), "Sandbox 2");
         assert_eq!(new_name(["sandbox", "Sandbox 2"]), "Sandbox 3");
+    }
+
+    #[test]
+    fn a_subscription_says_what_it_costs_from_the_prices_known_here() {
+        use serde_json::json;
+        let known = json!({ "licence": { "monthlyCents": 1200, "yearlyCents": 12000, "currency": "USD" }, "plans": [{ "id": "pro", "monthlyCents": 4900, "yearlyCents": 49000, "currency": "USD" }] });
+        let mut licence = json!({ "kind": "licence", "status": "active", "billing": "yearly", "periodEnd": "2027-01-14T12:00:00Z" });
+        say_paid(&mut licence, Some(&known));
+        assert_eq!(licence["paid"]["words"], "$120 a year, renews 14 January 2027.");
+        let mut rented = json!({ "kind": "sandbox", "status": "active", "billing": "monthly", "periodEnd": "2027-01-14T12:00:00Z",
+            "sandbox": { "id": "a", "plan": "pro", "state": "ready" }, "sandboxes": [{ "id": "a", "plan": "pro", "state": "ready" }, { "id": "b", "plan": "gone", "state": "renewal_failed" }] });
+        say_paid(&mut rented, Some(&known));
+        assert_eq!(rented["sandbox"]["paid"]["words"], "$49 a month, renews 14 January 2027.");
+        assert_eq!((&rented["sandboxes"][0]["paid"], &rented["sandboxes"][1]["paid"]["warning"]), (&rented["sandbox"]["paid"], &json!(true)));
+        let mut granted = json!({ "kind": "sandbox", "granted": true, "status": "active", "sandbox": { "plan": "pro", "state": "ready" } });
+        say_paid(&mut granted, Some(&known));
+        assert!(granted["sandbox"]["paid"].is_null());
     }
 }

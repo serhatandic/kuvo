@@ -466,7 +466,8 @@ fn an_account_answer_with_fields_the_box_does_not_know_keeps_the_ones_it_does() 
     assert_eq!(answer, expected);
 
     // Inside a union: a subscription's sandbox is an object or null.
-    let sandbox = json!({"id":"sb_1","plan":"max","billing":"yearly","state":"live","pendingPlan":null,"pendingBilling":null,"overCapacity":false,"computerKey":null});
+    let paid = crate::paid::sandbox(&crate::paid::Paid { price: Some("$49 a month"), status: "active", day: None }, "live");
+    let sandbox = json!({"id":"sb_1","plan":"max","billing":"yearly","state":"live","pendingPlan":null,"pendingBilling":null,"overCapacity":false,"computerKey":null,"paid":paid});
     let subscription = json!({"id":"sub_1","kind":"sandbox","status":"active","billing":"yearly","periodEnd":null,"sandbox":sandbox});
     let mut listed = json!({"subscriptions":[subscription.clone()]});
     listed["subscriptions"][0]["addedLater"] = json!(true);

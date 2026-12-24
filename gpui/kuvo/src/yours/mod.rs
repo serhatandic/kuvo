@@ -247,30 +247,16 @@ impl Default for Privacy {
     fn default() -> Self { Self { share_anonymous_usage: true } }
 }
 
-/// The first tab in a conversation's side panel, as it first opens.
+/// The kinds of the side panel's tabs that open by themselves: they need nothing made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum PanelStart {
+pub enum PanelTab {
     /// The New tab page.
     #[default]
-    #[serde(rename = "new")]
-    NewTab,
+    New,
     Changes,
     Files,
     Branches,
-}
-
-impl PanelStart {
-    pub const ALL: [Self; 4] = [Self::NewTab, Self::Changes, Self::Files, Self::Branches];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::NewTab => "New tab",
-            Self::Changes => "Changes",
-            Self::Files => "Files",
-            Self::Branches => "Branches",
-        }
-    }
 }
 
 /// The preview kinds with a raw-source alternative.
@@ -286,8 +272,6 @@ pub enum FileSourceKind {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Panel {
-    #[serde(rename = "startsWith", deserialize_with = "or_default")]
-    pub starts_with: PanelStart,
     /// Previewable file kinds whose raw source is preferred, shared across file tabs.
     #[serde(rename = "sourceKinds", deserialize_with = "or_default")]
     pub source_kinds: Vec<FileSourceKind>,
@@ -307,6 +291,9 @@ pub struct Place {
     /// Each computer's, by its key ([`NEAREST`] for this computer's own).
     #[serde(deserialize_with = "or_default")]
     pub computers: std::collections::BTreeMap<String, Spot>,
+    /// The tab last open in a side panel: a conversation's panel not opened before starts on it.
+    #[serde(deserialize_with = "or_default")]
+    pub panel: PanelTab,
 }
 
 /// The key this computer's own box's [`Spot`] is kept under (its key may not be known yet).
@@ -390,7 +377,6 @@ pub enum Change {
     ThemeFor(kuvo_ui::Appearance, String),
     TextSize(TextSize),
     Editor(Option<String>),
-    PanelStart(PanelStart),
     FileSource(FileSourceKind, bool),
     SidebarWidth(f32),
     Sound(bool),
@@ -412,6 +398,8 @@ pub enum Moved {
     Computer(Option<String>),
     /// Where a computer's window is now, by its key.
     Spot(String, Spot),
+    /// The side panel turned to a tab of this kind.
+    Panel(PanelTab),
 }
 
 impl Change {
@@ -429,7 +417,6 @@ impl Change {
             }
             Change::TextSize(size) => yours.appearance.text_size = size,
             Change::Editor(editor) => yours.general.editor = editor,
-            Change::PanelStart(start) => yours.panel.starts_with = start,
             Change::FileSource(kind, source) => {
                 yours.panel.source_kinds.retain(|each| each != &kind);
                 if source {
@@ -522,6 +509,7 @@ impl Store {
             let mut place = self.place.borrow_mut();
             match moved {
                 Moved::Computer(computer) if place.computer != computer => place.computer = computer,
+                Moved::Panel(tab) if place.panel != tab => place.panel = tab,
                 Moved::Spot(computer, spot) if place.computers.get(&computer) != Some(&spot) => {
                     place.computers.insert(computer, spot);
                 }

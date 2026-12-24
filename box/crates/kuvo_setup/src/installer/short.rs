@@ -335,6 +335,11 @@ pub async fn resolve_join_code(input: String, name: &str) -> Result<ResolvedCode
     request(code, name, random::<32>()?, None).await
 }
 
+/// Whether a code couldn't be made or asked about because the relay didn't answer.
+pub(crate) fn unreached(error: &Error) -> bool {
+    matches!(error, Error::Installer(message) if message == OFFLINE)
+}
+
 pub(crate) fn desktop_code(text: &str) -> Option<String> {
     parse(text).ok()
 }
@@ -391,7 +396,7 @@ pub(crate) async fn request(
                 tx.send_replace(waiting.clone());
             } else {
                 eprintln!(
-                    "Check that Add a Computer shows {name} and {}. Approve there only if both match.",
+                    "Check that Add a Computer shows {name} and {}. Allow it there only if both match.",
                     number(&key)
                 );
             }

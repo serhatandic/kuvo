@@ -74,7 +74,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         } else {
             fields.0.to_mut()
         };
-        add_fields(subscription, &[("granted", serde_json::json!("bool"))])?;
+        add_fields(subscription, &[("granted", serde_json::json!("bool")), ("paid", paid_shape())])?;
         let Some(Shape::Compound(Compound::OneOf(choices))) = subscription.iter_mut().find(|f| f.name == "sandbox").and_then(|f| f.shape.owned_mut()) else { return Err(mismatch().into()) };
         let Some(Shape::Compound(Compound::Object(sandbox))) = choices.to_mut().iter_mut().filter_map(Child::owned_mut).find(|choice| matches!(choice, Shape::Compound(Compound::Object(_)))) else { return Err(mismatch().into()) };
         add(sandbox, &[
@@ -85,6 +85,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             // (Said by the box, as on the Computers row: a granted plan's one line.)
             ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
             ("resumable", serde_json::json!("bool")),
+            ("paid", paid_shape()),
         ])?;
         // Every sandbox it bills (one checkout can buy several), each said the same way.
         if let Some(listed) = list_in(subscription, "sandboxes") {
@@ -95,6 +96,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),
                 ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
                 ("resumable", serde_json::json!("bool")),
+                ("paid", paid_shape()),
             ])?;
         }
     }
@@ -110,6 +112,13 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         add_fields(plans, &[("paused", serde_json::json!("bool")), ("most", serde_json::json!("number"))])?;
     }
     Ok(())
+}
+
+/// What it costs and when it renews, or what's wrong with paying it, with what can be done about it
+/// (`src/paid.rs`).
+fn paid_shape() -> serde_json::Value {
+    serde_json::json!({"object":{"words":"string","warning?":"bool","billingLabel?":"string",
+        "cancel?":{"object":{"label":"string","title":"string","message":"string"}}}})
 }
 
 /// An export under way or done: how it stands, in words, with its sizes and the labels of what can

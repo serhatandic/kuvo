@@ -27,7 +27,7 @@ const STATES: &[(&str, &str, f32)] = &[
     ("away-saved", "box/key_devbox/overview", 900.),
     ("reading", "yours/agents", 700.),
     ("unread", "yours/agents", 700.),
-    ("unread-elsewhere", "yours/shortcuts", 700.),
+    ("unread-elsewhere", "yours/notifications", 700.),
     ("search", "yours/general", 900.),
 ];
 

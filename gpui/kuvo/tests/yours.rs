@@ -1,5 +1,5 @@
-//! Your settings as someone uses them, against the stand-in box: General, Appearance and
-//! Notifications open with their rows, each change does what it says at once and is kept in the
+//! Your settings as someone uses them, against the stand-in box: General and Notifications
+//! open with their rows, each change does what it says at once and is kept in the
 //! app's own settings file (read again as the app opens again), and the notifications this device
 //! shows of what your computers tell go by them. Clicks go through the window; each test keeps its
 //! settings in a folder of its own.
@@ -104,7 +104,7 @@ fn the_topics_open_with_their_rows_and_nothing_says_its_coming(cx: &mut TestAppC
     for row in ["row-notify-finished", "row-notify-needs-you", "row-notify-bots", "row-notify-plan-almost-out", "row-notify-sound"] {
         assert!(shown(cx, row), "{row}");
     }
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     assert!(shown(cx, "row-theme"));
     click(cx, "setting-updates");
     assert!(shown(cx, "row-kuvo") && shown(cx, "row-kuvo-versions"));
@@ -121,7 +121,7 @@ fn the_editor_picked_is_kept_and_names_files_open_button(cx: &mut TestAppContext
     view.update(cx, |view, cx| view.set_editors(editors(), cx));
     cx.run_until_parked();
     // Each file's own app until one's picked.
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-editor")).as_deref(), Some("From Files, for a file on this Mac."));
+    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-editor")).as_deref(), Some("Default text editor"));
     click(cx, "row-editor-menu");
     click(cx, "menu-item-TextEdit");
     assert_eq!(next_run(&path).general.editor.as_deref(), Some("com.apple.TextEdit"));
@@ -211,8 +211,9 @@ fn the_theme_picked_is_kept_and_the_next_run_opens_in_it(cx: &mut TestAppContext
     let (_folder, path) = kept();
     let (_workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    click(cx, "row-theme-segment-1");
+    click(cx, "setting-general");
+    click(cx, "row-theme-menu");
+    click(cx, "menu-item-Dark");
     assert!(cx.update(|_, cx| kuvo_ui::ActiveTheme::theme(cx).appearance.is_dark()));
     assert_eq!(next_run(&path).appearance.theme, Some(yours::Theme::Dark));
     // ⌘⇧L is kept too.
@@ -238,7 +239,7 @@ fn system_follows_the_macs_light_and_dark_as_it_changes_and_a_pick_stops_it(cx: 
     // what `follow_system`, called as each window opens in `main.rs`, calls: `system_changed`.)
     cx.update(|window, _| yours::follow_system(window));
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     // Nothing picked yet: System, the default.
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-theme")).as_deref(), Some("Follow System"));
@@ -247,11 +248,13 @@ fn system_follows_the_macs_light_and_dark_as_it_changes_and_a_pick_stops_it(cx: 
     cx.update(|_, cx| yours::system_changed(Appearance::Light, cx));
     assert!(!dark(cx));
     // Dark picked: the Mac turning light leaves it dark.
-    click(cx, "row-theme-segment-1");
+    click(cx, "row-theme-menu");
+    click(cx, "menu-item-Dark");
     cx.update(|_, cx| yours::system_changed(Appearance::Light, cx));
     assert!(dark(cx));
     // System picked again: as the Mac is now (the test platform's light), and following it.
-    click(cx, "row-theme-segment-2");
+    click(cx, "row-theme-menu");
+    click(cx, "menu-item-Follow System");
     assert!(!dark(cx));
     assert_eq!(next_run(&path).appearance.theme, Some(yours::Theme::System));
     cx.update(|_, cx| yours::system_changed(Appearance::Dark, cx));
@@ -280,18 +283,18 @@ fn a_theme_picked_for_light_and_for_dark_is_kept_and_the_next_run_opens_in_it(cx
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     let view = settings(&workspace, cx);
     let shown_in = |row: &str, cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_shown(row));
-    assert_eq!(shown_in("row-light-theme", cx).as_deref(), Some("Kuvo Light"));
-    assert_eq!(shown_in("row-dark-theme", cx).as_deref(), Some("Kuvo Dark"));
-    click(cx, "row-theme-segment-0");
-    click(cx, "row-light-theme-menu");
+    assert_eq!(shown_in("row-themes", cx).as_deref(), Some("Kuvo Light, Kuvo Dark"));
+    click(cx, "row-theme-menu");
+    click(cx, "menu-item-Light");
+    click(cx, "row-themes-light-menu");
     click(cx, "menu-item-Paper");
     assert_eq!(theme_id(cx), "paper");
-    assert_eq!(shown_in("row-light-theme", cx).as_deref(), Some("Paper"));
+    assert_eq!(shown_in("row-themes", cx).as_deref(), Some("Paper, Kuvo Dark"));
     // A dark theme picked while the app is light turns it dark, in the one picked.
-    click(cx, "row-dark-theme-menu");
+    click(cx, "row-themes-dark-menu");
     click(cx, "menu-item-Dusk");
     assert_eq!(theme_id(cx), "dusk");
     assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-theme")).as_deref(), Some("Dark"));
@@ -321,12 +324,12 @@ fn following_the_system_switches_between_the_themes_picked_for_light_and_dark(cx
     let (workspace, cx) = open(cx, &path);
     cx.update(|window, _| yours::follow_system(window));
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     // (Follow System: nothing picked yet.)
     assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.row_shown("row-theme")).as_deref(), Some("Follow System"));
-    click(cx, "row-light-theme-menu");
+    click(cx, "row-themes-light-menu");
     click(cx, "menu-item-High Contrast Light");
-    click(cx, "row-dark-theme-menu");
+    click(cx, "row-themes-dark-menu");
     click(cx, "menu-item-High Contrast Dark");
     // Following the system (the test platform's light): a dark theme picked waits for the dark.
     assert_eq!(theme_id(cx), "high-contrast-light");
@@ -344,11 +347,12 @@ fn pointing_at_a_theme_tries_it_at_once_and_only_picking_keeps_it(cx: &mut TestA
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    click(cx, "row-theme-segment-0");
+    click(cx, "setting-general");
+    click(cx, "row-theme-menu");
+    click(cx, "menu-item-Light");
     let view = settings(&workspace, cx);
     // The theme every window draws from is the one pointed at; nothing is kept.
-    click(cx, "row-light-theme-menu");
+    click(cx, "row-themes-light-menu");
     point_at(cx, "menu-item-Paper");
     assert_eq!(theme_id(cx), "paper");
     point_at(cx, "menu-item-High Contrast Light");
@@ -358,9 +362,9 @@ fn pointing_at_a_theme_tries_it_at_once_and_only_picking_keeps_it(cx: &mut TestA
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(theme_id(cx), "kuvo-light");
-    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-light-theme")).as_deref(), Some("Kuvo Light"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-themes")).as_deref(), Some("Kuvo Light, Kuvo Dark"));
     // The keys try them too, and Return picks.
-    click(cx, "row-light-theme-menu");
+    click(cx, "row-themes-light-menu");
     cx.simulate_keystrokes("down down");
     cx.run_until_parked();
     assert_eq!(theme_id(cx), "paper");
@@ -369,7 +373,7 @@ fn pointing_at_a_theme_tries_it_at_once_and_only_picking_keeps_it(cx: &mut TestA
     assert_eq!(theme_id(cx), "paper");
     assert_eq!(next_run(&path).appearance.light_theme.as_deref(), Some("paper"));
     // A dark one tried from light shows; closing puts back the light one picked.
-    click(cx, "row-dark-theme-menu");
+    click(cx, "row-themes-dark-menu");
     point_at(cx, "menu-item-Dusk");
     assert_eq!(theme_id(cx), "dusk");
     cx.simulate_keystrokes("escape");
@@ -383,10 +387,10 @@ fn the_text_size_picked_resizes_the_text_at_once_and_the_next_run_opens_in_it(cx
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
+    click(cx, "setting-general");
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-text-size")).as_deref(), Some("Default"));
-    let row = |cx: &mut VisualTestContext| bounds(cx, "row-theme").expect("the Theme row").size.height;
+    let row = |cx: &mut VisualTestContext| bounds(cx, "row-share-usage").expect("a row of two lines").size.height;
     let at_default = row(cx);
     click(cx, "row-text-size-menu");
     click(cx, "menu-item-Larger");
@@ -440,15 +444,6 @@ fn a_settings_file_that_cant_be_read_opens_with_the_defaults(cx: &mut TestAppCon
 }
 
 // MARK: Notifications
-
-/// A window of the app's, in front.
-struct Blank;
-
-impl gpui::Render for Blank {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        gpui::div()
-    }
-}
 
 /// What the system was asked: the notifications posted, and the Dock's counts in turn.
 #[derive(Default)]
@@ -1561,10 +1556,9 @@ fn privacy_shares_anonymous_usage_through_the_windows_computer(cx: &mut TestAppC
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
     click(cx, "rail-settings");
-    click(cx, "setting-privacy");
-    assert!(shown(cx, "row-share-usage") && shown(cx, "row-privacy-policy"));
-    assert!(!shown(cx, "row-privacy-vault"), "no links to a computer's pages");
-    assert_eq!(stand_in.seen_at("GET", "kuvo/analytics").len(), 1);
+    click(cx, "setting-general");
+    assert!(shown(cx, "row-share-usage") && shown(cx, "row-share-usage-undo"), "with what Kuvo sends, one press away");
+    assert!(!stand_in.seen_at("GET", "kuvo/analytics").is_empty());
     click(cx, "row-share-usage-switch");
     assert_eq!(stand_in.seen_at("PUT", "kuvo/analytics").into_iter().filter_map(|seen| seen.body).collect::<Vec<_>>(), vec![json!({ "enabled": false })]);
     // Turned off, it says so as the box answers; on again the same way.
@@ -1603,33 +1597,35 @@ fn privacy_shows_no_hint_while_the_usage_note_is_unshown(cx: &mut TestAppContext
     stand_in.analytics_unnoted();
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
     click(cx, "rail-settings");
-    click(cx, "setting-privacy");
+    click(cx, "setting-general");
     assert!(shown(cx, "row-share-usage") && shown(cx, "row-share-usage-switch"));
     assert!(!shown(cx, "row-share-usage-why"), "no hint under the switch");
 }
 
 #[gpui::test]
-fn panel_start_is_kept_and_used_when_the_workspace_panel_opens(cx: &mut TestAppContext) {
+fn a_side_panel_first_opens_on_the_tab_last_open_anywhere(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
-    click(cx, "rail-settings");
-    click(cx, "setting-general");
-    click(cx, "row-panel-start-menu");
-    click(cx, "menu-item-Files");
-    assert_eq!(next_run(&path).panel.starts_with, yours::PanelStart::Files);
-    cx.simulate_keystrokes("cmd-alt-0");
+    let first = |workspace: &gpui::Entity<Workspace>, session: &str, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once(session, window, cx));
+        cx.run_until_parked();
+        if !workspace.read_with(cx, |workspace, _| workspace.is_panel_open()) {
+            cx.simulate_keystrokes("cmd-alt-0");
+            cx.run_until_parked();
+        }
+        workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).active().map(|tab| tab.kind.clone()))
+    };
+    assert_eq!(first(&workspace, "ses_signup", cx), Some(kuvo::panel::Kind::New), "nothing was open before");
+    workspace.update(cx, |workspace, cx| workspace.show_panel(kuvo::panel::Kind::Files, cx));
+    assert_eq!(first(&workspace, "ses_limits", cx), Some(kuvo::panel::Kind::Files));
+    // One that has to be made isn't made again by itself.
+    workspace.update(cx, |workspace, cx| workspace.show_panel(kuvo::panel::Kind::SideChat(None), cx));
     cx.run_until_parked();
-    let panel = workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.is_panel_open());
-        workspace.panel().clone()
-    });
-    let showing = |panel: &gpui::Entity<kuvo::panel::SidePanel>, cx: &mut gpui::VisualTestContext| panel.read_with(cx, |panel, _| panel.active().map(|tab| tab.kind.clone()));
-    assert_eq!(showing(&panel, cx), Some(kuvo::panel::Kind::Files));
-    // A tab picked in the panel stays picked across later opens and preference changes.
+    let place = |path: &PathBuf| yours::Store::read(Some(path.clone())).place();
+    assert_eq!(place(&path).panel, yours::PanelTab::Files, "for the next run too");
+    // A conversation opened before stays on the tab it was left on.
     workspace.update(cx, |workspace, cx| workspace.show_panel(kuvo::panel::Kind::Changes, cx));
-    cx.simulate_keystrokes("cmd-alt-0 cmd-alt-0");
-    cx.run_until_parked();
-    assert_eq!(showing(&panel, cx), Some(kuvo::panel::Kind::Changes));
+    assert_eq!(first(&workspace, "ses_signup", cx), Some(kuvo::panel::Kind::Files));
 }
 
 /// One sample action per card, including the labels produced by folding bindings.
@@ -1662,7 +1658,7 @@ fn keyboard_card_words(cx: &mut TestAppContext) {
 #[gpui::test]
 fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
-    let (_workspace, cx) = open(cx, &path);
+    let (workspace, cx) = open(cx, &path);
     use kuvo::settings::{keyboard::Keys, shortcuts::title};
     let shortcuts = cx.update(|_, cx| {
         let shortcuts = kuvo::settings::shortcuts::read(cx);
@@ -1724,27 +1720,36 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     assert!(kuvo::settings::keyboard::groups(&shortcuts, "⌘b").iter().any(|group| group.rows.contains(sidebar)));
     assert!(kuvo::settings::keyboard::groups(&shortcuts, "zzz").is_empty());
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(700.)));
-    click(cx, "rail-settings");
-    click(cx, "setting-shortcuts");
-    // The search on the page itself, then a card for each group.
-    assert!(shown(cx, "row-shortcut-search") && shown(cx, "row-shortcut-0"));
-    click(cx, "row-shortcut-search-field");
+    // Help › Keyboard Shortcuts: over the window, a card for each group, its search ready to type in.
+    click(cx, "rail-help");
+    click(cx, "menu-item-Keyboard Shortcuts");
+    assert!(shown(cx, "shortcuts-sheet") && shown(cx, "row-shortcut-0"));
+    let tall = bounds(cx, "shortcuts-sheet").unwrap();
     cx.simulate_input("zz-no-such-shortcut");
     cx.run_until_parked();
     assert!(!shown(cx, "row-shortcut-0") && shown(cx, "shortcuts-empty"));
-    // Settings' own search finds a shortcut, and opening it shows the page at its row.
+    assert_eq!(bounds(cx, "shortcuts-sheet"), Some(tall), "typing moves nothing");
+    // Esc empties the search, then puts the sheet away.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shown(cx, "row-shortcut-0"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!shown(cx, "shortcuts-sheet"));
+    // Settings' own search finds one of them, and opens the list at it.
     let search = query("session_menu::RenameSession");
-    let rename = groups[4].rows.iter().find(|row| row.matches(&search)).unwrap().key.as_str();
-    cx.simulate_keystrokes("cmd-a backspace");
+    let rename = groups[4].rows.iter().find(|row| row.matches(&search)).unwrap().title.clone();
+    click(cx, "rail-settings");
     click(cx, "settings-search");
     cx.simulate_input(&search);
     cx.run_until_parked();
-    assert!(shown(cx, &format!("found-{rename}")) && !shown(cx, rename));
-    click(cx, &format!("found-{rename}"));
-    cx.run_until_parked();
-    assert!(!shown(cx, &format!("found-{rename}")), "the result is gone");
-    assert!(shown(cx, rename), "the page is scrolled to the row");
-    assert!(!shown(cx, "row-shortcut-search"), "(the row first, the search above it out of view)");
+    click(cx, "found-shortcuts");
+    let sheet = workspace.read_with(cx, |workspace, _| workspace.shortcuts().cloned()).expect("the list");
+    assert_eq!(sheet.read_with(cx, |sheet, cx| sheet.search_field().read(cx).text().to_owned()), search);
+    assert!(kuvo::settings::keyboard::groups(&shortcuts, &search).iter().any(|group| group.rows.iter().any(|row| row.title == rename)));
+    // Its close button, and a click beside it, put it away too.
+    click(cx, "shortcuts-close");
+    assert!(!shown(cx, "shortcuts-sheet"));
 }
 
 /// What this computer's box is told of the Work Queue (`PATCH kuvo/work-queue/preferences`), in
@@ -1765,10 +1770,12 @@ fn the_work_queue_shown_or_hidden_is_told_to_this_computer(cx: &mut TestAppConte
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
     assert_eq!(queue_told(&stand_in), vec![json!({ "visible": false })], "hidden as it opens");
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    click(cx, "row-show-queue-switch");
+    click(cx, "setting-general");
+    click(cx, "row-sidebar-shows-menu");
+    click(cx, "menu-item-Work Queue");
     assert_eq!(queue_told(&stand_in), vec![json!({ "visible": false }), json!({ "visible": true })]);
-    click(cx, "row-show-insights-switch");
+    click(cx, "row-sidebar-shows-menu");
+    click(cx, "menu-item-Insights");
     assert_eq!(queue_told(&stand_in).len(), 2, "Insights is no agent's business");
     // A right-click on it in the rail: Hide Work Queue.
     let at = bounds(cx, "rail-queue").unwrap().center();
@@ -1789,12 +1796,13 @@ fn another_computers_box_isnt_told_the_work_queue(cx: &mut TestAppContext) {
     stand_in.set_elsewhere(true);
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    click(cx, "row-show-queue-switch");
+    click(cx, "setting-general");
+    click(cx, "row-sidebar-shows-menu");
+    click(cx, "menu-item-Work Queue");
     assert!(queue_told(&stand_in).is_empty());
 }
 
-/// An area you don't use leaves the rail, from a right-click on it or Settings › Appearance, and
+/// An area you don't use leaves the rail, from a right-click on it or Settings › General, and
 /// stays gone as the app opens again; its keys still open it, and it shows again from either place.
 #[gpui::test]
 fn an_area_hidden_leaves_the_rail_and_stays_gone_on_the_next_run(cx: &mut TestAppContext) {
@@ -1814,17 +1822,23 @@ fn an_area_hidden_leaves_the_rail_and_stays_gone_on_the_next_run(cx: &mut TestAp
     workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Queue, window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "rail-queue"));
-    // Settings › Appearance: Insights hidden there goes at once; the Work Queue shown again.
+    // Settings › General: Insights hidden there goes at once; the Work Queue shown again.
     click(cx, "rail-settings");
-    click(cx, "setting-appearance");
-    click(cx, "row-show-insights-switch");
+    click(cx, "setting-general");
+    click(cx, "row-sidebar-shows-menu");
+    click(cx, "menu-item-Insights");
     assert!(!shown(cx, "rail-insights") && !shown(cx, "rail-queue"));
-    click(cx, "row-show-queue-switch");
+    click(cx, "row-sidebar-shows-menu");
+    click(cx, "menu-item-Work Queue");
     assert!(shown(cx, "rail-queue") && !shown(cx, "rail-insights"));
+    let says = |cx: &mut VisualTestContext| settings(&workspace, cx).read_with(cx, |view, _| view.row_shown("row-sidebar-shows"));
+    assert_eq!(says(cx).as_deref(), Some("All but Insights"));
     assert_eq!(next_run(&path).appearance.hidden_areas, vec!["insights".to_owned()]);
     // The last one hidden shown again: none hidden on the next run either.
-    click(cx, "row-show-insights-switch");
+    click(cx, "row-sidebar-shows-menu");
+    click(cx, "menu-item-Insights");
     assert!(shown(cx, "rail-insights"));
+    assert_eq!(says(cx).as_deref(), Some("Everything"));
     assert!(next_run(&path).appearance.hidden_areas.is_empty());
 }
 

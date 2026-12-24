@@ -14,26 +14,12 @@
     ]
   },
   {
-    "question": "Where do I type the SSH host for a new computer?",
+    "question": "How do I join this computer to my other computers?",
     "path": [
       "Sidebar",
       "Settings",
       "Add a Computer…",
-      "SSH host"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
-    "question": "Where do I click Add Computer after typing the SSH host?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "Add a Computer…",
-      "Add Computer"
+      "Join Your Computers…"
     ],
     "platforms": [
       "mac",
@@ -305,7 +291,7 @@
     "path": [
       "Sidebar",
       "Settings",
-      "Appearance",
+      "General",
       "Light or dark"
     ],
     "platforms": [
@@ -319,7 +305,7 @@
     "path": [
       "Sidebar",
       "Settings",
-      "Appearance",
+      "General",
       "Text size"
     ],
     "platforms": [
@@ -333,8 +319,8 @@
     "path": [
       "Sidebar",
       "Settings",
-      "Appearance",
-      "Dark theme"
+      "General",
+      "Themes"
     ],
     "platforms": [
       "mac",
@@ -357,25 +343,11 @@
     ]
   },
   {
-    "question": "How do I change what the side panel starts with?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "General",
-      "Side panel starts with"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
     "question": "How can I disable anonymous usage sharing?",
     "path": [
       "Sidebar",
       "Settings",
-      "Privacy",
+      "General",
       "Share anonymous usage"
     ],
     "platforms": [
@@ -947,8 +919,8 @@
     "question": "Where do I find keyboard shortcuts?",
     "path": [
       "Sidebar",
-      "Settings",
-      "Keyboard"
+      "Help",
+      "Keyboard Shortcuts"
     ],
     "platforms": [
       "mac",

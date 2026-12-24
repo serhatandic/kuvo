@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div};
 use kuvo_ui::{
     ActiveTheme, StyledType, TypeSize,
-    code_block::CodeBlock,
+    code_block::{CodeBlock, CopyButton},
     output::{DiffView, OutputWell, Shape, parse_patch},
     theme::space,
 };
@@ -87,6 +87,7 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
         vec![
             section("With line numbers (a file, a diff)", numbered(cx), cx),
             section("In a message: no numbers; the Copy button after a click", in_messages(cx), cx),
+            section("Copying something by itself", copying(), cx),
             section("A command's output, and a file's changes", output_and_diff(cx), cx),
         ],
         cx,
@@ -95,6 +96,19 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
 
 fn label(words: &'static str, cx: &App) -> impl IntoElement {
     div().text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_faint).child(words)
+}
+
+fn copying() -> impl IntoElement {
+    let command = "curl -fsSL https://kuvo.run/install.sh | sh -s -- --server";
+    div()
+        .flex()
+        .items_center()
+        .gap(space::S6)
+        .child(CopyButton::new("copy-icon", command))
+        .child(CopyButton::new("copy-icon-done", command).shown_copied(true))
+        .child(CopyButton::new("copy-worded", command).worded())
+        .child(CopyButton::new("copy-link", command).link("Copy the link to get Kuvo"))
+        .child(CopyButton::new("copy-link-done", command).link("Copy the link to get Kuvo").shown_copied(true))
 }
 
 fn output_and_diff(cx: &App) -> impl IntoElement {

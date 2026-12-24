@@ -222,9 +222,9 @@ pub enum UpdateDoes {
     /// Asks the box that lists your computers to take the release waiting for it now (its own
     /// row's `update-here`).
     Here,
-    /// Opens Computers › Add a Machine on the box that lists your computers, the address it was
-    /// added under typed in (none: empty), to set it up over SSH from there.
-    AddMachine { address: Option<String> },
+    /// Opens Add a Computer on the box that lists your computers (a box from before offers it for a
+    /// machine it can't update).
+    AddMachine,
 }
 
 /// The update chip's card: open, asking first (the box's confirm), sending, or why it couldn't.
@@ -289,9 +289,9 @@ pub enum Switch {
     ReadList,
     /// Update Now for this Mac's own Kuvo, by the installer this app carries: `now`, else once
     /// the work on it ends (at once where none is).
-    /// Show this computer in Computers, on the box that lists your computers: Add a Machine with
-    /// this address (`add_at`), else its page.
-    ShowComputer { key: String, add_at: Option<String> },
+    /// Show this computer in Settings, on the box that lists your computers: its page, or (none) Add
+    /// a Computer.
+    ShowComputer(Option<String>),
     /// This computer's last setup was wiped: its installer is asked again, and offers to set
     /// Kuvo up here anew.
     Reinstall,
@@ -468,6 +468,8 @@ pub struct Workspace {
     /// The rail's computers-from-Kuvo card: whether the pointer is on its button or on it.
     pub(crate) kuvo_card: crate::rail::KuvoCard,
     whats_new: bool,
+    /// Help › Keyboard Shortcuts, while it shows.
+    shortcuts: Option<(Entity<crate::shortcuts_sheet::ShortcutsSheet>, Subscription)>,
     whats_new_focus: FocusHandle,
     focus_whats_new: bool,
     /// The bot's conversation last opened in Bots (kept while its page shows), and whether it's
@@ -673,13 +675,14 @@ impl Workspace {
                 Go::ReadList => cx.emit(Switch::ReadList),
                 Go::PairAgain => cx.emit(Switch::PairAgain),
                 Go::Reinstall => cx.emit(Switch::Reinstall),
-                Go::AddAt(address) => cx.emit(Switch::ShowComputer { key: String::new(), add_at: Some(address.clone().unwrap_or_default()) }),
+                Go::AddComputer => cx.emit(Switch::ShowComputer(None)),
                 // System Settings opened from Settings › This Mac: a permission added by hand
                 // gets the tile beside it, as from the heads-up.
                 Go::Opened(what) => {
                     this.permissions.update(cx, |permissions, cx| permissions.opened(what, cx));
                 }
                 Go::Setting(place) => this.show_setting(place, window, cx),
+                Go::Shortcuts(query) => this.show_shortcuts(query, window, cx),
                 Go::Computers(key) => this.show_in_computers(key, window, cx),
             })
         }));
@@ -832,6 +835,7 @@ impl Workspace {
             feedback: None,
             kuvo_card: Default::default(),
             whats_new: false,
+            shortcuts: None,
             whats_new_focus: cx.focus_handle(),
             focus_whats_new: false,
             bot_chat: None,

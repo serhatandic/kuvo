@@ -648,7 +648,7 @@ impl Home {
                     this.rows_changed(cx);
                 }
             }
-            Switch::ShowComputer { key, add_at } => this.show_computer(key, add_at.as_deref(), window, cx),
+            Switch::ShowComputer(key) => this.show_computer(key.as_deref(), window, cx),
             Switch::Reinstall => cx.emit(HomeEvent::Reinstall),
         });
         if let Some(this_kuvo) = self.this_kuvo.clone() {
@@ -757,11 +757,11 @@ impl Home {
     }
 
     /// Shows a computer in Computers, on the box that lists your computers (this Mac's, where it
-    /// has one): Add a Machine with `add_at` typed in, else its page.
-    fn show_computer(&mut self, key: &str, add_at: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    /// has one): its page, or (none) Add a Computer.
+    fn show_computer(&mut self, key: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.restoring = None;
         let workspace = self.workspace().clone();
-        workspace.update(cx, |workspace, cx| workspace.show_computer(key, add_at, window, cx));
+        workspace.update(cx, |workspace, cx| workspace.show_computer(key, window, cx));
         cx.notify();
     }
 

@@ -713,7 +713,7 @@ impl FirstRun {
             this.join = None;
             this.wants_focus = true;
             match event {
-                JoinEvent::Back | JoinEvent::AddAnother => cx.notify(),
+                JoinEvent::Back => cx.notify(),
                 JoinEvent::ShowComputers => this.leave_accounts(cx),
             }
         }).detach();
@@ -1208,7 +1208,7 @@ impl FirstRun {
             .child(actions()
                 .when(keys, |d| d.child(Button::new("first-run-keys", "Use an API key").icon(IconName::Key).ghost().size(ButtonSize::Row)
                     .on_click(cx.listener(|this, _, _, cx| this.show_keys(cx)))))
-                .child(Button::new("first-run-join", "Join your setup").icon(IconName::Link).ghost().size(ButtonSize::Row)
+                .child(Button::new("first-run-join", "Join Your Computers").icon(IconName::Link).ghost().size(ButtonSize::Row)
                     .disabled(!self.can_go_on(cx)).on_click(cx.listener(|this, _, _, cx| this.join_setup(cx)))))
             .child(actions().ml_auto()
                 .child(Button::new("first-run-next", "Skip for now").ghost().quiet().size(ButtonSize::Row).disabled(!self.can_go_on(cx))

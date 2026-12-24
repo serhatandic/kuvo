@@ -574,8 +574,6 @@ pub struct ComputerAction {
     pub title: Option<String>,
     #[serde(default)]
     pub line: Option<String>,
-    /// The address the Box offers for an SSH setup action.
-    pub address: Option<String>,
     /// On `remove`, the removals the box allows: none drawn where it doesn't say.
     #[serde(default)]
     pub removal: Option<Removals>,
@@ -618,16 +616,13 @@ impl Removals {
 }
 
 /// Adding computers, as a box says it (`computers.add`, PROTOCOL.md "Computers", Adding one):
-/// whether it adds them (`why`, in its words, where it doesn't), the hosts to suggest, and its
-/// tries, those under way first.
+/// whether it adds them (`why`, in its words, where it doesn't), and its tries, those under way first.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct Adding {
     #[serde(default)]
     pub can: bool,
     #[serde(default)]
     pub why: Option<String>,
-    #[serde(default)]
-    pub hosts: Vec<String>,
     #[serde(default, deserialize_with = "readable")]
     pub tries: Vec<AddTry>,
 }

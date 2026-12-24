@@ -214,7 +214,7 @@ fn kuvo_computers(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<
         let page: Rc<dyn Fn(&str, &mut Window, &mut App)> = Rc::new(move |key, window, cx| {
             page.update(cx, |workspace, cx| {
                 workspace.kuvo_card.open = false;
-                workspace.show_computer(key, None, window, cx);
+                workspace.show_computer(Some(key), window, cx);
             })
             .ok();
         });

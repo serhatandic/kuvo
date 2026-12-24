@@ -142,6 +142,8 @@ pub enum Go {
     Session(String),
     /// The Sessions area.
     Sessions,
+    /// Help › Keyboard Shortcuts, with this searched for.
+    Shortcuts(String),
     /// Your computers read again (something was done to them), where they aren't followed.
     ReadComputers,
     /// A place in Computers: Plans (`plans`), or a computer's page (`computer:<key>`).
@@ -151,8 +153,8 @@ pub enum Go {
     /// The box that lists your computers did something: its list read again.
     ReadList,
     /// Update Now for this Mac's own Kuvo (`now`, else once its work ends).
-    /// Add a Machine on the box that lists your computers, at this address.
-    AddAt(Option<String>),
+    /// Add a Computer on the box that lists your computers.
+    AddComputer,
     /// This computer's last setup was wiped, and its Kuvo can be set up again.
     Reinstall,
     /// Back, as the window's Back button (New Bot's Cancel).
@@ -203,6 +205,7 @@ pub struct AreaView {
     _settings_shows: Option<gpui::Subscription>,
     _settings_opens: Option<gpui::Subscription>,
     _settings_integrations: Option<gpui::Subscription>,
+    _settings_shortcuts: Option<gpui::Subscription>,
     /// Settings' sidebar is drawn here: redrawn as Settings changes (a search, a reading, a sheet).
     _settings_changes: Option<gpui::Subscription>,
     /// Bots' main view: a bot's page and New Bot.
@@ -268,6 +271,7 @@ impl AreaView {
         });
         let shows = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, asked: &crate::settings::ShowInComputers, cx| cx.emit(Go::Computers(asked.0.clone()))));
         let opens = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, opened: &Opened, cx| cx.emit(Go::Opened(opened.what.clone()))));
+        let shortcuts = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, asked: &crate::settings::ShowShortcuts, cx| cx.emit(Go::Shortcuts(asked.0.clone()))));
         let integrations = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, asked: &crate::settings::OpenIntegration, cx| cx.emit(Go::Integration(asked.id.clone(), asked.computer.clone()))));
         let changes = settings.as_ref().map(|settings| cx.observe(settings, |_, _, cx| cx.notify()));
         let page = (area == Area::Bots).then(|| cx.new(|cx| BotsView::new(client.clone(), live, cx)));
@@ -367,7 +371,7 @@ impl AreaView {
                     ComputersEvent::PairAgain => cx.emit(Go::PairAgain),
                     ComputersEvent::ReadAgain => cx.emit(Go::ReadComputers),
                     ComputersEvent::ListerChanged => cx.emit(Go::ReadList),
-                    ComputersEvent::AddAt(address) => cx.emit(Go::AddAt(address.clone())),
+                    ComputersEvent::Add => cx.emit(Go::AddComputer),
                     ComputersEvent::Reinstall => cx.emit(Go::Reinstall),
                 })]
             })
@@ -406,7 +410,7 @@ impl AreaView {
                 group_chats::Event::Item(id) => cx.emit(Go::BotItem(id.clone())),
             }));
         }
-        AreaView { group_chats, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
+        AreaView { group_chats, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're

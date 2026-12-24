@@ -559,7 +559,7 @@ fn a_rings_card_opens_to_its_right_and_takes_its_own_clicks(cx: &mut TestAppCont
     assert!(card.left() >= below.right() - px(0.5), "the \"+N\" below stays in view");
 
     // Onto the card: it stays open. A click on it reaches nothing under it (a section of Settings).
-    let sections = ["general", "appearance", "notifications", "updates"];
+    let sections = ["general", "notifications", "updates", "accounts"];
     let (section, inside) = sections
         .iter()
         .find_map(|section| {

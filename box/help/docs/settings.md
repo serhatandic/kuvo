@@ -12,8 +12,7 @@ Open **Settings** with ⌘, or the button at the foot of the rail. Its sidebar l
 
 This app's own, on this Mac, with what's the same on all your computers:
 
-- **Kuvo Account**, **General** (with **Clock**, the time zone wake-ups go by, and **Browser**, its search engine and whether Kuvo offers to save sign-ins), **Appearance** (light, dark or automatic, and text size) and **Notifications** (what you’re told about, and with a sound or not).
-- **Keyboard** and **Privacy**.
+- **Kuvo Account**, **General** (light or dark, themes and text size, what the sidebar shows, which key sends, the time zone bots’ schedules go by, the search engine of Kuvo’s browser, and whether you share anonymous usage) and **Notifications** (what you’re told about, and with a sound or not).
 - **Updates**: which computers have the newest Kuvo, and how new versions of Kuvo and of your coding agents are installed on all of them.
 - **Accounts**: your sign-ins to the coding agents and their providers, each listed once. It says where one is missing or signed out.
 - **Agents**: instructions for every session, the model and agent new ones start with, the model that suggests what to write next, branch names, commit and pull request instructions, and your subagents.
@@ -65,4 +64,4 @@ Under **Always the Same, in Every Session**, add a command, a file or a website 
 | ⇧⌘K | Accounts |
 | ⇧⌘L | Switch light and dark |
 
-**Settings › Keyboard** lists them all.
+**Help › Keyboard Shortcuts** lists them all, and you can search it.

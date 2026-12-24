@@ -38,7 +38,6 @@ pub(crate) const FIRST_TAB: &str = "overview";
 pub const SHARED: &[(&str, &str)] = &[
     ("general", "clock"),
     ("general", "browser"),
-    ("appearance", "activity"),
     ("updates", "updates"),
     ("accounts", EVERY_ACCOUNT),
     ("agents", "instructions"),
@@ -52,10 +51,11 @@ pub const SHARED: &[(&str, &str)] = &[
 
 /// A computer's box sections drawn elsewhere in the app, not in Settings: archived sessions are
 /// the sessions list's filter; skills and servers are in Marketplace (the Agents tab points there).
+/// What the Activity card shows is chosen on the card itself.
 /// The usage switches in older Accounts pages are superseded by Notifications. What computers that
 /// are away keep for themselves is on each one's own Overview. A computer's own Accounts, which its
 /// box still tells older apps, is on `EVERY_ACCOUNT` with every other's.
-pub const ELSEWHERE: &[&str] = &["archived", "skills", "mcp", "usage", AWAY, OWN_ACCOUNTS];
+pub const ELSEWHERE: &[&str] = &["activity", "archived", "skills", "mcp", "usage", AWAY, OWN_ACCOUNTS];
 
 /// The section with one computer's own accounts: what names it (a computer's row, a place kept from
 /// before) opens the Accounts topic.
@@ -107,6 +107,17 @@ pub fn topic_of(place: &str) -> Option<&'static str> {
 /// The tab whose own name is `id`.
 pub fn tab_called(id: &str) -> Option<&'static Tab> {
     TABS.iter().find(|tab| tab.id == id)
+}
+
+/// The topic that draws `row` of a shared `section` (no row: the section by its name). What the
+/// browser asks about sign-ins is on Vault; a page that became rows of a topic has no name there.
+pub(crate) fn topic_with(section: &str, row: Option<&str>) -> Option<&'static str> {
+    let topic = shared_topic(section)?;
+    match (section, row) {
+        ("browser" | "clock", None) => None,
+        ("browser", Some(row)) if row != "search-engine" => Some("vault"),
+        _ => Some(topic),
+    }
 }
 
 /// The shared sections drawn on `topic`.

@@ -61,13 +61,13 @@ fn eligible(link: &Link) -> Result<(), Error> {
     {
         return Err(unmovable());
     }
-    if link
-        .installer_invites
-        .values()
-        .any(|invite| invite.live(lease::wall()))
-    {
+    // (A code nobody has used changed nothing here, and ends with this setup: whoever types it later
+    // is refused. Add a Computer makes one as it opens.)
+    if link.installer_invites.values().any(|invite| {
+        (invite.claim.is_some() || invite.extra.contains_key("merge")) && invite.live(lease::wall())
+    }) {
         return Err(refused(
-            "This computer has a setup code in use. Wait for it to expire before joining.",
+            "Another computer is joining this one now. Once it’s done, try again.",
         ));
     }
     Ok(())
@@ -435,6 +435,21 @@ mod tests {
             bootstrap(&files, &mut link, &own, kind).unwrap();
             eligible(&link).unwrap();
             let position = link.setup().unwrap().position.clone();
+            // A code made here doesn't keep this computer from joining, until somebody uses it.
+            let mut code = Invitation {
+                setup: position.id.clone(),
+                epoch: position.epoch,
+                expires: lease::wall() + 60_000,
+                actor: None,
+                claim: None,
+                extra: Default::default(),
+            };
+            link.installer_invites.insert("code".into(), code.clone());
+            eligible(&link).unwrap();
+            code.extra.insert("merge".into(), json!({}));
+            link.installer_invites.insert("code".into(), code);
+            assert!(eligible(&link).is_err());
+            link.installer_invites.clear();
             link.put(
                 &own,
                 SharedKind::SetupInstructions,

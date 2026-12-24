@@ -27,6 +27,8 @@ use gpui::{
     px,
 };
 use kuvo_box::BoxClient;
+
+use crate::yours::PanelTab;
 use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TypeSize, theme::{radius, space}};
 
 pub use branches::BranchesView;
@@ -183,6 +185,8 @@ pub struct SidePanel {
     waking: Option<(Entity<crate::waking::Waking>, bool, Subscription)>,
     /// It was woken while the panel was hidden: what couldn't be read is read as it shows.
     woke_hidden: bool,
+    /// The kind of tab last open in any conversation's panel.
+    last: PanelTab,
 }
 
 impl EventEmitter<PanelEvent> for SidePanel {}
@@ -208,13 +212,13 @@ impl SidePanel {
             _search: watch,
             waking: None,
             woke_hidden: false,
+            last: crate::yours::place(cx).panel,
         };
         panel.conversation(cx);
         panel
     }
 
-    /// The conversation in view's strip, made as the panel first shows it: on the New tab page,
-    /// or on the tab Your settings › Panel starts each with.
+    /// The conversation in view's strip, made as the panel first shows it.
     fn conversation(&mut self, _cx: &mut Context<Self>) -> &mut Conversation {
         if !self.conversations.contains_key(&self.key) {
             let strip = Strip::new(&mut self.next);
@@ -224,24 +228,24 @@ impl SidePanel {
     }
 
     /// The conversation in view's panel showing for the first time, nothing asked for: it starts on
-    /// the tab Your settings › Panel starts each with.
-    fn start(&mut self, cx: &mut Context<Self>) {
+    /// the kind of tab last open anywhere.
+    fn start(&mut self) {
         if !self.shown {
             return;
         }
-        let start = crate::yours::now(cx).panel.starts_with;
+        let last = self.last;
         let next = &mut self.next;
         let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, on_key: None, on: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new(), sides_discovered: false, sides_archived: HashSet::new(), side_titles: HashMap::new(), sides_follow: None });
         if std::mem::replace(&mut conversation.started, true) || !conversation.strip.is_fresh() {
             return;
         }
-        let kind = match start {
-            crate::yours::PanelStart::NewTab => return,
+        let kind = match last {
+            PanelTab::New => return,
             // (A bot's work isn't a project's changes: its files, #5162.)
-            crate::yours::PanelStart::Changes if conversation.bot => Kind::Files,
-            crate::yours::PanelStart::Changes => Kind::Changes,
-            crate::yours::PanelStart::Files => Kind::Files,
-            crate::yours::PanelStart::Branches => Kind::Branches,
+            PanelTab::Changes if conversation.bot => Kind::Files,
+            PanelTab::Changes => Kind::Changes,
+            PanelTab::Files => Kind::Files,
+            PanelTab::Branches => Kind::Branches,
         };
         conversation.strip.open(kind, &mut self.next);
     }
@@ -545,7 +549,7 @@ impl SidePanel {
         self.update_search_placeholder(cx);
         self.search.update(cx, |field, cx| field.set_text("", cx));
         self.found = None;
-        self.start(cx);
+        self.start();
         self.discover_browser_tabs(cx);
         self.reveal_active();
         self.tell(cx);
@@ -627,7 +631,7 @@ impl SidePanel {
             self.woke(cx);
         }
         self.update_search_placeholder(cx);
-        self.start(cx);
+        self.start();
         self.discover_browser_tabs(cx);
         self.tell(cx);
         cx.notify();
@@ -882,12 +886,26 @@ impl SidePanel {
 
     fn after_move(&mut self, cx: &mut Context<Self>) {
         self.reveal_active();
+        self.keep_last(cx);
         self.ensure_view(cx);
         self.tell(cx);
         // The New tab page takes the keyboard as it shows (once drawn).
         self.focus_search = self.current().is_some_and(|conversation| conversation.strip.active().kind == Kind::New);
         if self.focus_search { self.update_search_placeholder(cx); }
         cx.notify();
+    }
+
+    /// The kind of tab showing is the one the next conversation's panel starts on, now and the next
+    /// time Kuvo opens. One that has to be made (a terminal, a page, a side chat) changes nothing.
+    fn keep_last(&mut self, cx: &mut Context<Self>) {
+        let tab = match self.current().map(|conversation| &conversation.strip.active().kind) {
+            Some(Kind::Changes) => PanelTab::Changes,
+            Some(Kind::Files | Kind::File(_)) => PanelTab::Files,
+            Some(Kind::Branches) => PanelTab::Branches,
+            _ => return,
+        };
+        self.last = tab;
+        crate::yours::keep(crate::yours::Moved::Panel(tab), cx);
     }
 
     /// Makes the showing tab's view, where it has none yet.

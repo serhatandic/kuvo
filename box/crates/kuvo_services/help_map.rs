@@ -251,7 +251,7 @@ impl Navigation {
         // The control IDs are stable selectors, independent of what users see. Descendants
         // take the label from the same button or tab declaration, not a second spelling.
         for (old, file, id) in [
-            ("Add a Computer…", "computers.rs", "computers-add"),
+            ("Add a Computer…", "settings/page.rs", "settings-add-machine"),
             ("New Bot", "areas.rs", "new-bot"),
             ("New Item", "queue/page.rs", "queue-new"),
             ("Create Group Chat", "areas.rs", "new-group-chat"),
@@ -411,16 +411,20 @@ impl Navigation {
                     // (What a computer's Agents tab says is in Marketplace.)
                     self.settings("agents", false)
                 } else if file == "settings/rows.rs"
-                    && matches!(function, "updates" | "work_queue" | "shortcuts")
+                    && let Some(topic) = match function {
+                        "updates" | "general" => Some(function),
+                        "tray" | "share_usage" => Some("general"),
+                        "work_queue" | "auto_archive" => Some("agents"),
+                        _ => None,
+                    }
                 {
-                    let section = if function == "work_queue" { "agents" } else { function };
-                    self.settings(section, true)
+                    self.settings(topic, true)
                 } else {
                     sidebar("Settings")
                 }
             }
             // (Your computers are listed in Settings, each its own page.)
-            "computers.rs" | "computers_manage.rs" | "computers_joining.rs" | "computers_rental.rs" | "fleet.rs" => {
+            "computers.rs" | "computers_manage.rs" | "computers_joining.rs" | "computers_setup_code.rs" | "computers_rental.rs" | "fleet.rs" => {
                 sidebar("Settings")
             }
             "bots" | "bot_face.rs" => sidebar("Bots"),
@@ -457,8 +461,7 @@ impl Navigation {
             ("computers.rs", "page_items" | "row" | "quiet_actions") => &["{computer}"],
             ("computers_manage.rs", "remove_sheet" | "remove_last_sheet" | "unlink_away_sheet") => &["{computer}", "Remove…"],
             ("computers_manage.rs", "head") => &["{computer}"],
-            ("computers.rs", "add_form" | "add_page" | "add_items") => &["Add a Computer…"],
-            ("computers.rs", _) if section == Some("add") => &["Add a Computer…"],
+            ("computers_setup_code.rs", _) => &["Add a Computer…"],
             ("sidebar.rs", "project_menu") => &["Projects", "{project}", "Project actions"],
             ("sidebar.rs", "projects_menu") => &["Projects", "More actions"],
             ("bots/new.rs", _) => &["New Bot"],
@@ -787,7 +790,7 @@ impl<'ast> Visit<'ast> for Anchor<'_> {
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
         if call.args.first().and_then(lit).as_deref() == Some(self.id) {
             let index = match call_name(call).as_str() {
-                "Button::new" => 1,
+                "Button::new" | "NavRow::new" => 1,
                 "Button::icon_only" => 2,
                 _ => usize::MAX,
             };
@@ -899,13 +902,6 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             let previous = self.section.clone();
             if by_section {
                 self.section = name_of(&arm.pat);
-            }
-            if self.source.ends_with("/computers.rs") && self.function == "item_body" {
-                if let Pat::Struct(p) = &arm.pat
-                    && p.path.segments.last().is_some_and(|s| s.ident == "AddFoot")
-                {
-                    self.section = Some("add".into());
-                }
             }
             if by_area || by_market || by_panel {
                 if let Some(label) = lit(&arm.body) {

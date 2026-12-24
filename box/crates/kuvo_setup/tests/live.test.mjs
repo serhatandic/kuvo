@@ -251,8 +251,8 @@ test("clock changes are persisted and stale settings revisions are refused", { t
   const accepted = answer.json.groups[0].rows[0];
   assert.equal(accepted.value, "Europe/Istanbul");
   assert.deepEqual(accepted.choices.find(choice => choice.id === accepted.value),
-    { id: "Europe/Istanbul", title: "Europe › Istanbul" });
-  if (fs.existsSync("/usr/share/zoneinfo/Europe/Istanbul")) assert.match(accepted.line, /GMT\+3 now\./);
+    { id: "Europe/Istanbul", title: "Istanbul" });
+  if (fs.existsSync("/usr/share/zoneinfo/Europe/Istanbul")) assert.equal(accepted.line, "For bots’ schedules, on every computer.");
   assert.equal(answer.json.status, "committed");
   assert.equal(fs.readFileSync(path.join(box.home, "wakes", "timezone"), "utf8"), "Europe/Istanbul");
   const stale = await box.ask("PATCH", route, { ...given, value: "Asia/Tokyo" });

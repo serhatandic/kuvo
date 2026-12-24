@@ -336,7 +336,7 @@ impl Settings {
     /// As a box describes it (`kuvo_protocol::settings_pages::clock`): the zone set, else its own
     /// clock's (its offset not known here).
     fn clock(&self, name: &str) -> Value {
-        stamped(clock::page(&clock::Clock { name, zone: self.zone.as_deref().unwrap_or(OWN_ZONE), set: self.zone.is_some(), offset: None, carried: false, missing_rules: false }))
+        stamped(clock::page(&clock::Clock { name, zone: self.zone.as_deref().unwrap_or(OWN_ZONE), set: self.zone.is_some(), missing_rules: false }))
     }
 
     fn browser_page(&self) -> Value {

@@ -674,7 +674,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "pull-card-merged", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pull_card_merged) },
     Screen { slug: "help-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(help_menu) },
     Screen { slug: "whats-new", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(whats_new) },
-    Screen { slug: "help-shortcuts", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
     Screen { slug: "bot-wake-row-waking", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-wake-row-scheduled", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-wake-badge-hover", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
@@ -1137,7 +1136,6 @@ const SCREENS: &[Screen] = &[
     // Another computer's project, removed from here (#5451): there, and away.
     Screen { slug: "remove-project-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
     Screen { slug: "remove-project-elsewhere-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
-    Screen { slug: "settings-yours-appearance-sidebar", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_appearance_sidebar) },
     Screen { slug: "rail-menu-hide", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "chat-move-to-project", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "bot-delete-row-hover", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
@@ -1462,7 +1460,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "c2a-away", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "c2a-behind", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
     Screen { slug: "c2a-sandbox", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_sandbox) },
-    Screen { slug: "c2a-add", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
     // #5065: a rented sandbox as its box says it: on standby (available), waking where it was
     // opened, its plan ended (the days to export, the banner, the export), and a granted plan.
     Screen { slug: "r5065-standby", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
@@ -1526,7 +1523,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-away", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "computer-older", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_older) },
     Screen { slug: "computer-shared", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_shared) },
-    Screen { slug: "c3-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_add) },
     Screen { slug: "c3-rail-offer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
     buy_screen("c4-buy-paused", false, p1b_plans),
     buy_screen("c4-buy-narrow-paused", true, p1b_plans),
@@ -1541,14 +1537,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "c4-plans-yearly-three", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c4_yearly_three) },
     Screen { slug: "c4-plans-narrow", width: 1000., height: 2420., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "c3-rail-rented", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
-    Screen { slug: "computer-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
-    Screen { slug: "computer-join", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_join) },
-    Screen { slug: "computer-add-key", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
-    Screen { slug: "computer-add-recover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
-    Screen { slug: "computer-add-progress", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
-    Screen { slug: "computer-add-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
-    Screen { slug: "computer-add-done", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
-    Screen { slug: "computer-add-cannot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
     Screen { slug: "computer-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_narrow) },
     // Managing them (Computers A): who leads your setup, renaming in place, changing the main
     // computer, removing one (unlinked or wiped, one that's away), the last one, and after.
@@ -1573,12 +1561,7 @@ const SCREENS: &[Screen] = &[
     // each step of signing in.
     // Settings (#5111): each topic and tab.
     Screen { slug: "settings1129-general", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_general) },
-    Screen { slug: "settings1129-appearance", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_appearance) },
-    // (#5268) The light theme's menu open, Paper pointed at: the whole window tried in it.
-    Screen { slug: "themes1202-trying", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_appearance) },
     Screen { slug: "settings1129-notifications", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_notifications) },
-    Screen { slug: "settings1129-keyboard", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_keyboard) },
-    Screen { slug: "settings1129-privacy", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_privacy) },
     Screen { slug: "settings1129-agents", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
     Screen { slug: "settings1129-this-mac-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_overview) },
     Screen { slug: "settings1129-this-mac-permissions", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_permissions) },
@@ -1872,19 +1855,9 @@ const SCREENS: &[Screen] = &[
     // #5509: where the auto-archive rows are: Usage before, the Agents topic after.
     Screen { slug: "settings-usage-archive", width: 1280., height: 2300., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage_page) },
     Screen { slug: "settings-yours-agents", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_agents) },
-    Screen { slug: "settings-yours-privacy", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_privacy) },
     Screen { slug: "settings-yours-voice", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_voice) },
-    Screen { slug: "settings-yours-panel", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_panel) },
     Screen { slug: "settings-yours-general", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_general) },
-    Screen { slug: "settings-yours-shortcuts", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
-    Screen { slug: "settings-yours-shortcuts-all", width: 1280., height: 2950., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
-    Screen { slug: "settings-yours-shortcuts-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts_search) },
-    Screen { slug: "settings-yours-shortcuts-none", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts_none) },
     Screen { slug: "settings-yours-notifications", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_notifications) },
-    Screen { slug: "settings-yours-appearance", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_appearance) },
-    // Text size (`-small`, `-larger`: the smallest and largest), in Settings and in a
-    // conversation, its sidebar and its composer.
-    Screen { slug: "settings-yours-appearance-larger", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_appearance) },
     Screen { slug: "conversation-text-small", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Can you also check the form on a narrow phone screen, and say what wraps?"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "conversation-text-larger", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Can you also check the form on a narrow phone screen, and say what wraps?"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // A file of this Mac's, with the editor picked in General.
@@ -2434,13 +2407,6 @@ fn remove_project_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: 
     workspace.ask_remove_project("key_devbox:/home/sam/billing", window, cx);
 }
 
-/// Settings › Appearance with the Work Queue and Insights hidden from the rail.
-fn yours_appearance_sidebar(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    for slug in ["queue", "insights"] {
-        kuvo::yours::change(kuvo::yours::Change::ShowInSidebar(slug.into(), false), cx);
-    }
-    yours_appearance(workspace, window, cx);
-}
 
 /// Chats folded under their header.
 fn chats_folded(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3848,27 +3814,11 @@ fn c4_yearly_three(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     }
 }
 
-/// Add a Computer where the box rents them: the two ways, a computer joining over both.
-fn c3_add(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    account_read(workspace, cx);
-    pick(workspace, Area::Settings, "add", window, cx);
-}
 /// The rail's cloud with its card open: the offer, or yours once rented.
 fn c3_rail(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
     workspace.show_area(Area::Sessions, window, cx);
     workspace.open_kuvo_card(cx);
-}
-/// Add a Machine, its field waiting.
-fn computer_add(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Settings, "add", window, cx);
-}
-/// Join your setup in Settings, a code half typed.
-fn computer_join(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Settings, "add", window, cx);
-    if let Some(form) = computers_page(workspace, cx).and_then(|page| page.read(cx).join_form().cloned()) {
-        form.update(cx, |form, cx| form.show_code("k7qf2m", cx));
-    }
 }
 /// Computers' page, as the window shows it.
 fn computers_page(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::computers::ComputersView>> {
@@ -3985,7 +3935,7 @@ fn settings(workspace: &mut Workspace, section: &str, window: &mut Window, cx: &
 }
 
 fn yours(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    settings(w, "yours/appearance", window, cx);
+    settings(w, "yours/general", window, cx);
 }
 /// General, with the editors a Mac might have.
 fn yours_general(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3995,9 +3945,6 @@ fn yours_general(w: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
 }
 fn yours_notifications(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     settings(w, "yours/notifications", window, cx);
-}
-fn yours_appearance(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    settings(w, "yours/appearance", window, cx);
 }
 /// The sign-up form, opened to read, with TextEdit picked (on every Mac). (Kept only while the
 /// shots run; the screens after it don't open files.)
@@ -4027,10 +3974,7 @@ macro_rules! settings_shot {
 settings_shot!(settings1201_search_all, "box//permissions", "sign");
 settings_shot!(settings1201_search_none, "box//permissions", "zzzz");
 settings_shot!(settings1129_general, "yours/general", "");
-settings_shot!(settings1129_appearance, "yours/appearance", "");
 settings_shot!(settings1129_notifications, "yours/notifications", "");
-settings_shot!(settings1129_keyboard, "yours/shortcuts", "");
-settings_shot!(settings1129_privacy, "yours/privacy", "");
 settings_shot!(settings1129_agents, "yours/agents", "");
 settings_shot!(settings1129_this_mac_overview, "box//overview", "");
 settings_shot!(settings1129_this_mac_permissions, "box//permissions", "");
@@ -4733,7 +4677,7 @@ fn older(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
 }
 /// "notice" typed in your settings' search: what it finds on the computer's side is listed too.
 fn search_yours(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "yours/appearance", window, cx);
+    let view = settings(w, "yours/general", window, cx);
     let field = view.read(cx).search_field().clone();
     field.update(cx, |field, cx| field.set_text("the", cx));
     window.focus(&field.focus_handle(cx), cx);
@@ -7705,13 +7649,6 @@ fn main() -> anyhow::Result<()> {
             "computer-remove-away" => stand_in.more_computers(3),
             // Add a Machine, as far as each of its states.
             _ => match screen.slug {
-                "computer-add-key" => stand_in.adding_at("mac-mini", "asking"),
-                "computer-add-recover" => stand_in.adding_at("mac-mini", "recovery"),
-                "computer-add-progress" => stand_in.adding_at("mac-mini", "copying"),
-                "computer-add-failed" => stand_in.adding_at("nowhere.example", "asking"),
-                "computer-add-done" => stand_in.adding_at("mac-mini", "done"),
-                "c3-add" => stand_in.adding_at("hetzner-box", "copying"),
-                "computer-add-cannot" => stand_in.cannot_add("Add and remove computers from Studio."),
                 _ => {}
             },
             "computers-many" => stand_in.more_computers(40),
@@ -7725,7 +7662,7 @@ fn main() -> anyhow::Result<()> {
                 ];
                 let mut cloud = match screen.slug {
                     slug if slug.starts_with("c4-buy-") => Cloud { sandbox_limit: Some(10), ..Cloud::signed_out() },
-                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-add" | "c3-rail-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
+                    "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-rail-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1-paused-plans-granted" => Cloud { granted: Some("starter"), ..Cloud::signed_in(Vec::new(), Licence::None) },
                     "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
@@ -9218,8 +9155,6 @@ fn main() -> anyhow::Result<()> {
                 "settings-a-models-picker" => Some(gpui::point(px(1056.), px(246.))),
                 // A computer's Agents › New Sessions › Agent: its menu (#5209).
                 "settings1130-agent-menu" => Some(gpui::point(px(1057.), px(534.))),
-                // Appearance › Light theme: its menu (#5268).
-                "themes1202-trying" => Some(gpui::point(px(1037.), px(267.))),
                 // The Vault's Add… (#5656).
                 "vault6-04-add-menu" => Some(gpui::point(px(1128.), px(191.))),
                 _ => None,
@@ -9230,16 +9165,6 @@ fn main() -> anyhow::Result<()> {
                     mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                     mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1 }));
                 })?;
-                cx.run_until_parked();
-                cx.update_window(any, |_, window, _| window.refresh())?;
-                cx.run_until_parked();
-            }
-            // Paper pointed at in the light theme's menu: the whole window tried in it (#5268).
-            if screen.slug == "themes1202-trying" {
-                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
-                cx.update_window(any, |_, window, cx| mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent {
-                    position: gpui::point(px(1010.), px(336.)), pressed_button: None, modifiers: Modifiers::default(),
-                })))?;
                 cx.run_until_parked();
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
@@ -10101,9 +10026,9 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     }
                     if slug == "page-older-offer" {
                         assert!(home.switch_to("key_devbox", window, cx));
-                        home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_old", None, window, cx));
+                        home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer(Some("key_old"), window, cx));
                     } else if slug.starts_with("page-") {
-                        home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_devbox", None, window, cx));
+                        home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer(Some("key_devbox"), window, cx));
                     }
                     if slug.starts_with("blocked-") {
                         assert!(home.switch_to("key_devbox", window, cx));
@@ -10135,7 +10060,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                                 _ => None,
                             };
                             if state == "settings-page" {
-                                home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_studio", None, window, cx));
+                                home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer(Some("key_studio"), window, cx));
                             } else if let ("settings-behind" | "settings-updating" | "settings-prepared" | "settings-older", None) = (state, &stands) {
                                 home.workspace().clone().update(cx, |workspace, cx| workspace.show_in_computers("this", window, cx));
                             } else if let Some(stands) = stands {
@@ -10156,8 +10081,8 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                             }
                         }
                         "fleet-overview" | "fleet-overview-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_in_computers("this", window, cx)),
-                        "fleet-detail-behind" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_more_0", None, window, cx)),
-                        "fleet-detail-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_devbox", None, window, cx)),
+                        "fleet-detail-behind" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer(Some("key_more_0"), window, cx)),
+                        "fleet-detail-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer(Some("key_devbox"), window, cx)),
                         _ => {}
                     }
                     if slug == "usage-note-hover" {
@@ -10308,7 +10233,7 @@ fn computer_page_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::
                 let client = BoxClient::new(mac.clone());
                 cx.open_window(size(px(1280.), px(820.)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?.into()
             };
-            let mut with = |cx: &mut HeadlessAppContext, does: &mut dyn FnMut(&mut Workspace, &mut Window, &mut Context<Workspace>)| -> anyhow::Result<()> {
+            let with = |cx: &mut HeadlessAppContext, does: &mut dyn FnMut(&mut Workspace, &mut Window, &mut Context<Workspace>)| -> anyhow::Result<()> {
                 cx.update_window(any, |root, window, cx| {
                     let workspace = if homed { root.downcast::<kuvo::Home>().expect("the home").read(cx).workspace().clone() } else { root.downcast::<Workspace>().expect("the workspace") };
                     workspace.update(cx, |workspace, cx| does(workspace, window, cx));
@@ -10319,7 +10244,7 @@ fn computer_page_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::
             with(cx, &mut |workspace, window, cx| {
                 workspace.set_now(NOW, cx);
                 workspace.read_at_once(cx);
-                workspace.show_computer(key, None, window, cx);
+                workspace.show_computer(Some(key), window, cx);
             })?;
             // What happens while its page is open.
             if matches!(state, "away" | "asleep") {
@@ -10421,22 +10346,9 @@ fn settings_update(stand_in: &StandIn, state: &str) {
 
 fn usage_page(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "Usage", window, cx); }
 fn yours_agents(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/agents", window, cx); }
-fn yours_privacy(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/privacy", window, cx); }
 fn yours_voice(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/voice", window, cx); }
 
-fn yours_panel(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    settings(w, "yours/panel", window, cx);
-}
 
-fn yours_shortcuts(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/shortcuts", window, cx); }
-fn yours_shortcuts_search(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "yours/shortcuts", window, cx);
-    view.update(cx, |view, cx| view.search_shortcuts("model", cx));
-}
-fn yours_shortcuts_none(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "yours/shortcuts", window, cx);
-    view.update(cx, |view, cx| view.search_shortcuts("zoom", cx));
-}
 
 fn help_menu(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { w.toggle_help_menu(window, cx); }
 /// Send Feedback, and with its draft not read (its stand-in is told so before it opens).

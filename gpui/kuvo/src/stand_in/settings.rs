@@ -93,6 +93,8 @@ pub struct Settings {
     /// The anonymous usage switch, for all your computers (`kuvo/analytics`): on unless turned off.
     pub analytics_off: bool,
     pub tray_hidden: bool,
+    /// Its desktop has no place for an icon.
+    pub tray_missing: bool,
     /// Its note not shown yet: nothing sent, though it's on (`why: notShown`).
     pub analytics_unnoted: bool,
     /// Its sections can't be read now (`503`).
@@ -345,6 +347,7 @@ impl Default for Settings {
             activity_card: BTreeMap::new(),
             analytics_off: false,
             tray_hidden: false,
+            tray_missing: false,
             analytics_unnoted: false,
             pages_down: false,
             computer: Computer::default(),
@@ -850,7 +853,7 @@ impl Settings {
             ("GET", ["kuvo", "config"]) => (200, self.config.clone()),
             ("GET" | "PUT", ["kuvo", "box", "tray"]) => {
                 if let Some(enabled) = body["enabled"].as_bool() { self.tray_hidden = !enabled; }
-                (200, json!({ "enabled": !self.tray_hidden }))
+                (200, json!({ "enabled": !self.tray_hidden, "available": !self.tray_missing }))
             }
             ("GET", ["kuvo", "analytics"]) => (200, self.analytics()),
             ("PUT", ["kuvo", "analytics"]) => match (body["enabled"].as_bool(), body["noted"] == json!(true)) {

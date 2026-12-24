@@ -1,7 +1,7 @@
 use std::{cmp::Ordering, collections::HashMap, fs, path::Path};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::tz::TimeZone;
 use kuvo_protocol::settings_pages::clock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -660,26 +660,6 @@ pub(crate) fn clock(files: &Files, link: &Link, computer: &str) -> Result<Value,
     let system = TimeZone::system();
     let own = system.iana_name().unwrap_or("UTC");
     let selected = kept.as_ref().map_or(own, |zone| zone.zone.as_str());
-    // The time zone offset uses a full timestamp to account for calendar transitions.
-    let seconds = TimeZone::get(selected)
-        .ok()
-        .map(|timezone| timezone.to_offset(Timestamp::now()).seconds());
-    let known_offset = seconds.is_some();
-    let seconds = seconds.unwrap_or_default();
-    let minutes = seconds.unsigned_abs() / 60;
-    let offset = if !known_offset {
-        String::new()
-    } else if minutes == 0 {
-        "GMT+0".to_owned()
-    } else {
-        let sign = if seconds < 0 { "−" } else { "+" };
-        let (hours, minutes) = (minutes / 60, minutes % 60);
-        if minutes == 0 {
-            format!("GMT{sign}{hours}")
-        } else {
-            format!("GMT{sign}{hours}:{minutes:02}")
-        }
-    };
     let name = if computer.is_empty() { "this computer" } else { computer };
     let missing_rules = kept.as_ref().is_some_and(|zone| {
         zone.zone != "UTC" && decode_rules(zone.zoneinfo.as_deref()).is_none() && rules(&zone.zone).is_none()
@@ -688,8 +668,6 @@ pub(crate) fn clock(files: &Files, link: &Link, computer: &str) -> Result<Value,
         name,
         zone: selected,
         set: kept.is_some(),
-        offset: known_offset.then_some(offset.as_str()),
-        carried: kept.as_ref().is_some_and(|zone| zone.carried),
         missing_rules,
     });
     let row = &mut page["groups"][0]["rows"][0];
