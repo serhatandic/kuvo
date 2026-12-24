@@ -7,6 +7,7 @@ mod rental_shown;
 mod found;
 mod features;
 mod session_prs;
+mod sign_ins;
 mod this_computer;
 mod feedback;
 mod help;
@@ -505,7 +506,10 @@ pub async fn run(
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
         rows.use_plan_names({
             let limits = limits.clone();
-            move |provider, mark| limits.account_display(provider, Some(mark))
+            move || {
+                let names = limits.account_names();
+                Box::new(move |provider: &str, mark: &str| names.of(provider, Some(mark))) as kuvo_agents::account_rows::PlanNames
+            }
         });
         rows.use_elsewhere(Arc::new(agents::OpenCodeModels(engine.clone())));
         // Usage and account/model pickers follow the same names. Meter-only
@@ -2023,39 +2027,27 @@ async fn follow_agent_sign_ins(
     dispatcher: kuvo_server::Dispatcher,
     signed_in: tokio::sync::watch::Sender<SignIns>,
 ) {
-    let mut events = accounts.as_ref().map(|accounts| accounts.feed().subscribe());
-    let mut github = told.github_changes();
-    let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-    loop {
-        files.set_files(engine.provider_sign_in_files().into_iter().chain(told.github_file()).collect());
-        let any = Some(has_signed_in_agent(&engine, accounts.as_ref()).await);
-        let read = told.told(dispatcher.clone()).await.map(Arc::new);
-        signed_in.send_if_modified(|prior| {
-            // (Agents that couldn't be read just now: as they were.)
-            let observed = SignIns { any, accounts: read.or_else(|| prior.accounts.clone()) };
-            if *prior == observed { false } else { *prior = observed; true }
-        });
+    let feed = accounts.as_ref().map(|accounts| accounts.feed().subscribe());
+    let files = engine.sign_in_files(told.github_file().into_iter().collect()).await;
+    let (due, mut again) = tokio::sync::watch::channel(());
+    let read = async {
         loop {
-            tokio::select! {
-                () = signed_in.closed() => return,
-                event = async {
-                    match events.as_mut() {
-                        Some(events) => events.recv().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    use tokio::sync::broadcast::error::RecvError;
-                    match event {
-                        Ok(event) if event.kind == "integration.updated" || event.kind == "kuvo.agent.account.changed" => break,
-                        Err(RecvError::Lagged(_)) => break,
-                        Err(RecvError::Closed) => events = None,
-                        _ => {}
-                    }
-                }
-                _ = files.changed() => break,
-                Ok(()) = github.changed() => break,
+            let any = Some(has_signed_in_agent(&engine, accounts.as_ref()).await);
+            let read = told.told(dispatcher.clone()).await.map(Arc::new);
+            signed_in.send_if_modified(|prior| {
+                // (Agents that couldn't be read just now: as they were.)
+                let observed = SignIns { any, accounts: read.or_else(|| prior.accounts.clone()) };
+                if *prior == observed { false } else { *prior = observed; true }
+            });
+            if again.changed().await.is_err() {
+                return;
             }
         }
+    };
+    tokio::select! {
+        () = signed_in.closed() => {}
+        () = sign_ins::tell_changes(files, feed, told.github_changes(), due) => {}
+        () = read => {}
     }
 }
 
