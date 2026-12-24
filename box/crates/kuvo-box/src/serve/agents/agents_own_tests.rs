@@ -119,14 +119,15 @@ impl Setup {
         super::sessions::register(self.store.clone(), None, self.whole.clone(), &mut routes);
         let request = DispatchRequest {
             method: http::Method::GET,
-            path: format!("api/session/{id}/message?limit=100&cursor={}", cursor.unwrap_or_default()),
+            path: format!("kuvo/agents/api/session/{id}/message?limit=100&cursor={}", cursor.unwrap_or_default()),
             headers: Default::default(),
             body: Default::default(),
             caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
         };
         let answer = routes.build(LineTiming::default()).dispatch(request, Default::default()).await;
-        assert_eq!(answer.status, http::StatusCode::OK);
+        let status = answer.status;
         let page: Value = serde_json::from_slice(&answer.body.collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(status, http::StatusCode::OK, "{page}");
         let words = |row: &Value| row["text"].as_str().or(row["content"][0]["text"].as_str()).map(str::to_owned);
         (page["data"].as_array().unwrap().iter().filter_map(words).collect(), page["cursor"]["next"].as_str().map(str::to_owned))
     }

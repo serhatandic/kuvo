@@ -547,12 +547,10 @@ impl Case {
     async fn send(&mut self, id: &str, text: &str, delivery: Delivery) -> String {
         self.sent += 1;
         let message = format!("msg_test{:08}", self.sent);
+        let mut input = Input::new(message.clone(), text.into(), Vec::new(), delivery);
+        kuvo_store::message_origin::mark_person(&mut input.metadata, true);
         self.runs
-            .prompt(
-                id.into(),
-                Input::new(message.clone(), text.into(), Vec::new(), delivery),
-                None,
-            )
+            .prompt(id.into(), input, None)
             .await
             .unwrap();
         message

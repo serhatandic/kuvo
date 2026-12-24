@@ -1560,7 +1560,7 @@ async fn a_task_check_waits_locally_for_the_result_before_giving_permission() {
                         result: GroupChatResult {
                             id: "result".into(),
                             end: EndKind::Decided,
-                            fallback: false,
+                            fallback: false, next: None,
                             summary: "Review".into(),
                             decided: vec![],
                             open: vec![],

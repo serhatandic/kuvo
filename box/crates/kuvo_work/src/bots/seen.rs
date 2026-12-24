@@ -30,6 +30,15 @@ impl Look {
         let ago = |name| get(name).and_then(|ago| ago.parse().ok()).filter(|ago: &i64| *ago >= 0);
         ago("visit").map_or(Self::Still, |came| Self::Came { ago: came, left: ago("left") })
     }
+
+    /// When you last looked before the visit this look (at `at`, ms) begins, the look before it kept
+    /// at `was`; none where it begins none. One seen since you came was told of already, and its
+    /// answer didn't arrive.
+    fn last_before(self, was: Option<i64>, at: i64) -> Option<i64> {
+        let Self::Came { ago, left } = self else { return None };
+        was.is_none_or(|was| was < at.saturating_sub(ago))
+            .then(|| was.max(left.map(|left| at.saturating_sub(left))).unwrap_or(at))
+    }
 }
 
 /// When you last looked at bot `id` before the visit you're on (ms), of a box's `run` folder; none
@@ -54,11 +63,8 @@ impl Bots {
         };
         let (mut seen, mut before) = (here(self.seen()), here(self.kept_times("before")));
         let was = seen.get(id).and_then(Value::as_i64);
-        // (Seen since you came: this visit was told already, and its answer didn't arrive.)
-        if let Look::Came { ago, left } = look
-            && was.is_none_or(|was| was < at.saturating_sub(ago))
-        {
-            before.insert(id.to_owned(), json!(was.max(left.map(|ago| at.saturating_sub(ago))).unwrap_or(at)));
+        if let Some(last) = look.last_before(was, at) {
+            before.insert(id.to_owned(), json!(last));
         }
         seen.insert(id.to_owned(), json!(was.unwrap_or(0).max(at)));
         let text = serde_json::to_string(&json!({ "bots": seen, "before": before })).expect("JSON");
@@ -116,5 +122,18 @@ mod tests {
         assert_eq!(Look::of("kuvo/bots/bot_a/seen?visit=0"), Look::Came { ago: 0, left: None });
         assert_eq!(Look::of("kuvo/bots/bot_a/seen?visit=20&left=5000"), Look::Came { ago: 20, left: Some(5000) });
         assert_eq!(Look::of("kuvo/bots/bot_a/seen?visit=20&left=-5"), Look::Came { ago: 20, left: None });
+    }
+
+    #[test]
+    fn a_visit_counts_from_when_you_last_looked_and_only_once() {
+        let came = Look::Came { ago: 10, left: Some(400) };
+        // Looked at 500, away since 600 with it open, back at 990.
+        assert_eq!(came.last_before(Some(500), 1000), Some(600));
+        assert_eq!(Look::Came { ago: 10, left: None }.last_before(Some(500), 1000), Some(500));
+        // Told again: its answer didn't arrive. And a look while you stay begins no visit.
+        assert_eq!(came.last_before(Some(995), 1000), None);
+        assert_eq!(Look::Still.last_before(Some(500), 1000), None);
+        // Never looked at before: nothing is new since.
+        assert_eq!(Look::Came { ago: 10, left: None }.last_before(None, 1000), Some(1000));
     }
 }
