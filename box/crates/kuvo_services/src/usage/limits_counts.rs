@@ -326,8 +326,8 @@ impl Service {
         }
     }
 
-    /// Whether every count of `rows` this computer can read is as they ask already. Its last mail
-    /// may not have arrived, so it says so again instead of reading.
+    /// Whether there's nothing to read now for the counts of `rows` that another computer asks for.
+    /// Its last mail may not have arrived, so what it has is sent again instead.
     pub fn counts_settled(&self, rows: &BTreeMap<String, u64>, now: u64) -> bool {
         let here = {
             let state = self.state.lock().expect("limits lock");

@@ -112,7 +112,6 @@ async function claudeAccount(t, left = 1) {
 
 test('a Claude reset used outside Kuvo is gone from both computers at the next reading', { timeout: 120000 }, async t => {
   const { state, use, here, there, id } = await claudeAccount(t);
-  const counted = state.counted;
   use();
   // Only Reader is asked, which can't count the resets itself.
   await press(here);
@@ -120,7 +119,7 @@ test('a Claude reset used outside Kuvo is gone from both computers at the next r
   await settles(there, id, { used: 0, left: 0, old: false, offered: false }, 'Holder shows the reset as used');
   assert.equal((await here('POST', base + '/reset', { row: id })).status, 409);
   assert.equal(state.spent.length, 0);
-  assert.equal(state.counted, counted + 1, 'the maker is asked for the count once');
+  assert.equal(state.counted, 3, 'the maker is asked once by each computer’s first press, and once more for this one');
 });
 
 test('a Claude reset used in Kuvo from the other computer leaves both right, and pressing it again uses nothing', { timeout: 120000 }, async t => {
