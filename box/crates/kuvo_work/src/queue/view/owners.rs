@@ -37,6 +37,16 @@ struct Facts<'a> {
 }
 
 impl<'a> Facts<'a> {
+    /// Of a conversation here.
+    fn here(row: &kuvo_engine::ListedRow<'a>) -> Self {
+        let line = row.fact("line").and_then(Value::as_array).into_iter().flatten();
+        Self {
+            bot: row.text("bot"),
+            line: line.filter_map(Value::as_str).chain(row.text("parent")).collect(),
+            agent: row.model_provider().and_then(coding_agent),
+        }
+    }
+
     /// Of another computer's conversation, as it last told them. One on an earlier Kuvo doesn't
     /// say which coding agent it runs on, and a later one may name one not known here: none then.
     fn told(row: &'a lists::Session) -> Self {
@@ -82,6 +92,20 @@ pub(in crate::queue) fn changed(before: &View, after: &View, now: i64) -> bool {
     bots(before, now) != bots(after, now) || facts(before, now) != facts(after, now)
 }
 
+/// All that a list says of the conversations here (whose each is, its title, whether it's at
+/// work), as one digest.
+pub(in crate::queue) fn shown(sessions: &Sessions) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    for (id, row) in sessions.rows() {
+        let Facts { bot, line, agent } = Facts::here(&row);
+        // (Who started it, too, which only its line says.)
+        let row = json!([id, row.title(), sessions.at_work(id), sessions.started_by(id), bot, line, agent]);
+        digest.update(row.to_string());
+    }
+    digest.finalize().into()
+}
+
 type FactsOf<'a> = Box<dyn Fn(&str) -> Option<Facts<'a>> + 'a>;
 
 pub(super) struct Owners<'a> {
@@ -100,12 +124,7 @@ impl<'a> Owners<'a> {
         let far = far_sessions(peers, now);
         let facts = move |id: &str| {
             if let Some(row) = sessions.row(id) {
-                let line = row.fact("line").and_then(Value::as_array).into_iter().flatten();
-                return Some(Facts {
-                    bot: row.text("bot"),
-                    line: line.filter_map(Value::as_str).chain(row.text("parent")).collect(),
-                    agent: row.model_provider().and_then(coding_agent),
-                });
+                return Some(Facts::here(&row));
             }
             far.get(id).copied().map(Facts::told)
         };
