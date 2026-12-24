@@ -145,7 +145,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     let marker = install.join(JOURNAL);
     let judgement = install::judge(&home, None, PLATFORM, None)?;
     let pending = Attempt::read(&marker)?.is_some() && judgement.verdict != Verdict::Waits;
-    if verb != InstallVerb::Status && kuvo_setup::leaving::under_way(home.root())? {
+    if verb != InstallVerb::Status && being_removed(&home)? {
         return Ok(answer("waits", Verdict::Waits, "Kuvo is being removed from this computer. Wait until that’s done, then try again.", 4));
     }
     // (Its data was kept for this, and it doesn't run yet, also where taking it up was cut short.)
@@ -153,8 +153,13 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         && judgement.verdict == Verdict::Machine
         && kuvo_setup::leaving::resumes(home.root())
         && check_stopped(&home).is_ok();
-    // (Quit from its tray: opening the app starts it.)
-    let quit = !pending && !resumes && judgement.verdict == Verdict::Machine && home.run().join("paused").exists() && !home.run().join("off").exists();
+    // Set up here, and it doesn't run: opening the app, or its Start Kuvo, starts it.
+    let set_up = !pending && judgement.verdict == Verdict::Machine && !home.run().join("off").exists() && !kuvo_setup::leaving::resumes(home.root());
+    let down = match set_up {
+        true if home.run().join("paused").exists() => Some(Down::Quit),
+        true if stays_down(&home)? => Some(Down::Stopped),
+        _ => None,
+    };
     let verdict = if pending || resumes {
         Verdict::Fresh
     } else {
@@ -171,7 +176,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
             println!("{refusal}");
             return Ok(1);
         }
-        let suggested = if pending || resumes || quit {
+        let suggested = if pending || resumes || down.is_some() {
             Some(install::Verb::New)
         } else {
             judgement.verb
@@ -204,8 +209,10 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
             _ => Ok(refuse_new(verdict)),
         };
     }
-    if quit && verb == InstallVerb::New {
-        return start_again(&home, &profile, scratch);
+    if let Some(down) = down
+        && verb == InstallVerb::New
+    {
+        return start_again(&home, &profile, scratch, down);
     }
     if verdict != Verdict::Fresh {
         return Ok(refuse_new(verdict));
@@ -261,15 +268,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     #[cfg(windows)]
     kuvo_os::windows::private_home(home.root(), true)?;
     files::create_private_dirs(&install)?;
-    let install_lock = updates.join(".install-media.lock");
-    regular(&install_lock, false)?;
-    let _install = match locks::try_file_lock(&install_lock) {
-        Ok(lock) => lock,
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-            return Ok(refuse_new(Verdict::Waits));
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let Some(_install) = one_at_a_time(&home)? else { return Ok(refuse_new(Verdict::Waits)) };
     if kuvo_setup::wipe::installer_wipe(home.root(), false)?.waiting() {
         return Ok(wipe_waiting(&home, verb));
     }
@@ -319,7 +318,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     if !attempt.entries.is_empty() {
         value["setAside"] = json!(home.root().join("trash").join(&attempt.aside));
     }
-    if start && let Err(error) = start_keeper(&home, &profile, scratch) {
+    if start && let Err(error) = start_keeper(&home, &profile, scratch, false) {
         attempt.start_failed = true;
         attempt.write(&marker)?;
         value["result"] = "failed".into();
@@ -378,7 +377,7 @@ fn take_up_again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<d
     for mark in &marks {
         files::remove_file_synced(mark)?;
     }
-    let started = starts(home, scratch).and_then(|start| if start { start_keeper(home, profile, scratch).map(|()| true) } else { Ok(false) });
+    let started = starts(home, scratch).and_then(|start| if start { start_keeper(home, profile, scratch, false).map(|()| true) } else { Ok(false) });
     match started {
         Ok(started) => {
             kuvo_setup::leaving::taken_up(home.root())?;
@@ -403,26 +402,93 @@ fn take_up_again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<d
     }
 }
 
-/// Starts the Kuvo that was quit here. What of it is still stopping goes first: its keeper would take the
-/// mark's going for a change of mind.
-fn start_again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<dyn std::error::Error>> {
-    let until = std::time::Instant::now() + STOPS_WITHIN;
-    while let Err(error) = check_stopped(home) {
-        if error.kind() != io::ErrorKind::WouldBlock {
-            return Err(error.into());
+/// Why a Kuvo that's set up here doesn't run.
+#[derive(Clone, Copy, PartialEq)]
+enum Down {
+    /// Quit from its tray. Some of it may still be stopping.
+    Quit,
+    /// It ended without anyone asking for that, and nothing here is bringing it back.
+    Stopped,
+}
+
+/// Whether Kuvo here doesn't run, and nothing that's at work on it starts it again: an update, a
+/// restore or its removal.
+fn stays_down(home: &Home) -> io::Result<bool> {
+    Ok(!kuvo_keeper::resident_runs(home)?
+        && !kuvo_keeper::updater::switching(home)
+        && !home.root().join("backup/restoring").exists()
+        && !being_removed(home)?)
+}
+
+/// (On a disk that takes no files, no removal goes on. That's said where Kuvo is started.)
+fn being_removed(home: &Home) -> io::Result<bool> {
+    match kuvo_setup::leaving::under_way(home.root()) {
+        Err(error) if matches!(error.kind(), io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::StorageFull) => Ok(false),
+        said => said,
+    }
+}
+
+/// The installer's turn at this home. None while another has it.
+fn one_at_a_time(home: &Home) -> io::Result<Option<locks::FileLock>> {
+    let lock = home.updates().join(".install-media.lock");
+    regular(&lock, false)?;
+    match locks::try_file_lock(&lock) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Starts the Kuvo that's set up here, as it starts with the computer. Two that ask at once start one.
+fn start_again(home: &Home, profile: &Path, scratch: bool, down: Down) -> Result<u8, Box<dyn std::error::Error>> {
+    let failed = |why: &str| Ok(answer("failed", Verdict::Machine, why, 1));
+    let run = home.run();
+    if let Err(error) = kuvo_keeper::silence::takes_files(&run) {
+        eprintln!("Kuvo wasn't started: {error}");
+        return failed("Kuvo can’t write its files on this computer. Free up some space on its disk first.");
+    }
+    files::create_private_dirs(&home.updates())?;
+    let Some(_turn) = one_at_a_time(home)? else {
+        return Ok(answer("waits", Verdict::Machine, "Kuvo is being started already.", 4));
+    };
+    // (Another may have started it before this one had its turn.)
+    if down == Down::Quit && run.join("paused").exists() {
+        // What of it is still stopping goes first: its keeper would take the mark's going for a change
+        // of mind.
+        let until = std::time::Instant::now() + STOPS_WITHIN;
+        while let Err(error) = check_stopped(home) {
+            if error.kind() != io::ErrorKind::WouldBlock {
+                return Err(error.into());
+            }
+            if std::time::Instant::now() >= until {
+                return failed("Kuvo is still stopping on this computer. Try again in a moment.");
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        if std::time::Instant::now() >= until {
-            return Ok(answer("failed", Verdict::Machine, "Kuvo is still stopping on this computer. Try again in a moment.", 1));
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    } else if !stays_down(home)? {
+        println!("{}", json!({"result":"nothing","verdict":Verdict::Machine,"started":true}));
+        return Ok(0);
     }
     for mark in ["paused", "stopped"] {
-        files::remove_file_synced(&home.run().join(mark))?;
+        files::remove_file_synced(&run.join(mark))?;
     }
-    let start = starts(home, scratch)?;
-    // (Not marked quit again: it was opened, and what keeps Kuvo running tries again by itself.)
-    if start && let Err(error) = start_keeper(home, profile, scratch) {
-        return Ok(answer("failed", Verdict::Machine, &format!("Kuvo couldn't be started: {error}. Try again."), 1));
+    // (Its start with the computer is put right along the way. Now it starts without that too.)
+    let start = starts(home, scratch).unwrap_or_else(|error| {
+        eprintln!("Checking what starts Kuvo with this computer: {error}");
+        !scratch
+    });
+    // (Not marked quit again: it was opened, and what keeps Kuvo running tries again by itself. One that
+    // runs by now and only takes long to answer is started.)
+    if start
+        && let Err(error) = start_keeper(home, profile, scratch, true)
+        && !kuvo_keeper::resident_runs(home)?
+    {
+        eprintln!("Starting Kuvo: {error}");
+        return failed(&match error.kind() {
+            io::ErrorKind::TimedOut => "It was started, but didn’t answer.".to_owned(),
+            _ if cfg!(windows) => format!("{}.", error.to_string().trim().trim_end_matches('.')),
+            _ => "Part of Kuvo couldn’t be run on this computer.".to_owned(),
+        });
     }
     println!("{}", json!({"result":"done","verdict":Verdict::Machine,"started":start}));
     Ok(0)
@@ -446,7 +512,7 @@ fn again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<dyn std::
     }
     // (Also where it runs: its line in cron may have gone, or cron may be new here.)
     let start = starts(home, scratch)?;
-    if !runs && start && let Err(error) = start_keeper(home, profile, scratch) {
+    if !runs && start && let Err(error) = start_keeper(home, profile, scratch, true) {
         return Ok(answer("failed", Verdict::Machine, &format!("Kuvo is set up on this computer, but couldn't be started: {error}. Try again."), 1));
     }
     kuvo_keeper::updater::request_check(home)?;
@@ -560,16 +626,16 @@ fn wsl(scratch: bool) -> bool {
 
 /// Windows: Task Scheduler starts the keeper at sign-in, and now.
 #[cfg(windows)]
-fn start_keeper(home: &Home, _profile: &Path, _scratch: bool) -> io::Result<()> {
+fn start_keeper(home: &Home, _profile: &Path, _scratch: bool, set_up: bool) -> io::Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(super::start_windows(home))
+        .block_on(super::start_windows(home, set_up))
         .map(drop)
 }
 
 #[cfg(unix)]
-fn start_keeper(home: &Home, profile: &Path, scratch: bool) -> io::Result<()> {
+fn start_keeper(home: &Home, profile: &Path, scratch: bool, _set_up: bool) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

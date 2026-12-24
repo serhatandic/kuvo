@@ -959,3 +959,96 @@ fn a_kuvo_silent_for_an_update_or_ended_meanwhile_isnt_said_to_hang(cx: &mut Tes
     wait(cx, Duration::from_secs(4));
     assert_eq!(stands(&launch, cx), Stands::Running);
 }
+
+/// What the installer says on Linux and Windows, where no Kuvo Helper keeps Kuvo: it names how to start
+/// one that's down, and nothing for one that runs.
+const MACHINE: &str = r#"{"verdict":"machine","verb":null,"status":{}}"#;
+const MACHINE_DOWN: &str = r#"{"verdict":"machine","verb":"new","status":{}}"#;
+const MACHINE_SWITCHING: &str = r#"{"verdict":"machine","verb":null,"switching":true,"status":{}}"#;
+const MACHINE_STARTED: &str = r#"{"result":"done","verdict":"machine","started":true}"#;
+
+#[gpui::test]
+fn on_linux_and_windows_a_kuvo_that_stops_is_started_from_the_same_card(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, here, box_here, launch, cx) = running(cx, made.path());
+    let home = launch.read_with(cx, |launch, _| launch.home().unwrap().clone());
+    let typed = |cx: &mut VisualTestContext| home.read_with(cx, |home, cx| home.workspace().read(cx).landing().read(cx).field().read(cx).text().to_owned());
+    cx.simulate_input("fix the sign-up form");
+
+    // It's down for a new release, or something else here is bringing it back: nothing is said.
+    stops(&here, &box_here);
+    for says in [MACHINE_SWITCHING, MACHINE] {
+        bundle.says("status", None, 0, &[says]);
+        wait(cx, STOPPED_AFTER * 3);
+        assert_eq!(stands(&launch, cx), Stands::Away);
+        assert!(!shown(cx, "fleet-card"));
+    }
+    bundle.says("status", None, 0, &[MACHINE_DOWN]);
+    wait(cx, SAID_BY);
+    assert_eq!(stands(&launch, cx), Stands::Stopped);
+    assert!(shown(cx, "fleet-card") && shown(cx, "fleet-chip-warning") && shown(cx, "fleet-here-start"));
+
+    // It can't start: why, and Try Again asks and tries again.
+    bundle.says("new", None, 1, &[r#"{"result":"failed","verdict":"machine","message":"It was started, but didn’t answer."}"#]);
+    for _ in 0..2 {
+        let before = verbs(&bundle).len();
+        click(cx, "fleet-here-start");
+        assert_eq!(stands(&launch, cx), Stands::Failed { why: "It was started, but didn’t answer.".into(), download: None });
+        assert_eq!(verbs(&bundle)[before..], ["status", "new"]);
+        assert!(shown(cx, "fleet-here-why") && shown(cx, "fleet-here-start"));
+    }
+
+    // Another window is starting it: that's waited for, and nothing is said to be wrong.
+    bundle.says("new", None, 4, &[r#"{"result":"waits","verdict":"machine","message":"Kuvo is being started already."}"#]);
+    click(cx, "fleet-here-start");
+    wait(cx, Duration::from_secs(5));
+    assert_eq!(stands(&launch, cx), Stands::Starting);
+    assert!(shown(cx, "fleet-chip-spinner") && !shown(cx, "fleet-here-start"));
+    bundle.says("status", None, 0, &[MACHINE]);
+    runs(&here, &box_here);
+    wait(cx, Duration::from_secs(3));
+    assert_eq!(stands(&launch, cx), Stands::Running);
+    assert!(!shown(cx, "fleet-chip-warning") && !shown(cx, "fleet-here-ways"));
+
+    // Stopped once more, and started from here.
+    if shown(cx, "fleet-card") {
+        click(cx, "fleet-chip");
+    }
+    stops(&here, &box_here);
+    bundle.says("status", None, 0, &[MACHINE_DOWN]).says("new", None, 0, &[MACHINE_STARTED]);
+    wait(cx, SAID_BY);
+    let before = verbs(&bundle).len();
+    click(cx, "fleet-here-start");
+    assert_eq!(verbs(&bundle)[before..], ["status", "new"]);
+    runs(&here, &box_here);
+    wait(cx, Duration::from_secs(1));
+    assert_eq!(stands(&launch, cx), Stands::Running);
+    assert_eq!(launch.read_with(cx, |launch, _| launch.home().unwrap().entity_id()), home.entity_id(), "the app goes on where it was");
+    assert_eq!(typed(cx), "fix the sign-up form");
+}
+
+/// One that hangs there is ended, and the next, which its keeper starts, is waited for.
+#[gpui::test]
+fn on_linux_and_windows_a_kuvo_that_hangs_is_restarted_from_the_same_card(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, here, box_here, launch, cx) = running(cx, made.path());
+    bundle.says("status", None, 0, &[MACHINE_SWITCHING]);
+    box_here.set_hung(true);
+    wait(cx, SILENT_AFTER + ASKS_EVERY);
+    assert_eq!(stands(&launch, cx), Stands::Running, "nothing is said during an update");
+    bundle.says("status", None, 0, &[MACHINE]);
+    wait(cx, SILENT_AFTER + ASKS_EVERY);
+    assert_eq!(stands(&launch, cx), Stands::Silent);
+    here.stops();
+    bundle.says("restart", None, 0, &[r#"{"result":"done"}"#]);
+    let before = verbs(&bundle).len();
+    click(cx, "fleet-here-start");
+    wait(cx, Duration::from_secs(10));
+    assert_eq!(stands(&launch, cx), Stands::Starting);
+    assert_eq!(verbs(&bundle)[before..], ["restart", "status"]);
+    box_here.set_hung(false);
+    here.answers(&box_here);
+    wait(cx, Duration::from_secs(1));
+    assert_eq!(stands(&launch, cx), Stands::Running);
+    assert!(!shown(cx, "fleet-chip-warning") && !shown(cx, "fleet-here-ways"));
+}

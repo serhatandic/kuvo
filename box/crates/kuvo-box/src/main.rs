@@ -433,7 +433,7 @@ fn at_home(command: AtHome<'_>) -> Outcome {
             if install {
                 kuvo_keeper::windows::stage_local_release(home.root(), &env::current_exe()?)?;
                 kuvo_setup::installer::open_staged_home(&home)?;
-                let task = start_windows(&home).await?;
+                let task = start_windows(&home, false).await?;
                 println!("{}", task.name());
             } else {
                 kuvo_keeper::windows::StartupTask::for_home(home.root())?
@@ -683,8 +683,10 @@ fn finish_headless_member(home: &Home) -> Result<ExitCode, Box<dyn std::error::E
     Ok(ExitCode::from(u8::from(!finished)))
 }
 
+/// `set_up`: Kuvo was set up here before. A start that fails leaves it so, its sign-in task with it,
+/// which tries again each minute; a new one's is taken away again, and it's marked off.
 #[cfg(windows)]
-async fn start_windows(home: &Home) -> io::Result<kuvo_keeper::windows::StartupTask> {
+async fn start_windows(home: &Home, set_up: bool) -> io::Result<kuvo_keeper::windows::StartupTask> {
     let task = kuvo_keeper::windows::StartupTask::for_home(home.root())?;
     kuvo_keeper::windows::prepare_first_release(home.root())?;
     for marker in ["off", "paused"] {
@@ -692,7 +694,7 @@ async fn start_windows(home: &Home) -> io::Result<kuvo_keeper::windows::StartupT
     }
     let registered = task.register()?;
     if let Err(error) = task.start_and_wait(home.root()).await {
-        if registered && let Err(cleanup) = task.disable(home).await {
+        if registered && !set_up && let Err(cleanup) = task.disable(home).await {
             return Err(io::Error::other(format!(
                 "{error}. Kuvo couldn't remove the new task: {cleanup}"
             )));

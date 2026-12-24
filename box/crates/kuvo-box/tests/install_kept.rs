@@ -1,23 +1,44 @@
-//! Installing again after Remove Kuvo, Keep Data goes on with what was kept, on Windows and Linux: in
-//! a scratch account, where nothing starts by itself.
-
-#![cfg(any(windows, target_os = "linux"))]
+//! Installing again after Remove Kuvo, Keep Data goes on with what was kept, and a Kuvo that stopped is
+//! started again: in a scratch account, where nothing starts by itself. (A Mac's own is Kuvo Helper's to
+//! start: what's here of it is that a start that fails changes nothing.)
 
 mod support;
 
-use serde_json::{Value, json};
-use std::{fs, path::Path};
+#[cfg(not(target_os = "macos"))]
+use kuvo_os::process::ProcessIdentity;
+use kuvo_store::home::Home;
+use serde_json::Value;
+#[cfg(not(target_os = "macos"))]
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+};
 
+#[cfg(not(target_os = "macos"))]
 const INSTALL: &str = if cfg!(windows) { "install-windows" } else { "install-linux" };
 
+#[cfg(not(target_os = "macos"))]
 fn installed(user: &Path) -> Value {
-    let home = user.join(".kuvo-code");
-    let output = support::box_command_with(&home, user).args([INSTALL, "new"]).arg(user.join("no-release-is-needed")).arg(".kuvo-code").output().unwrap();
+    installed_with(user, &[])
+}
+
+/// The installer's `new`, as the app runs it, with a test's own switches.
+fn installed_with(user: &Path, switches: &[(&str, &OsStr)]) -> Value {
+    let mut command = support::box_command_with(&user.join(".kuvo-code"), user);
+    #[cfg(not(target_os = "macos"))]
+    command.args([INSTALL, "new"]).arg(user.join("no-release-is-needed")).arg(".kuvo-code");
+    #[cfg(target_os = "macos")]
+    command.arg("install-media").arg(user.join("no-release-is-needed")).arg(".kuvo-code").arg(user.join("Fixture.app")).arg("--start");
+    let output = command.envs(switches.iter().copied()).output().unwrap();
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
 }
 
 /// Kuvo as Keep Data leaves it, as it is once taking it up again was cut short, and as its removal
 /// leaves it where the computer was turned off before anything went.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn installing_again_goes_on_with_the_data_that_was_kept() {
     for (note, off) in [("removed", true), ("removed", false), ("removing", true), ("removal-asked", true)] {
@@ -54,19 +75,18 @@ fn installing_again_goes_on_with_the_data_that_was_kept() {
         assert!(home.root().join("agents/sessions/ses_kept/session.json").is_file(), "its sessions are where they were");
         assert!(!home.root().join("trash").exists(), "nothing was set aside");
         assert!(!home.run().join("off").exists() && !home.run().join(format!("{note}.json")).exists());
-        // (It's an installed Kuvo again: another install leaves it alone.)
-        assert_eq!(installed(&user)["result"], "refused");
+        // (It's an installed Kuvo again: another install only starts it.)
+        assert_eq!(installed(&user)["result"], "done");
+        assert!(!home.root().join("trash").exists());
     }
 }
 
-/// Quit Kuvo leaves it stopped, so opening the app (which runs the installer) starts it: with what it
-/// has, and not as a new one. One that isn't quit is left alone.
-#[test]
-fn opening_the_app_starts_a_kuvo_that_was_quit() {
+/// A Kuvo that's set up in a scratch account and doesn't run.
+fn set_up() -> (tempfile::TempDir, PathBuf, Home) {
     let scratch = tempfile::tempdir().unwrap();
     let user = scratch.path().canonicalize().unwrap();
     let user = kuvo_os::platform::windows_conventional_path(&user).unwrap_or(user);
-    let home = kuvo_store::home::Home::new(user.join(".kuvo-code")).unwrap();
+    let home = Home::new(user.join(".kuvo-code")).unwrap();
     #[cfg(windows)]
     kuvo_os::windows::private_home(home.root(), true).unwrap();
     #[cfg(unix)]
@@ -76,10 +96,29 @@ fn opening_the_app_starts_a_kuvo_that_was_quit() {
         fs::create_dir_all(home.root().join(file).parent().unwrap()).unwrap();
         fs::write(home.root().join(file), text).unwrap();
     }
-    assert_eq!(installed(&user)["result"], "refused", "it isn't quit");
+    (scratch, user, home)
+}
+
+/// What a resident that is `process` leaves for its clients.
+#[cfg(not(target_os = "macos"))]
+fn record(home: &Home, process: &ProcessIdentity) {
+    let record = json!({"formatVersion": 1, "pid": process.pid, "port": 1, "password": "secret", "kept": true, "startedAt": 1, "generation": "7a3cbb0e-6f0f-4a53-9d0b-0a4f0f9d4a01", "startIdentity": process.start_identity});
+    fs::write(home.run().join("serve.json"), record.to_string()).unwrap();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn this_process() -> ProcessIdentity {
+    ProcessIdentity::read(std::process::id()).unwrap().unwrap()
+}
+
+/// Quit Kuvo leaves it stopped, so opening the app (which runs the installer) starts it: with what it
+/// has, and not as a new one.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn opening_the_app_starts_a_kuvo_that_was_quit() {
+    let (_scratch, user, home) = set_up();
     // (What of it is still stopping is waited for.)
-    let stopping = kuvo_os::process::ProcessIdentity::read(std::process::id()).unwrap().unwrap();
-    fs::write(home.run().join("box.pid"), stopping.pid.to_string()).unwrap();
+    fs::write(home.run().join("box.pid"), std::process::id().to_string()).unwrap();
     fs::write(home.run().join("paused"), "").unwrap();
     let pid = home.run().join("box.pid");
     let paused = home.run().join("paused");
@@ -95,4 +134,129 @@ fn opening_the_app_starts_a_kuvo_that_was_quit() {
     assert_eq!(answer["verdict"], "machine", "{answer}");
     assert!(!home.run().join("paused").exists());
     assert!(home.root().join("agents/sessions/ses_kept/session.json").is_file() && !home.root().join("trash").exists());
+}
+
+/// One that stopped without anyone asking is started just so, also where its keeper is still there, or
+/// its last process number is another program's by now.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_kuvo_that_stopped_is_started_with_what_it_has() {
+    let (_scratch, user, home) = set_up();
+    let before = fs::read(home.root().join("agents/sessions/ses_kept/session.json")).unwrap();
+    let ended = ProcessIdentity { start_identity: "an earlier process".into(), ..this_process() };
+    for keeper in [None, Some(std::process::id())] {
+        record(&home, &ended);
+        if let Some(keeper) = keeper {
+            fs::write(home.run().join("box.pid"), keeper.to_string()).unwrap();
+        }
+        let began = std::time::Instant::now();
+        let answer = installed(&user);
+        assert_eq!((&answer["result"], &answer["verdict"]), (&json!("done"), &json!("machine")), "{answer}");
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "a keeper that's there isn't waited for to stop");
+    }
+    assert_eq!(fs::read(home.root().join("agents/sessions/ses_kept/session.json")).unwrap(), before);
+    assert!(!home.root().join("trash").exists() && !home.run().join("off").exists());
+}
+
+/// Never a second one: not beside one that runs, and not by two that ask at once.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_kuvo_that_runs_or_is_being_started_is_never_started_again() {
+    let (_scratch, user, home) = set_up();
+    record(&home, &this_process());
+    let answer = installed(&user);
+    assert_eq!(answer["result"], "refused", "{answer}");
+
+    fs::remove_file(home.run().join("serve.json")).unwrap();
+    fs::create_dir_all(home.updates()).unwrap();
+    let other = kuvo_store::locks::try_file_lock(&home.updates().join(".install-media.lock")).unwrap();
+    let answer = installed(&user);
+    assert_eq!((&answer["result"], &answer["verdict"]), (&json!("waits"), &json!("machine")), "{answer}");
+    drop(other);
+    assert_eq!(installed(&user)["result"], "done");
+}
+
+/// It says why it can't start, in words the app shows as they are.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_kuvo_that_cant_write_its_files_says_so_instead_of_starting() {
+    let (_scratch, user, home) = set_up();
+    // (A folder where it tries whether files can be written.)
+    fs::create_dir_all(home.run().join("keeper-room/in-the-way")).unwrap();
+    let answer = installed(&user);
+    assert_eq!(answer["result"], "failed", "{answer}");
+    assert_eq!(answer["message"], "Kuvo can’t write its files on this computer. Free up some space on its disk first.");
+    fs::remove_dir_all(home.run().join("keeper-room")).unwrap();
+    assert_eq!(installed(&user)["result"], "done");
+}
+
+/// Everything in `folder`, by its path.
+fn files_in(folder: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() { files_in(&path, found) } else { found.insert(path.clone(), fs::read(path).unwrap()); }
+    }
+}
+
+/// Whatever stops a start, the Kuvo that's set up here stays set up: it isn't marked off, nothing of it
+/// is changed or set aside, and what starts it with the computer stays. So the next try is a start too.
+#[test]
+fn a_start_that_fails_leaves_the_kuvo_that_is_set_up_as_it_is() {
+    let (_scratch, user, home) = set_up();
+    let switches: Vec<(&str, PathBuf)>;
+    #[cfg(windows)]
+    let task = {
+        // (A program that can't be run, and a sign-in task that's gone: making it again is part of the start.)
+        fs::write(home.bin().join(kuvo_keeper::windows::STARTER), "").unwrap();
+        fs::write(home.root().join(kuvo_keeper::SELECTOR), "versions/0.8.0-0123456789ab/bin").unwrap();
+        switches = vec![("KUVO_TEST_WINDOWS_TASK", "1".into())];
+        let task = kuvo_keeper::windows::StartupTask::for_home(home.root()).unwrap();
+        assert!(!task.registered().unwrap());
+        task
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tools = user.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        let tool = |name: &str, body: &str| {
+            fs::write(tools.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        if cfg!(target_os = "macos") {
+            fs::create_dir_all(home.root().join("box")).unwrap();
+            fs::write(home.root().join("box/kind"), "mac\n").unwrap();
+            let program = home.bin().join("Kuvo Helper.app/Contents/MacOS/Kuvo Helper");
+            fs::create_dir_all(program.parent().unwrap()).unwrap();
+            fs::write(&program, "").unwrap();
+            fs::create_dir_all(user.join("Fixture.app/Contents")).unwrap();
+            fs::write(user.join("Fixture.app/Contents/Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>run.kuvo.code.fixture</string></dict></plist>").unwrap();
+            tool("launchctl", "echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5");
+            tool("open", "exit 1");
+        } else {
+            fs::write(home.bin().join("kuvo-start"), "exit 1\n").unwrap();
+            tool("crontab", "cat >/dev/null");
+        }
+        switches = vec![("KUVO_TEST_UNINSTALL_TOOLS", tools)];
+    }
+    let mut before = BTreeMap::new();
+    files_in(home.root(), &mut before);
+    let switches: Vec<_> = switches.iter().map(|(name, value)| (*name, value.as_os_str())).collect();
+    let answers = [installed_with(&user, &switches), installed_with(&user, &switches)];
+    #[cfg(windows)]
+    {
+        let kept = task.registered();
+        task.remove().unwrap();
+        assert!(kept.unwrap(), "the sign-in task stays, and tries again each minute");
+    }
+    for answer in answers {
+        assert_eq!(answer["result"], "failed", "{answer}");
+        assert!(answer["message"].as_str().is_some_and(|message| !message.is_empty()), "{answer}");
+    }
+    let mut after = BTreeMap::new();
+    files_in(home.root(), &mut after);
+    for (file, bytes) in &before {
+        assert_eq!(after.get(file), Some(bytes), "{} was changed", file.display());
+    }
+    assert!(!home.run().join("off").exists() && !home.root().join("trash").exists());
 }

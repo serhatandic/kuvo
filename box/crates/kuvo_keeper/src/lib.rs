@@ -35,7 +35,7 @@ pub mod wsl_task;
 pub mod windows;
 
 pub use lease::rental_updater;
-pub use readiness::{note_serving, note_startup, resident_info, resident_info_diagnostic};
+pub use readiness::{note_serving, note_startup, resident_info, resident_info_diagnostic, resident_runs};
 pub use release::Release;
 pub use retirement::lease_running_release;
 pub use worker::{

@@ -1,5 +1,6 @@
 use std::{io, path::Path, time::Duration};
 
+use kuvo_os::process::ProcessIdentity;
 use kuvo_server::ServeRecord;
 use kuvo_store::{files, home::Home, starting};
 use serde_json::Value;
@@ -85,6 +86,25 @@ pub async fn resident_info_diagnostic(home: &Path, pid: u32) -> io::Result<Value
 pub(crate) fn resident(home: &Home) -> io::Result<Option<u32>> {
     let Some(record) = files::read(&home.run().join("serve.json"))? else { return Ok(None) };
     Ok(Some(serde_json::from_slice::<ServeRecord>(&record)?.pid))
+}
+
+/// Whether the resident recorded here runs: that very process, not another program given its number
+/// since. A record nobody can read names none.
+pub fn resident_runs(home: &Home) -> io::Result<bool> {
+    let Some(bytes) = files::read(&home.run().join("serve.json"))? else { return Ok(false) };
+    let Ok(record) = serde_json::from_slice::<ServeRecord>(&bytes) else { return Ok(false) };
+    let process = match ProcessIdentity::read(record.pid) {
+        Ok(Some(process)) if !kuvo_os::process::of_another_account(record.pid) => process,
+        Ok(_) => return Ok(false),
+        // (Windows: the system's own, or another account's.)
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    // (One from a release that didn't say when it started is known by what it was started as.)
+    match record.start_identity {
+        Some(started) => Ok(process.start_identity == started),
+        None => Ok(process.command_line()?.is_some_and(|line| line.names("serve"))),
+    }
 }
 
 /// Names the start of the resident that takes requests now. It's recorded, and its port is open, long

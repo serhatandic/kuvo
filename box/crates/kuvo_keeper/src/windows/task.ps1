@@ -99,6 +99,8 @@ try {
         'start' {
             if ($null -eq $task) { throw 'The Kuvo sign-in task is missing.' }
             try {
+                # One that was turned off refuses to run.
+                if (-not $task.Enabled) { $task.Enabled = $true }
                 [void]$task.Run($null)
             } catch {
                 switch ($_.Exception.HResult) {
