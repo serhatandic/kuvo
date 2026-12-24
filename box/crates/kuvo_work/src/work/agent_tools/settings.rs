@@ -201,9 +201,10 @@ impl Work {
     /// What was changed at once, with its line in the conversation.
     fn settings_done<'a>(&'a self, settings: &'a AgentSettings, caller: &'a Caller, computer: Option<Computer>, did: Did) -> Later<'a, Said> {
         Box::pin(async move {
-            let mut answer = said(did.told.clone());
             // (In a subagent's own conversation nobody reads it: its agent says so instead.)
-            let (Some(step), Some(asker), Some((proposals, _))) = (did.step, asker(Some(caller)), &self.proposing) else { return answer };
+            let unseen = did.told_unseen();
+            let (Some(step), Some(asker), Some((proposals, _))) = (did.step, asker(Some(caller)), &self.proposing) else { return said(unseen) };
+            let mut answer = said(did.told.clone());
             let step = step.at_once(computer, &caller.session);
             let payload = step.payload.clone();
             match proposals.done_at_once(asker, step) {

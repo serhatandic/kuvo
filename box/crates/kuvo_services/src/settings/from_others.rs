@@ -182,7 +182,7 @@ impl AgentSettings {
             }
             Some("undo") => {
                 let back: Back = serde_json::from_value(part("back")).map_err(|_| UNREADABLE.to_owned())?;
-                match self.put_back(&back).await {
+                match self.put_back(&back, true).await {
                     Ok(words) => Ok(json!({ "words": words })),
                     Err(refusal) => Err(pages::said(refusal, "It couldn't be put back.").await),
                 }
@@ -224,8 +224,14 @@ impl AgentSettings {
         let mut came = self.others().map_err(failed)?.ask(&there.computer.key, &there.asker, what).await.map_err(failed)?;
         if came.get("changed").is_some() {
             let name = there.computer.name.clone();
-            // (From here on the card is about what it is now.)
-            if let Ok(shown) = serde_json::from_value(came["changed"].take()) {
+            if let Ok(shown) = serde_json::from_value::<View>(came["changed"].take()) {
+                // (It can't be done as it is there now, which may pass: a page still being read, or
+                // work under way. The card stays as it was, to try again.)
+                if shown.verb.is_none() {
+                    let why = shown.stale.unwrap_or_else(|| "It can’t be done there now.".into());
+                    return Err(failed(format!("{name}: {why}")));
+                }
+                // (From here on the card is about what it is now.)
                 there.shown = shown;
                 answer.keep.payload(json!(there))?;
             }
@@ -239,7 +245,7 @@ impl AgentSettings {
     pub(super) async fn taken_back(&self, payload: &Value) -> Result<Done, Refusal> {
         let kept: Kept = serde_json::from_value(payload.clone()).map_err(|_| refused(StatusCode::NOT_FOUND, "This can't be undone any more."))?;
         let words = match &kept.computer {
-            None => self.put_back(&kept.back).await?,
+            None => self.put_back(&kept.back, false).await?,
             Some(computer) => {
                 let failed = |why: String| refused(StatusCode::CONFLICT, why);
                 let others = self.others().map_err(failed)?;

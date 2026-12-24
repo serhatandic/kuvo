@@ -60,6 +60,13 @@ pub struct Back {
     pub(super) set: Value,
 }
 
+impl Back {
+    /// Whether it's a change an agent makes without asking: only such a one has an Undo.
+    fn may(&self, seen: Seen, control: Option<&Value>) -> bool {
+        judged(seen, &self.row, self.action.as_deref(), control) == Mark::Does
+    }
+}
+
 /// A page, and whose agent reads it: one here, or one on another of the person's computers.
 #[derive(Clone, Copy)]
 pub(super) struct Seen {
@@ -701,7 +708,8 @@ impl AgentSettings {
     }
 
     /// Puts back what `done` changed, where it's still as that left it. The words of what it is now.
-    pub(super) async fn put_back(&self, back: &Back) -> Result<String, Refusal> {
+    /// `other`: for a line in a conversation on another computer. Only what an agent may do by itself.
+    pub(super) async fn put_back(&self, back: &Back, other: bool) -> Result<String, Refusal> {
         if back.section == app::PAGE {
             return self.put_app_back(back).await;
         }
@@ -714,6 +722,9 @@ impl AgentSettings {
             Some(id) => Some(find_action(row, id).ok_or_else(gone)?),
             None => None,
         };
+        if !back.may(Seen { section, other }, action) {
+            return Err(refused(StatusCode::FORBIDDEN, "Undo can’t change this one. Change it in Settings."));
+        }
         let mut body = json!({ "was": kit::revision(row, action) });
         let since = match action {
             None => {
@@ -739,6 +750,13 @@ impl AgentSettings {
 
 /// Said to an agent of what has its line in the conversation.
 pub(super) const SEES: &str = " The user sees that here, with Undo.";
+
+impl Did {
+    /// The same, for an agent in whose conversation the person sees no line of it.
+    pub fn told_unseen(&self) -> String {
+        self.told.replace(SEES, " The user doesn't see that by themselves: say in your result what you changed.")
+    }
+}
 
 fn short(words: &str) -> bool {
     words.chars().count() <= 60 && !words.contains('\n')
@@ -853,6 +871,19 @@ mod tests {
         assert_eq!(named(Section::Clock, "time-zone", "Time zone"), "General › Time zone");
         assert_eq!((named(Section::Browser, "search-engine", "Search engine"), named(Section::Browser, "offers", "Offer")), ("General › Search engine".into(), "Vault › Offer".into()));
         assert_eq!((drawn_on(Section::Storage), drawn_on(Section::Clock)), (String::new(), " (the user finds it in Settings › General)".into()));
+    }
+
+    #[test]
+    fn undo_puts_back_only_what_an_agent_changes_without_asking() {
+        let may = |section: Section, row: &str, other| Back { section: section.id().into(), row: row.into(), action: None, before: Value::Null, set: Value::Null }.may(Seen { section, other }, None);
+        assert!(may(Section::NewSessions, "branch-prefix", false) && may(Section::NewSessions, "branch-prefix", true));
+        assert!(!may(Section::Storage, "worktrees-folder", true) && !may(Section::Permissions, "start", true) && !may(Section::Computer, "other-computers", true));
+    }
+
+    #[test]
+    fn a_change_nobody_sees_a_line_of_is_for_its_agent_to_say() {
+        let did = Did { told: format!("It is now on.{SEES}"), step: None };
+        assert!(did.told_unseen().starts_with("It is now on. The user doesn't see that"));
     }
 
     fn marked(mark: impl Fn(Mark) -> bool) -> Vec<String> {

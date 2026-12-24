@@ -323,8 +323,11 @@ fn tree_rows(read: &Trees, measuring: bool, where_: &str) -> Vec<Value> {
     if !done.is_empty() {
         let back = if done.len() == 1 { "It comes back when you continue its session." } else { "Each comes back when you continue its session." };
         let line = if read.ready { format!("Merged, or not used for a day. {back}") } else { format!("Not used for a day. {back} Looking for merged ones…") };
+        // (A yes is to these ones: with others among them, the row is another.)
+        let mut ids: Vec<String> = done.iter().map(|tree| tree_id(&tree.path)).collect();
+        ids.sort_unstable();
         let mut row = json!({"id":"worktrees-done","title":format!("{} you’re done with", count(done.len(), "worktree")),"line":line,"kind":"actions",
-            "actions":[{"id":"put-away","title":"Put Away"}]});
+            "value":ids,"actions":[{"id":"put-away","title":"Put Away"}]});
         size(&mut row, total(done.iter().map(|tree| tree.bytes)), measuring);
         rows.push(row);
     } else if !read.ready {
@@ -566,6 +569,17 @@ mod tests {
         assert_eq!(row(&checking, "used"), row(&before, "used"));
         let folder = row(&checking, "worktrees-folder").unwrap();
         assert!(folder["busy"].is_string() && folder.get("can").is_none());
+    }
+
+    #[test]
+    fn a_yes_to_the_worktrees_done_with_is_to_those_ones() {
+        let mut facts = read();
+        let before = row(&page(&facts), "worktrees-done").unwrap()["value"].clone();
+        assert_eq!(before.as_array().unwrap().len(), 2);
+        // (Another in place of one: as many, and as large.)
+        facts.trees.as_mut().unwrap().as_mut().unwrap().trees[0] = tree("another", Some(3 * GB), Stands::Done);
+        let after = page(&facts);
+        assert_ne!(row(&after, "worktrees-done").unwrap()["value"], before);
     }
 
     #[test]

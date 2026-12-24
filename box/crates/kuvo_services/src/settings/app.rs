@@ -64,6 +64,8 @@ pub struct AppSettings(Arc<Inner>);
 
 struct Inner {
     state: Lock<State>,
+    /// Held from reading the app's settings to reading what a change made of them: one at a time.
+    turn: tokio::sync::Mutex<()>,
     said: watch::Sender<u64>,
     /// The computers whose app is open.
     places: watch::Receiver<Vec<Place>>,
@@ -89,7 +91,7 @@ enum Open {
 
 impl AppSettings {
     pub fn new(places: watch::Receiver<Vec<Place>>) -> Self {
-        Self(Arc::new(Inner { state: Lock::default(), said: watch::channel(0).0, places }))
+        Self(Arc::new(Inner { state: Lock::default(), turn: Default::default(), said: watch::channel(0).0, places }))
     }
 
     /// The computers whose app is open now, and which of them the person is at.
@@ -214,11 +216,12 @@ fn heading_of(page: &Value, id: &str) -> String {
     }).unwrap_or_else(|| id.to_owned())
 }
 
-/// What differs, the pick of light or dark last: picking a theme can turn the app to it.
-fn differs(before: &Value, after: &Value) -> Vec<(String, Value, Value)> {
+/// What a change of `row` made different, the pick of light or dark last: picking a theme can turn
+/// the app to it. Anything else that differs is somebody else's change.
+fn differs(before: &Value, after: &Value, row: &str) -> Vec<(String, Value, Value)> {
     let rows = |page: &Value| page["groups"].as_array().into_iter().flatten().flat_map(|group| group["rows"].as_array().into_iter().flatten()).cloned().collect::<Vec<_>>();
     let mut out: Vec<_> = rows(after).into_iter().filter_map(|now| {
-        let id = now["id"].as_str()?.to_owned();
+        let id = now["id"].as_str().filter(|id| *id == row || (*id == "theme" && row.starts_with("theme-")))?.to_owned();
         let was = find_row(before, &id)?;
         (was["value"] != now["value"]).then(|| (id, was["value"].clone(), now["value"].clone()))
     }).collect();
@@ -315,6 +318,7 @@ impl AgentSettings {
         let value = args.get("value").filter(|value| !value.is_null()).ok_or("Give the row's new value: these have no actions.")?;
         let was = text("was").ok_or("Send was, the revision settings_read gave with it.")?;
         let name = self.own_name().await?;
+        let _turn = self.app.0.turn.lock().await;
         let before = self.app_page(&name).await?;
         let row = find_row(&before, id).ok_or_else(|| format!("The app on {name} has no row {id} now. Read the page for its rows."))?;
         if row["revision"] != was {
@@ -327,7 +331,7 @@ impl AgentSettings {
         self.set_app(vec![(id.to_owned(), value.clone())]).await?;
         // (What it is now is what the app says, never what was asked for.)
         let after = self.app_page(&name).await?;
-        let changed = differs(&before, &after);
+        let changed = differs(&before, &after, id);
         let now = find_row(&after, id).filter(|_| changed.iter().any(|(each, ..)| each == id))
             .ok_or_else(|| format!("The app on {name} still has it as it was. Nothing was changed."))?;
         let title = heading_of(&after, id);
@@ -363,6 +367,7 @@ impl AgentSettings {
         let failed = |why: String| refused(StatusCode::CONFLICT, why);
         let pairs = |list: &Value| list.as_array().into_iter().flatten().filter_map(|each| Some((each[0].as_str()?.to_owned(), each[1].clone()))).collect::<Vec<_>>();
         let name = self.own_name().await.map_err(failed)?;
+        let _turn = self.app.0.turn.lock().await;
         let page = match self.app.open().await {
             Open::Page(_) => self.app_page(&name).await.map_err(failed)?,
             _ => return Err(failed(format!("Kuvo isn’t open on {name}, so this can’t be undone now. Open it there first."))),
@@ -424,8 +429,13 @@ mod tests {
 
     #[test]
     fn a_theme_that_turned_the_app_dark_is_put_back_with_light_or_dark_last() {
-        let changed = differs(&page("light", "dusk"), &page("dark", "ink"));
+        let changed = differs(&page("light", "dusk"), &page("dark", "ink"), "theme-dark");
         assert_eq!(changed, [("theme-dark".into(), json!("dusk"), json!("ink")), ("theme".into(), json!("light"), json!("dark"))]);
+    }
+
+    #[test]
+    fn what_changed_beside_it_is_not_its_own() {
+        assert_eq!(differs(&page("light", "dusk"), &page("dark", "ink"), "theme"), [("theme".into(), json!("light"), json!("dark"))]);
     }
 
     #[test]
