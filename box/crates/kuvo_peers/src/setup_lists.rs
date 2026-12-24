@@ -1799,6 +1799,26 @@ mod announced_tests {
         assert!(!told.contains(&"vault.system-key"));
     }
 
+    /// Releases up to 0.8.0-beta.60 read the first 300 names. What they look for is among them,
+    /// however many a computer serves: here everything Kuvo has a name for.
+    #[test]
+    fn a_release_that_reads_300_names_finds_what_it_looks_for_in_a_longer_list() {
+        let run = tempfile::tempdir().unwrap();
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), None).view;
+        view.served = include_str!("../../kuvo_protocol/FEATURES").lines().collect();
+        (view.work_calls, view.transfers, view.agent_moves) = (true, true, true);
+        (view.submission_recovery, view.conversation_search) = (true, true);
+        let told = view.features();
+        assert!(told.len() > 300, "{} names", told.len());
+        let read = &told[..300];
+        for name in ["typed.delivery", "typed.draft", "data.queued-device-authority", "data.owner-request", "vault", "wakes", "work-queue.main"] {
+            assert!(read.contains(&name), "{name} is past what it reads");
+        }
+        let first = include_str!("setup_lists/told_first.txt").lines().collect::<Vec<_>>();
+        assert!(first.len() <= 300, "{} names told first", first.len());
+        for name in told.iter().filter(|name| first.contains(name)) { assert!(read.contains(name), "{name} is past what it reads"); }
+    }
+
     fn other_computer() -> Roster {
         let other = crate::directory::Member {
             id: None, key: [7; 32], address: Some([8; 16]), name: "Other".into(),
