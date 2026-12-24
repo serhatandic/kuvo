@@ -40,6 +40,14 @@ A session's own mode menu changes how much that session asks, and nothing else.
 
 Under **Always the Same, in Every Session**, add a command, a file or a website and pick **Never ask**, **Always ask** or **Never allow**. That holds whatever a session is set to, in Full Access too, and for every coding agent that asks Kuvo first. Where one of yours doesn't, the row names it.
 
+## Ask an agent to change it
+
+In any chat, ask an agent: “Turn the sound off”, “Make the text larger”, “Use the dark theme” or “Free some space on Lab”, with the name of any of your computers. What's easy to put back is done at once, and a line in the chat says what changed, with **Undo**. Deleting, and anything that gives agents more to do by themselves, waits for you on a card.
+
+How the app looks, sounds and notifies belongs to each computer you use it on. An agent changes it where you are now. If you're at two computers, it asks which one. The app has to be open there.
+
+If the other computer is off, the agent tells you, and nothing is changed later without you. A card that's already open waits until the computer is back. The agent can't change **Permissions** on another computer, or whether that computer takes work from your others.
+
 ## Keyboard shortcuts
 
 | Shortcut | What it does |

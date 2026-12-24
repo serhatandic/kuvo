@@ -59,6 +59,16 @@ not as the authority for the library.
   (`Mark::Elsewhere`): `skill_add`, `skill_change`, `service_add` and `service_change`, which do what
   Marketplace's buttons do (`skills.md`, `marketplace-sign-in.md`). One without a mark asks. The box judges the mark in every permission mode,
   and no setting changes one. A new row that an agent may change by itself is the user's to decide.
+  What's done at once leaves a line with Undo in the chat, kept as a proposal already answered.
+  - *Another computer's* go through one peer call (`Tool::Settings`, `settings.by-agents`): that
+    computer reads its own pages, judges its own marks and makes the change, and the one with the
+    chat has the line or the card (`settings/from_others.rs`). The card keeps the page's revision, so
+    a yes to what has changed there since does nothing and shows it as it is now. Nothing is kept for
+    a computer that's away. Permissions, and whether a computer takes work, are never changed from another.
+  - *The app's own* (page `app`) are kept by the app on its device, so its box asks it: the open app
+    says them and makes what's wished of it (`settings/app.rs`, `gpui/kuvo/src/yours/agents.rs`). A row
+    the box doesn't list in `ROWS` isn't told to agents. Without a name, it's the app where the person
+    is; at two computers the agent gets both names and asks.
 - **Computers for agents:** `computers_read` says how each computer stands from the Computers page's own
   row (`kuvo/computers`), so it asks the others nothing; `move_session` moves a conversation to another
   one, always on a card the person answers, in every permission mode

@@ -32,7 +32,10 @@ of those here. All paths are in `gpui/kuvo/src`.
 6. **Shots**: a `settings-yours-<id>` screen in `kuvo/src/bin/shots.rs`
    (`../scripts/cargo-locked.sh run -p kuvo --features shots --bin shots -- settings-yours-<id>`),
    light and dark.
-7. **Changelog**: a line under Unreleased.
+7. **Agents**: a setting an agent may change too gets its row in `yours/agents.rs` (named as on the
+   page: a test compares them) and in `ROWS` of `box/crates/kuvo_services/src/settings/app.rs`, which
+   decides that it may. One that isn't there stays only the person's.
+8. **Changelog**: a line under Unreleased.
 
 
 ## Automatic session archiving

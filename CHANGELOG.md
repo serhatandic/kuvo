@@ -12,6 +12,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings › Sessions has what every session goes by, on all your computers: one text of instructions for every coding agent, what new sessions start with, and what happens while you work. Your subagents are a page behind it.
 - What you type in Settings and couldn’t be saved stays in its field, also when you leave the page and come back.
 - **Archive sessions nobody used** is one choice: never, or after 7, 14, 30 or 90 days, and sooner once their pull request is merged.
+- Ask an agent in any chat to change how the app looks, sounds and notifies: light or dark, themes, text size, what the sidebar shows, the key that sends. It's done at once where you are, with a line in the chat and **Undo**.
+- Agents can change the settings of your other computers too, and tidy up there: “Delete the old downloads on Lab”. Deleting still asks you first, on a card in the chat you're in.
+- When an agent changes several things after one request, their lines stand together in the chat.
 - Whether agents use the Work Queue is now in the Work Queue’s own ⋯ menu.
 - If the file with a computer’s settings is damaged, Settings says so once, in plain words, and opens the file for you.
 - Settings › General is one short page. Light or dark, themes, text size and what the sidebar shows are there now, with your time zone, the browser’s search engine and anonymous usage. Appearance, Keyboard and Privacy are no longer pages of their own.
