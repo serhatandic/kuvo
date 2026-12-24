@@ -997,6 +997,38 @@ impl StandIn {
         }
     }
 
+    /// #231 with a note by everyone who may write one: you, a bot here (answered by you and by a
+    /// session), a bot on a computer that's off, sessions of two coding agents (one with a very long
+    /// name), a session whose computer doesn't say its agent, a bot no list has a look for, one
+    /// that was deleted, and someone from outside.
+    pub fn work_item_notes_by_everyone(&self) {
+        let now = self.state().made.unwrap_or_default();
+        for (session, agent) in [("ses_signup", "claude-code"), ("ses_limits", "codex-cli")] {
+            self.set_facts(session, |facts| facts["agent"] = json!(agent));
+        }
+        self.change_bots(|bots| {
+            for bot in bots.elsewhere.iter_mut().filter(|bot| bot["id"] == "bot_wren") {
+                bot.as_object_mut().expect("a bot").remove("look");
+            }
+        });
+        let by = |session: &str, name: &str| json!({ "session": session, "name": name });
+        let note = |hours: f64, by: Value, text: &str| json!({ "at": now - hours * HOUR, "by": by, "text": text });
+        let reply = |hours: f64, by: Value, text: &str| json!({ "at": now - hours * HOUR, "by": by, "text": text, "replyTo": now - 8.0 * HOUR });
+        let long = "Fix the sign-up form wiping everything that was typed when the email is already taken, on every page that has the form, and check the password hint after it";
+        self.work_item_fixture("wqi_231", json!({ "noteSequence": 0, "notes": [
+            note(9., json!({ "user": true }), "The error copy should match the new tone guide."),
+            note(8., by("ses_mira", "Mira"), "The email field keeps its value now. The browser clears the password field on purpose, so it says why under it."),
+            reply(7.5, json!({ "user": true }), "Good. Does the plan they picked stay too?"),
+            reply(7., by("ses_limits", "Rate limits per API key"), "It does: the form sends it with the rest."),
+            note(6., by("ses_scout", "Scout"), "Checks are green on the release branch."),
+            note(5., by("ses_signup", long), "`signup.test.ts` covers the taken email."),
+            note(4., by("ses_dark", "Dark mode for the settings page"), "The hint reads well in the dark too."),
+            note(3., by("ses_wren", "Wren"), "Tonight’s build has it."),
+            note(2., by("ses_gone", "Rook"), "Left the old form’s styles for later."),
+            note(1., json!({ "source": "github", "name": "octocat" }), "Thanks, this was driving me mad."),
+        ] }), None);
+    }
+
     pub fn work_queue_mention_fixture(&self, text: &str, reply: Value) {
         self.state().queue.mention_fixture(text, reply);
     }

@@ -2218,6 +2218,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Agents on Claude Code now read everything Kuvo tells them at the start. It had grown too long, so the end was cut off: never to ask for a password in the chat, and how to use the Vault.
 - Turning off **Share anonymous usage** now deletes what was waiting to be sent. Before, the last few minutes were still sent first. Only the fact that you turned it off is sent.
 - Kuvo Light is calmer: a soft off-white with a breath of warmth instead of white and blue-grey, a sidebar that sits closer to the page, a lighter selected row, and a clear amber for what waits on you.
+- On a Work Queue item’s page, a note shows who wrote it: a bot’s face or a session’s agent logo stands before the name, and the sessions working on the item have theirs too. An item for a bot on another of your computers shows that bot’s face instead of a letter.
 
 ## 0.7.2
 

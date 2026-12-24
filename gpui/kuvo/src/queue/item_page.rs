@@ -24,7 +24,7 @@ use kuvo_ui::{
     TextField, TextFieldEvent,
 };
 
-use super::marks::{label_chip, status_mark};
+use super::marks::{SessionOf, label_chip, session_of_mark, status_mark};
 use super::{Act, QueueView, Shown, Target, attachments, picker::Field};
 use crate::areas::Reading;
 use crate::dots::Dot;
@@ -42,6 +42,9 @@ pub(super) fn bind_keys(cx: &mut gpui::App) {
 
 /// Wider than this, the page's properties are a column beside it; narrower, under its description.
 pub(super) const TWO_COLUMNS: f32 = 700.;
+
+/// The face beside a note's name: the list's, for who an item is for.
+const NOTE_FACE: gpui::Pixels = px(18.);
 
 /// Where both columns start under the page's buttons: its title's first line and "Properties" level.
 const COLUMNS_TOP: gpui::Pixels = space::S2;
@@ -1412,6 +1415,12 @@ impl QueueView {
         let c = cx.theme().colors.clone();
         let editable = self.notes_editable();
         let said = |this: &mut QueueView, key: String, note: &Note, cx: &mut Context<QueueView>| {
+            // (Yours has no mark, as your messages in a chat have none: a face says a bot or a session wrote it.)
+            let face = (!note.by.user).then(|| {
+                let of = note.by.session.as_deref().and_then(|session| this.session_of(session, cx));
+                session_of_mark(&key, of.as_ref(), &who(&note.by), NOTE_FACE, cx)
+            });
+            let name = format!("{key}-name");
             let editing = this.page.note_editing.as_ref().filter(|(id, _)| note.id == *id).map(|(_, composer)| composer.clone());
             let body = match editing.clone() {
                 Some(composer) => this.note_editor(composer, cx),
@@ -1439,8 +1448,11 @@ impl QueueView {
                 .px(space::S4)
                 .py(space::S3)
                 .child(div().flex().items_center().gap(space::S2).min_h(px(24.))
-                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(who(&note.by)))
-                    .child(div().flex_1().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note.at_words.clone().unwrap_or_default()))
+                    .child(div().min_w_0().flex().items_center().gap(space::S1_5)
+                        .children(face)
+                        .child(div().debug_selector(move || name).min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(who(&note.by))))
+                    .child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note.at_words.clone().unwrap_or_default()))
+                    .child(div().flex_1())
                     .children(actions.map(|(_, actions)| actions)))
                 .child(body);
             #[cfg(feature = "shots")]
@@ -1568,10 +1580,15 @@ impl QueueView {
         let related = self.related(cx);
         let sessions: Vec<_> = item.sessions.iter().map(|session| {
             let id = session.session.clone();
-            let mark: AnyElement = if session.working { Dot::AtWork.mark(format!("session-working-{id}"), None, cx) } else { Icon::new(IconName::Message).color(c.icon).into_any_element() };
             let title = Some(session.title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "New Session".into());
             let selector = format!("item-session-{id}");
-            let row = NavRow::new(SharedString::from(selector.clone()), title).leading(mark)
+            // (Whose it is where a session's row has its agent, and at its end that it's at work.)
+            let of = self.session_of(&id, cx).unwrap_or(SessionOf::Agent(None));
+            let mut row = NavRow::new(SharedString::from(selector.clone()), title.clone()).leading(session_of_mark(&selector, Some(&of), &title, crate::dots::SLOT, cx));
+            if session.working {
+                row = row.trailing(Dot::AtWork.mark(format!("session-working-{id}"), None, cx));
+            }
+            let row = row
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Act::Session(id.clone()), cx)));
             div().debug_selector(move || selector).w_full().min_w_0().child(row).into_any_element()
         }).collect();

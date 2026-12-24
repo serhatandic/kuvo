@@ -1681,6 +1681,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "remove993-composer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "remove993-composer-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(chip5533_picker) },
     Screen { slug: "wake5532-replies", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(wake5532_replies) },
+    // Who wrote each note: a bot's face, a session's logo, your own with none; and a bot of another
+    // computer an item is for.
+    Screen { slug: "queue-note-faces", width: 1280., height: 1800., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item_activity) },
+    Screen { slug: "queue-note-faces-narrow", width: 760., height: 2250., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item_activity) },
+    Screen { slug: "queue-note-faces-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item_activity) },
+    Screen { slug: "queue-note-faces-editing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue5261_note_editing) },
+    Screen { slug: "queue-note-faces-side", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item) },
+    Screen { slug: "queue-item-for-a-bot-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item_for_wren) },
     Screen { slug: "queue5261-note-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item_activity) },
     Screen { slug: "queue5261-note-editing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue5261_note_editing) },
     Screen { slug: "queue5261-note-delete", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue5261_note_delete) },
@@ -3540,6 +3548,10 @@ fn queue_item_labels(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
 /// One on a computer that's away, as it last told it.
 fn queue_item_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Queue, "item:wqi_242", window, cx);
+}
+/// An item for a bot on another of your computers.
+fn queue_item_for_wren(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Queue, "item:wqi_236", window, cx);
 }
 /// An issue GitHub closed.
 fn queue_item_done(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -6902,6 +6914,7 @@ fn main() -> anyhow::Result<()> {
             "tooltip-bot-mark" => stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. })),
             _ if screen.slug.starts_with("queue-sub-items-") => stand_in.work_item_fixture("wqi_231", serde_json::json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }, { "item": "wqi_237", "kind": "parent-of" }] }), None),
             "queue-item-long-title" => stand_in.work_item_fixture("wqi_231", serde_json::json!({ "title": "Keep what was typed when the sign-up email is taken, and say which field to change, without clearing the password or the plan that was picked" }), None),
+            _ if screen.slug.starts_with("queue-note-faces") => stand_in.work_item_notes_by_everyone(),
             "queue-item-related" => {
                 stand_in.work_item_fixture("wqi_244", serde_json::json!({ "title": "Switching to Rust stops a computer for a whole-home copy, and the Mini was down for sixteen minutes" }), None);
                 stand_in.work_item_fixture("wqi_234", serde_json::json!({ "relations": [
@@ -9545,7 +9558,7 @@ fn main() -> anyhow::Result<()> {
                 "work-item-hover" => Some((ShotHoverTarget::Reference(840), 320)),
                 "reply-items-hover" => Some((ShotHoverTarget::Reference(954), 320)),
                 "queue-item-status-tooltip" => Some((ShotHoverTarget::ItemStatus, 520)),
-                "queue5261-note-hover" => Some((ShotHoverTarget::Note(2), 320)),
+                "queue5261-note-hover" | "queue-note-faces-hover" => Some((ShotHoverTarget::Note(2), 320)),
                 _ => None,
             };
             if let Some((target, delay_ms)) = hover {

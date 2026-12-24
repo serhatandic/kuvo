@@ -259,6 +259,15 @@ impl<'a> Nests<'a> {
     }
 }
 
+/// What the app's own lists say of whom an item names (the workspace's, handed in): nothing is asked
+/// of a computer for a face.
+pub(crate) struct Known {
+    /// Whose a session is (none: in none of the lists).
+    pub session: std::rc::Rc<dyn Fn(&str, &App) -> Option<marks::SessionOf>>,
+    /// A bot's look, by its id, on whichever computer it lives.
+    pub look: std::rc::Rc<dyn Fn(&str, &App) -> Option<kuvo_box::areas::Look>>,
+}
+
 /// The Work Queue area's main view.
 pub struct QueueView {
     client: BoxClient,
@@ -364,6 +373,7 @@ pub struct QueueView {
     wants_focus: Option<FocusHandle>,
     sheet_focus: FocusHandle,
     this_box: String,
+    known: Option<Known>,
     /// The clock an open item's next read is timed by (tests); the app's own otherwise. Ages are
     /// drawn in the box's words, never counted from it.
     now: Option<f64>,
@@ -495,6 +505,7 @@ impl QueueView {
             wants_focus: None,
             sheet_focus: cx.focus_handle(),
             this_box: crate::launch::HERE.into(),
+            known: None,
             now: None,
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(600.)),
@@ -506,6 +517,19 @@ impl QueueView {
         let sized = kuvo_ui::theme::remeasure_on_text_size(&view.list, cx);
         view._subscriptions.push(sized);
         view
+    }
+
+    pub(crate) fn set_known(&mut self, known: Known) {
+        self.known = Some(known);
+    }
+
+    fn session_of(&self, session: &str, cx: &App) -> Option<marks::SessionOf> {
+        self.known.as_ref().and_then(|known| (known.session)(session, cx))
+    }
+
+    /// The look of a bot the box asked gave none for: one on another of your computers.
+    fn bot_look(&self, id: &str, cx: &App) -> Option<kuvo_box::areas::Look> {
+        self.known.as_ref().and_then(|known| (known.look)(id, cx))
     }
 
     pub fn shown(&self) -> &Shown {

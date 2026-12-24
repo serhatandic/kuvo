@@ -873,6 +873,7 @@ impl Workspace {
             _landing: subscription,
             _areas: area_subscriptions,
         };
+        workspace.wire_queue(cx);
         if live {
             let connecting = client.clone();
             let task = cx.background_executor().spawn(async move { connecting.connect() });

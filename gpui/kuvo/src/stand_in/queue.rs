@@ -214,8 +214,8 @@ impl Queue {
             item["body"] = json!("When the email is already taken, the form comes back **empty**. People retype everything, or leave.\n\n## What it should do\n\n- Keep every field as it was typed\n- Say what's wrong under the email field, in the new tone\n- Put the keyboard back in that field\n\n## How to check\n\nSign up twice with the same address:\n\n```sh\nnpm run test -- signup\n```\n\nThe copy is in the [tone guide](https://example.com/tone-guide).");
             item["notes"] = json!([
                 { "at": now - 5.0 * HOUR, "by": { "user": true }, "text": "The design review is on Thursday: the error copy should match the new tone guide." },
-                { "at": now - 2.0 * HOUR, "by": { "session": "ses_signup", "name": "Mira" }, "text": "The email field keeps its value now. The password field is cleared by the browser on purpose; I kept that and say so under it." },
-                { "at": now - 25.0 * MINUTE, "by": { "session": "ses_signup", "name": "Mira" }, "text": "`signup.test.ts` covers the taken email. Writing the one for the password field." },
+                { "at": now - 2.0 * HOUR, "by": { "session": "ses_mira", "name": "Mira" }, "text": "The email field keeps its value now. The password field is cleared by the browser on purpose; I kept that and say so under it." },
+                { "at": now - 25.0 * MINUTE, "by": { "session": "ses_signup", "name": "Fix the sign-up form wiping on a taken email" }, "text": "`signup.test.ts` covers the taken email. Writing the one for the password field." },
             ]);
             item["files"] = json!([
                 { "name": "before.png", "size": 184_320, "type": "image/png", "at": now - 5.0 * HOUR },
