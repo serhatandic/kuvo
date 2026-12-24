@@ -68,11 +68,10 @@ pub(crate) const SOURCES: &[Source] = &[
     },
     Source {
         service: "cursor",
-        title: "Cursor",
+        title: "Grok Build",
         skills: &[skill("component-tests"), skill("tailwind-migration")],
         blocked: &[Blocked { name: "linked-notes", state: "linked" }],
     },
-    Source { service: "grok", title: "Grok", skills: &[], blocked: &[] },
     Source { service: "antigravity", title: "Antigravity", skills: &[skill("android-build")], blocked: &[] },
     Source { service: "opencode", title: "OpenCode", skills: &[skill("logs"), skill("triage-issue")], blocked: &[] },
 ];

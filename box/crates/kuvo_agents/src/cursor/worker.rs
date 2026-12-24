@@ -68,7 +68,7 @@ async function answer(method, params) {
   }
   if (method === "send") {
     const agent = agents.get(params.agent)
-    if (!agent) throw new Error("Cursor's agent isn't here anymore.")
+    if (!agent) throw new Error("Grok Build's agent isn't here anymore.")
     const run = await agent.send(params.message, {
       ...params.options,
       onDelta: async ({ update }) => { try { send({ method: "delta", params: { run: params.run, update } }) } catch (e) { console.error(plain(e).message) } },
@@ -131,8 +131,8 @@ async function answer(method, params) {
         },
       })
       const result = await run.wait()
-      if (result?.status === "cancelled") throw new Error("Cursor cancelled the answer.")
-      if (result?.status === "error") throw Object.assign(new Error(result.error?.message ?? "Cursor couldn't answer."), { code: result.error?.code })
+      if (result?.status === "cancelled") throw new Error("Grok Build cancelled the answer.")
+      if (result?.status === "error") throw Object.assign(new Error(result.error?.message ?? "Grok Build couldn't answer."), { code: result.error?.code })
       return { text: text || (typeof result?.result === "string" ? result.result : "") }
     } finally {
       agent.close?.()
@@ -144,7 +144,7 @@ async function answer(method, params) {
     sdk.Cursor.auth.login({ openBrowser: false, store: pending, signal: abort.signal, apiKeyName: "Kuvo Code", onLoginUrl: (url) => send({ method: "login_url", params: { url } }) })
       .then(async () => {
         const credentials = await pending.load()
-        if (!credentials) throw new Error("Cursor didn't hand over the sign-in.")
+        if (!credentials) throw new Error("Grok Build didn't hand over the sign-in.")
         let userEmail = null, models = null
         if (credentials.apiKey) {
           try { ({ userEmail, models } = await inspect(credentials.apiKey)) } catch {}
@@ -192,7 +192,7 @@ impl SidecarError {
             message: d["message"]
                 .as_str()
                 .or_else(|| error["message"].as_str())
-                .unwrap_or("Cursor stopped with an error.")
+                .unwrap_or("Grok Build stopped with an error.")
                 .to_owned(),
             code: d["code"]
                 .as_str()
@@ -262,7 +262,7 @@ fn spawn_sidecar(bun: PathBuf, runtime_dir: PathBuf, env: Environment) -> io::Re
     let executable = which(bun.as_os_str(), &env, &[]).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            format!("Cursor's runtime wasn't found at {}.", bun.display()),
+            format!("Grok Build's runtime wasn't found at {}.", bun.display()),
         )
     })?;
     let mut spawn = Spawn::new(bun, env);
@@ -347,12 +347,12 @@ pub(crate) async fn call_stoppable(
             )),
             Ok(None) => Err(io::Error::other(stderr_tail(
                 &err_text,
-                "Cursor stopped before answering.",
+                "Grok Build stopped before answering.",
             ))),
             Err(_) if stop.is_cancelled() => Err(crate::generate::stopped()),
             Err(_) => Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "Cursor didn't answer in time.",
+                "Grok Build didn't answer in time.",
             )),
         }
     })
@@ -435,7 +435,7 @@ pub(crate) async fn start_login(
     let status = Arc::new(Plain::new(Status::Pending {
         page: Page {
             url: String::new(),
-            instructions: "Finish signing in to Cursor in your browser. Cursor makes an API key for Kuvo Code, kept on the computer running Cursor.".into(),
+            instructions: "Finish signing in to Grok Build in your browser. It makes an API key for Kuvo Code, kept on the computer it runs on.".into(),
             mode: Mode::Auto, accepts_code: false, user_code: None,
         },
     }));
@@ -494,7 +494,7 @@ pub(crate) async fn start_login(
                         }
                     } else {
                         Status::Failed {
-                            message: "Cursor sign-in stopped before completing.".into(),
+                            message: "Grok Build sign-in stopped before completing.".into(),
                         }
                     });
                     break;
@@ -503,7 +503,7 @@ pub(crate) async fn start_login(
             }
         }
         let final_status = outcome.unwrap_or_else(|| {
-            let m = "Cursor sign-in stopped before completing.".to_owned();
+            let m = "Grok Build sign-in stopped before completing.".to_owned();
             if let Some(tx) = url_tx.take() {
                 let _ = tx.send(Err(m.clone()));
             }

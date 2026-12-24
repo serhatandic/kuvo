@@ -50,7 +50,6 @@ fn accounts(home: &Path) {
         json!([
             {"kind":"claude","id":"fixture","folder":"claude/home"},
             {"kind":"codex","id":"fixture","folder":"codex/accounts/fixture"},
-            {"kind":"grok","id":"fixture","folder":"grok/accounts/fixture"},
             {"kind":"antigravity","id":"fixture","folder":"antigravity/accounts/fixture"}
         ])
         .to_string(),
@@ -428,20 +427,12 @@ fn deleting_a_session_removes_the_threads_it_had_before_a_fresh_start() {
 }
 
 #[test]
-fn deleting_grok_and_antigravity_conversations_leaves_other_conversations_in_the_same_home() {
+fn deleting_an_antigravity_conversation_leaves_other_conversations_in_the_same_home() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let workspace = home.join("project");
     fs::create_dir_all(&workspace).unwrap();
     accounts(&home);
-    seed(
-        &home,
-        "ses_grok",
-        &workspace,
-        "grok-cli@fixture",
-        json!({"acpSession": CLAUDE}),
-        None,
-    );
     seed(
         &home,
         "ses_antigravity",
@@ -450,10 +441,6 @@ fn deleting_grok_and_antigravity_conversations_leaves_other_conversations_in_the
         json!({"acpSession": CODEX}),
         None,
     );
-    let grok = home.join("agents/grok/accounts/fixture/sessions/workspace");
-    let updates = |id| grok.join(id).join("updates.jsonl");
-    put(&updates(CLAUDE), "{}");
-    put(&updates(OTHER), "{}");
     let agy = home.join("agents/antigravity/accounts/fixture/profile/antigravity-acp");
     let agy_files = |id| {
         vec![
@@ -470,10 +457,6 @@ fn deleting_grok_and_antigravity_conversations_leaves_other_conversations_in_the
         }
     }
     let running = BoxProcess::start(&home);
-    running.delete("kuvo/sessions/ses_grok");
-    assert!(!home.join("agents/sessions/ses_grok").exists());
-    assert!(!grok.join(CLAUDE).exists());
-    assert!(updates(OTHER).exists());
     running.delete("kuvo/sessions/ses_antigravity");
     assert!(!home.join("agents/sessions/ses_antigravity").exists());
     for file in agy_files(CODEX) {

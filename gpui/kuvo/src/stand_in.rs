@@ -243,6 +243,8 @@ struct State {
     no_stars: bool,
     /// Codex is signed in: its models, with their speeds, are offered too.
     codex: bool,
+    /// Grok Build is signed in: its models are offered too.
+    grok_build: bool,
     /// Antigravity's models are offered, each named with its agent.
     antigravity: bool,
     /// A model with a long name is offered too (a tight composer's chip).
@@ -755,11 +757,11 @@ impl StandIn {
                 Scenario::Crowded => {}
                 Scenario::Running => state.settings.all_well(),
                 Scenario::Mixed => state.settings.agents_stand(&["claude-code", "codex-cli"], &["cursor"]),
-                Scenario::AllReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent"], &[]),
+                Scenario::AllReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "opencode-agent"], &[]),
                 Scenario::FourReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor"], &[]),
                 Scenario::EightReady => {
                     state.settings.more_coding_agents(&[("qwen-code", "Qwen Code"), ("amp-cli", "Amp")]);
-                    state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent", "qwen-code", "amp-cli"], &[]);
+                    state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "opencode-agent", "qwen-code", "amp-cli"], &[]);
                 }
             }
         }
@@ -3030,6 +3032,11 @@ impl StandIn {
         self.state().codex = true;
     }
 
+    /// Grok Build's models are offered from now on (`cursor`, its id since it was called Cursor).
+    pub fn offers_grok_build(&self) {
+        self.state().grok_build = true;
+    }
+
     /// Antigravity's models are offered from now on (`antigravity`), each named with its agent, as
     /// it names them.
     pub fn offers_antigravity(&self) {
@@ -4565,6 +4572,12 @@ fn codex_models() -> Vec<(Value, Vec<&'static str>)> {
         .collect()
 }
 
+/// Grok Build's models, as its SDK lists them (made up).
+fn grok_build_models() -> Vec<(Value, Vec<&'static str>)> {
+    let names = [("composer-2.5", "Composer 2.5"), ("grok-5", "Grok 5"), ("grok-5-fast", "Grok 5 Fast")];
+    names.iter().map(|(id, name)| (json!({ "providerID": "cursor", "id": id, "name": name }), vec!["low", "medium", "high"])).collect()
+}
+
 /// The coding agents' models, as their bridge lists them.
 fn agents_models() -> Vec<(Value, Vec<&'static str>)> {
     vec![(json!({ "providerID": "claude-code", "id": "opus", "name": "Claude Code · Opus", "aliases": ["default"] }), vec!["low", "medium", "high"])]
@@ -5530,6 +5543,9 @@ impl StandIn {
                 if state.codex && !state.agents_unknown {
                     listed.extend(codex_models().into_iter().map(|model| with("agents", model)));
                 }
+                if state.grok_build && !state.agents_unknown {
+                    listed.extend(grok_build_models().into_iter().map(|model| with("agents", model)));
+                }
                 if state.antigravity && !state.agents_unknown {
                     listed.extend([("gemini-3-pro", "Gemini 3 Pro"), ("gemini-3-flash", "Gemini 3 Flash"), ("claude-opus-5-5", "Claude Opus 5.5"), ("claude-sonnet-5-5", "Claude Sonnet 5.5")]
                         .map(|(id, name)| with("agents", (json!({ "providerID": "antigravity", "id": id, "name": format!("{name} (Antigravity)") }), vec!["low", "high"]))));
@@ -5565,6 +5581,9 @@ impl StandIn {
                             codex["speed"] = speed.clone();
                         }
                         providers.push(codex);
+                    }
+                    if state.grok_build {
+                        providers.push(json!({ "id": "cursor", "name": "Grok Build" }));
                     }
                     if state.antigravity {
                         providers.push(json!({ "id": "antigravity", "name": "Antigravity" }));

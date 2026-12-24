@@ -1,5 +1,5 @@
 // The resident resolves a starter's root and admits only the named project's linked worktree. The
-// conversations it starts, and the ones that start them, are a coding agent's (the scripted Grok,
+// conversations it starts, and the ones that start them, are a coding agent's (the scripted Antigravity,
 // `acp.mjs`).
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -10,9 +10,9 @@ import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
 const headers = { "x-kuvo-from": "app" };
-const model = { providerID: "grok-cli", id: "acp-test" };
+const model = { providerID: "antigravity", id: "acp-test" };
 
-/** A computer whose conversations run on its Grok, and what it reads of them. */
+/** A computer whose conversations run on its Antigravity, and what it reads of them. */
 async function computerFor(t, name) {
   const { computer } = await bench(t, { agents: true });
   const here = await computer(name);

@@ -200,8 +200,17 @@ impl OpenAsks {
 impl GroupChat {
     /// The person's answer, from wherever they gave it. Settled meanwhile: there's nothing to answer.
     pub(super) fn answer(&mut self, host: &dyn Host, ask: &str, yes: bool, text: Option<String>) -> Reply<Option<u64>> {
-        let (id, question) = match waiting(self).iter().find(|w| w.id() == ask).ok_or_else(settled)? {
-            Waits::Question(r, n) => (r.result.id.clone(), Some((*n, r.result.open[*n].question.clone()))),
+        let open = waiting(self);
+        // The person handed it out in the version before, and it only arrives now: a chat that
+        // version closed shows no card for its work, but this is their answer to it.
+        let earlier = || {
+            let r = self.recorded(split_of(ask)?)?;
+            let untouched = self.rest.as_ref().is_some_and(|rest| rest.reason == RestReason::Earlier)
+                && r.tasks.iter().all(|t| t.status == TaskStatus::Proposed);
+            (yes && untouched).then_some(Waits::Work(r))
+        };
+        let (id, question) = match open.into_iter().find(|w| w.id() == ask).or_else(earlier).ok_or_else(settled)? {
+            Waits::Question(r, n) => (r.result.id.clone(), Some((n, r.result.open[n].question.clone()))),
             Waits::Work(r) => (r.result.id.clone(), None),
         };
         let at = self.updated_at;

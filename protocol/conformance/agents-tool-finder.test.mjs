@@ -237,7 +237,7 @@ test("Cursor: a tool that isn't listed is found and run through call_tool", { ti
 });
 
 test("Antigravity: a tool that isn't listed is found and run through call_tool, as agy calls a tool", { timeout: 120000 }, async t => {
-  const acp = await scriptedAcp({ names: ["agy"], grok: false });
+  const acp = await scriptedAcp();
   t.after(() => acp.close());
   const id = "ses_finder";
   acp.seed(id, providers.agy, { directory: acp.home, ...allowed });
@@ -397,9 +397,9 @@ test("Claude Code in Ask First weighs an indirect tool by its own name", { timeo
   await checkWeighedTools(box, tools);
 });
 
-for (const agent of ["agy", "grok"]) {
+for (const agent of ["agy"]) {
   test(`${agent} in Ask First weighs an indirect tool by its own name`, { timeout: 150000 }, async t => {
-    const acp = await scriptedAcp({ names: [agent], grok: agent === "grok" });
+    const acp = await scriptedAcp();
     t.after(() => acp.close());
     const id = "ses_finder";
     acp.seed(id, providers[agent], { directory: acp.home, permissions: rules });

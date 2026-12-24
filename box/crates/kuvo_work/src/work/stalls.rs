@@ -1049,7 +1049,6 @@ impl Stalls {
                 let has_work = parents.contains(session) || busy_work.get(session).is_some_and(|work| {
                     !work.subagents.is_empty()
                         || !work.tasks.is_empty()
-                        || !work.processes.is_empty()
                         || !work.commands.is_empty()
                 });
                 // (Waiting on something is no silence: its quiet counts from when that ends.)
@@ -1666,7 +1665,7 @@ mod tests {
         assert_eq!(alone_for(&mixed), None);
         let background = json!({"session": "ses_a", "backgroundSessions": {"ses_b": {}}});
         assert_eq!(alone_for(&background), None);
-        let acp = json!({"kind": "grok", "turns": {}, "sessions": {}});
+        let acp = json!({"kind": "antigravity", "turns": {}, "sessions": {}});
         assert_eq!(alone_for(&acp), None);
         assert_eq!(alone_for(&json!({"session": "ses_a", "turns": {}})), Some("ses_a".into()));
     }

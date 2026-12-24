@@ -20,12 +20,12 @@ const BOTS: [Bot; 6] = [
     Bot { id: "bot_scribe", name: "Scribe", color: "violet", shape: "bloom" },
 ];
 
-const PROVIDERS: [(&str, &str); 4] = [("claude", "Claude Code"), ("codex", "Codex"), ("cursor", "Cursor"), ("grok", "Grok")];
+const PROVIDERS: [(&str, &str); 3] = [("claude", "Claude Code"), ("codex", "Codex"), ("cursor", "Grok Build")];
 // Key, name, provider.
 const MODELS: [(&str, &str, &str); 8] = [
     ("opus-5.5", "Opus 5.5", "claude"), ("gpt-5.5", "GPT-5.5", "codex"), ("sonnet-5", "Sonnet 5", "claude"),
     ("gpt-5.5-codex", "GPT-5.5 Codex", "codex"), ("haiku-4.5", "Haiku 4.5", "claude"), ("composer-2", "Composer 2", "cursor"),
-    ("grok-4.4", "Grok 4.4", "grok"), ("gpt-5.5-mini", "GPT-5.5 Mini", "codex"),
+    ("grok-4.4", "Grok 4.4", "cursor"), ("gpt-5.5-mini", "GPT-5.5 Mini", "codex"),
 ];
 const COMPUTERS: [(&str, &str); 4] = [("key_stand_in", "Stand-in Mac"), ("key_studio", "Mac Studio"), ("key_devbox", "devbox"), ("key_mini", "Build Mini")];
 
@@ -74,7 +74,7 @@ const FULL: &[Session] = sessions![
     ("ses_s03", "Vault permission check", Some(1), false, 3, 0, 2, 1, 19, 3, 24.40, 6.8, 0.88, None),
     ("ses_s04", "Rate limiter load tests", Some(1), false, 4, 1, 3, 2, 14, 2, 22.10, 6.2, 0.77, None),
     ("ses_s05", "Device key revoke", Some(1), false, 1, 0, 2, 0, 11, 2, 17.80, 4.9, 0.89, None),
-    ("ses_s06", "OAuth token expiry", Some(1), false, 2, 3, 6, 2, 7, 2, 15.60, 4.3, 0.74, None),
+    ("ses_s06", "OAuth token expiry", Some(1), false, 2, 2, 6, 2, 7, 2, 15.60, 4.3, 0.74, None),
     ("ses_s07", "Dependency CVE sweep", Some(1), false, 3, 0, 4, 3, 4, 2, 11.40, 4.6, 0.91, None),
     ("ses_s08", "Keychain lock retry", Some(1), false, 1, 1, 7, 0, 2, 2, 8.90, 3.2, 0.84, None),
     ("ses_scout", "Scout", Some(2), true, 0, 1, 7, 0, 28, 25, 8.60, 3.9, 0.90, None),
@@ -82,7 +82,7 @@ const FULL: &[Session] = sessions![
     ("ses_c02", "Pricing catalog diff", Some(2), false, 2, 2, 5, 0, 20, 2, 21.70, 6.1, 0.78, None),
     ("ses_c03", "Model alias cleanup", Some(2), false, 2, 1, 3, 1, 16, 2, 18.90, 5.3, 0.83, None),
     ("ses_c04", "Window focus trace", Some(2), false, 1, 0, 2, 0, 13, 2, 16.20, 4.4, 0.87, None),
-    ("ses_c05", "Wake timer drift", Some(2), false, 2, 3, 6, 2, 9, 2, 13.80, 3.7, 0.72, None),
+    ("ses_c05", "Wake timer drift", Some(2), false, 2, 2, 6, 2, 9, 2, 13.80, 3.7, 0.72, None),
     ("ses_c06", "Dark contrast check", Some(2), false, 1, 2, 5, 0, 6, 2, 11.20, 3.4, 0.80, None),
     ("ses_c07", "Font metrics probe", Some(2), false, 1, 0, 4, 0, 1, 2, 7.40, 2.9, 0.89, None),
     ("ses_builder", "Builder", Some(3), true, 0, 1, 3, 3, 27, 22, 6.90, 2.8, 0.88, None),
@@ -95,13 +95,13 @@ const FULL: &[Session] = sessions![
     ("ses_triage", "Triage", Some(4), true, 0, 0, 4, 1, 29, 24, 4.10, 1.9, 0.91, None),
     ("ses_t01", "Linear sync intake", Some(4), false, 2, 0, 2, 1, 25, 2, 11.20, 3.2, 0.87, None),
     ("ses_t02", "Flaky test bisect", Some(4), false, 2, 1, 3, 2, 19, 2, 9.40, 2.7, 0.79, None),
-    ("ses_t03", "Duplicate issue merge", Some(4), false, 1, 3, 6, 1, 13, 2, 7.10, 2.1, 0.71, None),
+    ("ses_t03", "Duplicate issue merge", Some(4), false, 1, 2, 6, 1, 13, 2, 7.10, 2.1, 0.71, None),
     ("ses_t04", "User report repro", Some(4), false, 1, 2, 5, 0, 8, 2, 5.90, 1.8, 0.76, None),
     ("ses_t05", "Alert noise filter", Some(4), false, 1, 0, 4, 3, 3, 2, 3.80, 1.6, 0.90, None),
     ("ses_scribe", "Scribe", Some(5), true, 0, 0, 4, 0, 26, 20, 2.90, 1.3, 0.92, None),
     ("ses_r01", "Changelog draft", Some(5), false, 1, 0, 2, 0, 22, 2, 9.60, 2.8, 0.88, None),
     ("ses_r02", "API docs refresh", Some(5), false, 1, 1, 7, 0, 14, 2, 6.40, 2.3, 0.84, None),
-    ("ses_r03", "Release notes edit", Some(5), false, 0, 3, 6, 0, 5, 2, 4.80, 1.5, 0.73, None),
+    ("ses_r03", "Release notes edit", Some(5), false, 0, 2, 6, 0, 5, 2, 4.80, 1.5, 0.73, None),
     ("ses_n01", "SQLite worker audit", None, false, 0, 0, 0, 0, 28, 3, 46.80, 11.2, 0.85, None),
     ("ses_n02", "Composer paste bugs", None, false, 0, 0, 2, 0, 23, 2, 27.40, 7.6, 0.87, None),
     ("ses_n03", "Sidebar resize feel", None, false, 0, 2, 5, 0, 20, 2, 19.20, 5.4, 0.79, None),
@@ -109,7 +109,7 @@ const FULL: &[Session] = sessions![
     ("ses_n05", "Quick search ranking", None, false, 0, 0, 2, 0, 14, 2, 13.40, 3.8, 0.86, None),
     ("ses_n06", "Diff fold animation", None, false, 0, 2, 5, 0, 11, 2, 10.60, 3.1, 0.77, None),
     ("ses_n07", "Linux clipboard fix", None, false, 0, 1, 3, 2, 8, 2, 8.50, 2.5, 0.81, None),
-    ("ses_n08", "Grok stream retry", None, false, 0, 3, 6, 2, 6, 2, 6.90, 2.0, 0.69, None),
+    ("ses_n08", "Grok stream retry", None, false, 0, 2, 6, 2, 6, 2, 6.90, 2.0, 0.69, None),
     ("ses_n09", "Icon stroke audit", None, false, 0, 0, 4, 0, 3, 1, 4.60, 1.8, 0.90, None),
     ("ses_n10", "Keymap doc check", None, false, 0, 1, 7, 0, 1, 1, 3.10, 1.2, 0.86, None),
 ];

@@ -1,9 +1,9 @@
 // A coding agent's reply as the app follows it on the agents' feed (`kuvo/agents/api/event`, on the
 // line): its step, then its words as the agent writes them, each piece where it goes, while the agent
 // is still writing; its thinking and tool calls as they go; a summary it makes by itself. On scripted
-// stand-ins of every agent: Codex, Claude Code, Grok, Antigravity and Cursor (OpenCode's case is in
+// stand-ins of every agent: Codex, Claude Code, Antigravity and Cursor (OpenCode's case is in
 // agents-opencode.test.mjs, on its stand-in model).
-// A command's output shows as it's printed for those that say it while it runs: Codex, Grok,
+// A command's output shows as it's printed for those that say it while it runs: Codex,
 // Antigravity and Cursor. Claude Code says a command's output only once it's done (its
 // `tool_progress` carries only the time gone by). OpenCode's isn't covered here: its stand-in
 // model runs no command.
@@ -178,12 +178,12 @@ describe("Claude Code's reply on the feed", () => {
   });
 });
 
-describe("Grok's and Antigravity's replies on the feed", () => {
+describe("Antigravity's replies on the feed", () => {
   let acp;
   const words = (text) => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
   before(async () => {
-    acp = await scriptedAcp({ names: ["grok", "agy"] });
-    for (const [id, provider] of [["ses_stream_grok", providers.grok], ["ses_stream_agy", providers.agy], ["ses_output_grok", providers.grok], ["ses_output_agy", providers.agy]]) {
+    acp = await scriptedAcp();
+    for (const [id, provider] of [["ses_stream_agy", providers.agy], ["ses_output_agy", providers.agy]]) {
       const directory = path.join(acp.home, "projects", id);
       write(path.join(directory, ".keep"), "");
       acp.seed(id, provider, { directory });
@@ -192,14 +192,14 @@ describe("Grok's and Antigravity's replies on the feed", () => {
   });
   after(async () => acp?.close());
 
-  for (const [name, id] of [["Grok", "ses_stream_grok"], ["Antigravity", "ses_stream_agy"]]) {
+  for (const [name, id] of [["Antigravity", "ses_stream_agy"]]) {
     test(`${name}'s words grow as it writes them`, { timeout: 60000 }, async () => {
       acp.script(`write slowly ${id}`, [words(first), { until: `${id}-rest` }, words(rest)]);
       await promptAndWatch(acp, id, `write slowly ${id}`, `${id}-rest`);
     });
   }
 
-  for (const [name, id] of [["Grok", "ses_output_grok"], ["Antigravity", "ses_output_agy"]]) {
+  for (const [name, id] of [["Antigravity", "ses_output_agy"]]) {
     test(`a command ${name} runs shows its output as it's printed`, { timeout: 60000 }, async () => {
       const run = { toolCallId: "run1", title: "npm test", kind: "execute", rawInput: { command: "npm test" } };
       const output = (status, text) => ({ update: { sessionUpdate: "tool_call_update", toolCallId: "run1", status, content: [{ type: "content", content: { type: "text", text } }] } });

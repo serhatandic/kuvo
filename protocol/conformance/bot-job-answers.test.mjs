@@ -36,7 +36,7 @@ const scriptedAsk = (open, steps) => async () => {
 };
 const acp = (name, asks) => ({
   provider: providers[name], model: "acp-test",
-  open: scriptedAsk(() => scriptedAcp({ names: [name], grok: name === "grok", agy: name === "agy" }), id => [{ ask: asks(id) }]),
+  open: scriptedAsk(() => scriptedAcp({ names: [name] }), id => [{ ask: asks(id) }]),
 });
 const AGENTS = {
   "Claude Code": {
@@ -52,7 +52,6 @@ const AGENTS = {
       ["item/completed", { item: { type: "agentMessage", id: `q-${id}`, text: QUESTION, delivery: "async", questions: [{ title: QUESTION, options: OPTIONS }] } }],
     ]),
   },
-  Grok: acp("grok", id => ["_x.ai/ask_user_question", { toolCallId: `q-${id}`, questions: [{ id: "builds", question: QUESTION, options }] }]),
   Antigravity: acp("agy", id => ["session/request_permission", {
     toolCall: { toolCallId: `interaction_${id}`, title: QUESTION }, options: OPTIONS.map(name => ({ optionId: name, kind: "allow_once", name })),
   }]),

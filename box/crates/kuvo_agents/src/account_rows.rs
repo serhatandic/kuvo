@@ -115,18 +115,11 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
         ),
         AgentKind::Cursor => facts(
             vec![
-                oauth("browser", "Sign in with Cursor"),
-                key("Use a Cursor API key"),
+                oauth("browser", "Sign in with Grok Build"),
+                key("Use a Grok Build API key"),
             ],
             true,
             false,
-            false,
-            false,
-        ),
-        AgentKind::Grok => facts(
-            vec![oauth("grok", "Sign in with Grok")],
-            own,
-            own,
             false,
             false,
         ),
@@ -281,6 +274,17 @@ fn tell(feed: &Feed, agents: &ResidentAgents, program: &str) {
     }
 }
 
+/// The agents' versions in their accounts' rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Versions {
+    /// Checked for the rows, if they come soon.
+    Now,
+    /// Checked after the rows are answered.
+    Later,
+    /// As last checked: no agent's program is started for it.
+    Known,
+}
+
 impl AccountRows {
     /// The rows of `agents`' accounts, for a box at `home`.
     pub fn new(home: PathBuf, agents: ResidentAgents) -> Self {
@@ -382,7 +386,7 @@ impl AccountRows {
                 }
                 for entry in programs {
                     let opencode = entry.account.kind == AgentKind::OpenCode;
-                    let Some((value, changed)) = rows.read_program(&entry, newest, true).await else { continue };
+                    let Some(value) = rows.read_program(&entry, newest, true).await else { continue };
                     // Provision an admitted rental even with automatic upgrades
                     // off. An Accounts refresh never reinstalls a removed agent.
                     if opencode && kuvo_os::rental::rented(&rows.0.home)
@@ -390,16 +394,6 @@ impl AccountRows {
                         && !rows.0.agents.removed().has(AgentKind::OpenCode)
                     {
                         drop(rows.0.updates.update(Arc::new(entry.clone())));
-                    }
-                    if changed {
-                        for each in rows.0.agents.roster().all() {
-                            if each.account.kind == entry.account.kind {
-                                rows.feed().emit(
-                                    "integration.updated",
-                                    json!({ "integrationID": each.account.provider().to_string(), "programMaintenance": true }),
-                                );
-                            }
-                        }
                     }
                 }
                 drop(rows);
@@ -436,10 +430,8 @@ impl AccountRows {
                     let stamp = file_stamp(&path);
                     let before = seen.insert(kind, stamp.clone());
                     // (Its first reading is `check_programs`'; an update of Kuvo's own reads it too.)
-                    if before.is_some_and(|before| before != stamp) && stamp.is_some() && !here.0.updates.is_updating(kind.name())
-                        && here.read_program(&entry, Newest::Kept, false).await.is_some_and(|(_, changed)| changed)
-                    {
-                        tell(here.feed(), &here.0.agents, kind.name());
+                    if before.is_some_and(|before| before != stamp) && stamp.is_some() && !here.0.updates.is_updating(kind.name()) {
+                        here.read_program(&entry, Newest::Kept, false).await;
                     }
                 }
                 drop(here);
@@ -451,9 +443,9 @@ impl AccountRows {
         });
     }
 
-    /// What `entry`'s program is now, as just read: its notices decided, and whether that's
-    /// news. A version that moved on (updated in Terminal) runs anew in each account with it.
-    fn noted(&self, entry: &Entry, definition: &Definition, stamp: Option<FileStamp>, mut value: Maintenance, allow_automatic_update: bool) -> Option<bool> {
+    /// What `entry`'s program is now, as just read: its notices decided, and whoever lists its
+    /// accounts told where that's news. A version that moved on (updated in Terminal) runs anew in each account with it.
+    fn noted(&self, entry: &Entry, definition: &Definition, stamp: Option<FileStamp>, mut value: Maintenance, allow_automatic_update: bool) -> Option<()> {
         // (What this reading did, not what's so: the next one is no different from it.)
         let left_early = std::mem::take(&mut value.left_early);
         let on_early = value.on_early.then_some(&value.installed);
@@ -540,10 +532,15 @@ impl AccountRows {
             self.feed()
                 .emit("model.updated", json!({ "program": program }));
         }
-        Some(before.as_ref() != Some(&value))
+        // (Also where what asked for this reading has it: others list what's known, and read nothing.)
+        if before.as_ref() != Some(&value) {
+            tell(self.feed(), &self.0.agents, program);
+        }
+        Some(())
     }
 
-    async fn read_program(&self, entry: &Entry, newest: Newest, allow_automatic_update: bool) -> Option<(Maintenance, bool)> {
+    /// Reads what `entry`'s program is now. What's news in it is told here, for every reader.
+    async fn read_program(&self, entry: &Entry, newest: Newest, allow_automatic_update: bool) -> Option<Maintenance> {
         let Some(definition) = entry.agent.program() else {
             if entry.account.kind == AgentKind::OpenCode {
                 let (value, removed, notices) = self.0.updates.with_running("opencode", |running| {
@@ -559,7 +556,10 @@ impl AccountRows {
                 if notices {
                     self.feed().emit("kuvo.updates.notices.updated", json!({}));
                 }
-                return Some((value, removed));
+                if removed {
+                    tell(self.feed(), &self.0.agents, "opencode");
+                }
+                return Some(value);
             }
             return None;
         };
@@ -580,8 +580,8 @@ impl AccountRows {
                 value.compatibility = Some("OpenCode couldn't be prepared just now. The computer will try again.".into());
             }
         }
-        let changed = self.noted(entry, &definition, stamp, value.clone(), allow_automatic_update)?;
-        Some((value, changed))
+        self.noted(entry, &definition, stamp, value.clone(), allow_automatic_update)?;
+        Some(value)
     }
 
     /// An update of `program` ended: what it is now is noted (its accounts run it anew if its
@@ -624,27 +624,15 @@ impl AccountRows {
             entry.agent.program()?;
         }
         let (rows, account) = (self.clone(), entry.clone());
-        let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let late = answered.clone();
         let asked = tokio::spawn(async move {
-            let newest = if fresh { Newest::Read } else { Newest::Kept };
-            let (value, changed) = rows.read_program(&account, newest, true).await?;
-            if changed && late.load(std::sync::atomic::Ordering::SeqCst) {
-                rows.feed().emit(
-                    "integration.updated",
-                    json!({ "integrationID": account.account.provider().to_string() }),
-                );
-            }
-            Some(value)
+            rows.read_program(&account, if fresh { Newest::Read } else { Newest::Kept }, true).await
         });
-        let value = match tokio::time::timeout(Duration::from_secs(2), asked).await {
+        match tokio::time::timeout(Duration::from_secs(2), asked).await {
             Ok(Ok(Some(value))) => Some(value),
             _ => lock(&self.0.maintained)
                 .get(entry.account.kind.name())
                 .cloned(),
-        };
-        answered.store(true, std::sync::atomic::Ordering::SeqCst);
-        value
+        }
     }
 
     /// Every account's row (`fresh`: asked anew).
@@ -653,15 +641,16 @@ impl AccountRows {
         // (A removed agent is one row, its own, to add back: accounts you added wait with it.)
         let removed = self.0.agents.removed();
         let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
-        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh, false))).await)
+        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh, Versions::Now))).await)
     }
 
-    /// Settings reads ordinary account facts while program maintenance fills in later.
-    pub async fn list_deferred(&self) -> Vec<Value> {
+    /// Settings reads ordinary account facts while program maintenance fills in later. `versions`:
+    /// whether it's checked for this, or only what's known is listed.
+    pub async fn list_deferred(&self, versions: Versions) -> Vec<Value> {
         let roster = self.0.agents.roster();
         let removed = self.0.agents.removed();
         let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
-        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, false, true))).await)
+        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, false, versions))).await)
     }
 
     fn maintained_later(&self, entry: &Entry) -> Option<Maintenance> {
@@ -672,9 +661,7 @@ impl AccountRows {
             pending.insert(program.to_owned(), std::time::Instant::now());
             let (rows, entry) = (self.clone(), entry.clone());
             tokio::spawn(async move {
-                if rows.read_program(&entry, Newest::Kept, true).await.is_some_and(|(_, changed)| changed) {
-                    tell(rows.feed(), &rows.0.agents, entry.account.kind.name());
-                }
+                rows.read_program(&entry, Newest::Kept, true).await;
             });
         }
         lock(&self.0.maintained).get(program).cloned()
@@ -726,7 +713,7 @@ impl AccountRows {
     pub async fn one(&self, provider: &Provider) -> Option<Value> {
         let roster = self.0.agents.roster();
         let entry = roster.find(provider)?;
-        Some(self.row(entry, true, false).await)
+        Some(self.row(entry, true, Versions::Now).await)
     }
 
     async fn read_account(&self, entry: &Entry, fresh: bool, deferred: bool) -> (Account, String, Option<String>) {
@@ -755,13 +742,19 @@ impl AccountRows {
         }
     }
 
-    async fn row(&self, entry: &Entry, fresh: bool, defer_versions: bool) -> Value {
+    async fn row(&self, entry: &Entry, fresh: bool, versions: Versions) -> Value {
+        let defer_versions = versions != Versions::Now;
         // (One removed here isn't read for its version or update.)
         let removed = self.0.agents.removed().has(entry.account.kind);
         let (reading, maintained) = tokio::join!(
             self.read_account(entry, fresh, defer_versions),
             async {
-                if removed { None } else if defer_versions { self.maintained_later(entry) } else { self.maintained_soon(entry, fresh).await }
+                if removed { return None; }
+                match versions {
+                    Versions::Now => self.maintained_soon(entry, fresh).await,
+                    Versions::Later => self.maintained_later(entry),
+                    Versions::Known => lock(&self.0.maintained).get(entry.account.kind.name()).cloned(),
+                }
             }
         );
         let (mut account, name, plan) = reading;

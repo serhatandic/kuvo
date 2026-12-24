@@ -7,6 +7,7 @@ fn canonical_provider(provider: &str) -> Option<&'static str> {
         "anthropic" | "claude" | "claude-code" => "claude",
         "openai" | "chatgpt" | "codex" | "codex-cli" => "codex",
         "antigravity" | "antigravity-cli" => "antigravity",
+        "grok build" => "cursor",
         "xai" | "grok" | "grok-cli" => "grok",
         "github-copilot" | "copilot" => "copilot",
         "ollama-cloud" | "ollama" => "ollama",
@@ -175,10 +176,10 @@ fn infer_provider_from_account(account: &str) -> Option<&'static str> {
         Some("antigravity")
     } else if lower.contains("gemini") || lower.contains("google") {
         Some("google")
+    } else if lower.contains("grok build") || lower.contains("cursor") {
+        Some("cursor")
     } else if lower.contains("grok") || lower.contains("xai") {
         Some("grok")
-    } else if lower.contains("cursor") {
-        Some("cursor")
     } else if lower.contains("copilot") {
         Some("copilot")
     } else if lower.contains("opencode") {

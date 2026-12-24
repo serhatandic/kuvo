@@ -395,14 +395,10 @@ fn hint(offered: &[(Way, bool, Value)], name: &str) -> String {
 }
 
 /// Whether OpenCode's sign-in `method` for `provider` is a plan's that Kuvo Code signs in to
-/// through a coding agent instead (ChatGPT's through Codex, SuperGrok's through Grok): Accounts
-/// offers only its key, so a sign-in with the plan never makes OpenCode's models run.
+/// through a coding agent instead (ChatGPT's, through Codex): Accounts offers only its key, so a
+/// sign-in with the plan never makes OpenCode's models run.
 fn plan_hides(provider: &str, method: &str) -> bool {
-    match provider {
-        "openai" => method.starts_with("chatgpt"),
-        "xai" => method == "device",
-        _ => false,
-    }
+    provider == "openai" && method.starts_with("chatgpt")
 }
 
 /// The code a device sign-in's page asks for, where its attempt has one: as it says it

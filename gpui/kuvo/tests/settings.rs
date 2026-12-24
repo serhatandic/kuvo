@@ -1463,6 +1463,7 @@ mod live {
             kuvo::bind_keys(cx);
         });
         let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.set_agent_metadata("cursor", json!({ "installed": false, "install": "npm install -g @stand-in/agent" }));
         let client = BoxClient::new(RequestBox(stand_in.clone()));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let settings = cx.new(|cx| SettingsView::new(client, true, cx));
@@ -1472,10 +1473,12 @@ mod live {
         cx.simulate_resize(size(px(1280.), px(1400.)));
         host.update(cx, |host, cx| host.settings.update(cx, |settings, cx| settings.set_place("Accounts", cx)));
         park(cx);
-        add_account(cx, "Grok");
+        add_account(cx, "Grok Build");
         park(cx);
-        assert_eq!(acted(&stand_in, "add-account", "add-grok").len(), 1);
+        assert_eq!(acted(&stand_in, "add-account", "add-cursor").len(), 1);
         assert!(shown(cx, "sign-in"), "on to signing in");
+        click(cx, "sign-in-way-0");
+        park(cx);
         assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 1, "its sign-in started");
     }
 }

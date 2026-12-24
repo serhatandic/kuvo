@@ -388,7 +388,6 @@ fn who(model: &ModelRef) -> (Option<catalog::Agent>, catalog::Provider) {
         Some(AgentKind::Claude) => catalog::Provider::Anthropic,
         Some(AgentKind::Codex) => catalog::Provider::OpenAi,
         Some(AgentKind::Cursor) => catalog::Provider::Cursor,
-        Some(AgentKind::Grok) => catalog::Provider::Xai,
         Some(AgentKind::Antigravity) => catalog::Provider::Google,
         Some(AgentKind::OpenCode) | None => {
             classify::provider(model.provider.split_once('@').map_or(&*model.provider, |(base, _)| base))

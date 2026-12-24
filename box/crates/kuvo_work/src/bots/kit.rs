@@ -15,7 +15,6 @@ const AGENT_PROVIDERS: &[&str] = &[
     "claude-code",
     "codex-cli",
     "cursor",
-    "grok-cli",
     "antigravity",
 ];
 

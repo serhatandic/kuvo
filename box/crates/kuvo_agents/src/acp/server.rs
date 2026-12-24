@@ -30,7 +30,7 @@ use crate::{
 };
 
 use super::{
-    flavour::{Extension, Flavour, Launch, Line},
+    flavour::{Flavour, Launch, Line},
     wire::{Capabilities, SessionUpdate, initialize},
 };
 
@@ -235,9 +235,6 @@ pub(super) enum Event {
         process: u64,
         update: SessionUpdate,
         sequence: u64,
-    },
-    Extension {
-        extension: Extension,
     },
     Request {
         process: Arc<Process>,
@@ -492,10 +489,7 @@ impl Shared {
             Map::new(),
             Map::new(),
         );
-        let said = initialize(
-            self.flavour.file_system(),
-            self.flavour.initialize_meta(),
-        );
+        let said = initialize(self.flavour.file_system());
         let initialize = process
             .rpc
             .request("initialize", Some(said), Some(INITIALIZE));
@@ -694,14 +688,7 @@ impl Shared {
                 filter: Some(filter),
             },
         );
-        let mut waiting: HashSet<String> = turns.keys().cloned().collect();
-        if sessions.values().any(|session| {
-            session["backgroundTasks"]
-                .as_array()
-                .is_some_and(|tasks| !tasks.is_empty())
-        }) {
-            waiting.insert("background".into());
-        }
+        let waiting: HashSet<String> = turns.keys().cloned().collect();
         let (gate, mut open) = watch::channel(waiting.is_empty());
         let process = Arc::new(Process {
             id: self.next.fetch_add(1, Ordering::Relaxed) + 1,
@@ -827,15 +814,7 @@ impl Shared {
                     }
                 }
             }
-            Incoming::Notification { method, params, .. } => {
-                let Some(extension) = self.flavour.extension(&method, &params) else {
-                    return;
-                };
-                let native = params["sessionId"].as_str();
-                if let Some(events) = self.route_to(process, native) {
-                    let _ = events.send(Event::Extension { extension });
-                }
-            }
+            Incoming::Notification { .. } => {}
             Incoming::Request {
                 id,
                 method,

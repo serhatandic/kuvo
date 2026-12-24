@@ -180,7 +180,7 @@ pub(super) fn case(case: &str, now: f64) -> (Vec<Value>, Value) {
             account("opencode", "opencode#one", "OpenCode Go", "", &["studio-mac", "mini"], &go([12., 9., 53.]), MINUTE, now),
             account("opencode", "opencode#two", "OpenCode Go", "", &["work-laptop"], &go([20., 92., 40.]), MINUTE, now),
         ],
-        "cursor-credits" => vec![one("cursor", "Cursor", &[Limit("cycle", "Monthly", 43200, Some(34.), Some(2. * DAY + 11. * HOUR)), Limit("credits", "Credits", 0, Some(62.), None)], 12. * MINUTE)],
+        "cursor-credits" => vec![one("cursor", "Grok Build", &[Limit("cycle", "Monthly", 43200, Some(34.), Some(2. * DAY + 11. * HOUR)), Limit("credits", "Credits", 0, Some(62.), None)], 12. * MINUTE)],
         "near" => vec![claude(&[five(93., 48. * MINUTE), week(61., four), fable(22., four)], MINUTE)],
         "used-up" => vec![claude(&[five(100., HOUR + 12. * MINUTE), week(74., four), fable(22., four)], MINUTE)],
         "never-read" => vec![claude(&[], 0.)],

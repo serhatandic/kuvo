@@ -48,7 +48,7 @@ fn title<'a>(service: &'a str, agent: Option<&'a str>) -> &'a str {
         (Some("claude"), _) => "Claude Code",
         (Some("codex"), _) => "Codex",
         (Some("grok"), _) => "Grok",
-        (Some("cursor"), _) => "Cursor",
+        (Some("cursor"), _) => "Grok Build",
         (Some("antigravity"), _) => "Antigravity",
         (Some(unknown), _) => unknown,
         (None, "codex") => "ChatGPT",
@@ -278,6 +278,10 @@ pub fn describe(name: &str, given: &Value, now: u64, zone: Option<&str>) -> Stri
                     ..
                 } => lines.push(format!("  - {name}: {} left", amount(n, unit))),
                 Extra::Unreadable { message, .. } => lines.push(format!("  - {message}")),
+                Extra::Resets { count, read, .. } if given["old"] == true => lines.push(format!(
+                    "  - rate-limit resets: not known now ({count} available{}); Kuvo checks again before one is used",
+                    read.map_or(" when last read".into(), |at| format!(" when read {}", since(at, now)))
+                )),
                 Extra::Resets { count, usable, .. } => {
                     let more = if count > 0 && usable {
                         let where_ = if given["on"]["here"] != true {

@@ -9,7 +9,7 @@ import { bench } from "./bench.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
-// The box makes real checkouts with Git directly, and its conversations are the scripted Grok's,
+// The box makes real checkouts with Git directly, and its conversations are the scripted Antigravity's,
 // without an OpenCode server.
 
 test("worktree locations use the main checkout, distinguish projects and never create folders", { timeout: 45000 }, async t => {
@@ -71,7 +71,7 @@ test("archiving the last session saves its edits and restoring puts them back", 
   git(env, project, "commit", "-qm", "First");
   write(path.join(here.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: project, name: "Fixture" }] }));
   const record = await here.start().ready();
-  const started = await request(record, "POST", "kuvo/sessions", { project: "Fixture", worktree: true, title: "Worktree edits", model: { providerID: "grok-cli", id: "acp-test" } }, {}, 45000);
+  const started = await request(record, "POST", "kuvo/sessions", { project: "Fixture", worktree: true, title: "Worktree edits", model: { providerID: "antigravity", id: "acp-test" } }, {}, 45000);
   assert.equal(started.status, 200, started.text);
   const { session, worktree } = started.json;
   assert.equal(worktree.folder, worktree.root);
@@ -123,7 +123,7 @@ test("the first worktree leaves staged files alone, followers see it and its las
     // Publish the whole conversation at once. The watcher only sees the folder arrive.
     const id = "ses_firstTree";
     const staging = path.join(here.home, "incoming");
-    seedAcpSession(staging, id, providers.grok, { directory: tree.folder });
+    seedAcpSession(staging, id, providers.agy, { directory: tree.folder });
     const session = path.join("agents", "sessions", id);
     fs.renameSync(path.join(staging, session), path.join(here.home, session));
     const records = () => JSON.parse(fs.readFileSync(path.join(here.home, "box", "worktrees.json"), "utf8"));
@@ -162,7 +162,7 @@ test("two sessions that share a worktree, deleted at once, let nothing in it go"
   const ask = (method, route, body) => request(record, method, route, body, { "x-kuvo-from": "app" }, 30000);
   const tree = (await ask("POST", "kuvo/worktrees", { project })).json;
   const records = () => JSON.parse(fs.readFileSync(path.join(here.home, "box/worktrees.json"), "utf8"));
-  const begin = async () => (await ask("POST", "kuvo/sessions", { folder: tree.root, model: { providerID: "grok-cli", id: "acp-test" } })).json.session;
+  const begin = async () => (await ask("POST", "kuvo/sessions", { folder: tree.root, model: { providerID: "antigravity", id: "acp-test" } })).json.session;
   const both = [await begin(), await begin()];
   write(path.join(tree.root, "draft.txt"), "Mine\n");
   const question = async id => (await ask("GET", `kuvo/sessions/${id}/actions`)).json.actions.find(action => action.id === "delete").confirm;

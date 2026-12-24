@@ -11,9 +11,9 @@ import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
 const desktop = { "x-kuvo-from": "app" };
-const model = { providerID: "grok-cli", id: "acp-test" };
+const model = { providerID: "antigravity", id: "acp-test" };
 
-/** A computer whose coding agents are the Grok stand-in, its folders beside its home. */
+/** A computer whose coding agents are the Antigravity stand-in, its folders beside its home. */
 async function computer(t, name) {
   const { computer } = await bench(t, { agents: true });
   const here = await computer(name);

@@ -117,9 +117,12 @@ pub enum MailKind {
         request: String,
         detail: GroupChatDetail,
     },
-    // Serving computer forwards an authenticated user command.
+    // Serving computer forwards an authenticated user command. A stop
+    // overtakes what the person did before it and names those deliveries: they're void.
     Client {
         command: ClientCommand,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        before: Vec<String>,
     },
     ClientReceipt {
         request: String,

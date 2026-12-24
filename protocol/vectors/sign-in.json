@@ -1,5 +1,5 @@
 {
- "why": "How every client offers the ways to sign in to an account and says why a sign-in didn't work, as the box decides them (box/src/link/areas/sign-in.ts: kuvo/sign-in/methods and kuvo/sign-in/status's failure). Signing in with an account comes first, then credentials the computer already has (external), then a key, each kind in the engine's order; a way whose label says legacy comes after all the others, marked legacy; a plan that goes through a coding agent (ChatGPT's, SuperGrok's) isn't offered for the engine's provider unless it's signed in that way already. `offered` is kuvo/sign-in/methods' answer, and each account's in kuvo/sign-in/accounts, with `hint`, the way in its card names (its first sign-in that isn't legacy, \"Login with\" said \"Sign in with\", plain \"Sign in\" where it only names the account again; else \"API key\" for a key; else \"Connect\"). Clients draw it as it is, and show `failure` as it is. Methods shaped as engine 2.2.5 lists them (api/integration): openai, xai, deepseek and github-copilot as it lists them; the others made up to hold each rule. The phone's sample Mac and its tests' computers serve these answers as recorded, matched by provider, name, methods and connections. `accounts`: what each account kuvo/sign-in/accounts lists is (`kind`), whether Accounts lists it (`listed`), and its mark by the plan limits' service ids (`service`; none: its letter), for the engine's or, with `agents`, the coding agents' bridge's (#711). `codes`: the code a device sign-in's page asks for (`userCode` in kuvo/sign-in/start's and kuvo/sign-in/status's answers), from what the engine or the bridge said of the attempt; none where it has none. `states`: whether an account is a plan you sign in to (`plan`: one of its ways in, as the box offers them, is its sign-in page; a key or the computer's credentials isn't), how an account stands, the line under its name, each of its sign-ins and what can be done with it (box/src/link/areas/sign-in-state.ts: kuvo/sign-in/accounts' state, line, connections and actions), from the account as the engine or the bridge lists it (`agents`), its ways in as the box offers them (`offered`, as `methods` above), the saved sign-in the box saw end (`ended`) and the box's computer's name (`computer`). An account whose only way in is a key is entered, never signed into: its buttons say Add Key, Replace Key and Add Another Key (#733).",
+ "why": "How every client offers the ways to sign in to an account and says why a sign-in didn't work, as the box decides them (box/src/link/areas/sign-in.ts: kuvo/sign-in/methods and kuvo/sign-in/status's failure). Signing in with an account comes first, then credentials the computer already has (external), then a key, each kind in the engine's order; a way whose label says legacy comes after all the others, marked legacy; a plan that goes through a coding agent (ChatGPT's) isn't offered for the engine's provider unless it's signed in that way already. `offered` is kuvo/sign-in/methods' answer, and each account's in kuvo/sign-in/accounts, with `hint`, the way in its card names (its first sign-in that isn't legacy, \"Login with\" said \"Sign in with\", plain \"Sign in\" where it only names the account again; else \"API key\" for a key; else \"Connect\"). Clients draw it as it is, and show `failure` as it is. Methods shaped as engine 2.2.5 lists them (api/integration): openai, xai, deepseek and github-copilot as it lists them; the others made up to hold each rule. The phone's sample Mac and its tests' computers serve these answers as recorded, matched by provider, name, methods and connections. `accounts`: what each account kuvo/sign-in/accounts lists is (`kind`), whether Accounts lists it (`listed`), and its mark by the plan limits' service ids (`service`; none: its letter), for the engine's or, with `agents`, the coding agents' bridge's (#711). `codes`: the code a device sign-in's page asks for (`userCode` in kuvo/sign-in/start's and kuvo/sign-in/status's answers), from what the engine or the bridge said of the attempt; none where it has none. `states`: whether an account is a plan you sign in to (`plan`: one of its ways in, as the box offers them, is its sign-in page; a key or the computer's credentials isn't), how an account stands, the line under its name, each of its sign-ins and what can be done with it (box/src/link/areas/sign-in-state.ts: kuvo/sign-in/accounts' state, line, connections and actions), from the account as the engine or the bridge lists it (`agents`), its ways in as the box offers them (`offered`, as `methods` above), the saved sign-in the box saw end (`ended`) and the box's computer's name (`computer`). An account whose only way in is a key is entered, never signed into: its buttons say Add Key, Replace Key and Add Another Key (#733).",
  "methods": [
   {
    "provider": "anthropic",
@@ -181,6 +181,11 @@
    "offered": {
     "methods": [
      {
+      "type": "oauth",
+      "id": "device",
+      "label": "SuperGrok Subscription"
+     },
+     {
       "type": "key",
       "label": "Manually enter API Key"
      }
@@ -188,7 +193,7 @@
     "environment": [
      "XAI_API_KEY"
     ],
-    "hint": "API key"
+    "hint": "SuperGrok Subscription"
    }
   },
   {
@@ -670,28 +675,6 @@
    }
   },
   {
-   "provider": "grok-cli",
-   "name": "Grok",
-   "methods": [
-    {
-     "type": "oauth",
-     "id": "browser",
-     "label": "Sign in"
-    }
-   ],
-   "offered": {
-    "methods": [
-     {
-      "type": "oauth",
-      "id": "browser",
-      "label": "Sign in"
-     }
-    ],
-    "environment": [],
-    "hint": "Sign in"
-   }
-  },
-  {
    "provider": "antigravity",
    "name": "Antigravity",
    "methods": [
@@ -745,7 +728,7 @@
   },
   {
    "provider": "cursor",
-   "name": "Cursor",
+   "name": "Grok Build",
    "methods": [
     {
      "type": "oauth",
@@ -1549,16 +1532,16 @@
    ]
   },
   {
-   "about": "a coding agent its bridge can sign out of (Cursor, Antigravity, Kuvo Code's own sign-in): Sign Out while it's signed in, which asks first and says Terminal's is left",
+   "about": "a coding agent its bridge can sign out of (Grok Build, Antigravity, Kuvo Code's own sign-in): Sign Out while it's signed in, which asks first and says Terminal's is left",
    "agents": true,
    "account": {
     "id": "cursor",
-    "name": "Cursor",
+    "name": "Grok Build",
     "methods": [
      {
       "type": "oauth",
       "id": "cursor",
-      "label": "Sign in with Cursor"
+      "label": "Sign in with Grok Build"
      }
     ],
     "connections": [
@@ -1592,7 +1575,7 @@
      {
       "type": "oauth",
       "id": "cursor",
-      "label": "Sign in with Cursor"
+      "label": "Sign in with Grok Build"
      }
     ],
     "environment": [],
@@ -1605,19 +1588,19 @@
     {
      "id": "signInAgain",
      "label": "Sign In Again",
-     "sheetTitle": "Sign In to Cursor"
+     "sheetTitle": "Sign In to Grok Build"
     },
     {
      "id": "addAnother",
      "label": "Add Another Account",
-     "sheetTitle": "Sign In to Cursor"
+     "sheetTitle": "Sign In to Grok Build"
     },
     {
      "id": "signOut",
      "label": "Sign Out",
      "confirm": {
-      "title": "Sign out of Cursor?",
-      "message": "Cursor is signed out in Kuvo Code on Studio, and its models leave the model picker. Your sessions stay; sign in again to use it. Outside Kuvo Code, Cursor stays as it is.",
+      "title": "Sign out of Grok Build?",
+      "message": "Grok Build is signed out in Kuvo Code on Studio, and its models leave the model picker. Your sessions stay; sign in again to use it. Outside Kuvo Code, Grok Build stays as it is.",
       "label": "Sign Out"
      }
     }
@@ -1630,7 +1613,7 @@
    ]
   },
   {
-   "about": "a coding agent whose own sign-in is yours, shared with Terminal (Codex, Grok on a Mac): Sign Out says it signs out there too, and a turn running on it stops where it does (Codex)",
+   "about": "a coding agent whose own sign-in is yours, shared with Terminal (Codex): Sign Out says it signs out there too, and a turn running on it stops where it does (Codex)",
    "agents": true,
    "account": {
     "id": "codex-cli",
@@ -3811,12 +3794,12 @@
    "agents": true,
    "account": {
     "id": "cursor@9a8b7c6d",
-    "name": "Cursor · Work",
+    "name": "Grok Build · Work",
     "methods": [
      {
       "type": "oauth",
       "id": "cursor",
-      "label": "Sign in with Cursor"
+      "label": "Sign in with Grok Build"
      }
     ],
     "connections": [
@@ -3851,11 +3834,11 @@
      {
       "type": "oauth",
       "id": "cursor",
-      "label": "Sign in with Cursor"
+      "label": "Sign in with Grok Build"
      }
     ],
     "environment": [],
-    "hint": "Sign in with Cursor"
+    "hint": "Sign in with Grok Build"
    },
    "plan": true,
    "state": "signedIn",
@@ -3864,7 +3847,7 @@
     {
      "id": "signInAgain",
      "label": "Sign In Again",
-     "sheetTitle": "Sign In to Cursor · Work"
+     "sheetTitle": "Sign In to Grok Build · Work"
     },
     {
      "id": "rename",
@@ -3874,7 +3857,7 @@
      "id": "remove",
      "label": "Remove Account",
      "confirm": {
-      "title": "Remove the Cursor account “Work”?",
+      "title": "Remove the Grok Build account “Work”?",
       "message": "This account is signed out and forgotten on Studio: it leaves Accounts, and its models leave the model picker. A turn running on it stops; its sessions stay. Your other accounts stay signed in.",
       "label": "Remove Account"
      }

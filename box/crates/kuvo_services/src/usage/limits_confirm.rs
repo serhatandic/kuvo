@@ -406,12 +406,8 @@ impl Service {
             if account.identity.is_none() && account.sign_in == entry.account.sign_in {
                 account.identity = entry.account.identity.clone();
             }
-            // Grok owns renewal; an explicit native read can renew the
-            // token, but passive checks never start that program.
-            let can_renew = account.service == Provider::Grok && account.account.is_some();
             if entry.facts.problem.is_some() && entry.facts.next.is_some_and(|at| at > now)
-                || !can_renew
-                    && entry.facts.problem.as_ref().is_some_and(|p| {
+                || entry.facts.problem.as_ref().is_some_and(|p| {
                         matches!(
                             p.kind,
                             super::super::plan_facts::ProblemKind::Expired

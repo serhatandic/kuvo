@@ -117,7 +117,7 @@ fn assignees() -> Value {
         { "kind": "bot", "id": "bot_scout", "name": "Scout", "look": { "color": "amber", "shape": "gem", "face": "calm" } },
         { "kind": "agent", "id": "claude-code", "name": "Claude Code" },
         { "kind": "agent", "id": "codex-cli", "name": "Codex" },
-        { "kind": "agent", "id": "cursor", "name": "Cursor" },
+        { "kind": "agent", "id": "cursor", "name": "Grok Build" },
     ])
 }
 

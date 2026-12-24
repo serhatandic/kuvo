@@ -114,7 +114,7 @@ pub enum ChangeFailed {
 /// remains for compatibility with the TS record writer; it is held only across atomic saves.
 pub(super) struct ProjectEdit {
     home: std::path::PathBuf,
-    _guard: std::fs::File,
+    _guard: kuvo_store::locks::FileLock,
 }
 
 impl ProjectEdit {

@@ -18,11 +18,11 @@ reading comes from see [agent accounts](agent-accounts.md).
   `account/read` on the same server. A changed sign-in triggers a new reading even for the same
   member. On a changed sign-in, plan or set of windows, Codex refreshes its own model cache
   with `debug models` before a new app-server lists the models.
-- **Cursor:** Kuvo owns CLI API keys, exchanged for a short-lived access token. Secondary lookups
+- **Grok Build:** Kuvo owns CLI API keys, exchanged for a short-lived access token. Secondary lookups
   fail without undoing a successful usage read. A failed exchange, deadline, connection and
   unexpected response stay distinguishable.
-- **Grok:** the CLI owns the sign-in; read its billing answer (or the same endpoint for OpenCode
-  credentials). Read settings hourly when billing omits the plan. An explicit team-only quota
+- **SuperGrok (xAI through OpenCode):** read xAI's billing endpoint with OpenCode's
+  credentials. Read settings hourly when billing omits the plan. An explicit team-only quota
   removes an older personal ring.
 - **Antigravity:** never its sign-in: Kuvo doesn't read it, send it anywhere or renew it, and asks
   no Google host (#5778). It's read from agy's own local server, which runs only while agy does, so between its runs there's nothing to ask ("read only while it runs"). A reading it took stays current for
@@ -55,7 +55,7 @@ reading comes from see [agent accounts](agent-accounts.md).
   asks.
 - **Passive reads never launch a CLI.** A passive limits read (rail, menu, deadline wake,
   restart) may read running providers and HTTP makers, never a coding-agent CLI; only an explicit
-  refresh asks the native Codex, Claude or Grok CLI, or opens Antigravity's `agy` to read it. One Claude refresh reads each signed-in
+  refresh asks the native Codex or Claude CLI, or opens Antigravity's `agy` to read it. One Claude refresh reads each signed-in
   account once, in turn, and a second press joins that round. Claude's idle grant check never
   launches a CLI just for a reset deadline. A limits feed a client opened may request a full
   reading when a known account has no reading, only turn data or stale limits.
@@ -75,6 +75,28 @@ reading comes from see [agent accounts](agent-accounts.md).
   sign-ins never overwrite one another. Merge accepted snapshots by newest still-valid reading: an
   expired or stale snapshot cannot block a valid new one. Keep corroboration for dubious local
   observations and the notice deduplication/pace trail. Never assume a match for unknown identities.
+- **Resets left** (`limits_counts.rs`): a count is an observation of its own, with its own time
+  (`read`), and the computer that can make it is often not the one that read the limits beside it:
+  on a Mac, Claude's sign-in is in the Keychain, so only a Linux or Windows computer counts its
+  resets. The row shows the newest count of any computer, never one picked by who read the limits.
+  - **Signs:** a window that starts over before its time, a count that went down without an expiry,
+    and a use in Kuvo each are a sign that a reset may be used (`resets_used`, by account and by the
+    computer that noticed). Computers pass on what they know, with the name of the one that noticed,
+    the time that one gave it and how long ago that was, never a converted time: those would echo
+    between clocks that differ. A count names the signs its computer knew when it asked (`knew`),
+    and is offered only when it knew all of them. Otherwise it's `old` on the row's extra, `usable`
+    is false and the card has no reset row. Only a certain sign (`sure`: the count went down, or
+    Kuvo used one) also lets a window that started over early be believed without a second reading.
+  - **Reading it again:** the computer that can does so at once when a sign says so, when the first
+    reset expired, and on a press. Other computers ask the one whose count is the newest, with how
+    old the count may be (`countWithin`, a length, not a time). Otherwise it's asked at most hourly,
+    only while someone looks, by one computer for all, and isn't offered once it's two hours old. A
+    failed ask waits five minutes, or as long as the maker says, and then another computer that can
+    is asked. Asked for a count it already has, a computer sends its readings again: the last mail
+    may have been lost. Fresh limits of another computer never put off a count that's due.
+  - **Per provider:** Claude answers resets apart from the limits (`Agent::read_plan_resets`), Codex
+    and ChatGPT give both in one answer. A provider that gets resets gives its count's `read` (when
+    it was asked, not answered) and goes in `counts_resets`; the rest follows.
 - **Views:** account rows, card words, Ledger meters and menu rings are all assembled in the
   resident from the same accepted reading, freshness and error state; the app draws, it never
   reads or merges usage. Old fields stay for mixed versions.

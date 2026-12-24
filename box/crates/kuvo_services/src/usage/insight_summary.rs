@@ -78,7 +78,7 @@ fn provider_name(id: &str) -> String {
     match base {
         "claude" => "Claude Code",
         "codex" => "Codex",
-        "cursor" => "Cursor",
+        "cursor" => "Grok Build",
         "grok" => "Grok",
         "antigravity" => "Antigravity",
         "opencode" => "OpenCode",

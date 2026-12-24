@@ -26,7 +26,7 @@ pub struct SessionContext {
     pub completion_inbox: Option<crate::session_store::SessionStore>,
 }
 
-/// A turn an agent began on its own (Grok after a task of its own ended), offered to the
+/// A turn an agent began on its own (after work it left running ended), offered to the
 /// resident: `taken` says whether a turn there takes it (`TurnKind::AgentStarted`). Its reply
 /// shows as any other does, with nothing said before it.
 pub struct OwnTurn {
@@ -651,6 +651,8 @@ pub struct PlanSpend {
 #[derive(Clone, Debug)]
 pub struct ResetInventory {
     pub count: u32,
+    /// When its maker was asked. It can be from an earlier ask than the limits beside it.
+    pub read: u64,
     pub targets: Vec<ResetTarget>,
     pub refills: Vec<String>,
     pub display_expiries: Option<Vec<u64>>,

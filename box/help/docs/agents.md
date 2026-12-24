@@ -10,8 +10,7 @@ Kuvo runs these coding agents as their makers built them, with your own subscrip
 |---|---|
 | Claude Code | Your Claude plan, or Anthropic Console |
 | Codex | ChatGPT, or an OpenAI API key |
-| Cursor | Cursor, or a Cursor API key |
-| Grok | Grok |
+| Grok Build (called Cursor until November 2026) | Your Grok Build plan, or a Grok Build API key |
 | Antigravity | Google |
 | OpenCode | An API key for a provider, or free models with no account |
 

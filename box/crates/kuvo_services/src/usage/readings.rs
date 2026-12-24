@@ -98,6 +98,17 @@ impl Window {
     pub fn expired(&self, now: u64) -> bool {
         self.resets_at.is_some_and(|at| at <= now)
     }
+    /// Whether `next` shows this window starting over before its time, as a used reset does, and
+    /// none known since (`used`) explains it. A smaller step back is a turn's own figure put
+    /// right by the maker's.
+    pub(super) fn refilled_early(&self, next: &Self, used: Option<u64>) -> bool {
+        used.is_none_or(|used| used <= self.read)
+            && next.read > self.read
+            && self.limit_key() == next.limit_key()
+            && self.resets_at.is_some_and(|at| next.read < at)
+            && next.used < self.used - DROP
+            && (next.used <= self.used / 2.0 || next.used < self.used - 0.1)
+    }
     /// The OpenCode Go mapper alone drops the rolling reset when the maker
     /// explicitly reports an untouched five-hour session. This is an actual
     /// idle observation, not a missing field that can inherit an old reset.
@@ -207,6 +218,9 @@ pub struct Trail {
     notice_under: Option<bool>,
     #[serde(default)]
     notice_dormant: bool,
+    /// By when a limit reset was used, as known while a reading is taken: proof of a refill.
+    #[serde(skip)]
+    reset_used: Option<u64>,
 }
 fn unknown_pace() -> &'static str { "Unknown" }
 
@@ -251,6 +265,7 @@ impl Trail {
             recovering: BTreeMap::new(),
             notice_under: None,
             notice_dormant: false,
+            reset_used: None,
         };
         trail.notice_under = Some(trail.current.used > 0.9);
         Some(trail)
@@ -284,6 +299,12 @@ impl Trail {
             self.clear_fired();
             self.current.resets_at = next.resets_at;
         }
+    }
+
+    /// A reset used since the reading kept here explains a refill before its time, so the next
+    /// reading needs no second one to back it.
+    pub(super) fn know_reset(&mut self, used: Option<u64>) {
+        self.reset_used = used;
     }
 
     pub(super) fn observe_for(
@@ -345,6 +366,7 @@ impl Trail {
         {
             next.resets_at = old.resets_at;
         }
+        let proven = self.reset_used.is_some_and(|used| used > old.read);
         let mut restarted = false;
         let mut corrected = false;
         match (old.resets_at, next.resets_at) {
@@ -375,7 +397,7 @@ impl Trail {
                             && next.read >= candidate.read.saturating_add(MINUTE)
                             && next.used >= candidate.used
                     });
-                    if !corroborated {
+                    if !corroborated && !proven {
                         if self
                             .candidate
                             .as_ref()
@@ -397,7 +419,7 @@ impl Trail {
                             && next.read >= candidate.read.saturating_add(MINUTE)
                             && (next.used - candidate.used).abs() <= DROP
                     });
-                    if !corroborated {
+                    if !corroborated && !proven {
                         if self.candidate.as_ref().is_none_or(|c| {
                             c.resets_at != Some(before) || (c.used - next.used).abs() > DROP
                         }) {

@@ -115,9 +115,6 @@ pub trait Agent: Adoption {
         Box::pin(async { None })
     }
 
-    /// An added slot may inherit the default account's environment key.
-    fn inherited_identity(&self) -> Option<String> { None }
-
     /// A maker's current plan windows, on demand. Adapters without a direct reader
     /// can still report the readings heard by a turn.
     fn read_plan_limits(
@@ -125,6 +122,14 @@ pub trait Agent: Adoption {
         _explicit: bool,
     ) -> AdapterCall<'_, Option<crate::session::DirectPlanReading>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// The limit resets left, asked of the maker now, where it answers them apart from the
+    /// limits. None where every reading of the limits says them too.
+    fn read_plan_resets(
+        &self,
+    ) -> Option<AdapterCall<'_, Option<crate::session::DirectPlanReading>>> {
+        None
     }
 
     /// A changed plan can expose a different catalog even for the same member.
