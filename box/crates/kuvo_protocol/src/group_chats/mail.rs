@@ -81,6 +81,16 @@ pub struct GroupChatAssignment {
     pub assignment: Assignment,
 }
 
+/// How one part of a result ended, for the bot that tells the person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ending {
+    pub who: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    pub task: String,
+    pub how: String,
+}
+
 /// Sender mints a durable delivery ID, reused across retries. This envelope
 /// lives inside authenticated peer mail v1. Reject unknown versions before
 /// dispatch. Only the destination produces acks, tied to the original ID.
@@ -184,6 +194,9 @@ pub enum MailKind {
         // The chat's name, where this member tells the person who asked for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tell: Option<String>,
+        // How its work went, once all of it has ended.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ended: Vec<Ending>,
     },
     CheckTask {
         part: GroupChatAssignment,

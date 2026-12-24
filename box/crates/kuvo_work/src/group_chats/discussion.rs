@@ -256,7 +256,8 @@ impl GroupChat {
         Some(g)
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self, host: &dyn Host) {
+        self.stop_work(host);
         if self.state == GroupChatState::Resting {
             return;
         }
@@ -1145,7 +1146,7 @@ impl GroupChat {
                 .into(),
             ),
             ClientCommand::Stop(c) if c.group_chat == group_chat => {
-                self.stop();
+                self.stop(host);
                 None
             }
             ClientCommand::Viewed(c) if c.group_chat == group_chat => {

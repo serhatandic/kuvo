@@ -263,6 +263,9 @@ pub struct Recorded {
     /// covers those assignments as the result has them, however long one waits for another.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed: Vec<WorkSource>,
+    /// All its work has ended, and whether the person was told what came of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<Heard>,
 }
 
 /// `question` is its place among the open ones. None: the person skipped it.

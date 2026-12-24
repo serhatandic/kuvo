@@ -1559,6 +1559,7 @@ async fn a_task_check_waits_locally_for_the_result_before_giving_permission() {
                         group_chat,
                         member,
                         tell: None,
+                        ended: vec![],
                         result: GroupChatResult {
                             id: "result".into(),
                             end: EndKind::Decided,
@@ -1843,6 +1844,7 @@ async fn work_for_a_conversation_you_archived_or_deleted_goes_back_to_the_leader
             assert!(a.looks_after().await.contains(if deleted { "Unused was deleted" } else { "Unused was archived" }));
             a.complete(LEAD).await;
             a.wait_saved(&r, |chat| chat.tasks().nth(1).unwrap().status == TaskStatus::Refused).await;
+            a.told().await;
             relay.abort();
         }
     })
@@ -2006,6 +2008,13 @@ impl Machine {
     async fn part(&self, args: Value) {
         self.call(LEAD, "group_chat_part", args).await;
     }
+    /// The one message at the end, in the leader's own conversation.
+    async fn told(&mut self) -> String {
+        let row = self.take(LEAD).await;
+        assert!(row["metadata"]["kuvo"]["groupResult"].is_object(), "{row}");
+        assert!(self.messages.try_recv().is_err(), "told more than once");
+        row["text"].as_str().unwrap().to_owned()
+    }
     /// The rows of the newest result's card: whose, and what they say.
     async fn rows(&self, r: &GroupChatRef) -> Vec<(String, String)> {
         let d = self.group_chats.detail(r.clone(), 0).await.unwrap().borrow().clone();
@@ -2049,6 +2058,10 @@ async fn a_part_whose_computer_is_off_goes_to_someone_else_and_you_hear_once() {
         a.complete(BUILD).await;
         assert!(a.take(UNUSED).await["text"].as_str().unwrap().contains("Announce"));
         a.complete(UNUSED).await;
+        let told = a.told().await;
+        for words in ["Build", "Review", "Announce", "Neon had it first: Atlas was off."] {
+            assert!(told.contains(words), "{told}");
+        }
         a.complete(LEAD).await;
         later(&a, 60).await;
         assert!(a.messages.try_recv().is_err() && b.messages.try_recv().is_err());
@@ -2099,6 +2112,7 @@ async fn a_part_that_only_its_computer_can_do_waits_for_it() {
         link.send_replace(true);
         b.take_later(NEON).await;
         b.complete(NEON).await;
+        assert!(a.told().await.contains("Check the server"));
         relay.abort();
     })
     .await
@@ -2127,6 +2141,7 @@ async fn a_part_that_began_meanwhile_stays_where_it_is() {
         assert!(no.contains("has begun"), "{no}");
         a.complete(LEAD).await;
         b.complete(NEON).await;
+        a.told().await;
         assert!(b.messages.try_recv().is_err());
         relay.abort();
     })
@@ -2150,6 +2165,24 @@ fn a_start_that_left_is_never_given_to_someone_else() {
         a.complete(LEAD).await;
         assert_eq!(a.saved(&r).tasks().next().unwrap().status, TaskStatus::Pending);
         assert!(a.messages.try_recv().is_err());
+        relay.abort();
+    });
+}
+
+// The person stops it while nobody knows whether its computer got the start.
+#[test]
+fn a_start_that_left_isnt_sent_again_once_you_stopped_the_chat() {
+    let (one, two, r) = run_cold(started_and_gone());
+    run_cold_within(LONG, async {
+        let (a, one) = Machine::boot(one, true, true).await;
+        let body = json!({"groupChat":r,"operation":"stop"});
+        request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/stop", r.id), Some(body), 200).await;
+        assert_eq!(a.rows(&r).await, rows(&[("Neon", "Cancelled, may have begun")]));
+        let (mut b, two) = Machine::boot(two, false, true).await;
+        let relay = forward(one.unwrap(), two.unwrap());
+        later(&a, 5).await;
+        later(&b, 5).await;
+        assert!(b.messages.try_recv().is_err());
         relay.abort();
     });
 }
@@ -2191,6 +2224,7 @@ fn a_restart_of_the_leaders_computer_loses_and_repeats_nothing() {
         let relay = forward(one.unwrap(), two.unwrap());
         later(&a, 1).await;
         a.complete(LEAD).await;
+        assert!(a.told().await.contains("Atlas was off"));
         later(&a, 60).await;
         assert!(a.messages.try_recv().is_err() && b.messages.try_recv().is_err());
         relay.abort();
@@ -2230,6 +2264,7 @@ async fn a_part_for_a_bot_you_deleted_goes_back_to_the_leader() {
             a.complete(LEAD).await;
             assert!(a.take(LEAD).await["text"].as_str().unwrap().contains("Review"));
             a.complete(LEAD).await;
+            assert!(a.told().await.contains(&format!("had it first: {name} was deleted.")));
             relay.abort();
         }
     })
@@ -2237,3 +2272,23 @@ async fn a_part_for_a_bot_you_deleted_goes_back_to_the_leader() {
     .unwrap()
 }
 
+// Nobody can do it, and the leader says nothing of it: the person still hears how it ended.
+#[tokio::test]
+async fn a_part_the_leader_leaves_alone_is_over_and_you_hear_why() {
+    timeout(LONG, async {
+        let mut a = Machine::single().await;
+        let r = a.open("Plan the handoff", json!([{"session":BUILD},{"bot":"bot_expert"},{"session":UNUSED}])).await;
+        a.hands_out(&r, &[(json!({"session":BUILD}), "Build"), (json!({"session":UNUSED}), "Review"), (json!({"bot":"bot_ivy"}), "Announce")]).await;
+        a.take(BUILD).await;
+        let metadata = json!({"kuvo.archived":true}).as_object().cloned();
+        a.agent.store.update(UNUSED, SessionPatch { title: None, permissions: None, metadata }).await.unwrap().unwrap();
+        a.complete(BUILD).await;
+        assert!(a.looks_after().await.contains("Unused was archived"));
+        a.complete(LEAD).await;
+        let told = a.told().await;
+        assert!(told.contains("It never began: Unused was archived.") && told.contains("It never began: the part it waited for didn’t finish"), "{told}");
+        assert_eq!(a.rows(&r).await, rows(&[("Builder", "Done"), ("Unused", "Not done, Unused was archived"), ("Ivy", "Not started")]));
+    })
+    .await
+    .unwrap()
+}

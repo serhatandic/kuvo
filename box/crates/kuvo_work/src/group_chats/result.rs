@@ -190,6 +190,12 @@ pub(super) fn finish(group_chat: &mut GroupChat, f: Finish, host: &dyn Host) -> 
     let held = r.open.iter().any(|q| q.for_you && q.before_work);
     if f.go && !held && work::can_start(group_chat, host, &r.id, work::Start::Automatic) {
         work::start(group_chat, host, &r.id, work::Start::Automatic)?;
+        // Whoever was asked for it tells the person once, when it's done.
+        for d in &mut group_chat.outbox {
+            if let Effect::Card { result, tell, .. } = &mut d.effect && *result == r.id {
+                *tell = false;
+            }
+        }
     }
     Ok(r)
 }
@@ -231,6 +237,7 @@ fn record(group_chat: &mut GroupChat, r: GroupChatResult, tasks: Vec<Task>) {
         answers: vec![],
         aside: false,
         allowed: vec![],
+        closed: None,
     });
     let leader = group_chat.leader_id();
     group_chat.settle_down(RestReason::Result, Some(leader));

@@ -1,5 +1,5 @@
-//! What becomes of the work a result handed out. The leader hears of a part that can't start and
-//! says what happens to it.
+//! What becomes of the work a result handed out, until every part of it has ended. The leader hears
+//! of a part that can't start and says what happens to it. The person hears once, at the end.
 use super::{
     rules::require,
     runner::Host,
@@ -184,6 +184,90 @@ impl GroupChat {
         });
     }
 
+    /// The person stopped the chat: what hasn't started doesn't. What has goes on, and is theirs to
+    /// stop where it runs. A start that left without an answer isn't sent again, and if it did
+    /// arrive its row says so once that computer tells.
+    pub(super) fn stop_work(&mut self, host: &dyn Host) {
+        let mut any = false;
+        for r in 0..self.results.len() {
+            let mut stopped = false;
+            for p in 0..self.results[r].tasks.len() {
+                let task = &self.results[r].tasks[p];
+                let attempt = task.attempt();
+                if task.status != TaskStatus::Pending {
+                    continue;
+                }
+                let on_its_way = !host.withdraw(&self.group_chat, &attempt);
+                if on_its_way && !host.left(&self.group_chat, &attempt) {
+                    continue;
+                }
+                self.call_off(&attempt);
+                let at = self.updated_at;
+                let task = &mut self.results[r].tasks[p];
+                task.status = TaskStatus::Cancelled;
+                task.stuck = on_its_way.then_some(Stuck { why: Why::Chosen, at, heard: Heard::Yes, on_its_way });
+                task.report = Some("You stopped the chat.".into());
+                stopped = true;
+            }
+            any |= stopped;
+            if stopped {
+                // Nothing of it ran, and they know why.
+                let recorded = &mut self.results[r];
+                if recorded.tasks.iter().all(|t| t.status == TaskStatus::Cancelled && t.stuck.is_none()) {
+                    recorded.closed = Some(Heard::Yes);
+                }
+                self.close(r);
+            }
+        }
+        if any && self.state == GroupChatState::Resting {
+            self.post(MessageKind::Notice, None, "You stopped the work that hadn’t begun.".into());
+        }
+    }
+
+    /// Every part of that result has ended: the person is told once. Whoever they asked tells them,
+    /// in its own conversation. In a chat they made themselves the leader does, there.
+    pub(super) fn close(&mut self, result: usize) {
+        let recorded = &self.results[result];
+        if recorded.closed.is_some() || recorded.tasks.is_empty() || !recorded.tasks.iter().all(Task::ended) {
+            return;
+        }
+        let id = recorded.result.id.clone();
+        let teller = self.asked_of.clone().or_else(|| match &self.creator {
+            Creator::Bot(bot) => Some(MemberId::Bot(bot.clone())),
+            Creator::User => None,
+        });
+        self.results[result].closed = Some(if teller.is_some() { Heard::Yes } else { Heard::No });
+        if let Some(member) = teller {
+            self.enqueue(format!("{id}_closing"), Effect::Card { member, result: id, tell: true });
+        }
+    }
+
+    /// How each part of a result ended, for whoever tells the person.
+    pub(super) fn endings(&self, recorded: &Recorded) -> Vec<Ending> {
+        recorded.tasks.iter().map(|t| {
+            let member = self.member(&t.assignment.member);
+            let mut how = match t.status {
+                TaskStatus::Completed => "It’s done.".to_owned(),
+                TaskStatus::Failed => format!("It began and didn’t finish.{}", t.report.as_ref().map(|r| format!(" {r}")).unwrap_or_default()),
+                TaskStatus::Cancelled if t.stuck.is_some() => "You stopped the chat after its start had left, so it may have begun.".into(),
+                TaskStatus::Cancelled if t.report.is_none() => "It was stopped.".into(),
+                _ => format!("It never began: {}", t.report.as_deref().unwrap_or("nobody took it.")),
+            };
+            for given in &t.given {
+                let name = self.name_of(&given.member);
+                if let Some(why) = given.why.words(name) {
+                    how.push_str(&format!(" {name} had it first: {why}."));
+                }
+            }
+            Ending {
+                who: self.name_of(&t.assignment.member).to_owned(),
+                conversation: member.and_then(|m| m.admission.conversation.clone()),
+                task: t.assignment.task.clone(),
+                how,
+            }
+        }).collect()
+    }
+
     /// What the leader hasn't heard of its work, as its next turn says it. None: nothing.
     pub(super) fn work_brief(&self) -> Option<String> {
         let mut lines = vec![];
@@ -210,13 +294,24 @@ impl GroupChat {
             lines.insert(0, "Work you handed out can’t start. The person left it to you, so decide for each part with group_chat_part: give it to another member or do it yourself (to), let it wait if only its computer can do it, or drop it if nobody can.".into());
             return Some(lines.join("\n"));
         }
-        None
+        let over: Vec<_> = self.results.iter().filter(|r| r.closed.is_some_and(|h| h != Heard::Yes)).collect();
+        if over.is_empty() {
+            return None;
+        }
+        let mut text = "All the work you handed out has ended. Tell the person here with group_chat_say, once and in your own words: what was done, what wasn’t and why. Read what came of a part with read_conversation where you need to.".to_owned();
+        for ending in over.iter().flat_map(|r| self.endings(r)) {
+            text.push_str(&format!("\n- {} ({}): {} {}", ending.who, ending.conversation.as_deref().unwrap_or("no conversation"), ending.task, ending.how));
+        }
+        Some(text)
     }
 
     fn heard(&mut self, from: Heard, to: Heard) {
         for recorded in &mut self.results {
             for stuck in recorded.tasks.iter_mut().filter_map(|t| t.stuck.as_mut()).filter(|s| s.heard == from) {
                 stuck.heard = to;
+            }
+            if recorded.closed == Some(from) {
+                recorded.closed = Some(to);
             }
         }
     }
@@ -248,7 +343,14 @@ impl GroupChat {
                 work::schedule(self, r, mode);
             }
         }
+        // (What just ended with it has to be told yet.)
+        let closed: Vec<_> = self.results.iter().map(|r| r.closed).collect();
         self.heard(Heard::Now, Heard::Yes);
+        for (recorded, was) in self.results.iter_mut().zip(closed) {
+            if was == Some(Heard::No) {
+                recorded.closed = was;
+            }
+        }
     }
 
     pub(super) fn undecided(&self) -> bool {
@@ -363,5 +465,37 @@ impl GroupChats {
                 return Ok(());
             }
         }
+    }
+
+    /// A part that began on another computer is over once that one can't say any more how it went.
+    pub(super) fn watch_far(&self, key: GroupChatRef, attempt: String, peer: String) {
+        let weak = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            loop {
+                let Some(inner) = weak.upgrade() else { return };
+                let chats = GroupChats(inner);
+                let Ok(chat) = chats.0.actor.watch(&key) else { return };
+                let chat = chat.borrow().clone();
+                let Some((_, task)) = chat.task(&attempt).filter(|(_, t)| t.status == TaskStatus::Started && t.attempt() == attempt) else { return };
+                let why = match chats.place_of(&chat, &task.assignment.member, Some(&peer)) {
+                    Place::Gone(why @ Why::Left(_)) => Some(why),
+                    Place::Away { computer, since } if chats.now().saturating_sub(since) > LOST_AFTER => Some(Why::Lost(computer)),
+                    _ => None,
+                };
+                if let Some(why) = why {
+                    let mut task = task.clone();
+                    task.status = TaskStatus::Failed;
+                    task.report = why.words("").map(|w| format!("{w}, so nobody knows how it went."));
+                    let _ = chats.submit(key, Command::Task(task)).await;
+                    return;
+                }
+                let mut reader = chats.0.reader.clone();
+                drop(chats);
+                tokio::select! {
+                    told = reader.changed() => if told.is_err() { return },
+                    _ = tokio::time::sleep(Duration::from_secs(3600)) => {}
+                }
+            }
+        });
     }
 }

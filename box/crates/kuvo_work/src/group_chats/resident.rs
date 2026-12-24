@@ -120,6 +120,9 @@ impl Host for Native {
     fn withdraw(&self, group_chat: &GroupChatRef, part: &str) -> bool {
         self.chats.get().and_then(std::sync::Weak::upgrade).is_some_and(|inner| GroupChats(inner).withdraw(group_chat, part))
     }
+    fn left(&self, group_chat: &GroupChatRef, part: &str) -> bool {
+        self.chats.get().and_then(std::sync::Weak::upgrade).is_some_and(|inner| GroupChats(inner).left(group_chat, part))
+    }
     fn sources(&self, group_chat: &GroupChat, result: &GroupChatResult) -> Vec<WorkSource> {
         self.proposals
             .lock()
@@ -468,7 +471,7 @@ impl GroupChats {
             let result = result_for(recorded, task);
             let member = part.assignment.member.clone();
             return self.enqueue(peer.to_owned(), id, MailKind::Result {
-                group_chat: part.group_chat.clone(), member, result, tell: None,
+                group_chat: part.group_chat.clone(), member, result, tell: None, ended: vec![],
             });
         }
         let Some((card, member, result, tell)) = group_chat.outbox.iter().find_map(|d| match &d.effect {
@@ -484,7 +487,7 @@ impl GroupChats {
         if self.queued(peer, &id) {
             return Ok(());
         }
-        let result = MailKind::Result { group_chat: part.group_chat.clone(), member: member.clone(), result, tell };
+        let result = MailKind::Result { group_chat: part.group_chat.clone(), member: member.clone(), result, tell, ended: vec![] };
         self.enqueue(peer.to_owned(), id, result)
     }
 
@@ -520,6 +523,9 @@ impl GroupChats {
                 task.stuck = None;
                 task.status = TaskStatus::Started;
                 self.submit(group_chat.group_chat.clone(), Command::Task(task)).await?;
+                if let Some((peer, _)) = self.handed(&group_chat.group_chat, id) {
+                    self.watch_far(group_chat.group_chat.clone(), id.clone(), peer);
+                }
                 Ok(())
             }
             _ => Err(GroupChatError::Unsupported),
@@ -531,7 +537,8 @@ impl GroupChats {
             .tasks()
             .filter(|t| t.status == TaskStatus::Started)
         {
-            if self.handed(&group_chat.group_chat, &task.attempt()).is_some() {
+            if let Some((peer, _)) = self.handed(&group_chat.group_chat, &task.attempt()) {
+                self.watch_far(group_chat.group_chat.clone(), task.attempt(), peer);
                 continue;
             }
             let id = &task.assignment.member;

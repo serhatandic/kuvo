@@ -295,7 +295,7 @@ impl Voice for Script {
     fn cancel(&self, _: GrantKey) -> Pending<'_, ()> {
         Box::pin(async { Ok(()) })
     }
-    fn inform(&self, _: GroupChatRef, _: MemberId, _: Option<(String, GroupChatResult)>) -> Pending<'_, ()> {
+    fn inform(&self, _: GroupChatRef, _: MemberId, _: Option<Tell>) -> Pending<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 }

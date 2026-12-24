@@ -184,7 +184,8 @@ Reading one starts nothing: a closed chat rests until someone writes in it.
   a turn that stopped at a usage limit, with its reset.
   A task keeps its ID while the leader gives it to someone else. `given` lists who had it before and
   why it left them, and each of them had it under an ID of its own on the wire. `stuck` says what
-  keeps it from starting, since when, and whether the leader heard.
+  keeps it from starting, since when, and whether the leader heard. A result’s `closed` says that all
+  its work has ended and whether the person was told.
   Each operation receipt binds origin, ID, request digest and response.
   A changed request under the same key conflicts. Delivery progress and task
   reports may change later.

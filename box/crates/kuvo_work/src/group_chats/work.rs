@@ -164,6 +164,7 @@ pub(super) fn schedule(group_chat: &mut GroupChat, result: usize, mode: Start) {
                 let t = &mut group_chat.results[result].tasks[i];
                 t.status = TaskStatus::Cancelled;
                 t.stuck = None;
+                t.report = Some("the part it waited for didn’t finish.".into());
                 changed = true;
             } else if ready {
                 let id = t.attempt();
@@ -174,6 +175,7 @@ pub(super) fn schedule(group_chat: &mut GroupChat, result: usize, mode: Start) {
             break;
         }
     }
+    group_chat.close(result);
 }
 
 pub fn start_mode(delivery: &Delivery) -> Start {
@@ -204,7 +206,9 @@ pub(super) fn report(group_chat: &mut GroupChat, task: Task) -> Reply<()> {
         task.assignment == saved.assignment
             && task.depends_on == saved.depends_on
             && task.given == saved.given
-            && matches!(saved.status, TaskStatus::Pending | TaskStatus::Started)
+            && (matches!(saved.status, TaskStatus::Pending | TaskStatus::Started)
+                // (Stopped, and it had begun after all.)
+                || saved.status == TaskStatus::Cancelled && saved.stuck.as_ref().is_some_and(|s| s.on_its_way))
             && !matches!(task.status, TaskStatus::Pending | TaskStatus::Proposed),
         "This task has changed.",
     )?;

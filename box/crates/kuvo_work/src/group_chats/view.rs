@@ -428,6 +428,7 @@ fn part_words(group_chat: &GroupChat, recorded: &Recorded, t: &Task, away: Optio
         TaskStatus::Cancelled if t.depends_on.iter().any(|id| {
             group_chat.task(id).is_some_and(|(_, o)| o.ended() && o.status != TaskStatus::Completed)
         }) => "Not started".into(),
+        TaskStatus::Cancelled if t.stuck.is_some() => "Cancelled, may have begun".into(),
         TaskStatus::Cancelled => "Cancelled".into(),
     }
 }
@@ -723,7 +724,7 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts
             .collect(),
         actions: Actions {
             send: true,
-            stop: live,
+            stop: live || group_chat.tasks().any(|t| t.status == TaskStatus::Pending),
             viewed: true,
         },
         asks: Some(asks::cards(group_chat)).filter(|a| !a.is_empty())

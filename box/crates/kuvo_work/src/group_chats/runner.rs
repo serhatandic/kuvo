@@ -40,6 +40,10 @@ pub trait Host: Send + Sync {
     fn withdraw(&self, _group_chat: &GroupChatRef, _part: &str) -> bool {
         true
     }
+    /// Whether its start may have reached another computer, which hasn't answered.
+    fn left(&self, _group_chat: &GroupChatRef, _part: &str) -> bool {
+        false
+    }
     /// What gave the go-ahead for each assignment of a result that starts by itself.
     fn sources(&self, _group_chat: &GroupChat, _result: &GroupChatResult) -> Vec<WorkSource> {
         vec![]

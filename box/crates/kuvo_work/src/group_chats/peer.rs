@@ -1225,11 +1225,12 @@ impl GroupChats {
                 member,
                 result,
                 tell,
+                ended,
             } if group_chat.host == sender => {
                 self.require_owner(member, &self.here())?;
                 self.0
                     .voice
-                    .inform(group_chat.clone(), member.clone(), tell.clone().map(|name| (name, result.clone())))
+                    .inform(group_chat.clone(), member.clone(), tell.clone().map(|name| Tell { name, result: result.clone(), ended: ended.clone() }))
                     .await?;
                 Ok(ack)
             }

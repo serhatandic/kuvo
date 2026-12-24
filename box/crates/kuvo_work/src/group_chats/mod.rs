@@ -45,6 +45,15 @@ pub trait GroupChatStore: Send + Sync {
     fn save_journal(&self, journal: &PeerJournal) -> Reply<()>;
 }
 
+/// A result for the person who asked that bot for it, with the chat's name. `ended`: how its work
+/// went, once all of it is over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tell {
+    pub name: String,
+    pub result: GroupChatResult,
+    pub ended: Vec<Ending>,
+}
+
 /// Session adapter. Verify identity on the destination again. A returned
 /// follower is for one exact prompt. Reattaching must never start a second
 /// turn. Read cursors advance only on confirmed delivery.
@@ -61,13 +70,12 @@ pub trait Voice: Send + Sync {
         Box::pin(std::future::pending())
     }
     fn cancel(&self, key: GrantKey) -> Pending<'_, ()>;
-    /// Lets a member know the chat it can read and write to. `tell`: the chat's name and its
-    /// first result, for the person who asked that bot for it.
+    /// Lets a member know the chat it can read and write to. `tell`: what it tells the person.
     fn inform(
         &self,
         group_chat: GroupChatRef,
         member: MemberId,
-        tell: Option<(String, GroupChatResult)>,
+        tell: Option<Tell>,
     ) -> Pending<'_, ()>;
 }
 
