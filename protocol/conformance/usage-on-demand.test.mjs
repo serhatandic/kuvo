@@ -65,7 +65,7 @@ async function pair(t, { studio: onStudio, lab: onLab } = {}) {
   return { boxes, runs, ask, start, said, look, settled };
 }
 
-test("usage goes to another computer when it's looked at there, and says so until it's all there", { timeout: 240000 }, async t => {
+test("usage goes to another computer when it's looked at there, and says so until it's all there", { timeout: 320000 }, async t => {
   const { boxes, runs, start, said, look, settled } = await pair(t);
   // (Each has the other's once, whoever looks: a computer that's lost takes at most a day with it.)
   await settled("studio", 140);

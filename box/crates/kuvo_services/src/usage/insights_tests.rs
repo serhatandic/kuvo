@@ -1152,13 +1152,21 @@ async fn one_of_several_accounts_is_counted_by_its_row_and_a_computer_out_of_rea
     assert!(away["behindComputers"][0]["at"].as_i64().unwrap() >= now, "{away}");
     // This computer reaches nobody: that's no word on the other one. Nor is a moment after it starts.
     scope.cut_off = true;
+    scope.connected.insert("mini".into());
     insights.peer_roster(scope.clone()).unwrap();
+    insights.peer_whole.lock().unwrap().insert("mini".into(), now - 5 * 60_000);
     let cut = used(&[]);
     assert_eq!((&cut["behindComputers"][0]["away"], &cut["behindComputers"][0]["cutOff"]), (&json!(false), &json!(true)));
     assert!(cut["computerNotes"][0].as_str().unwrap().starts_with("This computer can’t reach the others"), "{cut}");
     for page in [View::Overview, View::Sessions] {
         assert_eq!(insights.view(BTreeMap::from([("period".into(), "7".into())]), page).unwrap()["data"]["behindComputers"], cut["behindComputers"]);
     }
+    // Nor is one that sends it when asked awaited then: nothing can come.
+    scope.on_demand.insert("mini".into());
+    insights.peer_roster(scope.clone()).unwrap();
+    assert_eq!((&used(&[])["behindComputers"], used(&[]).get("updatingComputers")), (&cut["behindComputers"], None));
+    scope.on_demand.clear();
+    scope.connected.clear();
     scope.cut_off = false;
     insights.peer_roster(scope.clone()).unwrap();
     insights.reach_changed(kuvo_store::now_ms());

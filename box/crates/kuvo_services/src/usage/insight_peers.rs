@@ -359,6 +359,16 @@ impl Service {
             if let Some(at) = at {
                 row["at"] = json!(at);
             }
+            let older = scope.unsupported.contains(id);
+            // (Nothing can come: only what came just now is its latest.)
+            if scope.cut_off && !too_soon && !older {
+                if at.is_none_or(|at| !(0..LOOKING).contains(&(now - at))) {
+                    row["away"] = json!(false);
+                    row["cutOff"] = json!(true);
+                    behind.push(row);
+                }
+                continue;
+            }
             if connected && on_demand {
                 match awaited.get(id) {
                     None => continue,
@@ -371,23 +381,20 @@ impl Service {
             }
             let waited = pending.as_array().is_some_and(|pending| pending.iter().any(|each| each["id"] == **id));
             // (One that sends unasked is sending its first.)
-            if waited && !on_demand && !scope.cut_off {
+            if waited && (!on_demand || too_soon) {
                 updating.push(row);
                 continue;
             }
-            if waited && !scope.cut_off || connected && !on_demand && at.is_some_and(|at| at > now - 60 * 60 * 1000) {
+            if waited || connected && !on_demand && at.is_some_and(|at| at > now - 60 * 60 * 1000) {
                 continue;
             }
-            let older = scope.unsupported.contains(id);
             if !older && too_soon {
                 updating.push(row);
                 continue;
             }
-            row["away"] = json!(!connected && !older && !scope.cut_off);
+            row["away"] = json!(!connected && !older);
             if older {
                 row["older"] = json!(true);
-            } else if scope.cut_off {
-                row["cutOff"] = json!(true);
             }
             behind.push(row);
         }
