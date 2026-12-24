@@ -35,6 +35,25 @@ pub trait Host: Send + Sync {
     fn allows(&self, _group_chat: &GroupChat, _task: &Task, _mode: work::Start) -> bool {
         false
     }
+    /// Takes back a part that was handed out, so it can't start there any more. False: its start has
+    /// left already.
+    fn withdraw(&self, _group_chat: &GroupChatRef, _part: &str) -> bool {
+        true
+    }
+    /// The chat now says what became of the parts taken back, or that nothing did.
+    fn settled(&self, _group_chat: &GroupChatRef) {}
+    /// Whether its start may have reached another computer, which hasn't answered.
+    fn left(&self, _group_chat: &GroupChatRef, _part: &str) -> bool {
+        false
+    }
+    /// What the person said or gave in the turn that opened or planned this chat.
+    fn wishes(&self, _group_chat: &GroupChatRef) -> Vec<Wish> {
+        vec![]
+    }
+    /// What of that the person has taken back since: the item closed, the job changed.
+    fn gone(&self, _group_chat: &GroupChatRef) -> Vec<Wish> {
+        vec![]
+    }
     /// What gave the go-ahead for each assignment of a result that starts by itself.
     fn sources(&self, _group_chat: &GroupChat, _result: &GroupChatResult) -> Vec<WorkSource> {
         vec![]
@@ -253,7 +272,7 @@ impl Actor {
         >::new();
         let mut active = HashMap::<String, AbortHandle>::new();
         let mut alarm = None;
-        // When to try again to tell the bot the person asked, or to hand out work.
+        // When to try again to tell the bot the person asked, to hand out work or to reach the leader.
         let mut again = None;
         let mut retry = Duration::from_secs(1);
         let mut reload = false;
@@ -316,6 +335,10 @@ impl Actor {
                     | GroupChatError::Version(_)
                     | GroupChatError::Json(_))
             );
+            // (Read again first: which of them it says isn't known.)
+            if !blocked {
+                self.host.settled(&self.key);
+            }
             let current = self.current();
             let due = current.as_ref().and_then(|group_chat| group_chat.due());
             let overdue = due.is_some_and(|d| d <= now);
@@ -340,6 +363,9 @@ impl Actor {
                 continue;
             }
             retry = Duration::from_secs(1);
+            if again.is_none() && current.as_ref().is_some_and(|group_chat| group_chat.work_waits() || group_chat.unanswered()) {
+                again = Some(Instant::now() + Duration::from_secs(60));
+            }
             alarm = due.map(|d| {
                 clock
                     .0

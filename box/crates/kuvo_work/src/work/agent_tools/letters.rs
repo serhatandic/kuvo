@@ -54,7 +54,7 @@ const LATEST: usize = 40;
 const LATEST_THERE: usize = 5;
 
 /// Where the agent named is: its conversation here, or the computer it's on.
-enum Place {
+pub(super) enum Place {
     Here(Value),
     Away(Member),
 }
@@ -331,7 +331,7 @@ impl Work {
 
     /// The agent `wanted` names (its name, with "@" or not, or its address), and where it is; or
     /// why it can't be written to (`reading`: read).
-    async fn find_agent(
+    pub(super) async fn find_agent(
         &self,
         engine: Option<&BotEngine>,
         wanted: &str,
@@ -917,6 +917,14 @@ impl Work {
         if of.is_empty() {
             return refused("Say whose conversation to read (of).");
         }
+        let stopped = args.get("stopped") == Some(&Value::Bool(true));
+        // (Its own last turn it can't know: that one ended before this.)
+        if stopped && let Some(caller) = caller.filter(|caller| of == "this" || of == caller.session) {
+            return match self.list.engine().how_it_ended(&caller.session, &caller.name, true).await {
+                Ok(words) => said(words),
+                Err(error) => refused(format!("Couldn't read how this conversation's last turn ended: {error}")),
+            };
+        }
         let query = args
             .get("query")
             .and_then(Value::as_str)
@@ -944,6 +952,15 @@ impl Work {
         );
         let unreadable = |why: &str| refused(format!("Couldn't read {name}'s conversation: {why}"));
         match place {
+            Place::Here(data) if stopped => match self.list.engine().how_it_ended(&target.session, name, false).await {
+                Ok(words) => {
+                    if let Some(caller) = caller {
+                        self.note_read(&caller.session, &data);
+                    }
+                    said(words)
+                }
+                Err(error) => unreadable(&error.to_string()),
+            },
             Place::Here(data) => {
                 let cancel = tokio_util::sync::CancellationToken::new();
                 match self
@@ -982,6 +999,11 @@ impl Work {
                         "{name}'s computer doesn't share its conversations yet (it runs an older Kuvo Code). Ask it what you need with send_message."
                     ));
                 }
+                if stopped && !view.advertises(&peer.key, kuvo_peers::calls::HOW_IT_ENDED) {
+                    return refused(format!(
+                        "{name}'s computer runs an older Kuvo, which can't say how a turn ended. Read the conversation without stopped: its end says an error where there was one."
+                    ));
+                }
                 // Its computer isn't there: said at once, not kept (a read wanted now is no use next week).
                 let asleep = format!(
                     "{} isn't answering (it may be asleep, off or offline), so {name}'s conversation can't be read now. Try again later.",
@@ -990,12 +1012,17 @@ impl Work {
                 if view.away(&peer.key) {
                     return refused(asleep);
                 }
-                let read = query.map_or_else(|| json!({}), |query| json!({ "query": query }));
+                let read = match query {
+                    _ if stopped => json!({ "stopped": true }),
+                    Some(query) => json!({ "query": query }),
+                    None => json!({}),
+                };
                 let letter = json!({ "from": caller.session, "to": target.session, "text": query.unwrap_or("read"), "peer": kuvo_wire::keys::encode(&peer.key), "wait": true, "read": read });
                 let Ok(id) = self.leave_letter(letter) else {
                     return unreadable("this computer couldn't save the request to send it.");
                 };
                 match self.letter_answer(&id, &peer).await {
+                    Some(Ok(answer)) if stopped => said(format!("On {}: {answer}", name_of(&peer))),
                     Some(Ok(answer)) => said(format!("{intro}{}", cut(&answer, READ_BY_MAIL))),
                     Some(Err(why)) => unreadable(&why),
                     None if self.peers.view().away(&peer.key) => refused(asleep),

@@ -1420,7 +1420,7 @@ pub async fn run(
         move || setup.lease_holder()
     })?;
     account_plans::register(&mut routes, &account_plans);
-    feedback::register(home, peers.reader(), &account_plans, &mut routes)?;
+    feedback::register(home, peers.reader(), &account_plans, &work, &mut routes)?;
     account_plans.follow_rental_enrollment(setup_routes.clone());
     let rental_read: Option<kuvo_peers::routes::RentalRead> = if account_plans.enabled() {
         let mut changes = account_plans.subscribe();
@@ -2012,9 +2012,10 @@ async fn follow_agent_sign_ins(
     signed_in: tokio::sync::watch::Sender<SignIns>,
 ) {
     let mut events = accounts.as_ref().map(|accounts| accounts.feed().subscribe());
+    let mut github = told.github_changes();
     let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
     loop {
-        files.set_files(engine.provider_sign_in_files());
+        files.set_files(engine.provider_sign_in_files().into_iter().chain(told.github_file()).collect());
         let any = Some(has_signed_in_agent(&engine, accounts.as_ref()).await);
         let read = told.told(dispatcher.clone()).await.map(Arc::new);
         signed_in.send_if_modified(|prior| {
@@ -2040,6 +2041,7 @@ async fn follow_agent_sign_ins(
                     }
                 }
                 _ = files.changed() => break,
+                Ok(()) = github.changed() => break,
             }
         }
     }

@@ -660,7 +660,9 @@ pub(crate) fn clock(files: &Files, link: &Link, computer: &str) -> Result<Value,
     let system = TimeZone::system();
     let own = system.iana_name().unwrap_or("UTC");
     let selected = kept.as_ref().map_or(own, |zone| zone.zone.as_str());
-    let name = if computer.is_empty() { "this computer" } else { computer };
+    // (As your computers list it, else as it was named as it was added, else the system's name.)
+    let listed = crate::model::Identity::read(link).ok().and_then(|own| link.value(SharedKind::SetupNames)?.get(&own.public)?.as_str());
+    let name = [listed, link.name.as_deref(), Some(computer)].into_iter().flatten().find(|name| !name.is_empty()).unwrap_or("this computer");
     let missing_rules = kept.as_ref().is_some_and(|zone| {
         zone.zone != "UTC" && decode_rules(zone.zoneinfo.as_deref()).is_none() && rules(&zone.zone).is_none()
     });

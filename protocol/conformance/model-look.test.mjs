@@ -290,6 +290,8 @@ test("a version changed outside Kuvo is news at once, with nobody asking", { tim
   const npm = await registry("1.0.0");
   const agent = await scriptedCodex();
   agent.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+  // (Its first check, which comes a while after a start.)
+  agent.env.KUVO_TEST_FIRST_AGENT_CHECK_MS = "0";
   try {
     write(path.join(agent.root, "codex-version"), "1.0.0");
     const listener = await agent.start();

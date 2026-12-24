@@ -3,6 +3,10 @@
 use super::*;
 pub(super) use kuvo_engine::model_name::{capital, model_name};
 
+/// The days it can be asked for: today, or the last 7, 30 or 90 with today.
+pub(super) const PERIODS: [i32; 4] = [1, 7, 30, 90];
+pub(super) const PERIOD_WORDS: &str = "Choose a 1, 7, 30 or 90 day period.";
+
 pub(super) struct Kept {
     until: i64,
     revision: u64,
@@ -33,14 +37,19 @@ impl KeptSummaries {
         if answer["data"]["asOf"].is_null() {
             answer["data"]["asOf"] = json!(found.at);
         }
+        // (One that was still counting is no count to wait for.)
+        if answer["data"]["settling"] != true {
+            answer["data"]["madeAt"] = json!(found.at);
+        }
+        answer["data"]["settling"] = json!(true);
         Some(answer)
     }
     fn keep(&mut self, key: String, now: i64, answer: &Value) -> bool {
-        if self
-            .0
-            .get(&key)
-            .is_some_and(|old| old.at > now || old.data == *answer)
+        if let Some(old) = self.0.get_mut(&key)
+            && (old.at > now || old.data == *answer)
         {
+            // (Counted again with the same result: as new as this count, but nothing to write.)
+            old.at = old.at.max(now);
             return false;
         }
         self.0.insert(
@@ -64,13 +73,15 @@ impl KeptSummaries {
         true
     }
 }
-const SUMS: &str = "COALESCE(SUM(cost),0),COALESCE(SUM(processed),0),COALESCE(SUM(cache_read),0),COALESCE(SUM(input),0)+COALESCE(SUM(cache_read),0)+COALESCE(SUM(cache_write),0)";
+const SUMS: &str = "COALESCE(SUM(cost),0),COALESCE(SUM(processed),0),COALESCE(SUM(cache_read),0),COALESCE(SUM(input),0)+COALESCE(SUM(cache_read),0)+COALESCE(SUM(cache_write),0),COALESCE(SUM(unpriced) FILTER(WHERE human=0),0),COALESCE(SUM(partial) FILTER(WHERE human=0),0)";
 fn sums(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Sums> {
     Ok(Sums {
         cost: row.get(i)?,
         tokens: row.get(i + 1)?,
         cached: row.get(i + 2)?,
         input: row.get(i + 3)?,
+        unpriced: row.get(i + 4)?,
+        partial: row.get(i + 5)?,
     })
 }
 fn provider_name(id: &str) -> String {
@@ -323,8 +334,8 @@ impl Service {
             .map(|s| s.parse::<i32>())
             .transpose()?
             .unwrap_or(30);
-        if ![7, 30, 90].contains(&period) {
-            return Err("Choose a 7, 30 or 90 day period.".into());
+        if !PERIODS.contains(&period) {
+            return Err(PERIOD_WORDS.into());
         }
         let zone = params
             .get("zone")
@@ -384,7 +395,8 @@ impl Service {
     }
 
     fn kept_summary(&self, query: &Query) -> Option<Value> {
-        if query.fresh {
+        // (Today's alone isn't kept: tomorrow it would be yesterday's.)
+        if query.fresh || query.period == 1 {
             return None;
         }
         let mut slot = self.kept_summary.lock().expect("kept Insights summary");
@@ -394,9 +406,20 @@ impl Service {
         .previous(&query.kept_key)
     }
 
-    /// The route returns the last usable projection immediately; a dirty or
-    /// expired projection is refreshed independently, once per query.
+    /// The answer to a query, with what isn't kept in it: which computers it may lack the latest of.
     pub(super) fn summary_reply(&self, params: BTreeMap<String, String>) -> Result<Value> {
+        let computer = params.get("computer").cloned();
+        let mut answer = self.summary_answer(params)?;
+        let behind = self.behind_computers(computer.as_deref(), &answer["data"]["pendingComputers"], kuvo_store::now_ms());
+        if !behind.is_empty() {
+            answer["data"]["behindComputers"] = json!(behind);
+        }
+        Ok(answer)
+    }
+
+    /// The last usable projection immediately; a dirty or expired projection is refreshed
+    /// independently, once per query.
+    fn summary_answer(&self, params: BTreeMap<String, String>) -> Result<Value> {
         self.touch();
         let query = self.summary_query(params)?;
         if let Some(answer) = self.current_summary(&query) {
@@ -454,6 +477,7 @@ impl Service {
             revision,
             ..
         } = query;
+        let params = self.account_slots(params);
         // Never join a writer's catch-up gate, or scan transcripts here. WAL readers
         // see the last committed index, including peer pages already taken, while
         // the writers are still folding new records. One transaction keeps all
@@ -747,7 +771,7 @@ impl Service {
         let (prior, calls) = db.query_row(
             &format!("SELECT {SUMS},COALESCE(SUM(n) FILTER(WHERE human=0),0) FROM {records} WHERE {wh}"),
             prior_filter.args(),
-            |r| Ok((sums(r, 0)?, r.get::<_, u64>(4)?)),
+            |r| Ok((sums(r, 0)?, r.get::<_, u64>(6)?)),
         )?;
         let change=(calls>0).then(||json!({"cost":(prior.cost>0.).then(||(total.cost-prior.cost)/prior.cost),"tokens":(prior.tokens>0).then(||(total.tokens as f64-prior.tokens as f64)/prior.tokens as f64),"cacheRate":overall.zip(prior.rate()).map(|(a,b)|a-b)}));
         let mut trend = vec![];
@@ -779,6 +803,10 @@ impl Service {
         if !complete && state != "loading" {
             answer["data"]["asOf"] = json!(counted.unwrap_or(now));
         }
+        // (`asOf` stands for another computer's part too: this is only for what's counted here.)
+        if !ready {
+            answer["data"]["settling"] = json!(true);
+        }
         // Persist a usable answer even if another computer has not sent its part.
         // The current computer's figures must survive the next restart too.
         drop(db);
@@ -801,7 +829,7 @@ impl Service {
                 );
             }
         }
-        if state != "loading" {
+        if state != "loading" && period != 1 {
             // Serialize writes, but the request path never waits for the disk sync
             // while it clones the previous answer from the read cache.
             let _persist = self

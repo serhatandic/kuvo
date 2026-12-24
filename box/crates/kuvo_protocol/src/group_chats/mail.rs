@@ -79,6 +79,28 @@ pub struct GroupChatAssignment {
     pub task: String,
     pub conversation: String,
     pub assignment: Assignment,
+    /// What the person asked for, for whoever does it to hold the task against. Only to a computer
+    /// that reads it (`WISHES_FEATURE`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<AskedFor>,
+}
+
+/// The person's own words, or the job they gave the leader (`job`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedFor {
+    pub words: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub job: bool,
+}
+
+/// How one part of a result ended, for the bot that tells the person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ending {
+    pub who: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    pub task: String,
+    pub how: String,
 }
 
 /// Sender mints a durable delivery ID, reused across retries. This envelope
@@ -184,6 +206,9 @@ pub enum MailKind {
         // The chat's name, where this member tells the person who asked for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tell: Option<String>,
+        // How its work went, once all of it has ended.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ended: Vec<Ending>,
     },
     CheckTask {
         part: GroupChatAssignment,
@@ -195,6 +220,9 @@ pub enum MailKind {
         group_chat: GroupChatRef,
         task: String,
         status: TaskStatus,
+        // Why whoever got it doesn't do it (`refused`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     Ack {
         delivery: String,

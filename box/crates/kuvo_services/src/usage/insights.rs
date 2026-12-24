@@ -203,6 +203,8 @@ pub struct Service {
         Arc<Mutex<BTreeMap<String, (Option<Value>, super::engine_index::Checkpoint)>>>,
     account_scans: Arc<Mutex<BTreeMap<(String, String), i64>>>,
     peer_observations: Arc<Mutex<BTreeMap<String, (Value, Value)>>>,
+    // When all of a computer's usage was last here, by this one's clock.
+    peer_whole: Arc<Mutex<BTreeMap<String, i64>>>,
     prices: Arc<Mutex<Option<PriceBook>>>,
     history: Option<HistoryContext>,
     directory: Option<kuvo_peers::setup_lists::Reader>,
@@ -252,6 +254,7 @@ impl Service {
             engine_observations: Arc::default(),
             account_scans: Arc::default(),
             peer_observations: Arc::default(),
+            peer_whole: Arc::default(),
             prices: Arc::default(),
             history: None,
             directory: None,
@@ -917,7 +920,7 @@ fn estimate_body(body: &Value, pricing: &Pricing, now: i64) -> Option<f64> {
             .map(|rates| rates.cost(&counts.price_tokens(), body["provider"] != "cursor"))
     })
 }
-fn provider_name(provider: &str) -> &str {
+pub(super) fn provider_name(provider: &str) -> &str {
     match provider.split('@').next().unwrap_or(provider) {
         "claude-code" => "claude",
         "codex-cli" => "codex",
@@ -955,6 +958,12 @@ struct Sums {
     tokens: u64,
     cached: u64,
     input: u64,
+    /// Calls with no price known.
+    #[serde(default)]
+    unpriced: u64,
+    /// Calls whose agent doesn't say all their tokens.
+    #[serde(default)]
+    partial: u64,
 }
 impl Sums {
     fn add(&mut self, other: &Self) {
@@ -962,12 +971,20 @@ impl Sums {
         self.tokens = self.tokens.saturating_add(other.tokens);
         self.cached = self.cached.saturating_add(other.cached);
         self.input = self.input.saturating_add(other.input);
+        self.unpriced += other.unpriced;
+        self.partial += other.partial;
     }
     fn rate(&self) -> Option<f64> {
         (self.input != 0).then(|| (self.cached as f64 / self.input as f64).min(1.0))
     }
     fn measures(&self) -> Value {
-        json!({"cost":(self.cost*1e6).round()/1e6,"tokens":self.tokens,"cacheRate":self.rate()})
+        let mut row = json!({"cost":(self.cost*1e6).round()/1e6,"tokens":self.tokens,"cacheRate":self.rate()});
+        for (field, calls) in [("unpriced", self.unpriced), ("partial", self.partial)] {
+            if calls > 0 {
+                row[field] = json!(calls);
+            }
+        }
+        row
     }
 }
 fn time_bounds(now: i64, zone: &TimeZone, period: i32) -> Result<Vec<(String, i64)>> {

@@ -79,13 +79,12 @@ test("a setting easy to put back is changed at once: an open page shows it, and 
     }
   } finally { followed.close(); }
   // Each of the others that's an agent's to change.
-  for (const [id, setting, value] of [["clock", "time-zone", "Europe/Istanbul"], ["browser", "search-engine", "duckDuckGo"], ["activity", "activity-outputs", false], ["new-sessions", "agent", undefined]]) {
+  for (const [id, setting, value] of [["clock", "time-zone", "Europe/Istanbul"], ["browser", "search-engine", "duckDuckGo"], ["activity", "activity-outputs", false]]) {
     const before = row(await page(id), setting);
-    const to = value ?? before.choices.find(choice => choice.id !== before.value)?.id;
-    if (to === undefined) continue;
-    const done = await change({ page: id, row: setting, value: to }, "ses_asks");
+    assert.notEqual(before.value, value);
+    const done = await change({ page: id, row: setting, value }, "ses_asks");
     assert.equal(done.isError, false, done.text);
-    assert.equal(row(await page(id), setting).value, to, setting);
+    assert.equal(row(await page(id), setting).value, value, setting);
   }
 });
 
@@ -456,15 +455,13 @@ test("every field of a form is checked for its type and choices before there's a
     agents: { helper: { mode: "subagent", description: "Helps." } },
     mcp: { servers: { plain: { type: "remote", url: "https://plain.test/mcp", disabled: true } } },
   }));
-  const helper = await until(async () => row(await page("agents"), "agent-helper"), "The agent isn't on its page.");
-  assert.equal(helper.value, true);
+  await until(async () => row(await page("agents"), "agent-helper"), "The agent isn't on its page.");
   for (const [at, values, why] of [
-    [["agents", "agent-helper"], { on: "false" }, /true or false/],
-    [["agents", "agent-helper"], { on: 0 }, /true or false/],
-    [["agents", "agent-helper"], { "may-edit": "sometimes" }, /Pick one of its choices/],
+    [["agents", "agent-helper"], { may: "sometimes" }, /Pick one of its choices/],
     [["agents", "agent-helper"], { description: true }, /Send text/],
     [["agents", "agent-helper"], { system: ["Be brief."] }, /Send text/],
     [["mcp", "server-plain"], { codemode: "false" }, /true or false/],
+    [["mcp", "server-plain"], { codemode: 0 }, /true or false/],
     [["mcp", "server-plain"], { runs: "elsewhere" }, /Pick one of its choices/],
   ]) {
     const refused = await change({ page: at[0], row: at[1], action: "edit", values });
@@ -472,12 +469,12 @@ test("every field of a form is checked for its type and choices before there's a
     assert.match(refused.text, why);
   }
   assert.deepEqual(await cards(ask, "ses_full"), []);
-  const asked = await change({ page: "agents", row: "agent-helper", action: "edit", values: { on: false } });
+  const asked = await change({ page: "agents", row: "agent-helper", action: "edit", values: { description: "Helps more." } });
   assert.equal(asked.isError, false, asked.text);
   const card = await proposal(ask, "ses_full");
-  assert.deepEqual(card.proposal.changes.map(change => [change.was, change.now]), [["On", "Off"]]);
+  assert.deepEqual(card.proposal.changes.map(change => [change.was, change.now]), [["Helps.", "Helps more."]]);
   assert.equal((await ask("POST", ...seen("ses_full", card, "once"))).status, 200);
-  assert.equal(row(await page("agents"), "agent-helper").value, false);
+  assert.equal(row(await page("agents"), "agent-helper").line, "Helps more.");
 });
 
 test("taking the instructions away shows that they'll be empty, not the example for them", { timeout: 90000 }, async t => {

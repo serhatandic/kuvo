@@ -191,8 +191,8 @@ fn asks(part: &Value) -> bool {
         "question" | "request_user_input" | "request_user_input_async" | "ask_user_question" | "askuserquestion"
             | "vault_ask" | "browser_ask_code" | "browser_ask_user" | "make_project" | "skill_propose" | "bot_propose"
             | "bot_delete" | "group_chat_plan" | "use_limit_reset" | "settings_change" | "move_session"
-            | "skill_add" | "skill_change" | "service_add" | "service_change"
-    ) && (!matches!(name.as_str(), "settings_change" | "move_session" | "skill_add" | "skill_change" | "service_add" | "service_change") || answered(ON_A_CARD))
+            | "skill_add" | "skill_change" | "service_add" | "service_change" | "report_problem"
+    ) && (!matches!(name.as_str(), "settings_change" | "move_session" | "skill_add" | "skill_change" | "service_add" | "service_change" | "report_problem") || answered(ON_A_CARD))
         && (name != "use_limit_reset" || part["state"]["input"]["withdraw"] != true)
         && !matches!(part["state"]["status"].as_str(), Some("error" | "failed"))
 }

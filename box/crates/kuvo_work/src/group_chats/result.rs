@@ -155,6 +155,13 @@ pub(super) fn finish(group_chat: &mut GroupChat, f: Finish, host: &dyn Host) -> 
             "Not yet. An objection has no answer. Ask someone to answer it, or record the point as open.",
         )?;
     }
+    let unfinished = |a: &Assignment| group_chat.tasks().any(|t| {
+        matches!(t.status, TaskStatus::Pending | TaskStatus::Started) && t.assignment.task.trim() == a.task.trim()
+    });
+    require(
+        !f.assignments.iter().any(unfinished),
+        "This work is handed out already and hasn’t ended. Use group_chat_part to give it to someone else.",
+    )?;
     let count = group_chat.results.len();
     let mut r = GroupChatResult {
         id: if count == 0 {
@@ -181,8 +188,15 @@ pub(super) fn finish(group_chat: &mut GroupChat, f: Finish, host: &dyn Host) -> 
     }
     record(group_chat, r.clone(), tasks);
     let held = r.open.iter().any(|q| q.for_you && q.before_work);
+    group_chat.forget(&host.gone(&group_chat.group_chat));
     if f.go && !held && work::can_start(group_chat, host, &r.id, work::Start::Automatic) {
         work::start(group_chat, host, &r.id, work::Start::Automatic)?;
+        // Whoever was asked for it tells the person once, when it's done.
+        for d in &mut group_chat.outbox {
+            if let Effect::Card { result, tell, .. } = &mut d.effect && *result == r.id {
+                *tell = false;
+            }
+        }
     }
     Ok(r)
 }
@@ -224,6 +238,8 @@ fn record(group_chat: &mut GroupChat, r: GroupChatResult, tasks: Vec<Task>) {
         answers: vec![],
         aside: false,
         allowed: vec![],
+        wishes: vec![],
+        closed: None,
     });
     let leader = group_chat.leader_id();
     group_chat.settle_down(RestReason::Result, Some(leader));
@@ -244,7 +260,7 @@ impl GroupChat {
     }
 
     pub fn task(&self, id: &str) -> Option<(&Recorded, &Task)> {
-        self.results.iter().find_map(|r| Some((r, r.tasks.iter().find(|t| t.id == id)?)))
+        self.results.iter().find_map(|r| Some((r, r.tasks.iter().find(|t| t.id == id || t.attempt() == id)?)))
     }
 }
 

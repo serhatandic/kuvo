@@ -227,12 +227,14 @@ impl GroupChat {
                 Ok(Some(sequence))
             }
             None if yes => {
+                self.forget(&host.gone(&self.group_chat));
                 work::start(self, host, &id, work::Start::User)?;
                 self.post(MessageKind::Notice, None, "You handed out the work.".into());
                 Ok(None)
             }
             None => {
                 recorded.aside = true;
+                self.unwish();
                 Ok(None)
             }
         }

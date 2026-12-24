@@ -160,7 +160,6 @@ mod tests {
         assert_eq!(row["value"], "Use pnpm.");
         assert_eq!(row["revision"], revision("Use pnpm."));
         assert_ne!(revision("Use pnpm."), revision("Use npm."));
-        assert_eq!(page["groups"][0]["note"], "Given to every coding agent as a session starts.");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! GitHub CLI (`gh`), whose sign-in is the computer's GitHub account: one way to run it.
 
-use std::{ffi::OsStr, process::Stdio, time::Duration};
+use std::{ffi::OsStr, path::Path, process::Stdio, time::Duration};
 
 use kuvo_os::platform::{self, Environment};
 use tokio::process::Command;
@@ -26,6 +26,13 @@ pub fn command(args: &[&str]) -> Option<Command> {
         .stderr(Stdio::piped());
     process.kill_on_drop(true);
     Some(process)
+}
+
+/// Whether `hosts` (its `hosts.yml`, which names each account also where the keychain keeps its
+/// token) has one for github.com.
+pub fn lists_account(hosts: &Path) -> bool {
+    let Ok(hosts) = std::fs::read_to_string(hosts).map(Zeroizing::new) else { return false };
+    hosts.lines().any(|line| matches!(line.trim_end(), "github.com:" | "\"github.com\":"))
 }
 
 /// The computer's own sign-in to github.com, where it has one. Only ever sent to GitHub: never

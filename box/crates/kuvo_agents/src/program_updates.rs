@@ -44,6 +44,19 @@ pub(crate) use versions::{homebrew_keg, npm_global_prefix, version_in};
 
 /// How often what you have is read again, unless asked anew.
 pub(crate) const CHECKED_FOR: Duration = Duration::from_secs(4 * 60 * 60);
+/// How long after a start the programs are first checked. Starting alone runs none of them and asks
+/// nobody: what the last check found counts until then, and until someone looks.
+const FIRST_CHECK: Duration = Duration::from_secs(5 * 60);
+
+pub(crate) fn first_check() -> Duration {
+    if std::env::var_os("KUVO_TEST_PATH_ONLY").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && let Some(ms) = std::env::var("KUVO_TEST_FIRST_AGENT_CHECK_MS").ok().and_then(|ms| ms.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    FIRST_CHECK
+}
+
 /// How long npm's newest is kept.
 const NEWEST_FOR: Duration = CHECKED_FOR;
 /// An installer's longest run.
@@ -217,8 +230,7 @@ impl Maintenance {
 async fn as_used(definition: &Definition, mut value: Maintenance) -> Maintenance {
     let Some(early) = &definition.early else { return value };
     if let Some((version, _)) = store::early(&early.home, early.kind.name()) {
-        let reached = value.installed.as_deref().is_some_and(|own| compare_versions(own, &version).is_ge());
-        value.left_early = reached && leave_early(definition, early, &version).await.is_ok();
+        value.left_early = reached(&value, &version) && leave_early(definition, early, &version).await.is_ok();
         if !value.left_early {
             value.normal = value.installed.replace(version);
             value.on_early = true;
@@ -233,6 +245,11 @@ async fn as_used(definition: &Definition, mut value: Maintenance) -> Maintenance
         (value.command, value.shown, value.env) = (None, None, Vec::new());
     }
     value
+}
+
+/// The computer's own program is as new as the early version.
+fn reached(value: &Maintenance, early: &str) -> bool {
+    value.installed.as_deref().is_some_and(|own| compare_versions(own, early).is_ge())
 }
 
 async fn leave_early(definition: &Definition, early: &Early, version: &str) -> io::Result<()> {
@@ -359,6 +376,12 @@ fn check_file(folder: &Path, executable: &Path) -> PathBuf {
     ))
 }
 
+/// What was found of the program at `stamp`, none where it's another one now.
+fn kept_check(file: &Path, stamp: &FileStamp) -> Option<Checked> {
+    serde_json::from_slice::<Checked>(&std::fs::read(file).ok()?).ok()
+        .filter(|before| before.file == *stamp && before.probe_revision == PROBE_REVISION)
+}
+
 /// An already-read executable version, without starting the program or checking its maker.
 pub fn kept_installed_version(executable: &Path, folder: &Path) -> Option<String> {
     if let Some(early) = store::early_version_at(executable) {
@@ -366,10 +389,7 @@ pub fn kept_installed_version(executable: &Path, folder: &Path) -> Option<String
     }
     let stamp = file_stamp(executable)?;
     [check_file(folder, executable), check_file(&folder.join("launch"), executable)].into_iter()
-        .find_map(|file| {
-            let before: Checked = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-            (before.file == stamp && before.probe_revision == PROBE_REVISION).then_some(before.value.installed).flatten()
-        })
+        .find_map(|file| kept_check(&file, &stamp)?.value.installed)
 }
 /// What you have, the newest, and how to update. The installed version is read only when its
 /// file changes. Remote checks are every four hours, or when the agents page explicitly asks for fresh data.
@@ -380,10 +400,8 @@ pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path)
     let Some(stamp) = file_stamp(&definition.executable) else {
         return Maintenance::default();
     };
-    let previous = std::fs::read(&file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Checked>(&bytes).ok());
-    let same = previous.as_ref().filter(|before| before.file == stamp && before.probe_revision == PROBE_REVISION);
+    let same = kept_check(&file, &stamp);
+    let same = same.as_ref();
     if newest == Newest::Kept
         && let Some(before) = same
         && !before.value.unconfirmed
@@ -454,6 +472,17 @@ pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path)
         }
     }
     as_used(definition, with_api_status(definition, folder, &stamp, value)).await
+}
+
+/// The last check of the program as it is now, however old. It isn't started and nobody's asked.
+pub(crate) async fn known_maintenance(definition: &Definition, folder: &Path) -> Option<Maintenance> {
+    let stamp = file_stamp(&definition.executable)?;
+    let kept = kept_check(&check_file(folder, &definition.executable), &stamp)?;
+    // (Leaving an early version changes what runs, so that's for a check to do.)
+    if definition.early.as_ref().and_then(|early| store::early(&early.home, early.kind.name())).is_some_and(|(early, _)| reached(&kept.value, &early)) {
+        return None;
+    }
+    Some(as_used(definition, with_api_status(definition, folder, &stamp, kept.value)).await)
 }
 
 /// What a program says it is (`--version`).
@@ -1202,8 +1231,20 @@ impl ProgramUpdates {
     }
 
     pub async fn maintenance(&self, definition: &Definition, newest: Newest) -> Maintenance {
-        let folder = self.root.join("run/agents/program-cache");
-        let mut value = maintenance(definition, newest, &folder).await;
+        let value = maintenance(definition, newest, &self.checks()).await;
+        self.for_here(definition, value)
+    }
+
+    /// The same as last checked, without running or asking anything.
+    pub(crate) async fn known(&self, definition: &Definition) -> Option<Maintenance> {
+        Some(self.for_here(definition, known_maintenance(definition, &self.checks()).await?))
+    }
+
+    fn checks(&self) -> PathBuf {
+        self.root.join("run/agents/program-cache")
+    }
+
+    fn for_here(&self, definition: &Definition, mut value: Maintenance) -> Maintenance {
         if opencode::is_computer(definition) && kuvo_os::rental::rented(&self.root) {
             // The system installer's command cannot replace a rental's copy.
             value.shown = None;

@@ -43,6 +43,16 @@ test("computer settings migrate once and changing them leaves OpenCode's file al
   assert.deepEqual(later.json.permissions,first.json.permissions);
 });
 
+/** A page whose settings can't be read says so once, in plain words, naming the file at fault. */
+function damaged(page, file = settingsFile) {
+  assert.deepEqual(page.groups.map(group => group.id), ["settings-unread"]);
+  const [card] = page.groups[0].rows;
+  assert.match(card.title, /^The settings kept on .+ can’t be read$/);
+  assert.equal(card.tone, "warning");
+  assert.ok(card.line.endsWith(`${file}.`), card.line);
+  assert.doesNotMatch(JSON.stringify(page), /expected|invalid type|line \d+ column/);
+}
+
 test("corrupt legacy computer settings are refused until repaired", async t => {
   const {computer}=await bench(t);
   const box=await computer("Unreadable settings");
@@ -52,8 +62,7 @@ test("corrupt legacy computer settings are refused until repaired", async t => {
   assert.equal((await ask("GET","kuvo/config")).status,409);
   const models = await ask("GET", "kuvo/settings/models");
   assert.equal(models.status, 200, models.text);
-  assert.deepEqual(models.json.groups, []);
-  assert.equal(models.json.notes[0].tone, "warning");
+  damaged(models.json, legacy);
   assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["branch_prefix"],value:"lost/"}]})).status,409);
   assert.equal(readFileSync(legacy,"utf8"),"{bad");
   assert.equal(existsSync(path.join(box.home,settingsFile)),false);
@@ -139,7 +148,6 @@ test("your instructions for every session: kept as given, refused when stale or 
   const at = row(shown.json, "instructions");
   assert.equal(at.kind, "text");
   assert.equal(at.value, "");
-  assert.match(shown.json.groups[0].note, /on this computer\.$/);
   const saved = await ask("PATCH", "kuvo/settings/instructions", { row: at.id, was: at.revision, value: "  Answer in Turkish.\n" });
   assert.equal(saved.status, 200, saved.text);
   assert.equal(row(saved.json, at.id).value, "Answer in Turkish.");
@@ -672,9 +680,9 @@ test("settings lists sections and keeps the conversation threshold with its own 
   const index = await ask("GET","kuvo/settings");
   assert.equal(index.status,200,index.text);
   // (Rust: the Activity Card its own section, MCP drawn in Marketplace rather than listed.)
-  assert.deepEqual(index.json.sections.map(s => s.id),["clock","instructions","activity","conversations","permissions","browser","computer","git","worktrees","storage","archived","new-sessions","agents","vault","advanced","accounts","models","usage","every-account","updates"]);
+  assert.deepEqual(index.json.sections.map(s => s.id),["clock","instructions","activity","conversations","permissions","browser","computer","worktrees","storage","archived","new-sessions","agents","vault","advanced","accounts","models","usage","every-account","updates"]);
   // Each says the computer's tab it's drawn on; none for the setup's or what's drawn elsewhere.
-  assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:null,browser:null,computer:"overview",git:null,worktrees:"projects",storage:"storage",archived:null,"new-sessions":null,agents:null,vault:"vault",advanced:"advanced",accounts:"accounts",models:null,usage:"accounts","every-account":null,updates:null});
+  assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:null,browser:null,computer:"overview",worktrees:"projects",storage:"storage",archived:null,"new-sessions":null,agents:null,vault:"vault",advanced:"advanced",accounts:"accounts",models:null,usage:"accounts","every-account":null,updates:null});
   write(path.join(box.home, "box", "conversation-compaction.json"), '"600000"');
   const shown = await ask("GET","kuvo/settings/conversations");
   assert.equal(shown.status,200,shown.text);
@@ -1017,7 +1025,8 @@ test("Git migration takes a legacy prefix and a Mac's preferences once", async t
   // What was written for commits and pull requests alone is in the one text for every agent now.
   const told=async()=>row((await ask("GET","kuvo/settings/instructions")).json,"instructions").value;
   await until(async()=>await told()==="Commits: Be brief.","It never came into the instructions.",30000);
-  assert.equal((await ask("GET","kuvo/config")).json.commit_instructions,undefined);
+  // (Taken from its old place once it's there.)
+  await until(async()=>(await ask("GET","kuvo/config")).json.commit_instructions===undefined,"It stayed in its old place too.",30000);
   answer=await ask("POST","kuvo/git/settings/move",{pullRequestInstructions:"Not taken"});
   assert.equal(answer.status,200,answer.text);
   assert.equal(answer.json.moved,false);
@@ -1892,7 +1901,8 @@ test("A subagent changed keeps what its form doesn't show, takes another name, a
   assert.equal(saved.status,200,saved.text);
   assert.equal(config().agents.reviewer,undefined);
   assert.deepEqual([config().agents.reader.steps,config().agents.reader.permissions,config().agents.reader.description],[own.steps,own.permissions,"Reads changes"]);
-  assert.equal((await submit(reviewer,"edit",values)).status,409);
+  assert.equal((await submit(reviewer,"edit",values)).status,404,"it goes by another name now");
+  assert.equal((await submit({...reviewer,id:"agent-reader"},"edit",values)).status,409);
   const object=row(await page(),"agent-object");
   assert.equal((await submit(object,"edit",opening(object,"edit"))).status,200);
   assert.deepEqual(config().agents.object.model,{providerID:"lab",modelID:"big"});
@@ -1973,9 +1983,7 @@ test("Skills lists editable skills, refuses a name taken in the check's words, a
   assert.equal(JSON.parse(config()).unrelated,true);
   config({permissions:"handwritten"});
   const before=config();
-  const unread=await page();
-  assert.deepEqual(unread.groups,[]);
-  assert.equal(unread.notes[0].tone,"warning");
+  damaged(await page());
   assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["permissions"],value:[]}]})).status,409);
   assert.equal(config(),before);
 });
@@ -2743,16 +2751,11 @@ test("How branch names start follows the page, kuvo/config and the one-time move
   } finally { events.close(); }
   write(file,JSON.stringify({branch_prefix:false}));
   const before=readFileSync(file,"utf8");
-  const unread=await page();
-  assert.deepEqual(unread.groups,[]);
-  assert.equal(unread.notes[0].tone,"warning");
+  damaged(await page());
   assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["branch_prefix"],value:"feature/"}]})).status,409);
   assert.equal(readFileSync(file,"utf8"),before);
   write(file,"{broken");
-  const shown=await page();
-  assert.deepEqual(shown.groups,[]);
-  assert.equal(shown.notes[0].tone,"warning");
-  assert.match(shown.notes[0].words,/settings/);
+  damaged(await page());
 });
 
 test("New sessions' page follows the one-time move of a Mac's settings", async t => {
@@ -2766,7 +2769,7 @@ test("New sessions' page follows the one-time move of a Mac's settings", async t
     assert.equal(moved.json.moved,true);
     let next;
     do { next=(await frames.next()).value; } while(row(next,"branch-prefix").value!=="moved/");
-    assert.equal(row(next,"commit-instructions").value,"Keep it short");
+    await until(async()=>row((await ask("GET","kuvo/settings/instructions")).json,"instructions").value==="Commits: Keep it short","It never came into the instructions.",30000);
   } finally { events.close(); }
 });
 

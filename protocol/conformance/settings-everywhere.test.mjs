@@ -21,15 +21,29 @@ const codex = (signedIn, version = "0.1.0") => folder => {
   write(path.join(root, "codex-version"), version);
   return { CODEX_HOME: path.join(root, ".codex"), KUVO_CODEX_ROOT: root };
 };
-/** GitHub CLI there, never signed in: it notes each time it's started. */
+/** GitHub CLI there, never signed in: it notes each time it's started. Its device sign-in ends once `complete` is there. */
 const github = folder => {
-  const bin = path.join(folder, "github");
+  const bin = path.join(folder, "github"), account = path.join(bin, "account");
   const windows = process.platform === "win32";
+  write(path.join(bin, "gh.cjs"), `
+    const fs = require("node:fs"), path = require("node:path"), args = process.argv.slice(2);
+    fs.appendFileSync(process.env.KUVO_TEST_GH_STARTED, args.join(" ") + "\\n");
+    const hosts = path.join(process.env.GH_CONFIG_DIR, "hosts.yml");
+    if (args[0] === "auth" && args[1] === "status") process.exit(fs.existsSync(hosts) && fs.readFileSync(hosts, "utf8").includes("github.com:") ? 0 : 1);
+    if (args[0] !== "auth" || args[1] !== "login") process.exit(1);
+    process.stderr.write("One-time code: ABCD-1234\\nhttps://github.com/login/device\\n");
+    setInterval(() => {
+      if (!fs.existsSync(path.join(__dirname, "complete"))) return;
+      fs.mkdirSync(path.dirname(hosts), { recursive: true });
+      fs.writeFileSync(hosts, "github.com:\\n    user: you\\n");
+      process.exit(0);
+    }, 50);
+  `);
   write(path.join(bin, windows ? "gh.cmd" : "gh"), windows
-    ? '@echo off\r\necho %* >> "%KUVO_TEST_GH_STARTED%"\r\nexit /b 1\r\n'
-    : '#!/bin/sh\necho "$@" >> "$KUVO_TEST_GH_STARTED"\nexit 1\n', { mode: 0o700 });
-  return { PATH: bin + path.delimiter + (process.env.PATH ?? ""), KUVO_TEST_GH_STARTED: path.join(bin, "started"),
-    GH_CONFIG_DIR: path.join(bin, "account"), GH_TOKEN: "", GITHUB_TOKEN: "" };
+    ? '@echo off\r\n"%KUVO_TEST_GH_NODE%" "%~dp0gh.cjs" %*\r\n'
+    : '#!/bin/sh\nexec "$KUVO_TEST_GH_NODE" "$(dirname "$0")/gh.cjs" "$@"\n', { mode: 0o700 });
+  return { PATH: bin + path.delimiter + (process.env.PATH ?? ""), KUVO_TEST_GH_STARTED: path.join(bin, "started"), KUVO_TEST_GH_NODE: process.execPath,
+    GH_CONFIG_DIR: account, GH_TOKEN: "", GITHUB_TOKEN: "" };
 };
 const heard = (computer, what) => {
   const file = path.join(computer.env.HOME, "codex-heard.jsonl");
@@ -140,6 +154,8 @@ test("how new versions are installed is chosen once for three computers, and an 
   const [a, b, c] = [await computer("Studio", undefined, codex("chatgpt")), await computer("Lab", undefined, codex("chatgpt")), await computer("Attic", undefined, codex("chatgpt", "0.2.0"))];
   for (const each of [a, b, c]) {
     each.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+    // (Each looks for new versions a while after its start: here, at once.)
+    each.env.KUVO_TEST_FIRST_AGENT_CHECK_MS = "0";
     write(path.join(each.env.HOME, "codex-update-to"), "0.2.0");
   }
   const studio = a.connect(await a.start().ready());
@@ -173,4 +189,52 @@ test("how new versions are installed is chosen once for three computers, and an 
   for (const ask of [studio, lab.ask, back]) assert.equal((await ask("POST", "kuvo/agents/check-updates", {}, app, 30000)).status, 200);
   await until(() => [a, b, c].every(each => fs.readFileSync(path.join(each.env.HOME, "codex-version"), "utf8").trim() === "0.3.0"),
     () => "Codex didn't update by itself: " + [a, b, c].map(each => fs.readFileSync(path.join(each.env.HOME, "codex-version"), "utf8").trim()), slow, 200);
+});
+
+test("starting runs no agent and no GitHub CLI, and signing in to GitHub on one computer is known on the other", { timeout: 300000 }, async t => {
+  const npm = await registry("0.2.0");
+  t.after(() => npm.close());
+  const { computer, leases } = await bench(t, { agents: true });
+  const [a, b] = [await computer("Studio", undefined, codex("chatgpt")), await computer("Lab", undefined, folder => ({ ...codex("chatgpt")(folder), ...github(folder) }))];
+  for (const each of [a, b]) each.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+  const gh = path.dirname(b.env.KUVO_TEST_GH_STARTED), hosts = path.join(b.env.GH_CONFIG_DIR, "hosts.yml");
+  const started = () => ({
+    codex: [a, b].map(each => { const file = path.join(each.env.HOME, "codex-heard.jsonl"); return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""; }),
+    gh: fs.existsSync(b.env.KUVO_TEST_GH_STARTED) ? fs.readFileSync(b.env.KUVO_TEST_GH_STARTED, "utf8") : "",
+    npm: npm.asked.length,
+  });
+  const nothing = { codex: ["", ""], gh: "", npm: 0 };
+  const studio = a.connect(await a.start().ready());
+  let lab = await joins(leases, studio, b);
+  const mine = async () => (await rowsOf(studio, "every-account")).find(row => /GitHub/.test(row.title ?? "") && row.value?.on?.some(on => on.computer === lab.key));
+
+  // Its Codex is on the other's page by what its files say. Nothing was run or asked for that.
+  const told = "Lab's accounts never came to Studio.";
+  await until(async () => (await studio("GET", "kuvo/setup")).json.computers.some(each => each.key === lab.key), told);
+  await new Promise(resolve => setTimeout(resolve, 4000));
+  assert.deepEqual(started(), nothing);
+
+  await shows(studio, "every-account", you, told, row => row.value.on.length === 2);
+  assert.equal(await mine(), undefined);
+  const client = { ...app, "x-kuvo-sign-in-client": "a".repeat(32) };
+  const oauth = "api/integration/github-work-queue/connect/oauth";
+  const begun = await lab.ask("POST", oauth, { methodID: "device" }, client);
+  assert.equal(begun.status, 200, begun.text);
+  write(path.join(gh, "complete"), "");
+  await until(mine, "Studio never heard that Lab is signed in to GitHub.", slow, 200);
+
+  // Started again, both know it still, and neither ran anything to.
+  await lab.process.stop();
+  for (const file of [b.env.KUVO_TEST_GH_STARTED, ...[a, b].map(each => path.join(each.env.HOME, "codex-heard.jsonl"))]) fs.rmSync(file, { force: true });
+  npm.asked.length = 0;
+  const again = b.start();
+  lab = { ...lab, process: again, ask: b.connect(await again.ready()) };
+  await new Promise(resolve => setTimeout(resolve, 4000));
+  assert.deepEqual({ ...started(), codex: started().codex[1], npm: 0 }, { codex: "", gh: "", npm: 0 });
+  assert.ok(await mine(), "Lab forgot its GitHub sign-in");
+
+  // Signed out in a terminal there.
+  write(hosts, "{}\n");
+  await until(async () => !(await mine()), "Studio never heard that Lab signed out of GitHub.", slow, 200);
+  assert.equal(started().gh, "");
 });

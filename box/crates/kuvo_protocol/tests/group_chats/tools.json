@@ -26,6 +26,7 @@
     "need":{"point":"p1","stage":"propose","source":"storage"},
     "operation":{"computer":"keyB","event":"check_index"},"neededBy":1800000600000
   }},
+  {"name":"group_chat_part","arguments":{"part":"1.2","choice":"give","to":{"bot":"bot_ray"}}},
   {"name":"group_chat_finish","arguments":{
     "summary":"Start with titles and tags.",
     "decided":[{"point":"p1","text":"Index titles and tags.","why":"Both are available offline.","recommendation":true,"cites":{"messages":[2],"evidence":["check_index"]}}],

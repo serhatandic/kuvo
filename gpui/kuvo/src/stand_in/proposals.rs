@@ -33,6 +33,10 @@ pub enum Proposal {
     Move,
     /// The same, while that computer can't be reached.
     MoveAway,
+    /// A report to the Kuvo team, with lines of the log.
+    Report,
+    /// The same, without them.
+    ReportPlain,
     /// A new bot.
     Bot,
     /// The same one proposed again, after the person asked for something else.
@@ -77,6 +81,9 @@ const DIGEST_WAKE: &str = "Sum up what was merged in the three repositories sinc
 
 /// What the box says of a move (`kuvo/moves/places`).
 const MOVES: &str = "Its conversation and wake-ups move with it. New messages and wake-ups wait during the move. A copy of the coding agent’s conversation stays on MacBook until a week after it first runs on studio-mini. Sessions it started stay on MacBook. It can still reach them from studio-mini. Vault items, integrations and browser sign-ins stay on MacBook. The original goes to the Trash on MacBook.";
+
+const REPORT: &str = "Checkout tests stopped with “Codex isn’t signed in on MacBook”, though Settings › Accounts shows Codex as signed in.\n\nWhat I did: signed in again at 09:12 and sent a message.\nWhat I expected: the session goes on.\nWhat came instead: the same line, each time.";
+const REPORT_LOG: &str = "Kuvo could not start coding-agent session ses_…: the sign-in was refused (401)\nCodex sign-in read from ~/.codex/auth.json: access_token=…\nCould not refresh the account of codex-cli: connection closed before the answer";
 
 fn fact(key: &str, about: &str, now: &str) -> Value {
     json!({ "key": key, "title": "", "style": "line", "now": now, "fact": about, "editable": false })
@@ -303,6 +310,18 @@ pub fn ask(which: Proposal, session: &str) -> Value {
                 card["proposal"]["changes"] = json!([{ "key": "goes", "title": "What moves and what stays", "style": "text", "now": MOVES, "editable": false }]);
                 card["shown"] = json!({ "title": "Move “Checkout tests” to studio-mini?", "line": "From MacBook" });
             }
+            card
+        }
+        Proposal::Report | Proposal::ReportPlain => {
+            let log = which != Proposal::ReportPlain;
+            let mut changes = vec![field("what", "What happened", "text", REPORT)];
+            if log { changes.push(field("log", "From Kuvo’s log", "text", REPORT_LOG)); }
+            if log { changes.push(field("reply", "Your email, for an answer", "line", "ada@example.com")); }
+            changes.push(json!({ "key": "with", "title": "Sent along", "style": "line", "now": "Kuvo 0.8.0 on macOS, and a random ID for this computer", "editable": false }));
+            let mut card = base("Send a report to the Kuvo team", "Goes privately to the Kuvo team", "Send Report", changes);
+            card["proposal"]["kind"] = json!("report");
+            card["shown"] = json!({ "title": "Send this report?", "line": "It goes privately to the Kuvo team.",
+                "note": if log { "Only what you see here is sent. Edit it here, or clear the log lines to leave them out." } else { "Only what you see here is sent. Edit it here." } });
             card
         }
         Proposal::BotDelete => {
@@ -613,6 +632,7 @@ impl StandIn {
             Proposal::ServiceRemove => ("Remove Linear", "You can also only turn it off here."),
             Proposal::Move | Proposal::MoveAway => ("Move the checkout tests session to the studio-mini, I'm closing this laptop.", "It can go now. Nothing runs in it."),
             Proposal::SettingAway | Proposal::SettingSince => ("Lab’s disk is almost full. Can its worktrees go somewhere else?", "Its second disk has room. You decide that one."),
+            Proposal::Report | Proposal::ReportPlain => ("Checkout tests keeps saying Codex isn’t signed in. Send them a bug report with the logs.", "I wrote down what happened."),
             Proposal::SettingDelete | Proposal::SettingGone => ("The disk is almost full. What can go?", "Your archived sessions take 4.2 GB."),
         };
         let mut state = self.state();

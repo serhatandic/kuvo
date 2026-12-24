@@ -1195,14 +1195,19 @@ pub(crate) async fn used(engine: &Engine, model: &Value) {
     }
 }
 
-/// The same, of the session `id`: not a bot's, whose model is its own.
-pub(crate) async fn used_in(engine: &Engine, id: &str) {
-    if let Ok(Some((_, header))) = engine.agent_session(id).await {
-        let session = Value::Object(header);
-        if !kuvo_store::bot_note::is_bot(&session) {
-            used(engine, &session["model"]).await;
+/// The same, of the session `id`: not a bot's, whose model is its own. Beside the message, which
+/// never waits for it.
+pub(crate) fn used_in(engine: &Engine, id: &str) {
+    let (engine, id) = (engine.clone(), id.to_owned());
+    tokio::spawn(async move {
+        let read = tokio::time::timeout(std::time::Duration::from_secs(30), engine.agent_session(&id)).await;
+        if let Ok(Ok(Some((_, header)))) = read {
+            let session = Value::Object(header);
+            if !kuvo_store::bot_note::is_bot(&session) {
+                used(&engine, &session["model"]).await;
+            }
         }
-    }
+    });
 }
 
 /// A saved agent wins, where it runs here. Otherwise prefer a signed-in coding agent to a

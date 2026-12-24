@@ -37,3 +37,5 @@ Click a circle to keep the card open. Pick an account, then drag the mark on its
 **A plan is almost used up**, under **Settings › Notifications**, tells you when you have less than 10% left. It's on or off for all your computers.
 
 **Insights** (⌃6) looks back at where your usage went, by bot, provider, model and computer.
+
+You can also ask any agent: "How much did I use this week?", "What used most of my Claude limit today?" or "How much did this session cost?" It answers with the numbers from **Insights**. The price is what the tokens cost at the provider's list price, not a bill. No provider says how much of a limit one session used, so an agent can't either.

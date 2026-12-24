@@ -355,7 +355,7 @@ impl Sender {
 
     /// A durable owner request gets its own correlated relay failure, without
     /// suppressing ordinary reach observations for that computer.
-    pub(crate) async fn owner_mail(
+    pub async fn owner_mail(
         &self,
         to: Host,
         envelopes: Vec<Envelope>,

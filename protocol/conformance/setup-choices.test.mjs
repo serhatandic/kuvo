@@ -73,7 +73,7 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   await has(lab.ask, "new-sessions", "branch-prefix", "sam/", "The setup's branch prefix never came.");
   await has(lab.ask, "permissions", site("example.com"), "deny", "The setup's rule never came.");
   // How sessions start stays as it was on Lab, in a row of its own there and on Studio.
-  assert.equal((await rowOf(lab.ask, "permissions", "start")).value, "askFirst");
+  await has(lab.ask, "permissions", "start", "askFirst", "Lab never said how sessions start on the others.");
   await has(lab.ask, "permissions", "start:" + lab.key, "acceptEdits", "How Lab starts sessions didn't stay.");
   await has(studio, "permissions", "start:" + lab.key, "acceptEdits", "Studio doesn't say that Lab is different.");
   assert.equal((await lab.ask("GET", "kuvo/approval")).json.default, "acceptEdits");

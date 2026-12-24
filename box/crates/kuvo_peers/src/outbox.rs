@@ -847,10 +847,13 @@ fn letter_fields(id: &Id, letter: &Letter, now: u64) -> Map<String, Value> {
         fields.insert("answers".into(), json!(answers));
     }
     if let Some(read) = &letter.read {
-        let read = read
-            .get("query")
-            .and_then(Value::as_str)
-            .map_or_else(|| json!({}), |query| json!({ "query": query }));
+        let read = if read.get("stopped") == Some(&Value::Bool(true)) {
+            json!({ "stopped": true })
+        } else {
+            read.get("query")
+                .and_then(Value::as_str)
+                .map_or_else(|| json!({}), |query| json!({ "query": query }))
+        };
         fields.insert("read".into(), read);
     }
     if let Some(note) = &letter.note {

@@ -1,3 +1,4 @@
+mod account;
 mod command;
 pub mod session_prs;
 mod hold;

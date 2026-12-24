@@ -1088,6 +1088,109 @@ async fn rail_counts_bot_started_opencode_go_turns_from_another_computer() {
     assert_eq!(order, ["opencode#abcdefabcdefabcd", "claude#abcdefabcdefabcd", "codex#abcdefabcdefabcd"]);
 }
 
+#[tokio::test]
+async fn one_of_several_accounts_is_counted_by_its_row_and_a_computer_out_of_reach_is_named() {
+    use crate::usage::{insight_mail::Scope, limits, readings::{Source, Window}, settings, used_words};
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let settings = settings::Service::new(home.path().into(), setup.handle());
+    let limits = limits::Service::new(home.path().into(), settings.clone(), Default::default(), "Studio".into(), "studio".into());
+    // (The index was made before this computer had its key: its calls go by another name.)
+    let insights = Service::new(home.path().into(), "Studio".into(), "studio".into(), "local").with_history(settings, limits.clone());
+    insights.peer_roster(Scope {
+        setup: Some("setup".into()), own: Some("studio".into()),
+        peers: BTreeMap::from([("mini".into(), "Mini".into())]), ..Default::default()
+    }).unwrap();
+    let now = kuvo_store::now_ms();
+    for (provider, identity, label) in [("claude-code", "aaaaaaaaaaaaaaaa", None), ("claude-code@work", "bbbbbbbbbbbbbbbb", Some("Work"))] {
+        let account = limits::Account {
+            provider: provider.into(), service: serde_json::from_value(json!("claude")).unwrap(), account: Some(provider.into()),
+            identity: Some(identity.into()), sign_in: provider.into(), label: label.map(str::to_owned), login: None, notice_card: None,
+        };
+        limits.observe(account, vec![Window {
+            id: "weekly".into(), used: 0.2, minutes: Some(10080), resets_at: Some((now + 7 * DAY) as u64), read: now as u64,
+            source: Source::Usage, model: None, name: None, amount: None,
+        }], now as u64).unwrap();
+    }
+    let db = insights.open().unwrap();
+    let mut seq = 0;
+    for (at, (provider, input)) in [("claude-code", 100), ("claude-code@work", 30), ("claude-code@work", 5)].into_iter().enumerate() {
+        save_event(&db, &mut seq, now, json!({
+            "key":format!("event-{at}"),"session":format!("ses_{at}"),"computer":insights.alias(),"provider":"claude",
+            "account":format!("{}/{provider}", insights.alias()),"at":now - 1000,"human":false
+        }), None, Some(input), Some(input), Some(input), None, None, None).unwrap();
+    }
+    drop(db);
+    let accounts = limits.accounts_named();
+    let used = |params: &[(&str, &str)]| {
+        let mut params: BTreeMap<String, String> = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
+        params.insert("period".into(), "7".into());
+        insights.summary_reply(params).unwrap()["data"].clone()
+    };
+    assert_eq!(used(&[])["totals"]["tokens"], 135);
+    let used_words::Whose::Account { id, .. } = used_words::whose("work", &accounts, &Value::Null) else { panic!("{accounts:?}") };
+    let work = used(&[("account", &id)]);
+    assert_eq!((&work["state"], &work["totals"]["tokens"]), (&json!("ready"), &json!(35)), "{work}");
+    let other = accounts.iter().find(|account| account.id != id).unwrap();
+    assert_eq!(used(&[("account", &other.id)])["totals"]["tokens"], 100);
+    assert_eq!(work["behindComputers"], json!([{ "id": "mini", "name": "Mini", "away": true }]));
+    // Connected, and all of its usage came: nothing is missing, however long ago it last ran something.
+    let mut scope = insights.scope();
+    scope.connected.insert("mini".into());
+    insights.peer_roster(scope.clone()).unwrap();
+    let quiet: crate::usage::insight_mail::Mail = serde_json::from_value(json!({
+        "action":"page","epoch":"e1","after":0,"next":0,"records":[],"more":false,"scanned":now - 9 * 60 * 60 * 1000,"issues":[]
+    })).unwrap();
+    assert!(insights.take_page("mini", quiet).unwrap().is_none(), "An empty last page ends the exchange.");
+    assert_eq!(used(&[]).get("behindComputers"), None, "{}", used(&[]));
+    // Out of reach again, it's named with the time all of it came.
+    scope.connected.clear();
+    insights.peer_roster(scope.clone()).unwrap();
+    let away = used(&[]);
+    assert_eq!(away["behindComputers"][0]["away"], true);
+    assert!(away["behindComputers"][0]["at"].as_i64().unwrap() >= now, "{away}");
+    // In reach with a version that doesn't send its usage: that's why, not its reach.
+    scope.unsupported.insert("mini".into());
+    insights.peer_roster(scope.clone()).unwrap();
+    let older = used(&[]);
+    assert_eq!((&older["behindComputers"][0]["away"], &older["behindComputers"][0]["older"]), (&json!(false), &json!(true)));
+    // It left and came back, and is still reading its own: not all of its usage is here.
+    let peers = std::mem::take(&mut scope.peers);
+    scope.unsupported.clear();
+    insights.peer_roster(scope.clone()).unwrap();
+    scope.peers = peers;
+    scope.connected.insert("mini".into());
+    insights.peer_roster(scope).unwrap();
+    let starting: crate::usage::insight_mail::Mail = serde_json::from_value(json!({
+        "action":"page","epoch":"e1","after":0,"next":0,"records":[],"more":false,"issues":[]
+    })).unwrap();
+    insights.take_page("mini", starting).unwrap();
+    assert!(insights.peer_whole.lock().unwrap().is_empty());
+}
+
+/// While agents work the index changes all the time: a kept count says when it was made, also when
+/// counting again gave the same.
+#[tokio::test]
+async fn a_kept_count_says_when_it_was_made() {
+    let home = tempfile::tempdir().unwrap();
+    let insights = Service::new(home.path().into(), "Fixture".into(), "".into(), "fixture");
+    insights.caught_up.store(true, std::sync::atomic::Ordering::Release);
+    insights.native_ready.store(true, std::sync::atomic::Ordering::Release);
+    insights.engine_ready.store(true, std::sync::atomic::Ordering::Release);
+    let params = BTreeMap::from([("period".to_owned(), "7".to_owned()), ("zone".into(), "UTC".into())]);
+    let mut asked = kuvo_store::now_ms();
+    for _ in 0..2 {
+        assert_ne!(insights.summary(params.clone()).unwrap()["data"]["settling"], true);
+        insights.changed_summary();
+        let kept = insights.summary_reply(params.clone()).unwrap();
+        assert_eq!(kept["data"]["settling"], true);
+        assert!(kept["data"]["madeAt"].as_i64().unwrap() >= asked, "{kept}");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        asked = kuvo_store::now_ms();
+    }
+}
+
 /// Two real indexes and the actual multipart mail codec. The clock stands in for
 /// a minute of calls in one long conversation, one completed call each second.
 #[test]

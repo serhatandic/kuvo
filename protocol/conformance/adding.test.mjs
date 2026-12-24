@@ -37,7 +37,7 @@ test("a short setup code joins only the computer approved in the app", { timeout
   };
   offline = true;
   const unavailable = await post("code", {short:true});
-  assert.equal(unavailable.status, 409);
+  assert.equal(unavailable.status, 503, "asked again by itself once it's back");
   assert.equal(unavailable.json.code, undefined);
   offline = false;
   const expired = await issue({});
@@ -55,7 +55,7 @@ test("a short setup code joins only the computer approved in the app", { timeout
     assert.match((await other.join(typo)).log, /not a setup code/);
     const pair = (action, request) => post("pairing", {ticket, action, request});
     const outcome = await applicant.join(code.toLowerCase(), { afterStart: async child => {
-      await until(() => child.log().includes("Approve there"), () => child.log());
+      await until(() => child.log().includes("Allow it there"), () => child.log());
       const poll = await pair("poll");
       assert.equal(poll.json.state, "request", poll.text);
       const {request, number, name, system, source} = poll.json;
