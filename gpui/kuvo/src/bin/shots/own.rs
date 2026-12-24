@@ -65,17 +65,15 @@ fn notifications(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::
 }
 
 fn general(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
-    // (Where the menus are: the light theme's and the sidebar's.)
+    // (Where the light theme's menu is.)
     const LIGHT: (f32, f32) = (903., 265.);
-    const SIDEBAR: (f32, f32) = (1058., 396.);
     /// The whole page, to its last row.
     const TALL: (f32, f32) = (1280., 1240.);
-    let states: [(&str, (f32, f32), &[(f32, f32)]); 13] = [
+    let states: [(&str, (f32, f32), &[(f32, f32)]); 12] = [
         ("well", TALL, &[]),
         ("narrow", (760., 720.), &[]),
         ("reading", TALL, &[]),
         ("cant-be-read", TALL, &[]),
-        ("sidebar", SIZE, &[SIDEBAR]),
         ("themes", SIZE, &[LIGHT]),
         ("changed", TALL, &[]),
         ("older", TALL, &[]),
@@ -99,9 +97,6 @@ fn general(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) 
         take(cx, only, out, &Page { slug: format!("every-general-{state}"), size, presses, place: "yours/general", reading: state == "reading", told }, &|cx| {
             yours::init(None, cx);
             match state {
-                "sidebar" => for area in ["queue", "insights"] {
-                    yours::change(Change::ShowInSidebar(area.into(), false), cx);
-                },
                 "larger" => yours::change(Change::TextSize(yours::TextSize::Larger), cx),
                 "well" | "narrow" => yours::change(Change::Editor(Some("dev.zed.Zed".into())), cx),
                 _ => {}

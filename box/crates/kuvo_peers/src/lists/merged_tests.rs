@@ -103,7 +103,9 @@ fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
             },
         })
     };
-    view.lists.insert(PEER, copy(vec![there("ses_there1", "Over there", json!({})), there("ses_there2", "Also there", json!({"unread": 5, "asked": 20}))]));
+    let mut over_there = there("ses_there1", "Over there", json!({}));
+    Arc::make_mut(&mut over_there).agent = Some("codex-cli".into());
+    view.lists.insert(PEER, copy(vec![over_there, there("ses_there2", "Also there", json!({"unread": 5, "asked": 20}))]));
     let set = |view: &mut View, list: &LocalList| {
         view.local = Arc::new(Local { list: Some(list.clone()), ..(*view.local).clone() });
     };
@@ -135,6 +137,14 @@ fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
     assert_eq!(line.archived_groups.len(), 3);
     assert_eq!(line.needs_you.len(), 1);
     assert_eq!(line.pull_reasons.as_ref().map(BTreeMap::len), Some(1));
+    // Each says the agent it runs on, never its account; one that moves on to another says so.
+    let mut moved_on = here("chat", "Conversation 7, renamed", json!({}));
+    Arc::make_mut(&mut moved_on).work_provider = Some("claude-code@work".into());
+    list.sessions.insert("ses_0007".into(), moved_on);
+    list.seq += 1;
+    set(&mut view, &list);
+    assert_eq!(step(&mut merged, &mut told, &view), Some((vec!["ses_0007".to_owned()], vec![])));
+    assert_eq!(["ses_0007", "ses_there1", "ses_0008"].map(|id| told[id].agent.as_deref()), [Some("claude-code"), Some("codex-cli"), None]);
     // One that asks and is unread, and waits on you; a project's row at work.
     list.sessions.insert("ses_0008".into(), here("chat", "Asking", json!({"asked": 9, "unread": 8})));
     list.sessions.insert("ses_app1".into(), here("project", "App 1", json!({"project": "/work/app", "running": true, "updated": 10})));
@@ -624,7 +634,7 @@ fn sessions_bots_started_are_counted_and_paged_apart_from_yours() {
         list.projects.insert(key.into(), serde_json::from_value(json!({"asking": 0, "working": 0, "shown": [], "total": 0, "updated": updated})).unwrap());
     }
     put(&mut list, "ses_mira", "bot", 1, json!({"bot": "bot_mira"}));
-    put(&mut list, "ses_own", "project", 10, json!({}));
+    put(&mut list, "ses_own", "project", 10, json!({"unread": 2}));
     put(&mut list, "ses_site", "project", 50, json!({"project": "/work/site"}));
     for n in 0..130 {
         put(&mut list, &format!("ses_job{n:03}"), "project", 100 + n, mira(json!({})));
@@ -678,6 +688,9 @@ fn sessions_bots_started_are_counted_and_paged_apart_from_yours() {
     assert_eq!((&chats["shown"], &chats["total"]), (&json!(["ses_talk"]), &json!(1)));
     assert_eq!(chats["byBots"], json!({"total": 1, "working": 0, "unread": 0}));
     assert_eq!(line.needs_you[0].session, "ses_asks");
+    // (An unread one says it's a bot's; one of yours doesn't.)
+    let unread: Vec<_> = line.unread_sessions.iter().flatten().map(|target| (target.root.as_str(), target.by_bot)).collect();
+    assert_eq!(unread, [("ses_works", Some(true)), ("ses_own", None)]);
     assert!(line.sessions.contains_key("ses_job000"), "its row is there to open");
     // (Your own newest is in the other project, however late a bot worked in this one.)
     assert_eq!(line.project_order.as_ref().unwrap(), &["/work/site", "/work/app"]);

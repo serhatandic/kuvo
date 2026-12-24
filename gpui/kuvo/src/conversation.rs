@@ -255,6 +255,7 @@ pub struct ConversationView {
     _waking: Option<Subscription>,
     /// Its project's lines and cards, drawn again as they change; Add SSH Key, to the Vault.
     _project_place: Vec<Subscription>,
+    _drawn_from: Vec<Subscription>,
     /// Whether a run is under way, as its box last said: one of yours its box took waits for the
     /// agent's next step meanwhile.
     running: bool,
@@ -468,7 +469,15 @@ impl ConversationView {
             import_reminder: None,
             _waking: None,
             _project_place: Vec::new(),
+            _drawn_from: Vec::new(),
         };
+        // (Drawn again only as something of its own changes: what it says of these is its own too.)
+        view._drawn_from = vec![
+            cx.observe(&view.composer, |_, _, cx| cx.notify()),
+            cx.observe(&view.asks, |_, _, cx| cx.notify()),
+            cx.observe(&view.limit_header, |_, _, cx| cx.notify()),
+            cx.observe_global::<crate::yours::Store>(|_, cx| cx.notify()),
+        ];
         view._waking = Some(cx.observe(&view.waking, |_, _, cx| cx.notify()));
         view._project_place = vec![
             cx.observe(&view.project_place, |_, _, cx| cx.notify()),

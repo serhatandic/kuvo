@@ -1,8 +1,8 @@
-//! The window: the title bar across the top; under it the rail, and beside the rail one raised
-//! panel holding the open area's sidebar and its main view. In Sessions the main
-//! view is the conversation open or, for a new one, the landing view, with the side panel beside it;
-//! in Bots, a bot's page or its own conversation; in the Work Queue, the queue or an item's page; Computers' pages aren't in
-//! the app yet. In a narrow window the area's sidebar folds away.
+//! The window: one column with your bots, your sessions and the way to everything else (`column.rs`),
+//! and beside it the page open. In Sessions that's the conversation open, a list of sessions or, for a
+//! new one, the landing view, with the side panel beside it; in Bots, a bot's page or its own
+//! conversation; in the Work Queue, the queue or an item's page. In a narrow window the column folds
+//! away.
 
 pub(crate) mod update_reads;
 
@@ -19,19 +19,17 @@ use kuvo_box::accounts::Confirm;
 use kuvo_box::follow::{Follow, ListUpdate, Timing};
 use kuvo_box::models::StartIn;
 use kuvo_box::project_place::Startable;
-use kuvo_box::search::{Found, SEARCHED_FROM};
 use kuvo_box::sessions::{Facts, project_name};
 use kuvo_box::areas::{Computer, Waiting};
 use kuvo_box::follow::Followed;
 use kuvo_box::{BoxClient, BoxInfo, Listing, Where};
 use kuvo_ui::{
-    ActiveTheme, StyledType, TextField, TextFieldEvent, TypeSize,
+    ActiveTheme, StyledType, TypeSize,
     menu::{Menu, PopoverMenuHandle},
-    theme::radius,
 };
 
 use crate::area::{Area, Back, Forward, OpenHelp, OpenPlace, ShowAccounts, ShowBots, ShowChief, ShowComputers, ShowLibrary, ShowMarketplace, ShowQueue, ShowSessions, ShowSettings, ShowUsage, UsageFilter};
-use crate::areas::{AreaView, Go, Picked, Reachability, Reading};
+use crate::areas::{AreaView, Go, Picked, PickedAfterDelete, Reachability, Reading};
 use crate::composer::{Composer, ComposerEvent, Target};
 use crate::first_run::{Finished, FirstRun};
 use crate::conversation::ConversationView;
@@ -46,8 +44,8 @@ use crate::this_kuvo::{Stands, ThisKuvo, ThisKuvoEvent, Unchecked};
 use crate::{NewSession, OpenFolder, ShowChanges, ShowFiles, ToggleAppearance, TogglePanel, ToggleSidebar, areas, landing, sidebar, time, title_bar};
 
 mod actions;
-mod archive;
 mod bots;
+mod column;
 mod computers;
 mod feedback;
 mod help;
@@ -57,9 +55,12 @@ mod panels;
 mod render;
 pub mod search;
 mod sessions;
+mod sessions_page;
 mod startup;
 
 use panels::{LayoutWidths, SidebarDrag};
+pub use sessions_page::SessionsPage;
+pub(crate) use sessions_page::{by_bots_of, page_key};
 
 /// How long typing pauses before the box is asked to search conversations.
 const SEARCH_PAUSE: Duration = Duration::from_millis(300);
@@ -68,8 +69,8 @@ const SEARCH_PAUSE: Duration = Duration::from_millis(300);
 const SEARCH_MOST: usize = 50;
 /// How long before a box that couldn't say whether the first run's been had is asked again.
 const WELCOME_AGAIN: Duration = Duration::from_secs(2);
-/// Narrower than this, the area's sidebar folds away (the rail stays).
-pub const NARROW: Pixels = px(820.);
+/// Narrower than this, the column folds away.
+pub const NARROW: Pixels = px(720.);
 /// How far back the window remembers where it's been.
 const HISTORY: usize = 100;
 /// Bring Your Bots Over's key in Bots: a page of its own, not a row.
@@ -77,32 +78,13 @@ pub const IMPORT_PAGE: &str = "import";
 
 /// How far a conversation's scrolled within a row before where it's read up to is kept again.
 const READ_AT_STRETCH: f32 = 120.;
-/// The raised panel's leading edge, between the rail and the sidebar.
-const CARD_EDGE: Pixels = px(1.);
-
-/// The raised panel's rounded corner, kept clean of what's inside it. GPUI clips children to a
-/// square, so a sidebar's or a page's own background would show its square corner past the
-/// panel's rounded one: a second edge along the corner and down the side. This lays the window's
-/// background over just that sliver, drawn last, under the panel's own edge (borders draw after
-/// children), so every area gets one rounded edge without rounding each page itself.
-///
-/// It's a quad whose border is the fill: placed a radius above and left of the panel, rounded at
-/// twice the radius, its inner curve lands exactly on the inside of the panel's edge.
-fn card_corner(background: gpui::Hsla) -> gpui::Div {
-    let r = radius::CARD;
-    // Insets are from inside the panel's 1px edge.
-    let mut corner = div().absolute().top(-(r + CARD_EDGE)).left(-(r + CARD_EDGE)).right_0().bottom_0().rounded_tl(r * 2.).border_color(background);
-    let widths = &mut corner.style().border_widths;
-    widths.top = Some((r + CARD_EDGE).into());
-    widths.left = Some((r + CARD_EDGE).into());
-    corner
-}
-
 /// Where the window was: a place back and forward go to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Nav {
     Landing,
     Session(String),
+    /// The sessions a project's bots started, or the archived ones.
+    List(SessionsPage),
     /// Another area, and the row picked in it (none: its own page).
     Area(Area, Option<String>),
     /// A bot's own conversation, in Bots (whichever session the box says is its conversation then).
@@ -271,6 +253,7 @@ enum Welcome {
 
 enum Open {
     Landing,
+    List(SessionsPage),
     Conversation { view: Entity<ConversationView>, session: String },
 }
 
@@ -384,23 +367,16 @@ pub struct Workspace {
     now: Option<f64>,
     focus: FocusHandle,
     sidebar_toggle_focus: FocusHandle,
-    /// The sidebar's search, and what the box found in conversations for it (`finds_for`).
-    search: Entity<TextField>,
-    /// Whether the sidebar lists what's archived, and how it does (see `workspace/archive.rs`).
-    archived_filter: bool,
-    archive: archive::Archive,
-    finds: Vec<Found>,
-    finds_for: String,
-    finding: bool,
-    find_failed: Option<String>,
-    find_task: Option<Task<()>>,
-    /// The sidebar's list while the keyboard walks it: where it is (a line's key), its focus, and
-    /// its scrolling.
+    archive: sessions_page::Archive,
+    /// The column's sessions and a page of them while the keyboard walks them: where it is (a line's
+    /// key), and the focus and the scrolling of each.
     walked: Option<String>,
     list_focus: FocusHandle,
+    /// All of the column.
+    column_focus: FocusHandle,
     list_scroll: ScrollHandle,
-    /// The scrolling of "Needs You", pinned over the list.
-    needs_scroll: ScrollHandle,
+    page_focus: FocusHandle,
+    page_scroll: ScrollHandle,
     session_menu: SessionMenu,
     /// The card the row under the pointer shows (#5481).
     card: crate::session_card::Card,
@@ -457,10 +433,7 @@ pub struct Workspace {
     pub(crate) removals_asked: u64,
     /// Whether the Work Queue shows, as this computer's box was last told (none: not told since it
     /// was reached), and whether it's being told now.
-    queue_told: Option<bool>,
-    queue_telling: bool,
-    /// Keep the bot strip beside a session opened with the compact sidebar's search.
-    session_with_bot_strip: bool,
+    queue_told: bool,
     /// The area open, the other areas' sidebars (kept while hidden), and the accounts' rings.
     area: Area,
     areas: Vec<(Area, Entity<AreaView>)>,
@@ -475,10 +448,9 @@ pub struct Workspace {
     help_asking: bool,
     /// The release Help was read again for, once all your computers were on it.
     help_asked_for: Option<String>,
-    help_menu: PopoverMenuHandle,
+    /// The column's menu of the other places.
+    more_menu: PopoverMenuHandle,
     feedback: Option<Entity<feedback::Feedback>>,
-    /// The rail's computers-from-Kuvo card: whether the pointer is on its button or on it.
-    pub(crate) kuvo_card: crate::rail::KuvoCard,
     whats_new: bool,
     /// Help › Keyboard Shortcuts, while it shows.
     shortcuts: Option<(Entity<crate::shortcuts_sheet::ShortcutsSheet>, Subscription)>,
@@ -536,6 +508,8 @@ pub struct Workspace {
     /// one, where it starts folded); and whether the window was narrow when last drawn.
     folded: bool,
     shown_narrow: bool,
+    /// Brought out in a narrow window only because Settings lists its pages there.
+    out_for_settings: bool,
     narrow: bool,
     /// Where the window has been, and where in that it is now.
     history: Vec<Step>,
@@ -572,7 +546,6 @@ pub struct Workspace {
     permissions: Entity<crate::permissions::HeadsUp>,
     tasks: Vec<Task<()>>,
     _landing: Subscription,
-    _search: Subscription,
     _areas: Vec<Subscription>,
 }
 
@@ -580,12 +553,6 @@ impl Workspace {
     pub fn new(client: BoxClient, live: bool, window: &mut Window, cx: &mut Context<Self>) -> Workspace {
         let landing = cx.new(|cx| Composer::new(client.clone(), Target::New(StartIn::Chat), live, cx));
         let subscription = cx.subscribe_in(&landing, window, |this, _, event: &ComposerEvent, window, cx| this.composer_event(event, window, cx));
-        let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search"));
-        let search_subscription = cx.subscribe(&search, |this: &mut Workspace, _, event: &TextFieldEvent, cx| {
-            if matches!(event, TextFieldEvent::Changed) {
-                this.search_changed(cx);
-            }
-        });
         let permissions = cx.new(|cx| crate::permissions::HeadsUp::new(client.clone(), live, window, cx));
         let moves = cx.new(|cx| crate::moves::MovesView::new(client.clone(), live, cx));
         let areas = areas::views(&client, live, cx);
@@ -622,7 +589,16 @@ impl Workspace {
             crate::marketplace::MarketEvent::Chat { session, title, draft } => this.open_begun(session, title.clone(), draft, window, cx),
         }).detach();
         let mut area_subscriptions: Vec<Subscription> = areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &Picked, window, cx| this.area_picked(&view, window, cx))).collect();
-        // (The rail's offer and the sidebar's card follow what the setup's account holds as it's read.)
+        area_subscriptions.extend(areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &PickedAfterDelete, _, cx| {
+            let area = view.read(cx).area();
+            if this.area == area {
+                view.update(cx, |_, cx| cx.emit(Picked));
+            } else if area == Area::Bots {
+                this.in_bot_chat = false;
+                this.keep_place(cx);
+            }
+        })));
+        // (What the column offers follows what the setup's account holds as it's read.)
         area_subscriptions.push(cx.observe(&account, |_, _, cx| cx.notify()));
         area_subscriptions.push(cx.observe(&moves, |_, _, cx| cx.notify()));
         // (The bell lists your computers' news shown in Kuvo: drawn again as it changes.)
@@ -679,9 +655,6 @@ impl Workspace {
                 Go::Back => this.back_from_page(&view, window, cx),
                 Go::Integration(id, computer) => this.open_integration(id, computer.as_deref(), window, cx),
                 Go::BotSettings(key) => this.open_bot_settings(key, window, cx),
-                Go::SearchBotsAndSessions => {
-                    this.open_quick_search(window, cx);
-                }
                 Go::ReadComputers => {
                     if this._computers_follow.is_none() || matches!(this.computers, Reading::Failed(_)) {
                         this.read_computers(cx);
@@ -738,10 +711,7 @@ impl Workspace {
         }));
         let image_viewer = cx.new(|cx| crate::image_viewer::ImageViewer::new(live, cx));
         crate::image_viewer::register(window, &image_viewer, cx);
-        area_subscriptions.push(cx.observe_global::<crate::yours::Store>(|this: &mut Workspace, cx| {
-            this.tell_queue_shown(cx);
-            cx.notify();
-        }));
+        area_subscriptions.push(cx.observe_global::<crate::yours::Store>(|_: &mut Workspace, cx| cx.notify()));
         let side_panel = cx.new(|cx| SidePanel::new(client.clone(), live, cx));
         area_subscriptions.push(cx.observe(&side_panel, |this: &mut Workspace, _, cx| {
             if this.remember_panel(cx) { this.keep_place(cx); }
@@ -756,6 +726,11 @@ impl Workspace {
             PanelEvent::Integration { id, computer } => this.open_integration(id, Some(computer), window, cx),
             PanelEvent::Accounts => this.show_setting(crate::settings::ACCOUNTS, window, cx),
         }));
+        // (Tab reaches the column's list, and a page of sessions; arrows walk their rows.)
+        let [list_focus, page_focus] = [(); 2].map(|_| cx.focus_handle().tab_stop(true).tab_index(0));
+        for focus in [&list_focus, &page_focus] {
+            area_subscriptions.push(cx.on_focus(focus, window, |this: &mut Workspace, window, cx| this.walk_from_top(window, cx)));
+        }
         let mut workspace = Workspace {
             client: client.clone(),
             switching: None,
@@ -797,18 +772,13 @@ impl Workspace {
             now: None,
             focus: cx.focus_handle(),
             sidebar_toggle_focus: cx.focus_handle(),
-            search,
-            archived_filter: false,
             archive: Default::default(),
-            finds: Vec::new(),
-            finds_for: String::new(),
-            finding: false,
-            find_failed: None,
-            find_task: None,
             walked: None,
-            list_focus: cx.focus_handle(),
+            list_focus,
+            column_focus: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
-            needs_scroll: ScrollHandle::new(),
+            page_focus,
+            page_scroll: ScrollHandle::new(),
             session_menu: SessionMenu::default(),
             card: Default::default(),
             panel: side_panel,
@@ -839,9 +809,7 @@ impl Workspace {
             bot_reminder_task: None,
             removing_project: None,
             removals_asked: 0,
-            queue_told: None,
-            queue_telling: false,
-            session_with_bot_strip: false,
+            queue_told: false,
             area: Area::Sessions,
             areas,
             account,
@@ -852,9 +820,8 @@ impl Workspace {
             help: None,
             help_asking: false,
             help_asked_for: None,
-            help_menu: PopoverMenuHandle::default(),
+            more_menu: PopoverMenuHandle::default(),
             feedback: None,
-            kuvo_card: Default::default(),
             whats_new: false,
             shortcuts: None,
             whats_new_focus: cx.focus_handle(),
@@ -888,6 +855,7 @@ impl Workspace {
             _computers_follow: None,
             folded: false,
             shown_narrow: false,
+            out_for_settings: false,
             narrow: false,
             history: vec![Step::new(Nav::Landing)],
             at: 0,
@@ -907,7 +875,6 @@ impl Workspace {
             permissions,
             tasks: Vec::new(),
             _landing: subscription,
-            _search: search_subscription,
             _areas: area_subscriptions,
         };
         if live {

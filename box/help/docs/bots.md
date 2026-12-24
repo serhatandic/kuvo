@@ -55,7 +55,7 @@ On the bot's page, the **Work** tab lists them: click **⋯** beside one to canc
 
 ## A bot's sessions
 
-To give a bot a new task, select its name in **Bots** and send a message in its conversation. If you're on the bot's page, click **Open Chat** first. To see its work, click **Bot Settings** in its chat: the **Work** tab lists what waits for you, what it's doing and its latest sessions, and **Show all** lists every one.
+To give a bot a new task, click it in the sidebar and send a message in its conversation. If you're on the bot's page, click **Open Chat** first. To see its work, click **Bot Settings** in its chat: the **Work** tab lists what waits for you, what it's doing and its latest sessions, and **Show all** lists every one.
 
 ## Group chats
 

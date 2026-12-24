@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 struct Chat {
     id: String,
     name: String,
+    /// When it was made (seconds); none, as an older computer lists it.
+    created: Option<f64>,
     purpose: Option<String>,
     members: Vec<String>,
     messages: Vec<Value>,
@@ -77,6 +79,7 @@ impl Groups {
         let launch = Chat {
             id: "grp_launch".into(),
             name: "Launch crew".into(),
+            created: Some(now - 9.0 * day),
             purpose: Some("Get 2.4 out the door on Friday".into()),
             members: vec!["bot_mira".into(), "bot_release".into(), "bot_docs".into()],
             messages: vec![
@@ -111,6 +114,7 @@ impl Groups {
         let design = Chat {
             id: "grp_design".into(),
             name: "Design review".into(),
+            created: Some(now - 3.0 * day),
             purpose: None,
             members: vec!["bot_mira".into(), "bot_inbox".into()],
             messages: vec![
@@ -133,6 +137,7 @@ impl Groups {
         let planning = Chat {
             id: "grp_planning".into(),
             name: "Weekly planning".into(),
+            created: Some(now - 30.0 * day),
             purpose: Some("Plan the week on Monday mornings".into()),
             members: vec!["bot_release".into(), "bot_docs".into()],
             messages: Vec::new(),
@@ -157,7 +162,7 @@ impl Groups {
     /// finished: no one talking, nothing unread.
     pub fn only(id: &str, name: &str, purpose: Option<&str>, members: &[&str], messages: Vec<Value>) -> Groups {
         let chat = Chat {
-            id: id.into(), name: name.into(), purpose: purpose.map(Into::into), members: members.iter().map(|member| (*member).to_owned()).collect(), messages,
+            id: id.into(), name: name.into(), created: None, purpose: purpose.map(Into::into), members: members.iter().map(|member| (*member).to_owned()).collect(), messages,
             speaking: None, discussing: false, paused: false, unread: false, activity: Vec::new(), busy: false, stopped: Vec::new(), asking: false,
         };
         Groups { chats: vec![chat], next: 1, down: false }
@@ -187,7 +192,7 @@ impl Groups {
                 let id = format!("grp_new{}", self.next);
                 self.next += 1;
                 let purpose = body["purpose"].as_str().map(str::trim).filter(|purpose| !purpose.is_empty()).map(str::to_owned);
-                let chat = Chat { id: id.clone(), name: body["name"].as_str().unwrap_or("").trim().to_owned(), purpose, members, messages: Vec::new(), speaking: None, discussing: false, paused: false, unread: false, activity: Vec::new(), busy: false, stopped: Vec::new(), asking: false };
+                let chat = Chat { id: id.clone(), name: body["name"].as_str().unwrap_or("").trim().to_owned(), created: Some(now), purpose, members, messages: Vec::new(), speaking: None, discussing: false, paused: false, unread: false, activity: Vec::new(), busy: false, stopped: Vec::new(), asking: false };
                 let said = listed(&chat, bots);
                 self.chats.push(chat);
                 (201, json!({ "group": said }), Some(id))
@@ -337,6 +342,14 @@ impl Groups {
         }
     }
 
+    /// Its bots are done talking.
+    pub fn rests(&mut self, group: &str) {
+        let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) else { return };
+        chat.speaking = None;
+        chat.discussing = false;
+        chat.activity.clear();
+    }
+
     /// `bot` has the floor in `group`, its message waiting behind something of its own, or on its
     /// conversation you stopped (`stopped`).
     pub fn busy(&mut self, group: &str, bot: &str, stopped: bool) {
@@ -429,6 +442,9 @@ fn member(bot: &Value) -> Value {
 fn listed(chat: &Chat, bots: &[Value]) -> Value {
     let members: Vec<Value> = chat.members.iter().filter_map(|id| bots.iter().find(|bot| bot["id"] == json!(id))).map(member).collect();
     let mut listed = json!({ "id": chat.id, "name": chat.name, "members": members, "discussing": chat.discussing, "paused": chat.paused, "unread": chat.unread });
+    if let Some(created) = chat.created {
+        listed["created"] = json!(created);
+    }
     if chat.asking {
         listed["asking"] = json!(true);
     }

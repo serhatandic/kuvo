@@ -523,7 +523,7 @@
     },
     "GET kuvo/app-settings/events": {
       "area": "box",
-      "description": "Followed by this computer's own app (`?app=`, an id it makes for this opening) for as long as it's open, for the settings it keeps itself (light or dark, themes, text size, what the sidebar shows, notifications). A line with say asks it to say them; one with wish, to make its changes in their order as its own controls would."
+      "description": "Followed by this computer's own app (`?app=`, an id it makes for this opening) for as long as it's open, for the settings it keeps itself (light or dark, themes, text size, notifications). A line with say asks it to say them; one with wish, to make its changes in their order as its own controls would."
     },
     "POST kuvo/app-settings": {
       "area": "box",
@@ -1545,7 +1545,7 @@
     },
     "GET kuvo/setup/sessions/list/events": {
       "area": "sessions",
-      "description": "The session list merged across your computers, in `kuvo/sessions/list`'s shape; with `changes=rows`, a line without `full: true` has only the sessions changed. With `sessions.sub-sessions`, a session's row lists its sub-sessions (`subSessions`): its subagents, side chats, and the sessions and reviews it started. With `started=under`, a session another started in the same list is left out of the projects' lists and `chats` (PROTOCOL.md, “A session's sub-sessions”). With `bots=apart` too (`sessions.by-bots`), those bots started are left out as well, and counted (`byBots`)."
+      "description": "The session list merged across your computers, in `kuvo/sessions/list`'s shape; with `changes=rows`, a line without `full: true` has only the sessions changed. With `sessions.sub-sessions`, a session's row lists its sub-sessions (`subSessions`): its subagents, side chats, and the sessions and reviews it started. With `started=under`, a session another started in the same list is left out of the projects' lists and `chats` (PROTOCOL.md, “A session's sub-sessions”). With `bots=apart` too (`sessions.by-bots`), those bots started are left out as well, and counted (`byBots`); an unread one of theirs says `byBot`. A row’s `agent` is the coding agent it runs on."
     },
     "GET kuvo/setup/sessions/events": {
       "area": "sessions",

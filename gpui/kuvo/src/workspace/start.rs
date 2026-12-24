@@ -15,7 +15,7 @@ impl Workspace {
     pub fn opened(&self) -> Option<&str> {
         match &self.open {
             Open::Conversation { session, .. } => Some(session),
-            Open::Landing => None,
+            Open::Landing | Open::List(_) => None,
         }
     }
 
@@ -35,7 +35,7 @@ impl Workspace {
     pub fn conversation(&self) -> Option<&Entity<ConversationView>> {
         match &self.open {
             Open::Conversation { view, .. } => Some(view),
-            Open::Landing => None,
+            Open::Landing | Open::List(_) => None,
         }
     }
 
@@ -47,7 +47,7 @@ impl Workspace {
         if !self.collapsed.remove(project) {
             self.collapsed.insert(project.to_owned());
         }
-        self.prune_session_popover(cx);
+        self.prune_session_popover();
         cx.notify();
     }
 
@@ -69,7 +69,7 @@ impl Workspace {
     /// The keyboard, on one of them, goes up to it.
     pub fn toggle_subs(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.unfolded.contains_key(id) {
-            let lines = crate::sidebar::lines(self, cx);
+            let lines = crate::sidebar::lines(self);
             if let Some(at) = self.walked.as_ref().and_then(|key| lines.iter().position(|line| &line.key() == key))
                 && let Some(lead) = crate::sidebar::lead_line(&lines, at)
                 && matches!(&lines[lead], crate::sidebar::Line::Session { id: over, .. } if over == id)
@@ -80,7 +80,7 @@ impl Workspace {
         } else {
             self.unfolded.insert(id.to_owned(), false);
         }
-        self.prune_session_popover(cx);
+        self.prune_session_popover();
         cx.notify();
     }
 
@@ -113,7 +113,7 @@ impl Workspace {
     /// "N more" and "Show fewer" under "Needs You".
     pub(crate) fn toggle_all_needs(&mut self, cx: &mut Context<Self>) {
         self.all_needs = !self.all_needs;
-        self.prune_session_popover(cx);
+        self.prune_session_popover();
         cx.notify();
     }
 
@@ -127,7 +127,7 @@ impl Workspace {
             return if self.pages.contains_key(project) && self.more_of(project).is_none() { self.show_fewer(project, cx) } else { self.show_more(project, cx) };
         }
         self.all_chats = !self.all_chats;
-        self.prune_session_popover(cx);
+        self.prune_session_popover();
         cx.notify();
     }
 
@@ -201,7 +201,7 @@ impl Workspace {
     /// "Show fewer": its first sessions again.
     pub fn show_fewer(&mut self, project: &str, cx: &mut Context<Self>) {
         self.pages.remove(project);
-        self.prune_session_popover(cx);
+        self.prune_session_popover();
         cx.notify();
     }
 
@@ -218,7 +218,10 @@ impl Workspace {
         let key = project.to_owned();
         let (client, cursor, project) = (self.client.clone(), page.cursor.clone(), project.to_owned());
         let asked = (project.clone(), cursor.clone());
-        let work = move || client.session_page(&asked.0, &asked.1);
+        let work = move || match by_bots_of(&asked.0) {
+            Some(project) => client.sessions_by_bots(project, Some(asked.1.as_str()).filter(|cursor| !cursor.is_empty())),
+            None => client.session_page(&asked.0, &asked.1),
+        };
         let done = move |this: &mut Self, result: kuvo_box::Result<kuvo_box::sessions::Page>, cx: &mut Context<Self>| {
             let Some(page) = this.pages.get_mut(&project) else { return };
             // (Asked with a cursor since given up: what it brought goes.)
@@ -234,7 +237,7 @@ impl Workspace {
             if page.again {
                 this.read_page(&project, cx);
             }
-            this.prune_session_popover(cx);
+            this.prune_session_popover();
             cx.notify();
         };
         cx.notify();
@@ -256,6 +259,7 @@ impl Workspace {
     pub(super) fn show_composer_on_screen(&mut self, cx: &mut Context<Self>) {
         let shown = match self.area {
             Area::Bots => self.bot_chat().map(|(_, view)| view.read(cx).composer().clone()),
+            Area::Sessions if self.sessions_page().is_some() => None,
             Area::Sessions => Some(self.conversation().map_or_else(|| self.landing.clone(), |view| view.read(cx).composer().clone())),
             _ => None,
         };
@@ -318,7 +322,7 @@ impl Workspace {
                 return;
             }
         }
-        self.switch_area(Area::Sessions, cx);
+        self.switch_area(Area::Sessions, window, cx);
         self.session_menu.active_popover = None;
         self.session_menu.action_error = None;
         self.record(Nav::Landing, cx);

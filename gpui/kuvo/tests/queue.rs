@@ -40,7 +40,7 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
 /// The Work Queue, open on the whole queue.
 fn queue<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn) -> (Entity<Workspace>, Entity<QueueView>, &'a mut VisualTestContext) {
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-queue");
+    click(cx, "column-queue");
     let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()).expect("the Work Queue"));
     (workspace, page, cx)
 }
@@ -59,11 +59,36 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
-fn right_click(cx: &mut VisualTestContext, selector: &str) {
-    let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen")).center();
-    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
-    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
-    cx.run_until_parked();
+/// Picks a label in the Filter menu: its items alone, or all of them again where it was picked.
+fn by_label(cx: &mut VisualTestContext, name: &str) {
+    click(cx, "queue-filter");
+    click(cx, &format!("menu-item-{name}"));
+}
+
+/// Whether the Filter menu offers a label (closed again after a look).
+fn offers_label(cx: &mut VisualTestContext, name: &str) -> bool {
+    in_the_filter(cx, &format!("menu-item-{name}"))
+}
+
+/// Whether the Filter menu says a label has `open` items open.
+fn label_says(cx: &mut VisualTestContext, name: &str, open: u64) -> bool {
+    in_the_filter(cx, &format!("menu-item-{name}-detail-{open} open"))
+}
+
+fn in_the_filter(cx: &mut VisualTestContext, selector: &str) -> bool {
+    if !shown(cx, "queue-filter") {
+        return false;
+    }
+    click(cx, "queue-filter");
+    let there = shown(cx, selector);
+    keys(cx, "escape");
+    there
+}
+
+/// The ⋯ menu's New Label….
+fn new_label(cx: &mut VisualTestContext) {
+    click(cx, "queue-more");
+    click(cx, "menu-item-New Label…");
 }
 
 fn keys(cx: &mut VisualTestContext, keys: &str) {
@@ -126,11 +151,12 @@ fn the_queue_lists_the_boxs_items_under_its_statuses_with_whats_closed_folded(cx
     assert!(!shown(cx, "item-wqi_234-priority-normal") && !shown(cx, "item-wqi_234-assignee") && !shown(cx, "item-wqi_234-due") && !shown(cx, "item-working-wqi_234"));
     // More labels than a row shows fold to how many more.
     assert!(shown(cx, "item-wqi_235-label-lbl_docs") && shown(cx, "item-wqi_235-label-lbl_launch") && shown(cx, "item-wqi_235-more-labels") && !shown(cx, "item-wqi_235-label-lbl_design"));
-    // The counts are the box's: on the status chips (the bands say none again) and the sidebar's
-    // rows, each saying what it counts.
-    for count in ["queue-chip-todo-count-6", "queue-chip-done-count-12", "queue-chip-canceled-count-2", "queue-chip-open-count-19", "queue-all-open-19", "label-lbl_design-open-5"] {
+    // The counts are the box's: on the status chips (the bands say none again) and beside the
+    // labels in the Filter menu.
+    for count in ["queue-chip-todo-count-6", "queue-chip-done-count-12", "queue-chip-canceled-count-2", "queue-chip-open-count-19"] {
         assert!(shown(cx, count), "{count}");
     }
+    assert!(label_says(cx, "Design", 5));
     assert!(!shown(cx, "group-todo-count-6"));
 
     // What's closed isn't listed until its chip is picked, nor what's deleted until it's asked for.
@@ -206,9 +232,8 @@ fn the_status_pills_are_one_even_row_that_scrolls_sideways(cx: &mut TestAppConte
     assert!(last.right() <= row.right() + px(0.5) && last.left() >= row.left(), "scrolled to the last pill: {last:?} in {row:?}");
 }
 
-/// The page has no header or row of tabs: the title bar says where you are once, the sidebar the
-/// label you're in, and over the list are only the search, the status chips and what narrows it
-/// (#5360).
+/// The page has no header or row of tabs: the title bar says where you are once, and over the list
+/// are only the search, the status chips and what narrows it (#5360).
 #[gpui::test]
 fn the_page_has_no_header_or_tabs_and_the_title_names_the_label_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -222,16 +247,17 @@ fn the_page_has_no_header_or_tabs_and_the_title_names_the_label_once(cx: &mut Te
     assert!(top(cx, "queue-chips") > bounds(cx, "queue-search").unwrap().bottom());
     assert!(top(cx, "group-needs-you") > bounds(cx, "queue-chips").unwrap().bottom());
 
-    click(cx, "label-lbl_design");
+    by_label(cx, "Design");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Design"));
-    // Said once: the title and the sidebar's row, never over the list nor on each row.
-    assert!(!shown(cx, "tab-label-lbl_design") && !shown(cx, "tab-label-lbl_design-on"));
+    // In the title and on its chip over the list, never on each row.
+    assert!(shown(cx, "filter-label"));
     assert!(shown(cx, "item-wqi_233") && !shown(cx, "item-wqi_233-label-lbl_design") && shown(cx, "item-wqi_233-label-lbl_bug"));
     // (A status picked is a filter, not a place: the title stays the label's.)
     click(cx, "queue-chip-todo");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Design"));
-    click(cx, "queue-all");
+    click(cx, "filter-chip-label-remove");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Work Queue"));
+    assert!(shown(cx, "queue-chip-todo-on"), "the status picked stays");
 }
 
 /// Statuses are chips over the list that combine with the label you're in: picking one never
@@ -251,14 +277,14 @@ fn status_chips_combine_with_the_label_youre_in(cx: &mut TestAppContext) {
     assert!(shown(cx, "item-wqi_234") && shown(cx, "item-wqi_243") && !shown(cx, "item-wqi_231") && !shown(cx, "group-todo"));
     assert!(shown(cx, "queue-narrowed-6 items") && shown(cx, "queue-chip-todo-count-6"));
 
-    // A label from the sidebar keeps the chip: both go to the box.
-    click(cx, "label-lbl_design");
+    // A label from the Filter menu keeps the chip: both go to the box.
+    by_label(cx, "Design");
     assert_eq!(page.read_with(cx, |page, _| (page.shown().clone(), page.statuses().to_vec())), (Shown::List(Scope::Label("lbl_design".into())), vec!["todo".to_owned()]));
     let route = "kuvo/work-queue?owner=all&counts=1&rows=100&labels=lbl_design&statuses=todo";
     assert_eq!(asked(&stand_in), route);
     assert!(shown(cx, "item-wqi_233") && shown(cx, "item-wqi_243") && !shown(cx, "item-wqi_235") && !shown(cx, "item-wqi_234"));
     // The counts shown are the box's fields: the chips' (`statuses`), the line's
-    // (`selected_statuses`), the sidebar's (`labels_open`, `open_total`, of the whole queue).
+    // (`selected_statuses`), the Filter menu's (`labels_open`, of the whole queue).
     let counts = counts_said(&stand_in, route);
     let whole = counts_said(&stand_in, "kuvo/work-queue?owner=all&counts=1");
     let n = |value: &Value| value.as_u64().expect("a count");
@@ -268,29 +294,32 @@ fn status_chips_combine_with_the_label_youre_in(cx: &mut TestAppContext) {
     assert!(shown(cx, &format!("queue-chip-open-count-{}", n(&counts["open_matching"]))));
     let items = n(&counts["selected_statuses"]["todo"]);
     assert!(shown(cx, &format!("queue-narrowed-{items} items")), "{items} items");
-    assert!(shown(cx, &format!("label-lbl_design-open-{}", n(&whole["labels_open"]["lbl_design"]))));
-    assert!(shown(cx, &format!("label-lbl_bug-open-{}", n(&whole["labels_open"]["lbl_bug"]))));
-    assert!(shown(cx, &format!("queue-all-open-{}", n(&whole["open_total"]))));
+    assert!(label_says(cx, "Design", n(&whole["labels_open"]["lbl_design"])));
+    assert!(label_says(cx, "Bug", n(&whole["labels_open"]["lbl_bug"])));
 
     // A second chip: both statuses, each under its band again.
     click(cx, "queue-chip-in-review");
     assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&labels=lbl_design&statuses=in-review,todo");
     assert!(shown(cx, "group-in-review") && shown(cx, "group-todo") && shown(cx, "item-wqi_235") && shown(cx, "item-wqi_233"));
-    // Clear Filters takes the chips off, and the label stays: what's open in it.
-    click(cx, "queue-clear");
+    // The Open chip takes the statuses off, and the label stays: what's open in it.
+    click(cx, "queue-chip-open");
     assert_eq!(page.read_with(cx, |page, _| (page.shown().clone(), page.statuses().len())), (Shown::List(Scope::Label("lbl_design".into())), 0));
     assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&labels=lbl_design");
-    assert!(shown(cx, "queue-chip-open-on") && !shown(cx, "queue-narrowed") && shown(cx, "group-todo") && shown(cx, "group-in-review"));
+    assert!(shown(cx, "queue-chip-open-on") && shown(cx, "filter-label") && shown(cx, "group-todo") && shown(cx, "group-in-review"));
+    // Clear Filters takes off all that narrows it, the label too: the whole queue again.
+    click(cx, "queue-chip-todo");
+    click(cx, "queue-clear");
+    assert_eq!(page.read_with(cx, |page, _| (page.shown().clone(), page.statuses().len())), (Shown::List(Scope::All), 0));
+    assert!(!shown(cx, "queue-narrowed"));
 
     // A closed status: its chip lists it; the Open chip goes back.
-    click(cx, "queue-all");
     click(cx, "queue-chip-done");
     assert!(shown(cx, "item-wqi_251") && !shown(cx, "item-wqi_234") && !shown(cx, "group-done"));
     click(cx, "queue-chip-open");
     assert!(page.read_with(cx, |page, _| page.statuses().is_empty()) && shown(cx, "item-wqi_234") && !shown(cx, "item-wqi_251"));
     // A label's chips picked together: Back goes to the place before, the chips staying.
     click(cx, "queue-chip-backlog");
-    click(cx, "label-lbl_docs");
+    by_label(cx, "Docs");
     keys(cx, "cmd-[");
     assert_eq!(page.read_with(cx, |page, _| (page.shown().clone(), page.statuses().to_vec())), (Shown::List(Scope::All), vec!["backlog".to_owned()]));
 }
@@ -323,13 +352,13 @@ fn deleted_new_items_sub_items_and_empty_lists_go_with_the_chips(cx: &mut TestAp
     keys(cx, "escape");
 
     // A label's ⋯ menu is its own: no Show Deleted, and nothing deleted is listed in it.
-    click(cx, "label-lbl_design");
+    by_label(cx, "Design");
     assert!(!shown(cx, "group-deleted"));
     click(cx, "queue-more");
     assert!(shown(cx, "menu-item-Edit Design…") && !shown(cx, "menu-item-Show Deleted"));
     keys(cx, "escape");
     // Nothing in it in a status picked: said of the label.
-    click(cx, "queue-clear");
+    click(cx, "queue-chip-open");
     click(cx, "queue-chip-needs-you");
     assert_eq!(page.read_with(cx, |page, _| page.statuses().to_vec()), vec!["needs-you".to_owned()]);
     assert!(shown(cx, "queue-empty") && shown(cx, "queue-narrowed-0 items"));
@@ -344,24 +373,26 @@ fn paged_design(stand_in: &StandIn) {
     stand_in.work_item_fixture("wqi_251", json!({ "labels": ["lbl_design"] }), None);
 }
 
-/// The open items without a label (#5694): in none of the labels' rows, they have one of their own,
-/// No Label, last under Labels, with the box's count; picked, it lists them as the box does with
-/// the chips on too. A box that doesn't count them has no such row.
+/// The open items without a label (#5694): under none of the labels, they have an entry of their
+/// own, No Label, last of them, with the box's count; picked, it lists them as the box does with
+/// the chips on too. A box that doesn't count them has no such entry.
 #[gpui::test]
-fn open_items_without_a_label_have_a_row_of_their_own(cx: &mut TestAppContext) {
+fn open_items_without_a_label_have_an_entry_of_their_own(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, page, cx) = queue(cx, &stand_in);
     let whole = counts_said(&stand_in, "kuvo/work-queue?owner=all&counts=1");
     let n = whole["no_label_open"].as_u64().expect("the box counts them");
     assert!(n > 0, "the sample has some: {whole}");
-    assert!(shown(cx, &format!("label-none-open-{n}")), "No Label, {n} open");
-    // Last under Labels.
-    let row = bounds(cx, "label-none").expect("the row");
-    for label in ["lbl_design", "lbl_bug", "lbl_docs"] {
-        assert!(bounds(cx, &format!("label-{label}")).expect("a label's row").top() < row.top(), "{label} is above it");
+    assert!(label_says(cx, "No Label", n), "No Label, {n} open");
+    // Last of the labels.
+    click(cx, "queue-filter");
+    let entry = bounds(cx, "menu-item-No Label").expect("its entry");
+    for label in ["Design", "Bug", "Docs"] {
+        assert!(bounds(cx, &format!("menu-item-{label}")).expect("a label's entry").top() < entry.top(), "{label} is above it");
     }
+    keys(cx, "escape");
     let asked = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/work-queue").last().map(|seen| seen.path.clone()).unwrap_or_default();
-    click(cx, "label-none");
+    by_label(cx, "No Label");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::NoLabel));
     let title = _workspace.read_with(cx, |workspace, cx| workspace.title(cx).0.map(|title| title.to_string()));
     assert_eq!(title.as_deref(), Some("No Label"), "the title names it");
@@ -371,7 +402,7 @@ fn open_items_without_a_label_have_a_row_of_their_own(cx: &mut TestAppContext) {
     assert!(!ids.is_empty() && listed["items"].as_array().unwrap().iter().all(|item| item["labels"].as_array().is_none_or(Vec::is_empty)), "only items without a label: {ids:?}");
     assert!(shown(cx, &format!("item-{}", ids[0])), "{} is listed", ids[0]);
     assert!(!shown(cx, "item-wqi_233"), "a labelled item isn't");
-    assert!(shown(cx, &format!("label-none-open-{n}")), "the count stays the whole queue's");
+    assert!(label_says(cx, "No Label", n), "the count stays the whole queue's");
     // With a chip too: both go to the box.
     click(cx, "queue-chip-todo");
     assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&labels=none&statuses=todo");
@@ -381,41 +412,40 @@ fn open_items_without_a_label_have_a_row_of_their_own(cx: &mut TestAppContext) {
 fn no_label_survives_removing_the_last_label(cx: &mut TestAppContext) {
     let stand_in = StandIn::empty(Replies::Never);
     let (_workspace, page, cx) = queue(cx, &stand_in);
-    click(cx, "new-label");
+    new_label(cx);
     cx.simulate_input("Bug");
     keys(cx, "enter");
     click(cx, "queue-new");
     cx.simulate_input("Investigate");
     keys(cx, "cmd-enter");
-    click(cx, "label-none");
-    right_click(cx, "label-lbl_n1");
-    click(cx, "menu-item-Remove Label…");
+    by_label(cx, "Bug");
+    click(cx, "queue-more");
+    click(cx, "menu-item-Remove Bug…");
     keys(cx, "enter");
-    assert!(shown(cx, "labels-none"));
-    assert!(shown(cx, "label-none-open-1"));
-    click(cx, "label-none");
+    assert!(!offers_label(cx, "Bug") && label_says(cx, "No Label", 1));
+    by_label(cx, "No Label");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::NoLabel));
 }
 
-/// A box that doesn't count the items without a label: no No Label row.
+/// A box that doesn't count the items without a label: no No Label entry.
 #[gpui::test]
-fn an_older_box_has_no_row_for_items_without_a_label(cx: &mut TestAppContext) {
+fn an_older_box_has_no_entry_for_items_without_a_label(cx: &mut TestAppContext) {
     let older = StandIn::at(Replies::Never, NOW);
     older.queue_before_no_label();
     let (_workspace, _page, cx) = queue(cx, &older);
-    assert!(shown(cx, "label-lbl_design") && !shown(cx, "label-none"));
+    assert!(offers_label(cx, "Design") && !offers_label(cx, "No Label"));
 }
 
-/// The sidebar shows the box's whole-queue counts, unaltered by filters or paging.
+/// The Filter menu's labels say the box's counts of the whole queue, unaltered by filters or paging.
 #[gpui::test]
-fn the_sidebar_shows_open_counts_from_a_current_box(cx: &mut TestAppContext) {
+fn the_labels_say_the_whole_queues_open_counts(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     paged_design(&stand_in);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
-    assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
-    click(cx, "label-lbl_design");
+    assert!(shown(cx, "queue-chip-open-count-116") && label_says(cx, "Design", 102));
+    by_label(cx, "Design");
     click(cx, "queue-chip-done");
-    assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
+    assert!(label_says(cx, "Design", 102) && label_says(cx, "Bug", 2));
 }
 
 #[gpui::test]
@@ -432,8 +462,8 @@ fn the_search_is_the_boxs_and_shows_its_counts_of_what_it_found(cx: &mut TestApp
         assert!(shown(cx, found), "{found}");
     }
     assert!(!shown(cx, "item-wqi_231") && !shown(cx, "item-wqi_237") && !shown(cx, "group-todo") && !shown(cx, "item-wqi_250"));
-    // The counts over the list are the box's, of what it found; the sidebar's stay the whole queue's.
-    for count in ["queue-chip-backlog-count-2", "queue-chip-done-count-2", "queue-chip-todo-count-0", "queue-chip-open-count-3", "queue-all-open-19", "queue-narrowed-3 open items match “DOCS”"] {
+    // The counts over the list are the box's, of what it found.
+    for count in ["queue-chip-backlog-count-2", "queue-chip-done-count-2", "queue-chip-todo-count-0", "queue-chip-open-count-3", "queue-narrowed-3 open items match “DOCS”"] {
         assert!(shown(cx, count), "{count}");
     }
     click(cx, "queue-chip-done");
@@ -484,12 +514,12 @@ fn the_filters_are_the_boxs_and_its_counts_are_of_what_it_lists(cx: &mut TestApp
     let (_workspace, page, cx) = queue(cx, &stand_in);
     let asked = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/work-queue").last().map(|seen| seen.path.clone()).unwrap_or_default();
     // A filter the box's view offers is sent to the box, on as a chip to take off; what's listed
-    // and every count over it are the box's answer. The sidebar keeps the whole queue's.
+    // and every count over it are the box's answer.
     click(cx, "queue-filter");
     click(cx, "menu-item-Wren");
     assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=bot_wren");
     assert!(shown(cx, "filter-0") && shown(cx, "item-wqi_236") && !shown(cx, "item-wqi_231") && !shown(cx, "group-backlog"));
-    for count in ["queue-chip-todo-count-1", "queue-chip-backlog-count-0", "queue-chip-open-count-1", "queue-narrowed-1 open item", "queue-all-open-19"] {
+    for count in ["queue-chip-todo-count-1", "queue-chip-backlog-count-0", "queue-chip-open-count-1", "queue-narrowed-1 open item"] {
         assert!(shown(cx, count), "{count}");
     }
     // Another of the same kind widens it; one of another kind narrows it.
@@ -539,6 +569,10 @@ fn the_owner_filter_lists_bots_and_coding_agents_and_no_session_or_group_chat(cx
         assert!(!shown(cx, &format!("menu-item-{owner}")), "{owner}");
     }
     // A coding agent by its name finds its work; the session stays on the item.
+    // (Past the labels and the bots: the menu scrolls.)
+    let menu = bounds(cx, "menu-item-Mira").expect("Mira").center();
+    cx.simulate_event(gpui::ScrollEvent { position: menu, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))), ..Default::default() });
+    cx.run_until_parked();
     click(cx, "menu-item-Claude Code");
     assert!(shown(cx, "item-wqi_232") && !shown(cx, "item-wqi_231") && shown(cx, "queue-chip-open-count-1"));
     assert_eq!(page.read_with(cx, |page, _| page.filters().iter().map(kuvo::queue::Filter::words).collect::<Vec<_>>()), ["Owner: Claude Code"]);
@@ -948,17 +982,18 @@ fn a_new_item_starts_as_the_box_says(cx: &mut TestAppContext) {
     assert!(shown(cx, "item-wqi_263-status-backlog") && shown(cx, "item-wqi_263-priority-low"));
 }
 
+/// A label is changed and removed from the ⋯ menu of its own list, which says which one it means.
 #[gpui::test]
-fn a_labels_menu_opens_from_its_row_without_picking_it(cx: &mut TestAppContext) {
+fn a_labels_own_list_offers_to_change_and_remove_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, page, cx) = queue(cx, &stand_in);
-    // The ••• under the pointer on a label's row: the same menu as its right-click.
-    let row = bounds(cx, "label-lbl_docs").expect("the label's row");
-    cx.simulate_mouse_move(row.center(), None, Modifiers::default());
-    click(cx, "label-lbl_docs-more");
-    assert!(shown(cx, "menu-item-Edit Label…") && shown(cx, "menu-item-Remove Label…"));
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::All), "its list isn't opened by it");
-    click(cx, "menu-item-Edit Label…");
+    click(cx, "queue-more");
+    assert!(shown(cx, "menu-item-New Label…") && !shown(cx, "menu-item-Edit Docs…"), "none is meant in the whole queue");
+    keys(cx, "escape");
+    by_label(cx, "Docs");
+    click(cx, "queue-more");
+    assert!(shown(cx, "menu-item-Edit Docs…") && shown(cx, "menu-item-Remove Docs…"));
+    click(cx, "menu-item-Edit Docs…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet().cloned()), Some(Sheet::EditLabel("lbl_docs".into())));
 }
 
@@ -1040,7 +1075,7 @@ fn a_new_item_is_written_and_its_chips_picked_by_their_menus(cx: &mut TestAppCon
     assert!(shown(cx, "pick-make") && !shown(cx, "pick-lbl_bug"));
     keys(cx, "enter");
     assert_eq!(bodies(&stand_in, "POST", "kuvo/work-queue/labels"), vec![json!({ "add": "Perf" })]);
-    assert!(shown(cx, "pick-lbl_n1-on") && shown(cx, "pick-lbl_bug-on") && shown(cx, "label-lbl_n1"));
+    assert!(shown(cx, "pick-lbl_n1-on") && shown(cx, "pick-lbl_bug-on"));
     keys(cx, "escape");
     assert_eq!(menu(&page, cx), None);
     assert!(shown(cx, "queue-sheet"));
@@ -1096,28 +1131,29 @@ fn labels_are_made_changed_and_removed_through_the_box(cx: &mut TestAppContext) 
     let stand_in = StandIn::empty(Replies::Never);
     let (_workspace, page, cx) = queue(cx, &stand_in);
     let sent = |stand_in: &StandIn| bodies(stand_in, "POST", "kuvo/work-queue/labels");
-    assert!(shown(cx, "labels-none"));
-    // New Item's Labels menu says so too, and makes the first from what's typed.
+    assert!(!shown(cx, "queue-filter"), "nothing to filter by");
+    // New Item's Labels menu says there are none, and makes the first from what's typed.
     click(cx, "queue-new");
     click(cx, "chip-labels");
     assert!(shown(cx, "picker-empty") && !shown(cx, "pick-make"));
     cx.simulate_input("Bug");
     click(cx, "pick-make");
     assert_eq!(sent(&stand_in), vec![json!({ "add": "Bug" })]);
-    assert!(shown(cx, "pick-lbl_n1-on") && shown(cx, "label-lbl_n1") && !shown(cx, "labels-none"));
+    assert!(shown(cx, "pick-lbl_n1-on"));
     assert_eq!(page.read_with(cx, |page, _| page.draft().labels.clone()), vec!["lbl_n1".to_owned()]);
     keys(cx, "escape escape");
     assert!(!shown(cx, "queue-sheet"));
 
-    // The sidebar's + makes one, in a colour picked.
-    click(cx, "new-label");
+    // The ⋯ menu's New Label… makes one, in a colour picked.
+    assert!(offers_label(cx, "Bug"));
+    new_label(cx);
     assert_eq!(page.read_with(cx, |page, _| page.sheet().cloned()), Some(Sheet::NewLabel));
     cx.simulate_input("Design");
     click(cx, "color-violet");
     assert!(shown(cx, "color-violet-on"));
     keys(cx, "enter");
     assert_eq!(sent(&stand_in).last(), Some(&json!({ "add": "Design", "color": "violet" })));
-    assert!(!shown(cx, "queue-sheet") && shown(cx, "label-lbl_n2"));
+    assert!(!shown(cx, "queue-sheet") && offers_label(cx, "Design"));
     // A name the box won't take: its words, in the sheet.
     click(cx, "queue-more");
     click(cx, "menu-item-New Label…");
@@ -1126,9 +1162,10 @@ fn labels_are_made_changed_and_removed_through_the_box(cx: &mut TestAppContext) 
     assert!(shown(cx, "sheet-error") && shown(cx, "queue-sheet"));
     keys(cx, "escape");
 
-    // A label's own menu renames and recolours it.
-    right_click(cx, "label-lbl_n2");
-    click(cx, "menu-item-Edit Label…");
+    // Its own list's ⋯ menu renames and recolours it.
+    by_label(cx, "Design");
+    click(cx, "queue-more");
+    click(cx, "menu-item-Edit Design…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet().cloned()), Some(Sheet::EditLabel("lbl_n2".into())));
     assert!(shown(cx, "color-violet-on"));
     keys(cx, "cmd-a backspace");
@@ -1138,9 +1175,8 @@ fn labels_are_made_changed_and_removed_through_the_box(cx: &mut TestAppContext) 
     assert_eq!(sent(&stand_in).last(), Some(&json!({ "change": "lbl_n2", "name": "Look", "color": "sky" })));
     assert_eq!(said(&stand_in, "kuvo/work-queue/labels")["labels"][1], json!({ "id": "lbl_n2", "name": "Look", "color": "sky" }));
 
-    // From its own list: removing it is asked first, and takes its list with it.
-    click(cx, "label-lbl_n2");
-    assert!(shown(cx, "queue-empty") && shown(cx, "label-lbl_n2-open-0"));
+    // Removing it is asked first, and takes its list with it.
+    assert!(shown(cx, "queue-empty") && label_says(cx, "Look", 0));
     click(cx, "queue-more");
     click(cx, "menu-item-Remove Look…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet().cloned()), Some(Sheet::RemoveLabel("lbl_n2".into())));
@@ -1149,7 +1185,7 @@ fn labels_are_made_changed_and_removed_through_the_box(cx: &mut TestAppContext) 
     click(cx, "sheet-save");
     assert_eq!(sent(&stand_in).last(), Some(&json!({ "remove": "lbl_n2" })));
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::All));
-    assert!(!shown(cx, "label-lbl_n2") && shown(cx, "label-lbl_n1"));
+    assert!(!offers_label(cx, "Look") && offers_label(cx, "Bug"));
 }
 
 #[gpui::test]
@@ -1157,18 +1193,19 @@ fn removing_a_label_takes_it_off_every_item(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
     assert!(shown(cx, "item-wqi_231-label-lbl_bug") && shown(cx, "item-wqi_233-label-lbl_bug"));
-    right_click(cx, "label-lbl_bug");
-    click(cx, "menu-item-Remove Label…");
+    by_label(cx, "Bug");
+    click(cx, "queue-more");
+    click(cx, "menu-item-Remove Bug…");
     // Cancel leaves it.
     click(cx, "sheet-cancel");
-    assert!(shown(cx, "label-lbl_bug") && bodies(&stand_in, "POST", "kuvo/work-queue/labels").is_empty());
-    right_click(cx, "label-lbl_bug");
-    click(cx, "menu-item-Remove Label…");
+    assert!(offers_label(cx, "Bug") && bodies(&stand_in, "POST", "kuvo/work-queue/labels").is_empty());
+    click(cx, "queue-more");
+    click(cx, "menu-item-Remove Bug…");
     keys(cx, "enter");
     assert_eq!(bodies(&stand_in, "POST", "kuvo/work-queue/labels"), vec![json!({ "remove": "lbl_bug" })]);
-    assert!(!shown(cx, "label-lbl_bug") && !shown(cx, "item-wqi_231-label-lbl_bug") && !shown(cx, "item-wqi_233-label-lbl_bug"));
+    assert!(!offers_label(cx, "Bug") && !shown(cx, "item-wqi_231-label-lbl_bug") && !shown(cx, "item-wqi_233-label-lbl_bug"));
     // The items stay, with their other labels.
-    assert!(shown(cx, "item-wqi_231") && shown(cx, "item-wqi_233-label-lbl_design") && shown(cx, "label-lbl_design-open-5"));
+    assert!(shown(cx, "item-wqi_231") && shown(cx, "item-wqi_233-label-lbl_design") && label_says(cx, "Design", 5));
 }
 
 #[gpui::test]
@@ -1274,7 +1311,7 @@ fn a_label_is_made_from_the_menu_on_an_items_page(cx: &mut TestAppContext) {
     assert_eq!(bodies(&stand_in, "POST", "kuvo/work-queue/labels"), vec![json!({ "add": "Infra" })]);
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234"), vec![json!({ "labels": ["lbl_n1"] })]);
     assert_eq!(menu(&page, cx), Some(Field::Labels));
-    assert!(shown(cx, "pick-lbl_n1-on") && shown(cx, "label-lbl_n1"));
+    assert!(shown(cx, "pick-lbl_n1-on"));
     // A name the box won't take is said in the menu, in its words.
     cx.simulate_input("  ");
     cx.simulate_input("infra");
@@ -1318,7 +1355,7 @@ fn which_statuses_close_an_item_and_a_labels_colours_are_the_boxs(cx: &mut TestA
     let (_workspace, _page, cx) = queue(cx, &stand_in);
     assert!(!shown(cx, "group-shelved") && !shown(cx, "item-wqi_225"));
     assert!(shown(cx, "queue-chip-shelved-count-1"));
-    assert!(shown(cx, "queue-all-open-19") && shown(cx, "queue-chip-open-count-19"), "the box's count of what's open");
+    assert!(shown(cx, "queue-chip-open-count-19"), "the box's count of what's open");
     scroll_chips_to_the_end(cx);
     click(cx, "queue-chip-shelved");
     assert!(shown(cx, "item-wqi_225-status-shelved"));
@@ -1343,7 +1380,7 @@ fn which_statuses_close_an_item_and_a_labels_colours_are_the_boxs(cx: &mut TestA
     click(cx, "item-back");
 
     // A label in the box's colours, teal among them.
-    click(cx, "new-label");
+    new_label(cx);
     cx.simulate_input("Ops");
     click(cx, "color-teal");
     keys(cx, "enter");
@@ -1406,11 +1443,16 @@ fn a_narrow_windows_row_shows_less_and_keeps_its_title(cx: &mut TestAppContext) 
     let (_workspace, _page, cx) = queue(cx, &stand_in);
     assert!(shown(cx, "item-wqi_235-label-lbl_launch"));
     let wide = bounds(cx, "item-wqi_235-title").expect("its title").size.width;
+    cx.simulate_resize(size(px(1040.), px(1800.)));
+    cx.run_until_parked();
+    // One label, then how many more.
+    assert!(shown(cx, "item-wqi_235-label-lbl_docs") && !shown(cx, "item-wqi_235-label-lbl_launch") && shown(cx, "item-wqi_235-more-labels"));
+    assert!(bounds(cx, "item-wqi_235-title").expect("its title").size.width > px(120.));
+    // Narrower, with the bots and sessions still beside it: no label. What says most stays: its
+    // status, priority, who it's for and its due day.
     cx.simulate_resize(size(px(760.), px(1800.)));
     cx.run_until_parked();
-    // One label, then how many more. What says most stays: its status, priority, who it's for and
-    // its due day.
-    assert!(shown(cx, "item-wqi_235-label-lbl_docs") && !shown(cx, "item-wqi_235-label-lbl_launch") && shown(cx, "item-wqi_235-more-labels"));
+    assert!(shown(cx, "area-sidebar") && !shown(cx, "item-wqi_235-label-lbl_docs") && !shown(cx, "item-wqi_235-more-labels"));
     for part in ["item-wqi_235-status-in-review", "item-wqi_235-priority-high", "item-wqi_235-assignee", "item-wqi_235-due-late", "item-wqi_235-more"] {
         assert!(shown(cx, part), "{part}");
     }
@@ -1468,11 +1510,11 @@ fn a_queue_that_cant_be_read_says_so_and_is_read_again(cx: &mut TestAppContext) 
     let (_workspace, _page, cx) = queue(cx, &stand_in);
     // (`503`: its computer can't say it now. Loading, once in the window: never a failure, nor empty.)
     assert!(loading_once_in_the_page(cx) && !shown(cx, "queue-failed") && !shown(cx, "queue-empty"));
-    assert!(!shown(cx, "group-todo") && !shown(cx, "queue-new") && !shown(cx, "queue-all"));
+    assert!(!shown(cx, "group-todo") && !shown(cx, "queue-new") && !shown(cx, "queue-chips"));
     // Read again as the area is shown again.
     stand_in.queue_readable(true);
-    click(cx, "rail-bots");
-    click(cx, "rail-queue");
+    cx.dispatch_action(kuvo::area::ShowBots);
+    click(cx, "column-queue");
     assert!(shown(cx, "group-todo") && !shown(cx, "queue-failed") && shown(cx, "queue-new"));
 }
 
@@ -1483,14 +1525,14 @@ fn a_queue_that_cant_be_read_says_so_and_is_read_again(cx: &mut TestAppContext) 
 fn a_queue_open_across_a_restart_shows_loading_until_its_computer_answers_again(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, _page, cx) = queue(cx, &stand_in);
-    assert!(shown(cx, "group-todo") && shown(cx, "queue-all-open-19") && shown(cx, "label-lbl_design-open-5"));
+    assert!(shown(cx, "group-todo") && shown(cx, "queue-chip-open-count-19") && label_says(cx, "Design", 5));
 
     // It started again: its counts and its Work Queue can't be read yet (as its follow hears).
     stand_in.starting(true);
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     assert!(loading_once_in_the_page(cx), "loading, said once, while it starts");
-    for before in ["group-todo", "queue-all-open-19", "label-lbl_design-open-5", "queue-chip-todo-count-6", "queue-empty", "queue-all-open-0", "queue-failed"] {
+    for before in ["group-todo", "queue-filter", "queue-chip-open-count-19", "queue-chip-todo-count-6", "queue-empty", "queue-chip-open-count-0", "queue-failed"] {
         assert!(!shown(cx, before), "{before} drawn while its computer starts");
     }
     assert!(workspace.read_with(cx, |workspace, cx| workspace.waiting_unconfirmed(Area::Queue, cx)));
@@ -1498,13 +1540,13 @@ fn a_queue_open_across_a_restart_shows_loading_until_its_computer_answers_again(
     // Still starting when read again: no change, nothing drawn as confirmed meanwhile.
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
-    assert!(loading_once_in_the_page(cx) && !shown(cx, "queue-all-open-19"));
+    assert!(loading_once_in_the_page(cx) && !shown(cx, "queue-chip-open-count-19"));
 
     // The box answers its counts again: the Work Queue is read again with them, by itself.
     stand_in.starting(false);
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
-    assert!(shown(cx, "group-todo") && shown(cx, "queue-all-open-19") && shown(cx, "label-lbl_design-open-5"));
+    assert!(shown(cx, "group-todo") && shown(cx, "queue-chip-open-count-19") && label_says(cx, "Design", 5));
     assert!(!shown(cx, "queue-starting") && !shown(cx, "queue-loading"));
     assert!(!workspace.read_with(cx, |workspace, cx| workspace.waiting_unconfirmed(Area::Queue, cx)));
 }
@@ -1517,10 +1559,10 @@ fn a_queue_that_fails_outright_says_so_with_try_again(cx: &mut TestAppContext) {
     stand_in.queue_broken(true);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
     assert!(shown(cx, "queue-failed") && shown(cx, "queue-failed-retry"));
-    assert!(!shown(cx, "queue-loading") && !shown(cx, "queue-empty") && !shown(cx, "queue-all-open-0"));
+    assert!(!shown(cx, "queue-loading") && !shown(cx, "queue-empty") && !shown(cx, "queue-chip-open-count-0"));
     stand_in.queue_broken(false);
     click(cx, "queue-failed-retry");
-    assert!(shown(cx, "group-todo") && shown(cx, "queue-all-open-19") && !shown(cx, "queue-failed"));
+    assert!(shown(cx, "group-todo") && shown(cx, "queue-chip-open-count-19") && !shown(cx, "queue-failed"));
 }
 
 /// While the Work Queue is read (first, or its computer starting): one quiet loading line, the
@@ -1536,7 +1578,7 @@ fn a_box_with_no_items_says_so(cx: &mut TestAppContext) {
     let stand_in = StandIn::empty(Replies::Never);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
     // A status with nothing in it leaves no band; its chip is there, at none.
-    assert!(shown(cx, "queue-empty") && shown(cx, "queue-chip-todo-count-0") && shown(cx, "queue-all-open-0") && !shown(cx, "group-todo") && !shown(cx, "group-deleted"));
+    assert!(shown(cx, "queue-empty") && shown(cx, "queue-chip-todo-count-0") && shown(cx, "queue-chip-open-count-0") && !shown(cx, "group-todo") && !shown(cx, "group-deleted"));
     // Nothing to filter by: no filter is offered. An item can be added.
     assert!(!shown(cx, "queue-filter") && shown(cx, "queue-new"));
 }
@@ -3203,7 +3245,7 @@ fn an_items_page_walks_the_list_it_was_opened_from(cx: &mut TestAppContext) {
     let (_workspace, page, cx) = queue(cx, &stand_in);
     let shown_item = |page: &Entity<QueueView>, cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.shown().clone());
     // The Design label's list: its items, under their statuses, in the box's order.
-    click(cx, "label-lbl_design");
+    by_label(cx, "Design");
     click(cx, "item-wqi_243");
     let walk = page.read_with(cx, |page, _| page.walk());
     assert_eq!(walk, ["wqi_235", "wqi_233", "wqi_243", "wqi_244", "wqi_245"], "only what that list shows, in its order");

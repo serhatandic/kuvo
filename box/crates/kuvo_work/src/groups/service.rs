@@ -381,7 +381,7 @@ impl Groups {
             if asking.contains(&snapshot.kept.record.group.id) { listed["asking"]=json!(true); }
             Some(listed)
         }).collect::<Vec<_>>();
-        // (In the order clients draw them in: by name, which nothing said in one changes.)
+        // (By name, which nothing said in one changes. A client draws them newest first, by `created`.)
         groups.sort_by_cached_key(|group| (group["name"].as_str().unwrap_or_default().to_lowercase(), group["id"].as_str().unwrap_or_default().to_owned()));
         json!({"groups":groups})
     }

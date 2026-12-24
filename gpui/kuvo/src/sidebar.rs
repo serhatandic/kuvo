@@ -1,40 +1,38 @@
-//! The Sessions area's sidebar (Draft B): the search, then what's
-//! waiting on you across projects ("Needs You"), then the box's sessions: each project with its
-//! sessions nested under it (pinned raised to the top once and marked with a pin, then newest
-//! first), and chats (pinned raised to top). Under the pointer (or while a row's menu/popover is
-//! open), separated Pin and Archive buttons appear on the row (Unarchive and Delete… on an archived
-//! one); right-click opens the full box-driven menu, and Rename / Delete confirm anchor as
-//! popovers beneath the row. What's archived leaves the list but never the sidebar: "Archived", the
-//! list's last line, opens it all, and the search finds it below the rest.
-
+//! The sessions of the one column, under the bots: first what waits on you, then each project with
+//! its sessions nested under it (those you pinned on top, then newest first), Chats, and "Archived"
+//! as the last line. What bots started is one line per project ("2,342 started by bots"), which
+//! opens their page; the archived sessions have a page too ([`page_lines`]).
+//!
+//! Under the pointer, or while a row's menu or popover is open, a row shows Pin and Archive
+//! (Unarchive and Delete… on an archived one); right-click opens the box's full menu.
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, KeyBinding, MouseButton,
     ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, actions, div,
     prelude::FluentBuilder as _, px,
 };
-use kuvo_box::search::SEARCHED_FROM;
 use kuvo_box::session_actions::{Action, Actions};
 use kuvo_box::sessions::{Facts, Listing, UNTITLED};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Raised as _, StyledType, TextRole,
     menu::ContextMenuArea,
-    row::{NAV_ROW_HEIGHT, NavRow, SectionHeader},
+    icon::Mark,
+    row::{NAV_ROW_HEIGHT, NavRow},
     small::status_dot,
     theme::{
-        APCA_FAINT, APCA_MARK, ensure_minimum_contrast, radius, space,
+        APCA_FAINT, APCA_MARK, ensure_minimum_contrast, space,
     },
 };
 
 use crate::dots::Dot;
 use crate::session_menu::{PopoverAnchor, row_anchored_popover};
 use crate::time;
-use crate::workspace::{Lists, Workspace};
+use crate::workspace::{Lists, SessionsPage, Workspace, by_bots_of, page_key};
 
 actions!(sidebar, [WalkNext, WalkPrevious, WalkOpen, WalkLeave, WalkUnfold, WalkFold, FocusSearch]);
 
-/// Default width of an area's sidebar.
-pub const WIDTH: f32 = 272.;
+/// The column's width, until it's dragged.
+pub const WIDTH: f32 = 280.;
 pub const COMPACT_WIDTH: f32 = 64.;
 const MAX_WIDTH: f32 = 440.;
 const BOTS_COMPACT_BELOW: f32 = 216.;
@@ -45,7 +43,7 @@ pub(crate) fn preferred_width(saved: Option<f32>) -> Pixels {
 
 pub(crate) fn fit_width(preferred: Pixels, viewport: Pixels, bots: bool) -> Pixels {
     let min = px(if bots { COMPACT_WIDTH } else { BOTS_COMPACT_BELOW });
-    let room = viewport - crate::rail::WIDTH - px(1.) - crate::panel::CONVERSATION_NARROWEST;
+    let room = viewport - crate::panel::CONVERSATION_NARROWEST;
     preferred.clamp(min, room.clamp(min, px(MAX_WIDTH)))
 }
 
@@ -62,26 +60,18 @@ pub(crate) fn visible_width(width: Pixels) -> Pixels {
 pub const SHOWN: usize = 6;
 /// What Chats' fold and "Show all" go by, beside the projects' folders (never a folder's path).
 pub const CHATS: &str = "chats";
-/// How many sessions "Needs You" shows before "N more", and what that row goes by.
+/// How many of the sessions waiting on you show on top before "N more", and what that row goes by.
 pub const NEEDS_SHOWN: usize = 3;
 pub const NEEDS: &str = "needs-you";
-/// The one word that marks an archived session among others.
-const ARCHIVED: &str = "Archived";
-/// What "Show more" under the archived sessions a search found by name goes by.
-pub const FOUND: &str = "found";
 /// Where a row's words start past its mark: under the name of the folder over them.
 const PAST_MARK: Pixels = px(24.);
-/// The key context of the list while the keyboard walks it, and of the search around its field.
+/// The key context of a list the keyboard walks: the column's, and a page of sessions'.
 pub const CONTEXT: &str = "Sidebar";
-pub const SEARCH: &str = "SidebarSearch";
 pub(crate) const QUICK_SEARCH: &str = "SidebarQuickSearch";
 
-/// The keys the sidebar takes: the list's while it has the keyboard, and the search field's arrows,
-/// Return and Escape ahead of the field's own.
+/// The keys of a list while it has the keyboard.
 pub fn bind_keys(cx: &mut App) {
     let list = Some(CONTEXT);
-    let search = format!("{SEARCH} > {}", kuvo_ui::text_field::CONTEXT);
-    let search = Some(search.as_str());
     let quick = format!("{QUICK_SEARCH} > {}", kuvo_ui::text_field::CONTEXT);
     let quick = Some(quick.as_str());
     cx.bind_keys([
@@ -91,10 +81,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", WalkLeave, list),
         KeyBinding::new("right", WalkUnfold, list),
         KeyBinding::new("left", WalkFold, list),
-        KeyBinding::new("down", WalkNext, search),
-        KeyBinding::new("up", WalkPrevious, search),
-        KeyBinding::new("enter", WalkOpen, search),
-        KeyBinding::new("escape", WalkLeave, search),
         KeyBinding::new("down", WalkNext, quick),
         KeyBinding::new("up", WalkPrevious, quick),
         KeyBinding::new("enter", WalkOpen, quick),
@@ -103,26 +89,22 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// One line of the sidebar's list, in the order it shows: what the keyboard walks, and what's
-/// between (headers, quiet words).
+/// One line of a list of sessions, in the order it shows: what the keyboard walks, and the words
+/// between.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Line {
-    Header(&'static str),
-    /// Quiet words: nothing matches, why a search couldn't be made.
-    Quiet(String),
+    /// A session waiting on you, on top, with what it asks.
+    Needs { id: String, asks: String },
+    /// Nothing here yet: starts the first one.
+    NewSession,
+    Project(String),
+    Chats,
     /// A project with no sessions yet, under it.
     Empty(String),
-    Project(String),
-    /// The list's last line: opens the archived sessions.
-    Archived,
-    /// Over a project's archived sessions, or a computer's archived chats (`chats`), in that list.
-    ArchivedGroup { key: String, title: String, chats: bool },
-    /// "Show 10 more of 44" under archived sessions.
-    MoreArchived { key: String, shown: usize, next: usize, total: usize },
-    /// A session; `section` tells apart the section where it shows (`project`, `chat`, `found`,
-    /// `archived-project`, `archived-chat`, `sub`: under the session it's a sub-session of),
-    /// `nested`: under its project.
-    Session { id: String, section: &'static str, nested: bool },
+    /// A session; `section` is where it shows: under its `project` or Chats (`chat`), under the
+    /// session it's a sub-session of (`sub`), or on a page (`by-bots`, `archived-project`,
+    /// `archived-chat`).
+    Session { id: String, section: &'static str },
     /// "Show N more" under a project or Chats.
     More(String),
     /// "Show all N" under a session's first sub-sessions.
@@ -131,41 +113,59 @@ pub enum Line {
     Fewer(String),
     /// Why a list's next sessions couldn't be shown, under it.
     PageFailed { directory: String, why: String },
-    /// A conversation whose words have the search, with the words around them.
-    Found { id: String, snippet: String },
-    /// The box is searching conversations.
-    Searching,
-    /// A session waiting on you, on top, with what it asks.
-    Needs { id: String, asks: String },
+    /// "2,342 started by bots" under a project or Chats: opens their page.
+    ByBots(String),
+    /// The column's last line: opens the archived sessions.
+    Archived,
+    /// Over a project's archived sessions, or a computer's archived chats (`chats`).
+    ArchivedGroup { key: String, title: String, chats: bool },
+    /// "Show 10 more of 44" under archived sessions.
+    MoreArchived { key: String, shown: usize, next: usize, total: usize },
 }
 
 impl Line {
     /// Whether the keyboard stops on it.
     pub fn walkable(&self) -> bool {
-        // (Chats' header folds them, as a project's row does.)
-        matches!(self, Line::Project(_) | Line::Header("Chats") | Line::Session { .. } | Line::AllSubs(_) | Line::More(_) | Line::Fewer(_) | Line::Found { .. } | Line::Needs { .. } | Line::Archived | Line::MoreArchived { .. })
+        !matches!(self, Line::Empty(_) | Line::PageFailed { .. } | Line::ArchivedGroup { .. })
     }
 
     /// What it's known by while the list changes under it.
     pub fn key(&self) -> String {
         match self {
+            Line::Needs { id, .. } => format!("needs:{id}"),
+            Line::NewSession => "new-session".into(),
             Line::Project(directory) => format!("project:{directory}"),
+            Line::Chats => "header:Chats".into(),
+            Line::Empty(directory) => format!("empty:{directory}"),
+            Line::Session { id, section } => format!("session-{section}:{id}"),
+            Line::More(directory) => format!("more:{directory}"),
+            Line::AllSubs(id) => format!("all-subs:{id}"),
+            Line::Fewer(directory) => format!("fewer:{directory}"),
+            Line::PageFailed { directory, .. } => format!("page-failed:{directory}"),
+            Line::ByBots(project) => format!("by-bots:{project}"),
             Line::Archived => "archived".into(),
             Line::ArchivedGroup { key, .. } => format!("archived-group:{key}"),
             Line::MoreArchived { key, .. } => format!("more-archived:{key}"),
-            Line::Session { id, section, .. } => format!("session-{section}:{id}"),
-            Line::AllSubs(id) => format!("all-subs:{id}"),
-            Line::More(directory) => format!("more:{directory}"),
-            Line::Fewer(directory) => format!("fewer:{directory}"),
-            Line::PageFailed { directory, .. } => format!("page-failed:{directory}"),
-            Line::Found { id, .. } => format!("found:{id}"),
-            Line::Header(title) => format!("header:{title}"),
-            Line::Quiet(words) => format!("quiet:{words}"),
-            Line::Empty(directory) => format!("empty:{directory}"),
-            Line::Searching => "searching".into(),
-            Line::Needs { id, .. } => format!("needs:{id}"),
         }
     }
+
+    /// The session it's a row of.
+    pub fn session(&self) -> Option<&str> {
+        match self {
+            Line::Session { id, .. } | Line::Needs { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Whether it's a session waiting on you on top, or the line that shows more of them.
+    pub(crate) fn is_on_top(&self) -> bool {
+        matches!(self, Line::Needs { .. }) || matches!(self, Line::More(key) | Line::Fewer(key) if key == NEEDS)
+    }
+}
+
+/// The sessions bots started in a project or Chats, where the box keeps them apart from yours.
+pub(crate) fn by_bots(workspace: &Workspace, key: &str) -> kuvo_box::sessions::ByBots {
+    workspace.listing().by_bots((key != CHATS).then_some(key)).unwrap_or_default()
 }
 
 /// The roots on the current page. Chats can still arrive without a page.
@@ -183,10 +183,10 @@ fn listed_roots(workspace: &Workspace, key: &str, all: &[String]) -> Vec<String>
 
 /// Whether a conversation the box counts unread (`unreadSessions`) is under a project (or Chats)
 /// but not among the rows it shows: folded away, or past its "Show more". Its row then carries
-/// the mark, so what the rail's dot counts can be found. (Not the open one: it's on screen.)
+/// the mark. (Not the one on screen.)
 fn unread_hidden_under(workspace: &Workspace, key: &str) -> bool {
     let project = (key != CHATS).then_some(key);
-    let opened = workspace.opened();
+    let opened = workspace.opened_here();
     let mut targets = workspace.listing().unread_under(project).filter(|target| opened != Some(target.session.as_str())).peekable();
     if targets.peek().is_none() {
         return false;
@@ -212,7 +212,7 @@ fn unlisted_mark(workspace: &Workspace, lead: &str, subs: &[String]) -> Option<(
         Some((Dot::NeedsYou, "A sub-session is waiting on you"))
     } else if any(&|_, facts| facts.is_at_work() && facts.asked.is_none()) {
         Some((Dot::AtWork, "A sub-session is at work"))
-    } else if any(&|id, _| listing.session_unread(id) && workspace.opened() != Some(id)) {
+    } else if any(&|id, _| listing.session_unread(id) && workspace.opened_here() != Some(id)) {
         Some((Dot::New, "A sub-session has a new reply"))
     } else {
         None
@@ -253,21 +253,13 @@ fn raise_pinned(listing: &Listing, ids: &[String]) -> Vec<String> {
     ids.iter().filter(|id| is_pinned(id)).chain(ids.iter().filter(|id| !is_pinned(id))).cloned().collect()
 }
 
-/// The sessions "Needs You" lists now: the first few, or all of them once "N more" is pressed.
+/// The sessions waiting on you that show on top: the first few, or all of them once "N more" is pressed.
 fn shown_needs(workspace: &Workspace) -> impl Iterator<Item = &kuvo_box::sessions::NeedsYou> {
     let most = if workspace.shows_all_needs() { usize::MAX } else { NEEDS_SHOWN };
     workspace.listing().needs_you().iter().take(most)
 }
 
-/// How many of `lines` are pinned over the rest: "Needs You", which stays while the list scrolls.
-pub(crate) fn pinned(lines: &[Line]) -> usize {
-    if lines.first() != Some(&Line::Header("Needs You")) {
-        return 0;
-    }
-    lines.iter().skip(1).position(|line| !(matches!(line, Line::Needs { .. }) || matches!(line, Line::More(key) | Line::Fewer(key) if key == NEEDS))).map_or(lines.len(), |ix| ix + 1)
-}
-
-/// Whether a session waiting on you in `directory` shows nowhere: not on top in "Needs You", nor
+/// Whether a session waiting on you in `directory` shows nowhere: not on top, nor
 /// among the project's rows (folded away, or past "Show more"). The project's own row then says so.
 fn waiting_hidden_under(workspace: &Workspace, directory: &str, asking: usize) -> bool {
     if asking == 0 {
@@ -287,43 +279,31 @@ fn waiting_hidden_under(workspace: &Workspace, directory: &str, asking: usize) -
     asking > seen
 }
 
-/// The list's lines as it shows them now: active sessions, archived sessions, or what a search finds.
-pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
-    let query = workspace.search_text(cx);
-    if !query.trim().is_empty() {
-        return found_lines(workspace, query.trim(), workspace.archived_filter());
-    }
-    if workspace.archived_filter() {
-        return archived_lines(workspace);
-    }
+/// The column's lines as they show now: none while the list is on its way, or couldn't be read.
+pub fn lines(workspace: &Workspace) -> Vec<Line> {
     let listing = workspace.listing();
+    match workspace.lists() {
+        Lists::Loading | Lists::Waiting(_) | Lists::Held => return Vec::new(),
+        Lists::Failed(_) if !listing.is_read() => return Vec::new(),
+        _ => {}
+    }
     let sidebar = listing.sidebar();
     let mut lines = Vec::new();
-    // The sessions waiting on you across projects, as the box's list says them (`needsYou`): its
-    // order, and what each asks in its words.
-    if !listing.needs_you().is_empty() {
-        lines.push(Line::Header("Needs You"));
-        lines.extend(shown_needs(workspace).map(|needs| Line::Needs { id: needs.session.clone(), asks: needs.asks.summary.clone() }));
-        if listing.needs_you().len() > NEEDS_SHOWN {
-            lines.push(if workspace.shows_all_needs() { Line::Fewer(NEEDS.to_owned()) } else { Line::More(NEEDS.to_owned()) });
-        }
+    // Across projects, in the box's order, with what each asks in its words.
+    lines.extend(shown_needs(workspace).map(|needs| Line::Needs { id: needs.session.clone(), asks: needs.asks.summary.clone() }));
+    if listing.needs_you().len() > NEEDS_SHOWN {
+        lines.push(if workspace.shows_all_needs() { Line::Fewer(NEEDS.to_owned()) } else { Line::More(NEEDS.to_owned()) });
     }
-    // Draft B: a pinned session keeps its place once inside its project (or Chats) and is raised to its top.
-    // (Its heading shows with none too: its + adds the first.)
-    lines.push(Line::Header("Projects"));
+    let on_top = lines.len();
     for group in &sidebar.projects {
         lines.push(Line::Project(group.directory.clone()));
         if workspace.is_collapsed(&group.directory) {
             continue;
         }
-        if group.sessions.is_empty() {
-            lines.push(Line::Empty(group.directory.clone()));
-            continue;
-        }
         // The project’s page already puts pinned sessions first.
         let shown = listed_roots(workspace, &group.directory, &group.sessions);
         for id in &shown {
-            lines.push(Line::Session { id: id.clone(), section: "project", nested: true });
+            lines.push(Line::Session { id: id.clone(), section: "project" });
             if workspace.lists_sub_sessions() {
                 lines.extend(sub_lines(workspace, id));
             } else {
@@ -331,15 +311,20 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
             }
         }
         lines.extend(list_end(workspace, &group.directory));
+        if by_bots(workspace, &group.directory).total > 0 {
+            lines.push(Line::ByBots(group.directory.clone()));
+        } else if shown.is_empty() {
+            lines.push(Line::Empty(group.directory.clone()));
+        }
     }
-    // Chats fold and show their first few as a project's list does, in their box's order; their
-    // header shows with none too, for its + (a first chat).
-    {
-        lines.push(Line::Header("Chats"));
+    let chats = listed_roots(workspace, CHATS, &sidebar.chats);
+    let by_bots = by_bots(workspace, CHATS).total > 0;
+    if !chats.is_empty() || by_bots {
+        lines.push(Line::Chats);
         if !workspace.is_collapsed(CHATS) {
-            for id in listed_roots(workspace, CHATS, &sidebar.chats) {
+            for id in chats {
                 let subs = sub_lines(workspace, &id);
-                lines.push(Line::Session { id, section: "chat", nested: false });
+                lines.push(Line::Session { id, section: "chat" });
                 lines.extend(subs);
             }
             if workspace.project_list(CHATS).is_some() {
@@ -347,12 +332,39 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
             } else if sidebar.chats.len() > SHOWN {
                 lines.push(Line::More(CHATS.to_owned()));
             }
+            if by_bots {
+                lines.push(Line::ByBots(CHATS.to_owned()));
+            }
         }
+    }
+    if lines.len() == on_top {
+        lines.push(Line::NewSession);
     }
     if listing.archived_yours().next().is_some() {
         lines.push(Line::Archived);
     }
     lines
+}
+
+/// The lines of a page of sessions.
+pub fn page_lines(workspace: &Workspace, page: &SessionsPage) -> Vec<Line> {
+    match page {
+        SessionsPage::Archived => archived_lines(workspace),
+        SessionsPage::BotsOf(project) => {
+            let key = page_key(project);
+            let mut lines: Vec<Line> = workspace.project_list(&key).unwrap_or_default().iter().map(|id| Line::Session { id: id.clone(), section: "by-bots" }).collect();
+            if workspace.more_of(&key).is_some() {
+                lines.push(Line::More(key.clone()));
+            }
+            // (Nothing read at all is the page's to say.)
+            if let (_, Some(why)) = workspace.paging(&key)
+                && !lines.is_empty()
+            {
+                lines.push(Line::PageFailed { directory: key, why: why.to_owned() });
+            }
+            lines
+        }
+    }
 }
 
 /// What's under a list its box cuts: "Show more" while there's more, "Show fewer" once it's
@@ -379,7 +391,7 @@ fn sub_lines(workspace: &Workspace, id: &str) -> Vec<Line> {
     let subs = workspace.listing().sub_sessions(id);
     let all = workspace.shows_all_subs(id) || subs.len() <= SHOWN;
     let shown = if all { subs.len() } else { SHOWN };
-    let mut lines: Vec<Line> = subs[..shown].iter().map(|sub| Line::Session { id: sub.clone(), section: "sub", nested: true }).collect();
+    let mut lines: Vec<Line> = subs[..shown].iter().map(|sub| Line::Session { id: sub.clone(), section: "sub" }).collect();
     if !all {
         lines.push(Line::AllSubs(id.to_owned()));
     }
@@ -404,7 +416,7 @@ fn subagent_lines(workspace: &Workspace, id: &str) -> Vec<Line> {
     subagents
         .iter()
         .filter(|sub| open || listing.facts(sub).is_some_and(Facts::is_ongoing))
-        .map(|sub| Line::Session { id: sub.clone(), section: "sub", nested: true })
+        .map(|sub| Line::Session { id: sub.clone(), section: "sub" })
         .collect()
 }
 
@@ -435,45 +447,9 @@ fn first_archived(workspace: &Workspace, key: &str, ids: &[String], section: &'s
     // (As a project's list goes on: 10 more, then 20, then 40.)
     let step = 10usize << steps.min(16);
     let shown = (SHOWN + step - 10).min(ids.len());
-    let mut lines: Vec<Line> = ids[..shown].iter().map(|id| Line::Session { id: id.clone(), section, nested: section == "archived-project" }).collect();
+    let mut lines: Vec<Line> = ids[..shown].iter().map(|id| Line::Session { id: id.clone(), section }).collect();
     if shown < ids.len() {
         lines.push(Line::MoreArchived { key: key.to_owned(), shown, next: step.min(ids.len() - shown), total: ids.len() });
-    }
-    lines
-}
-
-/// What a search finds: sessions by their names, then (from three characters) the conversations
-/// the box found the words in, less those found by name. In each, archived ones are below the rest;
-/// with `archived_only` (the archived list's own search) they're all there is.
-fn found_lines(workspace: &Workspace, query: &str, archived_only: bool) -> Vec<Line> {
-    let (listed, archived) = matched_sessions(workspace.listing(), query, workspace.finds());
-    let listed = if archived_only { Matched::default() } else { listed };
-    let named: Vec<Line> = listed.named.into_iter()
-        .map(|id| Line::Session { id, section: "found", nested: false })
-        .chain(first_archived(workspace, FOUND, &archived.named, "found"))
-        .collect();
-    let searched = query.chars().count() >= SEARCHED_FROM;
-    let in_conversations: Vec<Line> = listed.said.into_iter().chain(archived.said)
-        .map(|found| Line::Found { id: found.session.clone(), snippet: found.snippet.clone() })
-        .collect();
-    let mut lines = Vec::new();
-    if !named.is_empty() || in_conversations.is_empty() {
-        lines.push(Line::Header("Results"));
-    }
-    if named.is_empty() && in_conversations.is_empty() && !workspace.is_finding() {
-        lines.push(Line::Quiet("Nothing matches.".into()));
-    }
-    lines.extend(named);
-    let failed = workspace.find_failed();
-    if searched && (workspace.is_finding() || !in_conversations.is_empty() || failed.is_some()) {
-        lines.push(Line::Header("In Conversations"));
-        if workspace.is_finding() {
-            lines.push(Line::Searching);
-        }
-        lines.extend(in_conversations);
-        if let Some(why) = failed {
-            lines.push(Line::Quiet(format!("Conversations couldn’t be searched: {why}")));
-        }
     }
     lines
 }
@@ -507,123 +483,57 @@ pub(crate) fn matched_sessions<'a>(listing: &Listing, query: &str, finds: &'a [k
     matched
 }
 
-pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
-    if workspace.client().gate().is_held() {
-        return div().debug_selector(|| "held-sessions".into()).size_full().into_any_element();
+/// What the column shows under the bots: one element for each of its lines, so the keyboard can
+/// bring any into view; or how the list stands while there's none.
+pub(crate) fn rows(workspace: &mut Workspace, walks: bool, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
+    match workspace.lists() {
+        Lists::Loading => return vec![loading("Loading sessions…".into())],
+        Lists::Waiting(why) => return vec![loading(format!("Loading sessions… {why}"))],
+        Lists::Held => return Vec::new(),
+        Lists::Failed(why) if !workspace.listing().is_read() => return vec![kuvo_ui::CouldntLoad::new("sessions-failed", why.clone()).dense().into_any_element()],
+        _ => {}
     }
-    let (needs, lists): (Vec<AnyElement>, Vec<AnyElement>) = match workspace.lists() {
-        Lists::Loading => (Vec::new(), vec![loading("Loading sessions…".into())]),
-        Lists::Waiting(why) => (Vec::new(), vec![loading(format!("Loading sessions… {why}"))]),
-        Lists::Held => (Vec::new(), Vec::new()),
-        Lists::Failed(why) if !workspace.listing().is_read() => (Vec::new(), vec![kuvo_ui::CouldntLoad::new("sessions-failed", why.clone()).dense().into_any_element()]),
-        _ => sessions(workspace, window, cx),
-    };
-    let archived = workspace.archived_filter();
-    let action_error = workspace.session_menu().action_error.clone();
-    let toast = workspace.just_archived().map(|just| {
+    let lines = lines(workspace);
+    let on_top = lines.iter().take_while(|line| line.is_on_top()).count();
+    let mut rows = line_rows(workspace, &lines, walks, cx);
+    // (A little room between what waits on you and the projects.)
+    if on_top > 0 && let Some(last) = rows.get_mut(on_top - 1) {
+        *last = div().pb(space::S1_5).child(std::mem::replace(last, gpui::Empty.into_any_element())).into_any_element();
+    }
+    rows
+}
+
+/// The rows of `lines`; the one the arrows are on is marked while the keyboard is there (`walks`).
+pub(crate) fn line_rows(workspace: &mut Workspace, lines: &[Line], walks: bool, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
+    let cursor = workspace.walked().filter(|_| walks).map(str::to_owned);
+    lines.iter().map(|line| line_row(workspace, line, cursor.as_deref() == Some(line.key().as_str()), cx)).collect()
+}
+
+/// What a session couldn't do as asked from its row: why, with Try Again where it can be. In the
+/// column (`over_page` false), or over the foot of the page where the column has no room for it.
+pub(crate) fn action_error(workspace: &Workspace, over_page: bool, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    let error = workspace.session_menu().action_error.clone()?;
+    let actions = div().flex().items_center().gap(space::S1)
+        .when(!error.failed_reads.is_empty(), |buttons| buttons.child(
+            Button::new("retry-session-error", "Try Again").ghost().size(ButtonSize::Small)
+                .on_click(cx.listener(move |this, _, _, cx| this.retry_read(error.failed_reads.clone(), cx))),
+        ))
+        .child(Button::new("dismiss-session-error", "Dismiss").ghost().size(ButtonSize::Small)
+            .on_click(cx.listener(|this, _, _, cx| this.clear_action_error(cx))));
+    let notice = kuvo_ui::Notice::said("session-action-error", kuvo_ui::Tone::Error, error.words).below(actions);
+    if !over_page {
+        return Some(div().flex_none().px(space::S2).pt(space::S2).child(notice).into_any_element());
+    }
+    let card = div().occlude().w(px(360.)).max_w_full().popover_shell(cx).px(space::S3).py(space::S1).child(notice);
+    Some(gpui::deferred(div().absolute().bottom(space::S5).left_0().right_0().px(space::S6).flex().justify_center().child(card)).into_any_element())
+}
+
+/// The word that a session was archived, with Undo.
+pub(crate) fn archived_toast(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<kuvo_ui::Toast> {
+    workspace.just_archived().map(|just| {
         kuvo_ui::Toast::new(format!("archived-toast-{}", just.id), format!("Archived “{}”", just.title))
             .action(Button::new("undo-archive", "Undo").on_click(cx.listener(|this, _, window, cx| this.undo_archive(window, cx))))
-    });
-
-    div()
-        .id("sidebar")
-        .relative()
-        .on_action(cx.listener(|this, _: &WalkNext, window, cx| this.walk(1, window, cx)))
-        .on_action(cx.listener(|this, _: &WalkPrevious, window, cx| this.walk(-1, window, cx)))
-        .on_action(cx.listener(|this, _: &WalkOpen, window, cx| this.open_walked(window, cx)))
-        .on_action(cx.listener(|this, _: &WalkLeave, window, cx| this.leave_walk(window, cx)))
-        .on_action(cx.listener(|this, _: &WalkUnfold, _, cx| this.unfold_walked(cx)))
-        .on_action(cx.listener(|this, _: &WalkFold, _, cx| this.fold_walked(cx)))
-        .flex()
-        .flex_col()
-        .size_full()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::S2)
-                .px(space::S2)
-                .pt(space::S2)
-                .pb(space::S2)
-                .child(search_field(workspace, cx))
-                .when(archived, |d| {
-                    d.child(kuvo_ui::summary::SummaryHeader::new("showing-archived", "Archived", "Back to Sessions", cx.listener(|this, _, window, cx| this.leave_archived(false, window, cx))))
-                })
-                .when_some(action_error, |d, error| {
-                    let actions = div().flex().items_center().gap(space::S1)
-                        .when(!error.failed_reads.is_empty(), |buttons| buttons.child(
-                            Button::new("retry-session-error", "Try Again").ghost().size(ButtonSize::Small)
-                                .on_click(cx.listener(move |this, _, _, cx| this.retry_read(error.failed_reads.clone(), cx))),
-                        ))
-                        .child(Button::new("dismiss-session-error", "Dismiss").ghost().size(ButtonSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.clear_action_error(cx))));
-                    d.child(div().px(space::S2).child(
-                        kuvo_ui::Notice::said("session-action-error", kuvo_ui::Tone::Error, error.words).below(actions),
-                    ))
-                }),
-        )
-        // What waits on you stays put while the rest scrolls under it. (All of many scrolls in its
-        // own room, so the list always keeps some.)
-        .when(!needs.is_empty(), |d| {
-            d.child(
-                div()
-                    .id("sidebar-needs-you")
-                    .debug_selector(|| "sidebar-needs-you".into())
-                    .track_scroll(workspace.needs_scroll())
-                    .flex_none()
-                    .max_h(gpui::relative(0.6))
-                    .w_full()
-                    .overflow_y_scroll()
-                    .px(space::S2)
-                    .children(needs),
-            )
-        })
-        .child(
-            div()
-                .id("sidebar-lists")
-                .debug_selector(|| "sidebar-lists".into())
-                .key_context(CONTEXT)
-                .track_focus(workspace.list_focus())
-                .track_scroll(workspace.list_scroll())
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .px(space::S2)
-                .pb(space::S4)
-                .children(lists),
-        )
-        .children(toast)
-        .into_any_element()
-}
-
-/// The search: a field with its glass, and × to clear while it has words.
-fn search_field(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
-    div()
-        .key_context(SEARCH)
-        .child(kuvo_ui::SearchField::new("sidebar-search", workspace.search()).filled().on_clear(cx.listener(|this, _, window, cx| this.clear_search(window, cx))))
-        .into_any_element()
-}
-
-/// The list's rows, one for each of its lines, so the keyboard can bring any into view: those
-/// pinned over the list ("Needs You"), then the list's.
-fn sessions(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) -> (Vec<AnyElement>, Vec<AnyElement>) {
-    let lines = lines(workspace, cx);
-    if lines.is_empty() {
-        let message = if workspace.archived_filter() { "No archived sessions." } else { "No sessions yet." };
-        return (Vec::new(), vec![kuvo_ui::Empty::new("sessions-none", message).dense().into_any_element()]);
-    }
-    if lines == [Line::Header("Projects")] {
-        // (Nothing yet but the Projects heading, with its +.)
-        return (Vec::new(), vec![line_row(workspace, &lines[0], false, cx), kuvo_ui::Empty::new("sessions-none", "No sessions yet.").dense().into_any_element()]);
-    }
-    let cursor = workspace.walked().map(str::to_owned);
-    let mut rows: Vec<AnyElement> = lines
-        .iter()
-        .map(|line| line_row(workspace, line, cursor.as_deref() == Some(line.key().as_str()), cx))
-        .collect();
-    let list = rows.split_off(pinned(&lines));
-    (rows, list)
+    })
 }
 
 /// What "Show more" under a project says: the whole list where its next page is the rest of it
@@ -636,139 +546,87 @@ fn more_words(shown: u64, count: u64, total: Option<u64>) -> String {
     }
 }
 
-/// The Projects header, as the row under the pointer and its menu's key.
-const PROJECTS_ROW: &str = "header-projects";
-
 fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let row: AnyElement = match line {
-        Line::Header("Needs You") => {
-            let count = workspace.listing().needs_you().len();
-            div()
-                .debug_selector(|| "header-Needs You".into())
-                .child(SectionHeader::new("header-Needs You", "Needs You").count(count.to_string()))
-                .into_any_element()
+        Line::NewSession => {
+            let row = NavRow::new("new-session", "New Session")
+                .icon(IconName::Compose)
+                .muted(true)
+                .cursor(cursor)
+                .disabled(workspace.client().gate().is_held())
+                .on_click(cx.listener(|this, _, window, cx| this.new_session(None, window, cx)));
+            div().debug_selector(|| "new-session".into()).child(row).into_any_element()
         }
-        Line::Header("Projects") => {
-            // Create Project: its sheet, with folders on any one of your computers.
-            let can = workspace.can_add_project();
-            let add = Button::icon_only("add-project", IconName::Plus, "Create Project")
-                .ghost()
-                .size(ButtonSize::Small)
-                .icon_size(IconSize::Medium)
-                .tooltip("Create Project")
-                .disabled(!can)
-                .on_click(cx.listener(|this, _, window, cx| this.add_project(window, cx)));
-            // Its menu, from a ••• under the pointer and from a right-click: Mark All as Read, on
-            // every computer. (The ••• is there only under the pointer or while its menu is open,
-            // as a session row's actions are: never pressed unseen.)
-            let build = projects_menu(cx);
-            let handle = workspace.session_menu_mut().row_menu_handle(PROJECTS_ROW);
-            let hovered = workspace.session_menu().hovered_row.as_deref() == Some(PROJECTS_ROW);
-            let hover = c.pressed;
-            let more = (hovered || handle.is_open()).then(|| {
-                let more = div()
-                    .id("projects-more")
-                    .debug_selector(|| "projects-more".into())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(22.))
-                    .rounded(radius::SMALL)
-                    .hover(move |s| s.bg(hover))
-                    .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("More actions").build(cx))
-                    .child(Icon::new(IconName::More).color(c.icon));
-                kuvo_ui::menu::PopoverMenu::new("projects-menu", more, build.clone()).with_handle(handle).align_right()
-            });
-            let actions = div().flex().items_center().gap(space::S0_5).children(more).child(div().debug_selector(|| "add-project".into()).child(add));
-            let header = div()
-                .id("header-projects")
-                .group("header-projects")
-                .debug_selector(|| "header-Projects".into())
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    if *hovered {
-                        this.set_hovered_row(Some(PROJECTS_ROW.to_owned()), cx);
-                    } else if this.session_menu().hovered_row.as_deref() == Some(PROJECTS_ROW) {
-                        this.set_hovered_row(None, cx);
-                    }
-                }))
-                .child(SectionHeader::new("header-Projects", "Projects").action(actions));
-            crate::shot_points::capture("header-projects".into(), div().child(ContextMenuArea::new("ctx-projects", header, build))).into_any_element()
-        }
-        // (Chats fold as a project does: its header opens and closes them.)
-        Line::Header("Chats") => {
+        // (Chats fold as a project does.)
+        Line::Chats => {
             let collapsed = workspace.is_collapsed(CHATS);
-            let fold = kuvo_ui::Disclosure::new(!collapsed).nav().strong();
+            let build = all_menu(cx);
+            let more = more_button("chats-menu", "chats-more".into(), "Chats actions", cursor, build.clone());
             // New Chat: a session in no project, as a project's + starts one in it.
             let add = Button::icon_only("new-chat", IconName::Plus, "New Chat")
-                .ghost()
+                .tab_stop(cursor)
                 .size(ButtonSize::Small)
-                .icon_size(IconSize::Medium)
                 .tooltip("New Chat")
                 .disabled(workspace.client().gate().is_held())
                 .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.new_chat(window, cx);
                 }));
-            // (Its presses are its own, disabled too: Chats don't fold.)
-            let add = div().id("new-chat-place").debug_selector(|| "new-chat".into())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(add);
+            let add = own_presses("new-chat-place", add).debug_selector(|| "new-chat".into());
+            let mut header = NavRow::new("header-chats-fold", "Chats")
+                .icon(IconName::Message)
+                .strong()
+                .unfolded(!collapsed)
+                .cursor(cursor)
+                .hover_trailing(div().flex().items_center().gap(space::S0_5).child(more).child(add))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_project(CHATS, cx)));
             // (Folded with an unread chat in it: its mark, as a folded project's.)
-            let unread = (collapsed && unread_hidden_under(workspace, CHATS)).then(|| hidden_unread_mark("chats-unread".into(), cx));
-            let fold = div().flex().items_center().gap(space::S0_5).child(add).child(fold);
-            div()
-                .id("header-chats-fold")
-                .debug_selector(|| "header-Chats".into())
-                // (Where the keyboard is: a wash, without moving the rows under it.)
-                .rounded(radius::NAV)
-                .when(cursor, |d| d.bg(c.hover))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_project(CHATS, cx)))
-                .child(SectionHeader::new("header-Chats", "Chats").action(fold).when_some(unread, |header, unread| header.mark(unread)))
-                .into_any_element()
+            if collapsed && unread_hidden_under(workspace, CHATS) {
+                header = header.said("New reply").trailing(hidden_unread_mark("chats-unread".into(), cx));
+            }
+            let handle = workspace.session_menu_mut().row_menu_handle(&line.key());
+            let header = ContextMenuArea::new("ctx-chats", header, build).with_handle(handle);
+            crate::shot_points::capture("header-chats".into(), div().debug_selector(|| "header-Chats".into()).child(header)).into_any_element()
         }
-        Line::Header(title) => {
-            let selector = format!("header-{title}");
-            div()
-                .debug_selector(move || selector)
-                .child(SectionHeader::new(SharedString::from(format!("header-{title}")), *title))
-                .into_any_element()
-        }
-        Line::Quiet(words) => kuvo_ui::Empty::new("sessions-quiet", words.clone()).dense().into_any_element(),
-        Line::Searching => kuvo_ui::small::LoadingLabel::new("session-search", "Searching conversations…").compact().into_any_element(),
         Line::Empty(directory) => kuvo_ui::Empty::new(SharedString::from(format!("project-empty-{directory}")), "No sessions yet.").dense().into_any_element(),
+        // (Quiet, with no mark of its own: one that waits on you shows on top.)
+        Line::ByBots(project) => {
+            let total = by_bots(workspace, project).total;
+            let (selector, open) = (format!("by-bots-{project}"), project.clone());
+            let page = SessionsPage::BotsOf(project.clone());
+            let row = NavRow::new(SharedString::from(selector.clone()), format!("{} started by bots", crate::insights::grouped(total as u64)))
+                .indent(1)
+                .muted(true)
+                .selected(workspace.shows_page(&page))
+                .cursor(cursor)
+                .on_click(cx.listener(move |this, _, window, cx| this.open_sessions_page(SessionsPage::BotsOf(open.clone()), window, cx)));
+            div().debug_selector(move || selector).child(row).into_any_element()
+        }
         // (Quiet, and only there while something's archived: no count, no mark.)
         Line::Archived => {
             let row = NavRow::new("archived", "Archived")
                 .icon(IconName::Archive)
-                .trailing(kuvo_ui::OpensMark::new())
                 .muted(true)
+                .selected(workspace.shows_page(&SessionsPage::Archived))
                 .cursor(cursor)
-                .on_click(cx.listener(|this, _, window, cx| this.open_archived(false, window, cx)));
-            div().debug_selector(|| "open-archived".into()).pt(space::S2).child(row).into_any_element()
+                .on_click(cx.listener(|this, _, window, cx| this.open_sessions_page(SessionsPage::Archived, window, cx)));
+            div().debug_selector(|| "open-archived".into()).child(row).into_any_element()
         }
         Line::MoreArchived { key, shown, next, total } => {
             let (selector, more) = (format!("more-archived-{key}"), key.clone());
             let label = more_words(*shown as u64, *next as u64, Some(*total as u64));
             let row = NavRow::new(SharedString::from(selector.clone()), label)
                 .leading(div())
+                .surface(c.surface)
                 .muted(true)
                 .cursor(cursor)
                 .on_click(cx.listener(move |this, _, _, cx| this.show_more_archived(&more, cx)));
             div().debug_selector(move || selector).child(row).into_any_element()
         }
-        Line::ArchivedGroup { key, title, chats: true } => {
-            let selector = format!("header-{title}");
-            div()
-                .debug_selector(move || selector)
-                .child(SectionHeader::new(SharedString::from(format!("header-{key}")), title.clone()))
-                .into_any_element()
-        }
-        Line::ArchivedGroup { title, .. } => {
+        Line::ArchivedGroup { title, chats, .. } => {
             let name = title.clone();
-            let selector = format!("archived-project-{name}");
+            let selector = if *chats { format!("header-{name}") } else { format!("archived-project-{name}") };
             div()
                 .debug_selector(move || selector)
                 .flex()
@@ -777,8 +635,9 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .h(NAV_ROW_HEIGHT)
                 .px(space::S2)
                 .text_role(TextRole::RowLabel)
+                .medium()
                 .text_color(c.text)
-                .child(Icon::new(IconName::Folder).size(IconSize::Nav).color(c.icon))
+                .child(Icon::new(if *chats { IconName::Message } else { IconName::Folder }).size(IconSize::Nav).color(c.icon))
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .into_any_element()
         }
@@ -792,6 +651,8 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             // The project's sums are the box's (`projects[<dir>].{asking, working}`): how many of
             // its sessions wait on you, and how many are at work.
             let (asking, working) = listing.project(directory).map_or((0, 0), |project| (project.asking, project.working));
+            // (At work for a bot: that bot's row says it.)
+            let working = working.saturating_sub(by_bots(workspace, directory).working);
             let name = group.name.clone();
             // (Named with its computer only where another project has the same name.)
             let label = match &group.computer {
@@ -800,39 +661,26 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             };
             let elsewhere = group.elsewhere;
             // (Amber only for what isn't said already: on top, or on a row of its own under this.)
-            let trailing: Option<AnyElement> = if waiting_hidden_under(workspace, directory, asking) {
-                Some(Dot::NeedsYou.mark(format!("project-asking-{name}"), None, cx))
-            // (Unread before at work: what the rail counts can be found, though one runs again.)
+            let trailing: Option<(AnyElement, &'static str)> = if waiting_hidden_under(workspace, directory, asking) {
+                Some((Dot::NeedsYou.mark(format!("project-asking-{name}"), None, cx), Dot::NeedsYou.words()))
+            // (Unread before at work: a new reply can be found, though one runs again.)
             } else if collapsed && unread_hidden_under(workspace, directory) {
-                Some(hidden_unread_mark(format!("project-unread-{name}"), cx))
+                Some((hidden_unread_mark(format!("project-unread-{name}"), cx), "New reply"))
             } else if collapsed && working > 0 {
-                Some(Dot::AtWork.mark(format!("project-working-{name}"), None, cx))
+                Some((Dot::AtWork.mark(format!("project-working-{name}"), None, cx), Dot::AtWork.words()))
             } else {
                 None
             };
             let (toggle, start_in) = (directory.clone(), directory.clone());
             let header = NavRow::new(SharedString::from(format!("project-{directory}")), label)
                 .icon(project_icon(collapsed))
+                .strong()
+                .unfolded(!collapsed)
                 .cursor(cursor);
             // Its menu, from a ••• under the pointer and from a right-click, on every computer's:
             // its box says what can't be done now (another computer away, say).
             let build = project_menu(directory.clone(), cx);
-            let more_selector = format!("project-{}-more", group.name);
-            let hover = c.pressed;
-            let more = div()
-                .id(SharedString::from(format!("project-more-{directory}")))
-                .debug_selector(move || more_selector)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(22.))
-                .rounded(radius::SMALL)
-                .hover(move |s| s.bg(hover))
-                // (Its press is its own: the project doesn't fold.)
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Project actions").build(cx))
-                .child(Icon::new(IconName::More).color(c.icon));
-            let more = kuvo_ui::menu::PopoverMenu::new(SharedString::from(format!("project-menu-{directory}")), more, build.clone()).align_right();
+            let more = more_button(SharedString::from(format!("project-menu-{directory}")), format!("project-{}-more", group.name), format!("{} actions", group.name), cursor, build.clone());
             // (Another computer's project: a new session runs there, so it's off while that
             // computer can't be picked in Runs on, saying why.)
             let unreachable = elsewhere.then(|| not_there_now(workspace, directory)).flatten();
@@ -840,6 +688,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .disabled(workspace.client().gate().is_held() || unreachable.is_some())
                 .when_some(unreachable, |button, why| button.tooltip(why))
                 .size(ButtonSize::Small)
+                .tab_stop(cursor)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.new_session(Some(start_in.clone()), window, cx);
@@ -847,21 +696,22 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             let mut header = header
                 .hover_trailing(div().flex().items_center().gap(space::S0_5).child(more).child(add))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_project(&toggle, cx)));
-            if let Some(trailing) = trailing {
-                header = header.trailing(trailing);
+            if let Some((trailing, words)) = trailing {
+                header = header.said(words).trailing(trailing);
             }
             let selector = format!("project-{}", group.name);
-            let header: AnyElement = ContextMenuArea::new(SharedString::from(format!("ctx-project-{directory}")), header, build).into_any_element();
+            let handle = workspace.session_menu_mut().row_menu_handle(&line.key());
+            let header: AnyElement = ContextMenuArea::new(SharedString::from(format!("ctx-project-{directory}")), header, build).with_handle(handle).into_any_element();
             crate::shot_points::capture(selector.clone(), div().debug_selector(move || selector).child(header)).into_any_element()
         }
-        Line::Session { id, section, .. } => session_row(workspace, id, section, cursor, cx),
+        Line::Session { id, section } => session_row(workspace, id, section, cursor, cx),
         Line::AllSubs(lead) => {
             let label = format!("Show all {}", workspace.listing().sub_sessions(lead).len());
             let mark = unlisted_mark(workspace, lead, &unlisted_subs(workspace, lead)).map(|(dot, words)| dot.mark(format!("all-subs-mark-{lead}"), Some(words.into()), cx));
             let selector = format!("all-subs-{lead}");
             let all = lead.clone();
             let mut row = NavRow::new(SharedString::from(selector.clone()), label)
-                .leading(div())
+                .indent(2)
                 .muted(true)
                 .cursor(cursor)
                 .on_click(cx.listener(move |this, _, _, cx| this.show_all_subs(&all, cx)));
@@ -877,7 +727,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 _ => ("needs-fewer", "Show fewer".to_owned()),
             };
             let said = format!("{selector}-{more}");
-            let row = NavRow::new(selector, label).leading(div()).muted(true).cursor(cursor).on_click(cx.listener(|this, _, _, cx| this.toggle_all_needs(cx)));
+            let row = NavRow::new(selector, label).indent(1).muted(true).cursor(cursor).on_click(cx.listener(|this, _, _, cx| this.toggle_all_needs(cx)));
             div().debug_selector(move || said).child(div().debug_selector(move || selector.into()).child(row)).into_any_element()
         }
         Line::More(directory) if workspace.project_list(directory).is_some() => {
@@ -888,9 +738,12 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             let more = directory.clone();
             let selector = format!("more-{directory}");
             let said = format!("more-words-{label}");
+            // (On a page of sessions, at the list's edge.)
+            let on_page = by_bots_of(directory).is_some();
             let unread = unread_hidden_under(workspace, directory).then(|| hidden_unread_mark(format!("more-unread-{directory}"), cx));
             let mut row = NavRow::new(SharedString::from(format!("more-{directory}")), label)
-                .leading(div())
+                .indent(if on_page { 0 } else { 1 })
+                .surface(if on_page { c.surface } else { c.sidebar })
                 .muted(true)
                 .cursor(cursor)
                 .on_click(cx.listener(move |this, _, _, cx| this.show_more(&more, cx)));
@@ -903,7 +756,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             let fewer = directory.clone();
             let selector = format!("fewer-{directory}");
             let row = NavRow::new(SharedString::from(format!("fewer-{directory}")), "Show fewer")
-                .leading(div())
+                .indent(1)
                 .muted(true)
                 .cursor(cursor)
                 .on_click(cx.listener(move |this, _, _, cx| this.show_fewer(&fewer, cx)));
@@ -917,7 +770,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             let selector = format!("more-{directory}");
             let unread = unread_hidden_under(workspace, directory).then(|| hidden_unread_mark(format!("more-unread-{directory}"), cx));
             let mut row = NavRow::new(SharedString::from(format!("more-{directory}")), label)
-                .leading(div())
+                .indent(1)
                 .muted(true)
                 .cursor(cursor)
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_all(&toggle, cx)));
@@ -926,17 +779,42 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             }
             div().debug_selector(move || selector).child(row).into_any_element()
         }
-        Line::Found { id, snippet } => found_row(workspace, id, snippet, cursor, cx),
         Line::Needs { id, asks } => needs_row(workspace, id, asks, cursor, cx),
     };
-    // Under a project, a row's mark sits below the folder and its words below the project's name.
     let words_only = matches!(line, Line::Empty(_) | Line::PageFailed { .. });
-    // (A sub-session sits under its session, a step further in.)
-    let sub = matches!(line, Line::Session { section: "sub", .. } | Line::AllSubs(_));
     div()
         .pb(space::S0_5)
-        .child(div().when(sub, |d| d.pl(space::S4)).when(words_only, |d| d.pl(PAST_MARK)).child(row))
+        .child(div().when(words_only, |d| d.pl(PAST_MARK)).child(row))
         .into_any_element()
+}
+
+/// The ••• of a project's row, or Chats', with its menu. Its press is its own: the row doesn't fold.
+/// (Tab reaches it, and the + beside it, from the row the keyboard is on.)
+fn more_button(id: impl Into<SharedString>, selector: String, label: impl Into<SharedString>, cursor: bool, menu: impl Fn(&mut Window, &mut App) -> Entity<kuvo_ui::menu::Menu> + 'static) -> gpui::Stateful<gpui::Div> {
+    let (id, label) = (id.into(), label.into());
+    let button = Button::icon_only(SharedString::from(format!("{id}-button")), IconName::More, label.clone()).ghost().size(ButtonSize::Small).tooltip(label).tab_stop(cursor);
+    div()
+        .id(SharedString::from(format!("{id}-place")))
+        .debug_selector(move || selector)
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(kuvo_ui::menu::PopoverMenu::button(id, button, menu).align_right())
+}
+
+/// Presses on `button` are its own, disabled too: the row under it does nothing.
+fn own_presses(id: &'static str, button: Button) -> gpui::Stateful<gpui::Div> {
+    div().id(id).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(|_, _, cx| cx.stop_propagation()).child(button)
+}
+
+/// The mark of the coding agent a session runs on, in a row's leading place; a quiet speech bubble
+/// where its computer doesn't say which.
+fn agent_mark(id: &str, facts: Option<&Facts>, quiet: bool, color: gpui::Hsla) -> AnyElement {
+    let known = facts.and_then(|facts| facts.agent.as_deref()).and_then(crate::work_bars::session_mark);
+    let selector = format!("agent-{id}-{}", known.map_or("unknown", |(service, ..)| service));
+    let mark: AnyElement = match known {
+        Some((_, path, tint)) => Mark::new(path).color(tint.unwrap_or(color)).into_any_element(),
+        None => Icon::new(IconName::Message).size(IconSize::Nav).color(color).into_any_element(),
+    };
+    div().debug_selector(move || selector).flex_none().when(quiet, |d| d.opacity(0.6)).child(mark).into_any_element()
 }
 
 fn active_row_popover(workspace: &Workspace, row_key: &str) -> Option<AnyElement> {
@@ -1084,6 +962,8 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     // Its sub-sessions, where it lists them under it (one level: never a sub-session's own), and
     // what those out of sight have to say.
     let folds = matches!(section, "project" | "chat");
+    let on_page = matches!(section, "by-bots" | "archived-project" | "archived-chat");
+    let base = if on_page { c.surface } else { c.sidebar };
     let subs = if folds { workspace.listing().sub_sessions(id).len() } else { 0 };
     let unfolded = subs > 0 && workspace.is_unfolded(id);
     let under = if folds { unlisted_mark(workspace, id, &unlisted_subs(workspace, id)) } else { None };
@@ -1095,9 +975,9 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     let pinned = facts.as_ref().is_some_and(Facts::is_pinned);
     let archived = facts.as_ref().is_some_and(Facts::is_archived);
     let unsent = workspace.is_unsent(id);
-    // (Said on top, in "Needs You": no amber again here, and the open one is highlighted there only.)
-    let on_top = needs_you(workspace, id);
-    let selected = workspace.opened() == Some(id) && !on_top;
+    // (Said on top: no amber again here, and the open one is highlighted there only.)
+    let on_top = !on_page && needs_you(workspace, id);
+    let selected = workspace.opened_here() == Some(id) && !on_top;
 
     let row_key = format!("session-{section}:{id}");
     let row_key_id = format!("session-{section}-{id}");
@@ -1114,9 +994,9 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         .unwrap_or_default();
     let show_actions = (is_hovered || menu_open || popover.is_some()) && !hover_buttons.is_empty();
     let row_bg = if selected {
-        Some(c.sidebar.blend(c.selected))
+        Some(base.blend(c.selected))
     } else if cursor || is_hovered || menu_open || popover.is_some() {
-        Some(c.sidebar.blend(c.hover))
+        Some(base.blend(c.hover))
     } else {
         None
     };
@@ -1127,59 +1007,48 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
 
     let dot = |dot: Dot, cx: &App| row_bg.map_or_else(|| dot.row(cx), |bg| dot.row_on(bg, cx));
     // (Each mark says what it means on hover, in the words the bots' marks use.)
-    let (leading, means): (AnyElement, Option<SharedString>) = if unsent {
-        (status_dot(on_row(c.danger, APCA_MARK)).into_any_element(), Some("Not sent yet".into()))
+    let state: Option<(AnyElement, SharedString)> = if unsent {
+        Some((status_dot(on_row(c.danger, APCA_MARK)).into_any_element(), "Not sent yet".into()))
     } else if let Some(stalled) = stalled {
-        (
+        Some((
             Icon::new(IconName::Warning).size(IconSize::Nav).color(on_row(c.warning, APCA_MARK)).into_any_element(),
-            Some(SharedString::from(stalled.words().to_owned())),
-        )
+            SharedString::from(stalled.words().to_owned()),
+        ))
     } else if asks && !on_top {
-        (dot(Dot::NeedsYou, cx), Some(Dot::NeedsYou.words().into()))
+        Some((dot(Dot::NeedsYou, cx), Dot::NeedsYou.words().into()))
     } else if let Some((_, words)) = under.filter(|(under, _)| *under == Dot::NeedsYou) {
-        (dot(Dot::NeedsYou, cx), Some(words.into()))
+        Some((dot(Dot::NeedsYou, cx), words.into()))
     } else if works && !asked {
         let means = quiet.map_or_else(|| SharedString::from(Dot::AtWork.words()), SharedString::from);
         let selector = format!("at-work-{section}-{id}");
-        (div().debug_selector(move || selector).child(dot(Dot::AtWork, cx)).into_any_element(), Some(means))
+        Some((div().debug_selector(move || selector).child(dot(Dot::AtWork, cx)).into_any_element(), means))
     } else if let Some((_, words)) = under.filter(|(under, _)| *under == Dot::AtWork) {
-        (dot(Dot::AtWork, cx), Some(words.into()))
+        Some((dot(Dot::AtWork, cx), words.into()))
     } else if unread && !selected && !asked {
-        (dot(Dot::New, cx), Some("New reply".into()))
-    } else if let Some((_, words)) = under {
-        (dot(Dot::New, cx), Some(words.into()))
-    } else if pinned {
-        (Icon::new(IconName::Pin).size(IconSize::Nav).color(on_row(if selected { c.icon_on } else { c.text_faint }, APCA_FAINT)).into_any_element(), Some("Pinned".into()))
+        let selector = format!("session-unread-{section}-{id}");
+        Some((div().debug_selector(move || selector).child(dot(Dot::New, cx)).into_any_element(), "New reply".into()))
     } else {
-        (div().into_any_element(), None)
+        under.map(|(_, words)| (dot(Dot::New, cx), words.into()))
     };
-    // The arrow that folds its sub-sessions takes the mark's place under the pointer or the
-    // keyboard. With no mark there, it rests on the open session's row and on an unfolded one.
+    let means = state.as_ref().map(|(_, means)| means.clone());
+    let marked = under.filter(|(_, words)| means.as_ref().is_some_and(|means| means.as_ref() == *words)).map(|(dot, _)| format!("under-{dot:?}-{id}"));
+    let state = state.map(|(mark, words)| div()
+        .id(SharedString::from(format!("mark-{section}-{id}")))
+        .when_some(marked, |d, selector| d.debug_selector(move || selector))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(IconSize::Nav.pixels())
+        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx))
+        .child(mark));
+    // The arrow that folds its sub-sessions takes its agent's place under the pointer or the
+    // keyboard, and stays while they show.
     let pointed = is_hovered || menu_open || popover.is_some() || cursor;
-    let fold = (subs > 0 && (pointed || (means.is_none() && (unfolded || workspace.opened() == Some(id))))).then(|| {
-        let label = format!("{} {subs} sub-session{}", if unfolded { "Hide" } else { "Show" }, if subs == 1 { "" } else { "s" });
-        // (The mark can't be pointed at while the arrow covers it: the arrow says it too.)
-        let tooltip = match &means {
-            Some(means) if means.as_ref() != "Pinned" => format!("{label} · {means}"),
-            _ => label.clone(),
-        };
-        (label, tooltip)
-    });
-    let marked = under.filter(|(_, words)| fold.is_none() && means.as_ref().is_some_and(|means| means.as_ref() == *words)).map(|(dot, _)| format!("under-{dot:?}-{id}"));
-    let leading: AnyElement = match means {
-        Some(words) => div()
-            .id(SharedString::from(format!("mark-{section}-{id}")))
-            .when_some(marked, |d, selector| d.debug_selector(move || selector))
-            .flex()
-            .items_center()
-            .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx))
-            .child(leading)
-            .into_any_element(),
-        None => leading,
-    };
-    // How long it's been still; at work it says no time (its dot says it works).
-    // (Waiting on you, since it asked: the same time as on top.)
-    let still = facts.as_ref().and_then(|facts| facts.asked.or_else(|| facts.still_since())).map(|since| time::relative(since, workspace.now(), time::Direction::Past).short);
+    let fold = (subs > 0 && (pointed || unfolded)).then(|| format!("{} {subs} sub-session{}", if unfolded { "Hide" } else { "Show" }, if subs == 1 { "" } else { "s" }));
+    let leading = agent_mark(id, facts.as_ref(), archived || !opens_now(facts.as_ref()), on_row(if selected { c.icon_on } else { c.icon }, APCA_FAINT));
+    // How long it's been still, where its state's mark isn't in the time's place.
+    let still = facts.as_ref().and_then(|facts| facts.asked.or_else(|| facts.still_since())).map(|since| time::relative(since, workspace.now(), time::Direction::Past).short).filter(|_| state.is_none());
     let when = match &on {
         Some(on) if on.updating => "Updating…".to_owned(),
         Some(on) if on.away => on.last_seen.map(|seen| format!("seen {}", time::relative(seen, workspace.now(), time::Direction::Past).short)).unwrap_or_default(),
@@ -1190,26 +1059,40 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         },
         _ => still.unwrap_or_default(),
     };
-    let when = match archived && section == "found" && !workspace.archived_filter() {
-        true if when.is_empty() => ARCHIVED.to_owned(),
-        true => format!("{ARCHIVED} · {when}"),
-        false => when,
-    };
+    // (Which bot started it, on their page.)
+    let bot = (section == "by-bots").then(|| facts.as_ref().and_then(|facts| facts.bot.as_deref()).and_then(|bot| workspace.bot_name(bot, cx))).flatten();
     let opens = on.as_ref().is_none_or(|on| on.opens());
     let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, id);
     let move_status = workspace.moves().read(cx).row_status(&target, cx);
-    // Its pull request's one mark, before the time: a row with none gives its title the room.
-    // Under the pointer, the row's buttons take the time's place and the mark stays beside them.
+    // Its pull request's one mark, a small pin, then its state or its time. Under the pointer the
+    // row's buttons take the time's place, and the marks stay beside them.
     let pull = facts.as_ref().and_then(|facts| facts.pull.as_ref());
     let slot = crate::session_card::slot(id, pull, row_bg, cx);
+    let pin = (pinned && !show_actions).then(|| {
+        let selector = format!("pinned-{section}-{id}");
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .flex_none()
+            .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Pinned").build(cx))
+            .child(Icon::new(IconName::Pin).size(IconSize::XSmall).color(on_row(if selected { c.icon_on } else { c.text_faint }, APCA_FAINT)))
+    });
+    let said = [means.map(|means| means.to_string()), pinned.then(|| "Pinned".to_owned()), bot.clone(), Some(when.clone())]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let end = div().flex().flex_none().items_center().gap(space::S2);
     let end: AnyElement = if let Some(status) = move_status {
         div().max_w(px(120.)).child(status).into_any_element()
     } else if show_actions {
-        div().flex().flex_none().items_center().children(slot).child(row_hover_actions(id, &row_key, &hover_buttons, cx)).into_any_element()
+        end.gap(space::S1).children(slot).children(state).child(row_hover_actions(id, &row_key, &hover_buttons, cx)).into_any_element()
     } else {
         let when_selector = format!("session-when-{section}-{id}");
         // (What it says, for tests: "Updating…", "seen 2h".)
         let said_selector = format!("session-said-{id}-{when}");
+        let quiet = on_row(c.text_faint, APCA_FAINT);
         let time = (!when.is_empty()).then(|| div()
             .debug_selector(move || when_selector)
             .child(div().debug_selector(move || said_selector))
@@ -1218,9 +1101,13 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
             .justify_end()
             .min_w(px(crate::session_card::TIME_WIDTH))
             .text_role(TextRole::Meta)
-            .text_color(on_row(c.text_faint, APCA_FAINT))
+            .text_color(quiet)
             .child(when));
-        div().flex().flex_none().items_center().gap(space::S2).children(slot).children(time).into_any_element()
+        let bot = bot.map(|bot| {
+            let selector = format!("session-bot-{id}-{bot}");
+            div().debug_selector(move || selector).max_w(px(180.)).truncate().text_role(TextRole::Meta).text_color(quiet).child(bot)
+        });
+        end.children(bot).children(slot).children(pin).children(time).children(state).into_any_element()
     };
     // The card the row shows once the pointer rests on it, beside the sidebar.
     let card = (opens && is_hovered && !menu_open && popover.is_none() && workspace.card().shows(&row_key)).then(|| {
@@ -1255,11 +1142,17 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
 
     let row = NavRow::new(SharedString::from(row_key.clone()), title)
         .leading(leading)
+        .indent(match section {
+            "project" | "chat" => 1,
+            "sub" => 2,
+            _ => 0,
+        })
+        .surface(base)
+        .said(said)
         .trailing(end)
         .selected(selected)
         .cursor(cursor)
         .hovered(is_hovered || menu_open || popover.is_some())
-        .muted(archived)
         .tight_end(show_actions)
         .inert(!opens)
         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -1271,9 +1164,9 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         }))
         .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)));
     let row = match fold {
-        Some((label, tooltip)) => {
+        Some(label) => {
             let lead = id.to_owned();
-            row.fold(unfolded, label, tooltip, cx.listener(move |this, _, _, cx| this.toggle_subs(&lead, cx)))
+            row.fold(unfolded, label.clone(), label, cx.listener(move |this, _, _, cx| this.toggle_subs(&lead, cx)))
         }
         None => row,
     };
@@ -1291,72 +1184,19 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         .into_any_element()
 }
 
-/// A conversation the search found words in: its title, and the words around them under it.
-fn found_row(workspace: &mut Workspace, id: &str, snippet: &str, cursor: bool, cx: &mut Context<Workspace>) -> AnyElement {
-    let facts = workspace.listing().facts(id).cloned();
-    let title = facts.as_ref().map_or(UNTITLED, Facts::shown_title).to_owned();
-    let archived = facts.as_ref().is_some_and(Facts::is_archived);
-    // (In the archived list's own search every one is.)
-    let marked = (archived && !workspace.archived_filter()).then(|| {
-        let selector = format!("found-archived-{id}");
-        div().debug_selector(move || selector).flex_none().text_role(TextRole::Meta).text_color(cx.theme().colors.text_faint).child(ARCHIVED)
-    });
-    let selected = workspace.opened() == Some(id);
-    let open = id.to_owned();
-    let row_key = format!("found:{id}");
-    let selector = format!("found-{id}");
-    let menu_handle = workspace.session_menu_mut().row_menu_handle(&row_key);
-    let menu_open = menu_handle.is_open();
-    let popover = active_row_popover(workspace, &row_key);
-    let is_hovered = workspace.session_menu().hovered_row.as_deref() == Some(row_key.as_str());
-    let hover_key = row_key.clone();
-    let menu_session = id.to_owned();
-    let menu_key = row_key.clone();
-    let workspace_handle = cx.entity();
-
-    let row = NavRow::new(SharedString::from(format!("found-{id}")), title)
-        .detail(snippet.trim().to_owned(), 2)
-        .selected(selected)
-        .cursor(cursor)
-        .hovered(is_hovered || menu_open || popover.is_some())
-        .muted(archived)
-        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-            if *hovered {
-                this.set_hovered_row(Some(hover_key.clone()), cx);
-            } else if this.session_menu().hovered_row.as_deref() == Some(hover_key.as_str()) {
-                this.set_hovered_row(None, cx);
-            }
-        }))
-        .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)));
-
-    let row = match marked {
-        Some(marked) => row.trailing(marked),
-        None => row,
-    };
-
-    let with_menu = ContextMenuArea::new(SharedString::from(format!("ctx-{row_key}")), row, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.open_row_menu(&menu_session, &menu_key, window, cx))
-    })
-    .with_handle(menu_handle);
-
-    div()
-        .relative()
-        .debug_selector(move || selector)
-        .child(with_menu)
-        .children(popover)
-        .into_any_element()
-}
-
 /// The sessions still on their way: the loading line, at the rows' inset.
 fn loading(words: String) -> AnyElement {
     div().px(space::S2).child(kuvo_ui::LoadingLabel::new("sessions-loading", words).compact()).into_any_element()
 }
 
-/// Whether `session` shows on top, in "Needs You".
+/// Whether a press on its row opens it now.
+fn opens_now(facts: Option<&Facts>) -> bool {
+    facts.and_then(|facts| facts.on.as_ref()).is_none_or(|on| on.opens())
+}
+
+/// Whether `session` shows on top, waiting on you.
 fn needs_you(workspace: &Workspace, session: &str) -> bool {
-    !workspace.archived_filter()
-        && shown_needs(workspace).any(|needs| needs.session == session)
-        && workspace.search_is_empty()
+    shown_needs(workspace).any(|needs| needs.session == session)
 }
 
 /// A session waiting on you, on top: its title, then its project and what it asks, in the box's words.
@@ -1366,12 +1206,12 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
     let title = facts.as_ref().map_or(UNTITLED, Facts::shown_title).to_owned();
     let project = facts.as_ref().and_then(|facts| facts.project.clone()).map(|project| workspace.project_name(&project));
     let detail = match project {
-        Some(project) if !asks.is_empty() => format!("{project} · {asks}"),
+        Some(project) if !asks.is_empty() => format!("{project}: {asks}"),
         Some(project) => project,
         None => asks.to_owned(),
     };
     let when = facts.as_ref().and_then(|facts| facts.asked).map(|asked| time::relative(asked, workspace.now(), time::Direction::Past).short).unwrap_or_default();
-    let selected = workspace.opened() == Some(id);
+    let selected = workspace.opened_here() == Some(id);
     let (hover, selected_bg) = (c.hover, c.selected);
     let open = id.to_owned();
     let row_key = format!("needs:{id}");
@@ -1399,18 +1239,28 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
     } else {
         None
     };
-    let when_color = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
-    let end: AnyElement = if show_actions {
-        row_hover_actions(id, &row_key, &hover_buttons, cx)
-    } else {
-        let said = format!("needs-when-{id}-{when}");
-        div().debug_selector(move || said).flex_none().text_role(TextRole::Meta).text_color(when_color).child(when).into_any_element()
-    };
-
     let mark = row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx));
+    let mark = div()
+        .id(SharedString::from(format!("needs-mark-{id}")))
+        .debug_selector({ let said = format!("needs-when-{id}-{when}"); move || said })
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(IconSize::Nav.pixels())
+        .tooltip({ let when = when.clone(); move |_, cx| kuvo_ui::menu::Tooltip::new(Dot::NeedsYou.words()).detail(when.clone()).build(cx) })
+        .child(mark);
+    let end: AnyElement = if show_actions {
+        div().flex().flex_none().items_center().gap(space::S1).child(mark).child(row_hover_actions(id, &row_key, &hover_buttons, cx)).into_any_element()
+    } else {
+        mark.into_any_element()
+    };
+    let said = format!("{detail}, {}, {when}", Dot::NeedsYou.words());
+    let leading = agent_mark(id, facts.as_ref(), false, row_bg.map_or(c.icon, |bg| ensure_minimum_contrast(c.icon, bg, APCA_FAINT)));
     let row = NavRow::new(SharedString::from(format!("needs-{id}")), title)
         .detail(detail, 1)
-        .leading(mark)
+        .leading(leading)
+        .said(said)
         .trailing(end)
         .selected(selected)
         .cursor(cursor)
@@ -1450,6 +1300,7 @@ fn project_menu(key: String, cx: &mut Context<Workspace>) -> impl Fn(&mut Window
                 .entry(kuvo_ui::menu::MenuEntry::new("Mark as Read").icon(IconName::Check).on_select(move |_, cx| {
                     read.update(cx, |workspace, cx| workspace.mark_project_read(&read_key, cx)).ok();
                 }))
+                .entry(mark_all_read(workspace.clone()))
                 .separator()
                 .entry(kuvo_ui::menu::MenuEntry::new("Remove Project…").icon(IconName::Trash).destructive().on_select(move |window, cx| {
                     workspace.update(cx, |workspace, cx| workspace.ask_remove_project(&key, window, cx)).ok();
@@ -1458,17 +1309,32 @@ fn project_menu(key: String, cx: &mut Context<Workspace>) -> impl Fn(&mut Window
     }
 }
 
-/// The Projects header's menu, for all your sessions: Mark All as Read, on every computer.
-fn projects_menu(cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) -> Entity<kuvo_ui::menu::Menu> + Clone + 'static {
+/// The menu of the row the keyboard is on, for the menu key (none: it has no menu).
+pub(crate) fn menu_by_key(workspace: &mut Workspace, line: &Line, window: &mut Window, cx: &mut Context<Workspace>) -> Option<Entity<kuvo_ui::menu::Menu>> {
+    match line {
+        Line::Project(directory) => Some(project_menu(directory.clone(), cx)(window, cx)),
+        Line::Chats => Some(all_menu(cx)(window, cx)),
+        line => {
+            let session = line.session()?.to_owned();
+            Some(workspace.open_row_menu(&session, &line.key(), window, cx))
+        }
+    }
+}
+
+/// The menu on Chats: what's there for all your sessions.
+fn all_menu(cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) -> Entity<kuvo_ui::menu::Menu> + Clone + 'static {
     let workspace = cx.entity().downgrade();
     move |_: &mut Window, cx: &mut App| {
         let workspace = workspace.clone();
-        cx.new(|cx| {
-            kuvo_ui::menu::Menu::new(cx).width(px(200.)).entry(kuvo_ui::menu::MenuEntry::new("Mark All as Read").icon(IconName::Check).on_select(move |_, cx| {
-                workspace.update(cx, |workspace, cx| workspace.mark_all_read(cx)).ok();
-            }))
-        })
+        cx.new(|cx| kuvo_ui::menu::Menu::new(cx).width(px(200.)).entry(mark_all_read(workspace)))
     }
+}
+
+/// Mark All as Read: on every computer.
+fn mark_all_read(workspace: gpui::WeakEntity<Workspace>) -> kuvo_ui::menu::MenuEntry {
+    kuvo_ui::menu::MenuEntry::new("Mark All as Read").icon(IconName::Check).on_select(move |_, cx| {
+        workspace.update(cx, |workspace, cx| workspace.mark_all_read(cx)).ok();
+    })
 }
 
 /// Why another computer's project can't have a new session now, in the words its conversations

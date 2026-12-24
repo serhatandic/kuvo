@@ -14,7 +14,7 @@ Press ⌘N, or choose **File › New Session**. Above the message field, pick th
 - The model menu picks the agent and model (⇧⌘M).
 - **Local** works in the project's folder. **Worktree** works in a copy on a branch of its own.
 
-To add a project, click **+** beside **Projects**, or choose **File › Open Folder…** (⌘O). Name it and add its folders, all on one computer.
+To add a project, click **+** at the top of the sidebar, then **Open a Folder…**, or choose **File › Open Folder…** (⌘O). Name it and add its folders, all on one computer.
 
 ## Send, steer and queue
 
@@ -46,6 +46,10 @@ Kuvo makes room by itself: a worktree nobody used for 14 days is put away, or so
 
 ## Manage sessions
 
-Right-click a session in the sidebar to rename it (⌘R), pin it, archive it (⌘⌫), delete it (⇧⌘⌫), or **Move to…** another of your computers. Archived sessions leave the list. The sidebar's search still finds them, below the others and marked Archived, and **Archived** at the end of the list opens them all. Open one to read it, bring it back with **Unarchive** (⌘⌫) or delete it. Writing in one brings it back by itself.
+Right-click a session in the sidebar to rename it (⌘R), pin it, archive it (⌘⌫), delete it (⇧⌘⌫), or **Move to…** another of your computers. Archived sessions leave the list. The search (⌘K) still finds them, marked Archived, and **Archived** at the end of the list opens them all. Open one to read it, bring it back with **Unarchive** (⌘⌫) or delete it. Writing in one brings it back by itself.
 
-Sessions waiting for you show under **Needs You**, at the top of the sidebar.
+Sessions waiting for you stand above your projects, each with what it needs. The others stay in their places.
+
+Sessions your bots start don't fill the list: under a project, one line says how many there are and opens them all. One that waits for you still stands above your projects.
+
+Drag the sidebar's edge to make it wider, or narrow enough to show only faces. ⌘B hides it, and a dot on its button says when something waits for you.

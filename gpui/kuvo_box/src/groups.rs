@@ -124,6 +124,9 @@ pub struct GroupMeeting {
 pub struct Group {
     pub id: String,
     pub name: String,
+    /// When it was made (seconds). An older computer doesn't say.
+    #[serde(default)]
+    pub created: Option<f64>,
     #[serde(default)]
     pub purpose: Option<String>,
     #[serde(default, deserialize_with = "readable")]

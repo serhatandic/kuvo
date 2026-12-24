@@ -69,11 +69,11 @@ pub enum Scope {
     NoLabel,
 }
 
-/// The sidebar's row of the items without a label.
+/// The list of the items without a label, by its key.
 pub const NO_LABEL_KEY: &str = "no-label";
 
 impl Scope {
-    /// The sidebar's row for it.
+    /// Its key, as [`QueueEvent::Select`] names it.
     pub fn key(&self) -> Option<String> {
         match self {
             Scope::All => None,
@@ -125,7 +125,7 @@ impl Filter {
 pub enum QueueEvent {
     /// Open one of the sessions working on an item.
     Session(String),
-    /// Pick this row in the sidebar (none: the whole queue).
+    /// Show this list or item (none: the whole queue).
     Select(Option<String>),
     /// The queue changed: the box's view is to be read again.
     Changed,
@@ -145,7 +145,9 @@ pub enum Act {
     FoldSubItems(String),
     AddFilter(Filter),
     RemoveFilter(usize),
-    /// Takes off the statuses picked and the filters (the search stays).
+    /// Lists the items wearing one label, or none (the whole queue: any).
+    List(Scope),
+    /// Takes off the statuses picked, the filters and the label (the search stays).
     ClearFilters,
     ClearSearch,
     /// A status chip turned on or off; with none on, the list shows what's open (the Open chip).
@@ -349,8 +351,10 @@ pub struct QueueView {
     picker_field: Entity<TextField>,
     picker_focus: FocusHandle,
     picker_scroll: ScrollHandle,
-    /// The window's size, as last drawn: a narrow one shows less on a row.
+    /// The window's size, as last drawn.
     viewport: Size<Pixels>,
+    /// How wide the page is beside the window's column: a narrow one shows less on a row.
+    room: Option<Pixels>,
     /// How wide the widest number in the list is drawn: its column, so each number sits right by
     /// its status (as last drawn).
     number_width: f32,
@@ -484,6 +488,7 @@ impl QueueView {
             picker_focus: cx.focus_handle(),
             picker_scroll: ScrollHandle::new(),
             viewport: Size::default(),
+            room: None,
             number_width: 0.,
             #[cfg(feature = "shots")]
             hovered_for_shot: None,
@@ -751,7 +756,7 @@ impl QueueView {
         );
     }
 
-    /// Shows what the sidebar's row `key` names (none: the whole queue).
+    /// Shows what `key` names (none: the whole queue).
     pub fn show(&mut self, key: Option<&str>, cx: &mut Context<Self>) {
         let shown = match key.map(|key| key.split_once(':').unwrap_or((key, ""))) {
             Some(("item", id)) => Shown::Item(id.to_owned()),
@@ -1249,7 +1254,11 @@ impl QueueView {
                     self.search(cx);
                 }
             }
+            Act::List(scope) => cx.emit(QueueEvent::Select(scope.key())),
             Act::ClearFilters => {
+                if self.shown != Shown::List(Scope::All) && matches!(self.shown, Shown::List(_)) {
+                    cx.emit(QueueEvent::Select(None));
+                }
                 self.filters.clear();
                 self.statuses.clear();
                 self.list.scroll_to(gpui::ListOffset::default());

@@ -543,7 +543,7 @@ impl Render for Menu {
                     let faint_color = on_row(c.text_faint, APCA_FAINT);
                     let check_color = on_row(c.accent, APCA_MARK);
                     let selector = format!("menu-item-{}", entry.label);
-                    let description_selector = format!("{selector}-description");
+                    let (description_selector, detail_selector) = (format!("{selector}-description"), format!("{selector}-detail"));
                     let (check_selector, mark_selector) = (format!("{selector}-check"), format!("{selector}-mark"));
                     div()
                         .debug_selector(move || selector)
@@ -595,7 +595,10 @@ impl Render for Menu {
                                 div().min_w_0().debug_selector(move || description_selector).text_color(description_color).child(words)
                             })))
                         // (A long detail gives way too, so neither pushes the other out of the menu.)
-                        .children(entry.detail.clone().map(|d| div().min_w_0().max_w(gpui::relative(0.6)).truncate().text_color(faint_color).child(d)))
+                        .children(entry.detail.clone().map(|d| {
+                                let selector = format!("{detail_selector}-{d}");
+                                div().debug_selector(move || selector).min_w_0().max_w(gpui::relative(0.6)).truncate().text_color(faint_color).child(d)
+                            }))
                         .children(entry.shortcut.clone().map(|k| {
                             div().flex_none().text_ui(TypeSize::Caption).text_color(faint_color).child(crate::button::keys_said(k))
                         }))
@@ -949,6 +952,12 @@ impl RenderOnce for PopoverMenu {
     }
 }
 
+/// The menu key, or Shift+F10.
+pub fn asks_for_menu(event: &gpui::KeyDownEvent) -> bool {
+    let keys = &event.keystroke;
+    keys.key == "menu" || (keys.key == "f10" && keys.modifiers.shift)
+}
+
 /// An area that opens a menu where it's right-clicked, or under what it holds with the menu key (or
 /// Shift+F10) while the keyboard is on it.
 #[derive(IntoElement)]
@@ -1029,9 +1038,7 @@ impl RenderOnce for ContextMenuArea {
                 show(event.position, window, cx);
             })
             .on_key_down(move |event, window, cx| {
-                let keys = &event.keystroke;
-                let asks = keys.key == "menu" || (keys.key == "f10" && keys.modifiers.shift);
-                if let Some(around) = around.get().filter(|_| asks) {
+                if let Some(around) = around.get().filter(|_| asks_for_menu(event)) {
                     by_key(beside(around), window, cx);
                 }
             })

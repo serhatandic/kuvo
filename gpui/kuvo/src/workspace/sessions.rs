@@ -47,7 +47,7 @@ impl Workspace {
             self.open_bot_chat(&bot, session, None, window, cx);
             return;
         }
-        self.switch_area(Area::Sessions, cx);
+        self.switch_area(Area::Sessions, window, cx);
         self.session_menu.active_popover = None;
         self.session_menu.action_error = None;
         self.record(Nav::Session(session.to_owned()), cx);
@@ -325,10 +325,6 @@ impl Workspace {
     pub fn open_session_at(&mut self, session: &str, message: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.opening_session = None;
         self.unfold_to(session);
-        // (What's archived lists only what's archived: one that isn't shows in the sessions list.)
-        if self.archived_filter() && self.listing.facts(session).is_some_and(|facts| !facts.is_archived()) {
-            self.show_listed(session, cx);
-        }
         // A side chat (a notice of its ask, say) opens beside its conversation, in its tab.
         if let Some(main) = self.listing.facts(session).and_then(|facts| facts.side_of.clone()).filter(|main| main != session) {
             self.open_session_at(&main, None, window, cx);

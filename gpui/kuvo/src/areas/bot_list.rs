@@ -2,8 +2,10 @@
 //! that work never changes. Every bot, here or on another of your computers, and every group chat is
 //! one [`Entry`], drawn as a row, a pinned face, or a face in the narrow sidebar.
 
+use std::cmp::Reverse;
+
 use kuvo_ui::row::{NARROW_FACE, PINNED_FACE, PinnedFace, narrow_face, pinned_faces};
-use kuvo_ui::{IconName, LoadingRows, RowShape};
+use kuvo_ui::{LoadingRows, RowShape};
 
 use super::*;
 use crate::groups::avatars::{self, Place};
@@ -93,6 +95,14 @@ impl Entry {
     fn said(&self) -> String {
         [self.title(), self.when.clone(), self.more()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ")
     }
+}
+
+/// A bot as the title bar names it: by its name, the computer it lives on where there's more than
+/// one, and its job.
+pub(crate) struct Titled {
+    pub name: String,
+    pub computer: Option<String>,
+    pub job: String,
 }
 
 /// The list, as it's drawn now.
@@ -187,12 +197,30 @@ impl AreaView {
 
     /// Every row by its key, as they're drawn from the top.
     pub fn listed_keys(&self, cx: &App) -> Vec<String> {
-        let Some(listing) = self.listing(cx) else { return Vec::new() };
-        let pinned = listing.pinned.into_iter().filter_map(|pinned| match pinned {
-            Pinned::Entry(entry) => Some(entry.key),
-            Pinned::Coming(_) => None,
+        let (pinned, rest) = self.walked_keys(cx);
+        pinned.into_iter().chain(rest).collect()
+    }
+
+    /// The same as the keyboard walks them: those pinned, then the rest.
+    pub(crate) fn walked_keys(&self, cx: &App) -> (Vec<String>, Vec<String>) {
+        let Some(listing) = self.listing(cx).filter(|_| !self.client.gate().is_held()) else { return Default::default() };
+        let pinned = listing.pinned.into_iter().map(|pinned| match pinned {
+            Pinned::Entry(entry) => entry.key,
+            Pinned::Coming(coming) => coming.id,
         });
-        pinned.chain(listing.rest.into_iter().map(|entry| entry.key)).collect()
+        (pinned.collect(), listing.rest.into_iter().map(|entry| entry.key).collect())
+    }
+
+    /// How the title bar names a bot.
+    pub(crate) fn titled(&self, bot: &str) -> Option<Titled> {
+        let bots = ready(&self.bots)?;
+        let entry = if let Some(here) = bots.bots.iter().find(|each| each.id == bot) {
+            (self.bot_here(here, !bots.elsewhere.is_empty() || !bots.pending_computers.is_empty()), here.job.clone())
+        } else {
+            let there = bots.elsewhere.iter().find(|each| each.id == bot)?;
+            (self.bot_there(there), There::of(there).job)
+        };
+        Some(Titled { name: entry.0.name, computer: entry.0.computer, job: entry.1 })
     }
 
     /// The bots and group chats in the order they're listed in, before any is pinned.
@@ -203,9 +231,13 @@ impl AreaView {
         entries.extend(there.map(|there| self.bot_there(there)));
         let place = |id: &str| bots.order.iter().position(|each| each == id).unwrap_or(usize::MAX);
         entries.sort_by_key(|entry| place(&entry.id));
+        // The group chats, those made last on top. Those of an older computer, which doesn't say
+        // when, come after them by name.
         let led = self.led_group_chats(cx);
-        entries.extend(led.iter().map(|chat| self.led_chat(chat, bots)));
-        entries.extend(bots.groups.iter().map(|group| self.group(group, bots)));
+        let mut chats: Vec<(Option<u64>, Entry)> = led.iter().map(|chat| (chat.created_at.as_ref().and_then(|at| at.as_u64()), self.led_chat(chat, bots))).collect();
+        chats.extend(bots.groups.iter().map(|group| (group.created.map(|at| (at * 1000.) as u64), self.group(group, bots))));
+        chats.sort_by_cached_key(|(made, chat)| (Reverse(*made), made.is_none().then(|| chat.name.to_lowercase()), chat.id.clone()));
+        entries.extend(chats.into_iter().map(|(_, chat)| chat));
         entries
     }
 
@@ -347,7 +379,15 @@ impl AreaView {
         let row = row.on_click(self.row_click(entry.key.clone(), cx));
         let row = self.draggable(entry, row, pinned, cx);
         let row = if entry.chat { row } else { crate::bot_face::wakes(row, &entry.id, Some(focus)) };
+        let row = self.noting_bounds(&entry.key, row);
         self.with_menu(entry, row, pinned, cx)
+    }
+
+    /// Notes where `row` is as it's drawn, for the keyboard to bring it into view.
+    pub(super) fn noting_bounds(&self, key: &str, row: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+        let (all, key) = (self.row_bounds.clone(), key.to_owned());
+        let note = gpui::canvas(move |bounds, _, _| { all.borrow_mut().insert(key, bounds); }, |_, _, _, _| {});
+        row.child(note.absolute().inset_0())
     }
 
     fn row(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
@@ -409,9 +449,9 @@ impl AreaView {
     fn narrow(&self, entry: &Entry, pinned: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let focus = crate::bot_face::focus_of(&entry.key, cx);
-        let selected = match &self.sidebar_mode {
-            SidebarMode::SessionAvatars(owner) => owner.as_deref() == Some(&entry.id),
-            _ => entry.selected,
+        let selected = match &self.in_column.marked {
+            Marked::Bot(owner) => owner.as_deref() == Some(&entry.id),
+            Marked::Picked => entry.selected,
         };
         let behind = selected.then(|| c.sidebar.blend(c.selected));
         let face = self.draw_face(entry, NARROW_FACE, self.is_moving(entry, cx), cx);
@@ -445,21 +485,8 @@ impl AreaView {
         move |_, cx| Tooltip::new(title.clone()).detail(more.clone()).build(cx)
     }
 
-    /// Search and +, over the list.
-    fn list_buttons(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
-        let search = Button::icon_only("bots-search", IconName::Search, "Search bots and sessions").outlined().pill().size(ButtonSize::Row).tooltip("Search bots and sessions")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Go::SearchBotsAndSessions)));
-        let add = crate::new_menu::button(&self.client, self.has_fresh_bots());
-        div().flex().flex_none().items_center().justify_end().gap(space::S1_5)
-            .map(|d| if narrow { d.flex_col().pb(space::S1) } else { d.h(px(36.)).pr(space::S1).mb(space::S1) })
-            .child(div().debug_selector(|| "bots-search".into()).child(search))
-            .child(add)
-            .into_any_element()
-    }
-
     pub(super) fn narrow_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = vec![self.list_buttons(true, cx)];
-        rows.extend(self.narrow_problem(cx));
+        let mut rows: Vec<AnyElement> = self.narrow_problem(cx).into_iter().collect();
         let Some(listing) = self.listing(cx) else { return rows };
         for pinned in &listing.pinned {
             rows.push(match pinned {
@@ -480,7 +507,7 @@ impl AreaView {
     }
 
     pub(super) fn list_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = vec![self.list_buttons(false, cx)];
+        let mut rows = Vec::new();
         let bots = match &self.bots {
             Reading::NotYet => {
                 rows.push(loading("bots-loading", "Loading bots…"));

@@ -1,6 +1,6 @@
-//! The title bar: over the rail and the area's sidebar, the window's buttons and the sidebar
-//! toggle, then back and forward at the end of that side, a thin divider
-//! after them; then the main view's title, and the side panel's button.
+//! The title bar. Over the column, in its colour: the window's buttons, the column's toggle, and at
+//! its end Search and +. Over the page: back and forward, a thin divider, then what's open and what
+//! belongs to it. With the column dragged narrow or hidden, all of it is the page's.
 //! Dragging it moves the window.
 
 use kuvo_ui::{Raised as _, popover::ROW_SIDE};
@@ -25,7 +25,8 @@ pub const HEIGHT: f32 = 44.;
 /// The room for macOS's traffic lights.
 pub const LIGHTS: f32 = 76.;
 
-pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, window: &gpui::Window, cx: &mut Context<Workspace>) -> AnyElement {
+/// `column`: how wide the column under it is, while it shows; `narrow`: as a strip.
+pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, window: &gpui::Window, cx: &mut Context<Workspace>) -> AnyElement {
     let viewport = window.viewport_size();
     let frame = crate::chrome::Frame::current(window, cx);
     let mac = matches!(frame, crate::chrome::Frame::Mac);
@@ -35,30 +36,33 @@ pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, wi
     // Keep the project at the default text size. At larger sizes give
     // the title its space first when the window is too narrow for both.
     let larger = matches!(TextSize::of(cx), TextSize::Large | TextSize::Larger);
-    let beside = beside.filter(|_| mac || !larger || viewport.width >= crate::workspace::NARROW + edge.unwrap_or_default());
+    let beside = beside.filter(|_| mac || !larger || viewport.width >= crate::workspace::NARROW + column.unwrap_or_default());
     let in_sessions = workspace.area() == Area::Sessions && !workspace.client().gate().is_held();
     let archived = in_sessions && workspace.opened_is_archived();
     let more_menu = (in_sessions).then(|| workspace.opened().map(|session| session_more_menu(workspace, session, cx))).flatten();
-    let button_size = if compact { ButtonSize::Small } else { ButtonSize::Medium };
-    let icon_size = if compact { IconSize::Medium } else { IconSize::Large };
-    let gap = space::S0_5;
-    let divider_gap = space::S1;
-    // (Only where the page has a sidebar: Insights has none.)
-    let toggle = workspace.sidebar_here(cx).then(|| buttons(
-        Button::icon_only("toggle-sidebar", IconName::SidebarLeft, if workspace.sidebar_shown() { "Hide Sidebar" } else { "Show Sidebar" })
+    // (Hidden, the column still says on its toggle that something in it waits on you.)
+    let waits = column.is_none().then(|| workspace.waits_in_column(cx)).flatten();
+    let toggle = workspace.sidebar_available().then(|| {
+        let words = if column.is_some() { "Hide Sidebar" } else { "Show Sidebar" };
+        let button = Button::icon_only("toggle-sidebar", IconName::SidebarLeft, words)
             .ghost()
-            .size(button_size)
-            .icon_size(icon_size)
+            .size(ButtonSize::Medium)
+            .icon_size(IconSize::Large)
             .track_focus(workspace.sidebar_toggle_focus().clone())
             .tooltip_keys("⌘B")
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
-    ));
-    let navigation = div().flex().flex_none().items_center().gap(gap)
+            .when_some(waits, |button, unconfirmed| {
+                let said = if unconfirmed { "Show Sidebar, something was waiting on you when last checked" } else { "Show Sidebar, something is waiting on you" };
+                button.accessible_name(said).dot(if unconfirmed { c.warning.opacity(0.5) } else { c.warning })
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
+        div().when_some(waits, |d, unconfirmed| d.debug_selector(move || if unconfirmed { "toggle-sidebar-waited".into() } else { "toggle-sidebar-waits".into() })).child(buttons(button))
+    });
+    let navigation = div().flex().flex_none().items_center().gap(space::S0_5)
         .child(buttons(
             Button::icon_only("back", IconName::ArrowLeft, "Back")
                 .ghost()
-                .size(button_size)
-                .icon_size(icon_size)
+                .size(ButtonSize::Medium)
+                .icon_size(IconSize::Large)
                 .tooltip_keys("⌘[")
                 .disabled(!workspace.can_go_back())
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(Back), cx)),
@@ -66,23 +70,21 @@ pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, wi
         .child(buttons(
             Button::icon_only("forward", IconName::ArrowRight, "Forward")
                 .ghost()
-                .size(button_size)
-                .icon_size(icon_size)
+                .size(ButtonSize::Medium)
+                .icon_size(IconSize::Large)
                 .tooltip_keys("⌘]")
                 .disabled(!workspace.can_go_forward())
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(Forward), cx)),
         ));
-    // With the strip at its minimum, the traffic lights leave room for the toggle alone.
-    let (left_navigation, right_navigation) = if compact {
-        (None, Some(navigation))
-    } else {
-        (Some(navigation), None)
-    };
     let divider = kuvo_ui::Divider::vertical().selector("title-bar-divider");
-    // Back and forward end the sidebar's side, against the divider.
-    let end = div().flex().flex_none().items_center().gap(divider_gap)
-        .children(left_navigation)
-        .child(divider);
+    // Search and + end the column's side. Hidden, Search alone stays; in the strip they're on its top.
+    let over = column.filter(|_| !narrow);
+    let mut column_buttons = (workspace.sidebar_available() && !(column.is_some() && narrow))
+        .then(|| workspace.column_buttons(false, cx).into_iter().map(|button| buttons(button).into_any_element()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if over.is_none() {
+        column_buttons.truncate(1);
+    }
     let panel_button = workspace.panel_here(cx).then(|| {
         Button::icon_only("toggle-panel", IconName::PanelRight, if workspace.is_panel_open() { "Hide Panel" } else { "Show Panel" })
             .ghost()
@@ -110,30 +112,35 @@ pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, wi
             let chats = area.read(cx).group_chats()?.clone();
             crate::group_chats::GroupChats::title_members(&chats, area, cx)
         });
+    // (A custom Linux left group goes before the rest, the column hidden or not.)
+    let start = div().flex().flex_none().items_center().h_full().map(|start| if mac {
+        start.pl(px(LIGHTS)).children(toggle)
+    } else {
+        start.children(left).child(crate::chrome::menu_button()).children(toggle.map(|toggle| div().flex_none().w(crate::chrome::SLOT).flex().justify_center().child(toggle)))
+    });
     let strip = div().id("title-bar")
         .flex()
         .flex_none()
         .items_center()
         .h(px(HEIGHT))
+        .bg(c.surface)
         .child(
             div()
+                .debug_selector(|| "title-bar-column".into())
                 .flex()
                 .flex_none()
                 .items_center()
-                .when(mac, |zone| zone.gap(divider_gap))
-                .when_some(edge, |zone, edge| if mac { zone.w(edge) } else { zone.min_w(edge) })
+                .gap(space::S1_5)
                 .h_full()
-                // The first two slots share the rail's width. A custom Linux
-                // left group takes precedence, even over a collapsed sidebar.
-                .child(div().flex().flex_none().items_center().h_full().map(|start| if mac {
-                    start.gap(divider_gap).pl(px(LIGHTS)).children(toggle)
-                } else {
-                    start.children(left).child(crate::chrome::menu_button()).children(toggle.map(|toggle| {
-                        div().flex_none().w(crate::rail::WIDTH).flex().justify_center().child(toggle)
-                    }))
-                }))
-                .when(edge.is_some(), |zone| zone.justify_between())
-                .child(end),
+                .child(start)
+                .when_some(over, |zone, width| zone
+                    .map(|zone| if mac { zone.w(width) } else { zone.min_w(width) })
+                    .bg(c.sidebar)
+                    .border_r_1()
+                    .border_color(c.border)
+                    .pr(space::S2)
+                    .child(div().flex_1()))
+                .children(column_buttons),
         )
         .child(
             div()
@@ -142,9 +149,10 @@ pub fn render(workspace: &mut Workspace, edge: Option<Pixels>, compact: bool, wi
                 .flex()
                 .items_center()
                 .gap(space::S2)
-                .pl(space::S3)
+                .pl(space::S2)
                 .pr(space::S3)
-                .children(right_navigation)
+                .child(navigation)
+                .child(divider)
                 // The title is the bar's strongest words; where it is, quieter beside it.
                 .children(bot_face.map(|face| div().debug_selector(|| "bot-chat-title".into()).flex_none().child(face)))
                 .children(title.map(|title| div().debug_selector(|| "window-title".into()).min_w_0().truncate().when(mac && in_bot_chat, |d| d.flex_none()).text_role(TextRole::WindowTitle).text_color(c.text).child(title)))

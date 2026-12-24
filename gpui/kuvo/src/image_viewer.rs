@@ -872,6 +872,7 @@ impl Render for ImageViewer {
             .gap(space::S3)
             .children(filmstrip);
 
+        let keys = kuvo_ui::tab_order::layer("picture-viewer-keys", true, window, cx);
         let overlay = div()
             .id("picture-viewer-layer")
             .debug_selector(|| "picture-viewer".into())
@@ -920,7 +921,7 @@ impl Render for ImageViewer {
             .child(stage_canvas)
             .child(bottom_dock);
 
-        deferred(anchored().position(point(px(0.), px(0.))).child(overlay))
+        deferred(anchored().position(point(px(0.), px(0.))).child(div().track_focus(&keys).child(overlay)))
             .with_priority(10)
             .into_any_element()
     }

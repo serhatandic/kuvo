@@ -175,11 +175,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .child(
-                div().flex_none().px(space::S3).pt(space::S3).pb(space::S3).flex().flex_col().gap(space::S2)
-                    .child(div().debug_selector(|| "settings-yours-title".into()).pl(space::S1).h(px(36.)).flex().items_center().text_role(TextRole::PaneTitle).text_color(c.text).child("Settings"))
-                    .child(
-                        div().mx(space::S1).child(kuvo_ui::SearchField::new("settings-search", &self.search).filled()),
-                    ),
+                div().flex_none().px(space::S4).pt(space::S2).pb(space::S3).child(kuvo_ui::SearchField::new("settings-search", &self.search).filled()),
             )
             .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
             .children(problem)

@@ -48,9 +48,9 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 
 /// The sessions under a project in the sidebar.
 fn under(workspace: &Entity<Workspace>, project: &str, cx: &mut VisualTestContext) -> Vec<String> {
-    let lines = workspace.read_with(cx, |workspace, cx| kuvo::sidebar::lines(workspace, cx));
+    let lines = workspace.read_with(cx, |workspace, _| kuvo::sidebar::lines(workspace));
     let Some(at) = lines.iter().position(|line| *line == Line::Project(project.into())) else { return Vec::new() };
-    lines[at + 1..].iter().take_while(|line| !matches!(line, Line::Project(_) | Line::Header(_))).filter_map(|line| match line {
+    lines[at + 1..].iter().take_while(|line| !matches!(line, Line::Project(_) | Line::Chats | Line::ByBots(_) | Line::Archived)).filter_map(|line| match line {
         Line::Session { id, .. } => Some(id.clone()),
         _ => None,
     }).collect()

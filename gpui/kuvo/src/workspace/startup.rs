@@ -26,6 +26,16 @@ impl Workspace {
     /// and the landing composer's chips (shots and tests, against a stand-in).
     #[cfg(feature = "stand-in")]
     pub fn read_at_once(&mut self, cx: &mut Context<Self>) {
+        self.read_but_bots_at_once(cx);
+        // (The column lists the bots whichever place is open.)
+        if !matches!(self.client.gate(), kuvo_box::Gate::Held { .. }) {
+            self.read_bots_at_once(cx);
+        }
+    }
+
+    /// The same, with the bots still to come.
+    #[cfg(feature = "stand-in")]
+    pub fn read_but_bots_at_once(&mut self, cx: &mut Context<Self>) {
         let info = self.client.connect();
         self.connected(info, cx);
         // (As the follow does: a box that says it's held shows its update, not its sessions.)
@@ -131,14 +141,12 @@ impl Workspace {
                         view.set_this_box(name.clone(), &kind, cx);
                     });
                 }
-                if was_held && !self.client.gate().is_held()
-                    && let Some(view) = self.area_view(self.area).cloned()
-                {
-                    view.update(cx, |view, cx| view.shown(cx));
+                if was_held {
+                    self.read_once_usable(cx);
                 }
                 // Reached (perhaps restarted or updated since): told again whether the Work Queue
                 // shows.
-                self.queue_told = None;
+                self.queue_told = false;
                 self.tell_queue_shown(cx);
                 // Reached (perhaps updated since): what it says of its accounts is asked again, and
                 // of your computers where they aren't followed.
@@ -171,37 +179,35 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tells this computer's box whether the Work Queue shows in the rail, where that changed
-    /// since it was last told: its agents, even with no app connected, use it only when asked
-    /// while it's hidden (`work-queue.preferences`).
-    pub(super) fn tell_queue_shown(&mut self, cx: &mut Context<Self>) {
-        let visible = crate::yours::now(cx).appearance.shows_area(Area::Queue.slug());
-        // (Only this computer's own box keeps it: a window on another computer's tells nothing.
-        // One told at a time, so a quick Hide and Show arrive in order.)
-        if self.queue_told == Some(visible) || self.queue_telling || !self.client.here() || !matches!(self.box_state, BoxState::Connected) {
+    /// A computer that was held can be used: what's on screen is read, the bots in the column with it.
+    fn read_once_usable(&mut self, cx: &mut Context<Self>) {
+        if self.client.gate().is_held() {
             return;
         }
-        self.queue_told = Some(visible);
-        self.queue_telling = true;
-        let client = self.client.clone();
-        // (Not told: told again as it's next reached, or the choice next changes. Told, and the
-        // choice changed meanwhile: told that too.)
-        let done = move |this: &mut Self, told: kuvo_box::Result<()>, cx: &mut Context<Self>| {
-            this.queue_telling = false;
-            if told.is_err() {
-                this.queue_told = None;
-            } else {
-                this.tell_queue_shown(cx);
+        for area in [Some(Area::Bots), Some(self.area).filter(|area| *area != Area::Bots)].into_iter().flatten() {
+            if let Some(view) = self.area_view(area).cloned() {
+                view.update(cx, |view, cx| view.shown(cx));
             }
-        };
-        if !self.live {
-            let told = client.tell_work_queue_shown(visible);
-            done(self, told, cx);
+        }
+    }
+
+    /// Tells this computer's box once that the Work Queue shows in the app. COMPAT(2027-06-24): An
+    /// earlier Kuvo could hide it, and its box still keeps that. Goes when none updates from it.
+    pub(super) fn tell_queue_shown(&mut self, cx: &mut Context<Self>) {
+        // (Only this computer's own box keeps it: a window on another computer's tells nothing.)
+        if self.queue_told || !self.client.here() || !matches!(self.box_state, BoxState::Connected) {
             return;
         }
+        self.queue_told = true;
+        let client = self.client.clone();
+        if !self.live {
+            self.queue_told = client.tell_work_queue_shown(true).is_ok();
+            return;
+        }
+        // (Not told: told again as it's next reached.)
         self.tasks.push(cx.spawn(async move |this, cx| {
-            let told = cx.background_executor().spawn(async move { client.tell_work_queue_shown(visible) }).await;
-            this.update(cx, |this, cx| done(this, told, cx)).ok();
+            let told = cx.background_executor().spawn(async move { client.tell_work_queue_shown(true) }).await;
+            this.update(cx, |this, _| this.queue_told = told.is_ok()).ok();
         }));
     }
 
@@ -384,12 +390,21 @@ impl Workspace {
                     .keys()
                     .filter(|key| match key.as_str() {
                         crate::sidebar::CHATS => previous_listing.chats() != self.listing.chats(),
+                        // (What bots started, while it's the page open: opened again, it's read again.)
+                        key if by_bots_of(key).is_some() => {
+                            self.sessions_page().is_some_and(|page| matches!(page, SessionsPage::BotsOf(of) if by_bots_of(key) == Some(of)))
+                                && {
+                                    let of = by_bots_of(key).filter(|of| *of != crate::sidebar::CHATS);
+                                    previous_listing.by_bots(of) != self.listing.by_bots(of)
+                                }
+                        }
                         project => previous_listing.projects().get(project) != self.listing.projects().get(project),
                     })
                     .cloned()
                     .collect();
                 for project in changed {
-                    let listed = if project == crate::sidebar::CHATS { self.listing.chats().is_some() } else { self.listing.projects().contains_key(&project) };
+                    let of = by_bots_of(&project).unwrap_or(&project);
+                    let listed = if of == crate::sidebar::CHATS { self.listing.chats().is_some() } else { self.listing.projects().contains_key(of) };
                     if listed {
                         self.read_page(&project, cx);
                     } else {
@@ -399,10 +414,8 @@ impl Workspace {
                 if matches!(self.box_state, BoxState::Connecting | BoxState::Unreachable(_) | BoxState::Held) {
                     self.box_state = BoxState::Connected;
                 }
-                if was_held && !self.client.gate().is_held()
-                    && let Some(view) = self.area_view(self.area).cloned()
-                {
-                    view.update(cx, |view, cx| view.shown(cx));
+                if was_held {
+                    self.read_once_usable(cx);
                 }
                 // Where a new one starts: set once, as the list is first read.
                 if self.landing_place.is_none() {
@@ -420,14 +433,12 @@ impl Workspace {
                         view.read(cx).bars().clone().update(cx, |bars, cx| bars.set_bot(bot, cx));
                     }
                 }
-                // The open one came back from the archive (written in, or taken back): the list shows
-                // it, in place of what's archived.
-                if self.archived_filter()
-                    && let Some(session) = self.opened().map(str::to_owned)
+                // The open one came back from the archive (written in, or taken back): the column shows it.
+                if let Some(session) = self.opened().map(str::to_owned)
                     && previous_listing.facts(&session).is_some_and(|facts| facts.is_archived())
                     && self.listing.facts(&session).is_some_and(|facts| !facts.is_archived())
                 {
-                    self.show_listed(&session, cx);
+                    self.reveal(&session, cx);
                 }
                 // Sessions started here are in the list now: what their box said of them goes.
                 let listing = &self.listing;
@@ -462,7 +473,7 @@ impl Workspace {
                     });
                 }
                 self.session_menu.mark_changed_actions(&previous_listing, &self.listing);
-                self.prune_session_popover(cx);
+                self.prune_session_popover();
                 self.refresh_active_row_actions(cx);
                 self.tell_read(cx);
             }

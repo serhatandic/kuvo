@@ -10,7 +10,7 @@
 //! - One-bot centered card stays the same card across before, during, and after.
 //! - First run stays inside the Welcome card (offer → choose → bringing over → done, no Open/Add/Connect).
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::bot_import::{BotImport, Step};
 use kuvo::first_run::Step as FirstRunStep;
@@ -34,9 +34,11 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1280.), px(2000.)));
-    workspace.update_in(cx, |workspace, _, cx| {
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
+        // (As the app opens it: the keyboard is in the window.)
+        window.focus(&workspace.focus_handle(cx), cx);
     });
     cx.run_until_parked();
     (workspace, cx)
@@ -82,7 +84,7 @@ fn from_new_bot(cx: &mut TestAppContext) -> (StandIn, Entity<Workspace>, &mut Vi
 /// The same, on `stand_in` as it's been set up.
 fn from_new_bot_on(cx: &mut TestAppContext, stand_in: StandIn) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "new-menu");
     click(cx, "menu-item-Bring Your Bots Over…");
     assert!(shown(cx, "bot-import"), "Bring Your Bots Over opens in Bots");
@@ -145,7 +147,7 @@ fn import_close_returns_to_new_bot_with_its_draft_and_scroll(cx: &mut TestAppCon
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.bot_import();
     let (workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "new-menu");
     click(cx, "menu-item-New Bot");
     click(cx, "new-name-field");
@@ -211,7 +213,7 @@ fn choose_updates_on_by_default_bringing_over_replaces_it_and_done_returns_to_ch
     assert!(shown(cx, "import-run-hermes-scout-working"));
 
     // Leaving the page and reopening shows the exact same run in progress.
-    click(cx, "rail-sessions");
+    click(cx, "column-queue");
     assert!(!shown(cx, "bot-import"));
     workspace.update_in(cx, |ws, _, cx| ws.import_bots(None, None, cx));
     cx.run_until_parked();
@@ -465,7 +467,7 @@ fn one_bot_only_transitions_in_place_in_the_same_card(cx: &mut TestAppContext) {
     stand_in.bot_import_sources(kuvo::stand_in::bot_import::sample_sources().into_iter().take(1).collect());
     stand_in.bot_import_bots(kuvo::stand_in::bot_import::sample_bots().into_iter().take(1).collect());
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "new-menu");
     click(cx, "menu-item-Bring Your Bots Over…");
     assert!(shown(cx, "import-one-bot-before"));
@@ -489,7 +491,7 @@ fn month_later_folds_up_to_date_bots_and_shows_nothing_new_when_all_are_current(
     stand_in.bot_import();
     stand_in.bot_import_bots(kuvo::stand_in::bot_import::month_later_bots(false));
     let (_workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "new-menu");
     click(cx, "menu-item-Bring Your Bots Over…");
     assert!(shown(cx, "import-open-claw-herald-pick-on"), "1 update is on by default");
@@ -524,7 +526,7 @@ fn settings_agents_offers_no_import_nor_marketplace(cx: &mut TestAppContext) {
 fn new_bot_offers_no_import_where_the_computer_cant_bring_bots_over(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "new-menu");
     assert!(shown(cx, "menu-item-New Bot") && !shown(cx, "menu-item-Bring Your Bots Over…"), "not offered with the +");
     click(cx, "menu-item-New Bot");

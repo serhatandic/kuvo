@@ -228,7 +228,7 @@ impl AreaView {
         }
     }
 
-    pub(super) fn pins_toast(&self) -> Option<Toast> {
+    pub(crate) fn pins_toast(&self) -> Option<Toast> {
         self.pins.toast.as_ref().map(|(n, words)| Toast::new(format!("pins-toast-{n}"), words.clone()))
     }
 

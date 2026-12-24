@@ -17,8 +17,7 @@ impl Workspace {
         if !self.restoring_now {
             self.restoring.bot = None;
         }
-        self.switch_area(Area::Bots, cx);
-        self.sidebar_for_area(window);
+        self.switch_area(Area::Bots, window, cx);
         let row = if self.elsewhere_bot(bot, cx).is_some() { format!("elsewhere:{bot}") } else { format!("bot:{bot}") };
         if let Some(view) = self.area_view(Area::Bots).cloned() {
             view.update(cx, |view, cx| view.select(Some(row), cx));
@@ -303,7 +302,6 @@ impl Workspace {
     pub fn open_chief(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(primary) = self.primary_bot(cx) else { return false };
         let Some(session) = self.bot_session(&primary.bot, cx) else { return false };
-        self.session_with_bot_strip = false;
         self.open_bot_chat(&primary.bot, &session, None, window, cx);
         true
     }
@@ -542,7 +540,7 @@ impl Workspace {
     /// A bot's conversation in Bots, under the title bar, which says whose it is (as Sessions has
     /// it: one header).
     pub(super) fn bot_chat_view(&self, chat: &Entity<ConversationView>) -> AnyElement {
-        div().debug_selector(|| "bot-chat".into()).size_full().flex().flex_col().child(div().flex_1().min_h_0().child(chat.clone().cached(gpui::StyleRefinement::default().size_full()))).into_any_element()
+        div().debug_selector(|| "bot-chat".into()).size_full().flex().flex_col().child(div().flex_1().min_h_0().child(super::render::kept_view(chat))).into_any_element()
     }
 
     /// Bring Your Bots Over on the computer `computer` names (none: the window's): a page in Bots
@@ -698,9 +696,7 @@ impl Workspace {
         let Some(view) = self.area_view(Area::Bots).cloned() else { return };
         // (Not `show_area`: what was open there last isn't on the way, for Back either.)
         if self.area() != Area::Bots {
-            self.session_with_bot_strip = false;
-            self.switch_area(Area::Bots, cx);
-            self.sidebar_for_area(window);
+            self.switch_area(Area::Bots, window, cx);
             window.focus(&self.focus, cx);
             view.update(cx, |view, cx| view.shown(cx));
         }

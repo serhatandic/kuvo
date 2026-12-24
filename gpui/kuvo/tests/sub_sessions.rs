@@ -3,7 +3,7 @@
 //! place and unfolds them, without opening the session or moving a word. Folded, its own dot says
 //! what goes on under it. Clicks, moves and keys go through the window.
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px, size};
 use kuvo::sidebar::Line;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
@@ -41,6 +41,9 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1280.), px(2000.)));
     read(&workspace, cx);
+    // (As the app opens it: the keyboard is in the window.)
+    workspace.update_in(cx, |workspace, window, cx| window.focus(&workspace.focus_handle(cx), cx));
+    cx.run_until_parked();
     (workspace, cx)
 }
 
@@ -99,7 +102,7 @@ fn says(cx: &mut VisualTestContext, selector: &str, words: &str) -> bool {
 
 /// The sub-sessions listed now, by id, with "all" where "Show all" is.
 fn subs(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
-    workspace.read_with(cx, |workspace, cx| kuvo::sidebar::lines(workspace, cx)).into_iter().filter_map(|line| match line {
+    workspace.read_with(cx, |workspace, _| kuvo::sidebar::lines(workspace)).into_iter().filter_map(|line| match line {
         Line::Session { id, section: "sub", .. } => Some(id),
         Line::AllSubs(_) => Some("all".into()),
         _ => None,
@@ -136,8 +139,8 @@ fn the_arrow_shows_under_the_pointer_and_unfolds_without_opening(cx: &mut TestAp
     point_at(cx, ROW);
     let arrow = at(cx, ARROW);
     assert_eq!((arrow.size.width, arrow.size.height), (px(24.), px(24.)), "as easy to press as Pin");
-    // Centred where a dot or a pin sits: its 14 px place, after the row's edge and 8 px of room.
-    assert_eq!(arrow.center().x - row.left(), px(16.));
+    // Centred where a dot or a pin sits: its 14 px place, after the row's edge, 8 px of room and the step in from its project.
+    assert_eq!(arrow.center().x - row.left(), px(38.));
     assert_eq!((at(cx, ROW), at(cx, "session-project-ses_limits")), (row, below), "nothing moves");
     // None on a session with no sub-sessions.
     point_at(cx, "session-project-ses_limits");
@@ -149,8 +152,6 @@ fn the_arrow_shows_under_the_pointer_and_unfolds_without_opening(cx: &mut TestAp
     click(cx, ARROW);
     assert_eq!(subs(&workspace, cx), ["ses_retry", "ses_side", "ses_load"], "a side chat too, the newest first");
     assert_eq!(opened(&workspace, cx), None, "the session didn't open");
-    let sub = at(cx, "session-sub-ses_retry");
-    assert_eq!(sub.left() - row.left(), px(16.), "a step in");
     // Unfolded, the arrow rests, and folds them away again.
     point_away(cx);
     assert!(says(cx, ARROW, "Hide 3 sub-sessions"));
@@ -161,17 +162,12 @@ fn the_arrow_shows_under_the_pointer_and_unfolds_without_opening(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn the_open_sessions_row_keeps_its_arrow_and_opening_never_unfolds(cx: &mut TestAppContext) {
-    let stand_in = sample();
-    let (workspace, cx) = open(cx, stand_in.clone());
+fn opening_a_session_never_unfolds_it_and_its_arrow_is_under_the_pointer(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, sample());
     click(cx, ROW);
     point_away(cx);
     assert_eq!(opened(&workspace, cx).as_deref(), Some(LEAD));
-    assert!(shown(cx, ARROW) && subs(&workspace, cx).is_empty());
-    // With a pin there, the pin rests and the arrow is back under the pointer.
-    stand_in.set_facts(LEAD, |facts| facts["pinned"] = json!(true));
-    read(&workspace, cx);
-    assert!(!shown(cx, ARROW));
+    assert!(!shown(cx, ARROW) && subs(&workspace, cx).is_empty());
     point_at(cx, ROW);
     assert!(shown(cx, ARROW));
 }
@@ -228,7 +224,8 @@ fn a_folded_row_has_its_sub_sessions_dot(cx: &mut TestAppContext) {
     assert_eq!(marks(cx), [true, false, false]);
     assert!(subs(&workspace, cx).is_empty(), "still folded");
     point_at(cx, ROW);
-    assert!(says(cx, ARROW, "Show 3 sub-sessions · A sub-session is waiting on you"));
+    assert!(says(cx, ARROW, "Show 3 sub-sessions"));
+    assert_eq!(marks(cx), [true, false, false], "its dot stays beside the arrow");
 
     workspace.update_in(cx, |workspace, _, cx| workspace.toggle_subs(LEAD, cx));
     cx.run_until_parked();
@@ -260,8 +257,8 @@ fn opening_a_sub_session_shows_where_it_is(cx: &mut TestAppContext) {
     assert_eq!(subs(&workspace, cx).len(), 13);
 
     // Remembered, as a folded project is: another area and back, and a new list.
-    click(cx, "rail-bots");
-    click(cx, "rail-sessions");
+    cx.dispatch_action(kuvo::area::ShowBots);
+    cx.dispatch_action(kuvo::area::ShowSessions);
     read(&workspace, cx);
     assert_eq!(subs(&workspace, cx).len(), 13);
     // Folding goes back to the first few.

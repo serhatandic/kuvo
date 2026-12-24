@@ -45,6 +45,7 @@ pub struct NavRow {
     selected: bool,
     /// Where the keyboard is, walking the list: its ring and a wash.
     cursor: bool,
+    walked: bool,
     disabled: bool,
     muted: bool,
     indent: usize,
@@ -59,6 +60,9 @@ pub struct NavRow {
     tight_end: bool,
     popover: bool,
     fold: Option<Fold>,
+    said: Option<SharedString>,
+    unfolded: Option<bool>,
+    strong: bool,
 }
 
 /// The arrow that folds what's under a row, in its leading mark's place ([`NavRow::fold`]).
@@ -80,6 +84,7 @@ impl NavRow {
             hover_trailing: None,
             selected: false,
             cursor: false,
+            walked: false,
             disabled: false,
             muted: false,
             indent: 0,
@@ -93,6 +98,9 @@ impl NavRow {
             tight_end: false,
             popover: false,
             fold: None,
+            said: None,
+            unfolded: None,
+            strong: false,
         }
     }
 
@@ -103,6 +111,25 @@ impl NavRow {
     /// mark rests.
     pub fn fold(mut self, open: bool, label: impl Into<SharedString>, tooltip: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.fold = Some(Fold { open, label: label.into(), tooltip: tooltip.into(), on_click: Rc::new(on_click) });
+        self
+    }
+
+    /// What a screen reader says after the row's label: what its marks, its time or its second line
+    /// say to the eye ("Waiting on you, 5m").
+    pub fn said(mut self, said: impl Into<SharedString>) -> Self {
+        self.said = Some(said.into()).filter(|said: &SharedString| !said.is_empty());
+        self
+    }
+
+    /// The row folds what's under it: whether that shows now, for a screen reader.
+    pub fn unfolded(mut self, unfolded: bool) -> Self {
+        self.unfolded = Some(unfolded);
+        self
+    }
+
+    /// The label a step heavier: what the rows under it belong to (a folder).
+    pub fn strong(mut self) -> Self {
+        self.strong = true;
         self
     }
 
@@ -181,7 +208,8 @@ impl NavRow {
         self
     }
 
-    /// Nests the row under the one above it, one step per level.
+    /// Nests the row under the one above it: its mark begins under that one's label, and each level
+    /// further in goes one step on. Its wash stays as wide as the list.
     pub fn indent(mut self, level: usize) -> Self {
         self.indent = level;
         self
@@ -197,9 +225,11 @@ impl NavRow {
         self
     }
 
-    /// Marks it as where the keyboard is in its list (arrows walk it, Return opens it).
+    /// A row of a list that arrows walk (Return opens it), and whether the keyboard is on it now:
+    /// the list has the keyboard, so Tab passes its rows, and a screen reader says the one it's on.
     pub fn cursor(mut self, cursor: bool) -> Self {
         self.cursor = cursor;
+        self.walked = true;
         self
     }
 
@@ -208,6 +238,14 @@ impl NavRow {
     pub fn surface(mut self, bg: Hsla) -> Self {
         self.surface = Some(bg);
         self
+    }
+}
+
+/// How far in a row nested `level` deep begins.
+fn nested_by(level: usize) -> Pixels {
+    match level {
+        0 => px(0.),
+        level => IconSize::Nav.pixels() + space::S2 + space::S4 * (level - 1) as f32,
     }
 }
 
@@ -261,9 +299,18 @@ impl RenderOnce for NavRow {
         let side = if self.popover { crate::popover::bordered_row_side() } else { space::S2 };
         let mark = self.popover.then(|| format!("{}-mark", self.id));
         let fold_id = SharedString::from(format!("{}-fold", self.id));
+        let said: SharedString = match &self.said {
+            Some(said) => format!("{}, {said}", self.label).into(),
+            None => self.label.clone(),
+        };
         let mut row = div()
             .id(self.id)
             .group(group.clone())
+            .role(gpui::Role::Button)
+            .aria_label(said)
+            .aria_selected(self.selected)
+            .when_some(self.unfolded, |r, unfolded| r.aria_expanded(unfolded))
+            .when(self.cursor, |r| r.aria_active_descendant())
             .w_full()
             .min_w_0()
             .overflow_hidden()
@@ -272,12 +319,13 @@ impl RenderOnce for NavRow {
             .gap(space::S2)
             .when(self.detail.is_none(), |r| r.h(NAV_ROW_HEIGHT))
             .when(self.detail.is_some(), |r| r.items_start().py(space::S1_5))
-            .pl(side + space::S4 * self.indent as f32)
+            .pl(side + nested_by(self.indent))
             .pr(if self.tight_end { space::S1 } else { side })
             .rounded(radius::NAV)
             .border_1()
             .border_color(gpui::transparent_black())
             .text_role(TextRole::RowLabel)
+            .when(self.strong, |r| r.medium())
             .text_color(text)
             .when(lift_hover, |r| r.group_hover(group.clone(), move |s| s.text_color(hover_text)))
             .when(self.selected, |r| r.bg(selected_bg));
@@ -301,7 +349,7 @@ impl RenderOnce for NavRow {
         if !self.disabled {
             row = row
                 .cursor_pointer()
-                .tab_index(0)
+                .when(!self.walked, |row| row.tab_index(0))
                 .when_selected_or(self.selected, selected_bg, hover)
                 .when(!self.selected, |row| row.active(move |s| s.bg(pressed)))
                 .focus_visible(move |s| s.border_color(accent).bg(hover));
@@ -317,6 +365,7 @@ impl RenderOnce for NavRow {
             let button = Button::mark_only(fold_id, Disclosure::new(fold.open).color(icon_color), fold.tooltip)
                 .size(ButtonSize::Small)
                 .accessible_name(fold.label)
+                .tab_stop(!self.walked || self.cursor)
                 .keeps_focus()
                 .on_click(move |event, window, cx| press(event, window, cx));
             // (Centred over the mark's place, wider than it: the label stays where it is. Its
@@ -358,7 +407,7 @@ impl RenderOnce for NavRow {
                     .min_w(px(24.))
                     .h_full()
                     .children(rest.map(|rest| {
-                        div().flex().items_center().group_hover(group.clone(), |s| s.opacity(0.)).child(rest)
+                        div().flex().items_center().when(self.cursor, |d| d.opacity(0.)).group_hover(group.clone(), |s| s.opacity(0.)).child(rest)
                     }))
                     .child(
                         div()
@@ -368,7 +417,7 @@ impl RenderOnce for NavRow {
                             .right(px(-4.))
                             .flex()
                             .items_center()
-                            .opacity(0.)
+                            .opacity(if self.cursor { 1. } else { 0. })
                             .group_hover(group.clone(), |s| s.opacity(1.))
                             .child(action),
                     ),
@@ -435,7 +484,6 @@ fn pressed_with_a_face(selector: String, selected: bool, focus: &FocusHandle, sa
         .aria_label(said)
         .aria_selected(selected)
         .track_focus(focus)
-        .tab_index(0)
         .flex()
         .items_center()
         .cursor_pointer()

@@ -41,7 +41,7 @@ pub(super) fn bind_keys(cx: &mut gpui::App) {
 }
 
 /// Wider than this, the page's properties are a column beside it; narrower, under its description.
-pub(super) const TWO_COLUMNS: f32 = 980.;
+pub(super) const TWO_COLUMNS: f32 = 700.;
 
 /// Where both columns start under the page's buttons: its title's first line and "Properties" level.
 const COLUMNS_TOP: gpui::Pixels = space::S2;
@@ -963,7 +963,7 @@ impl QueueView {
             };
             return div().size_full().flex().flex_col().child(self.page_bar(None, cx)).child(div().px(space::S8).child(note)).into_any_element();
         };
-        let wide = f32::from(self.viewport.width) >= TWO_COLUMNS;
+        let wide = f32::from(self.page_width()) >= TWO_COLUMNS;
         let mut side = Some(self.side(&item, cx));
         let under = if wide { None } else { side.take() };
         let main = div()

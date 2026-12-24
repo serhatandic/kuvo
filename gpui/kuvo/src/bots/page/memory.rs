@@ -254,7 +254,7 @@ impl BotsView {
                         cx.stop_propagation();
                         this.save_note(cx);
                     } else {
-                        focus_by_tab(event, window, cx);
+                        kuvo_ui::tab_order::moves_focus(event, window, cx);
                     }
                 }))
                 .flex()

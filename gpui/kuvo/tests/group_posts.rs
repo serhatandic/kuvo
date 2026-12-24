@@ -116,11 +116,8 @@ fn all_the_answers_words_are_one_line_and_a_chat_not_here_isnt_opened(cx: &mut T
     cx.run_until_parked();
     let text = view.read_with(cx, |view, _| view.message_text(view.entries().iter().position(|entry| entry.key() == "a1").unwrap()));
     assert!(text.contains("Let me look.") && text.contains("All 10 pass."), "opened, all its words: {text:?}");
-    // A chat this computer doesn't list (its chats read once Bots was shown) stays where you
-    // are, rather than opening as gone.
-    let rail = bounds(cx, "rail-bots").expect("the rail");
-    cx.simulate_click(rail.center(), Modifiers::default());
-    cx.run_until_parked();
+    // A chat this computer doesn't list (its chats are read) stays where you are, rather than
+    // opening as gone.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_dark", window, cx));
     cx.run_until_parked();
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Sessions);

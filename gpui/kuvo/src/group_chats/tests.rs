@@ -208,7 +208,8 @@ fn open(cx: &mut TestAppContext, host: impl Transport + 'static, appearance: App
         w.read_at_once(cx);
     });
     cx.run_until_parked();
-    click(cx, "rail-bots");
+    workspace.update_in(cx, |w, window, cx| w.show_area(crate::area::Area::Bots, window, cx));
+    cx.run_until_parked();
     (workspace, cx)
 }
 fn click(cx: &mut VisualTestContext, id: &'static str) {
@@ -560,6 +561,36 @@ fn the_sidebar_says_nothing_of_computers_asleep_offline_or_outdated(cx: &mut Tes
     assert_eq!(first(&host, cx), alone, "the chats stay where they were");
 }
 
+/// Both kinds in one order, the one made last on top. A chat whose computer doesn't say when it was
+/// made comes after them, by name.
+#[gpui::test]
+fn the_group_chat_made_last_is_on_top_whichever_kind_it_is(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let day = 86_400_000.;
+    {
+        // (The older ones: Design review 3 days ago, Launch crew 9, Weekly planning 30.)
+        let mut state = host.state.lock().unwrap();
+        let rows = state.directory["list"]["groupChats"].as_array_mut().unwrap();
+        let row = rows.pop().unwrap();
+        for (id, name, made) in [("old_b", "beta", None), ("old_a", "Alpha", None), ("b", "At once", Some(5.)), ("a", "Zebra", Some(5.)), ("new", "Yesterday", Some(1.))] {
+            let mut row = row.clone();
+            row["groupChat"]["id"] = format!("group_chat_{id}").into();
+            row["name"] = name.into();
+            // (What was said last moves nothing: here it's the other way round.)
+            row["activityAt"] = json!((NOW - 100. * day + made.unwrap_or_default() * day) as u64);
+            if let Some(made) = made {
+                row["createdAt"] = json!((NOW - made * day) as u64);
+            }
+            rows.push(row);
+        }
+    }
+    let (workspace, cx) = open(cx, host, Appearance::Light);
+    let keys = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).listed_keys(cx));
+    let names: Vec<_> = keys.iter().filter(|key| key.starts_with("group")).map(|key| ["new", "grp_design", "chat_a", "chat_b", "grp_launch", "grp_planning", "old_a", "old_b"].into_iter().find(|id| key.contains(id)).unwrap_or(key)).collect();
+    assert_eq!(names, ["new", "grp_design", "chat_a", "chat_b", "grp_launch", "grp_planning", "old_a", "old_b"]);
+    assert!(keys[..keys.len() - 8].iter().all(|key| !key.starts_with("group")), "after the bots");
+}
+
 #[gpui::test]
 fn a_group_chat_is_offered_only_where_one_can_be_kept(cx: &mut TestAppContext) {
     for offers in [true, false] {
@@ -711,7 +742,8 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
         cx.debug_bounds("group-group_chat_search-faces").unwrap().size,
         cx.debug_bounds("group-grp_launch-faces").unwrap().size
     );
-    assert!(legacy.origin.y > group_chat.origin.y, "{group_chat:?} {legacy:?}");
+    // (Its computer doesn't say when it was made: after those that do.)
+    assert!(group_chat.origin.y > legacy.origin.y, "{group_chat:?} {legacy:?}");
     click(cx, "group-grp_launch");
     assert!(cx.debug_bounds("group-chat").is_some());
     click(cx, "group-group_chat_search");

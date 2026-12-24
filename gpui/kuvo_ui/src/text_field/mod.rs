@@ -442,7 +442,7 @@ impl TextField {
         Self {
             counted_by_owner: false,
             within: None,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             content: String::new(),
             placeholder: SharedString::default(),
             offer: None,
@@ -746,7 +746,7 @@ impl TextField {
         self.bare = true;
         self.in_frame = true;
         self.inline = true;
-        self.tab_stop()
+        self
     }
 
     /// Set in `size`.
@@ -761,14 +761,9 @@ impl TextField {
         self
     }
 
-    /// Include the field in the window’s Tab order.
-    pub fn tab_stop(mut self) -> Self {
-        self.focus = self.focus.clone().tab_stop(true);
-        self
-    }
-
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         self.disabled = disabled;
+        self.focus = self.focus.clone().tab_stop(!disabled);
         if disabled {
             self.blink_enabled = false;
             self.reset_blink(cx);

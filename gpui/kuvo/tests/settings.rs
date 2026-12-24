@@ -87,7 +87,7 @@ fn side(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, side: Side) -
 /// Settings, where it was left.
 fn your_settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     if workspace.read_with(cx, |workspace, _| workspace.area()) != Area::Settings {
-        click(cx, "rail-settings");
+        click(cx, "column-settings");
     }
 }
 
@@ -184,7 +184,7 @@ fn bodies(stand_in: &StandIn, method: &str, route: &str) -> Vec<serde_json::Valu
 fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     assert!(shown(cx, "settings-search") && shown(cx, "row-editor"), "General first");
     assert_eq!(title(&workspace, cx).as_deref(), Some("General"));
     // The time zone is on General, with no "All your computers" mark.
@@ -215,8 +215,8 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
     cx.simulate_keystrokes("cmd-[");
     park(cx);
     assert!(shown(cx, "row-logs-folder"));
-    click(cx, "rail-sessions");
-    click(cx, "rail-settings");
+    cx.dispatch_action(kuvo::area::ShowSessions);
+    click(cx, "column-settings");
     assert!(shown(cx, "row-logs-folder"), "Advanced, as it was left");
 }
 
@@ -231,8 +231,8 @@ fn settings_comes_back_as_it_was_left_after_another_area(cx: &mut TestAppContext
     let (workspace, cx) = open(cx, stand_in.clone());
     // A computer's settings, at Projects; then Sessions; then the Settings button: where it was.
     section(&workspace, cx, "Worktrees");
-    click(cx, "rail-sessions");
-    click(cx, "rail-settings");
+    cx.dispatch_action(kuvo::area::ShowSessions);
+    click(cx, "column-settings");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     assert!(shown(cx, "row-starts-from"), "its Projects, as it was left");
     // A topic, then the computer again: the tab last open there, not its first.
@@ -367,7 +367,7 @@ fn the_rails_accounts_and_usage_are_the_windows_computers_whichever_settings_sho
     section(&workspace, cx, "advanced");
     pick(&workspace, cx, "studio-mini");
     assert!(shown(cx, "settings-unreached"));
-    click(cx, "rail-sessions");
+    cx.dispatch_action(kuvo::area::ShowSessions);
     // Accounts, from anywhere in the window, is every computer's, as the window's tells them.
     cx.dispatch_action(kuvo::area::ShowAccounts);
     park(cx);
@@ -1925,7 +1925,7 @@ fn subagents_are_a_page_behind_sessions_and_changed_in_their_form(cx: &mut TestA
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.show_agents();
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     assert!(!shown(cx, "setting-subagents"), "no topic of its own");
     click(cx, "setting-agents");
     let view = settings(&workspace, cx);
@@ -2633,7 +2633,7 @@ fn a_locked_vault_says_so_and_lists_nothing(cx: &mut TestAppContext) {
 fn what_the_activity_card_shows_is_chosen_on_the_card_and_settings_search_says_so(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-general");
     assert!(shown(cx, "row-theme") && !shown(cx, "row-activity-outputs"));
     section(&workspace, cx, "agents");
@@ -2650,7 +2650,7 @@ fn what_the_activity_card_shows_is_chosen_on_the_card_and_settings_search_says_s
 fn instructions_are_on_sessions_and_saved_by_save_or_as_theyre_left(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-agents");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Sessions"));
     assert!(!shown(cx, "row-instructions-save"), "nothing to save yet");
@@ -2684,7 +2684,7 @@ fn instructions_that_couldnt_be_saved_are_kept_and_say_why(cx: &mut TestAppConte
     use kuvo_box::transport::{Request, Transport as _};
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "setting-agents");
     let view = settings(&workspace, cx);
     let text = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.field("row-instructions").map(|field| field.read(cx).text().to_owned()));
@@ -2758,7 +2758,7 @@ fn advanced_copies_diagnostics_and_a_section_goes_on_the_tab_its_box_names(cx: &
     stand_in.add_settings_section(json!({ "id": "worktrees", "title": "Worktrees", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": "storage" }), page("worktrees", "moved-here"));
     stand_in.add_settings_section(json!({ "id": "tomorrow", "title": "Tomorrow", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "tomorrow" }), page("tomorrow", "from-tomorrow"));
     let (_workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "settings-computer-here");
     click(cx, "settings-tab-storage");
     assert!(shown(cx, "row-moved-here"), "on the tab its box names");
@@ -2787,7 +2787,7 @@ fn a_group_without_a_heading_is_drawn_under_the_one_before_it(cx: &mut TestAppCo
         ] }),
     );
     let (_workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "settings-computer-here");
     click(cx, "settings-tab-advanced");
     let titled = bounds(cx, "row-titled-row").expect("the titled group's row");
@@ -2803,7 +2803,7 @@ fn a_group_without_a_heading_is_drawn_under_the_one_before_it(cx: &mut TestAppCo
 fn copy_diagnostics_says_copied_for_two_seconds(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     click(cx, "settings-computer-here");
     click(cx, "settings-tab-advanced");
     let view = settings(&workspace, cx);
@@ -3701,7 +3701,7 @@ fn show_logs_saves_the_selected_computers_snapshot_here(cx: &mut TestAppContext)
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     pick(&workspace, cx, "devbox");
     click(cx, "settings-tab-advanced");
     click(cx, "row-logs-folder-show-logs");

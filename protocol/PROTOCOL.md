@@ -653,8 +653,12 @@ agent's `settings_read` and `settings_change` of the page `app`.
   32 at rest (`state: "resting"`) to the live list. For more of those, call
   `GET kuvo/group_chats?host=<key>&before=<id>` with the ID of that host’s resting
   group chat that spoke longest ago (`activityAt`; of those equally long ago, the last by ID). Continue with
-  the last ID of each full page. The list is in the order to draw it in, by name: nothing said in one moves
-  it, here and in `kuvo/bots`’ `groups`. The detail route still accepts
+  the last ID of each full page. The list is in name order, here and in `kuvo/groups`. A client draws both
+  kinds together, the one made last on top, and those that don’t say when after them. With
+  `group_chats.created`, `?created=1` (on the list and its stream) says when each chat was made
+  (`createdAt`, milliseconds; `created` in `kuvo/groups`, seconds). An app from before refuses a list that
+  says it, so the box says it only where it’s asked; to another computer, only where that one has
+  `group_chats.created` too. The detail route still accepts
   any saved group chat link. Use the detail revision for actions.
   Every group chat takes messages, also at rest. `results` lists each result, oldest first, and
   `result` is the latest one. `rest` says why nothing goes on.
@@ -1193,12 +1197,14 @@ the line with `tried=1` to show `retry`. The general offline list still omits st
   bot, archived, in another project or itself listed only under another, and always in `pinned`. A
   session over one at work or waiting on you is ordered as those are. The cursors of these lists
   give their pages the same way.
+- A row of the merged list has `agent`, the coding agent it runs on by its id (`claude-code`), for its
+  mark. None where its computer doesn't know or doesn't say.
 - **The sessions bots started** (`sessions.by-bots`): a client that keeps them apart follows the
   merged list with `started=under&bots=apart`. The projects' lists and `chats` then leave them out
   (`shown`, `total`, `more`), and say how many there are in `byBots`: `total`, `working` and
   `unread`, all of them and not only those shown. One you pinned stays in its list, and one that
   waits on you is in `needsYou` as ever. A project's `updated`, and so `projectOrder`, count your
-  own sessions alone. One that a bot's session started in its turn is a bot's too (`line`), also where its
+  own sessions alone. An unread one of theirs has `byBot: true` in `unreadSessions`. One that a bot's session started in its turn is a bot's too (`line`), also where its
   row names no `bot`. Each has its row in `sessions` all the same.
   `kuvo/sessions/page?project=<key>&bots=only` gives them in their order, with a cursor for more.
   Computers tell each other nothing for this.

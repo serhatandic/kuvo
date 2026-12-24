@@ -136,7 +136,7 @@ fn app_started_is_sent_without_sessions_and_never_waits_for_its_list(cx: &mut Te
     let stand_in = StandIn::at(Replies::Never, NOW);
     cx.update(|cx| kuvo::usage_note::launched(cx.background_executor().now(), cx));
     let (home, cx) = before_read(cx, stand_in.clone(), folder.path());
-    cx.simulate_resize(size(px(720.), px(800.)));
+    cx.simulate_resize(size(px(700.), px(800.)));
     cx.run_until_parked();
     assert!(!shown(cx, "area-sidebar"));
     assert_eq!(events(&stand_in), vec![json!({
@@ -249,7 +249,7 @@ fn the_window_works_behind_it_and_learn_more_leaves_it_be(cx: &mut TestAppContex
     let (home, cx) = open(cx, stand_in.clone(), folder.path());
     // Nothing dimmed, nothing taken: Settings opens with the note up, and it stays.
     assert!(!shown(cx, "usage-note-backdrop"));
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     assert!(shown(cx, "usage-note"));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
@@ -268,6 +268,8 @@ fn the_window_works_behind_it_and_learn_more_leaves_it_be(cx: &mut TestAppContex
 
 #[gpui::test]
 fn its_time_runs_only_while_its_looked_at_then_it_closes_with_sharing_on(cx: &mut TestAppContext) {
+    // (Hours pass here at once: the bots' faces hold still for them.)
+    cx.update(|cx| cx.set_reduce_motion(true));
     let folder = folder();
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.analytics_unnoted();

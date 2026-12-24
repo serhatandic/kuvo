@@ -29,6 +29,10 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 const NOW: i64 = 1_800_000_000_000;
+/// How many of the features of Group chats today's Kuvo has, and one from before it said when a chat
+/// was made (`connect_as`).
+const NEWEST: usize = 4;
+const BEFORE_CREATED: usize = 3;
 const STUDIO: [u8; 32] = [11; 32];
 const ATLAS: [u8; 32] = [12; 32];
 
@@ -41,8 +45,12 @@ struct Side {
 }
 impl Side {
     async fn start(key: [u8; 32], other: [u8; 32], enabled: bool) -> (Self, TestRelay) {
+        Self::start_as(key, other, enabled, NEWEST).await
+    }
+
+    async fn start_as(key: [u8; 32], other: [u8; 32], enabled: bool, served: usize) -> (Self, TestRelay) {
         let home = tempfile::tempdir().unwrap();
-        let (resident, wire) = connect(home.path(), key, other, enabled, Arc::new(|| NOW)).await;
+        let (resident, wire) = connect_as(home.path(), key, other, enabled, served, Arc::new(|| NOW)).await;
         let mut local = Local {
             list: Some(Default::default()),
             bots: Some(Default::default()),
@@ -165,7 +173,7 @@ async fn request(
         .dispatch(request, Default::default())
         .await;
     let actual = reply.status.as_u16();
-    let bytes = if path == "kuvo/group_chats/stream" || path.contains("/events?") {
+    let bytes = if path.starts_with("kuvo/group_chats/stream") || path.contains("/events?") {
         let mut stream = reply.body;
         stream.frame().await.unwrap().unwrap().into_data().unwrap()
     } else {
@@ -185,7 +193,7 @@ async fn connect(
     enabled: bool,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 ) -> (ResidentPeers, TestRelay) {
-    connect_as(home, key, other, enabled, 3, clock).await
+    connect_as(home, key, other, enabled, NEWEST, clock).await
 }
 
 /// `served`: how many of the features of Group chats it has. An older Kuvo has the first ones alone.
@@ -229,7 +237,7 @@ async fn connect_as(
         None,
         clock,
         None,
-        if enabled { &[kuvo_peers::project_link::FEATURE, FEATURE, WISHES_FEATURE, FILES_FEATURE][..=served] } else { &[] },
+        if enabled { &[kuvo_peers::project_link::FEATURE, FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE][..=served] } else { &[] },
         false,
         false,
     )
@@ -914,6 +922,55 @@ async fn the_group_chats_of_every_computer_are_in_one_order_that_nothing_said_ch
     })
     .await
     .unwrap();
+}
+
+/// When a chat was made goes with its row, and only to a computer that reads it: one from before
+/// refuses a list with a word it doesn't know.
+#[tokio::test]
+async fn when_a_chat_was_made_goes_only_to_a_computer_that_reads_it() {
+    for served in [NEWEST, BEFORE_CREATED] {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (a, one) = Side::start(STUDIO, ATLAS, true).await;
+            let (b, two) = Side::start_as(ATLAS, STUDIO, true, served).await;
+            let relay = forward(one, two);
+            tokio::join!(a.ready(), b.ready());
+            let mut frames = group_chat_frames(&b.resident);
+            let receipt = a.route("kuvo/group_chats", Some(json!({"operation":"new","host":a.group_chats.here(),"leader":"bot_ivy"})), 200).await;
+            let id = receipt["groupChat"]["id"].as_str().unwrap().to_owned();
+            let made = |list: &GroupChatList| list.group_chats.iter().find(|row| row.group_chat.id == id).map(|row| row.created_at.as_ref().and_then(|at| at.as_u64()));
+            let expected = (served == NEWEST).then_some(NOW as u64);
+            let mut there = b.group_chats.list().await.unwrap();
+            let said = there.wait_for(|list| made(list).is_some()).await.unwrap().clone();
+            assert_eq!(made(&said), Some(expected));
+            assert_eq!(made(&a.group_chats.list().await.unwrap().borrow()), Some(Some(NOW as u64)), "its own computer always knows");
+            // An app from before refuses a list that says it, on either computer: only one that asks gets it.
+            for list in ["kuvo/group_chats", "kuvo/group_chats/stream"] {
+                let plain = a.route(list, None, 200).await;
+                assert!(plain["groupChats"][0].get("createdAt").is_none() && plain["groupChats"][0]["groupChat"]["id"] == id, "{plain}");
+                assert_eq!(a.route(&format!("{list}?created=1"), None, 200).await["groupChats"][0]["createdAt"], NOW);
+            }
+            // Its page never says it.
+            let r: GroupChatRef = serde_json::from_value(receipt["groupChat"].clone()).unwrap();
+            assert_eq!(b.group_chats.detail(r, 0).await.unwrap().borrow().summary.created_at, None);
+            let mut rows = 0;
+            while let Ok(mail) = frames.try_recv() {
+                if mail["body"]["kind"] == "detail" {
+                    assert!(mail["body"]["detail"]["summary"].get("createdAt").is_none());
+                }
+                for row in mail["body"]["list"]["groupChats"].as_array().into_iter().flatten() {
+                    rows += 1;
+                    assert_eq!(row.get("createdAt").and_then(Value::as_u64), expected);
+                    let mut without = row.clone();
+                    without.as_object_mut().unwrap().remove("createdAt");
+                    assert_eq!(row.to_string().len() - without.to_string().len(), if expected.is_some() { 26 } else { 0 });
+                }
+            }
+            assert_eq!(rows, 1, "sent once");
+            relay.abort();
+        })
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]

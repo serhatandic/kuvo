@@ -71,8 +71,12 @@ impl Workspace {
 
     /// The conversations it's said in, except those found by name already.
     pub(super) fn add_said(&self, results: &mut Results, finds: &[Found], cx: &App) {
-        let said: Vec<Hit> = finds
-            .iter()
+        // (Archived ones below the rest, as those found by name.)
+        let archived = |found: &&Found| self.listing().facts(&found.session).is_some_and(|facts| facts.is_archived());
+        let (below, listed): (Vec<&Found>, Vec<&Found>) = finds.iter().partition(archived);
+        let said: Vec<Hit> = listed
+            .into_iter()
+            .chain(below)
             .filter_map(|found| {
                 // (An archived subagent's or review's conversation shows nowhere: nor here.)
                 let facts = self.listing().facts(&found.session)?;
@@ -227,7 +231,7 @@ impl Workspace {
             return self.bot_hit(&bot, line, cx);
         }
         let facts = self.listing().facts(id)?;
-        let started = facts.bot.as_deref().map(|bot| match self.bot_named(bot, cx) {
+        let started = facts.bot.as_deref().map(|bot| match self.bot_name(bot, cx) {
             Some(name) => format!("Started by {name}"),
             None => "Started by a bot".to_owned(),
         });
@@ -239,7 +243,8 @@ impl Workspace {
         Some(Hit { title: facts.shown_title().to_owned(), line: line.or(started), detail, named, face: Face::Session(id.to_owned()), opens: Opens::Session(id.to_owned()) })
     }
 
-    fn bot_named(&self, id: &str, cx: &App) -> Option<String> {
+    /// Bot `id`'s name, on whichever computer it is.
+    pub(crate) fn bot_name(&self, id: &str, cx: &App) -> Option<String> {
         let bots = self.bots_now(cx)?;
         bots.bots.iter().find(|bot| bot.id == id).map(|bot| bot.name.clone()).or_else(|| bots.elsewhere.iter().find(|bot| bot.id == id).map(|bot| There::of(bot).name))
     }
@@ -344,7 +349,7 @@ fn bot_of(key: &str) -> Option<&str> {
 /// What a place is kept as: its kind, then what's open there. None: not one to go back to.
 fn been_key(nav: &Nav) -> Option<String> {
     Some(match nav {
-        Nav::Landing | Nav::Area(Area::Sessions | Area::Bots, None) => return None,
+        Nav::Landing | Nav::List(_) | Nav::Area(Area::Sessions | Area::Bots, None) => return None,
         Nav::Session(id) => format!("session {id}"),
         Nav::BotChat { bot } => format!("bots bot:{bot}"),
         Nav::Area(Area::Bots, Some(key)) if bot_of(key).is_some() || key.starts_with("group:") || group_chats::reference(key).is_some() => match bot_of(key) {

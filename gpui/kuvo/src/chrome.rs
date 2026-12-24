@@ -135,8 +135,11 @@ impl RenderOnce for PlainControls {
     }
 }
 
+/// The room a button of the bar's start takes on Windows and Linux.
+pub(crate) const SLOT: gpui::Pixels = px(46.);
+
 pub fn menu_button() -> AnyElement {
-    div().flex_none().w(crate::rail::WIDTH).flex().items_center().justify_center().child(control(menu::MenuButton)).into_any_element()
+    div().flex_none().w(SLOT).flex().items_center().justify_center().child(control(menu::MenuButton)).into_any_element()
 }
 
 mod menu {

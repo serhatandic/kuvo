@@ -1,5 +1,6 @@
 //! Group chats are hosted independently of the leader's current computer. Every
 //! read and write carries the opening host, including after a move.
+use crate::gate::Gate;
 use crate::{
     BoxClient, Error, Result,
     asks::{Answer, Asks},
@@ -12,7 +13,7 @@ use serde::de::DeserializeOwned;
 
 pub use kuvo_protocol::bot_words::MarkKind;
 pub use kuvo_protocol::group_chats::{
-    Admission, Candidates, ClientCommand, ClientReceipt, DeliveryStatus, EndKind, FEATURE, FILES_FEATURE, MessageKind, GroupChatDetail, GroupChatList, GroupChatState, GroupChatSummary,
+    Admission, Candidates, ClientCommand, ClientReceipt, DeliveryStatus, EndKind, CREATED_FEATURE, FEATURE, FILES_FEATURE, MessageKind, GroupChatDetail, GroupChatList, GroupChatState, GroupChatSummary,
 };
 pub use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsCandidatesStatus200CandidatesItemPerson as Person, GetKuvoGroupChatsCandidatesStatus200CandidatesItemPersonMember as Member,
@@ -22,6 +23,12 @@ pub use kuvo_protocol::routes::types::{
     PostKuvoGroupChatsIdAnswerRequest as AnswerAsk, PostKuvoGroupChatsIdGoOnRequest as GoOn, PostKuvoGroupChatsIdLeadRequest as Lead, PostKuvoGroupChatsIdSendRequest as SendMessage, PostKuvoGroupChatsIdSendRequestFilesItem as SendFile, PostKuvoGroupChatsIdSendRequestPastedItem as Pasted, PostKuvoGroupChatsIdStopRequest as Stop,
     PostKuvoGroupChatsIdViewedRequest as Viewed, PostKuvoGroupChatsRequest as Create,
 };
+
+/// `route`, asking when each chat was made where the box can say (one that can't refuses to be asked).
+// COMPAT(2027-06-24): a box before `group_chats.created`. Goes when every supported box has it.
+fn asked(route: &str, created: bool) -> String {
+    if created { format!("{route}?created=1") } else { route.to_owned() }
+}
 
 /// Unlike a complete snapshot, a page cannot replace an unread page.
 /// On overflow discard the subscription and resume from the last drawn cursor.
@@ -87,7 +94,7 @@ impl BoxClient {
     }
 
     pub fn group_chats(&self) -> Result<GroupChatList> {
-        self.get("kuvo/group_chats")
+        self.get(&asked("kuvo/group_chats", self.advertised(CREATED_FEATURE)))
     }
 
     /// What `person` did in the turn that posted a message to the group chat (or a result, by its
@@ -110,7 +117,11 @@ impl BoxClient {
 
     pub fn follow_group_chats(&self) -> Feed<GroupChatList> {
         let (sink, updates) = Feed::channel();
-        let watch = self.line().watch("kuvo/group_chats/stream".into(), sink);
+        let route = |created| asked("kuvo/group_chats/stream", created);
+        let box_ = self.clone();
+        let watch = self.line().watch_negotiated(route(self.advertised(CREATED_FEATURE)), self.gate() == Gate::Unknown, move || {
+            box_.connect().ok().map(|info| route(info.has(CREATED_FEATURE)))
+        }, sink);
         Feed { _watch: watch, updates }
     }
 

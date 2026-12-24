@@ -10,11 +10,13 @@ const own = () => ({ groups: [
     choice("theme", "Light or dark", "light", { system: "Follow System", light: "Light", dark: "Dark" }),
     choice("theme-dark", "Theme when dark", "kuvo-dark", { "kuvo-dark": "Kuvo Dark", dusk: "Dusk" }),
     choice("text-size", "Text size", "default", { small: "Small", default: "Default", large: "Large", larger: "Larger" }),
-    { id: "shows-library", title: "Sidebar shows › Library", kind: "switch", value: true },
     // (One this box doesn't know: an app may be newer.)
     { id: "share-usage", title: "Share anonymous usage", kind: "switch", value: true },
   ] },
-  { title: "Notifications", rows: [{ id: "sound", title: "Play a sound", kind: "switch", value: true }] },
+  { title: "Notifications", rows: [
+    { id: "sound", title: "Play a sound", kind: "switch", value: true },
+    { id: "notify-bots", title: "A bot or group chat writes", kind: "switch", value: true },
+  ] },
 ] });
 
 /** The app open on this computer. `at`: whether the person is there ("here", "away" or "unknown"). */

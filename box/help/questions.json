@@ -58,7 +58,6 @@
     "question": "How do I delete a bot?",
     "path": [
       "Sidebar",
-      "Bots",
       "{bot}",
       "Delete {bot}…"
     ],
@@ -72,7 +71,6 @@
     "question": "Where can I change a bot's avatar?",
     "path": [
       "Sidebar",
-      "Bots",
       "{bot}",
       "Change avatar"
     ],
@@ -238,6 +236,7 @@
     "question": "Where are my connected apps?",
     "path": [
       "Sidebar",
+      "More places",
       "Marketplace",
       "Yours"
     ],
@@ -251,6 +250,7 @@
     "question": "Where do I find skills in Marketplace?",
     "path": [
       "Sidebar",
+      "More places",
       "Marketplace",
       "Browse"
     ],
@@ -264,6 +264,7 @@
     "question": "How do I remove something from Library?",
     "path": [
       "Sidebar",
+      "More places",
       "Library",
       "Remove from Library"
     ],
@@ -277,6 +278,7 @@
     "question": "How do I show the conversation a library file came from?",
     "path": [
       "Sidebar",
+      "More places",
       "Library",
       "Show in conversation"
     ],
@@ -673,6 +675,7 @@
     "question": "How can I reconnect a Marketplace app?",
     "path": [
       "Sidebar",
+      "More places",
       "Marketplace",
       "Yours",
       "{app}",
@@ -688,6 +691,7 @@
     "question": "Where do I disconnect an app from this computer?",
     "path": [
       "Sidebar",
+      "More places",
       "Marketplace",
       "Yours",
       "{app}",
@@ -703,6 +707,7 @@
     "question": "How do I remove an app from all computers?",
     "path": [
       "Sidebar",
+      "More places",
       "Marketplace",
       "Yours",
       "{app}",
@@ -719,6 +724,7 @@
     "question": "Where can I add an integration?",
     "path": [
       "Sidebar",
+      "More places",
       "Marketplace",
       "Add",
       "Integration…"
@@ -736,6 +742,7 @@
     "question": "Where do I create a skill?",
     "path": [
       "Sidebar",
+      "More places",
       "Marketplace",
       "Add",
       "New Skill"
@@ -750,7 +757,6 @@
     "question": "How do I pin a session?",
     "path": [
       "Sidebar",
-      "Sessions",
       "{session}",
       "Title bar",
       "Session actions",
@@ -766,7 +772,6 @@
     "question": "How do I rename a session?",
     "path": [
       "Sidebar",
-      "Sessions",
       "{session}",
       "Title bar",
       "Session actions",
@@ -782,7 +787,6 @@
     "question": "How do I archive a session?",
     "path": [
       "Sidebar",
-      "Sessions",
       "{session}",
       "Title bar",
       "Session actions",
@@ -873,6 +877,7 @@
     "question": "Where do I find keyboard shortcuts?",
     "path": [
       "Sidebar",
+      "More places",
       "Help",
       "Keyboard Shortcuts"
     ],

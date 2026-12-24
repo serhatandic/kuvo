@@ -100,30 +100,33 @@ fn amber(cx: &mut VisualTestContext, selector: &str) -> usize {
 #[gpui::test]
 fn with_none_waiting_the_list_starts_with_the_projects(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, waiting(0), 1400.);
-    assert!(!shown(cx, "sidebar-needs-you") && !shown(cx, "header-Needs You"));
-    assert!(shown(cx, "header-Projects"));
-    assert_eq!(amber(cx, "sidebar-lists"), 0);
+    assert!(!shown(cx, "needs-ses_limits") && !shown(cx, "needs-ses_cms") && !shown(cx, "needs-more"));
+    let website = at(cx, "project-Website");
+    assert!(at(cx, "bots-rest").bottom() < website.top() && website.top() < at(cx, "session-project-ses_signup").top());
+    assert_eq!(amber(cx, "project-Website"), 0);
 }
 
 #[gpui::test]
 fn two_waiting_are_marked_once_each_on_top_and_nowhere_else(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, waiting(2), 1400.);
-    assert_eq!(amber(cx, "sidebar-needs-you"), 2, "each once, on top");
+    assert_eq!((amber(cx, "needs-ses_limits"), amber(cx, "needs-ses_cms")), (1, 1), "each once, on top");
     assert!(!shown(cx, "needs-more"), "all of them show");
-    // Their own rows, their open projects and the icon of the list you're in don't say it again.
+    // Their own rows and their open projects don't say it again.
     assert!(shown(cx, "session-project-ses_cms") && shown(cx, "session-project-ses_limits"));
-    assert_eq!(amber(cx, "sidebar-lists"), 0);
+    assert_eq!((amber(cx, "session-project-ses_cms"), amber(cx, "session-project-ses_limits")), (0, 0));
     assert!(!shown(cx, "project-asking-Website") && !shown(cx, "project-asking-API"));
-    assert!(!shown(cx, "rail-sessions-dot-needs-you"));
     // Closed, a project's dot says one in it waits.
     // (Its buttons take the dot's place while the pointer's on it.)
     click(cx, "project-API");
     cx.simulate_mouse_move(point(px(1200.), px(900.)), None, Modifiers::default());
     cx.run_until_parked();
     assert_eq!(amber(cx, "project-asking-API"), 1);
-    // From elsewhere, the Sessions icon says it.
-    click(cx, "rail-bots");
-    assert!(shown(cx, "rail-sessions-dot-needs-you"));
+    // Wherever you go they stay there. In Settings, where they aren't listed, the search says it.
+    cx.dispatch_action(kuvo::area::ShowBots);
+    assert_eq!(amber(cx, "needs-ses_limits"), 1);
+    assert_eq!(amber(cx, "open-search"), 0);
+    click(cx, "column-settings");
+    assert_eq!(amber(cx, "open-search"), 1);
 }
 
 /// The same session says the same time on top and in its project: since when it's waited.
@@ -145,7 +148,7 @@ fn six_waiting_show_three_and_three_more_which_opens_them_all(cx: &mut TestAppCo
     let needs = |cx: &mut VisualTestContext| ["ses_limits", "ses_cms"].iter().chain(&FOUR_MORE).filter(|id| bounds(cx, &format!("needs-{id}")).is_some()).count();
     assert_eq!(needs(cx), 3, "three, however many wait");
     assert!(shown(cx, "needs-more-3"), "“3 more”");
-    assert!(at(cx, "needs-more").bottom() <= at(cx, "header-Projects").top());
+    assert!(at(cx, "needs-more").bottom() <= at(cx, "project-Website").top());
     // One that isn't among the three isn't left looking idle: its own row has the dot.
     assert_eq!(amber(cx, "session-project-ses_push"), 1);
     assert_eq!(amber(cx, "session-project-ses_limits"), 0, "this one is on top");
@@ -156,40 +159,48 @@ fn six_waiting_show_three_and_three_more_which_opens_them_all(cx: &mut TestAppCo
     click(cx, "needs-fewer");
     assert_eq!(needs(cx), 3);
     // The keyboard stops on it too, and opens it.
-    workspace.update_in(cx, |workspace, window, cx| workspace.focus_search(window, cx));
+    workspace.update_in(cx, |workspace, window, cx| window.focus(workspace.list_focus(), cx));
     cx.simulate_keystrokes("down down down down enter");
     cx.run_until_parked();
     assert_eq!(needs(cx), 6);
 }
 
-/// What waits on you stays where it is while the list scrolls under it, and all of many leaves
-/// the list its room.
+/// The column scrolls as one. While a session that waits on you is out of sight, the search says so
+/// and lists it first; back in sight, its own row says it.
 #[gpui::test]
-fn needs_you_stays_on_top_while_the_list_scrolls(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(cx, waiting(6), 560.);
-    let (needs, projects) = (at(cx, "needs-ses_limits"), at(cx, "header-Projects"));
+fn a_waiting_session_scrolled_out_of_sight_is_said_on_the_search(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, waiting(2), 560.);
+    let scroll = |cx: &mut VisualTestContext, by: Pixels| {
+        let list = at(cx, "sidebar-lists");
+        cx.simulate_event(ScrollEvent { position: list.center(), delta: ScrollDelta::Pixels(point(px(0.), by)), ..Default::default() });
+        cx.run_until_parked();
+        // (Where the rows are is known once they're drawn.)
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    };
     let list = at(cx, "sidebar-lists");
-    cx.simulate_event(ScrollEvent { position: list.center(), delta: ScrollDelta::Pixels(point(px(0.), px(-60.))), ..Default::default() });
-    cx.run_until_parked();
-    assert_eq!(at(cx, "needs-ses_limits"), needs, "it doesn't move");
-    assert_eq!(at(cx, "header-Projects").top(), projects.top() - px(60.), "the list does");
-    click(cx, "needs-more");
-    let (pinned, list) = (at(cx, "sidebar-needs-you"), at(cx, "sidebar-lists"));
-    assert!(pinned.bottom() <= list.top() && list.size.height > px(120.), "{pinned:?} over {list:?}");
+    assert!(at(cx, "needs-ses_limits").top() > list.bottom(), "under the bots, in a window this short");
+    assert_eq!(amber(cx, "open-search"), 1);
+    let to_middle = list.center().y - at(cx, "needs-ses_limits").center().y;
+    scroll(cx, to_middle);
+    assert!(list.contains(&at(cx, "needs-ses_cms").center()));
+    assert_eq!(amber(cx, "open-search"), 0, "both in sight");
+    scroll(cx, px(-5000.));
+    assert_eq!(amber(cx, "open-search"), 1, "scrolled past");
+    click(cx, "open-search");
+    assert!(shown(cx, "search-waiting/ses_limits"));
+    cx.simulate_keystrokes("escape");
+
     // Walked with the keyboard, the last row of the list comes into view.
-    workspace.update_in(cx, |workspace, window, cx| workspace.focus_search(window, cx));
-    cx.simulate_keystrokes("up");
+    scroll(cx, px(5000.));
+    workspace.update_in(cx, |workspace, window, cx| window.focus(workspace.list_focus(), cx));
     for _ in 0..60 {
         cx.simulate_keystrokes("down");
     }
     cx.run_until_parked();
     let walked = workspace.read_with(cx, |workspace, _| workspace.walked().map(str::to_owned)).expect("somewhere");
-    if walked == "header:Chats" {
-        assert!(list.contains(&at(cx, "header-Chats").center()), "in view");
-    } else {
-        let id = walked.rsplit(':').next().unwrap();
-        assert!(list.contains(&at(cx, &format!("session-chat-{id}")).center()), "{walked} is in view");
-    }
+    let id = walked.rsplit(':').next().unwrap();
+    assert!(at(cx, "sidebar-lists").contains(&at(cx, &format!("session-chat-{id}")).center()), "{walked} is in view");
 }
 
 #[gpui::test]
@@ -199,7 +210,7 @@ fn a_row_starts_where_its_project_does_and_stays_put_as_its_mark_goes(cx: &mut T
     let (workspace, cx) = open(cx, stand_in.clone(), 1400.);
     let project = at(cx, "project-Website");
     let row = at(cx, "session-project-ses_dark");
-    assert_eq!(row.left(), project.left(), "no step in, no line: marks are under the folder");
+    assert_eq!(row.left(), project.left(), "as wide as its project's, its mark a step in");
     assert_eq!(row.right(), project.right());
     // Its mark goes: the row stays exactly where it was.
     stand_in.set_facts("ses_dark", |facts| {
@@ -209,28 +220,31 @@ fn a_row_starts_where_its_project_does_and_stays_put_as_its_mark_goes(cx: &mut T
     assert_eq!(at(cx, "session-project-ses_dark"), row);
 }
 
-/// The rail's dots: none on the list you're reading, which says it on its rows; still there once
-/// that list is folded away.
+/// The button that brings the column back has a dot only while something in the column waits on you
+/// and it's hidden.
 #[gpui::test]
-fn the_open_areas_icon_has_a_dot_only_while_its_list_is_hidden(cx: &mut TestAppContext) {
+fn the_columns_button_has_a_dot_only_while_what_waits_is_hidden(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, waiting(2), 900.);
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Sessions);
-    assert!(!shown(cx, "rail-sessions-dot-needs-you"));
+    assert!(!shown(cx, "toggle-sidebar-waits"));
     workspace.update_in(cx, |workspace, window, cx| workspace.toggle_sidebar(window, cx));
     cx.run_until_parked();
-    assert!(!shown(cx, "sidebar-lists") && shown(cx, "rail-sessions-dot-needs-you"));
+    assert!(!shown(cx, "sidebar-lists") && shown(cx, "toggle-sidebar-waits"));
+    assert_eq!(amber(cx, "toggle-sidebar"), 1);
 }
 
-/// A new reply is on its own row, so the icon has no dot; in a folded project it has no row, and
-/// the icon says it until the project opens again.
+/// A new reply is on its own row; in a folded project it has no row, and the project says it until
+/// it opens again.
 #[gpui::test]
-fn the_open_areas_icon_keeps_its_dot_for_a_new_reply_in_a_folded_project(cx: &mut TestAppContext) {
+fn a_folded_project_says_the_new_reply_in_it(cx: &mut TestAppContext) {
     let stand_in = waiting(0);
     stand_in.set_facts("ses_dark", |facts| facts["unread"] = json!(NOW - 8. * MINUTE));
     let (_workspace, cx) = open(cx, stand_in, 1400.);
-    assert!(shown(cx, "session-project-ses_dark") && !shown(cx, "rail-sessions-dot-new"));
+    assert!(shown(cx, "session-project-ses_dark") && !shown(cx, "project-unread-Website"));
     click(cx, "project-Website");
-    assert!(!shown(cx, "session-project-ses_dark") && shown(cx, "rail-sessions-dot-new"));
+    cx.simulate_mouse_move(point(px(1200.), px(900.)), None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(!shown(cx, "session-project-ses_dark") && shown(cx, "project-unread-Website"));
     click(cx, "project-Website");
-    assert!(shown(cx, "session-project-ses_dark") && !shown(cx, "rail-sessions-dot-new"));
+    assert!(shown(cx, "session-project-ses_dark") && !shown(cx, "project-unread-Website"));
 }

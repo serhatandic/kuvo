@@ -73,13 +73,13 @@ fn said(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Str
 fn mark_all_as_read_asks_every_computer_with_conversations(cx: &mut TestAppContext) {
     let (stand_in, devbox) = two_unread();
     let (workspace, cx) = open(cx, stand_in.clone());
-    from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
+    from_menu(cx, "header-Chats", "chats-more", "Mark All as Read");
     assert_eq!(reads(&stand_in), ["kuvo/sessions/read"], "this computer, all of it");
     assert_eq!(reads(&devbox), ["kuvo/sessions/read"], "devbox, by its own box");
     assert!(!stand_in.is_unread("ses_signup") && !stand_in.is_unread("ses_webhook") && !devbox.is_unread("ses_invoices"));
     assert_eq!(said(&workspace, cx), None);
-    // The same menu from a right-click on the header.
-    let at = bounds(cx, "header-Projects").unwrap().center();
+    // The same menu from a right-click on the row.
+    let at = bounds(cx, "header-Chats").unwrap().center();
     cx.simulate_mouse_move(at, None, Modifiers::default());
     cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::default());
     cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::default());
@@ -114,7 +114,7 @@ fn a_computer_that_didnt_do_it_is_said(cx: &mut TestAppContext) {
     let (stand_in, devbox) = two_unread();
     devbox.set_down(true);
     let (workspace, cx) = open(cx, stand_in.clone());
-    from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
+    from_menu(cx, "header-Chats", "chats-more", "Mark All as Read");
     assert!(!stand_in.is_unread("ses_signup"), "this computer's are read all the same");
     assert_eq!(said(&workspace, cx).as_deref(), Some("devbox didn’t answer."));
     assert!(bounds(cx, "session-action-error").is_some());
@@ -131,7 +131,7 @@ fn a_computer_that_refuses_is_said_in_its_words(cx: &mut TestAppContext) {
     let (stand_in, devbox) = two_unread();
     devbox.refuse_reads("Its conversations can’t be read now. Try again in a moment.");
     let (workspace, cx) = open(cx, stand_in.clone());
-    from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
+    from_menu(cx, "header-Chats", "chats-more", "Mark All as Read");
     assert_eq!(reads(&devbox).len(), 1, "devbox was asked");
     assert!(!stand_in.is_unread("ses_signup") && devbox.is_unread("ses_invoices"));
     assert!(bounds(cx, "retry-session-error").is_some());
@@ -145,7 +145,7 @@ fn a_bare_refusal_names_the_computer_without_a_status_code(cx: &mut TestAppConte
     let (workspace, cx) = open(cx, stand_in);
     for body in [b"{}".as_slice(), b"405 Method Not Allowed", br#"{"message":""}"#] {
         devbox.refuse_reads_as(405, body);
-        from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
+        from_menu(cx, "header-Chats", "chats-more", "Mark All as Read");
         let words = said(&workspace, cx).expect("the refused read is reported");
         assert!(words.contains("devbox") && !words.contains("405"), "{words}");
         click(cx, "dismiss-session-error");
@@ -154,7 +154,7 @@ fn a_bare_refusal_names_the_computer_without_a_status_code(cx: &mut TestAppConte
 
 
 #[gpui::test]
-fn the_rail_opens_an_unread_conversation_in_a_folded_remote_project(cx: &mut TestAppContext) {
+fn mark_all_clears_the_mark_of_a_folded_remote_project(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
     for id in ["ses_cms", "ses_limits", "ses_move"] {
@@ -165,48 +165,14 @@ fn the_rail_opens_an_unread_conversation_in_a_folded_remote_project(cx: &mut Tes
     let (workspace, cx) = open(cx, stand_in);
     workspace.update(cx, |workspace, cx| workspace.toggle_project(BILLING, cx));
     cx.run_until_parked();
-    assert!(bounds(cx, "session-project-ses_invoices").is_none());
-    assert!(bounds(cx, "rail-sessions-dot-new").is_some());
-    click(cx, "rail-sessions");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_invoices".into()));
+    assert!(bounds(cx, "project-unread-Billing").is_some());
+    from_menu(cx, "header-Chats", "chats-more", "Mark All as Read");
+    assert!(bounds(cx, "project-unread-Billing").is_none());
     assert!(!devbox.is_unread("ses_invoices"));
-}
-
-#[gpui::test]
-fn mark_all_clears_the_rail_dot_for_a_folded_remote_project(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.share_setup_lists();
-    for id in ["ses_cms", "ses_limits", "ses_move"] {
-        stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
-    }
-    let devbox = stand_in.peer_box("key_devbox").unwrap();
-    devbox.unread("ses_invoices", NOW - MINUTE);
-    let (workspace, cx) = open(cx, stand_in);
-    workspace.update(cx, |workspace, cx| workspace.toggle_project(BILLING, cx));
-    cx.run_until_parked();
-    assert!(bounds(cx, "rail-sessions-dot-new").is_some());
-    from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
-    assert!(bounds(cx, "rail-sessions-dot-new").is_none());
-    assert!(!devbox.is_unread("ses_invoices"));
-}
-
-#[gpui::test]
-fn the_rail_does_not_count_an_unread_row_on_an_away_computer(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.share_setup_lists();
-    for id in ["ses_cms", "ses_limits", "ses_move"] {
-        stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
-    }
-    let devbox = stand_in.peer_box("key_devbox").unwrap();
-    devbox.unread("ses_invoices", NOW - MINUTE);
-    stand_in.setup_away("key_devbox", NOW - MINUTE, false);
-    let (workspace, cx) = open(cx, stand_in);
-    assert!(workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_invoices").is_some_and(|facts| facts.unread.is_some())));
-    assert!(bounds(cx, "rail-sessions-dot-new").is_none(), "the box's reachable target set, not a kept row's old mark");
 }
 
 /// An unread conversation out of sight is marked where it is (#5386): a folded project carries the
-/// mark the rail counts, folded Chats too, and so does "Show all" over the rows past its first few;
+/// mark, folded Chats too, and so does "Show all" over the rows past its first few;
 /// once shown, its own row has it instead.
 #[gpui::test]
 fn a_folded_project_and_show_all_mark_an_unread_conversation_out_of_sight(cx: &mut TestAppContext) {
@@ -246,33 +212,19 @@ fn a_folded_project_and_show_all_mark_an_unread_conversation_out_of_sight(cx: &m
     assert!(bounds(cx, "project-unread-Mobile").is_none());
 }
 
-/// The Projects header's ••• (#5347) is there only while the header is under the pointer (or its
-/// menu is open), as a session row's actions are: a press where it shows, with the pointer gone
-/// from it, opens nothing.
+/// A project's ••• (#5347) opens its menu, and doesn't fold the project under it.
 #[gpui::test]
-fn the_projects_menu_is_pressed_only_where_its_seen(cx: &mut TestAppContext) {
+fn a_projects_menu_opens_from_its_row_and_folds_nothing(cx: &mut TestAppContext) {
     let (stand_in, _) = two_unread();
     let (_, cx) = open(cx, stand_in);
-    assert!(bounds(cx, "projects-more").is_none(), "not there at rest");
-    let header = bounds(cx, "header-Projects").unwrap().center();
+    let header = bounds(cx, "project-Website").unwrap().center();
     cx.simulate_mouse_move(header, None, Modifiers::default());
     cx.run_until_parked();
-    let more = bounds(cx, "projects-more").expect("under the pointer").center();
-    // The pointer goes elsewhere: it's gone, and a press where it was opens nothing.
-    let away = bounds(cx, "project-Website").unwrap().center();
-    cx.simulate_mouse_move(away, None, Modifiers::default());
-    cx.run_until_parked();
-    assert!(bounds(cx, "projects-more").is_none(), "gone with the pointer");
-    cx.simulate_mouse_down(more, gpui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_up(more, gpui::MouseButton::Left, Modifiers::default());
-    cx.run_until_parked();
-    assert!(bounds(cx, "menu-item-Mark All as Read").is_none(), "nothing opened unseen");
-    // Back under the pointer: it opens its menu, and stays while the menu's open.
-    cx.simulate_mouse_move(header, None, Modifiers::default());
-    cx.run_until_parked();
-    click(cx, "projects-more");
+    let first = bounds(cx, "session-project-ses_signup").expect("unfolded");
+    click(cx, "project-Website-more");
     assert!(bounds(cx, "menu-item-Mark All as Read").is_some());
-    assert!(bounds(cx, "projects-more").is_some(), "while its menu is open");
+    assert!(bounds(cx, "project-Website-more").is_some(), "while its menu is open");
+    assert_eq!(bounds(cx, "session-project-ses_signup"), Some(first), "nothing folded");
 }
 
 /// A computer the lists show nothing of (only group chats there, say, or its rows still to come)
@@ -285,7 +237,7 @@ fn mark_all_as_read_asks_a_computer_the_lists_show_nothing_of(cx: &mut TestAppCo
     devbox.unread("ses_invoices", NOW - MINUTE);
     let (workspace, cx) = open(cx, stand_in.clone());
     assert!(bounds(cx, "project-Billing").is_none(), "nothing of devbox in the lists");
-    from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
+    from_menu(cx, "header-Chats", "chats-more", "Mark All as Read");
     assert_eq!(reads(&devbox), ["kuvo/sessions/read"], "devbox, by its own box");
     assert_eq!(reads(&stand_in), ["kuvo/sessions/read"], "this computer");
     assert!(!devbox.is_unread("ses_invoices"));

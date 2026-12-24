@@ -538,11 +538,12 @@ pub(crate) fn wakes(row: Stateful<Div>, id: &str, focus: Option<FocusHandle>) ->
     )
 }
 
-/// The keyboard focus of the row `key`, the same each time it's drawn.
+/// The keyboard focus of the row `key`, the same each time it's drawn. (Tab stops at its list, and
+/// arrows walk it.)
 pub fn focus_of(key: &str, cx: &mut App) -> FocusHandle {
     let faces = faces(cx);
     let mut faces = faces.borrow_mut();
-    faces.focus.entry(key.to_owned()).or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0)).clone()
+    faces.focus.entry(key.to_owned()).or_insert_with(|| cx.focus_handle()).clone()
 }
 
 /// A bot's face, live, `size` points square: the creature of the bot `id` (or of any key a picker

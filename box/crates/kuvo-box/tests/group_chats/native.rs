@@ -326,7 +326,7 @@ impl Machine {
         studio: bool,
         network: bool,
     ) -> (Self, Option<TestRelay>) {
-        Self::boot_as(home, studio, network, 3).await
+        Self::boot_as(home, studio, network, NEWEST).await
     }
     /// `served`: as `connect_as` has it.
     async fn boot_as(
@@ -376,7 +376,7 @@ impl Machine {
                     None,
                     time,
                     None,
-                    &[FEATURE, WISHES_FEATURE, FILES_FEATURE],
+                    &[FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE],
                     false,
                     false,
                 )

@@ -4,7 +4,7 @@
 //! a failed read, an older box that only has the overview, and the refresh button that has the box
 //! count again. Clicks go through the window.
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::stand_in::insights::Sample;
 use kuvo::stand_in::{Replies, StandIn};
@@ -26,9 +26,11 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.update(|window, _| window.activate_window());
     cx.simulate_resize(size(px(1280.), px(1800.)));
-    workspace.update_in(cx, |workspace, _, cx| {
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
+        // (As the app opens it: the keyboard is in the window.)
+        window.focus(&workspace.focus_handle(cx), cx);
     });
     cx.run_until_parked();
     (workspace, cx)
@@ -55,7 +57,7 @@ fn last_asked(stand_in: &StandIn) -> String {
 
 fn insights(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
     let (workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-insights");
+    cx.dispatch_action(kuvo::area::ShowUsage);
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Insights);
     (workspace, cx)
 }
@@ -144,7 +146,7 @@ fn insights_keeps_the_last_numbers_even_when_opened_during_a_restart(cx: &mut Te
     let (_, cx) = open(cx, stand_in.clone());
     // The app has been connected, but the user has not opened Insights yet.
     stand_in.set_down(true);
-    click(cx, "rail-insights");
+    cx.dispatch_action(kuvo::area::ShowUsage);
     assert!(shown(cx, "insights-total-cost"));
     assert!(shown(cx, "insights-row-4"));
     assert!(shown(cx, "insights-updating-mark"));

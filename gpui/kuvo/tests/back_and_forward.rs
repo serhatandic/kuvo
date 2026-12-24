@@ -1,7 +1,7 @@
 //! Back and Forward return exactly where you were: the area, the conversation or the item, and
 //! how far down it was read. Against the stand-in box; clicks and keys go through the window.
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::conversation::ConversationView;
 use kuvo::stand_in::{Replies, StandIn};
@@ -23,9 +23,11 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1280.), px(1600.)));
-    workspace.update_in(cx, |workspace, _, cx| {
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
+        // (As the app opens it: the keyboard is in the window.)
+        window.focus(&workspace.focus_handle(cx), cx);
     });
     cx.run_until_parked();
     (workspace, cx)
@@ -104,7 +106,7 @@ fn item_234() -> (Area, Option<String>, Option<String>, Option<String>) {
 #[gpui::test]
 fn back_from_an_item_opened_in_a_bots_conversation_is_that_conversation(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, naming_234("ses_mira"));
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     let chat = (Area::Bots, Some("bot_mira".to_owned()), None, None);
     assert_eq!(place(&workspace, cx), chat);
@@ -123,12 +125,12 @@ fn back_from_an_item_opened_in_another_computers_bots_conversation_is_that_conve
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.move_bot("bot_mira", "devbox");
     let (workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "elsewhere-bot_mira");
     let chat = (Area::Bots, Some("bot_mira".to_owned()), None, None);
     assert_eq!(place(&workspace, cx), chat);
     // (The item from the Work Queue's list: the stand-in draws no chips in another computer's chat.)
-    click(cx, "rail-queue");
+    click(cx, "column-queue");
     click(cx, "item-wqi_231");
     let item = (Area::Queue, None, None, Some("item:wqi_231".to_owned()));
     assert_eq!(place(&workspace, cx), item);
@@ -164,7 +166,7 @@ fn back_from_an_item_opened_in_a_group_chat_is_that_chat(cx: &mut TestAppContext
     stand_in.work_queue_mention_fixture(TEXT, json!([{ "start": 13, "end": 17, "number": 234 }]));
     stand_in.group_says("grp_launch", "bot_mira", TEXT);
     let (workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "group-grp_launch");
     let chat = place(&workspace, cx);
     assert_eq!((chat.0, chat.1.as_deref()), (Area::Bots, None));

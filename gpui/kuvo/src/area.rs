@@ -69,19 +69,6 @@ impl Area {
         }
     }
 
-    /// Its icon when it's the area open: filled in.
-    pub(crate) fn icon_filled(self) -> IconName {
-        match self {
-            Area::Sessions => IconName::MessageFilled,
-            Area::Bots => IconName::BotsFilled,
-            Area::Queue => IconName::QueueFilled,
-            Area::Settings => IconName::SettingsFilled,
-            Area::Insights => IconName::ChartFilled,
-            Area::Library => IconName::LibraryFilled,
-            Area::Marketplace => IconName::GridFilled,
-        }
-    }
-
     /// Its key, as its tooltip shows it.
     pub fn keys(self) -> &'static str {
         match self {
@@ -94,9 +81,6 @@ impl Area {
             Area::Marketplace => "⌃8",
         }
     }
-
-    /// The areas the rail may hide, in its order (Settings always shows: it's where they come back).
-    pub const HIDEABLE: [Area; 6] = [Area::Bots, Area::Sessions, Area::Queue, Area::Library, Area::Marketplace, Area::Insights];
 
     /// What its sidebar's search says before anything's typed.
     pub fn slug(self) -> &'static str {

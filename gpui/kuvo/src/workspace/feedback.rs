@@ -1,7 +1,7 @@
 //! The Help sheet. The local computer keeps the draft and sends it only on request.
 use super::*;
 use kuvo_box::help::{Draft, Environment, State};
-use kuvo_ui::{Button, CouldntLoad, LoadingLabel, Modal, ModalWidth, Notice, TextInput, Tone, small::Checkbox, theme::space};
+use kuvo_ui::{Button, CouldntLoad, LoadingLabel, Modal, ModalWidth, Notice, TextInput, Tone, small::Checkbox, text_field::{TextField, TextFieldEvent}, theme::space};
 
 impl Workspace {
     pub fn show_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -75,12 +75,11 @@ impl Feedback {
         let message = cx.new(|cx| {
             TextField::new(cx)
                 .in_frame()
-                .tab_stop()
                 .multi_line(5, 8)
                 .submits_on_enter(false)
                 .placeholder("What would you change about Kuvo?")
         });
-        let reply = cx.new(|cx| TextField::new(cx).in_frame().tab_stop().placeholder("you@example.com"));
+        let reply = cx.new(|cx| TextField::new(cx).in_frame().placeholder("you@example.com"));
         for field in [&message, &reply] {
             cx.subscribe_in(field, window, |this, _, event: &TextFieldEvent, window, cx| match event {
                 TextFieldEvent::Changed => this.changed(cx),
@@ -421,14 +420,15 @@ impl Render for Feedback {
                 match event.keystroke.key.as_str() {
                     "escape" => this.close(window, cx),
                     "enter" if mods.platform || mods.control => this.send(cx),
-                    "tab" if mods.shift => window.focus_prev(cx),
-                    "tab" => window.focus_next(cx),
-                    _ => return,
+                    _ => {
+                        kuvo_ui::tab_order::moves_focus(event, window, cx);
+                        return;
+                    }
                 }
                 window.prevent_default();
                 cx.stop_propagation();
             }))
             .child(card);
-        crate::overlay::over_window(scrim)
+        crate::overlay::over_window("feedback", scrim)
     }
 }

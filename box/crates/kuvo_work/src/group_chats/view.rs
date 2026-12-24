@@ -382,6 +382,7 @@ pub fn summary(group_chat: &GroupChat, host_name: String, now: u64) -> GroupChat
         state: group_chat.state,
         end: group_chat.result().map(|r| r.end),
         revision: group_chat.revision.into(),
+        created_at: None,
         activity_at: activity_at.into(),
         activity: last_line(group_chat).unwrap_or_else(|| status(group_chat).into()),
         time_words: when(activity_at, now),

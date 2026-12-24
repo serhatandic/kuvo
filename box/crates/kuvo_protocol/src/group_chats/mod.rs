@@ -79,6 +79,10 @@ pub const WISHES_FEATURE: &str = "group_chats.wishes";
 /// each file is, in the message's words.
 pub const FILES_FEATURE: &str = "group_chats.files";
 
+/// Says when a chat was made (`createdAt`) in a list that asks for it (`created=1`), and reads it in
+/// another computer's. An app or a computer without it refuses a list that says it.
+pub const CREATED_FEATURE: &str = "group_chats.created";
+
 /// Host-generated opaque component. Never accept paths or the peer spool.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String")]

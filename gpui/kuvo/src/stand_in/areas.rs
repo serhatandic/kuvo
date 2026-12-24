@@ -93,6 +93,8 @@ pub struct Areas {
     pub old_app: bool,
     /// It isn't a Mac's own box, which Kuvo Helper runs and draws in the menu bar (`kuvo/box/at-work`'s `applies`).
     pub no_menu_bar: bool,
+    /// How many of the Work Queue's items need you (`kuvo/waiting`).
+    pub queue_needs: usize,
     /// The machines whose Kuvo it brings up to date (`computers.update`), by key: how that stands
     /// (`waiting`, `updating`, `failed`), whether it has waited long, and how many sessions are at
     /// work there (Update Now asks first while any are).
@@ -401,8 +403,8 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
             Some(sample) => json!({ "enabled": true, "destinationKind": "computer", "destinationAvailable": true, "attention": sample == BackupSample::Failed, "row": backup_row(sample) }),
             None => return None,
         },
-        "kuvo/waiting" => json!({ "sessions": needing, "bots": bots_asking, "queue": 0 }),
-        "kuvo/box/at-work" => json!({ "applies": !areas.no_menu_bar, "working": 0, "sessions": [], "asking": [], "waiting": { "sessions": needing, "bots": bots_asking, "queue": 0 }, "background": 0, "busy": false, "rings": [] }),
+        "kuvo/waiting" => json!({ "sessions": needing, "bots": bots_asking, "queue": areas.queue_needs }),
+        "kuvo/box/at-work" => json!({ "applies": !areas.no_menu_bar, "working": 0, "sessions": [], "asking": [], "waiting": { "sessions": needing, "bots": bots_asking, "queue": areas.queue_needs }, "background": 0, "busy": false, "rings": [] }),
         _ => return None,
     };
     Some((200, answer))

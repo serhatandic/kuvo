@@ -291,7 +291,7 @@ fn loading_empty_and_unreadable_notes_say_what_they_are(cx: &mut TestAppContext)
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_memory("bot_mira", None);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     let page = page(&workspace, cx);
     let held = page.update(cx, |page, _| page.hold_read("read-notes"));
     bot(&workspace, cx, "bot_mira");
@@ -324,7 +324,7 @@ fn docs_elsewhere<'a>(cx: &'a mut TestAppContext, local: &StandIn, prepare: impl
     owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
     prepare(&owner);
     let (workspace, cx) = open(cx, local.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "elsewhere-bot_docs");
     click(cx, "bot-chat-settings");
     click(cx, "bot-tab-memory");

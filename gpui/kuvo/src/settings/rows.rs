@@ -31,7 +31,7 @@ const fn listed(id: &'static str, title: &'static str, icon: IconName, group: &'
 pub const YOURS: &[Listed] = &[
     // (Drawn by `crate::plans::account`, from the setup's account as the box holds it.)
     listed("account", "Kuvo Account", IconName::User, "", "kuvo account sign in sign out email sandbox sandboxes plan plans rent work licence license billing invoices payment"),
-    listed("general", "General", IconName::Settings, "", "appearance theme light dark system auto colours colors text size font bigger smaller larger zoom sidebar hide show send return enter open files editor code search engine browser time zone clock schedules tray menu bar privacy anonymous usage analytics crash reports"),
+    listed("general", "General", IconName::Settings, "", "appearance theme light dark system auto colours colors text size font bigger smaller larger zoom send return enter open files editor code search engine browser time zone clock schedules tray menu bar privacy anonymous usage analytics crash reports"),
     listed("notifications", "Notifications", IconName::Bell, "", "notify sound badge dock finished waits asks alerts allow bell usage plan limits notices"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install"),
     listed("accounts", "Accounts", IconName::Key, "", "sign in sign out plan subscription provider api key coding agents add account limits"),
@@ -873,20 +873,6 @@ fn general(facts: &YoursFacts) -> Vec<Block> {
         }
     });
     let size = Row::new("row-text-size", "Text size", "", menu(now.text_size.ui().label(), TextSize::ALL.iter().map(|size| pick(size.ui().label(), Change::TextSize(*size), *size == now.text_size)).collect()));
-    // (The same as a right-click on the rail has. A hidden one still opens from its keys.)
-    let areas = &crate::area::Area::HIDEABLE;
-    let hidden: Vec<_> = areas.iter().filter(|area| !now.shows_area(area.slug())).collect();
-    let shows = match hidden.as_slice() {
-        [] => "Everything".to_owned(),
-        [one] => format!("All but {}", one.name()),
-        _ if hidden.len() == areas.len() => "Nothing".to_owned(),
-        _ => format!("{} of {}", areas.len() - hidden.len(), areas.len()),
-    };
-    let sidebar = Row::new("row-sidebar-shows", "Sidebar shows", "", menu(&shows, areas.iter().map(|area| {
-        let on = now.shows_area(area.slug());
-        pick(area.name(), Change::ShowInSidebar(area.slug().to_owned(), !on), on)
-    }).collect()));
-
     let key = facts.yours.general.send_with;
     let send = Row::new("row-send-with", "Send with", "", menu(key.title(), SendWith::ALL.iter().map(|each| pick(each.title(), Change::SendWith(*each), *each == key)).collect()));
     let picked = facts.yours.general.editor.as_deref().and_then(|id| facts.editors.iter().find(|editor| editor.id == id));
@@ -898,7 +884,7 @@ fn general(facts: &YoursFacts) -> Vec<Block> {
     usage.extend(tray(facts));
     usage.push(share_usage(facts.analytics));
     vec![
-        Block::Group("Look".into(), String::new(), vec![look, Row::new("row-themes", "Themes", "", Control::Themes(themes.into())), size, sidebar]),
+        Block::Group("Look".into(), String::new(), vec![look, Row::new("row-themes", "Themes", "", Control::Themes(themes.into())), size]),
         Block::Group("Use".into(), String::new(), usage),
     ]
 }

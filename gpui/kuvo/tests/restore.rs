@@ -100,8 +100,8 @@ fn a_folded_sidebar_stays_folded_after_switching_areas_and_a_restart(cx: &mut Te
         let (home, cx) = open(cx, &path);
         let here = workspace(&home, cx);
         here.update_in(cx, |workspace, window, cx| workspace.toggle_sidebar(window, cx));
-        here.update_in(cx, |workspace, window, cx| workspace.rail_pressed(Area::Bots, window, cx));
-        here.update_in(cx, |workspace, window, cx| workspace.rail_pressed(Area::Sessions, window, cx));
+        here.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Bots, window, cx));
+        here.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Sessions, window, cx));
         cx.run_until_parked();
     }
     // (Kept as it went: nothing waits for a quit.)
@@ -225,7 +225,7 @@ fn a_notifications_place_wins_over_last_times(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_sidebar_brought_back_by_a_search_stays_back_after_a_restart(cx: &mut TestAppContext) {
+fn the_sidebar_brought_back_stays_back_after_a_restart(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     {
         let (home, cx) = open(cx, &path);
@@ -236,7 +236,7 @@ fn the_sidebar_brought_back_by_a_search_stays_back_after_a_restart(cx: &mut Test
         });
         cx.run_until_parked();
         assert!(!workspace(&home, cx).read_with(cx, |workspace, _| workspace.sidebar_shown()));
-        cx.simulate_keystrokes("cmd-shift-f");
+        cx.simulate_keystrokes("cmd-b");
         cx.run_until_parked();
         assert!(workspace(&home, cx).read_with(cx, |workspace, _| workspace.sidebar_shown()));
     }
@@ -425,13 +425,13 @@ fn the_work_queue_opens_again_in_front(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     {
         let (home, cx) = open(cx, &path);
-        workspace(&home, cx).update_in(cx, |workspace, window, cx| workspace.rail_pressed(Area::Queue, window, cx));
+        workspace(&home, cx).update_in(cx, |workspace, window, cx| workspace.show_area(Area::Queue, window, cx));
         cx.run_until_parked();
     }
     assert_eq!(file(&path)["place"]["computers"]["nearest"]["area"], "queue");
     let (home, cx) = open(cx, &path);
     assert_eq!(workspace(&home, cx).read_with(cx, |workspace, _| workspace.area()), Area::Queue);
-    assert!(shown(cx, "rail-queue"));
+    assert!(shown(cx, "column-queue"));
 }
 
 /// A wheel's turn over the conversation, as the window routes it (up: positive).

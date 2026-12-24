@@ -445,6 +445,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       format: 1, install: "a".repeat(32), key: "b".repeat(32), draft: { message: "Unsent feedback" },
     }));
     write(path.join(home, "run/tray.json"), JSON.stringify({ version: 1, enabled: false }));
+    write(path.join(home, "box/pins.json"), JSON.stringify({ formatVersion: 1, pins: { bot_golden: 0, bot_gone: false, later_kind: "kept" }, future: true }));
     write(path.join(home, "run/at-computer.json"), JSON.stringify({ v: 1, own: { state: "away", since: 1790000000000 }, others: {} }));
     // The resident wrote these for ses_golden. Renew the timestamps in the private
     // copy so the proposal is still waiting (three days) and Undo is live (30 days).
@@ -472,7 +473,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       "bots/personalities.json", "run/work-queue/labels.json",
       "agents/usage/settings.json",
       "box/vault/key.json", "box/vault/items.json", "box/vault/grants.json", "box/vault/paused.json",
-      "box/git.json", "box/keys/KUVO_KEY_NOTION",
+      "box/git.json", "box/pins.json", "box/keys/KUVO_KEY_NOTION",
       "groups/grp_golden/group.json", "groups/grp_golden/messages.json",
     ];
     const bytes = durable.map(file => readFileSync(path.join(home, file)));

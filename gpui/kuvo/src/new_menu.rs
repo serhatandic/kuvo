@@ -1,7 +1,7 @@
 //! The round + and what it makes: a session, a bot, a group chat, a project from a folder, and the
 //! bots of another app brought over. Each is an action of the window, so the + works wherever it is.
 
-use gpui::{AnyElement, AppContext as _, InteractiveElement as _, IntoElement as _, ParentElement as _, actions, div, px};
+use gpui::{AnyElement, AppContext as _, InteractiveElement as _, IntoElement as _, ParentElement as _, actions, div, prelude::FluentBuilder as _, px};
 use kuvo_box::BoxClient;
 use kuvo_ui::{
     Button, ButtonSize, IconName,
@@ -12,11 +12,12 @@ use crate::{NewSession, OpenFolder};
 
 actions!(kuvo, [NewBot, NewGroupChat, BringBotsOver]);
 
-/// `reached`: the bots are read, so a group chat can be made of them.
-pub fn button(client: &BoxClient, reached: bool) -> AnyElement {
+/// `reached`: the bots are read, so a group chat can be made of them. `plain`: without its circle, as
+/// the narrow column has it.
+pub fn button(client: &BoxClient, reached: bool, plain: bool) -> AnyElement {
     let held = client.gate().is_held();
     let (chats, imports) = (client.advertises(kuvo_box::group_chats::FEATURE), client.imports_bots());
-    let button = Button::icon_only("new-menu", IconName::Plus, "New").outlined().pill().size(ButtonSize::Row).tooltip("New").disabled(held);
+    let button = Button::icon_only("new-menu", IconName::Plus, "New").map(|button| if plain { button.ghost() } else { button.outlined().pill() }).size(ButtonSize::Row).tooltip("New").disabled(held);
     if held {
         return div().debug_selector(|| "new-menu".into()).child(button).into_any_element();
     }
@@ -35,6 +36,6 @@ pub fn button(client: &BoxClient, reached: bool) -> AnyElement {
             }
             menu
         })
-    }).align_right();
+    }).map(|menu| if plain { menu } else { menu.align_right() });
     crate::shot_points::capture("new-menu".into(), div().debug_selector(|| "new-menu".into()).child(menu)).into_any_element()
 }

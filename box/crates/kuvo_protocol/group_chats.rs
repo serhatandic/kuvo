@@ -49,10 +49,12 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // `activity` is the last message in one plain line after who said it ("Mira: It passed."),
     // or the chat's status before there is one. `waitsForYou` counts the `asks` of its detail.
     // `waiting`: nobody works, it waits for a member who hasn't begun.
+    // `createdAt`: when it was made, only in a list asked for with `created=1`, and from another
+    // computer only where both have `group_chats.created`.
     let summary = json!({"object":{
         "groupChat":group_chat,"hostName":"string","leader":"string","name":"string",
         "otherMembers?":{"list":member},"sessionProviders?":{"map":"string"},
-        "revision":"number","state":state,"end?":end,"activityAt":"number",
+        "revision":"number","state":state,"end?":end,"createdAt?":"number","activityAt":"number",
         "activity":"string","timeWords":"string","unread":"bool","attention?":"string","status":"string",
         "waitsForYou?":"number","waiting?":"bool",
         "freshness":freshness,"notice?":"string"

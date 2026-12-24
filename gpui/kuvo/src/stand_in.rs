@@ -2514,6 +2514,13 @@ impl StandIn {
         state.group_changed(group);
     }
 
+    /// The bots of `group` are done talking, as followers hear it.
+    pub fn group_rests(&self, group: &str) {
+        let mut state = self.state();
+        state.groups.rests(group);
+        state.group_changed(group);
+    }
+
     /// What the bot speaking in `group` does now, as its own conversation's `line` says it.
     pub fn group_line(&self, group: &str, line: &Value) {
         let mut state = self.state();
@@ -2986,6 +2993,42 @@ impl StandIn {
         let model = state.models.get(lead).cloned().unwrap_or(json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
         state.models.insert(id.to_owned(), model);
         state.list_changed();
+    }
+
+    /// Every coding agent at work in the lists, and sessions your bots started: many in the website's
+    /// project, a few in the API's and in Chats. One of them waits on you.
+    pub fn with_bots_sessions(&self) {
+        let now = self.state().made.unwrap_or_default();
+        let titles = ["Read the new sign-ups", "Weekly dependency check", "Answer the pricing question", "Look for broken links", "Summarise yesterday’s errors", "Draft the release notes"];
+        let bots = ["bot_inbox", "bot_docs", "bot_release"];
+        let agents = ["claude-code", "codex", "gemini", "opencode"];
+        let mut state = self.state();
+        let website = format!("{HOME}/Projects/website");
+        let api = format!("{HOME}/Projects/api");
+        for ix in 0..46_usize {
+            let ago = (ix as f64 + 1.) * 47. * MINUTE;
+            let mut facts = json!({ "kind": "project", "project": website, "directory": website, "title": titles[ix % titles.len()], "created": now - ago - HOUR, "updated": now - ago, "bot": bots[ix % bots.len()] });
+            match ix {
+                0 => facts["running"] = json!(true),
+                1 => facts["unread"] = json!(now - ago),
+                40..44 => (facts["project"], facts["directory"]) = (json!(api), json!(api)),
+                44.. => {
+                    facts["kind"] = json!("chat");
+                    facts.as_object_mut().unwrap().remove("project");
+                }
+                _ => {}
+            }
+            state.sessions.insert(format!("ses_by_bot_{ix}"), facts);
+        }
+        for (ix, (_, facts)) in state.sessions.iter_mut().filter(|(_, facts)| facts["kind"] != "bot").enumerate() {
+            facts["agent"] = json!(agents[ix % agents.len()]);
+        }
+        state.list_changed();
+    }
+
+    /// So many of the Work Queue's items need you.
+    pub fn queue_needs(&self, items: usize) {
+        self.state().areas.queue_needs = items;
     }
 
     /// A project of yours at `folder`, as the box lists each that has a session.
@@ -3866,13 +3909,40 @@ fn project_page<'a>(sessions: impl Iterator<Item = (&'a String, &'a Value)>, pro
     json!({ "project": project, "sessions": ids, "total": rows.len(), "more": more })
 }
 
+/// Whether a bot started session `id`, itself or through one it started.
+fn by_bot(sessions: &Value, id: &str) -> bool {
+    let facts = &sessions[id];
+    if facts["kind"] == "bot" { return false; }
+    facts["bot"].is_string() || facts["line"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|lead| sessions[lead]["kind"] == "bot" || sessions[lead]["bot"].is_string())
+}
+
+/// The sessions bots started, apart from the rest (`bots=apart`): one you pinned stays in its list.
+fn part_bots(sessions: &Value) -> (Value, Value) {
+    let (theirs, yours): (serde_json::Map<_, _>, serde_json::Map<_, _>) = sessions.as_object().into_iter().flatten().map(|(id, facts)| (id.clone(), facts.clone()))
+        .partition(|(id, facts)| facts["pinned"] != true && by_bot(sessions, id));
+    (Value::Object(yours), Value::Object(theirs))
+}
+
+/// How many of the bots' sessions a project (or Chats) has, as `byBots` says.
+fn by_bots_said(theirs: &Value, project: &str) -> Option<Value> {
+    let its: Vec<&Value> = theirs.as_object().into_iter().flatten().map(|(_, facts)| facts)
+        .filter(|facts| facts["archived"] != true && facts["away"] != true && if project == "chats" { facts["kind"] == "chat" } else { facts["kind"] == "project" && facts["project"] == project }).collect();
+    let count = |holds: &dyn Fn(&Value) -> bool| its.iter().filter(|facts| holds(facts)).count();
+    (!its.is_empty()).then(|| json!({ "total": its.len(), "working": count(&|facts| facts["running"] == true && !facts["asked"].is_number()), "unread": count(&|facts| facts["unread"].is_number()) }))
+}
+
 /// The list for an app that draws what a session started under it (`started=under`): each
-/// project's list and Chats without those rows.
-fn list_under(listing: &mut Value) {
-    let sessions = listing["sessions"].clone();
+/// project's list and Chats without those rows, and with `apart` without the bots' too.
+fn list_under(listing: &mut Value, apart: bool) {
+    let all = listing["sessions"].clone();
+    let (sessions, theirs) = if apart { part_bots(&all) } else { (all, Value::Null) };
+    let from = if apart { 'b' } else { 'u' };
     let under = under(&sessions);
     for (key, project) in listing["projects"].as_object_mut().into_iter().flatten() {
-        let page = project_page(sessions.as_object().into_iter().flatten(), key, 6, 0, 'u', &under);
+        if let Some(said) = by_bots_said(&theirs, key) {
+            project["byBots"] = said;
+        }
+        let page = project_page(sessions.as_object().into_iter().flatten(), key, 6, 0, from, &under);
         project["shown"] = page["sessions"].clone();
         project["total"] = page["total"].clone();
         if page["more"].is_null() {
@@ -3882,7 +3952,15 @@ fn list_under(listing: &mut Value) {
         }
     }
     if !listing["chats"].is_null() {
-        listing["chats"] = cut_beside(&sessions, "chats", 6, 'u', &under);
+        listing["chats"] = cut_beside(&sessions, "chats", 6, from, &under);
+        if let Some(said) = by_bots_said(&theirs, "chats") {
+            listing["chats"]["byBots"] = said;
+        }
+    }
+    for target in listing["unreadSessions"].as_array_mut().into_iter().flatten() {
+        if target["root"].as_str().is_some_and(|root| theirs.get(root).is_some()) {
+            target["byBot"] = json!(true);
+        }
     }
 }
 
@@ -4037,6 +4115,11 @@ impl State {
     /// Whether it lists each session's sub-sessions: an older box (`set_lacks`) doesn't.
     fn says_subs(&self) -> bool {
         !self.lacks.iter().any(|name| name == kuvo_box::sessions::SUB_SESSIONS)
+    }
+
+    /// Whether it keeps the sessions bots started apart from yours, likewise.
+    fn keeps_bots_apart(&self) -> bool {
+        self.says_subs() && !self.lacks.iter().any(|name| name == kuvo_box::sessions::BY_BOTS)
     }
 
     /// The computer's name, as its `kuvo/info` says it.
@@ -5298,7 +5381,11 @@ impl StandIn {
             },
             ("GET", ["kuvo", "group_chats"]) if state.search.chats_fail => answer(503, json!({ "message": "The group chats couldn’t be read." })),
             ("GET", ["kuvo", "group_chats"]) if let Some(chat) = &state.live_group_chat => {
-                let rows = [&[chat["summary"].clone()], state.group_chat_rows.as_slice()].concat();
+                let mut rows = [&[chat["summary"].clone()], state.group_chat_rows.as_slice()].concat();
+                let now = state.made.unwrap_or_else(now_ms);
+                for row in &mut rows {
+                    row["createdAt"] = json!((now - 86_400_000.) as u64);
+                }
                 answer(200, json!({"sequence":1,"computers":[chat["members"][0]["person"]["computer"]],"groupChats":rows}))
             }
             ("GET", ["kuvo", "group_chats", "group_chat_search"]) if let Some(chat) = &state.live_group_chat => answer(200, chat.clone()),
@@ -5331,7 +5418,7 @@ impl StandIn {
                 features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 features.push("sessions.unread");
-                features.push(kuvo_box::sessions::SUB_SESSIONS);
+                features.extend([kuvo_box::sessions::SUB_SESSIONS, kuvo_box::sessions::BY_BOTS]);
                 features.push(kuvo_box::background::PAGES);
                 features.push(kuvo_box::notices::RETAINED);
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
@@ -5514,9 +5601,10 @@ impl StandIn {
             }
             ("GET", ["kuvo", "setup", "sessions", "list", "events"]) if state.setup_lists => {
                 let under = query(path, "started") == Some("under") && state.says_subs();
+                let apart = query(path, "bots") == Some("apart") && state.keeps_bots_apart();
                 drop(state);
                 let mut listing = self.merged_sessions();
-                if under { list_under(&mut listing); }
+                if under { list_under(&mut listing, apart); }
                 answer(200, listing)
             }
             ("GET", ["kuvo", "setup", "sessions", "events"]) if state.setup_lists => {
@@ -5532,16 +5620,37 @@ impl StandIn {
             ("GET", ["kuvo", "sessions", "page"]) => {
                 let project = query(path, "project").map(decoded).unwrap_or_default();
                 let cursor = query(path, "cursor").map(decoded);
-                // (A list with what a session started under it.)
-                if let Some((shown, step)) = cursor.as_deref().filter(|cursor| cursor.starts_with('u')).and_then(|cursor| shown_of(&cursor.replacen('u', "s", 1))) {
+                // The sessions bots started, alone.
+                if query(path, "bots") == Some("only") {
+                    if state.sessions_down {
+                        return answer(503, json!({ "message": "The session list isn’t ready." }));
+                    }
+                    let Some((shown, step)) = cursor.as_deref().map_or(Some((50, 3)), |cursor| shown_of(&cursor.replacen('o', "s", 1))) else {
+                        return answer(400, json!({ "message": "That cursor isn't one this box gave. Read the list again." }));
+                    };
+                    drop(state);
+                    let (_, mut theirs) = part_bots(&self.merged_sessions()["sessions"]);
+                    if project == "chats" {
+                        // (In a project's order: at work first.)
+                        for facts in theirs.as_object_mut().into_iter().flat_map(|rows| rows.values_mut()) {
+                            facts["project"] = if facts["kind"] == "chat" { json!("chats") } else { Value::Null };
+                            facts["kind"] = json!("project");
+                        }
+                    }
+                    return answer(200, project_page(theirs.as_object().into_iter().flatten(), &project, shown, step, 'o', &Under::new()));
+                }
+                // (A list with what a session started under it, and maybe without the bots'.)
+                let lettered = cursor.as_deref().and_then(|cursor| cursor.chars().next()).filter(|letter| matches!(letter, 'u' | 'b'));
+                if let Some((letter, (shown, step))) = lettered.and_then(|letter| Some((letter, shown_of(&cursor.as_deref()?.replacen(letter, "s", 1))?))) {
                     drop(state);
                     let sessions = self.merged_sessions()["sessions"].take();
+                    let sessions = if letter == 'b' { part_bots(&sessions).0 } else { sessions };
                     let under = under(&sessions);
                     if project == "chats" {
-                        let list = cut_beside(&sessions, "chats", shown, 'u', &under);
+                        let list = cut_beside(&sessions, "chats", shown, letter, &under);
                         return answer(200, json!({ "project": project, "sessions": list["shown"], "total": list["total"], "more": list["more"] }));
                     }
-                    return answer(200, project_page(sessions.as_object().into_iter().flatten(), &project, shown, step, 'u', &under));
+                    return answer(200, project_page(sessions.as_object().into_iter().flatten(), &project, shown, step, letter, &under));
                 }
                 // (Chats and Pinned: of this box's list, or the setup's, as the cursor says.)
                 if matches!(project.as_str(), "chats" | "pinned") {

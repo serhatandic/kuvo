@@ -20,9 +20,9 @@ use kuvo_ui::bot::State;
 use kuvo_box::work_queue::QueueSaid;
 use kuvo_box::bots::{BotsSaid, Elsewhere, Held, Refused};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, CouldntLoad, Empty, Icon, LoadingLabel, StyledType, TextRole,
-    row::{NavRow, SectionHeader, bot_lines, bot_row},
-    menu::{ContextMenuArea, Menu, MenuEntry, MenuItem, PopoverMenu, Tooltip},
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Empty, LoadingLabel, StyledType, TextRole,
+    row::{bot_lines, bot_row},
+    menu::{ContextMenuArea, Menu, MenuEntry, MenuItem, Tooltip},
     theme::{APCA_FAINT, APCA_MARK, APCA_MUTED, ensure_minimum_contrast, radius, space},
 };
 
@@ -33,8 +33,7 @@ use crate::computers::{ComputersEvent, ComputersView};
 use crate::group_chats::{self, GroupChats};
 use crate::groups::{GroupsEvent, GroupsView};
 use crate::moves::RemoteSource;
-use crate::queue::marks::{label_dot, no_label_dot};
-use crate::queue::{Act as QueueAct, QueueEvent, QueueView};
+use crate::queue::{QueueEvent, QueueView};
 use crate::settings::{Opened, Pick, SettingsView};
 use crate::time;
 use kuvo_box::follow::Followed;
@@ -138,6 +137,10 @@ impl Bots {
 /// A row was picked: the window goes to its page.
 pub struct Picked;
 
+/// What was picked is deleted, and another is picked in its place: its page shows if the window is
+/// still there. (The delete's answer can come once you've gone elsewhere.)
+pub struct PickedAfterDelete;
+
 /// Somewhere the window is to go, asked from an area's page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Go {
@@ -145,7 +148,6 @@ pub enum Go {
     BotItems { bot: String, name: String },
     BotItem(String),
     PairAgain,
-    SearchBotsAndSessions,
     /// The settings of a bot or a group chat of the list, by its row's key.
     BotSettings(String),
     /// A bot's own conversation, with `draft` in its composer where the box gave one.
@@ -188,11 +190,20 @@ pub enum Go {
     ImportBots(Option<String>),
 }
 
-#[derive(PartialEq, Eq)]
-pub(crate) enum SidebarMode {
-    Full,
-    Avatars,
-    SessionAvatars(Option<String>),
+/// How the column shows the bots: as rows or, dragged narrow, as faces; and which is marked.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct InColumn {
+    pub narrow: bool,
+    pub marked: Marked,
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub(crate) enum Marked {
+    /// The one picked: Bots is open.
+    #[default]
+    Picked,
+    /// Only this bot, whose session is open. (None: nothing of a bot's is.)
+    Bot(Option<String>),
 }
 
 /// One area's sidebar.
@@ -203,7 +214,7 @@ pub struct AreaView {
     joining: Vec<Computer>,
     _computers_page: Vec<gpui::Subscription>,
     area: Area,
-    sidebar_mode: SidebarMode,
+    in_column: InColumn,
     client: BoxClient,
     moves: Option<gpui::Entity<crate::moves::MovesView>>,
     live: bool,
@@ -260,9 +271,8 @@ pub struct AreaView {
     chat_open: Option<String>,
     seen_told: Option<(String, Option<u64>)>,
     followed_meanwhile: Option<FollowedDuringRead>,
-    /// Where its list is scrolled (full, and the compact strip of faces): kept while the area is hidden.
-    list_scroll: gpui::ScrollHandle,
-    strip_scroll: gpui::ScrollHandle,
+    /// Where the column drew each bot's row last, by its key: the keyboard brings one into view by it.
+    row_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, gpui::Bounds<gpui::Pixels>>>>,
     pins: pins::PinChanges,
 }
 
@@ -273,6 +283,7 @@ struct FollowedDuringRead {
 }
 
 impl EventEmitter<Picked> for AreaView {}
+impl EventEmitter<PickedAfterDelete> for AreaView {}
 impl EventEmitter<Go> for AreaView {}
 
 impl AreaView {
@@ -431,7 +442,7 @@ impl AreaView {
                 group_chats::Event::Item(id) => cx.emit(Go::BotItem(id.clone())),
             }));
         }
-        AreaView { group_chats, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new(), pins: Default::default() }
+        AreaView { group_chats, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -1018,13 +1029,8 @@ impl AreaView {
             Some(at) => keys.get(at + 1).or_else(|| at.checked_sub(1).and_then(|above| keys.get(above))),
             None => keys.first(),
         };
-        match next.cloned() {
-            Some(next) => self.pick(next, cx),
-            None => {
-                self.select(None, cx);
-                cx.emit(Picked);
-            }
-        }
+        self.select(next.cloned(), cx);
+        cx.emit(PickedAfterDelete);
     }
 
     pub(crate) fn pick(&mut self, key: String, cx: &mut Context<Self>) {
@@ -1146,42 +1152,35 @@ impl Render for AreaView {
             return div().id("area-settings").size_full().child(settings.update(cx, |settings, cx| settings.sidebar(cx)));
         }
         if self.client.gate().is_held() {
-            return div().id("area-frame").debug_selector(|| "held-area-sidebar".into()).size_full();
+            return div().id("area-frame").size_full();
         }
-        let compact = self.sidebar_mode != SidebarMode::Full;
+        // (The column scrolls: this is as tall as its rows.)
+        let narrow = self.in_column.narrow;
         let rows = match self.area {
-            Area::Bots if compact => self.narrow_rows(cx),
+            Area::Bots if narrow => self.narrow_rows(cx),
             Area::Bots => self.list_rows(cx),
-            Area::Queue => self.queue_rows(cx),
-            Area::Settings | Area::Insights | Area::Library | Area::Marketplace => Vec::new(),
-            Area::Sessions => Vec::new(),
+            _ => Vec::new(),
         };
         div()
             .id("area-frame")
-            .relative()
-            .size_full()
-            .child(
-                div()
-                    .id(SharedString::from(if compact { "bot-avatars".into() } else { format!("area-{}", self.area.slug()) }))
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(if compact { &self.strip_scroll } else { &self.list_scroll })
-                    .px(if compact { space::S1 } else { space::S2 })
-                    .pt(space::S2)
-                    .pb(space::S4)
-                    .when(compact, |d| d.flex().flex_col().items_center().gap(space::S1))
-                    .children(rows),
-            )
-            .children(self.pins_toast())
+            .debug_selector(move || if narrow { "bot-avatars".into() } else { "area-bots".into() })
+            .w_full()
+            .when(narrow, |d| d.flex().flex_col().items_center().gap(space::S1))
+            .children(rows)
     }
 }
 
 impl AreaView {
-    pub(crate) fn set_sidebar_mode(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
-        if self.sidebar_mode != mode {
-            self.sidebar_mode = mode;
+    pub(crate) fn set_in_column(&mut self, how: InColumn, cx: &mut Context<Self>) {
+        if self.in_column != how {
+            self.in_column = how;
             cx.notify();
         }
+    }
+
+    /// Where a bot's row was drawn last.
+    pub(crate) fn row_bounds(&self, key: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.row_bounds.borrow().get(key).copied()
     }
 
     fn row_click(&self, key: String, cx: &Context<Self>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
@@ -1189,7 +1188,7 @@ impl AreaView {
     }
 
     fn is_selected(&self, key: &str) -> bool {
-        self.selected.as_deref() == Some(key)
+        self.in_column.marked == Marked::Picked && self.selected.as_deref() == Some(key)
     }
 
     fn failed_list(&self, id: &'static str, title: &'static str, why: &str, cx: &Context<Self>) -> AnyElement {
@@ -1197,111 +1196,6 @@ impl AreaView {
             .on_retry(cx.listener(|this, _, _, cx| this.read_list(cx)))
             .retrying(self.reading.is_some())
             .into_any_element()
-    }
-
-    fn queue_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
-        // (Not read yet, or its computer can't say it now: the page beside says it's loading, once.
-        // Nothing here meanwhile: no rows, counts or none.)
-        let queue = match &self.queue {
-            Reading::NotYet => return Vec::new(),
-            Reading::Failed(why) => return vec![self.failed_list("queue-failed", "The Work Queue couldn’t be read.", why, cx)],
-            Reading::Ready(queue) => queue,
-        };
-        // Counts cover the whole queue even when filters narrow the list.
-        let counts = &queue.counts;
-        let faint_on = |selected: bool| {
-            if selected {
-                ensure_minimum_contrast(c.text_faint, c.sidebar.blend(c.selected), APCA_FAINT)
-            } else {
-                c.text_faint
-            }
-        };
-        let open = |selector: String, n: Option<usize>, selected: bool| {
-            div().children(n.map(|n| div().debug_selector(move || format!("{selector}-open-{n}")).text_role(TextRole::Meta).text_color(faint_on(selected)).child(format!("{n} open"))))
-        };
-        let mut rows = Vec::new();
-        let all_selected = self.selected.is_none();
-        let all = NavRow::new("queue-all", "All Items").icon(kuvo_ui::IconName::Queue).trailing(open("queue-all".into(), counts.open_total, all_selected)).selected(all_selected).on_click(cx.listener(|this, _, _, cx| {
-            this.select(None, cx);
-            cx.emit(Picked);
-        }));
-        rows.push(div().debug_selector(|| "queue-all".into()).pb(space::S0_5).child(all).into_any_element());
-        // Labels are the box's, and all yours: made from here, and each changed or removed from
-        // its own menu (a right-click), through the box's route.
-        let page = self.queue_page.clone();
-        let new_label = Button::icon_only("new-label", kuvo_ui::IconName::Plus, "New Label").ghost().size(ButtonSize::Small).icon_size(kuvo_ui::IconSize::Medium).tooltip("New Label").disabled(self.client.gate().is_held()).on_click(move |_, _, cx| {
-            if let Some(page) = &page {
-                page.update(cx, |page, cx| page.act(QueueAct::NewLabel, cx));
-            }
-        });
-        rows.push(SectionHeader::new("labels", "Labels").action(div().debug_selector(|| "new-label".into()).child(new_label)).into_any_element());
-        if queue.labels.is_empty() {
-            rows.push(Empty::new("labels-none", "No labels yet.").then("Make one with +, to say what kind of work an item is.").dense().into_any_element());
-        }
-        for label in &queue.labels {
-            let key = format!("label:{}", label.id);
-            let selector = format!("label-{}", label.id);
-            let counted = counts.labels_open.as_ref().map(|open| open.get(&label.id).copied().unwrap_or(0));
-            let selected = self.is_selected(&key);
-            let row = NavRow::new(SharedString::from(selector.clone()), label.name.clone())
-                .leading(div().flex().items_center().justify_center().size(px(16.)).child(label_dot(&label.color)))
-                .trailing(open(selector.clone(), counted, selected))
-                .selected(selected)
-                .on_click(self.row_click(key, cx));
-            // Its menu: from a ••• that shows under the pointer, and from a right-click.
-            let (page, id) = (self.queue_page.clone(), label.id.clone());
-            let build = move |_: &mut Window, cx: &mut App| {
-                let (page, id) = (page.clone(), id.clone());
-                cx.new(|cx| {
-                    let act = |act: QueueAct| {
-                        let page = page.clone();
-                        move |_: &mut Window, cx: &mut App| {
-                            if let Some(page) = &page {
-                                page.update(cx, |page, cx| page.act(act.clone(), cx));
-                            }
-                        }
-                    };
-                    Menu::new(cx)
-                        .width(px(200.))
-                        .entry(MenuEntry::new("Edit Label…").icon(kuvo_ui::IconName::Pencil).on_select(act(QueueAct::EditLabel(id.clone()))))
-                        .entry(MenuEntry::new("Remove Label…").icon(kuvo_ui::IconName::Trash).destructive().on_select(act(QueueAct::RemoveLabel(id.clone()))))
-                })
-            };
-            let more_selector = format!("label-{}-more", label.id);
-            let hover = c.pressed;
-            let trigger = div()
-                .id(SharedString::from(more_selector.clone()))
-                .debug_selector(move || more_selector)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(22.))
-                .rounded(radius::SMALL)
-                .hover(move |s| s.bg(hover))
-                // (Its press is its own: the row under it isn't picked.)
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Label actions").build(cx))
-                .child(Icon::new(kuvo_ui::IconName::More).color(c.icon));
-            let more = PopoverMenu::new(SharedString::from(format!("label-more-{}", label.id)), trigger, build.clone()).align_right();
-            let row = row.hover_trailing(more);
-            let menu = ContextMenuArea::new(SharedString::from(format!("label-menu-{}", label.id)), row, build);
-            rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(menu).into_any_element());
-        }
-        // The open items without a label, last: in none of the rows above, they have one of their
-        // own while there are any (or it's open). Its count is the box's; a box that doesn't send
-        // it has no row. It's no label: nothing to edit or remove.
-        let key = crate::queue::NO_LABEL_KEY;
-        let selected = self.is_selected(key);
-        if let Some(n) = counts.no_label_open.filter(|n| *n > 0 || selected) {
-            let row = NavRow::new("label-none", "No Label")
-                .leading(div().flex().items_center().justify_center().size(px(16.)).child(no_label_dot(cx)))
-                .trailing(open("label-none".into(), Some(n), selected))
-                .selected(selected)
-                .on_click(self.row_click(key.into(), cx));
-            rows.push(div().debug_selector(|| "label-none".into()).pb(space::S0_5).child(row).into_any_element());
-        }
-        rows
     }
 }
 
