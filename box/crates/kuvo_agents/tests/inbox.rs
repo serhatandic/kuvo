@@ -2944,6 +2944,129 @@ async fn agent_exit_repeatedly_is_failure_not_a_user_stop() {
     assert_eq!(case.idles(&id).await[0]["outcome"], "failed");
 }
 
+/// What the box saved of `id`'s queue, as the agents' line reads it.
+fn save_queue(case: &Case, id: &str, queue: Value) {
+    std::fs::create_dir_all(case.root.join("run")).unwrap();
+    std::fs::write(case.root.join("run/queues.json"), json!({ (id): queue }).to_string()).unwrap();
+}
+
+// An agent that crashes ends its turn as any other end does: what waits in a paused queue, or one
+// put in another order, stays the box's to send. The crash itself starts nothing, whether the turn
+// then goes through or its agent keeps crashing.
+#[tokio::test]
+async fn a_crash_sends_nothing_from_a_queue_that_is_paused_or_put_in_another_order() {
+    for kind in [AgentKind::Codex, AgentKind::OpenCode, AgentKind::Claude] {
+        for queue in [
+            json!({"formatVersion": 1, "paused": true}),
+            json!({"formatVersion": 1, "order": ["msg_test00000003", "msg_test00000002"]}),
+        ] {
+            for crashes in [1, 4] {
+                let mut case = Case::new_on(kind).await;
+                let id = case.create_on("ses_crashqueue", provider_for(kind));
+                case.with(|script| script.mode = Mode::Works);
+                case.send(&id, "original work", Delivery::Queue).await;
+                until("the original turn", || case.runs().len() == 1).await;
+                case.send(&id, "a", Delivery::Queue).await;
+                case.send(&id, "b", Delivery::Queue).await;
+                save_queue(&case, &id, queue.clone());
+                for attempt in 1..=crashes {
+                    until("the attempt", || case.runs().len() == attempt).await;
+                    case.release(Outcome::AgentExited(None));
+                }
+                if crashes == 1 {
+                    until("the turn goes on", || case.runs().len() == 2).await;
+                    case.release(Outcome::Succeeded);
+                }
+                case.settled(&id, 1).await;
+                let ended = if crashes == 1 { "succeeded" } else { "failed" };
+                assert_eq!(case.idles(&id).await[0]["outcome"], ended);
+                assert!(case.runs().iter().all(|text| text.contains("original work")), "{kind:?} {queue}: {:?}", case.runs());
+                let waiting = case.inbox(&id).await;
+                assert_eq!(waiting.iter().map(|input| input.text.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+                assert_eq!(deliveries(&waiting), [Delivery::Queue; 2]);
+
+                // The box's own choice then goes, first.
+                case.with(|script| script.mode = Mode::Replies);
+                case.runs.advance_line(id.clone(), waiting[1].id.clone(), true).await.unwrap();
+                case.settled(&id, 2).await;
+                assert_eq!(case.runs().last().map(String::as_str), Some("b"));
+            }
+        }
+    }
+}
+
+// A queue the box can't read (damaged, or a newer Kuvo's) keeps only its own messages waiting at
+// startup: a handoff left uncertain is settled, and a wake-up's timer runs, as with any other.
+#[tokio::test]
+async fn an_unreadable_queue_at_startup_holds_only_what_it_decides() {
+    for unreadable in ["{".to_owned(), json!({"ses_unreadable": {"formatVersion": 99}}).to_string()] {
+        let mut case = Case::new().await;
+        case.with(|script| {
+            script.mode = Mode::Works;
+            script.steering = Steering::InDoubt;
+            script.receipts = true;
+        });
+        let id = case.create("ses_unreadable");
+        case.send(&id, "first", Delivery::Steer).await;
+        turn_started(&mut case.events, &id).await;
+        let doubtful = case.send(&id, "maybe", Delivery::Steer).await;
+        until("the handoff", || case.with(|script| script.asked) == 1).await;
+        case.with(|script| script.mode = Mode::Replies);
+        case.release(Outcome::Succeeded);
+        case.settled(&id, 1).await;
+        let due = kuvo_store::now_ms_u64() + 5_000;
+        let wake = background_result(1, due);
+        let words = wake.text.clone();
+        let mut kept = Input::new("msg_kept".into(), "kept for the next".into(), vec![], Delivery::Steer);
+        kept.held = true;
+        case.store.edit_line(&id, move |line| {
+            line.inputs.extend([wake, kept]);
+            ((), true)
+        }).await.unwrap();
+        std::fs::create_dir_all(case.root.join("run")).unwrap();
+        std::fs::write(case.root.join("run/queues.json"), unreadable).unwrap();
+
+        case.with(|script| script.resolve = Some(true));
+        case.restart().await;
+        line_until(&case, &id, "the uncertain handoff settled", |line| line.iter().all(|input| input.id != doubtful)).await;
+        assert_eq!(case.rows(&id).await.iter().filter(|row| row["id"] == doubtful.as_str()).count(), 1);
+        // Nothing of the queue went, and what the last resident chose is still marked as chosen.
+        assert_eq!(case.runs(), ["first"]);
+        assert!(case.inbox(&id).await.iter().any(|input| input.id == "msg_kept" && input.held));
+
+        // Readable again before the wake-up is due: its timer was running all along.
+        assert!(kuvo_store::now_ms_u64() < due, "the handoff took too long to settle");
+        std::fs::write(case.root.join("run/queues.json"), "{}").unwrap();
+        until("the wake-up went", || case.runs().iter().any(|text| text.contains(&words))).await;
+    }
+}
+
+// While an edit to the conversation is still being settled, a message to its queue is refused, to
+// be sent again: also one that comes as the resident makes way.
+#[tokio::test]
+async fn a_queued_message_waits_for_an_edit_being_settled_also_as_the_resident_makes_way() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_settling");
+    case.send(&id, "first", Delivery::Queue).await;
+    case.settled(&id, 1).await;
+    let journal = case.root.join("agents/sessions").join(&id).join("edit-resend-v1.json");
+    for closing in [false, true] {
+        if closing {
+            case.runs.hand_over(Default::default()).await.unwrap();
+        }
+        std::fs::write(&journal, "{}").unwrap();
+        let send = || case.runs.prompt(id.clone(), Input::new(format!("msg_{closing}"), "next".into(), vec![], Delivery::Queue), None);
+        let refused = send().await.unwrap_err();
+        assert_eq!((refused.kind(), refused.to_string().as_str()),
+            (std::io::ErrorKind::WouldBlock, "A message edit is being settled."));
+        std::fs::remove_file(&journal).unwrap();
+        if closing {
+            send().await.unwrap();
+            assert_eq!(case.inbox(&id).await.len(), 1);
+        }
+    }
+}
+
 /// Longer than the wait before any attempt.
 const PAST_RETRY: Duration = Duration::from_millis(1000);
 
