@@ -252,9 +252,8 @@ impl Navigation {
         // take the label from the same button or tab declaration, not a second spelling.
         for (old, file, id) in [
             ("Add a Computer…", "settings/page.rs", "settings-add-machine"),
-            ("New Bot", "areas.rs", "new-bot"),
+            ("New", "new_menu.rs", "new-menu"),
             ("New Item", "queue/page.rs", "queue-new"),
-            ("Create Group Chat", "areas.rs", "new-group-chat"),
             ("Session actions", "title_bar.rs", "session-more"),
         ] {
             let parsed = parse(root, &format!("{APP}/{file}"));
@@ -433,6 +432,9 @@ impl Navigation {
             "computers.rs" | "computers_manage.rs" | "computers_joining.rs" | "computers_setup_code.rs" | "computers_rental.rs" | "fleet.rs" => {
                 sidebar("Settings")
             }
+            "new_menu.rs" => vec!["Sidebar".into(), self.parent_labels["New"].clone()],
+            // (New Bot opens from the sidebar's +, not from a bot's page.)
+            "bots" if file == "bots/new.rs" => vec!["Sidebar".into(), self.parent_labels["New"].clone()],
             "bots" | "bot_face.rs" => sidebar("Bots"),
             "queue" => sidebar("Queue"),
             "library.rs" => sidebar("Library"),
@@ -451,7 +453,7 @@ impl Navigation {
                 "Title bar".into(),
                 self.parent_labels["Session actions"].clone(),
             ],
-            "areas.rs" if matches!(function, "bots_rows" | "group_chat_rows") => sidebar("Bots"),
+            "areas" => sidebar("Bots"),
             "areas.rs" if function == "queue_rows" => sidebar("Queue"),
             "conversation.rs"
             | "conversation"

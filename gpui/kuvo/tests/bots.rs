@@ -65,7 +65,9 @@ fn bot(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, bot: &str) -> 
     if workspace.read_with(cx, |workspace, _| workspace.area()) != Area::Bots {
         click(cx, "rail-bots");
     }
-    click(cx, &format!("bot-{bot}"));
+    let pinned = format!("pin-{bot}");
+    let row = if shown(cx, &pinned) { pinned } else { format!("bot-{bot}") };
+    click(cx, &row);
     assert!(shown(cx, "bot-chat-title"));
     click(cx, "bot-chat-settings");
     page(workspace, cx)
@@ -99,10 +101,12 @@ fn said(stand_in: &StandIn) -> Value {
 /// The bots as the sidebar lists them, as what's picked names them: this computer's, then those
 /// on your other computers.
 fn sidebar_bots(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Shown> {
-    workspace.read_with(cx, |workspace, cx| match workspace.area_view(Area::Bots).unwrap().read(cx).bots() {
-        kuvo::areas::Reading::Ready(bots) => bots.bots.iter().map(|bot| Shown::Bot(bot.id.clone())).chain(bots.there().into_iter().map(|there| Shown::Elsewhere(there.id))).collect(),
-        _ => Vec::new(),
-    })
+    let keys = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).listed_keys(cx));
+    keys.iter().filter_map(|key| match key.split_once(':')? {
+        ("bot", id) => Some(Shown::Bot(id.to_owned())),
+        ("elsewhere", id) => Some(Shown::Elsewhere(id.to_owned())),
+        _ => None,
+    }).collect()
 }
 
 /// What deleting `gone` should pick: the bot below it in the sidebar, or above where it's last.
@@ -767,7 +771,8 @@ fn new_bot_is_made_as_the_box_offers_it_and_opens_its_conversation(cx: &mut Test
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     assert!(stand_in.seen_at("GET", "kuvo/bots/templates").is_empty(), "asked only as New Bot opens");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     assert_eq!(title(&workspace, cx).as_deref(), Some("New Bot"));
     assert!(shown(cx, "new-bot-page"));
     let look = page(&workspace, cx).read_with(cx, |page, _| page.form_look()).expect("a look shown");
@@ -799,11 +804,13 @@ fn a_blank_bot_sends_what_was_chosen_and_cancel_makes_none(cx: &mut TestAppConte
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     click(cx, "new-cancel");
     assert!(shown(cx, "bots-empty") && stand_in.seen_at("POST", "kuvo/bots").is_empty());
 
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     cx.simulate_input("Scribe");
     // The face is picked where it shows: a colour and a shape under it.
     click(cx, "new-color-pink");
@@ -855,7 +862,8 @@ fn each_picker_shows_its_default_and_only_whats_changed_is_sent(cx: &mut TestApp
     }).collect());
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     // Face first, then the fields, one row of pickers, Create Bot, then the suggestions.
     let order = ["new-face", "new-name-field", "new-job-field", "new-pickers", "new-create", "new-suggestions"].map(|selector| bounds(cx, selector).unwrap_or_else(|| panic!("{selector}")));
     assert!(order.windows(2).all(|pair| pair[0].bottom() <= pair[1].top()), "{order:?}");
@@ -889,7 +897,8 @@ fn create_bot_keeps_the_job_on_refusal_then_starts_it_once(cx: &mut TestAppConte
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     let job = "Watch new bug reports.\n\nCheck whether each reproduces on main. Report the affected project, steps and expected result.\nSend a short morning summary with the files likely involved. Flag any reports that need more details.";
     click(cx, "new-job-field");
     cx.simulate_input(job);
@@ -917,7 +926,8 @@ fn a_suggestion_fills_the_fields_each_yours_to_change(cx: &mut TestAppContext) {
     stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     let bots = page(&workspace, cx);
     let offered = BoxClient::new(stand_in.clone()).bot_templates().expect("templates");
     let garden = offered.templates.iter().find(|template| template.id == "garden-log").expect("Garden Log").clone();
@@ -938,7 +948,8 @@ fn a_suggestion_fills_the_fields_each_yours_to_change(cx: &mut TestAppContext) {
     assert_eq!(composer_text(&workspace, cx), "");
 
     // Changed: the name, face and job as typed (the job's line is the box's to take from it).
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     click(cx, "new-suggestion-garden-log");
     bots.update(cx, |page, cx| {
         let (name, job) = page.new_fields();
@@ -951,7 +962,8 @@ fn a_suggestion_fills_the_fields_each_yours_to_change(cx: &mut TestAppContext) {
     assert_eq!((&made["name"], &made["look"]["color"], &made["job"], &made["template"]), (&json!("Morning"), &json!("lime"), &json!({ "details": "Only my calendar, at 7." }), &json!("garden-log")));
 
     // Clear goes back to a blank bot.
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     click(cx, "new-suggestion-garden-log");
     click(cx, "new-template-clear");
     let fields = bots.read_with(cx, |page, cx| {
@@ -972,7 +984,8 @@ fn a_suggestion_made_for_a_project_asks_for_no_folder(cx: &mut TestAppContext) {
     stand_in.catalog_bots(vec![bot]);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     click(cx, "new-suggestion-garden-log");
     assert!(!shown(cx, "new-project-menu") && shown(cx, "new-runs-on-menu"));
     // Changed since: Clear keeps a colour picked after it, and lets the rest go.
@@ -996,7 +1009,8 @@ fn cancel_goes_back_to_where_new_bot_was_opened_from(cx: &mut TestAppContext) {
     click(cx, "bot-bot_mira");
     assert!(shown(cx, "bot-chat-title"));
     let before = title(&workspace, cx);
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     assert_eq!(title(&workspace, cx).as_deref(), Some("New Bot"));
     click(cx, "new-cancel");
     assert!(shown(cx, "bot-chat-title") && !shown(cx, "new-bot-page") && !shown(cx, "bots-empty"));
@@ -1013,7 +1027,8 @@ fn the_default_model_row_reads_plainly(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     click(cx, "new-model-menu");
     assert!(shown(cx, "model-row-unset"));
     assert!(shown(cx, "model-unset-says-Default · Claude Opus 5.5"), "the default, by its model's name");
@@ -1033,7 +1048,8 @@ fn new_bot_is_made_at_the_effort_picked_for_its_model(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     click(cx, "new-name-field");
     cx.simulate_input("Watchman");
     // Default, the box's model: Reasoning shows, with nothing to pick until a model is.
@@ -1073,7 +1089,8 @@ fn new_bot_is_made_at_the_effort_picked_for_its_model(cx: &mut TestAppContext) {
     assert_eq!(listed["model"]["variant"], "high", "{listed}");
 
     // Default picked again leaves the effort to the model: none is sent.
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     click(cx, "new-name-field");
     cx.simulate_input("Plain");
     click(cx, "new-model-menu");
@@ -1110,7 +1127,8 @@ fn clearing_a_suggestions_personality_sends_null(cx: &mut TestAppContext) {
     stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     click(cx, "new-suggestion-garden-log");
     assert!(shown(cx, "new-personality-value-Straight Shooter"));
     click(cx, "new-personality-menu");
@@ -1132,7 +1150,8 @@ fn an_older_computer_gets_the_job_the_way_it_takes_it(cx: &mut TestAppContext) {
     stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     let offered = BoxClient::new(stand_in.clone()).bot_templates().expect("templates");
     let garden = offered.templates.iter().find(|template| template.id == "garden-log").expect("Garden Log").clone();
     click(cx, "new-suggestion-garden-log");
@@ -1148,7 +1167,8 @@ fn an_older_computer_gets_the_job_the_way_it_takes_it(cx: &mut TestAppContext) {
     assert_eq!(composer_text(&workspace, cx), garden.instructions, "its job waits in the composer");
 
     // Untouched but for the tone kept: still without the template, with its personality named.
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     click(cx, "new-suggestion-garden-log");
     click(cx, "new-create");
     let made = made(&stand_in);
@@ -2707,7 +2727,7 @@ fn a_bots_row_says_what_its_box_says_and_reads_the_same_from_an_older_one(cx: &m
             "bot_mira-1 waiting on you · 1 at work", "bot_inbox-Waiting on you", "bot_docs-Last active 3h ago",
             // With nothing to say of it: its job.
             "bot_release-Ships a beta every Friday",
-            "bot_scout-Waiting for studio-mini", "bot_wren-Last active 40m ago · lab",
+            "bot_scout-Waiting for studio-mini", "bot_wren-Last active 40m ago",
         ] {
             assert!(shown(cx, &format!("bot-line-{line}")), "{line} (older: {older})");
         }
@@ -2787,7 +2807,8 @@ fn a_described_bot_goes_to_chief_in_your_words(cx: &mut TestAppContext) {
     stand_in.describe_bots(Some(json!({ "to": "chief", "words": "Describe it to Chief. You see the bot before it’s made.", "button": "Ask Chief", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" })));
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     assert!(shown(cx, "new-describe-field"));
     let field = page(&workspace, cx).read_with(cx, |page, _| page.describe_field().clone());
     cx.simulate_input("Every Monday, tell me what changed");
@@ -2807,7 +2828,8 @@ fn a_described_bot_starts_a_session_where_chief_cant(cx: &mut TestAppContext) {
     stand_in.describe_bots(Some(json!({ "to": "session", "words": "Describe it in a session. You see the bot before it’s made.", "button": "Start a Session", "asks": "Make a bot: " })));
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     cx.simulate_input("Watch the build");
     cx.run_until_parked();
     click(cx, "new-describe");
@@ -2823,7 +2845,8 @@ fn describing_a_bot_waits_until_its_known_who_takes_it(cx: &mut TestAppContext) 
     stand_in.describe_bots(Some(json!({ "looking": true, "words": "Looking for Chief" })));
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     let field = page(&workspace, cx).read_with(cx, |page, _| page.describe_field().clone());
     field.update(cx, |field, cx| field.set_text("Watch the build", cx));
     cx.run_until_parked();
@@ -2831,7 +2854,8 @@ fn describing_a_bot_waits_until_its_known_who_takes_it(cx: &mut TestAppContext) 
     assert!(shown(cx, "new-describe-field") && field.read_with(cx, |field, _| field.text() == "Watch the build"));
     stand_in.describe_bots(None);
     click(cx, "new-cancel");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     assert!(!shown(cx, "new-describe-field") && shown(cx, "new-create"));
     cx.simulate_input("Scout");
     assert!(page(&workspace, cx).read_with(cx, |page, cx| page.new_fields().0.read(cx).text() == "Scout"));

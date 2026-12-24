@@ -83,7 +83,7 @@ fn from_new_bot(cx: &mut TestAppContext) -> (StandIn, Entity<Workspace>, &mut Vi
 fn from_new_bot_on(cx: &mut TestAppContext, stand_in: StandIn) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
     click(cx, "menu-item-Bring Your Bots Over…");
     assert!(shown(cx, "bot-import"), "Bring Your Bots Over opens in Bots");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Bots);
@@ -146,7 +146,7 @@ fn import_close_returns_to_new_bot_with_its_draft_and_scroll(cx: &mut TestAppCon
     stand_in.bot_import();
     let (workspace, cx) = open(cx, stand_in);
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
     click(cx, "menu-item-New Bot");
     click(cx, "new-name-field");
     cx.simulate_input("Scribe");
@@ -466,7 +466,7 @@ fn one_bot_only_transitions_in_place_in_the_same_card(cx: &mut TestAppContext) {
     stand_in.bot_import_bots(kuvo::stand_in::bot_import::sample_bots().into_iter().take(1).collect());
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
     click(cx, "menu-item-Bring Your Bots Over…");
     assert!(shown(cx, "import-one-bot-before"));
 
@@ -490,7 +490,7 @@ fn month_later_folds_up_to_date_bots_and_shows_nothing_new_when_all_are_current(
     stand_in.bot_import_bots(kuvo::stand_in::bot_import::month_later_bots(false));
     let (_workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
     click(cx, "menu-item-Bring Your Bots Over…");
     assert!(shown(cx, "import-open-claw-herald-pick-on"), "1 update is on by default");
     assert!(shown(cx, "import-folded-4 bots already in Kuvo"));
@@ -525,8 +525,10 @@ fn new_bot_offers_no_import_where_the_computer_cant_bring_bots_over(cx: &mut Tes
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open(cx, stand_in);
     click(cx, "rail-bots");
-    click(cx, "new-bot");
-    assert!(shown(cx, "new-bot-page") && !shown(cx, "new-import"), "with one thing to do, the + does it");
+    click(cx, "new-menu");
+    assert!(shown(cx, "menu-item-New Bot") && !shown(cx, "menu-item-Bring Your Bots Over…"), "not offered with the +");
+    click(cx, "menu-item-New Bot");
+    assert!(shown(cx, "new-bot-page") && !shown(cx, "new-import"), "nor on its page");
 }
 
 #[gpui::test]

@@ -40,6 +40,10 @@ mod usage_card;
 #[path = "shots/plan_caps.rs"]
 mod plan_caps;
 
+/// The bots and group chats pinned on top of the list, in every state (`pins-*`).
+#[path = "shots/pins.rs"]
+mod pins;
+
 /// The line under a conversation while its agent works, in every state (`line-*`).
 #[path = "shots/bot_chat.rs"]
 mod bot_chat;
@@ -2245,18 +2249,34 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "landing-worktree-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(landing_worktree) },
     // Chief, the setup's main bot: a new user's first run with no coding agent signed in (the
     // sign-in in the composer's place); its checklist partly done, its first session under way;
-    // the steps the setup needs done ("Ready to go"); and pinned first in Bots, as Main.
+    // the steps the setup needs done ("Ready to go"); and pinned on top of Bots.
     Screen { slug: "chief-first-run-no-agent", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chief_open) },
     Screen { slug: "chief-checklist-partly", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chief_open) },
     Screen { slug: "chief-ready-to-go", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chief_open) },
     Screen { slug: "chief-bots-list", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chief_open) },
-    // Bot sidebar status marks (trailing column & compact under-face gutter) and the Outputs popover media strip.
+    // Bot sidebar status marks (at a row's end, and at the corner of a face) and the Outputs popover media strip.
     Screen { slug: "calm-sessions", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "calm-sessions-many", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "calm-bots", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "calm-bots-compact", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "calm-reply", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    // The + beside Bots, pressed.
+    // What's pinned on top of the bots, in every state.
+    Screen { slug: "pins-one", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-two", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-nine", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-row-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-face-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-dragging", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-same-name", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-coming", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-unheard", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-bots-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-one-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-narrow", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(pins::open) },
+    // The + over the list, pressed.
     Screen { slug: "bots-add-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bots-sidebar-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     // Bots whose sessions work while they rest, and one whose session needs you: wide, and folded to faces.
@@ -2495,7 +2515,7 @@ fn bot_move_result(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
 /// What a screen has pressed on it before it's taken, by the names `shot_points` keeps.
 fn presses(slug: &str) -> &'static [&'static str] {
     match slug {
-        "bots-add-menu" => &["new-bot-menu"],
+        "bots-add-menu" => &["new-menu"],
         _ => &[],
     }
 }
@@ -6752,7 +6772,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1377);
+    assert_eq!(screens(&[]).count(), 1392);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -6832,7 +6852,7 @@ fn main() -> anyhow::Result<()> {
                     "sidebar-wide" => 420.,
                     "sidebar-narrow-sessions" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
-                    "sidebar-narrow-bots" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
+                    "sidebar-narrow-bots" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
                 change(Change::SidebarWidth(width), cx);
@@ -6852,6 +6872,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
             },
             _ if screen.slug.starts_with("archived-") => archived_setup(&stand_in, screen.slug),
+            _ if screen.slug.starts_with("pins-") => pins::stand_in(&stand_in, screen.slug, NOW),
             _ if screen.slug.starts_with("caps-") => plan_caps::stand_in(&stand_in, screen.slug, NOW),
             "settings5799-vault" => stand_in.with_vault(|vault| vault.drawn("three")),
             _ if screen.slug.starts_with("tabs5807-") => {
@@ -6860,7 +6881,10 @@ fn main() -> anyhow::Result<()> {
             },
             _ if screen.slug.starts_with("suggest-") => next_prompt_said(&stand_in, screen.slug),
             "thinking-replies" => thinking_replies(&stand_in),
-            "bots-add-menu" => stand_in.bot_import(),
+            "bots-add-menu" => {
+                stand_in.live_group_chat();
+                stand_in.bot_import();
+            },
             _ if screen.slug.starts_with("chief-") => chief_setup(&stand_in, screen.slug),
             _ if screen.slug.starts_with("bot-on-devbox-") => bot_on_devbox_setup(&stand_in, on_devbox(screen.slug).1),
             _ if screen.slug.starts_with("bot-job") => bot_job_setup(&stand_in, job_state(screen.slug)),
@@ -9198,6 +9222,9 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 cx.run_until_parked();
                 cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
+            }
+            if screen.slug.starts_with("pins-") {
+                pins::then(screen.slug, any, &mut cx)?;
             }
             // Pressed one after another, each once the one before it is drawn.
             for pressed in presses(screen.slug) {

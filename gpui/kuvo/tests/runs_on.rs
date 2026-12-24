@@ -334,7 +334,8 @@ fn a_new_bot_is_made_on_the_computer_picked_in_runs_on(cx: &mut TestAppContext) 
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     click(cx, "new-runs-on-menu");
     click(cx, "menu-item-devbox");
     assert!(!devbox.seen_at("GET", "kuvo/bots/templates").is_empty(), "what a bot can be there is devbox's to say");
@@ -370,7 +371,8 @@ fn a_new_bots_effort_goes_to_the_computer_its_made_on(cx: &mut TestAppContext) {
     devbox.catalog_bots(vec![StandIn::catalog_bot()]);
     let (_workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     assert!(!shown(cx, "new-suggestions"));
     let pick = |cx: &mut VisualTestContext, provider: &str, model: &str, effort: &str| {
         click(cx, "new-model-menu");
@@ -412,7 +414,8 @@ fn switching_computers_keeps_new_bot_in_place_while_models_arrive(cx: &mut TestA
     }));
     let (workspace, cx) = open(cx, stand_in);
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Bots).unwrap().read(cx).page().unwrap().clone());
     click(cx, "new-name-field");
     cx.simulate_input("Watcher");

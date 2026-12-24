@@ -1,0 +1,552 @@
+//! The Bots list: what's pinned as faces on top, then every other bot and group chat in one order
+//! that work never changes. Every bot, here or on another of your computers, and every group chat is
+//! one [`Entry`], drawn as a row, a pinned face, or a face in the narrow sidebar.
+
+use kuvo_ui::row::{NARROW_FACE, PINNED_FACE, PinnedFace, narrow_face, pinned_faces};
+use kuvo_ui::{IconName, LoadingRows, RowShape};
+
+use super::*;
+use crate::groups::avatars::{self, Place};
+
+/// What a row shows as its face.
+enum Face {
+    Bot(Look),
+    /// A bot whose computer hasn't said how it looks.
+    Unknown,
+    Chat(Vec<Place>),
+}
+
+/// How a row's second line stands out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    /// As its mark says.
+    Said,
+    /// As last received, while its computer can't be heard.
+    Kept,
+    /// Waking up, with a dot before it.
+    Waking,
+}
+
+/// A bot or a group chat of the list.
+pub(super) struct Entry {
+    /// What picking it selects ("bot:…", "elsewhere:…", "group:…", "group_chat:…").
+    pub(super) key: String,
+    pub(super) id: String,
+    selector: String,
+    pub(super) name: String,
+    /// The computer a bot lives on, where there's more than one.
+    computer: Option<String>,
+    /// When a group chat last spoke.
+    when: String,
+    /// What it says under its name.
+    words: String,
+    tone: Tone,
+    mark: Option<SidebarMark>,
+    face: Face,
+    pub(super) target: Option<MoveTarget>,
+    pub(super) source: Option<RemoteSource>,
+    /// Its settings open from its menu.
+    pub(super) has_settings: bool,
+    /// A change made for it that its computer hasn't taken, or declined, while that's offline.
+    change: Option<String>,
+    selected: bool,
+    chat: bool,
+}
+
+impl Entry {
+    fn quiet(&self) -> bool {
+        self.mark.as_ref().is_some_and(SidebarMark::is_offline)
+    }
+
+    pub(super) fn is_chat(&self) -> bool {
+        self.chat
+    }
+
+    pub(super) fn look(&self) -> Option<&Look> {
+        match &self.face {
+            Face::Bot(look) => Some(look),
+            _ => None,
+        }
+    }
+
+    /// Its name, with its computer.
+    fn title(&self) -> String {
+        match &self.computer {
+            Some(computer) => format!("{} · {computer}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// Its state and what it says, for a face that shows neither.
+    fn more(&self) -> String {
+        if let Some(change) = &self.change {
+            return change.clone();
+        }
+        match &self.mark {
+            Some(mark) if self.words.is_empty() => mark.words().to_owned(),
+            Some(mark) if !self.words.starts_with(mark.words()) => format!("{}. {}", mark.words(), self.words),
+            _ => self.words.clone(),
+        }
+    }
+
+    /// All of it, for a screen reader.
+    fn said(&self) -> String {
+        [self.title(), self.when.clone(), self.more()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// The list, as it's drawn now.
+pub(super) struct Listing {
+    pub(super) pinned: Vec<Pinned>,
+    rest: Vec<Entry>,
+}
+
+pub(super) enum Pinned {
+    Entry(Entry),
+    /// Pinned, and in none of the lists read here: its place is kept, and it can be moved and unpinned.
+    Coming(Coming),
+}
+
+impl Pinned {
+    pub(super) fn id(&self) -> &str {
+        match self {
+            Self::Entry(entry) => &entry.id,
+            Self::Coming(coming) => &coming.id,
+        }
+    }
+}
+
+pub(super) struct Coming {
+    pub(super) id: String,
+    why: Why,
+}
+
+/// Why a pinned one isn't in any list here.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    Loading,
+    /// No computer heard from has it.
+    NotFound,
+    /// An older group chat is listed only on its own computer, and here they can be unread.
+    ItsComputerOnly,
+    GroupsUnread,
+}
+
+impl Coming {
+    fn title(&self) -> &'static str {
+        if self.id.starts_with("bot_") { "A pinned bot" } else { "A pinned group chat" }
+    }
+
+    fn more(&self) -> &'static str {
+        match self.why {
+            Why::Loading => "Loading…",
+            Why::NotFound => "Kuvo can’t find it on the computers it has heard from. It may be on one that hasn’t been online yet.",
+            Why::ItsComputerOnly => "It’s an older group chat, which opens only on its own computer.",
+            Why::GroupsUnread => "Kuvo couldn’t read your older group chats. It shows here once it can.",
+        }
+    }
+
+    fn tip(&self) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+        let (title, more) = (self.title(), self.more());
+        move |_, cx| Tooltip::new(title).detail(more).build(cx)
+    }
+
+    fn said(&self) -> String {
+        format!("{}, {}", self.title(), self.more())
+    }
+}
+
+/// A second main bot is named "Chief (Mac mini)", as agents tell the two apart by name; beside its
+/// computer's name the row doesn't say it twice.
+fn without_computer(name: &str, computer: Option<&str>) -> String {
+    computer.and_then(|computer| name.strip_suffix(&format!(" ({computer})"))).unwrap_or(name).to_owned()
+}
+
+impl AreaView {
+    /// The list as the box says it, with the pins as they're being changed here.
+    pub(super) fn listing(&self, cx: &App) -> Option<Listing> {
+        let bots = ready(&self.bots)?;
+        let mut entries = self.entries(bots, cx);
+        let pinned = self.pin_order().iter().filter_map(|id| {
+            if let Some(at) = entries.iter().position(|entry| &entry.id == id) {
+                return Some(Pinned::Entry(entries.remove(at)));
+            }
+            // (The box leaves out what it knows is gone. Any other takes one of the places, so it's
+            // always shown.)
+            let why = match id.split_once('_')?.0 {
+                "bot" if !bots.pending_computers.is_empty() => Why::Loading,
+                "grp" if bots.groups_failed.is_some() => Why::GroupsUnread,
+                "grp" => Why::ItsComputerOnly,
+                "group" if self.led_chats_loading(cx) => Why::Loading,
+                _ => Why::NotFound,
+            };
+            Some(Pinned::Coming(Coming { id: id.clone(), why }))
+        }).collect();
+        Some(Listing { pinned, rest: entries })
+    }
+
+    /// Every row by its key, as they're drawn from the top.
+    pub fn listed_keys(&self, cx: &App) -> Vec<String> {
+        let Some(listing) = self.listing(cx) else { return Vec::new() };
+        let pinned = listing.pinned.into_iter().filter_map(|pinned| match pinned {
+            Pinned::Entry(entry) => Some(entry.key),
+            Pinned::Coming(_) => None,
+        });
+        pinned.chain(listing.rest.into_iter().map(|entry| entry.key)).collect()
+    }
+
+    /// The bots and group chats in the order they're listed in, before any is pinned.
+    fn entries(&self, bots: &Bots, cx: &App) -> Vec<Entry> {
+        let several = !bots.elsewhere.is_empty() || !bots.pending_computers.is_empty();
+        let mut entries: Vec<Entry> = bots.chief_first().map(|bot| self.bot_here(bot, several)).collect();
+        let there = bots.elsewhere_chief_first().filter(|there| !bots.bots.iter().any(|bot| bot.id == there.id));
+        entries.extend(there.map(|there| self.bot_there(there)));
+        let place = |id: &str| bots.order.iter().position(|each| each == id).unwrap_or(usize::MAX);
+        entries.sort_by_key(|entry| place(&entry.id));
+        let led = self.led_group_chats(cx);
+        entries.extend(led.iter().map(|chat| self.led_chat(chat, bots)));
+        entries.extend(bots.groups.iter().map(|group| self.group(group, bots)));
+        entries
+    }
+
+    fn bot_here(&self, bot: &Bot, several: bool) -> Entry {
+        let fresh = self.has_fresh_bots();
+        let key = format!("bot:{}", bot.id);
+        let mark = SidebarMark::of(bot, fresh);
+        let line = said_line(bot.line.as_ref(), bot.row(), fresh, self.now());
+        let reply = bot.last_reply.clone().filter(|_| fresh);
+        let waking = fresh && reply.is_none() && line.as_ref().is_some_and(|line| line.waking);
+        // While the box can't be heard (restarting, reconnecting): what it last said, faint, never
+        // swapped for its job and back.
+        let words = reply.or_else(|| line.map(|line| line.words)).unwrap_or_else(|| bot.job.clone());
+        let computer = bot.machine.clone().or_else(|| several.then(|| self.this_box.to_string()));
+        Entry {
+            selected: self.is_selected(&key), key,
+            id: bot.id.clone(), selector: format!("bot-{}", bot.id),
+            name: without_computer(&bot.name, computer.as_deref()), computer,
+            when: String::new(), words,
+            tone: if waking { Tone::Waking } else if fresh { Tone::Said } else { Tone::Kept },
+            mark, face: Face::Bot(bot.look.clone()),
+            // (One whose making never finished only goes: it doesn't move.)
+            target: (!bot.unfinished).then(|| MoveTarget::new(MoveKind::Bot, &bot.id)),
+            source: None, has_settings: true, change: None, chat: false,
+        }
+    }
+
+    /// A bot on another of your computers, as the box says its computer last told it.
+    fn bot_there(&self, listed: &Elsewhere) -> Entry {
+        let there = There::of(listed);
+        let key = format!("elsewhere:{}", there.id);
+        let status = self.sandbox_bots.get(&listed.id);
+        let mark = SidebarMark::elsewhere(listed).filter(|_| status.is_none());
+        let offline = mark.as_ref().filter(|_| listed.away && !there.waiting && !there.refused);
+        let reply = listed.last_reply.clone().filter(|_| self.has_fresh_bots() && status.is_none());
+        let away = self.away_words(listed).filter(|words| !words.is_empty() && !there.waiting && !there.refused);
+        let words = if let Some(offline) = offline {
+            // ("Offline · seen 9h".)
+            [offline.words().to_owned(), away.unwrap_or_default()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
+        } else if let Some(status) = status {
+            status.words.clone()
+        } else if let Some(reply) = reply {
+            reply
+        } else if let Some(updating) = away {
+            updating
+        } else {
+            let line = said_line(listed.line.as_ref(), listed.row(), self.has_fresh_bots(), self.now()).map(|line| line.words).unwrap_or_default();
+            // (The box names the computer in some, which the row does itself: with nothing else to
+            // say, its job, as a bot's here.)
+            if line == format!("On {}", there.computer) {
+                there.job.clone()
+            } else {
+                line.strip_suffix(&format!(" · {}", there.computer)).map(str::to_owned).unwrap_or(line)
+            }
+        };
+        let change = if self.elsewhere_state(listed) != State::Offline {
+            None
+        } else if there.waiting {
+            Some(format!("Waiting for {}", there.computer))
+        } else {
+            there.refused.then(|| format!("Change declined on {}", there.computer))
+        };
+        let source = RemoteSource::of(listed).filter(|_| !there.unfinished);
+        Entry {
+            selected: self.is_selected(&key), key,
+            selector: format!("elsewhere-{}", there.id),
+            name: without_computer(&there.name, Some(&there.computer)), computer: Some(there.computer),
+            when: String::new(), words, tone: Tone::Said, mark,
+            face: there.look.map_or(Face::Unknown, Face::Bot),
+            target: source.is_some().then(|| MoveTarget::new(MoveKind::Bot, &there.id)),
+            source, has_settings: there.listed, change, chat: false,
+            id: there.id,
+        }
+    }
+
+    fn led_chat(&self, chat: &kuvo_box::group_chats::GroupChatSummary, bots: &Bots) -> Entry {
+        let key = group_chats::key(&chat.group_chat);
+        let id = chat.group_chat.id.clone();
+        self.chat_entry(id, key, chat.name.clone(), chat.time_words.clone(), chat.activity.clone(), chat.mark(), avatars::participants(chat, bots))
+    }
+
+    fn group(&self, group: &Group, bots: &Bots) -> Entry {
+        let last = group.last.as_ref();
+        let when = last.and_then(|last| last.time_short.clone()).unwrap_or_default();
+        // (Nothing said yet: what it's for.)
+        let words = last.and_then(|last| last.line.clone()).or_else(|| group.purpose.clone()).unwrap_or_default();
+        let mut entry = self.chat_entry(group.id.clone(), format!("group:{}", group.id), group.name.clone(), when, words, group.mark(), avatars::places(&group.members, bots));
+        entry.selected |= self.is_selected(&format!("edit-group:{}", group.id));
+        entry.target = Some(MoveTarget::new(MoveKind::Group, &group.id));
+        entry.has_settings = true;
+        entry
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn chat_entry(&self, id: String, key: String, name: String, when: String, words: String, mark: Option<bot_words::Mark>, places: Vec<Place>) -> Entry {
+        let fresh = self.has_fresh_bots();
+        Entry {
+            selected: self.is_selected(&key), key, selector: format!("group-{id}"), id, name, computer: None, when, words,
+            tone: if fresh { Tone::Said } else { Tone::Kept },
+            mark: SidebarMark::chat(mark, fresh), face: Face::Chat(places),
+            target: None, source: None, has_settings: false, change: None, chat: true,
+        }
+    }
+
+    fn led_group_chats(&self, cx: &App) -> Vec<kuvo_box::group_chats::GroupChatSummary> {
+        self.led_view(cx).and_then(|chats| chats.list.as_ref()).map(|list| list.group_chats.clone()).unwrap_or_default()
+    }
+
+    fn led_view<'a>(&'a self, cx: &'a App) -> Option<&'a GroupChats> {
+        self.group_chats.as_ref().filter(|_| self.client.advertises(kuvo_box::group_chats::FEATURE)).map(|view| view.read(cx))
+    }
+
+    /// Whether a computer's group chats are being read now.
+    fn led_chats_loading(&self, cx: &App) -> bool {
+        use kuvo_box::group_chats::Freshness;
+        self.led_view(cx).is_some_and(|chats| match &chats.list {
+            Some(list) => list.computers.iter().any(|computer| computer.freshness == Freshness::Checking),
+            None => chats.problem.is_none(),
+        })
+    }
+
+    // MARK: Drawing
+
+    fn draw_face(&self, entry: &Entry, size: Pixels, still: bool, cx: &App) -> AnyElement {
+        let c = &cx.theme().colors;
+        match &entry.face {
+            Face::Bot(look) if still => crate::bot_face::still_bot_face(&entry.id, look, size),
+            Face::Bot(look) => bot_face(&entry.id, look, size),
+            Face::Unknown => kuvo_ui::AvatarFrame::blank(size).into_any_element(),
+            Face::Chat(places) => {
+                let behind = if entry.selected { c.sidebar.blend(c.selected) } else { c.sidebar };
+                avatars::pair(&entry.id, places.clone(), size, behind, cx)
+            }
+        }
+    }
+
+    /// What `entry`'s row does: its press, its menu, its drag, and its bot stirring under the pointer.
+    fn alive(&self, entry: &Entry, row: gpui::Stateful<gpui::Div>, focus: gpui::FocusHandle, pinned: bool, cx: &mut Context<Self>) -> AnyElement {
+        let row = row.on_click(self.row_click(entry.key.clone(), cx));
+        let row = self.draggable(entry, row, pinned, cx);
+        let row = if entry.chat { row } else { crate::bot_face::wakes(row, &entry.id, Some(focus)) };
+        self.with_menu(entry, row, pinned, cx)
+    }
+
+    fn row(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let focus = crate::bot_face::focus_of(&entry.key, cx);
+        let behind = entry.selected.then(|| c.sidebar.blend(c.selected));
+        let on = behind.unwrap_or(c.sidebar);
+        let moving = entry.target.as_ref().and_then(|target| self.moves.as_ref()?.read(cx).row_status(target, cx));
+        let face = self.draw_face(entry, px(BOT_FACE), moving.is_some(), cx);
+        let avatar = crate::bot_face::sidebar_avatar(&entry.id, &entry.name, face, entry.mark.as_ref());
+        let trailing = entry.mark.as_ref().map(|mark| {
+            let mark_selector = format!("{}-{}", entry.selector, mark.slug());
+            div().debug_selector(move || mark_selector).child(mark.trailing(&entry.id, &c, behind, cx)).into_any_element()
+        });
+        let detail = moving.unwrap_or_else(|| {
+            // (What it says, for tests: "bot-line-bot_mira-2 at work".)
+            let said = format!("{}-line-{}-{}", if entry.chat { "group" } else { "bot" }, entry.id, entry.words);
+            let (color, least) = match (&entry.mark, entry.tone) {
+                (_, Tone::Kept) => (c.text_faint, APCA_FAINT),
+                (Some(mark), Tone::Said) => (mark.detail_color(&c), APCA_MUTED),
+                _ => (c.text_muted, APCA_MUTED),
+            };
+            let words = div().debug_selector(move || said).min_w_0().truncate().text_role(TextRole::RowDetail)
+                .text_color(ensure_minimum_contrast(color, on, least)).child(entry.words.clone());
+            if entry.tone != Tone::Waking {
+                return words.into_any_element();
+            }
+            let dot = ensure_minimum_contrast(c.accent, on, APCA_MARK);
+            div().flex().items_center().gap(space::S1).child(kuvo_ui::StatusDot::new(dot).size(kuvo_ui::DotSize::XSmall)).child(words).into_any_element()
+        });
+        let beside = match &entry.computer {
+            Some(computer) => (format!("bot-computer-{}-{computer}", entry.id), computer.as_str()),
+            None => (format!("{}-when-{}", entry.selector, entry.when), entry.when.as_str()),
+        };
+        let lines = bot_lines(entry.name.clone(), Some(beside), detail, trailing, entry.selected, cx);
+        let row = bot_row(entry.selector.clone(), avatar, lines, entry.selected, &focus, entry.said(), cx);
+        self.alive(entry, row, focus, false, cx)
+    }
+
+    fn pinned_face(&self, entry: &Entry, twin: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let focus = crate::bot_face::focus_of(&entry.key, cx);
+        let behind = entry.selected.then(|| c.sidebar.blend(c.selected));
+        let still = self.is_moving(entry, cx);
+        let cell = PinnedFace {
+            selector: format!("pin-{}", entry.id),
+            face: self.draw_face(entry, PINNED_FACE, still, cx),
+            mark: self.corner(entry, behind, cx),
+            name: entry.name.clone(),
+            beside: entry.computer.clone().filter(|_| twin),
+            selected: entry.selected,
+            quiet: entry.quiet(),
+            said: entry.said(),
+        }.draw(&focus, cx);
+        let cell = self.pin_keys(&entry.id, cell, cx).tooltip(self.tip(entry, cx));
+        self.alive(entry, cell, focus, true, cx)
+    }
+
+    fn narrow(&self, entry: &Entry, pinned: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let focus = crate::bot_face::focus_of(&entry.key, cx);
+        let selected = match &self.sidebar_mode {
+            SidebarMode::SessionAvatars(owner) => owner.as_deref() == Some(&entry.id),
+            _ => entry.selected,
+        };
+        let behind = selected.then(|| c.sidebar.blend(c.selected));
+        let face = self.draw_face(entry, NARROW_FACE, self.is_moving(entry, cx), cx);
+        let (on, over) = (format!("bot-avatar-face-{}", entry.key), format!("bot-avatar-{}-selected", entry.key));
+        let face = div().debug_selector(move || on).child(face);
+        let face = div().when(selected, |d| d.debug_selector(move || over)).child(face).into_any_element();
+        let mark = self.corner(entry, behind, cx);
+        let face = narrow_face(format!("bot-avatar-{}", entry.key), face, mark, selected, &focus, entry.said(), cx).tooltip(self.tip(entry, cx));
+        self.alive(entry, face, focus, pinned, cx)
+    }
+
+    fn corner(&self, entry: &Entry, behind: Option<Hsla>, cx: &App) -> Option<AnyElement> {
+        let selector = |mark: &SidebarMark| format!("{}-{}", entry.selector, mark.slug());
+        entry.mark.as_ref().map(|mark| {
+            let on = selector(mark);
+            div().debug_selector(move || on).child(mark.corner(behind, &cx.theme().colors, cx)).into_any_element()
+        })
+    }
+
+    fn move_words(&self, entry: &Entry, cx: &App) -> Option<String> {
+        self.moves.as_ref()?.read(cx).row_status_words(entry.target.as_ref()?).map(str::to_owned)
+    }
+
+    fn is_moving(&self, entry: &Entry, cx: &App) -> bool {
+        self.move_words(entry, cx).is_some()
+    }
+
+    /// Everything its row says, for a face: its name and computer, then its state and last message.
+    fn tip(&self, entry: &Entry, cx: &App) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+        let (title, more) = (entry.title(), self.move_words(entry, cx).unwrap_or_else(|| entry.more()));
+        move |_, cx| Tooltip::new(title.clone()).detail(more.clone()).build(cx)
+    }
+
+    /// Search and +, over the list.
+    fn list_buttons(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let search = Button::icon_only("bots-search", IconName::Search, "Search bots and sessions").outlined().pill().size(ButtonSize::Row).tooltip("Search bots and sessions")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Go::SearchBotsAndSessions)));
+        let add = crate::new_menu::button(&self.client, self.has_fresh_bots());
+        div().flex().flex_none().items_center().justify_end().gap(space::S1_5)
+            .map(|d| if narrow { d.flex_col().pb(space::S1) } else { d.h(px(36.)).pr(space::S1).mb(space::S1) })
+            .child(div().debug_selector(|| "bots-search".into()).child(search))
+            .child(add)
+            .into_any_element()
+    }
+
+    pub(super) fn narrow_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = vec![self.list_buttons(true, cx)];
+        rows.extend(self.narrow_problem(cx));
+        let Some(listing) = self.listing(cx) else { return rows };
+        for pinned in &listing.pinned {
+            rows.push(match pinned {
+                Pinned::Entry(entry) => self.narrow(entry, true, cx),
+                Pinned::Coming(coming) => {
+                    let focus = crate::bot_face::focus_of(&coming.id, cx);
+                    let face = kuvo_ui::AvatarFrame::blank(NARROW_FACE).into_any_element();
+                    let face = narrow_face(format!("pin-coming-{}", coming.id), face, None, false, &focus, coming.said(), cx).tooltip(coming.tip());
+                    self.unlisted(&coming.id, face, cx)
+                }
+            });
+        }
+        if !listing.pinned.is_empty() && !listing.rest.is_empty() {
+            rows.push(div().flex_none().w(px(28.)).h(px(1.)).my(space::S1).bg(cx.theme().colors.border).into_any_element());
+        }
+        rows.extend(listing.rest.iter().map(|entry| self.narrow(entry, false, cx)));
+        rows
+    }
+
+    pub(super) fn list_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = vec![self.list_buttons(false, cx)];
+        let bots = match &self.bots {
+            Reading::NotYet => {
+                rows.push(loading("bots-loading", "Loading bots…"));
+                rows.push(LoadingRows::new("bots-loading-rows", "Loading bots", RowShape::new(px(BOT_FACE))).count(4).into_any_element());
+                return rows;
+            }
+            Reading::Failed(why) => {
+                rows.push(self.failed_list("bots-failed", "Bots couldn’t be read", why, cx));
+                return rows;
+            }
+            Reading::Ready(bots) => bots,
+        };
+        let Some(listing) = self.listing(cx) else { return rows };
+        rows.extend(self.pins_failed(cx));
+        rows.extend(self.pins(&listing, cx));
+        let none = bots.bots.is_empty() && bots.elsewhere.is_empty() && bots.pending_computers.is_empty();
+        if none {
+            // (Another computer that was never heard can have some.)
+            rows.push(Empty::new("bots-none", "No bots here yet.").dense().into_any_element());
+        }
+        let (bot_rows, chat_rows): (Vec<_>, Vec<_>) = listing.rest.iter().partition(|entry| !entry.chat);
+        let mut list: Vec<AnyElement> = bot_rows.into_iter().map(|entry| self.row(entry, cx)).collect();
+        if !bots.pending_computers.is_empty() {
+            let names = bots.pending_computers.iter().map(|computer| computer.name.as_str()).collect::<Vec<_>>().join(", ");
+            list.push(div().px(space::S2).py(space::S1).child(LoadingLabel::new("bots-pending", format!("Loading bots from {names}…")).compact()).into_any_element());
+        }
+        list.extend(chat_rows.into_iter().map(|entry| self.row(entry, cx)));
+        // (How another computer stands is said on its bots' rows and in Settings, not here.)
+        if let Some(chats) = self.led_view(cx) {
+            if let Some(why) = &chats.problem {
+                list.push(self.failed_list("group-chats-error", "Couldn’t refresh group chats", why, cx));
+            } else if chats.list.is_none() {
+                list.push(loading("group-chats-loading", "Loading group chats…"));
+            }
+        }
+        if bots.groups.is_empty() && let Some(why) = &bots.groups_failed {
+            list.push(self.failed_list("groups-failed", "Group chats couldn’t be read", why, cx));
+        }
+        rows.push(self.unpins(div().id("bots-rest").debug_selector(|| "bots-rest".into()).children(list), cx));
+        rows
+    }
+
+    fn pins(&self, listing: &Listing, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let place = self.pin_slot(listing, cx);
+        if listing.pinned.is_empty() && place.is_none() {
+            return None;
+        }
+        let names: Vec<&str> = listing.pinned.iter().filter_map(|pinned| match pinned {
+            Pinned::Entry(entry) => Some(entry.name.as_str()),
+            Pinned::Coming(_) => None,
+        }).collect();
+        let mut cells = Vec::new();
+        for pinned in &listing.pinned {
+            cells.push(match pinned {
+                Pinned::Entry(entry) => self.pinned_face(entry, names.iter().filter(|name| **name == entry.name).count() > 1, cx),
+                Pinned::Coming(coming) => {
+                    let focus = crate::bot_face::focus_of(&coming.id, cx);
+                    let cell = PinnedFace {
+                        selector: format!("pin-coming-{}", coming.id),
+                        face: kuvo_ui::AvatarFrame::blank(PINNED_FACE).into_any_element(),
+                        mark: None, name: String::new(), beside: None, selected: false, quiet: true, said: coming.said(),
+                    }.draw(&focus, cx).tooltip(coming.tip());
+                    self.unlisted(&coming.id, cell, cx)
+                }
+            });
+        }
+        Some(pinned_faces().debug_selector(|| "pins".into()).children(cells).children(place).into_any_element())
+    }
+}

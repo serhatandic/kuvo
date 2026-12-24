@@ -135,13 +135,19 @@ impl GroupChats {
                 view::session_faces(row, &self.0.reader);
             }
         }
-        group_chats.sort_by_key(|r| {
-            (
-                r.state == GroupChatState::Resting && !r.unread,
-                std::cmp::Reverse(r.activity_at.as_u64()),
-                r.group_chat.id.clone(),
-            )
-        });
+        // (Clients draw them in this order, which nothing said in one changes. Another computer pages
+        // through the resting ones by when they last spoke.)
+        if merged {
+            group_chats.sort_by_cached_key(|r| (r.name.to_lowercase(), r.group_chat.id.clone()));
+        } else {
+            group_chats.sort_by_key(|r| {
+                (
+                    r.state == GroupChatState::Resting && !r.unread,
+                    std::cmp::Reverse(r.activity_at.as_u64()),
+                    r.group_chat.id.clone(),
+                )
+            });
+        }
         GroupChatList {
             computers,
             group_chats,

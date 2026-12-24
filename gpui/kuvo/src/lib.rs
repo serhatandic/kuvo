@@ -48,6 +48,7 @@ mod live;
 pub mod library;
 pub mod marketplace;
 mod new_folder;
+pub mod new_menu;
 pub mod notifications;
 pub mod overlay;
 pub mod panel;
@@ -114,6 +115,7 @@ pub fn bind_keys(cx: &mut App) {
     workspace::search::bind_keys(cx);
     session_menu::bind_keys(cx);
     area::bind_keys(cx);
+    areas::pins::bind_keys(cx);
     panel::changes::bind_keys(cx);
     terminal::bind_keys(cx);
     app_menu::bind_keys(cx);

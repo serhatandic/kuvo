@@ -81,6 +81,7 @@ fn place(context: &str) -> &'static str {
     else if context.contains("QueueList") { "The item list" }
     else if context.contains("BotNotes") { "A bot’s notes" }
     else if context.contains("ModelPicker") { "Model picker" }
+    else if context.contains("PinnedFace") { "On a pinned face" }
     else if context.contains("Sidebar") || context.contains("QuickSearch") { "Sidebar" }
     else if context.contains("Search") { "Search" }
     else if context.contains("!KuvoTextField") { "Outside text fields" }
@@ -138,7 +139,13 @@ pub fn groups(shortcuts: &[Shortcut], query: &str) -> Vec<KeyGroup> {
                 continue;
             }
             let words = format!("{at} {}", keys.join(" "));
-            let keys = if keys.len() == 1 { Keys::One(keys[0].clone()) } else { Keys::Or(keys.clone()) };
+            // (One key for each of several places: ⌘1 to ⌘9.)
+            let run = keys[0].strip_suffix('1').is_some_and(|held| keys.iter().zip(1..).all(|(key, n)| *key == format!("{held}{n}")));
+            let keys = match keys.as_slice() {
+                [one] => Keys::One(one.clone()),
+                [first, .., last] if run && keys.len() > 2 => Keys::Range(first.clone(), last.clone()),
+                _ => Keys::Or(keys.clone()),
+            };
             folded.push((shown_place, row_title.clone(), keys, words));
         }
         // (Rows that work wherever their group does first; those that need more after. Each

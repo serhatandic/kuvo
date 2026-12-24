@@ -31,7 +31,7 @@
     "question": "Where do I create a bot?",
     "path": [
       "Sidebar",
-      "Bots",
+      "New",
       "New Bot"
     ],
     "platforms": [
@@ -44,7 +44,7 @@
     "question": "How do I create a new bot after filling out its job?",
     "path": [
       "Sidebar",
-      "Bots",
+      "New",
       "New Bot",
       "Create Bot"
     ],
@@ -844,8 +844,8 @@
     "question": "Where do I create a new group chat?",
     "path": [
       "Sidebar",
-      "Bots",
-      "Create Group Chat"
+      "New",
+      "New Group Chat"
     ],
     "platforms": [
       "mac",

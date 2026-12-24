@@ -23,7 +23,7 @@ pub const KIND: &str = "bot";
 /// The title of the line that suggests one.
 const SUGGESTED: &str = "A bot could do this";
 const NOT_HERE: &str = "Bots can't be changed from this computer.";
-const NEW_BOT: &str = "Tell the user so in words: they can make it in New Bot (+ beside Bots)";
+const NEW_BOT: &str = "Tell the user so in words: they can make it in New Bot, under the + in the sidebar";
 const GONE: &str = "It’s deleted already.";
 /// How many bots one card can propose.
 const MOST: usize = 8;
@@ -510,7 +510,7 @@ impl Work {
         };
         match made {
             Ok(made) => said(format!(
-                "Asked the user, on a card in this conversation{}. There's no bot until they choose Create; it then starts on its job by itself. You get their answer as a message, so go on or end your turn. If they see no card, their Kuvo is older: point them to New Bot (+ beside Bots).",
+                "Asked the user, on a card in this conversation{}. There's no bot until they choose Create; it then starts on its job by itself. You get their answer as a message, so go on or end your turn. If they see no card, their Kuvo is older: point them to New Bot, under the + in the sidebar.",
                 if made.replaced { ", in place of the one you proposed before" } else { "" }
             )),
             Err(why) => refused(why),

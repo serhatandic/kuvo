@@ -660,13 +660,18 @@ impl Workspace {
         // Folded with the keyboard in it (its search, its list): the keyboard goes to the main view.
         if !self.sidebar_shown() && (self.search.focus_handle(cx).is_focused(window) || self.list_focus.is_focused(window)) {
             self.walked = None;
-            match self.conversation() {
-                Some(view) if self.area == Area::Sessions => window.focus(&view.focus_handle(cx), cx),
-                None if self.area == Area::Sessions => window.focus(&self.landing.focus_handle(cx), cx),
-                _ => window.focus(&self.focus, cx),
-            }
+            window.focus(&self.main_focus(cx), cx);
         }
         cx.notify();
+    }
+
+    /// The main view's keyboard focus.
+    pub(super) fn main_focus(&self, cx: &App) -> FocusHandle {
+        match self.conversation() {
+            Some(view) if self.area == Area::Sessions => view.focus_handle(cx),
+            None if self.area == Area::Sessions => self.landing.focus_handle(cx),
+            _ => self.focus.clone(),
+        }
     }
 
     /// Settings, on a place there (its key; a section's name alone is the computer shown's).

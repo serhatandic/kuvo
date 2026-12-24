@@ -1935,6 +1935,16 @@ impl StandIn {
         self.state().bots.primary.clone()
     }
 
+    /// Its bots and what's pinned of them, changed as another computer would.
+    pub fn change_bots(&self, change: impl FnOnce(&mut bots::Bots)) {
+        change(&mut self.state().bots);
+    }
+
+    /// The changes to the pins, as they came ("PUT bot_mira -").
+    pub fn pin_changes(&self) -> Vec<String> {
+        self.state().bots.pin_changes.clone()
+    }
+
     /// A bot's job, as it was changed at `at` (ms), by nobody it knows.
     pub fn set_bot_job(&self, bot: &str, details: &str, at: f64) {
         self.bot_changes_job(None, bot, details, at);
@@ -5328,6 +5338,7 @@ impl StandIn {
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.push(kuvo_box::bots::JOB_BASE);
+                features.push(kuvo_box::bots::PINS);
                 features.push(kuvo_box::vault::RUN);
                 features.push(kuvo_box::search::NAMES);
                 features.push(kuvo_box::vault::REQUEST_KEY);

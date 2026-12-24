@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder as _, px, relative,
 };
@@ -406,25 +406,152 @@ impl RenderOnce for NavRow {
 }
 
 /// A bot or a group chat in the sidebar: its face (or its members'), then its [`bot_lines`]. The
-/// one row both have, so a list of them reads as one.
-pub fn bot_row(selector: String, face: AnyElement, lines: Div, selected: bool, cx: &App) -> Stateful<Div> {
+/// one row both have, so a list of them reads as one. `said` is what a screen reader says of it.
+pub fn bot_row(selector: String, face: AnyElement, lines: Div, selected: bool, focus: &FocusHandle, said: String, cx: &App) -> Stateful<Div> {
     let c = &cx.theme().colors;
-    let (hover, fill) = (c.hover, c.selected);
-    div()
-        .id(SharedString::from(selector.clone()))
-        .debug_selector(move || selector)
-        .flex()
-        .items_center()
+    pressed_with_a_face(selector, selected, focus, said, cx)
         .gap(space::S2)
         .px(space::S2)
         .py(space::S2)
         .mb(space::S0_5)
         .rounded(radius::NAV)
+        .active({
+            let pressed = c.pressed;
+            move |row| row.bg(pressed)
+        })
+        .child(face)
+        .child(lines)
+}
+
+/// What a row, a pinned face and a face in the narrow sidebar share: one press area, reached and
+/// pressed with the keyboard too, and named for a screen reader.
+fn pressed_with_a_face(selector: String, selected: bool, focus: &FocusHandle, said: String, cx: &App) -> Stateful<Div> {
+    let c = &cx.theme().colors;
+    let (hover, fill, ring) = (c.hover, c.selected, c.focus_ring);
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .role(gpui::Role::Button)
+        .aria_label(said)
+        .aria_selected(selected)
+        .track_focus(focus)
+        .tab_index(0)
+        .flex()
+        .items_center()
         .cursor_pointer()
         .when(selected, |row| row.bg(fill))
         .hover(move |row| row.bg(if selected { fill } else { hover }))
-        .child(face)
-        .child(lines)
+        .focus_visible(move |row| row.shadow(crate::button::focus_ring(ring)))
+}
+
+/// A pinned face, before its name ([`PinnedFace`]).
+pub const PINNED_FACE: Pixels = px(52.);
+/// A face in the narrow sidebar ([`narrow_face`]).
+pub const NARROW_FACE: Pixels = px(32.);
+const PINNED_HEIGHT: Pixels = px(96.);
+/// The disc a face's mark sits in, cut out of its lower right corner.
+const MARK_DISC: Pixels = px(18.);
+
+/// A face with its mark at the lower right, on a disc of what's behind the face, so it's cut out of
+/// it rather than laid over it.
+fn marked_face(face: AnyElement, mark: Option<AnyElement>, behind: Hsla) -> Div {
+    div().relative().flex_none().child(face).children(mark.map(|mark| {
+        div()
+            .absolute()
+            .right(px(-3.))
+            .bottom(px(-3.))
+            .size(MARK_DISC)
+            .rounded(radius::PILL)
+            .bg(behind)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(mark)
+    }))
+}
+
+/// A bot or a group chat pinned on top of the sidebar: its face with its mark, and its name under
+/// it on up to two lines. Three stand side by side ([`pinned_faces`]), every one the same height.
+pub struct PinnedFace {
+    pub selector: String,
+    /// Drawn at [`PINNED_FACE`].
+    pub face: AnyElement,
+    pub mark: Option<AnyElement>,
+    pub name: String,
+    /// Its computer, where another pinned one has the same name.
+    pub beside: Option<String>,
+    pub selected: bool,
+    /// It can't be heard now: its name steps back.
+    pub quiet: bool,
+    /// What a screen reader says of it.
+    pub said: String,
+}
+
+impl PinnedFace {
+    pub fn draw(self, focus: &FocusHandle, cx: &App) -> Stateful<Div> {
+        let c = &cx.theme().colors;
+        let behind = if self.selected { c.sidebar.blend(c.selected) } else { c.sidebar };
+        let color = |color: Hsla| ensure_minimum_contrast(color, behind, APCA_MUTED);
+        let name = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .text_center()
+            .text_role(TextRole::RowDetail)
+            .child(div().w_full().line_clamp(if self.beside.is_some() { 1 } else { 2 }).text_ellipsis().text_color(if self.quiet { color(c.text_muted) } else { c.text }).child(self.name))
+            .children(self.beside.map(|computer| div().debug_selector({ let said = format!("{}-beside-{computer}", self.selector); move || said }).w_full().truncate().text_size(crate::theme::scaled(px(11.))).text_color(color(c.text_muted)).child(computer)));
+        let pressed = c.pressed;
+        pressed_with_a_face(self.selector, self.selected, focus, self.said, cx)
+            .flex_col()
+            .flex_grow(1.)
+            .min_w_0()
+            .min_h(PINNED_HEIGHT)
+            .gap(space::S1_5)
+            .px(space::S0_5)
+            .pt(px(10.))
+            .pb(space::S2)
+            .rounded(radius::POPOVER)
+            .active(move |cell| cell.bg(pressed))
+            .child(marked_face(self.face, self.mark, behind))
+            .child(name)
+    }
+}
+
+/// The pinned faces, three across however many there are.
+pub fn pinned_faces() -> Div {
+    div().w_full().grid().grid_cols(3).gap(space::S0_5).mb(space::S1_5)
+}
+
+/// Where what's being dragged gets pinned, in a face's place.
+pub fn pin_place(words: impl Into<SharedString>, cx: &App) -> Div {
+    let c = &cx.theme().colors;
+    div()
+        .min_h(PINNED_HEIGHT)
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(space::S1)
+        .rounded(radius::POPOVER)
+        .border_1()
+        .border_dashed()
+        .border_color(c.border_strong)
+        .text_center()
+        .text_role(TextRole::RowDetail)
+        .text_color(c.text_muted)
+        .child(words.into())
+}
+
+/// A bot or a group chat in the narrow sidebar: its face, drawn at [`NARROW_FACE`], and its mark.
+pub fn narrow_face(selector: String, face: AnyElement, mark: Option<AnyElement>, selected: bool, focus: &FocusHandle, said: String, cx: &App) -> Stateful<Div> {
+    let c = &cx.theme().colors;
+    let behind = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
+    pressed_with_a_face(selector, selected, focus, said, cx)
+        .flex_none()
+        .justify_center()
+        .w(px(48.))
+        .h(px(46.))
+        .rounded(radius::POPOVER)
+        .child(marked_face(face, mark, behind))
 }
 
 /// The two lines beside a face. Keep room for both the name and what's beside it (a bot's
