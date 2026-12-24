@@ -128,6 +128,10 @@ const SUBAGENTS: [&str; 9] = ["Explore the codebase", "Run the tests", "Check th
 /// minute ago, while it reads it afresh (`asOf`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sample {
+    /// The month as it was hours ago, while another computer's latest is on its way.
+    ComputersUpdating,
+    /// The month, with these many of the other computers offline.
+    ComputersAway(usize),
     Full,
     Little,
     Nothing,
@@ -215,13 +219,27 @@ pub fn answer(method: &str, route: &str, query: impl Fn(&str) -> Option<String>,
     if sample == Sample::Reading {
         return Some((200, json!({ "data": { "state": "loading", "totals": { "cost": 0, "tokens": 0, "cacheRate": null }, "change": null, "trend": [], "lists": [], "standouts": [] } })));
     }
+    if sample == Sample::ComputersUpdating {
+        let (status, mut value) = answer(method, route, query, now, Sample::Full)?;
+        value["data"]["updatingComputers"] = json!([{ "id": "key_devbox", "name": "devbox", "at": now - 4. * 3_600_000. }]);
+        return Some((status, value));
+    }
+    if let Sample::ComputersAway(away) = sample {
+        let (status, mut value) = answer(method, route, query, now, Sample::Full)?;
+        value["data"]["computerNotes"] = json!([match away {
+            1 => "devbox is offline · its usage is from 09:41, updated once it’s back",
+            2 => "devbox and Build Mini are offline · their usage is from 09:41 and Dec 3, updated once they’re back",
+            _ => "3 computers are offline · their oldest usage is from Dec 3, updated once they’re back",
+        }]);
+        return Some((status, value));
+    }
     if sample == Sample::Kept {
         let (status, mut value) = answer(method, route, query, now, Sample::Full)?;
         value["data"]["asOf"] = json!(now - 60_000.);
         return Some((status, value));
     }
     let days = query("period").and_then(|days| days.parse::<usize>().ok()).unwrap_or(30);
-    let sessions = match sample { Sample::Full => FULL, Sample::Little => LITTLE, Sample::Nothing | Sample::Failing | Sample::Reading | Sample::Kept => &[] };
+    let sessions = match sample { Sample::Full => FULL, Sample::Little => LITTLE, Sample::Nothing | Sample::Failing | Sample::Reading | Sample::Kept | Sample::ComputersUpdating | Sample::ComputersAway(_) => &[] };
     // (A week is the month's last seven days; a quarter, this month's work and two more like it.)
     let (scale, first) = match days { 7 => (1., 23), 90 => (2.75, 0), _ => (1., 0) };
     let narrowed = |name: &str| query(name).filter(|value| !value.is_empty());

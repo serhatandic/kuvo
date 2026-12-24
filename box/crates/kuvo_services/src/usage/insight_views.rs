@@ -123,6 +123,7 @@ impl Service {
     }
 
     pub(super) fn view(&self, params: BTreeMap<String, String>, view: View) -> Result<Value> {
+        self.looked(kuvo_store::now_ms());
         let params = self.account_slots(params);
         let now = super::super::limits::now() as i64;
         let period = params

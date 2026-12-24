@@ -23,6 +23,8 @@ use std::{
 pub(super) mod lineage;
 #[path = "insight_peers.rs"]
 mod peers;
+#[path = "insight_notes.rs"]
+mod notes;
 #[path = "insight_rail.rs"]
 mod rail;
 #[path = "insight_summary.rs"]
@@ -205,6 +207,10 @@ pub struct Service {
     peer_observations: Arc<Mutex<BTreeMap<String, (Value, Value)>>>,
     // When all of a computer's usage was last here, by this one's clock.
     peer_whole: Arc<Mutex<BTreeMap<String, i64>>>,
+    // When somebody last looked at usage here, which is when others are asked for theirs.
+    looks: tokio::sync::watch::Sender<Looks>,
+    // Since when a computer's usage is awaited by who looks. Gone once all of it came.
+    awaited: Arc<Mutex<BTreeMap<String, i64>>>,
     prices: Arc<Mutex<Option<PriceBook>>>,
     history: Option<HistoryContext>,
     directory: Option<kuvo_peers::setup_lists::Reader>,
@@ -223,6 +229,12 @@ pub struct Service {
     summary_persist: Arc<Mutex<()>>,
     cursor_reader: Option<super::standalone::Readers>,
     cursor_busy: Arc<tokio::sync::Mutex<()>>,
+}
+/// When somebody last looked (ms): at what was used, and at the accounts' hours (`kuvo/usage`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Looks {
+    pub insights: i64,
+    pub history: i64,
 }
 #[derive(Clone)]
 struct HistoryContext {
@@ -255,6 +267,8 @@ impl Service {
             account_scans: Arc::default(),
             peer_observations: Arc::default(),
             peer_whole: Arc::default(),
+            looks: tokio::sync::watch::channel(Looks::default()).0,
+            awaited: Arc::default(),
             prices: Arc::default(),
             history: None,
             directory: None,
@@ -569,6 +583,7 @@ impl Service {
 
     fn history_view(&self, params: BTreeMap<String, String>) -> Result<Value> {
         let now = kuvo_store::now_ms();
+        self.looks.send_modify(|looks| looks.history = now);
         let zone = params
             .get("zone")
             .and_then(|zone| TimeZone::get(zone).ok())

@@ -278,6 +278,8 @@ pub struct Scope {
     pub connected: BTreeSet<String>,
     /// Those in reach whose version doesn't send its usage.
     pub unsupported: BTreeSet<String>,
+    /// Those that send it only when asked, and so say nothing new until then.
+    pub on_demand: BTreeSet<String>,
 }
 impl Scope {
     pub fn eligible(&self) -> BTreeSet<String> {

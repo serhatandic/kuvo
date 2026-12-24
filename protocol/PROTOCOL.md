@@ -2041,8 +2041,14 @@ What a client must know that the routes don't say.
   numbers already counted here; `pendingComputers` names the parts still awaited. `settling` says newer
   numbers of this computer's own are being counted, and `madeAt` when the ones given were, if that
   count was whole. `behindComputers` names others whose latest may be
-  missing: `away` (out of reach), `older` (its version doesn't send usage) or silent for an hour, with `at`, when all of theirs last came, where
-  known. `unpriced` and `partial` on totals and rows count calls with no known price, and calls whose
+  missing: `away` (out of reach), `older` (its version doesn't send usage) or silent, with `at`, when all of theirs last came, where
+  known, and `computerNotes` says the same in words, a line each, for the page to show. Between two boxes with
+  `line.usage-on-demand` usage isn't sent unasked: looking at Insights (this route, `plan_limits` with what was used)
+  asks the others, every 15 seconds while it's looked at, and otherwise each is asked once a day.
+  `updatingComputers` (`id`, `name`, `at`) are those whose latest is on its way: ask again shortly,
+  and show the numbers as being updated. After 30 seconds without an answer they're in `behindComputers`. A `pull`
+  for the accounts' hours too (`GET …/kuvo/usage`) has `usage`: `{digest, fallbackRevision}` of the
+  copy kept. Other boxes are sent each change, and heartbeats, as before. `unpriced` and `partial` on totals and rows count calls with no known price, and calls whose
   agent doesn't give all their tokens. Peers sync
   usage records (`insights` mail), and each computer prices them with its own catalog. A `pull` with
   `packed: true` may be answered by a page whose `packed` replaces `records`: the same list, zlib

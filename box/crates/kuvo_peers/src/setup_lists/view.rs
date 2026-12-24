@@ -5,6 +5,9 @@ use super::*;
 pub const BOT_DELETE_CHECK: &str = "bots.held.check";
 /// This computer requests history when a probe's fallback price flags differ.
 pub const USAGE_FALLBACK_REVISION: &str = "line.usage-fallback-revision";
+/// Answers for its usage when asked, and asks for others' when somebody looks at it: between two that
+/// say so, none is sent unasked.
+pub const USAGE_ON_DEMAND: &str = "line.usage-on-demand";
 
 /// What a computer says it reads of the setup's values: the analytics switch, and your
 /// instructions for every session.
@@ -670,6 +673,7 @@ impl View {
         features.push(ACTIVITY_REVISIONS);
         features.push(crate::copy_delta::FEATURE);
         features.push(USAGE_FALLBACK_REVISION);
+        features.push(USAGE_ON_DEMAND);
         features.push(lists::accounts::FEATURE);
         features.push(lists::asked::FEATURE);
         features.push(crate::outbox::LETTER_PARTS);

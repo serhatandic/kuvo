@@ -1982,6 +1982,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "insights-empty", width: 1280., height: 960., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: None },
     // Before the box's first figures: the title and one quiet line.
     Screen { slug: "insights-loading", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-computers-updating", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-computer-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-computers-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-computers-away-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-grid", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-list", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-bot", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -8263,6 +8267,10 @@ fn main() -> anyhow::Result<()> {
             },
             // (The box still reading its first figures.)
             "insights-loading" => stand_in.set_insights(kuvo::stand_in::insights::Sample::Reading),
+            // (Another computer's latest on its way, and those that are offline.)
+            "insights-computers-updating" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersUpdating),
+            "insights-computer-away" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersAway(1)),
+            "insights-computers-away" | "insights-computers-away-narrow" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersAway(2)),
             "bot-chat-computer-away" | "bot-chat-computer-updating" | "bot-chat-computer-back" => {
                 stand_in.share_setup_lists();
                 stand_in.move_bot("bot_release", "devbox");
