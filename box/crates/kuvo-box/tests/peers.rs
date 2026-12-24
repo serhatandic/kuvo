@@ -1091,7 +1091,8 @@ async fn menu_bar_shows_peer_projects_and_bots_and_accepts_older_announcements()
             ]
         }));
         let (_resident, record) = start(&a).await;
-        let _relay = run_relay(listener);
+        let on_relay = Destinations::default();
+        let _relay = run_relay_with(listener, on_relay.clone());
         let b_process = start_peer_projection_with(&b, &url, &[1, 3]).await;
         let mut local = kuvo_peers::lists::Local::load(&b.join("run"));
         local.bots = Some(serde_json::from_value(json!({
@@ -1102,6 +1103,10 @@ async fn menu_bar_shows_peer_projects_and_bots_and_accepts_older_announcements()
         Arc::make_mut(active).facts.title = Some("Active session".into());
         b_process.local(local.clone()).await;
         let older = connecting_client(&url, 3, vec![host(1), host(2)]).await;
+        // The relay keeps nothing for a computer that isn't on it yet, and this one says it once.
+        while { let on = on_relay.lock().await; [1, 2].iter().any(|key| !on.contains_key(&host(*key).address)) } {
+            time::sleep(Duration::from_millis(10)).await;
+        }
         let at = system_clock();
         let mail = json!({"at":at,"agents":{"at":at,"list":[
             {"session":"ses_remotebot","kind":"bot","id":"bot_remote","name":"Remote Scout"}
