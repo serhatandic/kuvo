@@ -33,6 +33,7 @@ pub struct Fields {
     pub search_dense: Entity<TextField>,
     pub picker: Entity<TextField>,
     pub picker_inline: Entity<TextField>,
+    pub picker_rows: gpui::UniformListScrollHandle,
     pub modal_name: Entity<TextField>,
 }
 
@@ -91,6 +92,7 @@ impl Fields {
             search_dense: field(cx, "Filter files…", "", |_, _| {}),
             picker: field(cx, "", "bu", |_, _| {}),
             picker_inline: field(cx, "Find an item", "", |_, _| {}),
+            picker_rows: gpui::UniformListScrollHandle::new(),
             modal_name: field(cx, "Name", "Morning brief", |_, _| {}),
         }
     }
@@ -347,6 +349,24 @@ fn pickers(f: &Fields, cx: &App) -> impl IntoElement {
             labelled("Reading", picker(PickerList::new("in-picker-loading").loading("Reading labels…")), cx),
             labelled("Couldn’t read", picker(PickerList::new("in-picker-failed").failed("Couldn’t read the labels: the Mini is offline.")), cx),
         ]))
+        .child(row(vec![labelled(
+            "Hundreds, drawn as they scroll, with what’s always there under them",
+            picker(
+                PickerList::new("in-picker-long")
+                    .search(SearchField::new("in-picker-long-search", &f.picker).bare().header())
+                    .rows(300, &f.picker_rows, |at, _, _| match at % 100 {
+                        0 => PickerItem::heading(format!("in-pick-on-{at}"), ["This Mac", "studio-mini", "lab"][at / 100]),
+                        ix => PickerItem::new(format!("in-pick-long-{at}"), format!("Project {ix}")).leading_icon(IconName::Folder).highlighted(at == 2).on_click(|_, _, _| {}),
+                    })
+                    .headings(vec![(0, "This Mac".into()), (100, "studio-mini".into()), (200, "lab".into())])
+                    .height(px(248.))
+                    .under([
+                        PickerItem::new("in-pick-long-new", "New Project…").leading_icon(IconName::Plus).detail("⌘O").on_click(|_, _, _| {}),
+                        PickerItem::new("in-pick-long-none", "No project").leading_icon(IconName::Message).detail("a chat").checked(true).on_click(|_, _, _| {}),
+                    ]),
+            ),
+            cx,
+        )]))
 }
 
 /// The window's one search, over everything.

@@ -15,6 +15,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In the Work Queue, labels are in the **Filter** menu, and you change them from the **⋯** menu.
 - The Bots list has no headings any more and nothing in it moves while bots work. Your bots come first, then your group chats, the newest on top. Each bot names its computer once your bots live on more than one, and a face says who it is, where it runs and what it said last when you point at it.
 - **+** in the sidebar makes everything new: a session, a bot, a group chat, or a project from a folder.
+- Where a new session starts is one list of every project on all your computers. Pick one and the session runs on its computer. Type to find one by name, and add one with **New Project…** right there: it’s picked as soon as it’s made.
 - Settings › Permissions is one page for all your computers. Choose how new sessions start, Full Access too, and let one computer be different.
 - In Settings › Permissions you can name a command, a file or a website and say never ask, always ask or never allow. It holds in every session, in Full Access too, and the row names the agents it can’t hold for.
 - **Asked Most This Week** in Settings › Permissions shows what your agents asked you about most, on all your computers. **Stop Asking** ends it for every session, with **Undo** beside it. The counts stay on your computers.

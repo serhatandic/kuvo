@@ -420,7 +420,7 @@ pub struct Workspace {
     been_of: Option<String>,
     #[cfg(feature = "stand-in")]
     search_held: bool,
-    /// Create Project's sheet, while it's open, and what follows what it says.
+    /// New Project's sheet, while it's open, and what follows what it says.
     create_project: Option<(Entity<crate::create_project::CreateProject>, Subscription)>,
     /// Import Bots, while it's open: the page, what follows it, and its computer's key (none:
     /// the window's).
@@ -1017,11 +1017,24 @@ pub struct ProjectPage {
     _task: Option<gpui::Task<()>>,
 }
 
-/// A project a new one can start in, as the landing's project menu lists it: `from`, the computer
-/// it's put there from, by name, where it's another's.
+/// The projects a new one can start in on one of your computers, as Start in lists them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StartRow {
-    pub place: StartIn,
+pub struct StartGroup {
+    /// The computer, by its key (none: this one), and its name as Runs on says it.
+    pub computer: Option<String>,
     pub name: String,
-    pub from: Option<String>,
+    /// Why none of them can be picked now: "offline · seen 3h", "updating".
+    pub away: Option<String>,
+    /// Its projects aren't all read yet.
+    pub reading: bool,
+    pub projects: Vec<StartProject>,
+}
+
+/// A project Start in lists: its key in the lists and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartProject {
+    pub key: String,
+    pub name: String,
+    /// The end of its folder's path, where another on its computer has the same name.
+    pub folder: Option<String>,
 }

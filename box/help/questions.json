@@ -93,11 +93,11 @@
     ]
   },
   {
-    "question": "Where do I open a folder?",
+    "question": "Where do I start a new project?",
     "path": [
       "Menu bar",
       "File",
-      "Open Folder…"
+      "New Project…"
     ],
     "platforms": [
       "mac",

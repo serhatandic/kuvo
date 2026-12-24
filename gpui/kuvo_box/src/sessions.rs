@@ -572,6 +572,19 @@ pub struct Listing {
     pending_computers: Vec<crate::areas::SetupComputer>,
     unread_sessions: Vec<UnreadTarget>,
     chats: Option<CutList>,
+    drawn: Drawn,
+}
+
+/// The sidebar worked out from a listing, kept until its next line: every row drawn asks for it,
+/// and with hundreds of projects working it out for each would take longer than drawing them.
+#[derive(Debug, Clone, Default)]
+struct Drawn(std::sync::OnceLock<std::sync::Arc<Sidebar>>);
+
+/// (It says nothing the lists it's from don't.)
+impl PartialEq for Drawn {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The computer and native folder from a remote project key in the merged list
@@ -710,6 +723,7 @@ impl Listing {
 
     /// `line` taken in: a whole one in place of what was, else what changed. Whether anything did.
     pub fn take(&mut self, line: Line) -> bool {
+        self.drawn = Drawn::default();
         let was_read = self.at.is_some();
         // (What changed, from the line's own rows: a line of a few rows doesn't copy and compare
         // every session the list holds, #5346.)
@@ -764,8 +778,8 @@ impl Listing {
     }
 
     /// The sidebar a client draws from it ([`sidebar`]).
-    pub fn sidebar(&self) -> Sidebar {
-        sidebar_with_order(&self.sessions, &self.projects, self.project_order.as_deref())
+    pub fn sidebar(&self) -> std::sync::Arc<Sidebar> {
+        self.drawn.0.get_or_init(|| std::sync::Arc::new(sidebar_with_order(&self.sessions, &self.projects, self.project_order.as_deref()))).clone()
     }
 }
 
@@ -866,9 +880,12 @@ fn sidebar_with_order(sessions: &HashMap<String, Facts>, projects: &HashMap<Stri
     }
     let mut projects: Vec<ProjectGroup> = groups.into_iter().map(|(_, group)| group).collect();
     // A group names its computer only where another group has the same name.
-    let names: Vec<String> = projects.iter().map(|group| group.name.clone()).collect();
+    let mut names: HashMap<String, usize> = HashMap::new();
+    for group in &projects {
+        *names.entry(group.name.clone()).or_default() += 1;
+    }
     for group in &mut projects {
-        if names.iter().filter(|name| **name == group.name).count() < 2 {
+        if names.get(&group.name).copied().unwrap_or_default() < 2 {
             group.computer = None;
         }
     }

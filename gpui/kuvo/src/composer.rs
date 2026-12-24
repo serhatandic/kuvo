@@ -1009,7 +1009,7 @@ impl Composer {
     }
 
     /// A computer's name as Runs on says it: "This Mac" for this window's own.
-    fn runs_on_name(&self, key: Option<&str>) -> String {
+    pub(crate) fn runs_on_name(&self, key: Option<&str>) -> String {
         let row = match key {
             Some(key) => self.runs_on.iter().find(|row| row.computer.id == key),
             None => self.runs_on.iter().find(|row| row.here),

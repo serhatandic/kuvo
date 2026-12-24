@@ -63,7 +63,7 @@ impl Workspace {
     /// computer holds it, once that computer has said what it asks (or why it can't).
     pub fn ask_remove_project(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let listing = self.listing();
-        let Some(group) = listing.sidebar().projects.into_iter().find(|group| group.directory == key) else { return };
+        let Some(group) = listing.sidebar().projects.iter().find(|group| group.directory == key).cloned() else { return };
         // (Its computer by the list's key for it, whether or not it has a project record yet: one
         // only its sessions list is still that computer's, never this one's.)
         let (on, folder) = match kuvo_box::sessions::project_elsewhere(key) {

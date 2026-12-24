@@ -8,7 +8,7 @@
 //! from the pointer or the highlight.
 
 mod finds;
-mod results;
+pub(crate) mod results;
 mod view;
 
 use std::collections::HashMap;
