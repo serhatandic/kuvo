@@ -1,7 +1,7 @@
 ---
 title: Troubleshooting
 description: The problems people run into most, and how to fix each.
-updated: 2026-12-12
+updated: 2026-12-24
 ---
 
 ## Kuvo isn't running
@@ -22,7 +22,7 @@ If an agent stops with a sign-in that's over, or says it **Needs an update**, si
 
 ## A computer's Kuvo is older than the app
 
-In **Settings**, a computer says **Older than this app**. Kuvo updates itself on every computer. Leave it on, and it catches up. **Settings › Updates** says what it's waiting for.
+In **Settings**, a computer says **Not up to date**, or that it has an older Kuvo. Kuvo updates itself on every computer. Leave it on, and it catches up. **Settings › Updates** says what it's waiting for.
 
 ## The browser isn't showing anything
 
@@ -34,4 +34,4 @@ The agent stops when a limit is reached. Rest the pointer on its usage circle to
 
 ## Still stuck
 
-Click **Help** at the foot of the rail, then **Send Feedback**. Or write to [info@kuvo.run](mailto:info@kuvo.run).
+Click **Help** at the foot of the rail, then **Send Feedback**. Or write to [hello@kuvo.run](mailto:hello@kuvo.run).
