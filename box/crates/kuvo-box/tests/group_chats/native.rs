@@ -1892,6 +1892,26 @@ impl Machine {
     }
 }
 
+// Nothing from you is behind it but that the leader had started that session for just this.
+#[tokio::test]
+async fn work_the_leader_had_given_its_own_session_goes_to_nobody_else() {
+    timeout(LONG, async {
+        let mut a = Machine::single().await;
+        a.goes_on("Build the index", "Review the index").await;
+        let metadata = json!({"kuvo.archived":true}).as_object().cloned();
+        a.agent.store.update(UNUSED, SessionPatch { title: None, permissions: None, metadata }).await.unwrap().unwrap();
+        a.complete(BUILD).await;
+        assert!(a.looks_after().await.contains("Unused was archived"));
+        let no = a.refused(LEAD, "group_chat_part", json!({"part":"1.2","choice":"give","to":{"session":BUILD}})).await;
+        assert!(no.contains("Do it yourself, or drop it and ask the person."), "{no}");
+        a.part(json!({"part":"1.2","choice":"give","to":{"bot":"bot_ivy"}})).await;
+        a.complete(LEAD).await;
+        assert!(a.take(LEAD).await["text"].as_str().unwrap().contains("Review the index"));
+    })
+    .await
+    .unwrap()
+}
+
 // Builder took hours, and the leader's conversation went on so far meanwhile that what let it
 // hand out this work can't be read any more. That was settled when it finished.
 #[tokio::test]
@@ -2740,4 +2760,111 @@ fn the_leader_can_drop_a_part_whose_start_left() {
         assert!(a.told().await.contains("Ivy dropped it after its start had left, so it may have begun."));
         relay.abort();
     });
+}
+
+impl Machine {
+    /// The leader has a turn in the chat and wants this done by Builder without asking you.
+    async fn goes(&mut self, r: &GroupChatRef, task: &str) {
+        self.take(LEAD).await;
+        self.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"go":true,"assignments":[{"member":{"session":BUILD},"task":task}]})).await;
+        self.wait_saved(r, |chat| chat.results.last().unwrap().tasks.iter().all(|t| t.status == TaskStatus::Started)).await;
+    }
+    /// Something new comes from Builder, which wakes the leader.
+    async fn hears_news(&self, r: &GroupChatRef) {
+        self.write_to(BUILD, "Look at the server").await;
+        self.call(BUILD, "group_chat_say", json!({"groupChat":r,"text":"The server is slow."})).await;
+        self.complete(BUILD).await;
+    }
+    fn waits_on_the_card(&self, r: &GroupChatRef) -> bool {
+        self.saved(r).results.last().unwrap().tasks.iter().all(|t| t.status == TaskStatus::Proposed)
+    }
+}
+
+// What you asked for is done. Work the leader thinks of later is its own, until you write again.
+#[tokio::test]
+async fn what_you_asked_for_starts_nothing_more_once_its_done_or_you_said_no() {
+    timeout(LONG, async {
+        for no in [false, true] {
+            let mut a = Machine::single().await;
+            let (text, marks) = yours();
+            let r = a.asks_for(&text, marks, json!([{"session":BUILD}])).await;
+            a.finishes(&r, &[(json!({"session":BUILD}), "Write the index")], !no).await;
+            if no {
+                a.delivered(&r).await;
+                let id = a.saved(&r).result().unwrap().id.clone();
+                let body = json!({"groupChat":r,"ask":format!("split:{id}"),"yes":false,"operation":"no"});
+                request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await;
+            } else {
+                a.take(BUILD).await;
+                a.complete(BUILD).await;
+                a.told().await;
+            }
+            a.complete(LEAD).await;
+            a.hears_news(&r).await;
+            a.take(LEAD).await;
+            a.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"go":true,"assignments":[{"member":{"session":BUILD},"task":"Buy a server"}]})).await;
+            later(&a, 1).await;
+            assert!(a.waits_on_the_card(&r));
+            a.complete(LEAD).await;
+            // You write again: that starts, and what you said before still goes with it.
+            a.send(&r, "Make it faster too.", json!([])).await;
+            a.goes(&r, "Make search faster").await;
+            let said = a.take(BUILD).await;
+            let said = said["text"].as_str().unwrap();
+            assert!(said.contains("> Keep it small.") && said.contains("> Make it faster too."), "{said}");
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn what_you_ask_for_after_you_closed_the_item_still_starts() {
+    timeout(LONG, async {
+        let mut a = Machine::single().await;
+        let added = a.app("POST", "kuvo/work-queue/items", json!({"operation":"add_1","title":"Search offline","body":"Titles.","assignee":{"kind":"bot","id":"bot_ivy"}})).await;
+        let (id, number) = (added["item"]["id"].as_str().unwrap().to_owned(), added["item"]["number"].clone());
+        a.write_to(LEAD, "[Message from Mira · ses_mira]\n\nLook at your item").await;
+        let r = a.call(LEAD, "group_chat_open", json!({"name":"Search","purpose":"Search","item":number,"members":[{"session":BUILD}]})).await.group_chat;
+        a.complete(LEAD).await;
+        a.finishes(&r, &[(json!({"session":BUILD}), "Write the index")], true).await;
+        a.take(BUILD).await;
+        a.complete(BUILD).await;
+        a.told().await;
+        a.complete(LEAD).await;
+        a.app("PATCH", &format!("kuvo/work-queue/items/{id}"), json!({"status":"done"})).await;
+        a.send(&r, "Now add tags.", json!([])).await;
+        a.goes(&r, "Add tags").await;
+        let said = a.take(BUILD).await;
+        let said = said["text"].as_str().unwrap();
+        assert!(said.contains("> Now add tags.") && !said.contains("Search offline"), "{said}");
+    })
+    .await
+    .unwrap()
+}
+
+// You write to the leader in its own chat, and it takes that up in the group chat.
+#[tokio::test]
+async fn what_you_ask_the_leader_later_counts_when_it_plans_again() {
+    timeout(LONG, async {
+        let mut a = Machine::single().await;
+        let (text, marks) = yours();
+        let r = a.asks_for(&text, marks, json!([{"session":BUILD}])).await;
+        a.finishes(&r, &[(json!({"session":BUILD}), "Write the index")], true).await;
+        a.take(BUILD).await;
+        a.complete(BUILD).await;
+        a.told().await;
+        a.complete(LEAD).await;
+        let n = a.agent.tick();
+        a.agent.store.write_messages(LEAD, vec![
+            json!({"type":"user","id":format!("msg_{n}"),"text":"Add tags as well.","time":{"created":n},"metadata":{"kuvo":{"person":true}}})
+        ]).await.unwrap();
+        a.agent.start(LEAD);
+        a.call(LEAD, "group_chat_plan", json!({"groupChat":r,"points":[{"id":"tags","question":"Which tags?","sources":[{"id":"a","role":"Builder"}]}]})).await;
+        a.complete(LEAD).await;
+        a.goes(&r, "Add tags").await;
+        assert!(a.take(BUILD).await["text"].as_str().unwrap().contains("> Add tags as well."));
+    })
+    .await
+    .unwrap()
 }

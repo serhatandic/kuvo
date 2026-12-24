@@ -281,6 +281,16 @@ pub struct Wish {
     /// The bot whose conversation, item or job it is. None: they wrote it in the chat itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<String>,
+    /// The work for it has ended, or they said no to it. It's still passed on, for what it says of
+    /// how they want things, but new work needs something newer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub used: bool,
+}
+
+impl Wish {
+    pub fn same(&self, other: &Self) -> bool {
+        (&self.from, &self.words, &self.bot) == (&other.from, &other.words, &other.bot)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

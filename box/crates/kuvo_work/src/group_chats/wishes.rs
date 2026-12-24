@@ -14,21 +14,44 @@ pub(super) fn typed(text: &str, pasted: &[(usize, usize)]) -> Option<String> {
 }
 
 impl GroupChat {
-    /// Kept once each, in the order they were said.
+    /// Kept once each, in the order they were said. One said before counts again: the turn it came
+    /// from isn't over, or the bot's job or item has it work again.
     pub(super) fn wish(&mut self, wishes: Vec<Wish>) {
         for wish in wishes {
-            if !self.wishes.contains(&wish) {
-                self.wishes.push(wish);
+            match self.wishes.iter_mut().find(|old| old.same(&wish)) {
+                Some(old) => old.used = false,
+                None => self.wishes.push(wish),
+            }
+        }
+    }
+
+    /// What the person took back since is behind nothing new.
+    pub(super) fn forget(&mut self, gone: &[Wish]) {
+        self.wishes.retain(|wish| !gone.iter().any(|gone| gone.same(wish)));
+    }
+
+    /// The person said no to the work for all of it.
+    pub(super) fn unwish(&mut self) {
+        self.wishes.iter_mut().for_each(|wish| wish.used = true);
+    }
+
+    /// The work of that result has ended, and with it what was asked for it, unless other work for
+    /// that goes on.
+    pub(super) fn wishes_met(&mut self, result: usize) {
+        for met in self.results[result].wishes.clone() {
+            let on = self.results.iter().any(|r| r.closed.is_none() && r.wishes.iter().any(|wish| wish.same(&met)));
+            if !on && let Some(wish) = self.wishes.iter_mut().find(|wish| wish.same(&met)) {
+                wish.used = true;
             }
         }
     }
 
     /// What's behind the work of whoever leads now. What was asked of another bot, or is that one's
-    /// job, says nothing of this one's. None: there's nothing, or too much to pass on.
+    /// job, says nothing of this one's. None: there's nothing new, or too much to pass on.
     pub(super) fn wished(&self) -> Option<Vec<Wish>> {
         let wishes: Vec<_> = self.wishes.iter().filter(|w| w.bot.as_ref().is_none_or(|bot| *bot == self.leader)).cloned().collect();
         let size: usize = wishes.iter().map(|w| w.words.len()).sum();
-        (!wishes.is_empty() && size <= MOST).then_some(wishes)
+        (wishes.iter().any(|w| !w.used) && size <= MOST).then_some(wishes)
     }
 }
 

@@ -188,6 +188,7 @@ pub(super) fn finish(group_chat: &mut GroupChat, f: Finish, host: &dyn Host) -> 
     }
     record(group_chat, r.clone(), tasks);
     let held = r.open.iter().any(|q| q.for_you && q.before_work);
+    group_chat.forget(&host.gone(&group_chat.group_chat));
     if f.go && !held && work::can_start(group_chat, host, &r.id, work::Start::Automatic) {
         work::start(group_chat, host, &r.id, work::Start::Automatic)?;
         // Whoever was asked for it tells the person once, when it's done.

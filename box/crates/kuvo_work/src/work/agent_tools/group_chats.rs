@@ -174,7 +174,7 @@ impl Work {
     /// What the person asked `leader` for in the turn it's in: what they typed to it, the task they
     /// gave it, or its job when a wake-up began the turn. All of it from Kuvo's own records.
     pub(crate) async fn group_chat_wishes(&self, leader: &str, conversation: &str, item: Option<u64>) -> Vec<Wish> {
-        let wish = |from, words: String| Wish { from, words, bot: Some(leader.to_owned()) };
+        let wish = |from, words: String| Wish { from, words, bot: Some(leader.to_owned()), used: false };
         let Some(prompts) = self.list.engine().turn_prompts(conversation).await else { return vec![] };
         let mut wishes: Vec<_> = prompts.iter().rev()
             .filter_map(|row| Some(wish(WishFrom::Message(row["id"].as_str()?.to_owned()), kuvo_engine::group_turn::typed(row)?)))

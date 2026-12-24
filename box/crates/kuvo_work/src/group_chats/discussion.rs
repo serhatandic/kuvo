@@ -1045,6 +1045,7 @@ impl GroupChat {
                     && self.outbox.iter().any(|d| matches!(&d.effect, Effect::Prompt(g) if g.key.prompt == call.prompt));
                 require(!ended, "The person stopped this group chat. It goes on when they write in it.")?;
                 let points = rules::plan(self, plan, true)?;
+                self.wish(host.wishes(&self.group_chat));
                 if self.grant.as_ref().is_some_and(|g| g.key.opens()) {
                     self.take_grant()?;
                 } else {
@@ -1154,7 +1155,7 @@ impl GroupChat {
                     wishes::typed(&c.text, &pasted.collect::<Option<Vec<_>>>()?)
                 });
                 let sequence = self.send(host, c.text, c.mentions.iter().flatten().map(member_id).collect())?;
-                self.wish(words.map(|words| Wish { from: WishFrom::Chat(sequence), words, bot: None }).into_iter().collect());
+                self.wish(words.map(|words| Wish { from: WishFrom::Chat(sequence), words, bot: None, used: false }).into_iter().collect());
                 Some(sequence.into())
             }
             ClientCommand::Stop(c) if c.group_chat == group_chat => {

@@ -84,6 +84,8 @@ pub(super) struct Verified {
     sources: Vec<WorkSource>,
     /// What the person said or gave in the turn that opened or planned the chat.
     wishes: Vec<Wish>,
+    /// What of the chat's the person has taken back since.
+    gone: Vec<Wish>,
 }
 pub(super) struct Guard(Arc<Native>, Arc<Verified>);
 impl Drop for Guard {
@@ -138,6 +140,12 @@ impl Host for Native {
         self.proposals.lock().unwrap().iter()
             .filter(|v| v.group_chat == *group_chat)
             .flat_map(|v| v.wishes.clone())
+            .collect()
+    }
+    fn gone(&self, group_chat: &GroupChatRef) -> Vec<Wish> {
+        self.proposals.lock().unwrap().iter()
+            .filter(|v| v.group_chat == *group_chat)
+            .flat_map(|v| v.gone.clone())
             .collect()
     }
     fn sources(&self, group_chat: &GroupChat, result: &GroupChatResult) -> Vec<WorkSource> {
@@ -321,6 +329,7 @@ impl GroupChats {
         };
         let mut sources = vec![];
         let mut wishes = vec![];
+        let mut gone = vec![];
         let (mode, parts) = match command {
             Command::Tool(ToolCall { tool, conversation, member: MemberId::Bot(bot), computer, .. })
                 if *computer == self.here()
@@ -338,10 +347,12 @@ impl GroupChats {
                 grant,
                 ..
             }) if f.go && !f.assignments.is_empty() => {
-                let group_chat = self.0.actor.watch(key)?.borrow().clone();
+                let mut group_chat = GroupChat::clone(&self.0.actor.watch(key)?.borrow());
                 if group_chat.grant.as_ref().map(|g| &g.key) != grant.as_ref() {
                     return Ok(None);
                 }
+                gone = self.taken_back(&group_chat).await?;
+                group_chat.forget(&gone);
                 if group_chat.wished().is_some() {
                     // An older computer can't show what was asked, so there the person says yes.
                     let old = |a: &Assignment| native.place(&group_chat, &a.member).is_ok_and(|(owner, _)| !self.reads_wishes(&owner));
@@ -349,7 +360,7 @@ impl GroupChats {
                         return Ok(None);
                     }
                     let parts = f.assignments.clone();
-                    let verified = Arc::new(Verified { group_chat: key.clone(), mode: Start::Automatic, parts, sources, wishes });
+                    let verified = Arc::new(Verified { group_chat: key.clone(), mode: Start::Automatic, parts, sources, wishes, gone });
                     native.proposals.lock().unwrap().push(verified.clone());
                     return Ok(Some(Guard(native.clone(), verified)));
                 }
@@ -377,6 +388,7 @@ impl GroupChats {
                     self.verify_task(&group_chat, t, &c.operation)
                         .await?;
                 }
+                gone = self.taken_back(&group_chat).await?;
                 (
                     Start::User,
                     recorded.tasks.iter().map(|t| t.assignment.clone()).collect(),
@@ -393,6 +405,13 @@ impl GroupChats {
                 };
                 if task.status != TaskStatus::Pending || task.assignment.member == *to || group_chat.member(to).is_none() {
                     return Ok(None);
+                }
+                // A session the leader started itself for just that may do it, and no other.
+                let source = group_chat.task(&task.id).and_then(|(recorded, _)| recorded.allowed.get(work::covered(recorded, &task)?));
+                if matches!(source, Some(WorkSource::SessionLineage(_)))
+                    && *to != group_chat.leader_id()
+                {
+                    return Err(GroupChatError::Refused("This work could start only because you had given that session just this. Do it yourself, or drop it and ask the person.".into()));
                 }
                 // As it'll be: whoever takes it over says whether it does before the other loses it.
                 task.given.push(Given { member: std::mem::replace(&mut task.assignment.member, to.clone()), why: Why::Chosen });
@@ -412,6 +431,7 @@ impl GroupChats {
             parts,
             sources,
             wishes,
+            gone,
         });
         native.proposals.lock().unwrap().push(verified.clone());
         Ok(Some(Guard(native.clone(), verified)))
@@ -441,6 +461,17 @@ impl GroupChats {
         let id = self.deferred_id(&owner, digest(&("check", &part, attempt))?);
         self.enqueue(owner.clone(), id.clone(), MailKind::CheckTask { part })?;
         answer(self.response(&owner, &id, Duration::from_secs(15)).await?)
+    }
+
+    async fn taken_back(&self, group_chat: &GroupChat) -> Reply<Vec<Wish>> {
+        let work = &self.native()?.work;
+        let mut gone = vec![];
+        for wish in &group_chat.wishes {
+            if work.group_chat_wish_gone(&group_chat.leader, wish).await {
+                gone.push(wish.clone());
+            }
+        }
+        Ok(gone)
     }
 
     /// Whoever let the work start, the person's own answer or what the leader's finish was checked

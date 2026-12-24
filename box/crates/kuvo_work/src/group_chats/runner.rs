@@ -50,6 +50,10 @@ pub trait Host: Send + Sync {
     fn wishes(&self, _group_chat: &GroupChatRef) -> Vec<Wish> {
         vec![]
     }
+    /// What of that the person has taken back since: the item closed, the job changed.
+    fn gone(&self, _group_chat: &GroupChatRef) -> Vec<Wish> {
+        vec![]
+    }
     /// What gave the go-ahead for each assignment of a result that starts by itself.
     fn sources(&self, _group_chat: &GroupChat, _result: &GroupChatResult) -> Vec<WorkSource> {
         vec![]

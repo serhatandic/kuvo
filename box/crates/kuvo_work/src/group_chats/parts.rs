@@ -266,6 +266,7 @@ impl GroupChat {
             Creator::User => None,
         });
         self.results[result].closed = Some(if teller.is_some() { Heard::Yes } else { Heard::No });
+        self.wishes_met(result);
         if let Some(member) = teller {
             self.enqueue(format!("{id}_closing"), Effect::Card { member, result: id, tell: true });
         }
