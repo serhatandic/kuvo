@@ -34,6 +34,30 @@ test("a committed bot job repairs its old job file and conversation instructions
   assert.equal(readJSON(path.join(folder,"job.json")).details,"New details");
 });
 
+test("a bot something else holds a moment as the computer starts is told what it is once it's free",opts,async t=>{
+  const {here,id,session,folder}=await bot(t,"held-at-start",{offlineJob:{line:"Old",details:""}});
+  // One told just before it: once that one is, the held bot's turn has come.
+  const earlier={id:"bot_dearlier",session:"ses_botEarlier"},other=path.join(here.home,"bots",earlier.id);
+  fs.cpSync(folder,other,{recursive:true});
+  write(path.join(other,"bot.json"),JSON.stringify({...readJSON(path.join(folder,"bot.json")),id:earlier.id,name:"Early"}));
+  write(path.join(other,"session"),earlier.session);
+  write(path.join(other,"directory"),path.join(other,"workspace"));
+  here.agents.seed(earlier.session,{title:"Early",directory:path.join(other,"workspace"),metadata:{kuvo:{bot:earlier.id}}});
+  // Held as listing the bots holds one, while it keeps an older one's job.
+  const lock=path.join(here.home,"run","bots-deleting",id+".lock");
+  write(path.join(lock,`owner-${process.pid}-0123456789abcdef`),"");
+  const told=session=>{
+    const file=path.join(here.home,"agents/sessions",session,"agent.json");
+    return fs.existsSync(file)?readJSON(file)?.kuvoInstructions?.["kuvo.bot"]:undefined;
+  };
+  await here.start().ready();
+  await until(()=>told(earlier.session)?.includes("Early"),"The bot before it was never told.",20000);
+  await new Promise(done=>setTimeout(done,300));
+  assert.equal(told(session),undefined);
+  fs.rmSync(lock,{recursive:true});
+  await until(()=>told(session)?.includes("Scout"),"The bot that was held was never told what it is.",20000);
+});
+
 test("a durable bot deletion intent interrupted before retirement finishes on restart",opts,async t=>{
   const {here,id,session,folder}=await bot(t,"delete-intent");
   const intent=path.join(here.home,"run","bots-deleting",id+".json");

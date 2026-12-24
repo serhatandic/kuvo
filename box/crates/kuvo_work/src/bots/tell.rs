@@ -235,8 +235,16 @@ impl Bots {
     pub(super) async fn freshen(&self, engine: &BotEngine, here: &BotHere) {
         let _one = self.one_at_a_time(&here.session).await;
         let claim = self.inner.run.join("bots-deleting").join(format!("{}.lock", here.id));
-        let Ok(_ownership) = kuvo_store::locks::OwnedLock::acquire(&claim, std::time::Duration::ZERO) else {
-            return;
+        // (Waited for: listing the bots holds it a moment, and one passed over here isn't told
+        // again before the next start.)
+        let wait = std::time::Duration::from_secs(10);
+        let claimed = tokio::task::spawn_blocking(move || kuvo_store::locks::OwnedLock::acquire(&claim, wait)).await;
+        let _ownership = match claimed.map_err(std::io::Error::other).flatten() {
+            Ok(ownership) => ownership,
+            Err(error) => {
+                eprintln!("Kuvo could not tell {} what it is now: {error}", here.id);
+                return;
+            }
         };
         if !matches!(self.inner.run.join("bots-deleting").join(format!("{}.json", here.id)).try_exists(), Ok(false)) {
             return;
