@@ -488,7 +488,7 @@ describe("a client with no rules of its own", () => {
     assert.ok(limits.wordsChangeAt > Date.now() - 60000, String(limits.wordsChangeAt));
   });
 
-  test("lists the computers, and reads this computer's page", { timeout: 60000 }, async () => {
+  test("lists the computers, and reads this computer's page and what's updated", { timeout: 60000 }, async () => {
     const computers = await client.computers();
     assert.equal(computers.status, 200, computers.text);
     const [here] = computers.json.computers;
@@ -498,9 +498,14 @@ describe("a client with no rules of its own", () => {
     const section = (await client.settings()).json.sections.find(each => each.tab === "overview");
     const page = await client.settingsPage(section.id);
     assert.equal(page.status, 200, page.text);
-    const rows = page.json.groups.flatMap(group => group.rows).map(draw.settingsRow);
+    const drawn = page => page.json.groups.flatMap(group => group.rows).map(draw.settingsRow);
     assert.ok(page.json.title.length > 0);
-    assert.equal(rows.find(each => each.kind === "status" && each.title === "Kuvo Code")?.line, "Only a machine's own Kuvo Code folder updates itself.");
+    assert.ok(drawn(page).length > 0);
+    // How its Kuvo is updated is on the page of every computer's updates.
+    const updates = await client.settingsPage("updates");
+    assert.equal(updates.status, 200, updates.text);
+    const kuvo = drawn(updates).find(each => each.kind === "status" && each.title.endsWith(" doesn’t get updates"));
+    assert.equal(kuvo?.line, "Only a machine's own Kuvo Code folder updates itself.", updates.text);
   });
 
   test("says where the setup's update stands, each computer's status and who can become main, in the box's words", { timeout: 60000 }, async () => {

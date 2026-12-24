@@ -274,6 +274,17 @@ fn tell(feed: &Feed, agents: &ResidentAgents, program: &str) {
     }
 }
 
+/// The agents' versions in their accounts' rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Versions {
+    /// Checked for the rows, if they come soon.
+    Now,
+    /// Checked after the rows are answered.
+    Later,
+    /// As last checked: no agent's program is started for it.
+    Known,
+}
+
 impl AccountRows {
     /// The rows of `agents`' accounts, for a box at `home`.
     pub fn new(home: PathBuf, agents: ResidentAgents) -> Self {
@@ -646,15 +657,16 @@ impl AccountRows {
         // (A removed agent is one row, its own, to add back: accounts you added wait with it.)
         let removed = self.0.agents.removed();
         let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
-        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh, false))).await)
+        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh, Versions::Now))).await)
     }
 
-    /// Settings reads ordinary account facts while program maintenance fills in later.
-    pub async fn list_deferred(&self) -> Vec<Value> {
+    /// Settings reads ordinary account facts while program maintenance fills in later. `versions`:
+    /// whether it's checked for this, or only what's known is listed.
+    pub async fn list_deferred(&self, versions: Versions) -> Vec<Value> {
         let roster = self.0.agents.roster();
         let removed = self.0.agents.removed();
         let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
-        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, false, true))).await)
+        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, false, versions))).await)
     }
 
     fn maintained_later(&self, entry: &Entry) -> Option<Maintenance> {
@@ -719,7 +731,7 @@ impl AccountRows {
     pub async fn one(&self, provider: &Provider) -> Option<Value> {
         let roster = self.0.agents.roster();
         let entry = roster.find(provider)?;
-        Some(self.row(entry, true, false).await)
+        Some(self.row(entry, true, Versions::Now).await)
     }
 
     async fn read_account(&self, entry: &Entry, fresh: bool, deferred: bool) -> (Account, String, Option<String>) {
@@ -748,13 +760,19 @@ impl AccountRows {
         }
     }
 
-    async fn row(&self, entry: &Entry, fresh: bool, defer_versions: bool) -> Value {
+    async fn row(&self, entry: &Entry, fresh: bool, versions: Versions) -> Value {
+        let defer_versions = versions != Versions::Now;
         // (One removed here isn't read for its version or update.)
         let removed = self.0.agents.removed().has(entry.account.kind);
         let (reading, maintained) = tokio::join!(
             self.read_account(entry, fresh, defer_versions),
             async {
-                if removed { None } else if defer_versions { self.maintained_later(entry) } else { self.maintained_soon(entry, fresh).await }
+                if removed { return None; }
+                match versions {
+                    Versions::Now => self.maintained_soon(entry, fresh).await,
+                    Versions::Later => self.maintained_later(entry),
+                    Versions::Known => lock(&self.0.maintained).get(entry.account.kind.name()).cloned(),
+                }
             }
         );
         let (mut account, name, plan) = reading;
