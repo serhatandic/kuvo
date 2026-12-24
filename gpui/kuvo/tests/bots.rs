@@ -400,6 +400,36 @@ fn renaming_goes_to_the_box_and_its_answer_is_what_shows(cx: &mut TestAppContext
     assert_eq!(page.read_with(cx, |page, _| page.bot().unwrap().now.asking), 1);
 }
 
+/// Written in, a bot's name and its few words are the text they were, where they were, with the
+/// caret: nothing is filled behind them (#6785).
+#[gpui::test]
+fn nothing_is_filled_behind_a_name_while_its_written_in(cx: &mut TestAppContext) {
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+        cx.update(|_, cx| Theme::init(appearance, cx));
+        cx.update(|window, _| window.activate_window());
+        let page = bot(&workspace, cx, "bot_mira");
+        click(cx, "bot-tab-settings");
+        let (name, line) = page.read_with(cx, |page, _| (page.name_field().clone(), page.job_fields().0.clone()));
+        for (selector, field) in [("bot-name-field", name), ("bot-job-line", line)] {
+            let at = bounds(cx, selector).unwrap();
+            click(cx, selector);
+            assert!(cx.update(|window, cx| field.focus_handle(cx).is_focused(window)));
+            assert_eq!(bounds(cx, selector), Some(at));
+            // (The caret is all that's painted there: anything wide is a fill.)
+            let fills = cx.update(|window, _| {
+                let scale = window.scale_factor();
+                let within = at.scale(scale);
+                window.painted_quads().iter()
+                    .filter(|quad| within.contains(&quad.bounds.center()) && quad.bounds.size.height <= within.size.height * 1.5 && quad.bounds.size.width > px(8.).scale(scale))
+                    .filter(|quad| quad.background.as_solid().is_some_and(|color| color.a > 0.))
+                    .map(|quad| quad.bounds).collect::<Vec<_>>()
+            });
+            assert!(fills.is_empty(), "{selector}: {fills:?}");
+        }
+    }
+}
+
 #[gpui::test]
 fn escape_and_cancel_close_editors_and_send_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

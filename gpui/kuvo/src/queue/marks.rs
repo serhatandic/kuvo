@@ -83,6 +83,28 @@ pub(crate) fn who_mark(look: Option<&Look>, id: &str, name: &str, size: Pixels) 
     }
 }
 
+/// Whom a menu's row names: a bot, as its row in the sidebar has it now, or a coding agent.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Who {
+    pub id: String,
+    pub name: String,
+    pub look: Option<Look>,
+    pub state: kuvo_ui::bot::State,
+}
+
+impl Who {
+    /// Its face, settled in what it does now, or its logo. Tests find it by `at` and its id
+    /// ("owner-face-bot_mira", with "-offline" while its computer can't be reached).
+    pub(crate) fn mark(&self, at: &str, size: Pixels) -> AnyElement {
+        let mark = match &self.look {
+            Some(look) => crate::bot_face::still_avatar(&self.id, look, self.state, size),
+            None => who_mark(None, &self.id, &self.name, size),
+        };
+        let selector = format!("{at}-face-{}{}", self.id, if self.state == kuvo_ui::bot::State::Offline { "-offline" } else { "" });
+        div().debug_selector(move || selector).flex_none().size(size).child(mark).into_any_element()
+    }
+}
+
 /// Whose a session is, as the app's own lists say.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SessionOf {

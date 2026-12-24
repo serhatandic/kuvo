@@ -937,6 +937,12 @@ fn row_hover_actions(
     row.into_any_element()
 }
 
+/// Whether a session's row in `section` is on a page of the main view, as wide as it is, and not
+/// in the narrow column.
+pub(crate) fn on_page(section: &str) -> bool {
+    matches!(section, "by-bots" | "archived-project" | "archived-chat")
+}
+
 fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let facts = workspace.listing().facts(id).cloned();
@@ -954,7 +960,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     // Its sub-sessions, where it lists them under it (one level: never a sub-session's own), and
     // what those out of sight have to say.
     let folds = matches!(section, "project" | "chat");
-    let on_page = matches!(section, "by-bots" | "archived-project" | "archived-chat");
+    let on_page = on_page(section);
     let base = if on_page { c.surface } else { c.sidebar };
     let subs = if folds { workspace.listing().sub_sessions(id).len() } else { 0 };
     let unfolded = subs > 0 && workspace.is_unfolded(id);
@@ -1045,7 +1051,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         Some(on) if on.updating => "Updating…".to_owned(),
         Some(on) if on.away => on.last_seen.map(|seen| format!("seen {}", time::relative(seen, workspace.now(), time::Direction::Past).short)).unwrap_or_default(),
         // (In Chats, where nothing else says which computer it's on.)
-        Some(on) if matches!(section, "chat" | "archived-chat") => match still {
+        Some(on) if matches!(section, "chat" | "archived-chat") || section == "by-bots" && facts.as_ref().is_some_and(|facts| facts.kind.is_chat()) => match still {
             Some(still) => format!("{} · {still}", on.name),
             None => on.name.clone(),
         },

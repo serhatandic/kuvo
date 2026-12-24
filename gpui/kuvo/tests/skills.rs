@@ -9,6 +9,7 @@ use kuvo::stand_in::marketplace::Sample;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::models::StartIn;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
 
@@ -77,6 +78,49 @@ fn new_skill_opens_a_new_session_with_the_request_begun(cx: &mut TestAppContext)
     let typed = workspace.read_with(cx, |workspace, cx| workspace.landing().read(cx).field().read(cx).text().to_owned());
     assert_eq!(typed, "Write a skill for release notes", "the cursor is after what's begun");
     assert!(stand_in.seen_at("POST", "kuvo/sessions").is_empty(), "nothing starts before it's sent");
+}
+
+/// A skill is for all your work: it starts in no project, and one can still be picked for it. New
+/// sessions after it start where they did.
+#[gpui::test]
+fn a_new_skill_starts_in_no_project_and_leaves_the_one_picked_for_new_sessions(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, &[]);
+    let place = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, _| workspace.landing_place());
+    let skill = |cx: &mut VisualTestContext| {
+        cx.dispatch_action(kuvo::area::ShowMarketplace);
+        click(cx, "market-add");
+        click(cx, "menu-item-New Skill");
+    };
+    cx.dispatch_action(kuvo::NewSession);
+    cx.run_until_parked();
+    let projects = workspace.read_with(cx, |workspace, _| workspace.landing_projects(None));
+    let (picked, other) = (StartIn::Project(projects[1].0.clone()), StartIn::Project(projects[2].0.clone()));
+    workspace.update_in(cx, |workspace, _, cx| workspace.pick_place(picked.clone(), cx));
+
+    skill(cx);
+    assert_eq!(place(cx), StartIn::Chat);
+    // Back to what's begun, it still starts there.
+    cx.dispatch_action(kuvo::area::ShowMarketplace);
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!(place(cx), StartIn::Chat);
+    cx.simulate_input("release notes");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let started = stand_in.seen_at("POST", "kuvo/sessions").into_iter().filter_map(|seen| seen.body).collect::<Vec<_>>();
+    assert!(started.len() == 1 && started[0]["chat"] == true && started[0].get("project").is_none(), "{started:?}");
+    cx.dispatch_action(kuvo::NewSession);
+    cx.run_until_parked();
+    assert_eq!(place(cx), picked, "an ordinary one starts where it did");
+
+    // A project picked for the skill is that one's alone.
+    skill(cx);
+    workspace.update_in(cx, |workspace, _, cx| workspace.pick_place(other.clone(), cx));
+    assert_eq!(place(cx), other);
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.dispatch_action(kuvo::NewSession);
+    cx.run_until_parked();
+    assert_eq!(place(cx), picked);
 }
 
 #[gpui::test]

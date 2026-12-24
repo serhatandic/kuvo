@@ -264,8 +264,8 @@ impl<'a> Nests<'a> {
 pub(crate) struct Known {
     /// Whose a session is (none: in none of the lists).
     pub session: std::rc::Rc<dyn Fn(&str, &App) -> Option<marks::SessionOf>>,
-    /// A bot's look, by its id, on whichever computer it lives.
-    pub look: std::rc::Rc<dyn Fn(&str, &App) -> Option<kuvo_box::areas::Look>>,
+    /// A bot's look and how it is now, by its id, on whichever computer it lives.
+    pub bot: std::rc::Rc<dyn Fn(&str, &App) -> Option<(Option<kuvo_box::areas::Look>, kuvo_ui::bot::State)>>,
 }
 
 /// The Work Queue area's main view.
@@ -529,7 +529,15 @@ impl QueueView {
 
     /// The look of a bot the box asked gave none for: one on another of your computers.
     fn bot_look(&self, id: &str, cx: &App) -> Option<kuvo_box::areas::Look> {
-        self.known.as_ref().and_then(|known| (known.look)(id, cx))
+        self.known.as_ref().and_then(|known| (known.bot)(id, cx))?.0
+    }
+
+    /// Whom a menu's row names: a bot as its row in the sidebar has it now, with `look` where no list
+    /// has one; else a coding agent.
+    fn who(&self, kind: &str, id: &str, name: &str, look: Option<&kuvo_box::areas::Look>, cx: &App) -> marks::Who {
+        let seen = (kind == "bot").then(|| self.known.as_ref().and_then(|known| (known.bot)(id, cx))).flatten();
+        let (listed, state) = seen.unwrap_or((None, kuvo_ui::bot::State::Idle));
+        marks::Who { id: id.to_owned(), name: name.to_owned(), look: listed.or_else(|| look.cloned()), state }
     }
 
     pub fn shown(&self) -> &Shown {
@@ -1194,21 +1202,30 @@ impl QueueView {
     }
 
     /// The filters the box's view offers: its computers (where another told of its queue), its
-    /// outside sources, and its owners.
-    fn offered_filters(&self) -> Vec<(String, Vec<Filter>)> {
+    /// outside sources, and its owners, each with whom it names (none: you, or a source).
+    fn offered_filters(&self, cx: &App) -> Vec<(String, Vec<(Filter, Option<marks::Who>)>)> {
         let Some(said) = self.queue() else { return Vec::new() };
         let mut groups = Vec::new();
         let mut sources: Vec<&String> = said.counts.sources.keys().collect();
         sources.sort();
         if !sources.is_empty() {
-            groups.push(("Source".to_owned(), sources.into_iter().map(|kind| Filter::Source(kind.clone())).collect()));
+            groups.push(("Source".to_owned(), sources.into_iter().map(|kind| (Filter::Source(kind.clone()), None)).collect()));
         }
         // (Each by the name the box gives it: your own list is "Your own".)
-        let owners: Vec<Filter> = match &said.owner_filters {
-            Some(owners) => owners.iter().map(|owner| Filter::Owner { owner: owner.id.clone(), name: owner.name.clone() }).collect(),
+        let who = |kind: &str, id: &str, name: &str, look| (kind != "you").then(|| self.who(kind, id, name, look, cx));
+        let owners: Vec<(Filter, Option<marks::Who>)> = match &said.owner_filters {
+            Some(owners) => owners.iter().map(|owner| (Filter::Owner { owner: owner.id.clone(), name: owner.name.clone() }, who(&owner.kind, &owner.id, &owner.name, owner.look.as_ref()))).collect(),
             // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-            // (It lists every session that keeps an item among its owners.)
-            None => said.owners.iter().filter(|owner| matches!(owner.kind.as_str(), "you" | "bot")).filter_map(|owner| Some(Filter::Owner { owner: owner.owner.clone(), name: owner.name()? })).collect(),
+            // (It lists every session that keeps an item among its owners, and a bot by its conversation.)
+            None => said.owners.iter().filter(|owner| matches!(owner.kind.as_str(), "you" | "bot")).filter_map(|owner| {
+                let (id, name) = (&owner.owner, owner.name()?);
+                let bot = match self.session_of(id, cx) {
+                    Some(marks::SessionOf::Bot { id, .. }) => id,
+                    _ => id.clone(),
+                };
+                let who = who(&owner.kind, &bot, &name, None);
+                Some((Filter::Owner { owner: id.clone(), name }, who))
+            }).collect(),
         };
         if !owners.is_empty() {
             groups.push(("Owner".to_owned(), owners));

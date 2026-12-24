@@ -1498,6 +1498,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-label", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_label) },
     Screen { slug: "queue-label-status", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_label_status) },
     Screen { slug: "queue-done", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_done) },
+    // The Filter menu’s faces: bots here and elsewhere, one whose computer is off.
+    Screen { slug: "queue-filter-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_all) },
     Screen { slug: "queue-filtered", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_filtered) },
     Screen { slug: "queue-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_search) },
     Screen { slug: "queue-item", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item) },
@@ -2646,6 +2648,7 @@ fn presses(slug: &str) -> &'static [&'static str] {
     match slug {
         "bots-add-menu" | "column-new" => &["new-menu"],
         "column-more" => &["column-more"],
+        "queue-filter-menu" => &["queue-filter"],
         "column-help" | "help-menu" => &["column-more", "key:up", "key:enter"],
         _ => &[],
     }
@@ -3170,7 +3173,10 @@ fn bot_new_refused(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
 }
 fn bot_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bots(workspace, window, cx);
-    bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::Rename, cx));
+    bots_page(workspace, cx).update(cx, |page, cx| {
+        page.show_tab("settings", cx);
+        page.act(BotAct::Rename, cx);
+    });
 }
 fn bot_memory(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     // (Mira is on devbox where its computer matters.)

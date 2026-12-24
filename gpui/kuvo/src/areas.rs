@@ -959,18 +959,18 @@ impl AreaView {
         &self.bots
     }
 
-    pub(crate) fn still_bot_avatar(&self, id: &str, size: Pixels) -> AnyElement {
-        if let Some(bots) = ready(&self.bots) {
-            if let Some(bot) = bots.bots.iter().find(|bot| bot.id == id) {
-                return crate::bot_face::still_avatar(id, &bot.look, self.bot_state(bot), size);
-            }
-            if let Some(bot) = bots.elsewhere.iter().find(|bot| bot.id == id) {
-                let state = self.elsewhere_state(bot);
-                let look = bot.look.clone().unwrap_or_else(unknown_bot_look);
-                return crate::bot_face::still_avatar(id, &look, state, size);
-            }
+    /// A bot's look and how it is now, as its row here has them (none: in no list, or not read yet).
+    pub(crate) fn bot_seen(&self, id: &str) -> Option<(Option<Look>, State)> {
+        let bots = ready(&self.bots)?;
+        if let Some(bot) = bots.bots.iter().find(|bot| bot.id == id) {
+            return Some((Some(bot.look.clone()), self.bot_state(bot)));
         }
-        crate::bot_face::still_avatar(id, &unknown_bot_look(), State::Offline, size)
+        bots.elsewhere.iter().find(|bot| bot.id == id).map(|bot| (bot.look.clone(), self.elsewhere_state(bot)))
+    }
+
+    pub(crate) fn still_bot_avatar(&self, id: &str, size: Pixels) -> AnyElement {
+        let (look, state) = self.bot_seen(id).unwrap_or((None, State::Offline));
+        crate::bot_face::still_avatar(id, &look.unwrap_or_else(unknown_bot_look), state, size)
     }
 
     pub fn selected(&self) -> Option<&str> {

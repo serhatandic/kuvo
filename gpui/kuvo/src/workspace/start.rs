@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Where new sessions started, whether it was picked, and on which computer (none: this one).
+pub(super) struct Before {
+    place: Option<StartIn>,
+    picked: bool,
+    on: Option<String>,
+}
+
 impl Workspace {
     pub fn is_landing(&self) -> bool {
         matches!(self.open, Open::Landing)
@@ -303,9 +310,27 @@ impl Workspace {
         if self.client.gate().is_held() {
             return;
         }
+        self.landing_before = None;
         self.landing_place = Some(StartIn::Chat);
         self.landing_picked = true;
         self.new_session(None, window, cx);
+    }
+
+    /// The landing's place again as it was before something was begun there in no project
+    /// (`draft_chat`), once that's sent or cleared.
+    fn place_as_before(&mut self, cx: &App) {
+        let landing = self.landing.read(cx);
+        if !landing.field().read(cx).text().trim().is_empty() || !landing.attached().is_empty() {
+            return;
+        }
+        let on = landing.runs_on().map(str::to_owned);
+        let Some(before) = self.landing_before.take() else { return };
+        (self.landing_place, self.landing_picked) = (before.place, before.picked);
+        // (Another computer picked meanwhile: that project there, else that computer's own.)
+        if before.on != on {
+            self.landing_place = self.landing_place.take().and_then(|place| self.same_place_on(&place, on.as_deref()));
+            self.landing_picked &= self.landing_place.is_some();
+        }
     }
 
     /// The landing view, for a new conversation in `project` (or the one picked last). A project's
@@ -326,6 +351,11 @@ impl Workspace {
         self.session_menu.active_popover = None;
         self.session_menu.action_error = None;
         self.record(Nav::Landing, cx);
+        if project.is_some() {
+            self.landing_before = None;
+        } else {
+            self.place_as_before(cx);
+        }
         if let Some(project) = project {
             self.landing_place = Some(StartIn::Project(project));
             self.landing_picked = true;
@@ -351,6 +381,18 @@ impl Workspace {
         self.place_panel(cx);
         window.focus(&self.landing.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    /// `draft_session` in no project. One can still be picked for it, and new sessions after it
+    /// start where they did (`landing_before`).
+    pub fn draft_chat(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.client.gate().is_held() {
+            return;
+        }
+        self.draft_session(words, window, cx);
+        let on = self.landing.read(cx).runs_on().map(str::to_owned);
+        self.landing_before.get_or_insert(Before { place: self.landing_place.clone(), picked: self.landing_picked, on });
+        self.pick_place(StartIn::Chat, cx);
     }
 
     /// A new session with `words` typed and the cursor after them, nothing sent. What was already
