@@ -775,6 +775,8 @@ mod tests {
                     Err(error) => panic!("waiting for keeper stop: {error}"),
                 }
             };
+            // (On macOS it's as its listener is.)
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
