@@ -3,6 +3,7 @@
 //! whether Update All updates it, and its ways in. The box's to say, so every client shows the
 //! same. Its program's update notices are decided as its program is read.
 
+mod installs;
 pub mod look;
 
 use kuvo_os::{
@@ -184,6 +185,7 @@ impl From<Result<AccountStatus, CheckFailure>> for Account {
 }
 
 /// Why an update or install was refused.
+#[derive(Clone)]
 pub struct Refused {
     pub status: u16,
     pub message: String,
@@ -244,6 +246,7 @@ struct Inner {
     // Automatic attempts are at most once per observed version per day (including failures).
     automatic_attempts: Plain<HashMap<String, (String, std::time::Instant)>>,
     opencode_staged: Plain<Option<FileStamp>>,
+    installs: installs::Installs,
     looks: look::Looks,
     plan_names: std::sync::OnceLock<Arc<dyn Fn(&str, &str) -> Option<(String, Option<String>)> + Send + Sync>>,
 }
@@ -318,6 +321,7 @@ impl AccountRows {
             deferred: Plain::default(),
             automatic_attempts: Plain::default(),
             opencode_staged: Plain::default(),
+            installs: Default::default(),
             looks: Default::default(),
             plan_names: Default::default(),
         }));
@@ -910,6 +914,7 @@ impl AccountRows {
             "methods": facts.methods,
             "connections": connections,
         });
+        row["metadata"]["programInstall"] = json!(own.then(|| self.0.installs.standing(kind, account.installed)).flatten());
         // (What it doesn't know it leaves out, as the reference does.)
         row["metadata"] = without_nones(row["metadata"].take());
         row
@@ -996,67 +1001,5 @@ impl AccountRows {
             self.feed().emit("kuvo.updates.notices.updated", json!({}));
         }
         Ok(())
-    }
-
-    /// Its program installed with its maker's installer; then what it lists.
-    pub async fn install(&self, provider: &Provider) -> Result<InstallResult, Refused> {
-        let roster = self.0.agents.roster();
-        let entry = roster.find(provider).ok_or_else(|| Refused {
-            status: 404,
-            message: format!("No agent {provider}."),
-        })?;
-        let kind = entry.account.kind;
-        // Added back where it was removed ("Add a Coding Agent"): installed again where it isn't.
-        let removed = self.0.agents.removed().has(kind);
-        let add_back = || {
-            self.0.agents.add_back(kind).map_err(|error| Refused {
-                status: 503,
-                message: format!("{} couldn’t be added back: {error}", kind.display_name()),
-            })
-        };
-        let Some(installer) = Installer::here(kind) else {
-            if removed {
-                add_back()?;
-                return Ok(InstallResult { installed: true, ..InstallResult::default() });
-            }
-            return Err(Refused {
-                status: 400,
-                message: format!("Install {} the way its maker says.", kind.display_name()),
-            });
-        };
-        let agent = entry.agent.clone();
-        let result = if kind == AgentKind::OpenCode {
-            crate::program_updates::install_computer_opencode(&self.0.home).await
-        } else {
-            install(kind, installer, &self.0.temporary, &self.0.home, || {
-                agent.program().map(|definition| definition.executable)
-            }).await
-        };
-        if result.installed {
-            if removed {
-                add_back()?;
-            }
-            // How an update went before is no longer news.
-            self.0.updates.forget(kind.name(), None);
-            for each in self
-                .0
-                .agents
-                .roster()
-                .all()
-                .iter()
-                .filter(|each| each.account.kind == kind)
-            {
-                // (What was read of it before the install, that it isn't here, is over at once.)
-                each.credentials_changed().await;
-                Program::updated(each).await;
-            }
-            self.feed().emit(
-                "integration.updated",
-                json!({ "integrationID": provider.to_string() }),
-            );
-            self.feed()
-                .emit("model.updated", json!({ "program": kind.name() }));
-        }
-        Ok(result)
     }
 }
