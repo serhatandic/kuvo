@@ -205,6 +205,18 @@ impl Case {
         }
     }
 
+    /// What's counted here, once `asks` were (their action, what a rule would name, how often).
+    async fn counted(&self, asks: u64) -> Vec<(String, String, u64)> {
+        let today = || jiff::Zoned::now().date();
+        let count = || kuvo_store::asked::counted(&self.root, today()).unwrap().into_iter().map(|asked| (asked.action.clone(), asked.resource.clone(), asked.times(today()))).collect::<Vec<_>>();
+        soon(async {
+            while count().iter().map(|(.., times)| times).sum::<u64>() < asks {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }).await;
+        count()
+    }
+
     /// `first` waits for its answer and `late` is weighed but not waiting yet, as `first` gets
     /// `decision`.
     async fn answer_first(&self, first: Call, late: &Call, decision: Decision) {
@@ -396,15 +408,21 @@ async fn what_the_person_is_asked_is_counted_by_its_kind_and_whats_answered_by_i
     let allowed = case.call("ses_one", "turn_1", "third", "shell", "git push");
     allowed.go_on();
     assert_eq!(allowed.answered().await, Decision::Once);
-    let count = || kuvo_store::asked::counted(&case.root, jiff::Zoned::now().date()).unwrap();
-    soon(async {
-        while count().first().is_none_or(|asked| asked.times < 2) {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    }).await;
-    let counted = count();
-    assert_eq!(counted.len(), 1);
-    assert_eq!((counted[0].action.as_str(), counted[0].resource.as_str(), counted[0].times), ("shell", "npm test *", 2));
-    assert_eq!(counted[0].folder, case.root.join("project").to_string_lossy());
+    assert_eq!(case.counted(2).await, [("shell".to_owned(), "npm test *".to_owned(), 2)]);
     assert!(!std::fs::read_to_string(case.root.join(kuvo_store::asked::FILE)).unwrap().contains("hidden-one"));
+}
+
+/// The card asks to work in the folder, so that's what's counted: a rule for changes wouldn't stop it.
+#[tokio::test]
+async fn a_change_outside_the_project_counts_as_the_folder_its_card_asks_for() {
+    let case = Case::new().await;
+    let elsewhere = case.root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let asked = case.call("ses_one", "turn_1", "first", "edit", &elsewhere.join("notes.md").to_string_lossy());
+    asked.go_on();
+    case.still_asks(asked, 1).await;
+    let counted = case.counted(1).await;
+    assert_eq!(counted.len(), 1);
+    assert_eq!(counted[0].0, "external_directory");
+    assert!(counted[0].1.ends_with("/elsewhere"), "{counted:?}");
 }

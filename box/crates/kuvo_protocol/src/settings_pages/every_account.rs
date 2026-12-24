@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 
 use super::accounts::{account_main_name, account_row, plan_chip, sign_in, versioned};
+use super::everywhere::{self, NotTold, Telling};
 use super::in_words;
 use crate::display_words::listed;
 
@@ -469,50 +470,17 @@ pub fn sheet_after_install(computer: &Computer, service: &str) -> Option<Value> 
 
 /// Lines over the accounts: what's still being asked, and what's shown as it was.
 fn lines(computers: &[Computer]) -> Vec<Value> {
-    let mut lines = Vec::new();
-    let mut say = |id: String, words: String, busy: bool| {
-        let mut row = json!({ "id": id, "title": words, "kind": "status", "value": { "layout": "said" } });
-        if busy {
-            row["value"]["busy"] = true.into();
-        }
-        lines.push(row);
-    };
-    let names = |of: &[&Computer]| listed(&of.iter().map(|computer| in_words(computer.name)).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
     let reading = |computer: &Computer| computer.rows.into_iter().flatten().any(|entry| entry["metadata"]["unchecked"] == true && !text(entry, "line").starts_with("Couldn’t"));
-    let checking: Vec<&Computer> = computers.iter()
-        .filter(|computer| computer.standing == Standing::Checking || (computer.answers() && computer.unread.is_none() && (computer.rows.is_none() || reading(computer))))
-        .collect();
-    if !checking.is_empty() {
-        say("checking".into(), format!("Checking {}…", names(&checking)), true);
-    }
-    // (Computers silent since the same moment share a line.)
-    let mut away: Vec<(Option<&str>, bool, Vec<&Computer>)> = Vec::new();
-    for computer in computers {
-        let Standing::Away(was) = computer.standing else { continue };
-        let known = computer.rows.is_some();
-        match away.iter_mut().find(|(at, told, _)| *at == was && *told == known) {
-            Some((_, _, together)) => together.push(computer),
-            None => away.push((was, known, vec![computer])),
-        }
-    }
-    for (was, known, together) in away {
-        let verb = if together.len() == 1 { "isn’t" } else { "aren’t" };
-        let rest = match (known, was) {
-            (true, Some(was)) => format!("This is how it was {was}."),
-            (true, None) => "This is how it was before.".into(),
-            (false, _) if together.len() == 1 => "Its accounts aren’t known yet.".into(),
-            (false, _) => "Their accounts aren’t known yet.".into(),
-        };
-        say(format!("away-{}", together[0].id), format!("{} {verb} answering. {rest}", names(&together)), false);
-    }
-    let older: Vec<&Computer> = computers.iter().filter(|computer| computer.standing == Standing::Older).collect();
-    if !older.is_empty() {
-        let (shows, updates) = if older.len() == 1 { ("shows its accounts", "it updates") } else { ("show their accounts", "they update") };
-        say("older".into(), format!("{} {shows} here once {updates}.", names(&older)), false);
-    }
+    let told: Vec<Telling> = computers.iter().map(|computer| Telling {
+        id: computer.id,
+        name: computer.name,
+        standing: if computer.answers() && computer.unread.is_none() && (computer.rows.is_none() || reading(computer)) { Standing::Checking } else { computer.standing },
+        known: computer.rows.is_some(),
+    }).collect();
+    let mut lines = everywhere::not_told(&told, &NotTold { unknown: ["Its accounts aren’t known yet.", "Their accounts aren’t known yet."], shows: ["shows its accounts", "show their accounts"] });
     for computer in computers.iter().filter(|computer| computer.answers()) {
         if let Some(why) = computer.unread {
-            say(format!("unread-{}", computer.id), if computers.len() < 2 { sentence(why) } else { format!("Some accounts on {} couldn’t be read. {}", in_words(computer.name), sentence(why)) }, false);
+            lines.push(everywhere::line(format!("unread-{}", computer.id), if computers.len() < 2 { sentence(why) } else { format!("Some accounts on {} couldn’t be read. {}", in_words(computer.name), sentence(why)) }));
         }
     }
     lines

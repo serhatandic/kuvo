@@ -90,6 +90,7 @@ timers! {
     BotsHeld => "bots.held",
     BotsFollow => "bots.follow",
     BotsTold => "bots.told",
+    AskedTold => "asked.told",
     WorkFollow => "work.follow",
     WorkAtWorkFollow => "work.at-work-follow",
     WorkKeepAwake => "work.keep-awake",

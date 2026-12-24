@@ -10,12 +10,17 @@ use super::*;
 const SETTLES: Duration = Duration::from_secs(5);
 
 pub(super) fn standing<'a>(told: &Told, was: Option<&'a str>) -> Standing<'a> {
-    let standing = &told.origin.standing;
-    if told.older {
+    standing_of(&told.origin.standing, told.older, told.checking || told.accounts.is_none(), was)
+}
+
+/// How a computer stands for what a page shows of all of them. `older`: its Kuvo doesn't tell it;
+/// `checking`: it hasn't yet, or is reading it.
+pub(super) fn standing_of<'a>(standing: &kuvo_peers::reach::Standing, older: bool, checking: bool, was: Option<&'a str>) -> Standing<'a> {
+    if older {
         Standing::Older
     } else if standing.away() && standing.updating() != Some(true) {
         Standing::Away(was)
-    } else if told.checking || told.accounts.is_none() || standing.updating() == Some(true) {
+    } else if checking || standing.updating() == Some(true) {
         Standing::Checking
     } else {
         Standing::Answers

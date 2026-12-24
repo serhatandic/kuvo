@@ -260,6 +260,32 @@ test("how sessions start counts on every computer, and one can be different; acc
   await pick(main, `start:${key}`, "same");
   await until(async () => (await startsIn(member)).default === "fullAccess", "Lab isn't as the others again.", 30000);
   await until(async () => row(await permissions(member), `start:${key}`) === undefined, "Lab still has a row of its own.", 30000);
+  // Asked Most This Week: with nothing asked, one line and no rows; then both computers' asks together.
+  const week = async ask => (await permissions(ask)).groups.find(group => group.id === "asked");
+  await until(async () => (await week(main)).note?.startsWith("Nothing so far."), "Studio never knew nothing was asked on Lab.", 30000);
+  assert.deepEqual((await week(main)).rows, []);
+  const today = [0, 1].map(ago => { const day = new Date(Date.now() - ago * 86_400_000); return [day.getFullYear(), day.getMonth() + 1, day.getDate()].map(part => String(part).padStart(2, "0")).join("-"); });
+  const asked = (computer, folder, times) => write(path.join(computer.home, "box/asks-counted.json"), JSON.stringify({ kuvo: 1, days: { [today[1]]: { [folder]: { shell: { "npm run build *": times } } } } }));
+  asked(lab, "/work/newsletter", 4);
+  asked(studio, "/work/web-shop", 9);
+  const line = async ask => (await week(ask)).rows[0]?.line;
+  for (const [ask, name] of [[main, "Studio"], [member, "Lab"]]) {
+    await until(async () => await line(ask) === "13 times, in web-shop and newsletter", `${name} never counted both computers' asks.`, 30000);
+  }
+  // Stopped on Studio: Studio says so and can undo it, and on Lab it's settled.
+  const press = async (ask, does) => {
+    const most = (await week(ask)).rows[0];
+    const pressed = await ask("POST", `kuvo/settings/permissions/${most.id}/${does}`, { was: most.revision });
+    assert.equal(pressed.status, 200, pressed.text);
+  };
+  const rules = async ask => (await ask("GET", "kuvo/config")).json.permissions ?? [];
+  await press(main, "stop");
+  assert.deepEqual(await rules(main), [{ action: "shell", resource: "npm run build *", effect: "allow" }]);
+  assert.equal(await line(main), "Never asks now.");
+  await until(async () => (await week(member)).note === "What agents asked is all settled below.", "Lab still lists what was stopped.", 30000);
+  await press(main, "undo");
+  assert.deepEqual(await rules(main), []);
+  await until(async () => (await rules(member)).length === 0 && await line(member) === "13 times, in web-shop and newsletter", "Lab isn't asked again.", 30000);
   // Agents: Lab's edits are visible on both computers.
   const agents = await until(async () => { const page = await member("GET", "kuvo/settings/agents"); return page.status === 200 && JSON.stringify(page.json).includes("Reviews changes on Lab.") && page.json; }, "Lab's page never listed its agent.", 30000);
   assert.ok(agents);
