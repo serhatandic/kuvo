@@ -1,5 +1,55 @@
 //! The accepted limits projected for clients: rows, rings and their levels.
-use super::*;
+use super::{counts::{Count, Signs, counts_resets}, *};
+
+/// A computer whose sign-in can read an account's resets, and what it last read.
+struct ResetHolder {
+    place: Value,
+    count: Count,
+    agents: bool,
+}
+
+/// The account's resets as the newest count of any computer has them, never as the computer that
+/// read its limits does: that one may not be able to read them. A count from before a reset was
+/// used, or too old, is `old` and can't be used.
+fn put_resets(row: &mut Value, holders: &[ResetHolder], signs: Option<&Signs>, allowed: bool, now: u64) {
+    let newest = holders.iter().max_by_key(|h| (h.count.holds(signs, now), h.count.read));
+    let Some(ResetHolder { count: newest, .. }) = newest else {
+        return;
+    };
+    let mut extra = serde_json::to_value(&newest.extra).unwrap_or_default();
+    if let Some(extra) = extra.as_object_mut() {
+        extra.shift_remove("knew");
+    }
+    let holds = newest.holds(signs, now);
+    if !holds {
+        extra["old"] = json!(true);
+    }
+    let holder = holders.iter().filter(|holder| holder.count.usable()).max_by_key(|holder| {
+        (holder.place["away"] != true, holder.place["here"] == true, holder.count.read)
+    });
+    extra["usable"] = json!(holds && newest.left > 0 && holder.is_some());
+    if let Some(holder) = holder {
+        let mut on = json!({"key":holder.place["key"],"name":holder.place["name"]});
+        if holder.place["here"] == true {
+            on["here"] = json!(true);
+        }
+        extra["on"] = on;
+        if holder.agents && allowed {
+            extra["agents"] = json!(true);
+        }
+    }
+    if !row["extras"].is_array() {
+        row["extras"] = json!([]);
+    }
+    let Some(extras) = row["extras"].as_array_mut() else {
+        return;
+    };
+    let given = |e: &Value| e["kind"] == "resets" || e["kind"] == "unreadable" && e["id"] == "resets";
+    match extras.iter().position(given) {
+        Some(at) => extras[at] = extra,
+        None => extras.push(extra),
+    }
+}
 
 impl Service {
     pub(super) fn publish(&self, state: &Saved, now: u64) -> (Value, Vec<Fact>) {
@@ -28,7 +78,8 @@ impl Service {
             boxes: Vec<Value>,
             candidates: BTreeMap<String, Vec<Trail>>,
             order: Vec<String>,
-            reset_members: Vec<(Value, super::super::plan_facts::Extra, Option<u64>, bool)>,
+            resets: Vec<ResetHolder>,
+            signs: Option<Signs>,
             members: Vec<view::Member>,
             no_allowance: bool,
         }
@@ -139,21 +190,15 @@ impl Service {
                     boxes: vec![],
                     candidates: BTreeMap::new(),
                     order: vec![],
-                    reset_members: vec![],
+                    resets: vec![],
+                    signs: None,
                     members: vec![],
                     no_allowance: false,
                 });
                 groups.last_mut().expect("group")
             };
-            for extra in &entry.facts.extras {
-                if matches!(extra, super::super::plan_facts::Extra::Resets { .. }) {
-                    group.reset_members.push((
-                        box_record.clone(),
-                        extra.clone(),
-                        entry.facts.checked,
-                        agents_reset,
-                    ));
-                }
+            if let Some(count) = Count::of(&account.service, &entry.facts) {
+                group.resets.push(ResetHolder { place: box_record.clone(), count, agents: agents_reset });
             }
             group.boxes.push(box_record);
             group.members.push(view::Member {
@@ -266,6 +311,7 @@ impl Service {
         }
         // Reconcile in observation order against the already accepted account window,
         // not by whichever computer's checked timestamp happened to be newest.
+        let mut reset_noticed = false;
         let before = serde_json::to_vec(&book.groups).ok();
         let paired = !book.roster.is_empty();
         book.groups.retain(|id, _| group_ids.contains_key(id));
@@ -371,17 +417,24 @@ impl Service {
                 || had
                 || group.candidates.values().any(|c| c.len() > 1)
             {
+                let explained = book.reset_known(&id, now, false);
+                let used = book.reset_known(&id, now, true);
                 let agreed = book.groups.entry(id.clone()).or_default();
-                reconcile_account_trails(
-                    &group.entry.account.service, agreed, &mut group.candidates, now,
+                let refilled = reconcile_after_reset(
+                    &group.entry.account.service, agreed, &mut group.candidates, now, explained, used,
                 );
                 if group.entry.account.service == Provider::Codex {
                     recover_empty_codex_week(agreed, &group.members, now);
                 }
                 take_trails(&mut group.entry, &group.order, agreed);
+                if refilled && counts_resets(&group.entry.account) {
+                    book.notice_reset(&self.key, &id, false, now);
+                    reset_noticed = true;
+                }
             }
+            group.signs = book.resets_used.get(&id).cloned();
         }
-        if before != serde_json::to_vec(&book.groups).ok() {
+        if reset_noticed || before != serde_json::to_vec(&book.groups).ok() {
             self.save_peers(&book);
         }
         let pending = book
@@ -420,7 +473,7 @@ impl Service {
                 lead.order.extend(other.order.into_iter().filter(|key| !lead.order.contains(key)).collect::<Vec<_>>());
                 lead.boxes.extend(other.boxes);
                 lead.members.extend(other.members);
-                lead.reset_members.extend(other.reset_members);
+                lead.resets.extend(other.resets);
             }
             take_trails(&mut lead.entry, &lead.order, &trails);
             groups[first] = Some(lead);
@@ -492,49 +545,9 @@ impl Service {
                     }
                 }
             }
-            let row_allowed = allowed.get(row["id"].as_str().unwrap_or_default()).copied();
-            if let Some(extras) = row.get_mut("extras").and_then(Value::as_array_mut) {
-                let unread = extras
-                    .iter()
-                    .position(|e| e["kind"] == "unreadable" && e["id"] == "resets");
-                if let Some(index) = unread
-                    && let Some((_, extra, _, _)) = group
-                        .reset_members
-                        .iter()
-                        .max_by_key(|(_, _, checked, _)| *checked)
-                {
-                    extras[index] = serde_json::to_value(extra).unwrap_or_default();
-                }
-                if let Some(extra) = extras.iter_mut().find(|e| e["kind"] == "resets") {
-                    let can = |(_, e, _, _): &&(
-                        Value,
-                        super::super::plan_facts::Extra,
-                        Option<u64>,
-                        bool,
-                    )| {
-                        matches!(
-                            e,
-                            super::super::plan_facts::Extra::Resets { usable: true, .. }
-                        )
-                    };
-                    let holder = group
-                        .reset_members
-                        .iter()
-                        .filter(can)
-                        .find(|(b, _, _, _)| b["away"] != true)
-                        .or_else(|| group.reset_members.iter().find(can));
-                    extra["usable"] = json!(holder.is_some());
-                    if let Some((b, _, _, agents)) = holder {
-                        let mut on = json!({"key":b["key"],"name":b["name"]});
-                        if b["here"] == true {
-                            on["here"] = json!(true);
-                        }
-                        extra["on"] = on;
-                        if *agents && row_allowed != Some(false) {
-                            extra["agents"] = json!(true);
-                        }
-                    }
-                }
+            let row_allowed = allowed.get(row["id"].as_str().unwrap_or_default()) != Some(&false);
+            if row["ended"] != true {
+                put_resets(&mut row, &group.resets, group.signs.as_ref(), row_allowed, now);
             }
             rows.push(row);
             let signed_out = group.members.iter()
@@ -816,17 +829,34 @@ pub(super) fn reconcile_account_trails(
     candidates: &mut BTreeMap<String, Vec<Trail>>,
     now: u64,
 ) {
+    reconcile_after_reset(provider, agreed, candidates, now, None, None);
+}
+/// The same, knowing when a reset was last `used` for certain. Gives whether a window started over
+/// before its time without one known that `explained` it.
+fn reconcile_after_reset(
+    provider: &Provider,
+    agreed: &mut BTreeMap<String, Trail>,
+    candidates: &mut BTreeMap<String, Vec<Trail>>,
+    now: u64,
+    explained: Option<u64>,
+    used: Option<u64>,
+) -> bool {
+    let mut refilled = false;
     agreed.retain(|id, _| candidates.contains_key(id));
     for (id, candidates) in candidates {
         candidates.sort_by_key(|t| t.current.read);
         for candidate in candidates {
             if let Some(current) = agreed.get_mut(id) {
+                let before = current.current.clone();
+                current.know_reset(used);
                 current.merge_for(provider, candidate, now);
+                refilled |= before.refilled_early(&current.current, explained);
             } else {
                 agreed.insert(id.clone(), candidate.clone());
             }
         }
     }
+    refilled
 }
 /// Codex can report an empty, newly anchored weekly window on one computer
 /// while the other computers continue reading the same active maker window.

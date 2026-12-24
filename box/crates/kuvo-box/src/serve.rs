@@ -584,12 +584,13 @@ pub async fn run(
             let transport = caller.transport();
             let setup = setup.clone();
             async move {
+                // (What the box asks itself is nobody's activity.)
                 if !matches!(
                     transport,
                     Transport::Http {
                         origin: LocalOrigin::App,
                         ..
-                    }
+                    } | Transport::Http { internal: true, .. }
                 ) {
                     setup.phone_activity().await;
                 }

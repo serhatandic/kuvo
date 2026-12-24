@@ -321,12 +321,13 @@ impl SignIn {
         }
     }
 
-    /// This computer's accounts as your others are told them, OpenCode's providers as they're known
-    /// without starting it. None where the coding agents couldn't be read.
+    /// This computer's accounts as your others are told them, without starting a program for it that
+    /// isn't needed: OpenCode's providers and the agents' versions as they're known. None where the
+    /// coding agents couldn't be read.
     pub async fn told(&self, dispatcher: kuvo_server::Dispatcher) -> Option<kuvo_peers::lists::accounts::Accounts> {
         let asked = kuvo_server::DispatchRequest {
             method: http::Method::GET,
-            path: "kuvo/accounts/catalog?layout=rows&deferVersions=1".into(),
+            path: "kuvo/accounts/catalog?layout=rows&deferVersions=1&versions=known".into(),
             headers: Default::default(),
             body: Default::default(),
             caller: Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::Direct, internal: true }),
@@ -369,7 +370,7 @@ impl SignIn {
                             "message": "OpenCode hasn’t answered there yet.",
                             "reason": "notRunning",
                         }))?;
-                        let github = self.github.integration().await;
+                        let github = self.github.told().await;
                         if !github.is_null() {
                             accounts.push(github);
                         }
@@ -693,7 +694,7 @@ enum Asking {
     Accounts,
     /// Help, which reads only what's known.
     Help,
-    /// Your other computers: the agents are read, OpenCode isn't started for it.
+    /// Your other computers: the agents' sign-ins are read, and nothing is started for the rest.
     Told,
 }
 
@@ -710,6 +711,8 @@ async fn agents_accounts(asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_
         method: http::Method::GET,
         path: if query(&asked.path, "passive").as_deref() == Some("1") {
             "kuvo/agents/api/integration?passive=1".into()
+        } else if query(&asked.path, "versions").as_deref() == Some("known") {
+            "kuvo/agents/api/integration?deferVersions=1&versions=known".into()
         } else if query(&asked.path, "deferVersions").as_deref() == Some("1") {
             "kuvo/agents/api/integration?deferVersions=1".into()
         } else {

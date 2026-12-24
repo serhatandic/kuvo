@@ -2071,7 +2071,7 @@ test('Claude file-owned reset grants spend the maker’s named next grant once, 
   const first=await post({row:row.id,confirm});
   assert.equal(first.json.data.outcome,'unknown');assert.match(first.json.data.message,/may have been used/);assert.equal(spent.length,1);
   assert.equal(spent[0].grant_id,'grant-b');
-  assert.equal(reads,1,'Grant inventory is not fetched again for confirmation');
+  assert.equal(reads,2,'The grants are counted again once one may have been used, never for a confirmation');
   await claude.stop();listener=await claude.start();
   outcome='already_used';
   const retry=await post({row:row.id});assert.equal(retry.status,200,retry.text);assert.notEqual(retry.json.data.confirm,confirm);

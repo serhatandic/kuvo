@@ -454,6 +454,27 @@ fn parse_plan_usage(answer: &Value) -> Option<PlanUsage> {
     })
 }
 
+impl Claude {
+    /// The resets left and nothing of the limits, which only Claude Code itself reads. Asked of
+    /// the maker at most hourly unless `anew`.
+    async fn resets_only(&self, anew: bool) -> Option<crate::session::DirectPlanReading> {
+        use crate::session::{DirectPlanReading, PlanLimitReading};
+        let before = self.plan_sign_in().await?;
+        let resets = self.grants.limits(&self.program, anew).await?;
+        let after = self.plan_sign_in().await?;
+        if after.mark != before.mark || after.identity != before.identity {
+            return None;
+        }
+        let mut direct = DirectPlanReading::windows(PlanLimitReading {
+            windows: vec![],
+            sign_in: Some(before.mark),
+        });
+        direct.only_resets = true;
+        direct.resets = Some(resets);
+        Some(direct)
+    }
+}
+
 impl Agent for Claude {
     fn conversation_files(
         &self,
@@ -527,9 +548,9 @@ impl Agent for Claude {
     ) -> AdapterCall<'_, Option<crate::session::DirectPlanReading>> {
         Box::pin(async move {
             let Some(crate::roster::PlanSignIn {
-                mark: before,
                 identity,
                 login,
+                ..
             }) = self.plan_sign_in().await
             else {
                 return Ok(None);
@@ -538,25 +559,7 @@ impl Agent for Claude {
             // requests a complete read when a connected client needs one.
             // File-owned grants can be refreshed at their hourly maker limit.
             if !explicit {
-                let Some(resets) = self.grants.limits(&self.program).await else {
-                    return Ok(None);
-                };
-                if self
-                    .plan_sign_in()
-                    .await
-                    .as_ref()
-                    .is_none_or(|sign_in| sign_in.mark != before || sign_in.identity != identity)
-                {
-                    return Ok(None);
-                }
-                let mut direct =
-                    crate::session::DirectPlanReading::windows(crate::session::PlanLimitReading {
-                        windows: vec![],
-                        sign_in: Some(before),
-                    });
-                direct.only_resets = true;
-                direct.resets = Some(resets);
-                return Ok(Some(direct));
+                return Ok(self.resets_only(false).await);
             }
             let result = model::usage(self.program.clone(), login, identity.clone()).await;
             let Some(crate::roster::PlanSignIn {
@@ -616,12 +619,17 @@ impl Agent for Claude {
                     .await)
                 .or_else(|| plan_name(&answer["subscription_type"], &answer["rate_limit_tier"]));
             direct.extra_usage = extra_usage;
-            direct.resets = self.grants.limits(&self.program).await;
+            direct.resets = self.grants.limits(&self.program, false).await;
             if direct.resets.is_none() && cfg!(target_os = "macos") {
                 direct.reset_unreadable=Some("Claude Code keeps this Mac's sign-in in the Keychain, so its resets show only from a Linux computer of yours signed in to Claude Code with the same account.".into());
             }
             Ok(Some(direct))
         })
+    }
+    fn read_plan_resets(
+        &self,
+    ) -> Option<AdapterCall<'_, Option<crate::session::DirectPlanReading>>> {
+        Some(Box::pin(async { Ok(self.resets_only(true).await) }))
     }
     fn consume_plan_reset<'a>(
         &'a self,
