@@ -675,6 +675,8 @@ impl View {
         features.push(USAGE_FALLBACK_REVISION);
         features.push(USAGE_ON_DEMAND);
         features.push(crate::session_follow::TOGETHER_FEATURE);
+        features.push(kuvo_wire::mail::BYTES);
+        features.push(crate::ownership::TELLS_HELD);
         features.push(lists::accounts::FEATURE);
         features.push(lists::asked::FEATURE);
         features.push(crate::outbox::LETTER_PARTS);

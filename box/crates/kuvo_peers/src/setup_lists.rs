@@ -410,6 +410,10 @@ impl ResidentPeers {
             clock.clone(),
             wait_for_routes,
         ));
+        if let Some(relay) = &handle {
+            let views = views.clone();
+            relay.takes_bytes(move |key| views.borrow().advertises(key, kuvo_wire::mail::BYTES));
+        }
         Ok(Self {
             reader: Reader {
                 heartbeat,

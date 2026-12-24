@@ -168,6 +168,7 @@ impl From<&Event> for RelayEvent {
 
 /// A passive peer mail receiver (group chats and usage): no second relay listener or idle task.
 type PeerMailReceiver = Arc<dyn Fn([u8; 32], &Envelope) + Send + Sync>;
+type TakesBytesSlot = Arc<std::sync::OnceLock<Box<dyn Fn(&[u8; 32]) -> bool + Send + Sync>>>;
 type PeerMailSlot = Arc<std::sync::OnceLock<PeerMailReceiver>>;
 
 /// Access for the setup and engine crates to the existing connection. A handle can subscribe
@@ -181,6 +182,7 @@ pub struct RelayHandle {
     peer_mail: PeerMailSlot,
     delivery_pending: watch::Sender<bool>,
     stay: watch::Sender<Stay>,
+    takes_bytes: TakesBytesSlot,
 }
 
 /// Why a connection stays though nobody it trusts is left.
@@ -228,6 +230,11 @@ impl RelayHandle {
     /// The receiver must hand off any work rather than wait in that path.
     pub fn receive_peer_mail(&self, receiver: PeerMailReceiver) {
         let _ = self.peer_mail.set(receiver);
+    }
+
+    /// Which computers read files in mail as bytes (`mail::BYTES`), as they last said.
+    pub fn takes_bytes(&self, takes: impl Fn(&[u8; 32]) -> bool + Send + Sync + 'static) {
+        let _ = self.takes_bytes.set(Box::new(takes));
     }
 
     /// Send a removal completion that the old identity sealed before erasure.
@@ -520,6 +527,7 @@ impl Relay {
         let (replace, replacements) = mpsc::channel(1);
         let sender = Sender(commands, replace);
         let peer_mail = Arc::new(std::sync::OnceLock::new());
+        let takes_bytes = TakesBytesSlot::default();
         let (delivery_pending, pending) = watch::channel(false);
         let (stay, staying) = watch::channel(Stay { on: stay, awaited: Vec::new() });
         let resumes = kuvo_os::power::watch_resumes();
@@ -528,6 +536,7 @@ impl Relay {
             events: observations.downgrade(),
             from_start: Arc::new(std::sync::Mutex::new(Some(observations.subscribe()))),
             peer_mail: peer_mail.clone(),
+            takes_bytes: takes_bytes.clone(),
             delivery_pending,
             stay,
         };
@@ -545,6 +554,7 @@ impl Relay {
                 events,
                 observations,
                 peer_mail,
+                takes_bytes,
                 pending_events: VecDeque::new(),
                 sessions: Sessions::default(),
                 work_queue_parts: WorkQueueParts::default(),
@@ -673,6 +683,7 @@ struct Owner {
     work_queue_parts: WorkQueueParts,
     quiet: Fences,
     peer_mail: PeerMailSlot,
+    takes_bytes: TakesBytesSlot,
     stay: watch::Receiver<Stay>,
     /// Since when nobody is left to write here, while still connected.
     alone: Option<Instant>,
@@ -780,7 +791,7 @@ impl Owner {
             }
             let wait = next_try(&mut attempts, healthy);
             let has_delivery = *pending.borrow_and_update();
-            let wait = if has_delivery { wait.min(DELIVERY_RECONNECT_WITHIN) } else { wait };
+            let wait = spread(if has_delivery { wait.min(DELIVERY_RECONNECT_WITHIN) } else { wait }, has_delivery);
             tokio::select! {
                 biased;
                 Ok(()) = resumes.changed() => attempts = 0,
@@ -1019,6 +1030,14 @@ impl Owner {
         self.emit(Event::Mail { from, key, envelope })
     }
 
+    fn seal(&self, envelope: &Envelope, to: &[u8; 32]) -> Result<Vec<u8>, kuvo_wire::mail::Error> {
+        if self.takes_bytes.get().is_some_and(|takes| takes(to)) {
+            envelope.seal_bytes(&self.config.key, to)
+        } else {
+            envelope.seal(&self.config.key, to)
+        }
+    }
+
     async fn command(&mut self, socket: &mut Socket, command: Command) -> Result<(), Error> {
         match command {
             Command::RemovalCompletion(to, frame, reply) => {
@@ -1031,7 +1050,7 @@ impl Owner {
             }
             Command::Mail(host, envelope, route, reply) => {
                 let sealed = match route {
-                    MailRoute::Member => envelope.seal(&self.config.key, &host.key),
+                    MailRoute::Member => self.seal(&envelope, &host.key),
                     MailRoute::Removal => envelope.seal_removal(&self.config.key, &host.key),
                 };
                 match sealed {
@@ -1055,7 +1074,7 @@ impl Owner {
                 let sealed = envelopes
                     .into_iter()
                     .map(|envelope| {
-                        envelope.seal(&self.config.key, &host.key)
+                        self.seal(&envelope, &host.key)
                             .map(|payload| (traffic::kind(&envelope), payload))
                     })
                     .collect::<Result<Vec<_>, _>>();
@@ -1259,6 +1278,15 @@ fn next_try(attempts: &mut u32, healthy: bool) -> Duration {
         attempts.saturating_add(1)
     };
     Duration::from_secs((1 << (*attempts).min(6)).min(60))
+}
+
+/// Part of `wait` more or less, at random, so that not all computers come back in the same second
+/// after the relay restarted. One with something to deliver is only ever earlier.
+fn spread(wait: Duration, has_delivery: bool) -> Duration {
+    let mut random = [0; 2];
+    let _ = getrandom::fill(&mut random);
+    let part = f64::from(u16::from_be_bytes(random)) / 65536.0;
+    if has_delivery { wait.mul_f64(1.0 - part / 2.0) } else { wait.mul_f64(0.75 + part / 2.0) + Duration::from_secs_f64(part * 3.0) }
 }
 
 async fn connect(url: &str, secret: [u8; 32]) -> Result<Socket, Error> {

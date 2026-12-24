@@ -347,6 +347,12 @@ every older one. The inventory is in [stored formats](../docs/architecture/store
 - Peer mail keeps the Noise prologue. The JSON inside carries `formatVersion: 1`; with none, it's
   the original body, same shape. A box drops mail of a version it doesn't know before dispatch,
   without acknowledging it, and logs it.
+- To a peer with `line.mail-bytes`, an envelope with base64 texts of 512 characters or more may carry
+  them as bytes: a zero byte, the length of the JSON (4 bytes, big endian), the JSON
+  `{mail, bytes: [[pointer, alphabet, length], …]}` and the bytes, one after the other. `mail` is
+  the envelope with those texts empty, `pointer` a JSON pointer into it, `alphabet` 0 for base64
+  and 1 for base64url without padding. Read back it's the same envelope to the letter, and what
+  fits is measured without it.
 - Routes: the desktop sends `x-kuvo-route-version: 1`, and replies say `routeVersion`. A request
   with no version gets the original shapes. A request for an unknown version gets
   `400 {code: "unsupportedFormatVersion"}`, and an unknown stored format found before the reply

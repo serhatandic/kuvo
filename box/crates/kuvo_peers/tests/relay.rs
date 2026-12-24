@@ -33,13 +33,15 @@ async fn held_send_survives_temporary_ownership_conflict() {
     use kuvo_wire::keys::encode;
     use std::sync::{Arc, Mutex};
 
-    struct Held(Mutex<Option<(ComputerKey, Request)>>);
+    #[derive(Default)]
+    struct Held(Mutex<Option<(ComputerKey, Request)>>, std::sync::atomic::AtomicUsize);
     impl Custody for Held {
         fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyStatus> {
             Box::pin(async { CustodyStatus::Refused })
         }
-        fn take(&self) -> CustodyFuture<'_, Option<(ComputerKey, Request)>> {
-            Box::pin(async { self.0.lock().unwrap().clone() })
+        fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, kuvo_peers::ownership::Error>> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(self.0.lock().unwrap().clone()) })
         }
         fn ack<'a>(&'a self, peer: ComputerKey, operation: &'a str) -> CustodyFuture<'a, ()> {
             Box::pin(async move {
@@ -53,7 +55,7 @@ async fn held_send_survives_temporary_ownership_conflict() {
     let home = tempfile::tempdir().unwrap();
     let here = public(RUST_KEY);
     let peer = public(PEER_KEY);
-    let (relay, _test) = TestRelay::connect().await;
+    let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
     let resident = ResidentPeers::start(home.path(), Roster {
         here: Some(here), main: Some(here), name: "Owner".into(),
         members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "Peer".into(), kind: ComputerKind::Machine }],
@@ -63,7 +65,7 @@ async fn held_send_survives_temporary_ownership_conflict() {
     let request = Request { setup: setup.clone(), session: "ses_rented".into(),
         operation: encode(&[2; 32]), submitter: Submitter::Computer,
         action: Action::Submit { draft: json!({"id":"msg_held"}) } };
-    let custody = Arc::new(Held(Mutex::new(Some((peer, request.clone())))));
+    let custody = Arc::new(Held(Mutex::new(Some((peer, request.clone()))), Default::default()));
     let handle = Handle::new(resident.reader(), resident.relay_handle(), devices, move || SetupState {
         id: Some(setup.clone()), replacements: Default::default(), grants_current: true, grants_disabled: false,
     }).with_custody(Some(custody.clone()), true, |_, _| true);
@@ -76,6 +78,37 @@ async fn held_send_survives_temporary_ownership_conflict() {
     assert_eq!(again.request(), &request);
     handle.reply(&again, Reply { status: 200, body: json!({}) }).await.unwrap();
     assert!(custody.0.lock().unwrap().is_none());
+
+    // Nothing is held, and the other computer tells of what it leaves there: it's asked for as it's
+    // told, and hardly otherwise. (One on an earlier release never tells: asked as often as ever.)
+    let says = |mail: serde_json::Value| {
+        let sealed = Envelope(mail.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap();
+        frames::relay_send(&PEER_ADDRESS, &sealed)
+    };
+    let asked = || custody.1.swap(0, std::sync::atomic::Ordering::SeqCst);
+    let mut waiting = Box::pin(incoming.recv());
+    async fn minutes<T>(waiting: &mut (impl Future<Output = T> + Unpin), wire: &mut TestRelay) {
+        for _ in 0..24 {
+            // (The relay is there, so the connection stands.)
+            wire.send(vec![0]).await;
+            pass(5).await;
+            assert!(tokio::time::timeout(Duration::from_millis(20), &mut *waiting).await.is_err());
+        }
+    }
+    minutes(&mut waiting, &mut wire).await;
+    assert!(asked() >= 20, "an earlier release");
+    wire.send(says(json!({"at": 12, "agents": {"at": 12, "list": [], "features": ["line.custody-told"]}}))).await;
+    let mut reader = resident.reader();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !reader.view().advertises(&peer, "line.custody-told") { reader.changed().await.unwrap(); }
+    }).await.expect("what the other computer tells is heard");
+    minutes(&mut waiting, &mut wire).await;
+    let few = asked();
+    assert!((1..=4).contains(&few), "{few}");
+    *custody.0.lock().unwrap() = Some((peer, request.clone()));
+    wire.send(says(json!({"at": 12, "custodyHeld": true}))).await;
+    let told = tokio::time::timeout(Duration::from_secs(2), waiting).await.expect("asked for at once").unwrap();
+    assert_eq!(told.request(), &request);
 }
 
 #[tokio::test]
@@ -466,6 +499,25 @@ async fn a_full_relay_event_queue_pauses_input_without_stopping_the_connection()
         let (kind, number, _) = wire.frame().await;
         assert_eq!((kind, number), (Kind::Handshake1, opened.number));
     }).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_file_goes_as_bytes_only_to_a_computer_that_reads_them() {
+    let other = Host { key: public([23; 32]), address: [7; 16] };
+    let (relay, mut wire) = TestRelay::connect_with(|config| config.peers.push(other.clone())).await;
+    let peer = Host { key: public(PEER_KEY), address: PEER_ADDRESS };
+    let reads = peer.key;
+    relay.handle().takes_bytes(move |key| *key == reads);
+    let file: Vec<u8> = (0..30_000u32).map(|n| (n.wrapping_mul(n) >> 5) as u8).collect();
+    let mail = Envelope(json!({"at": 5, "move": {"op": "part", "i": 0, "d": keys::encode(&file)}}).as_object().unwrap().clone());
+    for (to, key, bytes) in [(peer, PEER_KEY, 30_000..30_400), (other, [23; 32], 40_000..40_400)] {
+        relay.sender.mail(to, mail.clone()).await.unwrap();
+        let sent = wire.binary().await;
+        let (kind, _, body) = frames::read_frame(&sent[17..]).unwrap();
+        assert_eq!(kind, Kind::Mail);
+        assert!(bytes.contains(&body.len()), "{}", body.len());
+        assert_eq!(Envelope::open(body, &key, &public(RUST_KEY)).unwrap(), mail);
+    }
 }
 
 #[tokio::test]
