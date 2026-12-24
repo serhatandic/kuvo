@@ -478,9 +478,15 @@ impl SetupHandle {
         self.edit_fields(crate::SharedKind::SetupChoices, serde_json::Map::from_iter([(key.to_owned(), choice)]), None, operation, same).await
     }
 
-    /// How an edit made here stands (`pending`, `committed`, …); none where there's no such edit.
+    /// How `operation`, a choice made here, stands (`pending`, `committed`, …); none where there's no
+    /// such edit.
     pub async fn edit_status(&self, operation: &str) -> Result<Option<String>, Refusal> {
-        let answer = self.request(Command::EditReceipt(operation.to_owned())).await?;
+        // COMPAT(2027-06-24): An earlier Kuvo noted what the edit is filed as. Goes when none updates from before `setupChoices`' own names.
+        let filed = match crate::model::safe_token(operation, 43, 43) {
+            true => operation.to_owned(),
+            false => crate::edits::filed_as(&self.choices().map(|choices| choices.setup).unwrap_or_default(), operation),
+        };
+        let answer = self.request(Command::EditReceipt(filed)).await?;
         Ok(answer.value["receipt"]["status"].as_str().map(str::to_owned))
     }
 

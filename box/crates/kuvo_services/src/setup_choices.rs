@@ -85,6 +85,10 @@ struct Sent {
     first: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     main: String,
+    #[serde(default)]
+    epoch: u64,
+    #[serde(default)]
+    members: u64,
     /// The main computer couldn't take it (an older Kuvo): sent again once this one starts again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     held: bool,
@@ -105,13 +109,29 @@ impl Common {
             }
         }
     }
+
+    /// The first look at a setup: what's here can be from long before it.
+    fn first_look(&self) -> bool {
+        self.agreed.is_empty() && self.alone.is_empty()
+    }
+
+    /// Notes what's here before `steps` is done. A stop on the first look then never makes it the first
+    /// again: each pin still as it is in `own` gives way as it did, and one unpinned since is somebody's choice.
+    fn begins(&mut self, steps: &Steps, own: &Map<String, Value>) {
+        if self.first_look() {
+            let pins = own.iter().filter(|(key, value)| choices::pinned(key).is_some() && !value.is_null() && !steps.tell.contains_key(*key));
+            self.alone.extend(pins.map(|(key, value)| (key.clone(), value.clone())));
+        }
+        self.alone.extend(steps.alone.clone());
+        self.taking = steps.take.clone();
+    }
 }
 
 impl Sent {
     /// `accepted` is the copy it's decided on.
     fn new(key: &str, value: Value, operation: String, accepted: &SetupChoices) -> Self {
         let (over, first) = (accepted.made.get(key).cloned(), !accepted.fields.contains_key(key));
-        Self { value, operation, sequence: accepted.sequence, over, first, main: accepted.main.clone(), held: false }
+        Self { value, operation, sequence: accepted.sequence, over, first, main: accepted.main.clone(), epoch: accepted.epoch, members: accepted.members, held: false }
     }
 
     /// Whether `accepted` is a copy from before this was accepted. A later copy can be one too, where
@@ -121,13 +141,39 @@ impl Sent {
         if self.first || self.over.is_some() {
             accepted.made.get(key) == self.over.as_ref()
         } else {
-            accepted.sequence <= self.sequence // COMPAT(2026-12-24): one noted by an earlier Kuvo.
+            accepted.sequence <= self.sequence // COMPAT(2027-06-24): One noted by an earlier Kuvo. Goes when none updates from before `over`.
         }
     }
 
-    /// Whether another computer is the main one since: what the one before took can be lost with it.
+    /// Whether nobody else changed the choice since, as `accepted` has it: it's still the one this was
+    /// made over (or an earlier one made here). `agreed` is what both had.
+    fn still_counts(&self, key: &str, accepted: &SetupChoices, agreed: Option<&Value>) -> bool {
+        if !self.first && self.over.is_none() {
+            let theirs = accepted.fields.get(key);
+            return theirs == agreed || theirs == Some(&self.value); // COMPAT(2027-06-24): As in `is_after`.
+        }
+        self.is_after(key, accepted) || accepted.made.get(key).is_some_and(|made| made.by == accepted.own)
+    }
+
+    /// Whether another computer became the main one since (this one can be it again): what the one before
+    /// took can be lost with it.
     fn can_be_lost(&self, accepted: &SetupChoices) -> bool {
-        !self.main.is_empty() && self.main != accepted.main
+        if self.epoch > 0 {
+            return self.epoch != accepted.epoch;
+        }
+        !self.main.is_empty() && self.main != accepted.main // COMPAT(2027-06-24): As in `is_after`.
+    }
+
+    /// How it went, by the `status` its edit has. (None: it never left.)
+    fn fate(&self, status: Option<&str>, accepted: &SetupChoices) -> Fate {
+        match status {
+            Some("pending") => Fate::Waiting,
+            Some("committed") => Fate::Accepted,
+            // (Made from a copy older than the main computer's, and there's none newer here yet.)
+            Some("refresh") if accepted.sequence <= self.sequence && accepted.members <= self.members && !self.can_be_lost(accepted) => Fate::Waiting,
+            Some("refresh") | None => Fate::Stale,
+            Some(_) => Fate::Declined,
+        }
     }
 }
 
@@ -270,8 +316,7 @@ struct Steps {
 /// A choice that can't be read isn't in `own`, and nothing happens to it.
 fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fate: impl Fn(&Sent) -> Fate) -> Steps {
     let mut steps = Steps::default();
-    // (The first look at a setup: what's here can be from long before it.)
-    let first_look = common.agreed.is_empty() && common.alone.is_empty();
+    let first_look = common.first_look();
     for (key, mine) in own {
         let theirs = accepted.fields.get(key);
         let agreed = common.agreed.get(key);
@@ -289,8 +334,16 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
                 Fate::Accepted => !sent.is_after(key, accepted) || sent.can_be_lost(accepted),
                 Fate::Stale | Fate::Declined => true,
             };
-            if settled && theirs != Some(mine) {
-                steps.tell.insert(key.clone(), mine.clone());
+            match theirs {
+                _ if !settled => {}
+                // (Somebody chose another one meanwhile, or unpinned here, as below.)
+                Some(theirs) if theirs != mine && !sent.still_counts(key, accepted, agreed) && !(pin && *mine == json!(false)) => {
+                    steps.take.insert(key.clone(), theirs.clone());
+                }
+                theirs if theirs != Some(mine) => {
+                    steps.tell.insert(key.clone(), mine.clone());
+                }
+                _ => {}
             }
             if !settled || theirs != Some(mine) {
                 continue;
@@ -311,10 +364,13 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
                 }
                 // Nobody else changed it. (Or somebody unpinned it here, and elsewhere it was only
                 // moved, or had its place said for it, meanwhile: it's still to be unpinned.)
-                (Fate::Stale, theirs) if theirs == agreed || theirs.is_none() || pin && *mine == json!(false) => {
+                (Fate::Stale, theirs) if theirs.is_none() || sent.still_counts(key, accepted, agreed) || pin && *mine == json!(false) => {
                     steps.tell.insert(key.clone(), mine.clone());
                 }
-                (_, Some(theirs)) if Some(theirs) != agreed || fate(sent) == Fate::Accepted => {
+                (Fate::Accepted | Fate::Stale, Some(theirs)) => {
+                    steps.take.insert(key.clone(), theirs.clone());
+                }
+                (_, Some(theirs)) if !sent.still_counts(key, accepted, agreed) => {
                     steps.take.insert(key.clone(), theirs.clone());
                 }
                 _ => steps.held.push(key.clone()),
@@ -323,7 +379,7 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
         }
         // The setup's was chosen here, and nothing notes it as sent: this computer stopped just then. What's
         // here now came after it.
-        if !(pin && first_look) && theirs.is_some() && accepted.made.get(key).is_some_and(|made| made.by == accepted.own) {
+        if !(pin && (first_look || common.alone.get(key) == Some(mine))) && theirs.is_some() && accepted.made.get(key).is_some_and(|made| made.by == accepted.own) {
             steps.tell.insert(key.clone(), mine.clone());
             continue;
         }
@@ -333,8 +389,9 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
             let chosen = before.map_or(!first_look && *mine == json!(false), |before| before != mine);
             match theirs {
                 Some(theirs) if !chosen => steps.take.insert(key.clone(), theirs.clone()),
-                // Unpinned before this computer looked at the setup, which can have it: its copy may be on its way.
-                None if !chosen && *mine == json!(false) && !accepted.primary() => steps.alone.insert(key.clone(), mine.clone()),
+                // Unpinned before this computer looked at the setup, which can have it: its copy may be on its
+                // way. (Where one is here and doesn't have what was agreed on, the setup lost it.)
+                None if !chosen && (agreed.is_none() || accepted.sequence == 0) && *mine == json!(false) && !accepted.primary() => steps.alone.insert(key.clone(), mine.clone()),
                 _ => steps.tell.insert(key.clone(), mine.clone()),
             };
             continue;
@@ -557,13 +614,16 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
     // (What was chosen here for another computer is followed until the setup has it.)
     let others = |key: &str| choices::whose(key).is_some_and(|whose| whose != kept.key);
     own.extend(common.sent.iter().filter(|(key, _)| others(key)).map(|(key, sent)| (key.clone(), sent.value.clone())));
-    let mut fates = BTreeMap::new();
+    let (mut fates, mut never_left) = (BTreeMap::new(), Vec::new());
     for sent in common.sent.values() {
-        let fate = match setup.edit_status(&sent.operation).await.as_ref().map(Option::as_deref) {
-            Ok(Some("pending")) | Err(_) => Fate::Waiting,
-            Ok(Some("committed")) => Fate::Accepted,
-            Ok(Some("refresh") | None) => Fate::Stale,
-            _ => Fate::Declined,
+        let fate = match setup.edit_status(&sent.operation).await {
+            Ok(status) => {
+                if status.is_none() {
+                    never_left.push(sent.operation.clone());
+                }
+                sent.fate(status.as_deref(), &accepted)
+            }
+            Err(_) => Fate::Waiting,
         };
         fates.insert(sent.operation.clone(), fate);
     }
@@ -583,18 +643,25 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
     }
     // Noted before any of it is done: a stop at any moment from here leaves nothing to guess.
     let mut sending = BTreeMap::new();
+    let mut noting = common.clone();
+    noting.begins(&steps, &own);
     for (key, value) in std::mem::take(&mut steps.tell) {
-        let operation = choices::operation().map_err(|error| error.to_string())?;
+        // (One that never left goes as it was noted: written anew each time, that alone would start the next look.)
+        let noted = common.sent.get(&key).filter(|sent| sent.value == value && never_left.contains(&sent.operation));
+        let operation = match noted {
+            Some(sent) => sent.operation.clone(),
+            None => choices::operation().map_err(|error| error.to_string())?,
+        };
         sending.insert(key.clone(), Sent::new(&key, value, operation, &accepted));
     }
     if !steps.take.is_empty() || !sending.is_empty() {
         let noted_sending = sending.clone();
-        let (home, taking, sending, looked, own) = (kept.paths.home.clone(), steps.take.clone(), sending.clone(), accepted.clone(), own.clone());
+        let (home, sending, looked, own) = (kept.paths.home.clone(), sending.clone(), accepted.clone(), own.clone());
         common = off(move || {
             let mut noted = Common::default();
             change(&home, |now| {
                 now.looks_at(&looked, first, &own);
-                now.taking = taking;
+                (now.taking, now.alone) = (noting.taking, noting.alone);
                 noted = now.clone();
                 now.sent.extend(sending);
             }).map(|()| noted)
@@ -617,16 +684,11 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
         // (Another computer's own that left has no choice to be over.)
         let over = choices::whose(&key).is_none().then_some(&accepted);
         match setup.choose(&key, sending.value.clone(), sending.operation.clone(), over).await {
-            Ok(_) => { sent.insert(key, sending); }
-            Err(refusal) => {
-                failed = Some(format!("a change wasn't taken ({})", refusal.status()));
-                // (One that never left is decided again, on the copy there is by then. Its answer
-                // alone can be what got lost.)
-                if !matches!(setup.edit_status(&sending.operation).await, Ok(None)) {
-                    sent.insert(key, sending);
-                }
-            }
+            Ok(_) => {}
+            // (Its note stays: the next look asks how it stands, and decides again on one that never left.)
+            Err(refusal) => failed = Some(format!("a change wasn't taken ({})", refusal.status())),
         }
+        sent.insert(key, sending);
     }
     let not_here: Vec<String> = own.keys().filter(|key| others(key)).cloned().collect();
     let (home, was) = (kept.paths.home.clone(), own);
@@ -790,7 +852,7 @@ mod tests {
 
     fn setup(primary: bool, sequence: u64, fields: Value) -> SetupChoices {
         let main = if primary { "here" } else { "main" };
-        SetupChoices { setup: "s".into(), own: "here".into(), main: main.into(), sequence, fields: map(fields), made: BTreeMap::new() }
+        SetupChoices { setup: "s".into(), own: "here".into(), main: main.into(), epoch: 1, sequence, members: 1, fields: map(fields), made: BTreeMap::new() }
     }
 
     fn common(agreed: Value) -> Common {
@@ -1007,6 +1069,7 @@ mod tests {
     fn a_first_choice_is_kept_until_its_copy_comes_and_sent_again_where_it_got_lost() {
         let copy = |sequence, main: &str, value: Option<&str>| SetupChoices {
             main: main.into(),
+            epoch: if main == "main" { 1 } else { 2 },
             made: value.map(|_| ("model".into(), Made { by: "here".into(), at: 1 })).into_iter().collect(),
             ..setup(false, sequence, value.map_or(json!({}), |value| json!({ "model": value })))
         };
@@ -1053,7 +1116,82 @@ mod tests {
         // Changed elsewhere after it: that counts.
         assert_eq!(look(&own, copy(8, json!(4), made("lab", 300))).take, map(json!({ "pin:bot_a": 4 })));
         // The computer that took it isn't the main one any more, and nobody else has it.
-        assert_eq!(look(&own, SetupChoices { main: "lab".into(), ..copy(9, json!(0), over) }).tell, own);
+        assert_eq!(look(&own, SetupChoices { main: "lab".into(), epoch: 2, ..copy(9, json!(0), over) }).tell, own);
+    }
+
+    /// A change that was refused, or never left, goes again only while nobody else chose since.
+    #[test]
+    fn a_change_that_has_to_go_again_never_goes_over_a_later_one_and_never_gives_way_to_an_earlier() {
+        let made = |by: &str, at: i64| Made { by: by.into(), at };
+        let copy = |sequence, value: &str, by: Made| SetupChoices { made: BTreeMap::from([("model".into(), by)]), ..setup(false, sequence, json!({ "model": value })) };
+        let look = |mine: &str, over: SetupChoices, now: SetupChoices, fate| {
+            let sent = Sent::new("model", json!(mine), "op".into(), &over);
+            let known = Common { sent: BTreeMap::from([("model".into(), sent)]), ..common(json!({ "model": "a" })) };
+            steps(&map(json!({ "model": mine })), &now, &known, |_| fate)
+        };
+        // Chosen twice here, and only the first got there: "a" is still what both agreed on last.
+        let first = copy(6, "b", made("here", 200));
+        for now in [first.clone(), copy(7, "b", made("here", 200))] {
+            assert_eq!(look("c", first.clone(), now.clone(), Fate::Stale).tell, map(json!({ "model": "c" })));
+            assert_eq!(look("c", first.clone(), now, Fate::Declined).held, ["model"]);
+        }
+        // Chosen twice here while it was away, and changed elsewhere after both.
+        for fate in [Fate::Stale, Fate::Accepted, Fate::Declined] {
+            let known = Sent::new("model", json!("b"), "op".into(), &copy(5, "a", made("main", 100)));
+            let known = Common { sent: BTreeMap::from([("model".into(), known)]), ..common(json!({ "model": "a" })) };
+            let look = steps(&map(json!({ "model": "c" })), &copy(8, "y", made("main", 300)), &known, |_| fate);
+            assert_eq!((look.tell, look.take), (Map::new(), map(json!({ "model": "y" }))));
+        }
+        // Changed elsewhere and changed back there: that's a later choice, though it's the same value.
+        let old = copy(5, "a", made("main", 100));
+        for fate in [Fate::Stale, Fate::Declined] {
+            assert_eq!(look("b", old.clone(), copy(8, "a", made("main", 300)), fate).take, map(json!({ "model": "a" })));
+        }
+        assert_eq!(look("b", old.clone(), copy(8, "a", made("main", 100)), Fate::Stale).tell, map(json!({ "model": "b" })));
+    }
+
+    /// The main computer went away and came back as it, and the setup's choices began again meanwhile.
+    /// Or a computer was removed: its own choices went with it, and no other was made.
+    #[test]
+    fn a_refused_change_waits_for_a_newer_copy_and_never_past_another_main_computer() {
+        let copy = |epoch, sequence| SetupChoices { epoch, ..setup(false, sequence, json!({ "model": "a" })) };
+        let sent = Sent::new("model", json!("b"), "op".into(), &copy(4, 40));
+        assert_eq!(sent.fate(Some("refresh"), &copy(4, 40)), Fate::Waiting);
+        assert_eq!(sent.fate(Some("refresh"), &copy(4, 41)), Fate::Stale);
+        assert_eq!(sent.fate(Some("refresh"), &copy(6, 3)), Fate::Stale);
+        assert_eq!(sent.fate(Some("refresh"), &SetupChoices { members: 2, ..copy(4, 40) }), Fate::Stale);
+    }
+
+    /// This computer stops on its first look at a setup, once that's noted and before any of it is done.
+    #[test]
+    fn a_stop_on_the_first_look_brings_no_old_unpin_back_and_loses_no_new_one() {
+        let own = |pin: Value| map(json!({ "model": null, "pin:bot_a": pin }));
+        let (seven, unpinned) = (setup(false, 4, json!({ "pin:bot_a": 7 })), setup(false, 4, json!({ "pin:bot_a": false })));
+        let stopped = |own: &Map<String, Value>, accepted: &SetupChoices| {
+            let mut known = common(json!({}));
+            known.begins(&steps(own, accepted, &known, never), own);
+            known
+        };
+        // An old unpin gives way, on the first look and again after the stop.
+        let old = own(json!(false));
+        let mut known = stopped(&old, &seven);
+        known.looks_at(&seven, true, &old);
+        let look = steps(&old, &seven, &known, never);
+        assert_eq!((look.take, look.tell), (map(json!({ "pin:bot_a": 7 })), Map::new()));
+        // Also where it was this computer that pinned it, before it was new here.
+        let mine = SetupChoices { made: BTreeMap::from([("pin:bot_a".into(), Made { by: "here".into(), at: 1 })]), ..seven.clone() };
+        assert_eq!(steps(&old, &mine, &known, never).tell, Map::new());
+        // Both had it unpinned, and it's pinned elsewhere meanwhile.
+        assert_eq!(steps(&old, &seven, &stopped(&old, &unpinned), never).take, map(json!({ "pin:bot_a": 7 })));
+        // Unpinned here after the stop: that's somebody's choice.
+        assert_eq!(steps(&old, &seven, &stopped(&own(json!(3)), &seven), never).tell, map(json!({ "pin:bot_a": false })));
+    }
+
+    /// The main computer was one from before the choices for a while, and the setup lost them.
+    #[test]
+    fn an_unpin_the_setup_had_and_lost_is_said_again() {
+        let own = map(json!({ "pin:bot_a": false }));
+        assert_eq!(steps(&own, &setup(false, 9, json!({ "model": "a" })), &common(own.clone().into()), never).tell, own);
     }
 
     #[test]
