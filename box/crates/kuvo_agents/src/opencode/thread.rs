@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 use crate::{
-    permissions::Rule,
+    permissions::{Effect, Rule},
     runtime::AdapterCall,
     session::{
         ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind,
@@ -847,12 +847,14 @@ const ASKED_TOO: &str = "kuvo_asks";
 /// What `held` holds back that OpenCode does unasked otherwise (`super::ASKS` are the tools it
 /// always asks before): it's to ask then, and the box answers by the rules themselves. Before every
 /// file it reads: it knows one only by its path in the folder, a rule may have the full one.
+/// A skill that's switched off is left off: one it may ask for is one its model is told of.
 fn own_asks(held: &[Rule]) -> Vec<Value> {
     let mut asks = Vec::new();
     for rule in held {
         for action in ["read", "websearch", "subagent", "skill"].into_iter().filter(|action| rule.action == *action || rule.action == "*") {
             let resource = if action == "read" { "*" } else { &rule.resource };
-            let ask = json!({"action": action, "resource": resource, "effect": "ask"});
+            let off = rule.action == "skill" && rule.effect == Effect::Deny && !rule.resource.contains(['*', '?', '[']);
+            let ask = json!({"action": action, "resource": resource, "effect": if off { "deny" } else { "ask" }});
             if !asks.contains(&ask) {
                 asks.push(ask);
             }
@@ -2280,6 +2282,14 @@ fn envelope(event: TurnEvent) -> EventEnvelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skill_switched_off_stays_off_and_one_to_ask_about_is_asked() {
+        let rule = |resource: &str, effect| Rule::new("skill", resource, effect);
+        let said = |held: &[Rule]| own_asks(held).iter().map(|ask| (ask["resource"].as_str().unwrap().to_owned(), ask["effect"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
+        let is = |resource: &str, effect: &str| (resource.to_owned(), effect.to_owned());
+        assert_eq!(said(&[rule("notes", Effect::Deny), rule("deploy", Effect::Ask), rule("team-*", Effect::Deny)]), [is("notes", "deny"), is("deploy", "ask"), is("team-*", "ask")]);
+    }
 
     // The store, cut, native-slot handling and request builder are real.
     // Only the OpenCode executable's HTTP server is replaced.
