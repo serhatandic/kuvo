@@ -651,6 +651,8 @@ pub struct PlanSpend {
 #[derive(Clone, Debug)]
 pub struct ResetInventory {
     pub count: u32,
+    /// When its maker was asked. It can be from an earlier ask than the limits beside it.
+    pub read: u64,
     pub targets: Vec<ResetTarget>,
     pub refills: Vec<String>,
     pub display_expiries: Option<Vec<u64>>,

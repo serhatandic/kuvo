@@ -136,17 +136,17 @@ pub async fn refresh(
             if selected.is_some_and(|id| id != provider.to_string()) {
                 return false;
             }
-            if !explicit
+            // The resets left go by their own time: another computer's fresh limits say nothing
+            // of them where that one can't read them.
+            let resets = entry.agent.read_plan_resets();
+            let started = limits::now();
+            let deferred = !explicit
                 && selected.is_none()
-                && service.defer_passive_provider(
-                    &provider.to_string(),
-                    limits::now(),
-                    IDLE_READ_MS,
-                )
-            {
+                && service.defer_passive_provider(&provider.to_string(), started, IDLE_READ_MS);
+            let count_due = service.count_due(&provider.to_string(), started);
+            if deferred && !count_due {
                 return false;
             }
-            let started = limits::now();
             if !explicit && service.held_provider(&provider.to_string(), started) {
                 return false;
             }
@@ -154,54 +154,29 @@ pub async fn refresh(
                 && service.take_codex_change(&provider.to_string());
             // Codex may have stopped its app-server since the last turn.
             let read_now = explicit || changed
+                || count_due && resets.is_none()
                 || provider.kind == AgentKind::Codex
                     && service.needs_native_refresh(&provider.to_string(), started);
             let mut failed = false;
             let mut refresh_models = changed;
-            match entry.agent.read_plan_limits(read_now).await {
-                Ok(Some(reading)) => {
-                    let Some(sign_in) = entry.agent.plan_sign_in().await else {
-                        return false;
-                    };
-                    if reading.reading.sign_in.as_deref() != Some(&sign_in.mark) {
-                        return false;
-                    }
-                    let account = account_of(entry, &provider, sign_in);
-                    // Codex may have restarted for a replacement login during
-                    // this round, ahead of the sign-in watcher. Admit that
-                    // current login rather than dropping its first reading.
-                    if provider.kind == AgentKind::Codex && !service.is_confirmed(&account) {
-                        confirm(&service, &agents).await;
-                    }
-                    let at = limits::now();
-                    let facts = direct_facts(&reading, at, provider.kind);
-                    let only_resets = reading.only_resets;
-                    let windows = windows(reading.reading, at, Source::Usage);
-                    refresh_models |= provider.kind == AgentKind::Codex && !only_resets
-                        && facts.problem.is_none()
-                        && service.codex_plan_changed(&account, facts.plan.as_deref(), &windows);
-                    let service = service.clone();
-                    match tokio::task::spawn_blocking(move || {
-                        if only_resets {
-                            service.observe_reset_facts(account, facts, at)
-                        } else {
-                            service.observe_confirmed_facts(account, windows, facts, started, at)
-                        }
-                    })
-                    .await
-                    {
-                        Ok(Ok(())) => {}
-                        error => {
-                            failed = true;
-                            eprintln!("Could not keep plan limits: {error:?}");
-                        }
-                    }
+            if read_now || resets.is_none() {
+                if read_now && resets.is_none() {
+                    service.count_tried(&provider.to_string(), started);
                 }
-                Ok(None) => {}
-                Err(error) => {
-                    failed = true;
-                    eprintln!("Could not refresh {} limits: {error}", provider);
-                }
+                let answer = entry.agent.read_plan_limits(read_now).await;
+                let keep = Keep { service: &service, agents: &agents, entry, provider: &provider, started };
+                failed |= keep.reading(answer, &mut refresh_models).await;
+            }
+            // Asked after the limits: what those show of a used reset is then in the count too.
+            if let Some(resets) = resets
+                && service.count_due(&provider.to_string(), limits::now())
+            {
+                let started = limits::now();
+                // (Said before the answer: another round beside this one doesn't ask too.)
+                service.count_tried(&provider.to_string(), started);
+                let answer = resets.await;
+                let keep = Keep { service: &service, agents: &agents, entry, provider: &provider, started };
+                failed |= keep.reading(answer, &mut refresh_models).await;
             }
             if refresh_models {
                 entry.agent.refresh_plan_models();
@@ -213,6 +188,72 @@ pub async fn refresh(
         .await
         .into_iter()
         .any(|failed| failed)
+}
+
+/// Keeps what one agent's maker answered, for the sign-in that asked.
+struct Keep<'a> {
+    service: &'a Service,
+    agents: &'a ResidentAgents,
+    entry: &'a kuvo_agents::roster::Entry,
+    provider: &'a Provider,
+    started: u64,
+}
+impl Keep<'_> {
+    /// Whether it failed.
+    async fn reading(
+        self,
+        answer: std::io::Result<Option<kuvo_agents::session::DirectPlanReading>>,
+        refresh_models: &mut bool,
+    ) -> bool {
+        let Self { service, agents, entry, provider, started } = self;
+        let mut failed = false;
+        match answer {
+            Ok(Some(reading)) => {
+                let Some(sign_in) = entry.agent.plan_sign_in().await else {
+                    return false;
+                };
+                if reading.reading.sign_in.as_deref() != Some(&sign_in.mark) {
+                    return false;
+                }
+                let account = account_of(entry, provider, sign_in);
+                // Codex may have restarted for a replacement login during
+                // this round, ahead of the sign-in watcher. Admit that
+                // current login rather than dropping its first reading.
+                if provider.kind == AgentKind::Codex && !service.is_confirmed(&account) {
+                    confirm(service, agents).await;
+                }
+                let at = limits::now();
+                let facts = direct_facts(&reading, at, provider.kind);
+                let only_resets = reading.only_resets;
+                let windows = windows(reading.reading, at, Source::Usage);
+                *refresh_models |= provider.kind == AgentKind::Codex && !only_resets
+                    && facts.problem.is_none()
+                    && service.codex_plan_changed(&account, facts.plan.as_deref(), &windows);
+                let service = service.clone();
+                match tokio::task::spawn_blocking(move || {
+                    if only_resets {
+                        service.observe_reset_facts(account, facts, at)
+                    } else {
+                        service.observe_confirmed_facts(account, windows, facts, started, at)
+                    }
+                })
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    error => {
+                        failed = true;
+                        eprintln!("Could not keep plan limits: {error:?}");
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed = true;
+                eprintln!("Could not refresh {provider} limits: {error}");
+            }
+        }
+        failed
+    }
 }
 
 fn direct_facts(
@@ -295,6 +336,8 @@ fn direct_facts(
             }),
             refills: resets.refills.clone(),
             usable: resets.count > 0 && !resets.targets.is_empty(),
+            read: Some(resets.read),
+            knew: Default::default(),
         });
     } else if let Some(message) = &direct.reset_unreadable {
         facts.extras.push(Extra::Unreadable {
@@ -370,6 +413,9 @@ pub(crate) async fn refresh_engine(
                 held.insert(account.provider);
             }
         }
+    }
+    if !held.contains("openai") && selected.as_deref().is_none_or(|id| id == "openai") {
+        service.count_tried("openai", at);
     }
     let Some(mut batch) = reader
         .read(credentials, at, &held, selected.as_deref())
@@ -874,7 +920,7 @@ impl kuvo_services::usage::resets::Port for ResetPort {
                     self.limits.clone(),
                     agents.clone(),
                     Some(provider.into()),
-                    false,
+                    true,
                 )
                 .await;
             }
