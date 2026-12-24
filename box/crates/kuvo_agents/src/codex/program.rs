@@ -5,11 +5,12 @@ use std::{
     ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use base64::Engine as _;
+use futures_util::future::{BoxFuture, FutureExt as _, WeakShared};
 use kuvo_os::{
     platform::{Account, Environment, Executable, Platform, env_value, which},
     process::Spawn,
@@ -412,11 +413,12 @@ impl Program {
     }
 }
 
-/// A concurrent account status and plan read share one native credential lookup.
-/// Only overlapping callers keep its result; a later sign-in check sees the store again.
+/// One native credential lookup at a time, shared by everyone asking while it runs. It can take
+/// long (macOS asking you about the Keychain, a slow disk) and can't be stopped, so it stays the
+/// one in flight when whoever asked gives up. Once it's done, the next check sees the store again.
 #[derive(Default)]
 struct AuthReads {
-    active: Mutex<Option<(PathBuf, Weak<tokio::sync::OnceCell<Option<Value>>>)>>,
+    active: Mutex<Option<(PathBuf, WeakShared<BoxFuture<'static, Option<Value>>>)>>,
 }
 impl AuthReads {
     async fn read(
@@ -424,28 +426,26 @@ impl AuthReads {
         home: PathBuf,
         load: impl FnOnce(&Path) -> Option<Value> + Send + 'static,
     ) -> Option<Value> {
-        let cell = {
+        let lookup = {
             let mut active = self.active.lock().expect("Codex auth read");
-            if let Some(cell) = active
+            let running = active
                 .as_ref()
                 .filter(|(path, _)| path == &home)
-                .and_then(|(_, cell)| cell.upgrade())
-            {
-                cell
-            } else {
-                let cell = Arc::new(tokio::sync::OnceCell::new());
-                *active = Some((home.clone(), Arc::downgrade(&cell)));
-                cell
-            }
+                .and_then(|(_, lookup)| lookup.upgrade())
+                .filter(|lookup| lookup.peek().is_none());
+            running.unwrap_or_else(|| {
+                let path = home.clone();
+                let lookup = async move {
+                    tokio::task::spawn_blocking(move || load(&path)).await.ok().flatten()
+                }
+                .boxed()
+                .shared();
+                *active = lookup.downgrade().map(|lookup| (home, lookup));
+                tokio::spawn(lookup.clone());
+                lookup
+            })
         };
-        cell.get_or_init(|| async move {
-            tokio::task::spawn_blocking(move || load(&home))
-                .await
-                .ok()
-                .flatten()
-        })
-        .await
-        .clone()
+        lookup.await
     }
 }
 
@@ -971,6 +971,28 @@ mod tests {
                 .unwrap()["account"],
             "next"
         );
+    }
+
+    #[tokio::test]
+    async fn a_lookup_whoever_asked_gave_up_on_is_taken_up_by_the_next_ask() {
+        let reader = AuthReads::default();
+        let home = PathBuf::from("fixture");
+        let (begun, started) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let first = reader.read(home.clone(), move |_| {
+            begun.send(()).unwrap();
+            wait.recv().unwrap();
+            Some(json!({"account":"first"}))
+        });
+        // (Dropped here, as a tab's read is once its time is up.)
+        tokio::select! {
+            _ = first => panic!("The lookup was not held"),
+            begun = started => begun.unwrap(),
+        }
+        let second = reader.read(home.clone(), |_| panic!("The lookup still runs: no second one"));
+        let unlock = async { release.send(()).unwrap() };
+        let (second, ()) = tokio::join!(second, unlock);
+        assert_eq!(second.unwrap()["account"], "first");
     }
 }
 
