@@ -329,6 +329,8 @@ pub struct Workspace {
     /// been picked.
     landing_place: Option<StartIn>,
     landing_picked: bool,
+    /// Where new sessions started before the landing was set to no project for what's begun there.
+    landing_before: Option<start::Before>,
     /// The projects a new one can start in on the computer picked in Runs on, as this computer's
     /// box lists them (`projects.startable`), by that computer's key: none until read, or where
     /// they can't be said (that computer away, or a box that doesn't list them).
@@ -583,6 +585,7 @@ impl Workspace {
         .detach();
         cx.subscribe_in(&marketplace, window, |this: &mut Self, _, event: &crate::marketplace::MarketEvent, window, cx| match event {
             crate::marketplace::MarketEvent::Draft(words) => this.draft_session(words, window, cx),
+            crate::marketplace::MarketEvent::DraftSkill(words) => this.draft_chat(words, window, cx),
             crate::marketplace::MarketEvent::Chat { session, title, draft } => this.open_begun(session, title.clone(), draft, window, cx),
         }).detach();
         let mut area_subscriptions: Vec<Subscription> = areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &Picked, window, cx| this.area_picked(&view, window, cx))).collect();
@@ -751,6 +754,7 @@ impl Workspace {
             composers: HashMap::new(),
             landing_place: None,
             landing_picked: false,
+            landing_before: None,
             startable: None,
             startable_read: None,
             carry: None,

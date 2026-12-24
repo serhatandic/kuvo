@@ -31,6 +31,8 @@ impl Half {
 pub enum MarketEvent {
     /// A new session with these words typed, the cursor after them. Nothing is sent.
     Draft(String),
+    /// The same for a skill, which is for all your work: it starts in no project.
+    DraftSkill(String),
     /// A chat the box began, opened with these words in its message box.
     Chat { session: String, title: Option<String>, draft: String },
 }
