@@ -1732,12 +1732,13 @@ impl BoxClient {
 
     /// Begins a rename and retains the Box's signed receipt if the setup uses shared saves.
     pub fn rename_computer_with_receipt(&self, key: &str, name: &str) -> Result<ComputerRename> {
-        let response = self.send(&Request {
+        let request = Request {
             method: "PATCH".into(),
             path: format!("kuvo/computers/{}", segment(key)),
             headers: Vec::new(),
             body: Some(serde_json::json!({ "name": name })),
-        })?;
+        };
+        let response = self.send(&request)?;
         #[derive(Deserialize)]
         struct Named { name: String }
         #[derive(Deserialize)]
@@ -1747,11 +1748,11 @@ impl BoxClient {
             save: ComputerNameSave,
         }
         if matches!(response.status, 200 | 202 | 409)
-            && let Ok(Saved { name, save }) = serde_json::from_slice(&response.body)
+            && let Ok(Saved { name, save }) = crate::client::read(&request, &response)
         {
             return Ok(ComputerRename::Shared { name, save });
         }
-        Ok(ComputerRename::Named { name: crate::client::decode::<Named>(&response)?.name })
+        Ok(ComputerRename::Named { name: crate::client::decode::<Named>(&request, &response)?.name })
     }
 
     /// Removes one of your computers from your setup, as its `removal` allows: unlinked, or unlinked
@@ -1916,7 +1917,7 @@ impl BoxClient {
                 struct Answer {
                     data: UsageSnapshot,
                 }
-                Ok(RingPinOutcome::Saved(Box::new(serde_json::from_slice::<Answer>(&response.body).map_err(|error| Error::BadAnswer(error.to_string()))?.data)))
+                Ok(RingPinOutcome::Saved(Box::new(crate::client::decode::<Answer>(&request, &response)?.data)))
             }
             202 => {
                 // (Waiting all the same where it can't be read: the limits still say when it's taken.)

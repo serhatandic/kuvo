@@ -15,6 +15,7 @@ pub struct Search {
     pub(super) fails: bool,
     /// The group chats can't be read.
     pub(super) chats_fail: bool,
+    pub(super) chats_unreadable: bool,
     /// How often the Work Queue was asked for, and conversations.
     pub(super) asked: (usize, usize),
 }
@@ -94,6 +95,13 @@ impl StandIn {
     /// Its group chat, changed as `change` does.
     pub fn change_group_chat(&self, change: impl FnOnce(&mut serde_json::Value)) {
         self.state().live_group_chat.as_mut().map(change).expect("a group chat");
+    }
+
+    /// The group chats answered as only a newer app reads them.
+    pub fn set_group_chats_unreadable(&self) {
+        let mut state = self.state();
+        state.newer = true;
+        state.search.chats_unreadable = true;
     }
 
     pub fn set_search_fails(&self, fails: bool) {

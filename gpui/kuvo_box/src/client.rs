@@ -304,8 +304,8 @@ impl BoxClient {
     /// The setup's sessions, read once (a stand-in's: its events route answers its state and ends).
     #[cfg(feature = "stand-in")]
     pub fn merged_sessions_at_once(&self) -> Result<Line> {
-        let response = self.transport.send(&Request::get(&sessions::merged_route(self.advertised(sessions::BY_BOTS))))?;
-        let line: Line = decode(&response)?;
+        let request = Request::get(sessions::merged_route(self.advertised(sessions::BY_BOTS)));
+        let line: Line = decode(&request, &self.transport.send(&request)?)?;
         line.check_start(self.advertised(sessions::LIST_START))
     }
 
@@ -389,7 +389,7 @@ impl BoxClient {
             self.set_gate(Gate::Held { missing: Vec::new() }, server, Vec::new(), Beforehand::default());
             return Err(Error::NeedsUpdating { missing: Vec::new() });
         }
-        let info: BoxInfo = decode(&response)?;
+        let info: BoxInfo = decode(&asked, &response)?;
         let beforehand = Beforehand { sending_offer: info.sending_offer.clone(), answer_failed: info.answer_failed.clone() };
         self.set_gate(Gate::said(&info.compatibility), server, info.features.clone(), beforehand);
         Ok(info)
@@ -466,7 +466,7 @@ impl BoxClient {
 
     /// Its answer, read as `T`; what the box refuses, as it said it.
     pub fn value<T: DeserializeOwned>(&self, request: &Request) -> Result<T> {
-        decode(&self.send(request)?)
+        decode(request, &self.send(request)?)
     }
 
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -553,15 +553,15 @@ impl BoxClient {
             route.push_str("&computer=");
             route.push_str(&crate::paths::query_value(key));
         }
-        let mut answer: serde_json::Value = self.get(&route)?;
-        let bad = |error: &dyn std::fmt::Display| Error::BadAnswer(format!("The answer couldn't be read: {error}"));
+        let request = Request::get(route);
+        let mut answer: serde_json::Value = self.value(&request)?;
         let read = match kuvo_wire::page::whole(&mut answer, had) {
             Ok(read) => read,
             // It goes on from a page this app doesn't have: read whole.
             Err(_) if had.is_some() => return self.open_conversation_on(session, limit, computer, None),
-            Err(error) => return Err(bad(&error)),
+            Err(_) => return Err(Error::Unreadable),
         };
-        let mut opened: messages::Opened = serde_json::from_value(answer).map_err(|error| bad(&error))?;
+        let mut opened: messages::Opened = read_value(&request, &answer)?;
         opened.read = read;
         Ok(opened)
     }
@@ -578,7 +578,7 @@ impl BoxClient {
     /// Sends a message as its fields (`kuvo/sessions/<id>/send`): the box writes what the agent
     /// reads, and keeps its parts with it. A message is taken once per `id` however often it comes.
     pub fn send_message(&self, session: &str, sending: &Sending) -> Result<()> {
-        let body = serde_json::to_value(sending).map_err(|error| Error::BadAnswer(error.to_string()))?;
+        let body = serde_json::to_value(sending).map_err(|_| Error::BadAnswer("That couldn’t be sent.".into()))?;
         let mut request = Request::post(parts::send_route(session), body);
         if let Some(id) = &sending.id {
             request = request.header("idempotency-key", id.clone());
@@ -700,7 +700,7 @@ impl BoxClient {
             Err(_) => return Ok(uncertain_draft()),
         };
         if response.status == 202 {
-            return Ok(match decode(&response) {
+            return Ok(match decode(&request, &response) {
                 Ok(receipt) => Sent::Pending { id: draft.id.clone(), receipt },
                 Err(_) => uncertain_draft(),
             });
@@ -719,7 +719,7 @@ impl BoxClient {
             }
             return Ok(Sent::Typed { answer: Box::new(answer), message: None });
         }
-        let Outcome { answer, message } = match decode(&response) {
+        let Outcome { answer, message } = match decode(&request, &response) {
             Ok(outcome) => outcome,
             Err(_) => return Ok(uncertain_draft()),
         };
@@ -769,7 +769,7 @@ impl BoxClient {
             let texts: Vec<_> = batch.iter().map(|(_, text)| text).collect();
             let told: Told = self.value(&Request::post(parts::READ_ROUTE, json!({ "texts": texts })))?;
             if told.parts.len() != batch.len() {
-                return Err(Error::BadAnswer("The box read a different number of messages than it was asked.".into()));
+                return Err(Error::Unreadable);
             }
             all.extend(told.parts);
         }
@@ -845,12 +845,28 @@ fn uncertain_draft() -> Sent {
     }), message: None }
 }
 
-/// A successful answer read as `T`, else the box's refusal.
-pub(crate) fn decode<T: DeserializeOwned>(response: &Response) -> Result<T> {
+/// A successful answer read as `T`, else the box's refusal. (A box may be newer than this app: what
+/// it added since is left out, [`kuvo_protocol::later`].)
+pub(crate) fn decode<T: DeserializeOwned>(request: &Request, response: &Response) -> Result<T> {
     if !response.is_success() {
         return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
     }
-    serde_json::from_slice(&response.body).map_err(|error| Error::BadAnswer(format!("The answer couldn't be read: {error}")))
+    read(request, response).map_err(|error| unreadable(request, &error))
+}
+
+fn unreadable(request: &Request, why: &serde_json::Error) -> Error {
+    kuvo_protocol::later::unreadable(&request.method, &request.path, why);
+    Error::Unreadable
+}
+
+/// The same whatever its status: a refusal can hold more than its words.
+pub(crate) fn read<T: DeserializeOwned>(request: &Request, response: &Response) -> serde_json::Result<T> {
+    kuvo_protocol::later::answer_bytes(&request.method, &request.path, response.status, &response.body)
+}
+
+/// An answer that was read as it came and worked on since, or a line of a followed one.
+pub(crate) fn read_value<T: DeserializeOwned>(request: &Request, said: &Value) -> Result<T> {
+    kuvo_protocol::later::answer(&request.method, &request.path, 200, said).map_err(|error| unreadable(request, &error))
 }
 
 #[cfg(test)]

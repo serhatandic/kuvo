@@ -9,6 +9,7 @@ use std::{
 use kuvo_engine::Beside;
 use kuvo_protocol::{
     json::{Null, Nullable},
+    later,
     routes::{self, types::*},
 };
 use serde::{Deserialize, Serialize};
@@ -60,7 +61,9 @@ pub fn coding_agent(provider: &str) -> Option<&'static str> {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Session {
     pub id: String,
+    #[serde(deserialize_with = "later::field")]
     pub facts: Facts,
+    #[serde(deserialize_with = "later::field")]
     pub actions: Vec<SessionAction>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "hasRun")]
     pub has_run: Option<bool>,
@@ -73,6 +76,7 @@ pub struct Session {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Project {
     pub directory: String,
+    #[serde(deserialize_with = "later::field")]
     pub facts: ProjectFacts,
 }
 
@@ -84,20 +88,26 @@ pub struct Waiting {
     pub since: Number,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(deserialize_with = "later::field")]
     pub asks: Ask,
+    #[serde(deserialize_with = "later::field")]
     pub actions: Vec<GetKuvoSetupWaitingEventsStatus200WaitingItemActionsItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Queued {
     pub session: String,
+    #[serde(deserialize_with = "later::field")]
     pub queue: Queue,
+    #[serde(deserialize_with = "later::field")]
     pub actions: Vec<GetKuvoSetupQueuesEventsStatus200QueuesItemActionsItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Catalog {
+    #[serde(deserialize_with = "later::field")]
     pub offered: GetKuvoSetupRunsOnEventsStatus200ComputersItemOffered,
+    #[serde(deserialize_with = "later::field")]
     pub agents: Vec<Computer>,
 }
 
@@ -139,6 +149,7 @@ pub struct BotActivity {
     /// The name of a bot here, for the menu announcements (not sent with its activity).
     #[serde(default, skip_serializing)]
     pub name: Option<String>,
+    #[serde(deserialize_with = "later::field")]
     pub now: GetKuvoBotsStatus200BotsItemNow,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
@@ -175,10 +186,15 @@ pub struct FirstWork {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Lists {
     /// (In the order of their ids, each shared with the lists told before while it's the same.)
+    #[serde(deserialize_with = "later::rows")]
     pub sessions: Vec<std::sync::Arc<Session>>,
+    #[serde(deserialize_with = "later::rows")]
     pub projects: Vec<Project>,
+    #[serde(deserialize_with = "later::rows")]
     pub waiting: Vec<Waiting>,
+    #[serde(deserialize_with = "later::rows")]
     pub queues: Vec<Queued>,
+    #[serde(deserialize_with = "later::part")]
     pub catalog: Catalog,
     /// A confirmed account on this computer, independent of whether its model catalog is ready.
     #[serde(default, rename = "agentSignedIn", skip_serializing_if = "Option::is_none")]
@@ -189,7 +205,7 @@ pub struct Lists {
     /// What was asked on it this week. None until it's read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<std::sync::Arc<asked::Week>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "later::rows", skip_serializing_if = "Option::is_none")]
     pub bots: Option<BTreeMap<String, BotActivity>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_reason: Option<String>,

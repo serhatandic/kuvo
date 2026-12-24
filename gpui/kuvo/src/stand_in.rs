@@ -5495,6 +5495,7 @@ impl StandIn {
                 None => answer(404, json!({ "message": "Its steps aren’t there any more." })),
             },
             ("GET", ["kuvo", "group_chats"]) if state.search.chats_fail => answer(503, json!({ "message": "The group chats couldn’t be read." })),
+            ("GET", ["kuvo", "group_chats"]) if state.search.chats_unreadable => answer(200, json!({ "chats": [] })),
             ("GET", ["kuvo", "group_chats"]) if let Some(chat) = &state.live_group_chat => {
                 let mut rows = [&[chat["summary"].clone()], state.group_chat_rows.as_slice()].concat();
                 let now = state.made.unwrap_or_else(now_ms);

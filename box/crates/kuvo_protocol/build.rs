@@ -410,7 +410,12 @@ fn build() -> Result<(), Box<dyn Error>> {
         }]}]
     });
     fs::write(output.join("feature-vector.json"), serde_json::to_string_pretty(&feature_vector)? + "\n")?;
-    fs::write(output.join("routes.rs"), generate::routes(answers)?)?;
+    let mut routes = generate::routes(answers)?;
+    let mut hash = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&routes, &mut hash);
+    let knows = format!("{:016x}", std::hash::Hasher::finish(&hash));
+    routes.push_str(&format!("/// Changes with what this version can read.\npub const KNOWS: &str = {knows:?};\n"));
+    fs::write(output.join("routes.rs"), routes)?;
     fs::write(
         output.join("features.rs"),
         format!(

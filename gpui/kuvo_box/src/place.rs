@@ -104,7 +104,7 @@ pub fn serve_record(folder: &Path, runs_serve: impl Fn(i64) -> bool) -> Result<S
     let text = fs::read(folder.join("run/serve.json")).map_err(|_| not_running())?;
     let value: serde_json::Value = serde_json::from_slice(&text).map_err(|_| not_running())?;
     if value.get("formatVersion").is_some_and(|version| !matches!(version.as_u64(), Some(0 | 1))) {
-        return Err(Error::BadAnswer("The box server's rendezvous format version is unsupported (this client reads version 1).".into()));
+        return Err(Error::Unreadable);
     }
     let record: ServeRecord = serde_json::from_value(value).map_err(|_| not_running())?;
     if record.pid <= 1 || !(1..=65535).contains(&record.port) || record.password.is_empty() {
@@ -235,6 +235,6 @@ mod tests {
         std::fs::write(folder.join("run/serve.json"), r#"{"pid": 99, "port": 80, "password": "secret", "formatVersion": 1}"#).unwrap();
         assert!(serve_record(folder, |_| true).is_ok());
         std::fs::write(folder.join("run/serve.json"), r#"{"pid": 99, "port": 80, "password": "secret", "formatVersion": 2}"#).unwrap();
-        assert!(matches!(serve_record(folder, |_| panic!("unreadable record")), Err(Error::BadAnswer(_))));
+        assert!(matches!(serve_record(folder, |_| panic!("unreadable record")), Err(Error::Unreadable)));
     }
 }
