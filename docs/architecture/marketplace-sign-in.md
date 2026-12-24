@@ -157,6 +157,22 @@ plus `duplicates` and `uncheckedComputers`.
 - Removed apps leave the list and free their names at once. Re-adding a removed name gives a fresh
   installation identity, so a computer that missed the removal can't use its old sign-in.
 
+## Asked of an agent
+
+Every agent has `service_read`, `service_add` and `service_change` (`service_tools.rs`). They run the
+page's own code, and are judged by the box in every permission mode:
+
+- **Adding** asks on a card, with the whole command or the address. By a name in Kuvo's list, by a
+  public https address that answers as an MCP server, or by a command for one computer. Text with a
+  key, a `{env:…}` or a `{file:…}` in it is refused before anything is kept.
+- **Signing in and keys** never pass through the conversation. The card leads to Marketplace (`goes`)
+  and ends by itself once the service works on the computer whose agent asked
+  (`ProposalKind::settled`, looked at whenever Marketplace changes).
+- **Turning off** is done at once, with Undo. Where it would delete this computer's sign-in, it asks.
+- **Turning on and removing** ask.
+- A computer that's off holds its card (`holds`) until it's back. One whose Kuvo is older than
+  `turn-off-local` says it needs a newer version.
+
 ## Compatibility
 
 First-time installations and credential names keep the beta.57 format. Older members can still use

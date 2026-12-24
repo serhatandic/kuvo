@@ -145,6 +145,36 @@ impl Workspace {
         self.show_area(Area::Marketplace, window, cx);
     }
 
+    /// What a card or its record names. `computer`: whose conversation it's in, where it isn't this one's.
+    pub(super) fn open_place(&mut self, place: &crate::proposal::Opens, computer: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::proposal::Opens;
+        match place {
+            Opens::Skill(name) => {
+                self.marketplace.update(cx, |view, cx| view.open_skill_page(name, window, cx));
+                self.show_area(Area::Marketplace, window, cx);
+            }
+            // (Where a session in it starts. The lists name another computer's by its key too.)
+            Opens::Project(directory) => {
+                let project = match computer {
+                    Some(computer) => format!("{computer}:{directory}"),
+                    None => directory.clone(),
+                };
+                self.new_session(Some(project), window, cx);
+            }
+            Opens::Bot(bot) => {
+                if let Some(session) = self.bot_session(bot, cx) {
+                    self.open_bot_chat(bot, &session, None, window, cx);
+                }
+            }
+            Opens::Service(id) => self.open_integration(id, None, window, cx),
+            Opens::SignIn { computer, service } => self.open_integration(service, Some(computer).filter(|key| !key.is_empty()).map(String::as_str), window, cx),
+            Opens::NewService(address) => {
+                self.marketplace.update(cx, |view, cx| view.look_at(address.clone(), window, cx));
+                self.show_area(Area::Marketplace, window, cx);
+            }
+        }
+    }
+
     /// Open an integration or a file from a conversation in this window.
     pub(super) fn wire_conversation(&self, view: &Entity<ConversationView>, window: &mut Window, cx: &mut Context<Self>) {
         cx.subscribe_in(view, window, |this, _, open: &crate::conversation::OpenIntegration, window, cx| {
@@ -153,24 +183,9 @@ impl Workspace {
         cx.subscribe_in(view, window, |this, _, _: &crate::conversation::OpenVault, window, cx| {
             this.show_setting("Vault", window, cx);
         }).detach();
-        cx.subscribe_in(view, window, |this, view, open: &crate::conversation::OpenMade, window, cx| match &open.0 {
-            crate::proposal::Opens::Skill(name) => {
-                this.marketplace.update(cx, |view, cx| view.open_skill_page(name, window, cx));
-                this.show_area(Area::Marketplace, window, cx);
-            }
-            // (Where a session in it starts. The lists name another computer's by its key too.)
-            crate::proposal::Opens::Project(directory) => {
-                let project = match view.read(cx).computer() {
-                    Some(computer) => format!("{computer}:{directory}"),
-                    None => directory.clone(),
-                };
-                this.new_session(Some(project), window, cx);
-            }
-            crate::proposal::Opens::Bot(bot) => {
-                if let Some(session) = this.bot_session(bot, cx) {
-                    this.open_bot_chat(bot, &session, None, window, cx);
-                }
-            }
+        cx.subscribe_in(view, window, |this, view, open: &crate::conversation::OpenMade, window, cx| {
+            let computer = view.read(cx).computer().map(str::to_owned);
+            this.open_place(&open.0, computer, window, cx);
         }).detach();
         let computer_key = self.place_key.clone();
         let workspace = cx.entity().downgrade();

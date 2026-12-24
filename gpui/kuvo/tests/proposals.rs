@@ -3,6 +3,7 @@
 //! the way back from "not now". Against the stand-in box; clicks and keys go through the window.
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::area::Area;
 use kuvo::ask_card::AskCard;
 use kuvo::stand_in::proposals::{Proposal, ask};
 use kuvo::stand_in::{Replies, StandIn};
@@ -435,4 +436,60 @@ fn a_team_made_in_part_tries_only_the_missing_one_again(cx: &mut TestAppContext)
     desk.cx.run_until_parked();
     desk.click("proposed-prp_release-bot_deps-open");
     assert_eq!(desk.workspace.read_with(desk.cx, |workspace, _| workspace.area()), kuvo::area::Area::Bots);
+}
+
+/// A service's sign-in is done in Marketplace: the card opens it there and waits, answering nothing.
+#[gpui::test]
+fn connecting_a_service_opens_it_in_marketplace_and_the_card_waits(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::ServiceConnect);
+    desk.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    desk.click("proposal-accept");
+    assert_eq!(desk.workspace.read_with(desk.cx, |workspace, _| workspace.area()), Area::Marketplace);
+    assert!(desk.stand_in.seen_at("GET", "kuvo/marketplace/apps/linear").len() == 1, "its own page is read");
+    assert!(desk.sent().is_empty(), "the card isn't answered");
+    desk.read();
+    assert!(desk.shows("proposal-accept") && desk.shows("proposal-reject"), "it still waits");
+}
+
+#[gpui::test]
+fn a_service_kuvo_doesnt_know_is_looked_at_in_marketplace(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::ServiceKey);
+    desk.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    desk.click("proposal-accept");
+    assert_eq!(desk.workspace.read_with(desk.cx, |workspace, _| workspace.area()), Area::Marketplace);
+    let words = desk.workspace.read_with(desk.cx, |workspace, cx| workspace.marketplace().read(cx).words().to_owned());
+    assert_eq!(words, "https://search.example.com/mcp");
+    assert!(desk.sent().is_empty());
+}
+
+/// While the computer it's for is off there's no yes, and it says so.
+#[gpui::test]
+fn a_server_for_a_computer_thats_off_cant_be_added_yet(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::ServiceAway);
+    assert!(desk.shows("proposal-accept") && desk.shows("proposal-reject"));
+    desk.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    desk.click("proposal-accept");
+    assert!(desk.sent().is_empty());
+}
+
+#[gpui::test]
+fn several_skills_are_added_without_the_one_left_out(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::SkillsFrom);
+    desk.click("proposal-row-bug-report-in");
+    desk.click("proposal-row-release-notes");
+    assert!(desk.shows("proposal-back"), "one opens to all of its text");
+    desk.click("proposal-back");
+    desk.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "1.a", "picked": ["release-notes", "ui-review"] })]);
+}
+
+#[gpui::test]
+fn a_skills_script_can_be_read_before_its_added(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::SkillFrom);
+    assert!(desk.shows("proposal-file:SKILL.md") && !desk.shows("proposal-file:scripts/collect.sh"));
+    desk.click("proposal-more");
+    assert!(desk.shows("proposal-file:scripts/collect.sh"));
+    desk.click("proposal-more");
+    assert!(!desk.shows("proposal-file:scripts/collect.sh"));
 }

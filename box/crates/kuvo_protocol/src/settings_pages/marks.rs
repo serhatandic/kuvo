@@ -10,6 +10,8 @@ pub enum Mark {
     /// Done once the person says so on a card: it adds something agents use, deletes, gives agents
     /// more power, or interrupts work.
     Asks,
+    /// Done with another tool, named here, which asks where it has to: one way, not two.
+    Elsewhere(&'static str),
     /// Never an agent's (secrets, money, the way in): why, and where the person does it.
     Never(&'static str),
 }
@@ -27,6 +29,9 @@ pub const fn does(row: &'static str, action: Option<&'static str>) -> Marked {
 }
 pub const fn asks(row: &'static str, action: Option<&'static str>) -> Marked {
     Marked { row, action, mark: Mark::Asks }
+}
+pub const fn elsewhere(row: &'static str, action: Option<&'static str>, tool: &'static str) -> Marked {
+    Marked { row, action, mark: Mark::Elsewhere(tool) }
 }
 pub const fn never(row: &'static str, action: Option<&'static str>, why: &'static str) -> Marked {
     Marked { row, action, mark: Mark::Never(why) }
@@ -56,7 +61,8 @@ pub fn mark(marks: &[Marked], row: &str, action: Option<&str>) -> Mark {
         .max_by_key(|mark| match mark {
             Mark::Does => 0,
             Mark::Asks => 1,
-            Mark::Never(_) => 2,
+            Mark::Elsewhere(_) => 2,
+            Mark::Never(_) => 3,
         })
         .unwrap_or(Mark::Asks)
 }
