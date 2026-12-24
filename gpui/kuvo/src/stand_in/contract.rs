@@ -239,9 +239,9 @@ mod tests {
     #[test]
     fn an_answer_the_box_couldnt_give_is_named_by_its_route_and_field() {
         assert_eq!(named(&Request::get("kuvo/wakes/ses_mira?after=1")), "GET kuvo/wakes/:session");
-        let said = answered_wrong(&Request::get("kuvo/work-queue/preferences"), 200, Some("application/json"), br#"{"visible":true,"useWorkQueue":true,"extra":1}"#);
+        let said = answered_wrong(&Request::get("kuvo/work-queue/preferences"), 200, Some("application/json"), br#"{"useWorkQueue":true,"extra":1}"#);
         assert_eq!(said.as_deref(), Some("answered 200 as the box wouldn't: body.extra is an unexpected field"));
-        assert_eq!(answered_wrong(&Request::get("kuvo/work-queue/preferences"), 200, Some("application/json"), br#"{"visible":true,"useWorkQueue":true}"#), None);
+        assert_eq!(answered_wrong(&Request::get("kuvo/work-queue/preferences"), 200, Some("application/json"), br#"{"useWorkQueue":true}"#), None);
     }
 
     #[test]

@@ -675,27 +675,17 @@ async fn a_running_conversations_next_turn_hears_the_changed_work_queue_preferen
     kuvo_store::your_instructions::write(&case.root, "Keep the user's other instructions.").unwrap();
     case.send(&id, "first", Delivery::Steer).await;
     case.settled(&id, 1).await;
-    kuvo_store::queue_preferences::write(&case.root, false).unwrap();
+    kuvo_store::queue_preferences::write_use_work_queue(&case.root, false).unwrap();
     case.send(&id, "second", Delivery::Steer).await;
     case.settled(&id, 2).await;
-    kuvo_store::queue_preferences::write(&case.root, true).unwrap();
+    kuvo_store::queue_preferences::write_use_work_queue(&case.root, true).unwrap();
     case.send(&id, "third", Delivery::Steer).await;
     case.settled(&id, 3).await;
-    // The setup-wide switch, turned off on the main and kept here.
-    kuvo_store::queue_preferences::write_use_work_queue(&case.root, false).unwrap();
-    case.send(&id, "fourth", Delivery::Steer).await;
-    case.settled(&id, 4).await;
     let instructions = case.with(|script| script.instructions.clone());
-    assert_eq!(instructions.len(), 4);
-    assert!(instructions[3].contains(
-        "The user has turned off the Work Queue. Use it only when the user asks you to."
-    ));
-    assert!(!instructions[3].contains("The Work Queue is shown on this computer."));
-    assert!(instructions[0].contains("The Work Queue is shown on this computer."));
-    assert!(instructions[1].contains(
-        "The user has hidden the Work Queue on this computer. Use it only when the user asks you to."
-    ));
-    assert!(!instructions[1].contains("keep work items in it"));
+    assert_eq!(instructions.len(), 3);
+    let (on, off) = ("work from the Work Queue's items", "The user has turned off the Work Queue. Use it only when the user asks you to.");
+    assert!(instructions[0].contains(on) && !instructions[0].contains(off));
+    assert!(instructions[1].contains(off) && !instructions[1].contains(on));
     assert_eq!(instructions[0], instructions[2]);
     assert!(instructions.iter().all(|words| words.contains("Keep the user's other instructions.")));
 }

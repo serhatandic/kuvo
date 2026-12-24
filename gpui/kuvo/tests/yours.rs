@@ -1761,40 +1761,6 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     assert!(!shown(cx, "shortcuts-sheet"));
 }
 
-/// What this computer's box is told of the Work Queue (`PATCH kuvo/work-queue/preferences`), in
-/// order: whether it shows, as each is sent.
-fn queue_told(stand_in: &StandIn) -> Vec<serde_json::Value> {
-    stand_in.seen_at("PATCH", "kuvo/work-queue/preferences").into_iter().filter_map(|seen| seen.body).collect()
-}
-
-/// An earlier Kuvo could hide the Work Queue, and its box still keeps that (its agents then use it
-/// only when asked). Nothing hides it now: this computer's box is told once that it shows.
-#[gpui::test]
-fn a_work_queue_hidden_by_an_earlier_kuvo_shows_again_and_this_computer_is_told_once(cx: &mut TestAppContext) {
-    let (_folder, path) = kept();
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, r#"{"appearance": {"hiddenAreas": ["queue"]}}"#).unwrap();
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open_with(cx, &path, stand_in.clone());
-    assert!(shown(cx, "column-queue"));
-    assert_eq!(queue_told(&stand_in), vec![json!({ "visible": true })]);
-    click(cx, "column-queue");
-    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Insights, window, cx));
-    cx.run_until_parked();
-    assert_eq!(queue_told(&stand_in).len(), 1);
-}
-
-/// A window on another computer's box tells it nothing: the choice is kept by this computer's own.
-#[gpui::test]
-fn another_computers_box_isnt_told_the_work_queue(cx: &mut TestAppContext) {
-    let (_folder, path) = kept();
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_elsewhere(true);
-    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-    click(cx, "column-queue");
-    assert!(queue_told(&stand_in).is_empty());
-}
-
 #[gpui::test]
 fn a_file_kinds_source_choice_is_kept_across_app_runs(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
@@ -1870,7 +1836,7 @@ fn usage_notice_without_a_destination_has_no_open_button(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn usage_notice_for_a_plan_off_the_rail_opens_accounts(cx: &mut TestAppContext) {
+fn usage_notice_for_a_plan_without_a_ring_opens_accounts(cx: &mut TestAppContext) {
     // Settings answers on its own thread.
     cx.executor().allow_parking();
     let (notifier, cx) = home_over(cx, StandIn::at(Replies::Never, NOW));
