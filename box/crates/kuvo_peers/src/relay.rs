@@ -37,8 +37,15 @@ const WELCOME_WITHIN: Duration = Duration::from_secs(15);
 const DELIVERY_RECONNECT_WITHIN: Duration = Duration::from_secs(2);
 // The relay checks for any pong or binary activity every 30 seconds. A self-echo
 // must leave margin for delayed pongs (including when incoming events are backed up).
-const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
+/// The relay pings every 30 seconds. With nothing heard for this long, a computer asks the relay for
+/// a sign of life itself: well before a proxy between them ends a connection as idle (100 seconds).
+const CHECK_AFTER: Duration = Duration::from_secs(40);
 const ALIVE_FOR: Duration = Duration::from_secs(90);
+/// The system's own probes, which end at the first machine on the way and cost the relay nothing.
+/// They find a connection the network has forgotten within seconds, and one that's cut in under
+/// ninety.
+const PROBE_EVERY: Duration = Duration::from_secs(10);
+const PROBES: u32 = 7;
 const INSTALLER: &[u8] = b"kuvo installer v1\0";
 const INSTALLER_LIMIT: usize = 50_000;
 const WRITE_WITHIN: Duration = Duration::from_secs(15);
@@ -737,13 +744,11 @@ impl Owner {
         let address = address_of(&self.config.secret);
         self.mail_keys.refresh(&self.config);
         self.quiet = Fences::default();
-        let mut last_heard = Instant::now();
-        let mut heartbeat = timer_fires::interval_at(
-            Timer::RelayHeartbeat,
-            last_heard + HEARTBEAT_EVERY,
-            HEARTBEAT_EVERY,
-        );
-        heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        let mut heard = Instant::now();
+        // Whether it has asked the relay for a sign of life since then.
+        let mut asked = false;
+        let quiet = timer_fires::sleep_until(Timer::RelayHeartbeat, heard + CHECK_AFTER);
+        tokio::pin!(quiet);
         loop {
             let paused = !self.pending_events.is_empty();
             let capacity = self.events.clone();
@@ -756,27 +761,40 @@ impl Owner {
                 }
                 next = socket.next(), if !paused => {
                     let message = websocket_message(next)?;
+                    // (A ping too: it comes from the relay, or from the proxy in front of it.)
+                    heard = Instant::now();
+                    if std::mem::take(&mut asked) {
+                        quiet.set(timer_fires::sleep_until(Timer::RelayHeartbeat, heard + CHECK_AFTER));
+                    }
                     match message {
                         Ws::Binary(bytes) => {
-                            last_heard = Instant::now();
                             if let Some(relay) = frames::read_relay(&bytes) {
                                 self.receive(socket, address, relay).await?;
                             }
                         }
-                        Ws::Ping(_) => flush(socket).await?,
+                        Ws::Ping(_) => {
+                            self.traffic.flush();
+                            flush(socket).await?;
+                        }
                         _ => {}
                     }
                 }
-                _ = heartbeat.tick() => {
+                () = &mut quiet => {
                     self.traffic.flush();
                     if paused {
                         // We intentionally aren't reading while the local consumer
-                        // catches up. That is not a missing relay heartbeat.
-                        last_heard = Instant::now();
-                    } else if last_heard.elapsed() > ALIVE_FOR {
+                        // catches up. That is not a missing sign of life, but the relay's pings
+                        // go unanswered too: it hears from this computer all the same.
+                        (heard, asked) = (Instant::now(), false);
+                        write(socket, relay_send(&address, &[])).await?;
+                    } else if heard.elapsed() >= ALIVE_FOR {
                         return Err(Error::HeartbeatTimeout);
+                    } else if heard.elapsed() >= CHECK_AFTER && !asked {
+                        asked = true;
+                        write(socket, relay_send(&address, &[])).await?;
                     }
-                    write(socket, relay_send(&address, &[])).await?;
+                    let next = heard + if asked { ALIVE_FOR } else { CHECK_AFTER };
+                    quiet.set(timer_fires::sleep_until(Timer::RelayHeartbeat, next));
                 }
                 command = self.rx.recv() => {
                     let Some(command) = command else { return Ok(()) };
@@ -1156,6 +1174,7 @@ async fn connect(url: &str, secret: [u8; 32]) -> Result<Socket, Error> {
     )
     .await
     .map_err(Box::new)?;
+    probe(&socket);
     write(&mut socket, relay_hello(&secret)).await?;
     let own = address_of(&secret);
     loop {
@@ -1169,6 +1188,20 @@ async fn connect(url: &str, secret: [u8; 32]) -> Result<Socket, Error> {
             _ => {}
         }
     }
+}
+
+/// (Best effort: without them the relay's pings still tell, a little later.)
+fn probe(socket: &Socket) {
+    let stream = match socket.get_ref() {
+        MaybeTlsStream::Plain(stream) => stream,
+        MaybeTlsStream::Rustls(stream) => stream.get_ref().0,
+        _ => return,
+    };
+    let probes = socket2::TcpKeepalive::new()
+        .with_time(PROBE_EVERY)
+        .with_interval(PROBE_EVERY)
+        .with_retries(PROBES);
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&probes);
 }
 
 fn websocket_message(

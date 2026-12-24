@@ -3,8 +3,9 @@
 
 use std::{collections::{HashMap, VecDeque}, time::Duration};
 
+use futures_util::{SinkExt, StreamExt};
 use kuvo_peers::{
-    relay::{Event, Relay, RelayEvent},
+    relay::{Error, Event, Relay, RelayEvent},
     session::{self, ComputerKind, Message},
 };
 use kuvo_wire::{
@@ -15,7 +16,7 @@ use kuvo_wire::{
 };
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio_tungstenite::accept_async;
+use tokio_tungstenite::{accept_async, tungstenite::Message as Ws};
 
 #[path = "support/relay.rs"]
 mod support;
@@ -309,28 +310,53 @@ async fn the_relay_disappearing_is_reported_and_the_client_reconnects() {
     .unwrap();
 }
 
+/// Moves the clock without waiting in real time: only the loopback's own reads and writes take any.
+async fn pass(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
 #[tokio::test]
-async fn a_quiet_computer_sends_activity_well_before_the_relays_idle_window() {
-    let (_relay, mut wire) = TestRelay::connect().await;
-    // The relay checks for activity every 30 seconds. Do not send WebSocket pings here:
-    // a delayed pong (for example while local input is paused) must not be the only
-    // thing keeping this socket alive. Advance the clock without waiting in real time.
-    let expected = frames::relay_send(&keys::address_of(&RUST_SECRET), &[]);
-    for _ in 0..3 {
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(12)).await;
-        tokio::time::resume();
-        // Only the loopback socket I/O uses real time; the heartbeat deadline has passed.
-        let echo = tokio::time::timeout(Duration::from_secs(3), wire.binary())
-            .await.expect("the quiet computer must send activity before the relay's 30-second check");
-        assert_eq!(echo, expected);
-        wire.send(echo).await;
+async fn a_computer_the_relay_pings_only_answers() {
+    let (mut relay, mut wire) = TestRelay::connect().await;
+    // The relay pings every 30 seconds: ten minutes of it.
+    for minute in 0..20 {
+        pass(30).await;
+        wire.0.send(Ws::Ping(vec![minute].into())).await.unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(3), wire.0.next()).await.unwrap();
+        assert!(matches!(&answer, Some(Ok(Ws::Pong(told))) if told[..] == [minute]), "said by itself: {answer:?}");
     }
+    assert!(relay.events.try_recv().is_err(), "it stays connected");
+}
+
+#[tokio::test]
+async fn a_computer_that_hears_nothing_checks_its_connection_and_leaves_a_dead_one() {
+    let (mut relay, mut wire) = TestRelay::connect().await;
+    // Pings that don't get through on the way: it asks for itself, well within the 100 seconds
+    // after which a proxy ends a quiet connection.
+    let check = frames::relay_send(&keys::address_of(&RUST_SECRET), &[]);
+    for _ in 0..3 {
+        pass(41).await;
+        let said = tokio::time::timeout(Duration::from_secs(3), wire.binary()).await.expect("it checks");
+        assert_eq!(said, check);
+        wire.send(said).await;
+        // (Heard, before the clock moves on.)
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Nothing comes back: over within 90 seconds of the last thing heard.
+    pass(41).await;
+    assert_eq!(tokio::time::timeout(Duration::from_secs(3), wire.binary()).await.unwrap(), check);
+    pass(47).await;
+    assert!(relay.events.try_recv().is_err(), "a slow answer has its time");
+    pass(3).await;
+    let over = tokio::time::timeout(Duration::from_secs(3), relay.events.recv()).await.expect("a dead connection is left");
+    assert!(matches!(over, Some(Event::Disconnected(Error::HeartbeatTimeout))), "{over:?}");
 }
 
 #[tokio::test]
 async fn a_full_relay_event_queue_pauses_input_without_stopping_the_connection() {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(200), async {
         let (mut relay, mut wire) = TestRelay::connect().await;
         let mut observed = relay.handle().subscribe().unwrap();
         // Leave the durable consumer parked while the relay fills its 128 slots.
@@ -343,6 +369,13 @@ async fn a_full_relay_event_queue_pauses_input_without_stopping_the_connection()
             let event = observed.recv().await.expect("relay stopped under backpressure");
             assert!(matches!(&*event, RelayEvent::Mail { envelope, .. }
                 if envelope.0["pressureSequence"] == sequence));
+        }
+
+        // What it sends isn't read meanwhile, its pings too: it still hears from this computer in time.
+        for _ in 0..3 {
+            pass(41).await;
+            let said = tokio::time::timeout(Duration::from_secs(1), wire.binary()).await.expect("the relay would take it to be gone");
+            assert_eq!(said, frames::relay_send(&keys::address_of(&RUST_SECRET), &[]));
         }
 
         // The durable consumer can be awaiting a trust or mail command while
