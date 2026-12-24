@@ -286,6 +286,51 @@ fn another_computers_archived_sessions_are_there_and_an_away_one_says_so(cx: &mu
     assert!(is_archived(&workspace, "ses_invoices", cx) && shown(cx, "session-archived-project-ses_invoices"), "it stays where it was");
 }
 
+/// Every chat has a folder of its own, and a computer's are one group: "Chats", or "Chats" and the
+/// other computer's name, which its rows then don't say again.
+#[gpui::test]
+fn archived_chats_are_one_group_for_each_computer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    for n in 0..8 {
+        let chat = |on: &str| json!({ "kind": "chat", "project": null, "directory": format!("/Users/sam/.kuvo-code/chats/{on}{n}") });
+        seed(&stand_in, &format!("ses_here{n}"), &format!("Here {n}"), NOW - DAY - n as f64 * HOUR, chat("here"));
+        devbox.add_sub_session("ses_invoices", &format!("ses_there{n}"), &format!("There {n}"), NOW - DAY - n as f64 * HOUR, {
+            let mut facts = chat("there");
+            facts["archived"] = json!(true);
+            facts.as_object_mut().unwrap().remove("project");
+            facts
+        });
+    }
+    let (workspace, cx) = open(cx, stand_in);
+    click(cx, "open-archived");
+    let heads = workspace.read_with(cx, |workspace, _| {
+        sidebar::page_lines(workspace, &SessionsPage::Archived).iter().filter_map(|line| match line {
+            Line::ArchivedGroup { title, .. } => Some(title.clone()),
+            _ => None,
+        }).collect::<Vec<_>>()
+    });
+    assert_eq!(heads, ["Chats", "Chats · devbox"]);
+    let count = |cx: &mut VisualTestContext, on: &str| (0..8).filter(|n| shown(cx, &format!("session-archived-chat-ses_{on}{n}"))).count();
+    assert_eq!((count(cx, "here"), count(cx, "there")), (sidebar::SHOWN, sidebar::SHOWN));
+    assert!(shown(cx, "session-said-ses_here0-1d") && shown(cx, "session-said-ses_there0-1d"), "the heading says the computer");
+    click(cx, "more-archived-chat:key_devbox:");
+    assert_eq!((count(cx, "here"), count(cx, "there")), (sidebar::SHOWN, 8));
+}
+
+/// With archived chats on one other computer alone, their heading still says which.
+#[gpui::test]
+fn chats_archived_on_another_computer_alone_say_which(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.add_sub_session("ses_invoices", "ses_there", "There", NOW - DAY, json!({ "kind": "chat", "directory": "/home/sam/.kuvo-code/chats/a", "archived": true }));
+    let (_workspace, cx) = open(cx, stand_in);
+    click(cx, "open-archived");
+    assert!(shown(cx, "header-Chats · devbox") && shown(cx, "session-said-ses_there-1d"));
+}
+
 /// A page's rows are as wide as it is: there's no room beside one for the preview the narrow
 /// column's rows show, and it says its whole title itself. The column's own still show it.
 #[gpui::test]

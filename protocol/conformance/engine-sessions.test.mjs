@@ -1341,7 +1341,7 @@ test("archived groups keep Chats and the names of removed projects", { timeout: 
     return response.json?.archivedGroups?.length && response.json;
   }, "the list to publish the archived groups");
   assert.deepEqual(listing.archivedGroups, [
-    { title: "Chats", kind: "chat", directory: chats, sessions: ["ses_oldChat"] },
+    { title: "Chats", kind: "chat", directory: "", sessions: ["ses_oldChat"] },
     { title: "The original name", kind: "project", directory: project, sessions: ["ses_oldProject"] },
   ]);
   assert.equal(listing.projects[project], undefined);

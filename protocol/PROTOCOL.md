@@ -1127,6 +1127,9 @@ the line with `tried=1` to show `retry`. The general offline list still omits st
   project, or `chats` or `pinned`. An opened one is asked for again when the list's own line changes
   (`updated`: its newest session's time, as order past the first few may have changed).
   Vectors: `vectors/session-lists.json`.
+- `archivedGroups` are the archived sessions, newest first in each: one group for a project (its
+  `directory`), and one for all of a computer's chats, whose `directory` is empty (a box from
+  before December 2026 sends one for each chat's folder).
 - A client calls a session its `displayTitle` and a project its `displayName`, never words of its
   own. `title` and `name` are what someone gave them, none until then: what a rename starts from,
   and never sent back from the display words. Both, `chats` and `pinned` are optional: an older box

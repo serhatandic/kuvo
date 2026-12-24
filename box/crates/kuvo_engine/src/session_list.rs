@@ -2896,7 +2896,11 @@ fn archived_groups<'a>(
     rows.sort_by(|(a, one), (b, other)| other.updated.cmp(&one.updated).then_with(|| a.cmp(b)));
     let mut groups: Vec<(&str, Kind, Vec<&str>)> = Vec::new();
     for (id, facts) in rows {
-        let directory = facts.project().unwrap_or(&facts.directory);
+        // (Chats have no folder in common, often one each: they're one group.)
+        let directory = match facts.kind {
+            Kind::Chat => "",
+            _ => facts.project().unwrap_or(&facts.directory),
+        };
         match groups
             .iter_mut()
             .find(|(folder, kind, _)| *folder == directory && *kind == facts.kind)

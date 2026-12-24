@@ -642,7 +642,8 @@ impl StandIn {
         elsewhere.sort_by(|a, b| a.0.cmp(&b.0).then(b.2["updated"].as_f64().unwrap_or(0.).total_cmp(&a.2["updated"].as_f64().unwrap_or(0.))));
         let mut groups: Vec<(String, Value)> = Vec::new();
         for (computer, id, facts) in elsewhere {
-            let directory = facts["project"].as_str().or_else(|| facts["directory"].as_str()).unwrap_or_default().to_owned();
+            let folder = facts["project"].as_str().or_else(|| facts["directory"].as_str()).unwrap_or_default();
+            let directory = if facts["kind"] == "chat" { String::new() } else { folder.to_owned() };
             if let Some((_, group)) = groups.iter_mut().find(|(on, group)| *on == computer && group["directory"] == directory && group["kind"] == facts["kind"]) {
                 group["sessions"].as_array_mut().unwrap().push(json!(id));
                 continue;
@@ -4183,8 +4184,9 @@ impl State {
         archived.sort_by(|a, b| b.1["updated"].as_f64().unwrap_or(0.).partial_cmp(&a.1["updated"].as_f64().unwrap_or(0.)).unwrap_or(std::cmp::Ordering::Equal));
         let mut groups: Vec<Value> = Vec::new();
         for (id, facts) in archived {
-            let directory = facts["project"].as_str().unwrap_or_else(|| facts["directory"].as_str().unwrap_or(""));
             let kind = facts["kind"].as_str().unwrap_or("project");
+            // (Chats have no folder in common: one group.)
+            let directory = if kind == "chat" { "" } else { facts["project"].as_str().unwrap_or_else(|| facts["directory"].as_str().unwrap_or("")) };
             if let Some(group) = groups.iter_mut().find(|group| group["directory"] == directory && group["kind"] == kind) {
                 group["sessions"].as_array_mut().unwrap().push(json!(id));
             } else {

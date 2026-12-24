@@ -2222,6 +2222,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In a narrow window the title at the top stays readable: what stands beside it, like “Group Chat”, a project’s name or some of a group chat’s faces, makes room before the title is cut. On Windows a group chat’s title could disappear altogether.
 - On a Work Queue item’s page, a note shows who wrote it: a bot’s face or a session’s agent logo stands before the name, and the sessions working on the item have theirs too. An item for a bot on another of your computers shows that bot’s face instead of a letter.
 - A usage card at the sidebar’s foot stays open while you press something in it, also one opened through **+2**, and what you press does its work.
+- **Archived** has your chats under one **Chats** heading for each computer, newest first, instead of a heading over every chat.
 - On the pages of archived sessions and sessions started by bots, pointing at a row no longer opens a preview over the list and the sidebar.
 - A bot’s name and its few words have no filled bar behind them while you type.
 - **New Skill** and **Ask an Agent to Find It** in Marketplace open the new session on **No project**, and your other new sessions keep starting in the project you last picked.

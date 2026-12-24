@@ -413,7 +413,8 @@ fn subagent_lines(workspace: &Workspace, id: &str) -> Vec<Line> {
 }
 
 /// The archived sessions by project and Chats, in the box's order: the first few of each, then
-/// "Show more". One named as another computer's is says which computer it's on.
+/// "Show more". Another computer's chats say which computer they're on, over them once, and so does
+/// a project named as another is.
 fn archived_lines(workspace: &Workspace) -> Vec<Line> {
     let listing = workspace.listing();
     let groups: Vec<_> = listing.archived_yours().collect();
@@ -422,7 +423,7 @@ fn archived_lines(workspace: &Workspace) -> Vec<Line> {
         let chats = group.kind == "chat";
         let on = group.sessions.first().and_then(|id| listing.computer_of(id));
         let title = match on {
-            Some(on) if groups.iter().filter(|each| each.title == group.title).count() > 1 => format!("{} · {}", group.title, on.name),
+            Some(on) if chats || groups.iter().filter(|each| each.title == group.title).count() > 1 => format!("{} · {}", group.title, on.name),
             _ => group.title.clone(),
         };
         let key = format!("{}:{}:{}", group.kind, on.map_or("", |on| on.id.as_str()), group.directory);
@@ -1050,8 +1051,8 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     let when = match &on {
         Some(on) if on.updating => "Updating…".to_owned(),
         Some(on) if on.away => on.last_seen.map(|seen| format!("seen {}", time::relative(seen, workspace.now(), time::Direction::Past).short)).unwrap_or_default(),
-        // (In Chats, where nothing else says which computer it's on.)
-        Some(on) if matches!(section, "chat" | "archived-chat") || section == "by-bots" && facts.as_ref().is_some_and(|facts| facts.kind.is_chat()) => match still {
+        // (In Chats, where nothing else says which computer it's on. Archived chats' heading does.)
+        Some(on) if section == "chat" || section == "by-bots" && facts.as_ref().is_some_and(|facts| facts.kind.is_chat()) => match still {
             Some(still) => format!("{} · {still}", on.name),
             None => on.name.clone(),
         },
