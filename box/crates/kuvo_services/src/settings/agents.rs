@@ -11,8 +11,8 @@ fn text(v: &Value) -> &str {
 /// The coding agents of yours, on any computer, that hear what a subagent may do and can't be held
 /// to it: the others take its rules with it.
 async fn only_told(ctx: &Context) -> Vec<String> {
-    let catalog = model_settings::catalog(ctx).await.ok();
-    let own = catalog.as_ref().and_then(|catalog| catalog["agents"].as_array()).map(Vec::as_slice);
+    let own = model_settings::coding_agents(ctx).await.ok();
+    let own = own.as_deref();
     let peers = &ctx.settings.peers;
     let view = peers.view();
     let told = view.accounts(peers.now());

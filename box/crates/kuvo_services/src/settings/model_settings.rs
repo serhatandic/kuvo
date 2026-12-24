@@ -22,12 +22,29 @@ fn unavailable(id: &str, title: &str, words: &str) -> Value {
 }
 
 /// This computer's accounts as they are now, its agents' last confirmed ones kept through a restart.
+/// Only for Accounts: OpenCode's providers are among them, and it's started to list them.
 pub(super) async fn catalog(ctx: &Context) -> Result<Value, Refusal> {
     let route = if ctx.searching {
         "kuvo/accounts/catalog?layout=rows&passive=1"
     } else {
         "kuvo/accounts/catalog?layout=rows&deferVersions=1"
     };
+    catalog_at(ctx, route).await
+}
+
+/// This computer's coding agents and their accounts, for a page that only names them: OpenCode is
+/// one of them, without the providers it's signed in to, so it's never started for this.
+pub(super) async fn coding_agents(ctx: &Context) -> Result<Vec<Value>, Refusal> {
+    let route = if ctx.searching {
+        "kuvo/accounts/catalog?agents=1&passive=1"
+    } else {
+        "kuvo/accounts/catalog?agents=1&deferVersions=1"
+    };
+    let mut catalog = catalog_at(ctx, route).await?;
+    Ok(serde_json::from_value(catalog["agents"].take()).unwrap_or_default())
+}
+
+async fn catalog_at(ctx: &Context, route: &'static str) -> Result<Value, Refusal> {
     let mut catalog = ctx.primary(route).await?;
     if !ctx.searching {
         let mut last = ctx.settings.last_agents.lock().expect("last agent accounts");

@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { boxCommand, until } from "./adapter.mjs";
+import { boxCommand, until, write } from "./adapter.mjs";
 import { twoReleases, keptListener } from "./claude.mjs";
 
 // Native tests run the terminal's executable on PATH, not a private pinned copy.
@@ -138,6 +138,36 @@ export async function standInModel(script = [], { authorize = () => true } = {})
     get stopped() { return counts.stopped; },
     close: () => { server.closeAllConnections?.(); return new Promise(resolve => server.close(resolve)); },
   };
+}
+
+/**
+ * A stand-in for the computer's own OpenCode, on its PATH as Kuvo runs it (#5540): it says it's
+ * 2.2.6, answers the box's checks of its commands and of its HTTP surface (run with an in-memory
+ * database) by itself, and once started as the box's server answers with `serve`, the body of a
+ * request handler given `req`, `res` and `at` (the path).
+ */
+export function standInOpenCode(box, serve) {
+  const root = path.dirname(box.env.HOME);
+  const program = openCodeProgram(root, box.home);
+  write(program, `#!${process.execPath}
+const http = require("node:http");
+const args = process.argv.slice(2);
+if (args.includes("--version")) { console.log("opencode v2.2.6"); process.exit(0); }
+if (args.includes("--help")) { console.log(args[0] === "serve" ? "serve --hostname --port" : "api GET"); process.exit(0); }
+const port = Number(args[args.indexOf("--port") + 1]);
+const checking = process.env.OPENCODE_DB === ":memory:";
+const schema = { paths: { "/api/experimental/session/import": { post: {} }, "/api/experimental/session/{sessionID}/export": { get: {} } } };
+http.createServer((req, res) => {
+  const at = new URL(req.url, "http://opencode").pathname;
+  if (at === "/openapi.json") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(schema));
+  if (checking && at === "/api/event") return res.writeHead(200, { "content-type": "text/event-stream" }).write('data: {"type":"server.connected","data":{}}\\n\\n');
+  if (checking) return res.writeHead(200, { "content-type": "application/json" }).end('{"data":[]}');
+${serve}
+}).listen(port, "127.0.0.1");
+`);
+  fs.chmodSync(program, 0o755);
+  // (Its update checks ask a registry that isn't there, not npm's.)
+  Object.assign(box.env, openCodeEnv(root, box.env), { KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:1" });
 }
 
 // The server is not an agent holder. Capture its PID before stopping the resident, and

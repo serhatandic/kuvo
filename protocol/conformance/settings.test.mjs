@@ -11,7 +11,7 @@ import { write, openLine, boxBinary, until, queueReady } from "./adapter.mjs";
 
 import { sessionOf } from "./engine.mjs";
 import { stopFixtureHolders, stopPids } from "./claude.mjs";
-import { opencodePid, installOpenCode as installNativeOpenCode, openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
+import { opencodePid, installOpenCode as installNativeOpenCode, openCodeEnv, openCodeProgram, standInOpenCode } from "./opencode-model.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 
 const row = (page, id) => page.groups.flatMap(g => g.rows).find(r => r.id === id);
@@ -79,35 +79,6 @@ function installOpenCode(box) {
   const root = path.dirname(box.env.HOME);
   installNativeOpenCode(root, box.home, pinned);
   Object.assign(box.env, openCodeEnv(root, box.env));
-}
-/**
- * A stand-in for the computer's own OpenCode, on its PATH as Kuvo runs it (#5540): it says it's
- * 2.2.6, answers the box's checks of its commands and of its HTTP surface (run with an in-memory
- * database) by itself, and once started as the box's server answers with `serve`, the body of a
- * request handler given `req`, `res` and `at` (the path).
- */
-function standInOpenCode(box, serve) {
-  const root = path.dirname(box.env.HOME);
-  const program = openCodeProgram(root, box.home);
-  write(program, `#!${process.execPath}
-const http = require("node:http");
-const args = process.argv.slice(2);
-if (args.includes("--version")) { console.log("opencode v2.2.6"); process.exit(0); }
-if (args.includes("--help")) { console.log(args[0] === "serve" ? "serve --hostname --port" : "api GET"); process.exit(0); }
-const port = Number(args[args.indexOf("--port") + 1]);
-const checking = process.env.OPENCODE_DB === ":memory:";
-const schema = { paths: { "/api/experimental/session/import": { post: {} }, "/api/experimental/session/{sessionID}/export": { get: {} } } };
-http.createServer((req, res) => {
-  const at = new URL(req.url, "http://opencode").pathname;
-  if (at === "/openapi.json") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(schema));
-  if (checking && at === "/api/event") return res.writeHead(200, { "content-type": "text/event-stream" }).write('data: {"type":"server.connected","data":{}}\\n\\n');
-  if (checking) return res.writeHead(200, { "content-type": "application/json" }).end('{"data":[]}');
-${serve}
-}).listen(port, "127.0.0.1");
-`);
-  chmodSync(program, 0o755);
-  // (Its update checks ask a registry that isn't there, not npm's.)
-  Object.assign(box.env, openCodeEnv(root, box.env), { KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:1" });
 }
 /** The OpenCode processes under `pid`. */
 function openCodeUnder(pid) {
@@ -3026,6 +2997,29 @@ test("unreadable worktree settings never show a raw Rust error", async t => {
   assert.equal(page.status, 200, page.text);
   assert.deepEqual(page.json.notes, [{ words: "It isn't plain JSON, so Kuvo leaves it alone. (Comments aren't supported here.)", tone: "warning" }]);
 });
+
+// Which coding agents are set up here is known without OpenCode's providers: only Accounts reads those.
+for (const [section, title] of [["agents", "Subagents"], ["permissions", "Permissions"], ["updates", "Updates"]]) {
+  test(`${title} names the coding agents without starting OpenCode`, { skip: process.platform === "win32" }, async t => {
+    const { computer } = await bench(t);
+    const box = await computer(title);
+    standInOpenCode(box, `
+  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: at === "/api/integration" ? [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] }] : [] }));`);
+    const ask = box.connect(await box.start().ready());
+    t.after(async () => {
+      const pid = opencodePid(box.home);
+      if (pid) await stopPids([pid]);
+    });
+    const page = await ask("GET", `kuvo/settings/${section}`);
+    assert.equal(page.status, 200, page.text);
+    // (A start shows only once its server answers.)
+    await assert.rejects(until(() => opencodePid(box.home), "It never started.", 4000, 100), /It never started/, `${title} started OpenCode`);
+    // The stand-in does start for Accounts, which asks it for its providers.
+    const accounts = await ask("GET", "kuvo/settings/every-account");
+    assert.equal(accounts.status, 200, accounts.text);
+    await until(() => opencodePid(box.home), "Accounts never asked OpenCode for its providers.", 20000, 100);
+  });
+}
 
 test("Kuvo imports its subagents once without starting OpenCode, and shares them with every computer", {timeout: 120000}, async t => {
   const {computer, leases} = await bench(t);
