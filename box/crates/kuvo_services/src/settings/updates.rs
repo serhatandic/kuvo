@@ -90,14 +90,13 @@ fn chosen(home: &Path) -> Chosen {
 pub async fn read(ctx: &Context) -> Value {
     let peers = &ctx.settings.peers;
     let home = ctx.settings.home.clone();
-    let (title, catalog, update, chosen) = tokio::join!(
+    let (title, own_agents, update, chosen) = tokio::join!(
         computer_title(ctx),
-        model_settings::catalog(ctx),
+        model_settings::coding_agents(ctx),
         ctx.ask(Method::GET, "kuvo/update", None),
         tokio::task::spawn_blocking(move || chosen(&home)),
     );
-    let (mut catalog, update) = (catalog.unwrap_or_default(), update.ok());
-    let own_agents = catalog["agents"].take();
+    let (own_agents, update) = (own_agents.ok(), update.ok());
     let (view, now) = (peers.view(), peers.now());
     let told = view.accounts(now);
     let facts: Vec<UpdateFacts> = told.iter().map(|each| {
@@ -121,7 +120,7 @@ pub async fn read(ctx: &Context) -> Value {
             away: !told.origin.here && told.origin.standing.away() && told.origin.standing.updating() != Some(true),
             can: at == Standing::Answers,
             kuvo,
-            agents: if told.origin.here { own_agents.as_array().map(Vec::as_slice) }
+            agents: if told.origin.here { own_agents.as_deref() }
                 else { told.accounts.as_ref().filter(|_| at == Standing::Answers).map(|accounts| &accounts.rows[..]) },
         }
     }).collect();

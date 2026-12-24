@@ -1,5 +1,6 @@
 //! Accounts across all of a person's computers: what each tells of its own (`kuvo_peers`), this
 //! one's as they are now, and what's done to an account carried out on each computer that has it.
+use kuvo_agents::accounts::AgentKind;
 use kuvo_peers::{lists::accounts::Told, memory_read::{Error, Kind, Read}};
 use kuvo_protocol::settings_pages::every_account::{self as page, Computer, Standing};
 
@@ -193,8 +194,13 @@ pub(super) async fn ask(ctx: &Context, at: &Told, area: &str, item: &str, body: 
 /// who asked is at this computer.
 async fn here(ctx: &Context, change: &Change, name: &str, asker_here: bool) -> Result<Value, Refusal> {
     let gone = || refused(StatusCode::CONFLICT, "That account isn’t there any more.");
-    let catalog = model_settings::catalog(ctx).await?;
-    let listed = rows(&catalog, "agents").into_iter().chain(rows(&catalog, "engine")).collect::<Vec<_>>();
+    // (OpenCode's providers are listed only where one of them is what's changed.)
+    let listed = if change.side == "engine" {
+        let catalog = model_settings::catalog(ctx).await?;
+        rows(&catalog, "agents").into_iter().chain(rows(&catalog, "engine")).collect::<Vec<_>>()
+    } else {
+        model_settings::coding_agents(ctx).await?
+    };
     let offers = |row: &Value, does: &str| row["actions"].as_array().into_iter().flatten().any(|action| action["id"] == does && (asker_here || action["here"] != true));
     let act = async |row: &Value| model_settings::act_account(ctx, &json!({ "value": { "id": row["id"] } }), &json!({ "id": change.does }), &json!({ "label": change.label })).await;
     if change.does != "install" {
@@ -212,9 +218,12 @@ async fn here(ctx: &Context, change: &Change, name: &str, asker_here: bool) -> R
     if offers(&row, "install") {
         act(&row).await?;
     }
-    let catalog = model_settings::catalog(ctx).await?;
+    let rows = if change.service == AgentKind::OpenCode.name() {
+        rows(&model_settings::catalog(ctx).await?, "agents")
+    } else {
+        model_settings::coding_agents(ctx).await?
+    };
     let id = ctx.settings.peers.view().roster.local().id;
-    let rows = rows(&catalog, "agents");
     let at = Computer { id: &id, name, here: asker_here, rental: false, standing: Standing::Answers, rows: Some(&rows), apart: &[], unread: None, down: false };
     Ok(json!({ "accountAction": page::sheet_after_install(&at, &change.service) }))
 }
