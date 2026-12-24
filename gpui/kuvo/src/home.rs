@@ -153,11 +153,13 @@ impl Home {
         let shown = if boxes.nearest().is_some() { NEAREST.to_owned() } else { boxes.rows().iter().find(|row| row.usable()).map(|row| row.key().to_owned()).unwrap_or_default() };
         // (Only the app touches the Dock and makes sounds; tests and shots keep to the window.)
         let effects = if live { Effects::system() } else { Effects::none() };
+        let shown_by = cx.entity().downgrade();
         let notifier = cx.new(|cx| {
             let mut notifier = Notifier::new(effects, cx);
             // (An update started from the bell runs on the computer whose notice it is.)
             let reach = boxes.clone();
             notifier.reach_with(move |key| if key == NEAREST { reach.nearest() } else { reach.client(key) });
+            notifier.shows_with(move |open, cx| shown_by.upgrade().is_some_and(|home| home.read(cx).shows(open, cx)));
             notifier
         });
         // (Every window's bell lists what it shows in Kuvo.)
@@ -505,6 +507,12 @@ impl Home {
     }
 
     /// A notification clicked: the window comes forward on its computer, at its session.
+    /// Whether the window shows what `open` leads to.
+    fn shows(&self, open: &Open, cx: &gpui::App) -> bool {
+        let Some((workspace, ..)) = self.workspaces.get(&self.shown) else { return false };
+        open.destination().is_some_and(|destination| workspace.read(cx).shows(&destination, cx))
+    }
+
     fn open_notice(&mut self, open: &Open, window: &mut Window, cx: &mut Context<Self>) {
         use crate::notifications::Destination;
         let destination = open.destination();

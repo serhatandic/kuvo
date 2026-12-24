@@ -86,7 +86,7 @@ fn stands(state: &str) -> (Permissions, &'static str) {
 
 pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
     for (state, size, presses) in SHOTS {
-        take(cx, only, out, &Page { slug: format!("every-permissions-{state}"), size: *size, presses, place: "yours/permissions", reading: *state == "reading" }, &|_| {
+        take(cx, only, out, &Page { slug: format!("every-permissions-{state}"), size: *size, presses, place: "yours/permissions", reading: *state == "reading", told: None }, &|_| {
             let mac = StandIn::at(Replies::Never, super::NOW);
             let (page, start) = stands(state);
             mac.settings(|settings| {

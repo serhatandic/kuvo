@@ -274,16 +274,7 @@ fn strings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Re
 impl BoxClient {
     /// Setup-wide history with the same origin keys on every box.
     pub fn follow_setup_notices(&self) -> Follow<Followed<SetupTold>> {
-        self.follow_setup_notices_hiding(&[])
-    }
-
-    /// The same, the bell's rows and counts leaving out the kinds this device shows nowhere
-    /// (`needsYou`, `finished`, `bots`: its Notifications settings), as the box leaves them out.
-    pub fn follow_setup_notices_hiding(&self, hidden: &[&str]) -> Follow<Followed<SetupTold>> {
-        if hidden.is_empty() {
-            return follow_lines(self, "kuvo/setup/notices/events".into());
-        }
-        follow_lines(self, format!("kuvo/setup/notices/events?hide={}", hidden.join(",")))
+        follow_lines(self, "kuvo/setup/notices/events".into())
     }
 
     /// The bell's notices seen, by the merged rows' ids ([`RETAINED`]): no dot or system

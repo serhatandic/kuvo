@@ -358,8 +358,8 @@ pub struct SettingsView {
     /// The editors on this Mac General offers (read as Settings opens).
     editors: Vec<crate::yours::editors::Editor>,
     shortcuts: Vec<shortcuts::Shortcut>,
-    /// Where System Settings shows this app's notifications.
-    notification_settings: Option<String>,
+    /// Where the system's settings allow this app's notifications, while they don't.
+    notifications_refused: Option<String>,
     /// Your settings as last kept, and why the last change couldn't be, where it couldn't.
     yours_now: (crate::yours::Yours, Option<String>),
     /// The window's computer's name.
@@ -628,7 +628,7 @@ impl SettingsView {
             updates: None,
             shortcuts: shortcuts::read(cx),
             editors: Vec::new(),
-            notification_settings: crate::yours::desk::notification_settings(),
+            notifications_refused: None,
             yours_now: Default::default(),
             this_box: crate::launch::HERE.into(),
             now: None,
@@ -1189,6 +1189,33 @@ impl SettingsView {
         self.rebuild(cx);
     }
 
+    /// Whether the system lets this app notify you.
+    fn read_notifications_refused(&mut self, cx: &mut Context<Self>) {
+        if !self.live {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let refused = cx.background_executor().spawn(async { crate::yours::desk::notifications_refused() }).await;
+            this.update(cx, |this, cx| this.set_notifications_refused(refused, cx)).ok();
+        });
+        self.tasks.insert("read-notifications-refused".into(), task);
+    }
+
+    pub fn set_notifications_refused(&mut self, refused: bool, cx: &mut Context<Self>) {
+        self.notifications_refused = crate::yours::desk::notification_settings().filter(|_| refused);
+        self.rebuild(cx);
+    }
+
+    /// The window came back to the front, maybe from the system's settings: what those decide is
+    /// looked at again.
+    pub(crate) fn came_back(&mut self, cx: &mut Context<Self>) {
+        if self.side == Side::Yours && self.yours == "notifications" {
+            self.read_notifications_refused(cx);
+        } else if self.section() == OVERVIEW {
+            self.try_again_tab(cx);
+        }
+    }
+
     // MARK: What it lists
 
     /// The sections the computer shown's box lists, once read.
@@ -1261,7 +1288,7 @@ impl SettingsView {
         match entry.drawn {
             Drawn::Yours => {
                 let (yours, problem) = &self.yours_now;
-                rows::yours(&entry.id, &rows::YoursFacts { yours, plan_notices: &self.plan_notices, computers: &self.computers, tray: &self.tray, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: self.notification_settings.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts) })
+                rows::yours(&entry.id, &rows::YoursFacts { yours, plan_notices: &self.plan_notices, computers: &self.computers, tray: &self.tray, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notifications_refused: self.notifications_refused.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts) })
             }
             Drawn::Described => match self.pages.get(&entry.id) {
                 Some(Reading::Ready(page)) if entry.id == "vault" => self.vault_blocks(page),
@@ -1420,6 +1447,14 @@ impl SettingsView {
                 rows::Control::Options(picks) => picks.iter().find(|pick| pick.chosen).map(|pick| pick.title.clone()),
                 _ => None,
             },
+            _ => None,
+        })
+    }
+
+    /// A row's switch: whether it's on, and whether it can be pressed now.
+    pub fn row_switch(&self, key: &str) -> Option<(bool, bool)> {
+        self.items.iter().flat_map(Item::rows).find(|row| row.key == key).and_then(|row| match &row.control {
+            rows::Control::Switch { on, act } | rows::Control::Thing { switch: Some((on, act)), .. } => Some((*on, act.is_some())),
             _ => None,
         })
     }
@@ -2288,6 +2323,7 @@ impl SettingsView {
         }
         if self.side == Side::Yours && self.yours == "notifications" {
             self.read_plan_notices(true, cx);
+            self.read_notifications_refused(cx);
         }
         if self.side == Side::Yours && self.yours == "privacy" {
             let home = self.home.clone();

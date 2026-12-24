@@ -713,9 +713,8 @@ impl Workspace {
                 // Coming back from System Settings, the Mac may now allow a permission.
                 if this.area == Area::Settings
                     && let Some(settings) = this.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned()
-                    && settings.read(cx).section() == crate::settings::OVERVIEW
                 {
-                    settings.update(cx, |settings, cx| settings.try_again_tab(cx));
+                    settings.update(cx, |settings, cx| settings.came_back(cx));
                 }
             }
         }));

@@ -572,7 +572,7 @@ impl Settings {
         if route == "kuvo/data/edits" {
             let view = match &mut self.plan_notices {
                 Ok(view) => view,
-                Err(status) => return Some((*status, json!({"message":"Name the record to edit."}))),
+                Err(status) => return Some((*status, json!({"message": if *status == 400 { "Name the record to edit." } else { "Its file couldn’t be opened." }}))),
             };
             if method == "GET" && query("kind").as_deref() == Some("setupUsageNotices") {
                 return Some((200, view.clone()));

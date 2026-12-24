@@ -9,6 +9,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings › Permissions is one page for all your computers. Choose how new sessions start, Full Access too, and let one computer be different.
 - In Settings › Permissions you can name a command, a file or a website and say never ask, always ask or never allow. It holds in every session, in Full Access too, and the row names the agents it can’t hold for.
 - A rule for a file or folder now holds whether an agent asks for it by its full path or by its path in the project, and with OpenCode for what it reads too.
+- Settings › Notifications is a short list of switches: a session finishes, a session needs you, a bot or group chat writes, a plan is almost used up. If macOS doesn’t let Kuvo notify you, the page says so and opens the place to allow it.
+- Kuvo now notifies you while it’s in front too, except about the session or chat you’re looking at. The bell lists everything it did before, whatever you switch off.
 - Picking a mode in a session changes only that session. New ones keep starting as you chose in Settings.
 - Cursor is now called Grok Build, with Grok’s logo, everywhere in Kuvo. It’s the same agent: your sign-in, settings, bots and conversations go on as they were, and searching for “cursor” still finds it.
 - Kuvo no longer runs Grok’s separate command line, which Grok Build replaces. Your old Grok conversations stay to read: choose another model to go on with one. Bots and defaults set to Grok ask for another model too. Past Grok usage stays in your totals, and the `grok` program and its sign-in on your computer aren’t touched. Grok models through OpenCode work as before.

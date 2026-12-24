@@ -1,9 +1,9 @@
 //! This device's notifications: what each of your computers tells (`kuvo/notices`, worded and
-//! picked by its box) shown as macOS notifications (while Kuvo isn't in
-//! front, unless you say), with its sound, Kuvo's bell as the box lists and words it
+//! picked by its box) shown as the system's notifications (unless it's
+//! about what the window shows and you're there), with its sound, Kuvo's bell as the box lists and words it
 //! (`kuvo/setup/notices/events`, `bell`), and what waits for you on every computer
-//! (`kuvo/waiting`) counted on the Dock icon. Your settings › Notifications says where each kind
-//! shows, on this device; the box decides what's news and how it's said. Clicking one opens its
+//! (`kuvo/waiting`) counted on the Dock icon. Settings › Notifications says which kinds
+//! notify you on this device; the box decides what's news and how it's said. Clicking one opens its
 //! computer, and its session where it's one's.
 
 use std::collections::{HashMap, HashSet};
@@ -309,8 +309,6 @@ impl gpui::Global for Shared {}
 
 struct Following {
     client: BoxClient,
-    /// The kinds of news this device shows nowhere, which the box leaves out of its bell.
-    hidden: Vec<&'static str>,
     _notices: Follow<Followed<SetupTold>>,
     _waiting: Follow<Followed<Waiting>>,
     _tasks: [Task<()>; 2],
@@ -334,6 +332,8 @@ pub struct Notifier {
     /// Each of your computers' boxes, by key ("" for this Mac's), where this app reaches it: for
     /// an update started from the bell.
     reach: Option<Rc<dyn Fn(&str) -> Option<BoxClient>>>,
+    /// Whether the window shows what a notice is about.
+    shows: Option<Rc<dyn Fn(&Open, &App) -> bool>>,
     /// The updates started from the bell, by notice, until their computers say how they're going.
     updating: HashMap<String, Task<()>>,
     /// The rows where this app said something of its own (Updating… on a click, or a failure it
@@ -353,7 +353,6 @@ pub struct Notifier {
     /// The notifications posted, by notice id, with their kind as the box words it for the
     /// published list (`data.analyticsKind`): said when one's clicked (`notification_acted`).
     posted_kinds: std::collections::VecDeque<(String, Option<String>)>,
-    _yours: Subscription,
 }
 
 /// How many posted notifications' kinds are kept, the oldest going first.
@@ -370,29 +369,9 @@ struct Said {
     update_all: Option<BellUpdateAll>,
 }
 
-/// The kinds of news this device shows nowhere (Your settings › Notifications), by the names the
-/// box knows them by: it leaves them out of the bell it serves here.
-fn hidden(cx: &App) -> Vec<&'static str> {
-    use kuvo_box::notices::NoticeKind;
-    let settings = yours::now(cx).notifications;
-    [(NoticeKind::NeedsYou, "needsYou"), (NoticeKind::Finished, "finished"), (NoticeKind::Bots, "bots"), (NoticeKind::SkillUpdates, "skillUpdates")]
-        .into_iter()
-        .filter(|(kind, _)| settings.show(*kind) == yours::Show::Never)
-        .map(|(_, name)| name)
-        .collect()
-}
-
 impl Notifier {
-    pub fn new(effects: Effects, cx: &mut Context<Self>) -> Notifier {
-        // The Dock's switch turned: its count goes, or comes back.
-        // What this device shows nowhere changed: the bell is followed again, as the box leaves it out.
-        let yours = cx.observe_global::<yours::Store>(|this: &mut Notifier, cx| {
-            this.update_badge(cx);
-            if let Some(client) = this.following.as_ref().filter(|following| following.hidden != hidden(cx)).map(|following| following.client.clone()) {
-                this.follow(Some(client), cx);
-            }
-        });
-        Notifier { effects, waiting: HashMap::new(), following: None, seen: HashMap::new(), badge: None, in_kuvo: Vec::new(), unseen: 0, reach: None, updating: HashMap::new(), held: HashMap::new(), pending_shown: Default::default(), said: None, told_seen: HashSet::new(), keeper: None, posted_kinds: Default::default(), _yours: yours }
+    pub fn new(effects: Effects, _: &mut Context<Self>) -> Notifier {
+        Notifier { effects, waiting: HashMap::new(), following: None, seen: HashMap::new(), badge: None, in_kuvo: Vec::new(), unseen: 0, reach: None, shows: None, updating: HashMap::new(), held: HashMap::new(), pending_shown: Default::default(), said: None, told_seen: HashSet::new(), keeper: None, posted_kinds: Default::default() }
     }
 
     /// How to reach each of your computers' boxes, by key ("" for this Mac's).
@@ -400,19 +379,23 @@ impl Notifier {
         self.reach = Some(Rc::new(reach));
     }
 
+    /// How to know whether the window shows what a notice is about.
+    pub fn shows_with(&mut self, shows: impl Fn(&Open, &App) -> bool + 'static) {
+        self.shows = Some(Rc::new(shows));
+    }
+
     /// Follows the setup through its nearest box. The Dock gets one total from that box.
     pub fn follow(&mut self, client: Option<BoxClient>, cx: &mut Context<Self>) {
         let Some(client) = client else {
             self.following = None;
             self.waiting.clear();
-            self.update_badge(cx);
+            self.update_badge();
             return;
         };
-        let hidden = hidden(cx);
-        if self.following.as_ref().is_some_and(|following| following.client.same_connection(&client) && following.hidden == hidden) {
+        if self.following.as_ref().is_some_and(|following| following.client.same_connection(&client)) {
             return;
         }
-        let notices = client.follow_setup_notices_hiding(&hidden);
+        let notices = client.follow_setup_notices();
         let waiting = client.follow_waiting();
         let (told, waits) = (notices.updates().clone(), waiting.updates().clone());
         let told_task = cx.spawn(async move |this, cx| {
@@ -433,8 +416,8 @@ impl Notifier {
                 }
             }
         });
-        self.following = Some(Following { client, hidden, _notices: notices, _waiting: waiting, _tasks: [told_task, waits_task] });
-        self.update_badge(cx);
+        self.following = Some(Following { client, _notices: notices, _waiting: waiting, _tasks: [told_task, waits_task] });
+        self.update_badge();
     }
 
     fn take_setup_notices(&mut self, told: SetupTold, cx: &mut Context<Self>) {
@@ -570,23 +553,23 @@ impl Notifier {
     /// What waits for you on a computer, as its box counts it.
     pub fn take_waiting(&mut self, computer: &str, waiting: Waiting, cx: &mut Context<Self>) {
         self.waiting.insert(computer.to_owned(), waiting.dock.unwrap_or(waiting.sessions + waiting.bots));
-        self.update_badge(cx);
+        self.update_badge();
     }
 
     fn show(&mut self, computer: &str, told: ToldNotice, cx: &mut Context<Self>) {
         let settings = yours::now(cx).notifications;
-        // Plan limits follow the sender’s choice through notice.posts(). Agent updates
-        // and limits still only post while the app is in the background.
-        let background_only = told.notice.is_usage() || told.notice.is_update();
-        let show = if told.notice.is_update() { yours::Show::Everywhere } else { settings.show(told.notice.kind()) };
-        if show == yours::Show::Never {
+        // (An agent's update isn't a session's news. One it did itself, and a plan's news its
+        // sender keeps to the bell, say so: `posts`.)
+        if !told.notice.posts() || !told.notice.is_update() && !settings.notifies(told.notice.kind()) {
             return;
         }
         let notice = &told.notice;
         let (open, title, body) = posted(computer, &told);
         let in_front = (self.effects.in_front)(cx);
-        // (An agent that updated itself is news for the bell alone, as its box says.)
-        if show == yours::Show::Everywhere && notice.posts() && (!in_front || settings.in_front() && !background_only) {
+        // With Kuvo in front, what the window shows is seen already; an agent's update and a plan's
+        // news wait in the bell.
+        let seen = in_front && (notice.is_usage() || notice.is_update() || self.shows.as_ref().is_some_and(|shows| shows(&open, cx)));
+        if !seen {
             let post = Post { tag: open.tag(&told.id), title, body, sound: settings.sound && !notice.quiet() };
             if self.posted_kinds.len() >= POSTED_KINDS_KEPT {
                 self.posted_kinds.pop_front();
@@ -722,12 +705,12 @@ impl Notifier {
     }
 
     /// What the Dock counts now.
-    pub fn count(&self, cx: &App) -> usize {
-        if yours::now(cx).notifications.dock { self.waiting.values().sum() } else { 0 }
+    pub fn count(&self) -> usize {
+        self.waiting.values().sum()
     }
 
-    fn update_badge(&mut self, cx: &mut Context<Self>) {
-        let count = self.count(cx);
+    fn update_badge(&mut self) {
+        let count = self.count();
         if self.badge != Some(count) {
             self.badge = Some(count);
             (self.effects.badge)(count);

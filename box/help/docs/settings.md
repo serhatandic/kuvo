@@ -12,7 +12,7 @@ Open **Settings** with ⌘, or the button at the foot of the rail. Its sidebar l
 
 This app's own, on this Mac, with what's the same on all your computers:
 
-- **Kuvo Account**, **General** (with **Clock**, the time zone wake-ups go by, and **Browser**, its search engine and whether Kuvo offers to save sign-ins), **Appearance** (light, dark or automatic, and text size) and **Notifications** (including plan usage notices).
+- **Kuvo Account**, **General** (with **Clock**, the time zone wake-ups go by, and **Browser**, its search engine and whether Kuvo offers to save sign-ins), **Appearance** (light, dark or automatic, and text size) and **Notifications** (what you’re told about, and with a sound or not).
 - **Keyboard** and **Privacy**.
 - **Updates**: which computers have the newest Kuvo, and how new versions of Kuvo and of your coding agents are installed on all of them.
 - **Accounts**: your sign-ins to the coding agents and their providers, each listed once. It says where one is missing or signed out.

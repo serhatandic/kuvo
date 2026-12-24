@@ -34,7 +34,7 @@ pub const YOURS: &[Listed] = &[
     listed("account", "Kuvo Account", IconName::User, "", "kuvo account sign in sign out email sandbox sandboxes plan plans rent work licence license billing invoices payment"),
     listed("general", "General", IconName::Settings, "", "open files editor code text side panel start browser history terminal time zone clock wake-ups tray menu bar"),
     listed("appearance", "Appearance", IconName::Sun, "", "theme light dark system auto colours colors text size font bigger smaller larger zoom"),
-    listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts in app bell in front usage plan limits notices"),
+    listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts allow bell usage plan limits notices"),
     listed("shortcuts", "Keyboard", IconName::Grid, "", "keys shortcuts"),
     listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install"),
@@ -746,8 +746,8 @@ pub struct YoursFacts<'a> {
     pub shortcut_filter: &'a str,
     /// Why the last change couldn't be kept, where it couldn't.
     pub problem: Option<&'a str>,
-    /// Where System Settings shows this app's notifications.
-    pub notification_settings: Option<&'a str>,
+    /// Where the system's settings allow this app's notifications, while they don't.
+    pub notifications_refused: Option<&'a str>,
     /// How the app stands with updating itself (none: this app has no updater, as in tests that
     /// set none).
     pub updates: Option<&'a UpdateFacts>,
@@ -883,36 +883,30 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             vec![Block::Group("Sharing".into(), String::new(), rows)]
         }
         "notifications" => {
-            use crate::yours::Show;
             use kuvo_box::notices::NoticeKind;
             let now = &facts.yours.notifications;
-            let kind = |key: &str, title: &str, detail: &str, kind: NoticeKind| {
-                let picked = now.show(kind);
-                Row::new(key, title, detail, Control::Menu { lines: Vec::new(), shown: Some(picked.title().into()), choices: Show::offered(kind).iter().map(|show| (show.title().into(), None, None, Some(Act::Yours(Change::Notify(kind, *show))), *show == picked)).collect() })
+            let kind = |key: &str, title: &str, kind: NoticeKind| {
+                let on = now.notifies(kind);
+                Row::new(key, title, "", Control::Switch { on, act: Some(Act::Yours(Change::Notify(kind, !on))) })
             };
-            let mut kinds = vec![
-                kind("row-notify-finished", "A session finishes", "Or stops on an error.", NoticeKind::Finished),
-                kind("row-notify-needs-you", "A session needs you", "A question, or a permission to give.", NoticeKind::NeedsYou),
-                kind("row-notify-bots", "Bots and group chats", "A bot’s report, or news in a group chat.", NoticeKind::Bots),
-                kind("row-notify-skill-updates", "Skill updates", "Newer versions found in Marketplace.", NoticeKind::SkillUpdates),
-            ];
-            let mut how = vec![
-                Row::new("row-notify-in-front", "Notify while Kuvo is in front", "", yours_switch(now.in_front(), Change::InFront)),
-                Row::new("row-notify-sound", "Play a sound", "", yours_switch(now.sound, Change::Sound)),
-            ];
-            // (Only a Mac has a Dock to count on; a system with no notification settings of its
-            // own to open has no row for them.)
-            if cfg!(target_os = "macos") {
-                how.push(Row::new("row-notify-dock", "Count on the Dock icon", "", yours_switch(now.dock, Change::Dock)));
+            let mut blocks = Vec::new();
+            if let Some(opens) = facts.notifications_refused {
+                let system = if cfg!(target_os = "macos") { "macOS" } else { "Windows" };
+                let refused = Row::new("row-notify-system", format!("{system} doesn’t let Kuvo notify you"), "What you choose here starts once it does.", Control::Buttons(vec![Push::new("Allow…", Act::Open(opens.to_owned()))]));
+                let mut refused = refused.leading(Leading::Failed);
+                refused.apart = true;
+                blocks.push(Block::Group(String::new(), String::new(), vec![refused]));
             }
-            if let Some(opens) = facts.notification_settings {
-                how.push(Row::new("row-notify-system", "System notification settings", "", Control::Buttons(vec![Push::new("Open", Act::Open(opens.to_owned()))])));
-            }
-            let note = facts.plan_notices.extend(&mut kinds, facts.computers);
-            let mut groups = vec![Block::Group("Tell me when".into(), "In Kuvo is the bell at the window’s top right. Choose plan notices once for all your computers.".into(), kinds)];
-            groups.extend(note);
-            groups.push(Block::Group("How".into(), String::new(), how));
-            groups
+            blocks.push(Block::Group("Notify Me When".into(), String::new(), vec![
+                kind("row-notify-finished", "A session finishes", NoticeKind::Finished),
+                kind("row-notify-needs-you", "A session needs you", NoticeKind::NeedsYou),
+                kind("row-notify-bots", "A bot or group chat writes", NoticeKind::Bots),
+                facts.plan_notices.row(facts.computers),
+            ]));
+            let mut sound = Row::new("row-notify-sound", "Play a sound", "", yours_switch(now.sound, Change::Sound));
+            sound.apart = true;
+            blocks.push(Block::Group(String::new(), String::new(), vec![sound]));
+            blocks
         }
         _ => Vec::new(),
     };

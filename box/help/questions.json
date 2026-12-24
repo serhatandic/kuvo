@@ -399,15 +399,16 @@
     ]
   },
   {
-    "question": "Where is Count on the Dock icon?",
+    "question": "Where do I choose what Kuvo notifies me about?",
     "path": [
       "Sidebar",
       "Settings",
-      "Notifications",
-      "Count on the Dock icon"
+      "Notifications"
     ],
     "platforms": [
-      "mac"
+      "mac",
+      "linux",
+      "windows"
     ]
   },
   {

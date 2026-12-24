@@ -34,6 +34,6 @@ Rest the pointer on a circle to see how much of each limit is left and when it r
 
 Click a circle to keep the card open. Pick an account, then drag the mark on its five-hour or weekly bar to set how much you can use before Kuvo pauses new turns. Each step is 5%. Drag all the way right to turn pausing off. Click outside to close the card.
 
-Choose whether to get an **Almost Out** notice under **Settings › Notifications**. It tells you when you have less than 10% left.
+**A plan is almost used up**, under **Settings › Notifications**, tells you when you have less than 10% left. It's on or off for all your computers.
 
 **Insights** (⌃6) looks back at where your usage went, by bot, provider, model and computer.
