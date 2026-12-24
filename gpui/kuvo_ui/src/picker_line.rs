@@ -20,7 +20,7 @@ use gpui::{
 };
 
 use crate::{
-    Button, ButtonSize, Icon, IconName, IconSize,
+    Button, ButtonSize, ShownState, Icon, IconName, IconSize,
     picker::PICKER_HEADER,
     popover::content_side,
     theme::{ActiveTheme, StyledType, TypeSize, scaled, space},
@@ -128,12 +128,13 @@ pub struct PickerLine {
     detail: Option<SharedString>,
     action: Option<(SharedString, Handler)>,
     acting: bool,
+    walked: bool,
     note: Option<IconName>,
 }
 
 impl PickerLine {
     pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), tone: LineTone::Plain, title: title.into(), detail: None, action: None, acting: false, note: None }
+        Self { id: id.into(), tone: LineTone::Plain, title: title.into(), detail: None, action: None, acting: false, walked: false, note: None }
     }
 
     pub fn tone(mut self, tone: LineTone) -> Self {
@@ -157,6 +158,12 @@ impl PickerLine {
     /// that wrap, so it's as tall as they need.
     pub fn note(mut self, icon: IconName) -> Self {
         self.note = Some(icon);
+        self
+    }
+
+    /// The keyboard is on its action: Return presses it.
+    pub fn walked(mut self, walked: bool) -> Self {
+        self.walked = walked;
         self
     }
 
@@ -224,7 +231,10 @@ impl RenderOnce for PickerLine {
                             // (A reason can be longer than its line.)
                             .when_some(whole, |d, whole| d.tooltip(move |_, cx| crate::menu::Tooltip::new(whole.clone()).build(cx))),
                     )
-                    .children(self.action.map(|(label, handler)| Button::new(part("action"), label).outlined().size(ButtonSize::Row).loading(self.acting).in_place().keeps_focus().on_click(handler))),
+                    .children(self.action.map(|(label, handler)| {
+                        let button = Button::new(part("action"), label).outlined().size(ButtonSize::Row).loading(self.acting).in_place().keeps_focus().on_click(handler);
+                        if self.walked { button.shown(ShownState::Focused) } else { button }
+                    })),
             )
     }
 }

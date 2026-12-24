@@ -5,10 +5,9 @@ use gpui::App;
 use kuvo_box::areas::BotState;
 use kuvo_box::bots::Elsewhere;
 use kuvo_box::bot_words::MarkKind;
-use kuvo_box::search::{Found, Item, Named, Row as SessionRow};
-use kuvo_ui::IconName;
+use kuvo_box::search::{Found, Item, Named};
 
-use super::results::{Face, Heading, Hit, Opens, Results, matches, rank};
+use super::results::{Face, Heading, Hit, MOST, Opens, Results, matches, rank};
 use crate::area::Area;
 use crate::areas::{Bots, Reading};
 use crate::bots::There;
@@ -31,15 +30,6 @@ const PARTS: &[(&str, &str)] = &[
     ("new-sessions", "New Sessions"),
     ("models", "Models"),
 ];
-
-/// What a session's row says, from this window's list or from the box.
-struct Session {
-    title: String,
-    project: Option<String>,
-    bot: Option<String>,
-    archived: bool,
-    updated: f64,
-}
 
 impl Workspace {
     fn bots_now<'a>(&'a self, cx: &'a App) -> Option<&'a Bots> {
@@ -67,16 +57,15 @@ impl Workspace {
         results.add(Heading::Places, places.into_iter().map(|(_, hit)| hit).collect(), 0);
 
         let (listed, archived) = matched_sessions(self.listing(), query, &[]);
-        let sessions = listed.named.iter().chain(&archived.named).filter(|id| self.is_listed(id)).filter_map(|id| self.session_hit(id, None, None, cx));
-        results.add(Heading::Sessions, sessions.collect(), 0);
+        let sessions: Vec<&String> = listed.named.iter().chain(&archived.named).filter(|id| self.is_listed(id)).collect();
+        // (Rows for as many as are ever shown; the rest are only counted.)
+        let hits = sessions.iter().take(MOST).filter_map(|id| self.session_hit(id, None, cx)).collect();
+        results.add(Heading::Sessions, hits, sessions.len().saturating_sub(MOST));
         results
     }
 
-    /// The box's names for the same words, under what's shown: the sessions bots started, then the
-    /// Work Queue's items.
-    pub(super) fn add_named(&self, results: &mut Results, named: &Named, cx: &App) {
-        let sessions = named.sessions.iter().filter_map(|row| self.session_hit(&row.id, Some(row), None, cx)).collect();
-        results.add(Heading::Sessions, sessions, named.sessions_found.saturating_sub(named.sessions.len()));
+    /// The Work Queue's items for the same words, under what's shown.
+    pub(super) fn add_named(results: &mut Results, named: &Named) {
         results.add(Heading::Queue, named.items.iter().map(item_hit).collect(), named.items_found.saturating_sub(named.items.len()));
     }
 
@@ -86,10 +75,9 @@ impl Workspace {
             .iter()
             .filter_map(|found| {
                 // (An archived subagent's or review's conversation shows nowhere: nor here.)
-                let kind = found.row.as_ref().map(|row| &row.kind).or_else(|| self.listing().facts(&found.session).map(|facts| &facts.kind))?;
-                let hit = self.session_hit(&found.session, found.row.as_ref(), Some(found.snippet.trim().to_owned()), cx)?;
-                let archived = self.session(&found.session, found.row.as_ref())?.archived;
-                (!archived || kind.is_project() || kind.is_chat()).then_some(hit)
+                let facts = self.listing().facts(&found.session)?;
+                let shows = !facts.is_archived() || facts.kind.is_project() || facts.kind.is_chat();
+                shows.then(|| self.session_hit(&found.session, Some(found.snippet.trim().to_owned()), cx)).flatten()
             })
             .filter(|hit| !results.has(&hit.opens) || matches!(hit.opens, Opens::InBots(_)))
             .collect();
@@ -101,7 +89,7 @@ impl Workspace {
         let mut hits: Vec<Hit> = Vec::new();
         for needs in self.listing().needs_you() {
             let asks = Some(crate::bots::capitalized(needs.asks.summary.trim())).filter(|asks| !asks.is_empty());
-            if let Some(hit) = self.session_hit(&needs.session, None, asks, cx) {
+            if let Some(hit) = self.session_hit(&needs.session, asks, cx) {
                 hits.push(hit);
             }
         }
@@ -125,17 +113,13 @@ impl Workspace {
     /// Where the window was, the latest first: not where it is, nor what's gone since.
     pub(super) fn been_hits(&self, named: Option<&Named>, but: &Results, cx: &App) -> Vec<Hit> {
         let here = self.history.get(self.at).and_then(|step| been_key(&step.nav));
-        let places = named.and_then(|named| named.places.as_ref());
         let mut hits: Vec<Hit> = Vec::new();
         for key in self.been.iter().filter(|key| Some(*key) != here.as_ref()) {
             let (kind, id) = key.split_once(' ').unwrap_or((key, ""));
             let hit = match kind {
-                "session" => {
-                    let row = places.and_then(|places| places.sessions.iter().find(|row| row.id == id));
-                    (row.is_some() || self.is_listed(id)).then(|| self.session_hit(id, row, None, cx)).flatten()
-                }
+                "session" => self.is_listed(id).then(|| self.session_hit(id, None, cx)).flatten(),
                 "bots" => self.bot_and_chat_hits(cx).into_iter().find(|hit| hit.opens == Opens::InBots(id.to_owned()) || bot_of(&hit.key()).is_some_and(|bot| Some(bot) == bot_of(id))),
-                "item" => places.and_then(|places| places.items.iter().find(|item| item.id == id)).map(item_hit),
+                "item" => named.and_then(|named| named.places.iter().find(|item| item.id == id)).map(item_hit),
                 "settings" => self.places().into_iter().map(|(hit, _)| hit).find(|hit| hit.opens == Opens::Setting(id.to_owned())).or_else(|| Some(area_hit(Area::Settings))),
                 "area" => Area::ALL.into_iter().find(|area| area.slug() == id).map(area_hit),
                 _ => None,
@@ -156,12 +140,11 @@ impl Workspace {
             .collect()
     }
 
-    /// What the box is asked to name of where the window was: what isn't in this window's lists.
+    /// The Work Queue items the window was at, which the box is asked to name.
     pub(super) fn been_ids(&self) -> Vec<String> {
         self.been
             .iter()
             .filter_map(|key| match key.split_once(' ')? {
-                ("session", id) if !self.is_listed(id) => Some(id.to_owned()),
                 ("item", id) => Some(id.to_owned()),
                 _ => None,
             })
@@ -170,6 +153,8 @@ impl Workspace {
 
     /// Notes that the window goes to `nav`, for "Where you were".
     pub(in crate::workspace) fn been(&mut self, nav: &Nav, cx: &App) {
+        // (Those kept from last time first, or this would be all that's kept.)
+        self.read_been(cx);
         let Some(key) = been_key(nav) else { return };
         if self.been.first() == Some(&key) {
             return;
@@ -190,7 +175,24 @@ impl Workspace {
     /// Whether every list a name is looked for in was read: what isn't found is then not there.
     pub(super) fn names_read(&self, cx: &App) -> bool {
         let sessions = self.listing().is_read() || matches!(self.lists(), Lists::Failed(_));
-        sessions && !matches!(self.area_view(Area::Bots).map(|view| view.read(cx).bots()), None | Some(Reading::NotYet))
+        let Some(view) = self.area_view(Area::Bots).map(|view| view.read(cx)) else { return false };
+        let bots = match view.bots() {
+            Reading::NotYet => false,
+            Reading::Failed(_) => true,
+            Reading::Ready(_) => self.group_chats_read(cx) != Some(None),
+        };
+        sessions && bots
+    }
+
+    /// How the group chats its computers lead were read: none where its box has none to say, else
+    /// whether they came (false: they couldn't be read), and none of that yet.
+    fn group_chats_read(&self, cx: &App) -> Option<Option<bool>> {
+        let chats = self.area_view(Area::Bots)?.read(cx).group_chats()?.read(cx);
+        self.client.advertises(kuvo_box::group_chats::FEATURE).then(|| match (&chats.list, &chats.problem) {
+            (Some(_), _) => Some(true),
+            (None, Some(_)) => Some(false),
+            (None, None) => None,
+        })
     }
 
     /// The computers whose sessions or bots have never come yet.
@@ -209,47 +211,32 @@ impl Workspace {
     pub(super) fn names_failed(&self, cx: &App) -> Vec<&'static str> {
         let sessions = matches!(self.lists(), Lists::Failed(_)) && !self.listing().is_read();
         let bots = matches!(self.area_view(Area::Bots).map(|view| view.read(cx).bots()), Some(Reading::Failed(_)));
-        [(sessions, "sessions"), (bots, "bots")].into_iter().filter(|(failed, _)| *failed).map(|(_, name)| name).collect()
+        let groups = self.group_chats_read(cx) == Some(Some(false)) || self.bots_now(cx).is_some_and(|bots| bots.groups_failed.is_some() && bots.groups.is_empty());
+        [(sessions, "sessions"), (bots, "bots"), (groups, "group chats")].into_iter().filter(|(failed, _)| *failed).map(|(_, name)| name).collect()
     }
 
     /// The name of the computer `session` is on, where that computer can't open it now.
     pub(super) fn session_away(&self, session: &str) -> Option<String> {
-        self.listing().computer_of(session).filter(|on| !on.opens()).map(|on| on.name.clone())
-    }
-
-    fn session(&self, id: &str, row: Option<&SessionRow>) -> Option<Session> {
-        let listing = self.listing();
-        if let Some(facts) = listing.facts(id) {
-            return Some(Session {
-                title: facts.shown_title().to_owned(),
-                project: facts.project.as_deref().map(|project| self.project_name(project)),
-                bot: facts.bot.clone(),
-                archived: facts.is_archived(),
-                updated: facts.updated,
-            });
-        }
-        let row = row?;
-        Some(Session { title: row.title.clone(), project: row.project.clone(), bot: row.bot.clone(), archived: row.archived, updated: row.updated })
+        self.listing().computer_of(session).filter(|_| self.client_for(session).is_none()).map(|on| on.name.clone())
     }
 
     /// Session `id`'s row, or its bot's where it's a bot's own conversation. `line`: what goes under
     /// its name instead of who started it.
-    fn session_hit(&self, id: &str, row: Option<&SessionRow>, line: Option<String>, cx: &App) -> Option<Hit> {
-        let own = self.own_bot(id, cx).or_else(|| row.filter(|row| row.kind.0 == "bot").and_then(|row| row.bot.clone()));
-        if let Some(bot) = own {
+    fn session_hit(&self, id: &str, line: Option<String>, cx: &App) -> Option<Hit> {
+        if let Some(bot) = self.own_bot(id, cx) {
             return self.bot_hit(&bot, line, cx);
         }
-        let session = self.session(id, row)?;
-        let started = session.bot.as_deref().map(|bot| match self.bot_named(bot, cx) {
+        let facts = self.listing().facts(id)?;
+        let started = facts.bot.as_deref().map(|bot| match self.bot_named(bot, cx) {
             Some(name) => format!("Started by {name}"),
             None => "Started by a bot".to_owned(),
         });
-        let (detail, named) = match session.project {
-            _ if session.archived => (format!("Archived, {}", time::date(session.updated, self.now())), false),
-            Some(project) => (project, true),
+        let (detail, named) = match &facts.project {
+            _ if facts.is_archived() => (format!("Archived, {}", time::date(facts.updated, self.now())), false),
+            Some(project) => (self.project_name(project), true),
             None => ("Chat".to_owned(), false),
         };
-        Some(Hit { title: session.title, line: line.or(started), detail, named, face: Face::Session(id.to_owned()), opens: Opens::Session(id.to_owned()) })
+        Some(Hit { title: facts.shown_title().to_owned(), line: line.or(started), detail, named, face: Face::Session(id.to_owned()), opens: Opens::Session(id.to_owned()) })
     }
 
     fn bot_named(&self, id: &str, cx: &App) -> Option<String> {

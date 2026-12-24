@@ -1,10 +1,10 @@
 //! The one search for everything: bots, group chats, sessions (archived ones too), the Work Queue
 //! and the window's places, opened from anywhere with ⌘K.
 //!
-//! Names this window lists are found as they're typed. Once typing pauses its box is asked, once
-//! for a pause and never while it's closed: for the names this window doesn't list, from the box's
-//! own copies (`kuvo/setup/find`), then from three characters for what was said, which the box asks
-//! of the computers that answer. What comes later goes under what's shown, so no row moves away
+//! What this window lists is found by name as it's typed. Once typing pauses its box is asked, once
+//! for a pause and never while it's closed: for the Work Queue's items, from the box's own copy
+//! (`kuvo/setup/find`), then from three characters for what was said, which the box asks of the
+//! computers that answer. What comes later goes under what's shown, so no row moves away
 //! from the pointer or the highlight.
 
 mod finds;
@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, KeyBinding, ScrollHandle, Subscription, Task, Window, actions};
 use kuvo_box::search::{Named, SEARCHED_FROM, SearchAnswer};
-use kuvo_box::{BoxClient, messages::Location};
+use kuvo_box::BoxClient;
 use kuvo_ui::{TextField, TextFieldEvent};
 
 use self::results::{Face, Heading, Opens, Results, Row};
@@ -25,6 +25,8 @@ use crate::{area::Area, group_chats};
 actions!(search, [OpenSearch, Next, Previous, Open, Close]);
 
 const CONTEXT: &str = "Search";
+/// The highlight on the foot's Try Again.
+const AGAIN: &str = "again";
 const PROMPT: &str = "Search bots, sessions and everything else";
 
 pub fn bind_keys(cx: &mut App) {
@@ -63,7 +65,10 @@ pub(super) struct Search {
     before: Option<FocusHandle>,
     query: String,
     results: Results,
-    /// The highlighted row's key (none: the first).
+    /// The headings opened with "Show more", and what turned out to be gone, for what's typed.
+    opened: Vec<Heading>,
+    gone: Vec<Opens>,
+    /// The highlighted row's key (none: the first; `AGAIN`: the foot's Try Again).
     selected: Option<String>,
     scroll: ScrollHandle,
     named: Asked<Named>,
@@ -92,10 +97,22 @@ enum Way {
     Away(String),
 }
 
+impl Search {
+    /// Whether something couldn't be searched, which Try Again asks for once more.
+    fn can_ask_again(&self) -> bool {
+        self.named == Asked::Failed || self.said == Asked::Failed
+    }
+
+    fn on_again(&self) -> bool {
+        self.selected.as_deref() == Some(AGAIN) && self.can_ask_again()
+    }
+}
+
 impl Workspace {
     /// Opens the search (one open already takes the keyboard again).
     pub fn open_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TextField>> {
-        if self.first_run().is_some() || self.awaits_box() {
+        // (Nor under a sheet, which covers it.)
+        if self.first_run().is_some() || self.awaits_box() || self.sheet_is_up(cx) {
             return None;
         }
         if let Some(search) = &self.quick_search {
@@ -116,6 +133,8 @@ impl Workspace {
             before,
             query: String::new(),
             results: Results::default(),
+            opened: Vec::new(),
+            gone: Vec::new(),
             selected: None,
             scroll: ScrollHandle::new(),
             named: Asked::No,
@@ -134,9 +153,22 @@ impl Workspace {
         Some(field)
     }
 
-    /// Puts it away where the window has nothing to search: the first run, a box not reached yet.
+    fn sheet_is_up(&self, cx: &App) -> bool {
+        self.create_project.is_some()
+            || self.add_key.is_some()
+            || self.removing_project.is_some()
+            || self.feedback.is_some()
+            || self.shortcuts().is_some()
+            || self.whats_new_shown()
+            || self.image_viewer.read(cx).is_open()
+    }
+
+    /// Puts it away where the window has nothing to search (the first run, a box not reached yet),
+    /// and where the keyboard went elsewhere (another shortcut's place, a sheet): it stays there.
     pub(super) fn dismiss_hidden_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quick_search.is_none() {
+        let Some(search) = &self.quick_search else { return };
+        if window.focused(cx).is_some_and(|focused| focused != search.field.focus_handle(cx)) {
+            self.quick_search = None;
             return;
         }
         let focus = match self.first_run() {
@@ -170,6 +202,8 @@ impl Workspace {
     fn search_afresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(search) = &mut self.quick_search else { return };
         search.selected = None;
+        search.opened.clear();
+        search.gone.clear();
         search.scroll.scroll_to_item(0);
         search.problem = None;
         search.open_first = false;
@@ -200,6 +234,12 @@ impl Workspace {
             self.add_said(&mut results, &answer.results, cx);
         }
         if let Some(search) = &mut self.quick_search {
+            for gone in &search.gone {
+                results.remove(gone);
+            }
+            for heading in &search.opened {
+                results.open(*heading);
+            }
             search.results = results;
             search.read = read;
         }
@@ -211,7 +251,7 @@ impl Workspace {
         let named = search.named.ready();
         if !search.query.is_empty() {
             if let Some(named) = named {
-                self.add_named(results, named, cx);
+                Self::add_named(results, named);
             }
             return;
         }
@@ -220,7 +260,7 @@ impl Workspace {
         }
         results.add(Heading::Been, self.been_hits(named, results, cx), 0);
         // (Only once it's known that nothing waits.)
-        if results.is_empty() && read {
+        if results.is_empty() && read && search.named != Asked::Failed {
             results.add(Heading::GoTo, Self::first_places(), 0);
         }
     }
@@ -314,15 +354,23 @@ impl Workspace {
             // (The highlight stays on its row, wherever that is now.)
             self.find_names(cx);
             self.read_marks(cx);
+            self.tell_search(cx);
         }
     }
 
-    /// Searches the conversations again, after they couldn't be.
-    fn search_said_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks again for what couldn't be searched.
+    fn search_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(search) = &mut self.quick_search else { return };
-        search.said = Asked::Waiting;
+        let names = search.named == Asked::Failed;
+        if names {
+            search.named = Asked::Waiting;
+        }
+        if search.said == Asked::Failed {
+            search.said = Asked::Waiting;
+        }
+        search.selected = None;
         search.told = None;
-        self.ask_search(false, window, cx);
+        self.ask_search(names, window, cx);
         cx.notify();
     }
 
@@ -373,19 +421,31 @@ impl Workspace {
     fn move_quick_search(&mut self, by: isize, cx: &mut Context<Self>) {
         let Some(search) = &mut self.quick_search else { return };
         let rows = search.results.rows();
-        let walked: Vec<usize> = (0..rows.len()).filter(|ix| rows[*ix].is_walked()).collect();
+        // (Under the rows comes the foot's Try Again, where there's one.)
+        let mut walked: Vec<(Option<usize>, String)> = rows.iter().enumerate().filter(|(_, row)| row.is_walked()).map(|(ix, row)| (Some(ix), row.key())).collect();
+        if search.can_ask_again() {
+            walked.push((None, AGAIN.to_owned()));
+        }
         if walked.is_empty() {
             return;
         }
-        let now = walked.iter().position(|ix| Some(rows[*ix].key()) == search.selected).unwrap_or(0);
-        let ix = walked[(now as isize + by).rem_euclid(walked.len() as isize) as usize];
-        search.selected = Some(rows[ix].key());
-        search.scroll.scroll_to_item(ix);
+        let now = walked.iter().position(|(_, key)| Some(key) == search.selected.as_ref());
+        // (Before a key is pressed it's on the first row; Try Again alone isn't highlighted yet.)
+        let now = now.map_or(if rows.is_empty() { -1 } else { 0 }, |now| now as isize);
+        let (ix, key) = walked.swap_remove((now + by).rem_euclid(walked.len() as isize) as usize);
+        match ix {
+            Some(ix) => search.scroll.scroll_to_item(ix),
+            None => crate::accessibility::announce("Try Again"),
+        }
+        search.selected = Some(key);
         cx.notify();
     }
 
     fn open_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(search) = &mut self.quick_search else { return };
+        if search.on_again() {
+            return self.search_again(window, cx);
+        }
         let rows = search.results.rows();
         let row = rows.iter().find(|row| Some(row.key()) == search.selected).or_else(|| rows.iter().find(|row| row.is_walked()));
         match row.copied() {
@@ -403,6 +463,7 @@ impl Workspace {
         let Some(search) = &mut self.quick_search else { return };
         let shown = search.results.rows().iter().filter(|row| matches!(row, Row::Hit(each, _) if *each == heading)).count();
         search.results.open(heading);
+        search.opened.push(heading);
         search.selected = search.results.rows().iter().filter(|row| row.heading() == heading).nth(shown).map(Row::key);
         self.read_marks(cx);
         cx.notify();
@@ -417,25 +478,15 @@ impl Workspace {
                 let way = if self.in_bots_gone(key, cx) { Way::Gone } else { Way::Clear };
                 return self.go_to_result(opens, title, way, window, cx);
             }
-            Opens::Session(id) if self.is_listed(id) => {
-                let way = self.session_away(id).map_or(Way::Clear, Way::Away);
+            Opens::Session(id) => {
+                let way = if self.is_listed(id) { self.session_away(id).map_or(Way::Clear, Way::Away) } else { Way::Gone };
                 return self.go_to_result(opens, title, way, window, cx);
             }
-            // What this window doesn't list, its box is asked about.
-            Opens::Session(id) => {
-                let id = id.clone();
-                Box::new(move |client| match client.find_named("", std::slice::from_ref(&id)) {
-                    Ok(Some(named)) if !named.places.as_ref().is_some_and(|places| places.sessions.iter().any(|row| row.id == id)) => Way::Gone,
-                    _ => match client.where_is(&id) {
-                        Ok(Location::Peer { on }) if !on.opens() => Way::Away(on.name),
-                        _ => Way::Clear,
-                    },
-                })
-            }
+            // The Work Queue's items this window doesn't follow: its box is asked.
             Opens::Item(id) => {
                 let id = id.clone();
                 Box::new(move |client| match client.find_named("", std::slice::from_ref(&id)) {
-                    Ok(Some(named)) if !named.places.as_ref().is_some_and(|places| places.items.iter().any(|item| item.id == id)) => Way::Gone,
+                    Ok(Some(named)) if !named.places.iter().any(|item| item.id == id) => Way::Gone,
                     _ => Way::Clear,
                 })
             }
@@ -477,6 +528,7 @@ impl Workspace {
             let Some(search) = &mut self.quick_search else { return };
             if gone {
                 search.results.remove(&opens);
+                search.gone.push(opens);
                 search.selected = None;
             }
             crate::accessibility::announce(&problem);
@@ -514,7 +566,7 @@ impl Workspace {
     /// highlight reaches them.
     fn tell_search(&mut self, cx: &App) {
         let Some(search) = &self.quick_search else { return };
-        if search.query.is_empty() || search.named == Asked::Waiting || search.said == Asked::Waiting {
+        if search.query.is_empty() || search.named == Asked::Waiting || search.said == Asked::Waiting || !self.names_read(cx) {
             return;
         }
         let found: usize = search.results.0.iter().map(|section| section.found).sum();

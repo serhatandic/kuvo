@@ -178,7 +178,6 @@ test("setup search merges two residents, keeps the latest duplicate, and reports
   const [, whole] = await sent(route);
   const [brief, few] = await sent(route + "&brief=1");
   assert.deepEqual(brief.json.results.map(row => [row.session, row.snippet, row.info.metadata]), merged.json.results.map(row => [row.session, row.snippet, undefined]));
-  assert.deepEqual(brief.json.results.map(row => row.row?.computer.id), [secondKey, primaryKey, secondKey]);
   assert.ok(few < whole / 4 && few < 20_000, `A brief search sent ${few} bytes, a whole one ${whole}.`);
   t.diagnostic(`One search of one other computer, two results: ${few} bytes brief, ${whole} whole.`);
 
@@ -229,13 +228,10 @@ test("setup search merges two residents, keeps the latest duplicate, and reports
   }
 });
 
-test("what has a name is found from this computer's own copies: items by number, title and words, and the sessions bots started", { timeout: 90000 }, async t => {
+test("Work Queue items are found by number, title and words from this computer's own copy, and nothing is asked of another", { timeout: 90000 }, async t => {
   const { computer, leases, relay } = await bench(t, { agents: true });
   const first = await computer("Find Main");
   const second = await computer("Find Member");
-  const by = { kuvo: { by: { bot: "bot_scout", name: "Scout" } } };
-  first.agents.seed("ses_findMine", { directory: first.home, title: "Fossil notes", created: 5, updated: 5 });
-  first.agents.seed("ses_findBots", { directory: first.home, title: "Fossil hunt", created: 6, updated: 6, metadata: by });
   const main = first.connect(await first.start().ready());
   assert.ok((await main("GET", "kuvo/info")).json.features.includes("search.names"));
   const setup = await main("GET", "kuvo/setup");
@@ -243,7 +239,6 @@ test("what has a name is found from this computer's own copies: items by number,
   await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its setup.");
   const joined = await second.join(invitation.json.code);
   assert.equal(joined.code, 0, joined.log);
-  second.agents.seed("ses_findRemote", { directory: second.home, title: "A fossil, archived", created: 9, updated: 9, metadata: { ...by, "kuvo.archived": true } });
   await second.start().ready();
 
   const app = { "x-kuvo-from": "app" };
@@ -261,14 +256,7 @@ test("what has a name is found from this computer's own copies: items by number,
     assert.equal(answer.status, 200, answer.text);
     return answer.json;
   };
-  const found = await until(async () => {
-    const answer = await find({ q: "FOSSIL" });
-    return answer.sessionsFound === 2 && answer;
-  }, "The other computer's session was never found by name.", 40000, 100);
-  assert.deepEqual(found.sessions.map(row => [row.id, row.title, row.bot, row.archived ?? false, row.computer.name]), [
-    ["ses_findRemote", "A fossil, archived", "bot_scout", true, "Find Member"],
-    ["ses_findBots", "Fossil hunt", "bot_scout", false, "Find Main"],
-  ]);
+  const found = await find({ q: "FOSSIL" });
   assert.deepEqual(found.items, [
     { id: titled, number: numbers[titled], title: "Reword the fossil page" },
     { id: said, number: numbers[said], title: "Tidy the museum", line: "Start with the Fossil room, then the hall." },
@@ -281,11 +269,10 @@ test("what has a name is found from this computer's own copies: items by number,
   assert.ok(!(await find({ q: "#" + numbers[titled] })).items.some(item => item.title.startsWith("After")));
   assert.equal((await find({ q: String(numbers[titled]) })).items[0].id, titled);
 
-  // Nothing typed: what waits, and the names of where the person was.
-  const start = await find({ ids: ["ses_findRemote", said, "ses_never", "wqi_never"].join() });
+  // Nothing typed: what waits, and the items where the person was.
+  const start = await find({ ids: [said, "wqi_never"].join() });
   assert.deepEqual(start.items.map(item => item.id), [waiting]);
-  assert.deepEqual(start.sessions, []);
-  assert.deepEqual([start.places.sessions.map(row => row.id), start.places.items.map(item => item.id)], [["ses_findRemote"], [said]]);
+  assert.deepEqual(start.places.map(item => item.id), [said]);
 
   const removed = await main("DELETE", "kuvo/work-queue/items/" + titled, undefined, app);
   assert.ok(removed.status < 300, removed.text);

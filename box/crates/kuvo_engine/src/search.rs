@@ -29,14 +29,11 @@ pub struct SearchResult {
     pub subagent: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub computer: Option<SearchComputer>,
-    /// Its row in the merged list of the computer that was asked (`SearchPeers::rows`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub row: Option<Value>,
 }
 
 impl SearchResult {
     /// Without the conversation's whole header, which can be far longer than what was found: only
-    /// what orders it among the others and names it.
+    /// what orders it among the others. Its name is in the list a client follows.
     pub fn brief(mut self) -> Self {
         let short = |header: &Value| json!({"id": header["id"], "title": header["title"], "time": {"updated": header["time"]["updated"]}});
         self.info = short(&self.info);
@@ -71,8 +68,6 @@ pub trait SearchPeers: Send + Sync {
     fn local(&self) -> SearchComputer;
     fn peers(&self) -> Vec<SearchPeer>;
     fn moved(&self, sessions: &[&str]) -> BTreeMap<String, crate::ComputerKey>;
-    /// Each session's row in this computer's merged list, for those it lists.
-    fn rows(&self, sessions: &[&str]) -> BTreeMap<String, Value>;
     /// What another computer finds, each result brief where it can (`SearchResult::brief`): an
     /// older one answers them whole.
     fn search(&self, key: crate::ComputerKey, words: String, limit: usize, brief: bool) -> PeerSearch<'_>;
@@ -479,7 +474,6 @@ async fn query(
                 snippet: snippet(&kept.text, at, wanted.chars().count()),
                 subagent: (string(row, "id") != id).then(|| row.clone()),
                 computer: None,
-                row: None,
             });
             break;
         }
@@ -642,18 +636,7 @@ async fn search_setup(
     results.retain(|row| seen.insert(row.session.clone()));
     results.truncate(limit);
     if brief {
-        let mut rows = peers.rows(&results.iter().map(|row| row.session.as_str()).collect::<Vec<_>>());
-        results = results
-            .into_iter()
-            .map(|result| {
-                // (On the computer it was found on: the list may still name another's older copy.)
-                let row = rows.remove(&result.session).map(|mut row| {
-                    row["computer"] = json!(result.computer);
-                    row
-                });
-                SearchResult { row, ..result.brief() }
-            })
-            .collect();
+        results = results.into_iter().map(SearchResult::brief).collect();
     }
     json!({ "results": results, "awayComputers": away, "unavailableComputers": unavailable })
 }

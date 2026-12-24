@@ -74,8 +74,8 @@ pub const FEATURES: &[&str] = &[
     "models.starred",
     session_move::REFUSAL_REASON_FEATURE,
     "search",
-    // The Work Queue and the sessions bots started, by name, from this computer's own copies
-    // (`kuvo/setup/find`), and brief answers from `kuvo/setup/search` (`brief=1`).
+    // The Work Queue by number and words from this computer's own copy (`kuvo/setup/find`), and
+    // brief answers from `kuvo/setup/search` (`brief=1`).
     "search.names",
     "search.setup",
     "sessions.models",

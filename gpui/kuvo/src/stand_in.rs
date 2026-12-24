@@ -5539,12 +5539,11 @@ impl StandIn {
                         results.push((updated, json!({ "session": session, "snippet": snippet(&text, &wanted), "info": { "id": session } })));
                     }
                 }
-                results.extend(state.search.said(&wanted));
                 results.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let away: Vec<Value> = state.search.away.iter().map(|name| json!({ "id": name, "name": name })).collect();
                 answer(200, json!({ "results": results.into_iter().map(|(_, result)| result).collect::<Vec<_>>(), "awayComputers": [], "unavailableComputers": away }))
             }
-            // (What a client can't name itself: from this box's own copies.)
+            // (The Work Queue's items, from this box's own copy.)
             ("GET", ["kuvo", "setup", "find"]) => {
                 let said = |name: &str| query(path, name).map(decoded).map(|said| said.replace('+', " ")).unwrap_or_default();
                 let ids: Vec<String> = said("ids").split(',').filter(|id| !id.is_empty()).map(str::to_owned).collect();

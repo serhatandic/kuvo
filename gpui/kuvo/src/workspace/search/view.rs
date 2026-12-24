@@ -33,7 +33,8 @@ impl Workspace {
         self.follow_lists(cx);
         let search = self.quick_search.as_ref()?;
         let rows = search.results.rows();
-        let highlighted = rows.iter().position(|row| Some(row.key()) == search.selected).or_else(|| rows.iter().position(Row::is_walked));
+        let on_again = search.on_again();
+        let highlighted = rows.iter().position(|row| Some(row.key()) == search.selected).or_else(|| rows.iter().position(Row::is_walked).filter(|_| !on_again));
         let mut heading = None;
         let items: Vec<PickerItem> = rows
             .iter()
@@ -82,7 +83,7 @@ impl Workspace {
             let id = format!("search-{}", note.id);
             let mut line = PickerLine::new(id, note.words).note(note.icon).tone(note.tone);
             if note.again {
-                line = line.action("Try Again", cx.listener(|this, _, window, cx| this.search_said_again(window, cx)));
+                line = line.walked(on_again).action("Try Again", cx.listener(|this, _, window, cx| this.search_again(window, cx)));
             }
             picker = picker.foot(line);
         }
@@ -182,10 +183,12 @@ impl Workspace {
         }
         let failed = self.names_failed(cx);
         if !failed.is_empty() {
-            notes.push(note("unread", format!("Your {} couldn’t be read, so they aren’t all in here.", failed.join(" and ")), LineTone::Warning, IconName::Warning));
+            notes.push(note("unread", format!("Your {} couldn’t be read, so they aren’t all in here.", listed(&failed)), LineTone::Warning, IconName::Warning));
         }
         if search.named == Asked::Failed {
-            notes.push(note("queue-failed", "The Work Queue couldn’t be searched.".into(), LineTone::Warning, IconName::Warning));
+            // (One Try Again for both, on the last.)
+            let again = search.said != Asked::Failed;
+            notes.push(Note { again, ..note("queue-failed", "The Work Queue couldn’t be searched.".into(), LineTone::Warning, IconName::Warning) });
         }
         if !self.names_read(cx) {
             notes.push(note("loading", "Loading your sessions and bots…".into(), LineTone::Busy, IconName::Computer));
@@ -212,6 +215,15 @@ impl Workspace {
             Asked::No => {}
         }
         notes
+    }
+}
+
+/// "a", "a and b", "a, b and c".
+fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
 }
 

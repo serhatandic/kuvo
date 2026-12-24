@@ -1,7 +1,7 @@
 //! Searching a box's sessions, for the sidebar's search: by their names, as the lists name them,
 //! as you type; and by what was said in them, which the box searches (`kuvo/search`, PROTOCOL.md).
-//! What a client doesn't list itself (Work Queue items, the sessions bots started) the box finds by
-//! name from its own copies (`kuvo/setup/find`): nothing goes to another computer for those.
+//! Work Queue items the box finds from its own copy (`kuvo/setup/find`): nothing goes to another
+//! computer for those.
 
 use serde::Deserialize;
 
@@ -21,28 +21,6 @@ pub struct Found {
     pub computer: Option<crate::areas::SetupComputer>,
     #[serde(default, deserialize_with = "subagent_id")]
     pub subagent: Option<String>,
-    /// Its row in the merged list, for one this client doesn't list itself (none from an older box).
-    #[serde(default)]
-    pub row: Option<Row>,
-}
-
-/// A session as a search shows it, whether or not this client lists it.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Row {
-    pub id: String,
-    pub kind: crate::sessions::Kind,
-    pub title: String,
-    /// The name of its project.
-    #[serde(default)]
-    pub project: Option<String>,
-    /// The bot that started it, or whose own conversation it is.
-    #[serde(default)]
-    pub bot: Option<String>,
-    #[serde(default)]
-    pub archived: bool,
-    pub updated: f64,
-    #[serde(default)]
-    pub computer: Option<crate::areas::SetupComputer>,
 }
 
 /// A Work Queue item a search found; `line`, the words around those searched for, where they're
@@ -58,23 +36,15 @@ pub struct Item {
     pub line: Option<String>,
 }
 
-/// What the box finds by name in what this client doesn't list, and how many there are of each.
+/// The Work Queue items the box finds, and how many there are.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Named {
-    pub sessions: Vec<Row>,
-    pub sessions_found: usize,
     pub items: Vec<Item>,
     pub items_found: usize,
-    /// What the ids asked about are; one not in here is gone.
+    /// The items the ids asked about name; one not in here is gone.
     #[serde(default)]
-    pub places: Option<Places>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-pub struct Places {
-    pub sessions: Vec<Row>,
-    pub items: Vec<Item>,
+    pub places: Vec<Item>,
 }
 
 /// The box's feature that [`BoxClient::find_named`] needs.
@@ -107,8 +77,8 @@ impl BoxClient {
         self.setup_reader().get(&format!("kuvo/setup/search?q={}&limit={limit}&brief=1", crate::paths::query_value(query.trim())))
     }
 
-    /// The Work Queue items and the sessions bots started that `query` names. Without a query: the
-    /// items waiting for you, and what `ids` are. None: an older box, which can't be asked.
+    /// The Work Queue items that `query` finds. Without a query: the items waiting for you, and
+    /// those `ids` name. None: an older box, which can't be asked.
     pub fn find_named(&self, query: &str, ids: &[String]) -> Result<Option<Named>> {
         let reader = self.setup_reader();
         if !reader.has_feature(NAMES)? {

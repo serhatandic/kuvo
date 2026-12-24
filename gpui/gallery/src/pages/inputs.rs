@@ -357,7 +357,7 @@ fn whole_search(f: &Fields, cx: &App) -> impl IntoElement {
         hit("in-find-bot", "Pin Keeper", IconName::Bot).header("Bots and group chats").detail("mini-local").found(vec![0..3], Vec::new(), Vec::new()),
         hit("in-find-session", "Pinned sessions come back", IconName::Message).header("Sessions").line("Started by Kuvo Foreman").detail("kuvo-ai").found(vec![0..3], Vec::new(), Vec::new()),
         PickerItem::new("in-find-beyond", "And 12 more. Type more to narrow it down.").quiet(),
-        hit("in-find-item", "A pinned page has two columns too many, and a very long name that is cut short", IconName::Queue).header("Work Queue").detail("#6744").found(vec![2..5], Vec::new(), Vec::new()),
+        hit("in-find-item", "A pinned page has two columns too many, and a very long name that is cut short", IconName::Queue).header("Work Queue").detail("#1234").found(vec![2..5], Vec::new(), Vec::new()),
     ];
     let search = PickerList::new("in-find")
         .roomy()

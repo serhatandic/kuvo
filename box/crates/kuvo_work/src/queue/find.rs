@@ -1,5 +1,5 @@
-//! The desktop app's one search, beside conversations: Work Queue items by number, title and what
-//! they say, and the sessions bots started. All of it from this computer's own copies.
+//! The Work Queue in the desktop app's one search: its items by number, title and what they say,
+//! from this computer's own copy.
 
 use super::{
     github::Seen,
@@ -9,10 +9,10 @@ use super::{
     store::{Error, Item, Store},
     told, view,
 };
-use kuvo_peers::{reach::Millis, session_rows::SessionRows, setup_lists::View};
+use kuvo_peers::{reach::Millis, setup_lists::View};
 use serde_json::{Value, json};
 
-/// The most of each it answers; the counts say how many there are.
+/// The most it answers; the count says how many there are.
 const MOST: usize = 50;
 
 /// How well an item fits what was asked, the best first.
@@ -27,7 +27,7 @@ enum Fit {
 struct Asked {
     /// Lower case.
     words: Vec<String>,
-    /// Digits, as an item's number is typed (`6744`, `#6744`).
+    /// Digits, as an item's number is typed (`1234`, `#1234`).
     number: Option<String>,
     /// `#` in front: only a number.
     only_number: bool,
@@ -99,8 +99,8 @@ struct Found<'a> {
     said: Option<&'a Item>,
 }
 
-/// What `text` finds. Without any: the items waiting for you, and what `ids` name (`places`),
-/// which a client went to before and can't name itself.
+/// What `text` finds. Without any: the items waiting for you, and those `ids` name (`places`),
+/// where a client was before.
 pub(super) fn find(store: &Store, references: &References, peers: &View, now: Millis, text: &str, ids: &[String]) -> Result<Value, Error> {
     let asked = Asked::read(text);
     let all = store.items()?;
@@ -170,24 +170,23 @@ pub(super) fn find(store: &Store, references: &References, peers: &View, now: Mi
             row
         })
         .collect();
-    let mut answer = json!({"sessions": [], "sessionsFound": 0, "items": items, "itemsFound": found.len()});
-    if !text.is_empty() {
-        let (sessions, count) = SessionRows::of(peers, now).bots_named(text, MOST);
-        answer["sessions"] = json!(sessions);
-        answer["sessionsFound"] = count.into();
-    } else if !ids.is_empty() {
-        let rows = SessionRows::of(peers, now);
-        let named = |id: &String| all.iter().find(|item| item.id == *id && item.removed.is_none());
-        answer["places"] = json!({
-            "sessions": ids.iter().filter_map(|id| rows.row(id)).collect::<Vec<_>>(),
-            "items": ids.iter().filter_map(named).map(|item| {
-                let mut row = json!({"id": item.id, "title": item.title});
-                if let Some(number) = item.number {
-                    row["number"] = json!(number as i64);
-                }
-                row
-            }).collect::<Vec<_>>(),
-        });
+    let mut answer = json!({"items": items, "itemsFound": found.len()});
+    if text.is_empty() && !ids.is_empty() {
+        let row = |id: &str, title: &str, number: Option<f64>| {
+            let mut row = json!({"id": id, "title": title});
+            if let Some(number) = number {
+                row["number"] = json!(number as i64);
+            }
+            row
+        };
+        let named = |id: &String| {
+            let own = all.iter().find(|item| item.id == *id && item.removed.is_none());
+            own.map(|item| row(id, &item.title, item.number)).or_else(|| {
+                let told = elsewhere.items.iter().find(|item| item["id"] == **id)?;
+                Some(row(id, told["title"].as_str().unwrap_or_default(), told["number"].as_f64()))
+            })
+        };
+        answer["places"] = json!(ids.iter().filter_map(named).collect::<Vec<_>>());
     }
     Ok(answer)
 }
@@ -198,13 +197,13 @@ mod tests {
 
     #[test]
     fn a_number_is_found_whole_first_and_never_by_what_only_mentions_it() {
-        let asked = Asked::read("#6744");
-        assert!(asked.fit([6744.0], "Reword the update page", String::new) == Some(Fit::Number));
-        assert!(asked.fit([67441.0], "Another", String::new) == Some(Fit::NumberStart));
-        assert!(asked.fit([12.0], "See #6744", || "Follows #6744".into()).is_none());
+        let asked = Asked::read("#1234");
+        assert!(asked.fit([1234.0], "Reword the update page", String::new) == Some(Fit::Number));
+        assert!(asked.fit([12341.0], "Another", String::new) == Some(Fit::NumberStart));
+        assert!(asked.fit([12.0], "See #1234", || "Follows #1234".into()).is_none());
         // (Without the mark, what says it is found too, under the item itself.)
-        let asked = Asked::read("6744");
-        assert!(asked.fit([12.0], "See #6744", String::new) == Some(Fit::Title));
+        let asked = Asked::read("1234");
+        assert!(asked.fit([12.0], "See #1234", String::new) == Some(Fit::Title));
         assert!(Fit::Number < Fit::NumberStart && Fit::NumberStart < Fit::Title && Fit::Title < Fit::Said);
     }
 

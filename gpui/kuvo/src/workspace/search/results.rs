@@ -14,7 +14,7 @@ pub(super) const SHOWN: usize = 5;
 pub(super) const MOST: usize = 50;
 
 /// The headings, in the order they're in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Heading {
     Waiting,
     Been,
@@ -153,8 +153,9 @@ impl Results {
             return;
         }
         let ix = self.0.iter().position(|section| section.heading == heading).unwrap_or_else(|| {
-            self.0.push(Section { heading, hits: Vec::new(), found: 0, opened: false });
-            self.0.len() - 1
+            let ix = self.0.iter().position(|section| section.heading > heading).unwrap_or(self.0.len());
+            self.0.insert(ix, Section { heading, hits: Vec::new(), found: 0, opened: false });
+            ix
         });
         let section = &mut self.0[ix];
         let before = section.hits.len();
@@ -190,8 +191,6 @@ impl Results {
         let mut rows = Vec::new();
         for section in &self.0 {
             let shown = if section.opened { MOST } else { SHOWN };
-            // (One more is shown rather than counted: it takes the same room.)
-            let shown = if section.found == shown + 1 && section.hits.len() > shown { shown + 1 } else { shown };
             rows.extend(section.hits.iter().take(shown).map(|hit| Row::Hit(section.heading, hit)));
             let left = section.found - section.hits.len().min(shown);
             if !section.opened && section.hits.len() > shown {
@@ -307,10 +306,11 @@ mod tests {
         assert_eq!(results.rows().last(), Some(&Row::Beyond(Heading::Sessions, Some(350))));
         assert!(!results.rows().last().unwrap().is_walked());
 
-        // One more than fits is simply shown.
+        // Those shown stay as they are when more come.
         let mut results = Results::default();
         results.add(Heading::Queue, (0..=SHOWN).map(|n| hit(&n.to_string())).collect(), 0);
-        assert_eq!(results.rows().len(), SHOWN + 1);
-        assert!(results.rows().iter().all(|row| matches!(row, Row::Hit(..))));
+        let before = keys(&results);
+        results.add(Heading::Queue, vec![hit("later")], 0);
+        assert_eq!(keys(&results), before);
     }
 }

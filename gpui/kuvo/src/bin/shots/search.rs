@@ -41,8 +41,8 @@ fn stands(state: &str) -> StandIn {
     mac.set_facts("ses_signup", |facts| facts["title"] = json!("Launch the new sign-up form"));
     mac.set_facts("ses_dark", |facts| (facts["title"], facts["archived"], facts["updated"]) = (json!("Launch checklist for the API"), json!(true), json!(super::NOW - 24. * DAY)));
     mac.rename_bot("bot_release", "Launch Captain");
-    mac.add_unlisted_session("ses_theirs", "Launch notes for the beta", "bot_mira", Some("Website"), super::NOW - DAY, "Start from the changelog.");
-    mac.add_unlisted_session("ses_said", "Tests that fail by themselves", "bot_mira", Some("Website"), super::NOW - 2. * DAY, "The browser tests start before the launch of the server, so they fail by themselves.");
+    mac.add_bots_session("ses_theirs", "Launch notes for the beta", "bot_mira", Some("website"), super::NOW - DAY, "Start from the changelog.");
+    mac.add_bots_session("ses_said", "Tests that fail by themselves", "bot_mira", Some("website"), super::NOW - 2. * DAY, "The browser tests start before the launch of the server, so they fail by themselves.");
     match state {
         "away" | "nothing-found-away" => mac.set_search_away(&["hetzner"]),
         "not-searched" => mac.set_search_fails(true),
@@ -50,11 +50,11 @@ fn stands(state: &str) -> StandIn {
             let long = "Fix the sign-up form wiping on a taken email when the previous invitation has expired and nobody was told";
             mac.set_facts("ses_signup", |facts| facts["title"] = json!(long));
             mac.rename_bot("bot_inbox", "The invitation keeper that also answers everything else in the inbox");
-            mac.add_unlisted_session("ses_long", &format!("{long} again"), "bot_inbox", Some("a-project-with-quite-a-long-name"), super::NOW, "");
+            mac.add_bots_session("ses_long", &format!("{long} again"), "bot_inbox", Some("a-project-with-quite-a-long-name"), super::NOW, "");
         }
         "hundreds" | "hundreds-opened" => {
             for n in 0..412 {
-                mac.add_unlisted_session(&format!("ses_flood{n}"), &format!("Flood test {}", n + 1), "bot_mira", Some("Website"), super::NOW - n as f64, "");
+                mac.add_bots_session(&format!("ses_flood{n}"), &format!("Flood test {}", n + 1), "bot_mira", Some("website"), super::NOW - n as f64, "");
             }
         }
         _ => {}
@@ -108,8 +108,11 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
                     }
                 }
                 "gone" => {
-                    mac.remove_unlisted_session("ses_theirs");
-                    with(cx, &mut |workspace, window, cx| workspace.press_search_result("sessions/ses_theirs", window, cx))?;
+                    mac.remove_session("ses_theirs");
+                    with(cx, &mut |workspace, window, cx| {
+                        workspace.read_at_once(cx);
+                        workspace.press_search_result("sessions/ses_theirs", window, cx);
+                    })?;
                 }
                 _ => {}
             }

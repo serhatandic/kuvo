@@ -8,7 +8,6 @@ use kuvo_engine::{
 };
 use kuvo_peers::{
     memory_read::{Answer, Handle, Kind, Read, SEARCH_FEATURE, Standing},
-    session_rows::SessionRows,
     setup_lists::Reader,
 };
 use serde_json::{Value, json};
@@ -57,17 +56,6 @@ impl SearchPeers for SetupSearch {
 
     fn moved(&self, sessions: &[&str]) -> BTreeMap<String, ComputerKey> {
         self.reads.moved_sessions(sessions)
-    }
-
-    fn rows(&self, sessions: &[&str]) -> BTreeMap<String, Value> {
-        if sessions.is_empty() {
-            return BTreeMap::new();
-        }
-        let rows = SessionRows::of(&self.peers.view(), self.peers.now());
-        sessions
-            .iter()
-            .filter_map(|id| Some(((*id).to_owned(), serde_json::to_value(rows.row(id)?).ok()?)))
-            .collect()
     }
 
     fn search(&self, key: ComputerKey, words: String, limit: usize, brief: bool) -> PeerSearch<'_> {
