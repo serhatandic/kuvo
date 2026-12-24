@@ -819,7 +819,9 @@ test("draws every Settings page by kind and changes one control of each kind fro
         const program = group.rows[0];
         const underProgram = row.value?.layout === "signIn" && program.value?.layout === "program"
           && group.id === `agent-${program.value.id}` && draw.settingsRow(program).title;
-        assert.ok(drawn.title || group.title || underProgram, `${section.id}/${row.id} has no title to draw`);
+        // (What a page adds stands at its head, as the button alone.)
+        const pageAction = row.value?.layout === "pageAction" && row.actions.length > 0 && row.actions.every(action => action.title);
+        assert.ok(drawn.title || group.title || underProgram || pageAction, `${section.id}/${row.id} has no title to draw`);
         if (!kinds.has(row.kind)) kinds.set(row.kind, []);
         kinds.get(row.kind).push({ section: section.id, row });
       }
