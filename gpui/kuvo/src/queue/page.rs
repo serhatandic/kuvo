@@ -755,21 +755,26 @@ impl QueueView {
         let this = cx.entity().downgrade();
         let search = div().flex_1().min_w_0().child(kuvo_ui::SearchField::new("queue-search", &self.search).filled());
         // The filters the box's view offers; one that's on is checked, and picking it takes it off.
-        let (offered, labels) = (self.offered_filters(), self.offered_labels());
+        let (offered, labels) = (self.offered_filters(cx), self.offered_labels());
         let filter = (!offered.is_empty() || !labels.is_empty()).then(|| {
             let mut entries = labels;
             for (header, filters) in offered {
                 entries.push(MenuItemSpec::Header(header));
-                for filter in filters {
+                for (filter, who) in filters {
                     let on = self.filters.iter().position(|each| each.same(&filter));
-                    let label = match &filter {
-                        super::Filter::Owner { name, .. } => name.clone(),
-                        super::Filter::Source(kind) => source_name(kind),
+                    let (label, icon) = match &filter {
+                        // (Your own: the mark your sessions have in the Library's menu.)
+                        super::Filter::Owner { name, .. } => (name.clone(), Some(IconName::User)),
+                        super::Filter::Source(kind) => (source_name(kind), None),
                     };
-                    entries.push(MenuItemSpec::Entry { label, icon: None, checked: on.is_some(), danger: false, act: on.map_or(Act::AddFilter(filter), Act::RemoveFilter) });
+                    let (checked, act) = (on.is_some(), on.map_or(Act::AddFilter(filter), Act::RemoveFilter));
+                    entries.push(match who {
+                        Some(who) => MenuItemSpec::Owner { who, checked, act },
+                        None => MenuItemSpec::Entry { label, icon, checked, danger: false, act },
+                    });
                 }
             }
-            menu_of("queue-filter-popover".into(), icon_trigger("queue-filter", IconName::Sliders, cx).tooltip(|_, cx| Tooltip::new("Filter").build(cx)), entries, this.clone(), 240.)
+            crate::shot_points::capture("queue-filter".into(), menu_of("queue-filter-popover".into(), icon_trigger("queue-filter", IconName::Sliders, cx).tooltip(|_, cx| Tooltip::new("Filter").build(cx)), entries, this.clone(), 240.))
         });
         // Labels are the box's to keep: made here, and the one shown changed or removed. What's
         // deleted is listed under the whole queue, from here.
@@ -1005,6 +1010,8 @@ pub(super) enum MenuItemSpec {
     Header(String),
     Separator,
     Entry { label: String, icon: Option<IconName>, checked: bool, danger: bool, act: Act },
+    /// Someone's items, with their face.
+    Owner { who: super::marks::Who, checked: bool, act: Act },
 }
 
 /// A menu under `trigger`, made only as it opens; each entry does its `act`.
@@ -1029,6 +1036,12 @@ pub(super) fn menu_of(id: SharedString, trigger: impl IntoElement, entries: Vec<
                             entry = entry.detail(format!("{open} open"));
                         }
                         menu.entry(entry)
+                    }
+                    MenuItemSpec::Owner { who, checked, act } => {
+                        let this = this.clone();
+                        menu.entry(MenuEntry::new(who.name.clone()).checked(checked).leading(move || who.mark("owner", kuvo_ui::menu::LEADING_SIDE)).on_select(move |_, cx| {
+                            this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
+                        }))
                     }
                     MenuItemSpec::Entry { label, icon, checked, danger, act } => {
                         let this = this.clone();

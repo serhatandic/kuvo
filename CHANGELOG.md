@@ -2225,6 +2225,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - On the pages of archived sessions and sessions started by bots, pointing at a row no longer opens a preview over the list and the sidebar.
 - A bot’s name and its few words have no filled bar behind them while you type.
 - **New Skill** in Marketplace opens the new session on **No project**, and your other new sessions keep starting in the project you last picked.
+- The Work Queue’s menus show each bot’s face beside its name, as your bots’ list has it, and the names line up with the labels over them.
 
 ## 0.7.2
 

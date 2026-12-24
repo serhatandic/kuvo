@@ -12,7 +12,7 @@ use kuvo_box::areas::Look;
 use kuvo_box::work_queue::ItemChange;
 use kuvo_ui::{IconName, TextFieldEvent};
 
-use super::marks::{label_dot, priority_mark, status_mark, who_mark};
+use super::marks::{Who, label_dot, priority_mark, status_mark};
 use super::{Act, QueueView, Sheet};
 use crate::time;
 
@@ -88,8 +88,7 @@ pub(super) enum Picked {
 pub(super) enum Mark {
     Status(String),
     Priority(String),
-    /// A look, an id and a name.
-    Who(Option<Look>, String, String),
+    Who(Who),
     Icon(IconName),
     Dot(String),
 }
@@ -236,7 +235,7 @@ impl QueueView {
                     key: each.id.clone(),
                     label: each.name.clone(),
                     detail: Some(if each.kind == "bot" { "Bot" } else { "Coding agent" }.to_owned()),
-                    mark: Mark::Who(each.look.clone(), each.id.clone(), each.name.clone()),
+                    mark: Mark::Who(self.who(&each.kind, &each.id, &each.name, each.look.as_ref(), cx)),
                     checked: facts.assignee.as_ref().is_some_and(|(kind, id, _)| kind == &each.kind && id == &each.id),
                     value: Picked::Assignee(Some((each.kind.clone(), each.id.clone()))),
                     header: None,
@@ -500,7 +499,7 @@ impl QueueView {
                 let item = match &pick.mark {
                     Mark::Status(id) => item.leading(status_mark(id, cx)),
                     Mark::Priority(id) => item.leading(priority_mark(id, cx)),
-                    Mark::Who(look, id, name) => item.leading(who_mark(look.as_ref(), id, name, px(16.))),
+                    Mark::Who(who) => item.leading(who.mark("pick", px(16.))),
                     Mark::Icon(icon) => item.leading_icon(*icon),
                     Mark::Dot(color) => item.leading(div().flex().flex_none().items_center().justify_center().size(px(16.)).child(label_dot(color))),
                 };
