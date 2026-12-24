@@ -2868,7 +2868,7 @@ async fn away_computers_skip_list_retries_and_exchange_edits_on_return() {
         loop {
             let (_, _, body) = wire.frame().await;
             let mail = Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap();
-            if mail.0.contains_key("agents") && mail.0.contains_key("ask") { return copies; }
+            if mail.0.contains_key("ask") { return copies; }
             if mail.0.contains_key("setupLists") || mail.0.contains_key("setupListsDelta") {
                 copies += 1;
             }
@@ -2886,8 +2886,8 @@ async fn away_computers_skip_list_retries_and_exchange_edits_on_return() {
             wire.send(deliver(json!({"agents":other,"ask":"agents","at":1000000}))).await;
             wire.mailed("agents").await;
             resident.local(edit(old)).await;
-            wire.mailed("setupLists").await;
-            // The relay couldn't deliver this copy. Its acknowledgement will never arrive.
+            wire.mailed("setupListsCheck").await;
+            // The relay couldn't deliver this. Its answer will never arrive.
             wire.send([&[3][..], &PEER_ADDRESS].concat()).await;
             while !reader.view().away(&public(PEER_KEY)) { reader.changed().await.unwrap(); }
         }
@@ -3280,6 +3280,8 @@ mod reconnect {
             a.local(edit("ses_second", 2)).await;
             let lost = next_list(&mut wa).await;
             assert_eq!(lost["setupListsDelta"]["base"], ack);
+            // (Long enough that it isn't still on its way.)
+            clock.fetch_add(5_000, Ordering::SeqCst);
             wa.send(mail(json!({"ask":"agents"}))).await;
             let retry = next_list(&mut wa).await;
             assert_eq!(retry, lost);
@@ -3298,6 +3300,8 @@ mod reconnect {
             let (b, mut wb) = start(saved.path(), clock.clone()).await;
             expect(&b, "ses_second").await;
             a.local(edit("ses_third", 3)).await;
+            // (Long enough that it isn't still on its way.)
+            clock.fetch_add(5_000, Ordering::SeqCst);
             wa.send(mail(json!({"ask":"agents"}))).await;
             wb.send(mail(next_list(&mut wa).await)).await;
             let ack = wb.mailed("setupListsAck").await;

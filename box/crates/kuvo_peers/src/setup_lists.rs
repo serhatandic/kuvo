@@ -664,10 +664,37 @@ impl ResidentPeers {
     }
 }
 
+/// An announcement as it came, without its `at`.
+struct AgentsTold {
+    at: Option<Millis>,
+    bytes: Vec<u8>,
+}
+
+impl AgentsTold {
+    fn of(value: &Value) -> Self {
+        let mut value = value.clone();
+        let at = value.as_object_mut().and_then(|fields| fields.shift_remove("at")).and_then(|at| at.as_i64());
+        Self { at, bytes: serde_json::to_vec(&value).expect("announcement serializes") }
+    }
+
+    /// The announcement that `change` makes of this one, if it was made from it.
+    fn changed(&self, mut change: Value) -> Option<Value> {
+        if self.at.is_none() || change["base"].as_i64() != self.at {
+            return None;
+        }
+        let bytes = crate::copy_delta::apply(&self.bytes, change["delta"].take())?;
+        let mut whole = serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object)?;
+        whole["at"] = change["at"].take();
+        Some(whole)
+    }
+}
+
 struct Resident {
     run: PathBuf,
     move_files: Option<FileStamp>,
     view: View,
+    /// The others' announcements as they came, for what changes in one. Not kept over a restart.
+    agents_told: BTreeMap<ComputerKey, AgentsTold>,
     list_parts: BTreeMap<ComputerKey, Parts>,
     list_journals: delta::Journals,
     notice_parts: BTreeMap<ComputerKey, Parts>,
@@ -743,6 +770,7 @@ impl Resident {
             run,
             move_files: None,
             view,
+            agents_told: BTreeMap::new(),
             list_parts: BTreeMap::new(),
             list_journals,
             notice_parts: BTreeMap::new(),
@@ -1060,6 +1088,12 @@ impl Resident {
                                                 }
                                             }
                                         }
+                                        if let (Some((key, has)), Some(publisher)) = (received.list_has, &mut publisher) {
+                                            publisher.compared(key, has);
+                                            if received.refresh.is_none() {
+                                                publisher.request(self.view.clone(), now, Refresh::Ack);
+                                            }
+                                        }
                                         if let (Some((host, reply)), Some(relay)) = (received.list_reply, &relay) {
                                             let _ = relay.sender.mail(host, reply).await;
                                         }
@@ -1221,8 +1255,21 @@ impl Resident {
                     .is_some_and(|heard| self.view.reach.peer_is_away(&id, Some(heard), now));
                 let agents_at = payload.get("agentsAt").and_then(Value::as_i64);
                 let confirmed = agents_at.is_some_and(|at| before.is_some_and(|entry| entry.at == at));
-                let announced = payload.remove("agents")
-                    .and_then(|value| self.view.incoming_announcement(peer, value, now));
+                // What changed since the announcement it last sent, which one that missed it can't
+                // take: that one asks for it whole.
+                let mut missed_agents = agents_at.is_some() && !confirmed;
+                if let Some(change) = payload.remove("agentsDelta") {
+                    match self.agents_told.get(&key).and_then(|told| told.changed(change)) {
+                        Some(whole) => { payload.insert("agents".into(), whole); }
+                        None => missed_agents = true,
+                    }
+                }
+                let announced = payload.remove("agents").and_then(|value| {
+                    let told = AgentsTold::of(&value);
+                    let entry = self.view.incoming_announcement(peer, value, now)?;
+                    self.agents_told.insert(key, told);
+                    Some(entry)
+                });
                 // A fresh bot name may change our at-work rows for its linked conversations.
                 // Ignore agent order and ordinary session title changes to keep peer mail quiet.
                 fn bot_names(entry: &Announcement) -> BTreeSet<(&str, &str, &str)> {
@@ -1233,7 +1280,10 @@ impl Resident {
                 });
                 if let Some(entry) = announced.or_else(|| {
                     let before = before?;
-                    if !back && !needs_heard_stamp && !confirmed {
+                    // (The minute's mail confirms it each time, and is kept every few minutes.)
+                    let confirms = confirmed && (!payload.contains_key("activity") || !before.confirmed_this_run
+                        || before.received_at.is_none_or(|at| now.saturating_sub(at) >= HEARD_EVERY));
+                    if !back && !needs_heard_stamp && !confirms {
                         return None;
                     }
                     Some(Announcement {
@@ -1283,8 +1333,24 @@ impl Resident {
                         list_reply = Some(0);
                     }
                 }
+                let mut list_has = None;
+                let compared = payload.remove("setupListsCheck").map(|check| {
+                    let kept = self.view.lists.get_mut(&key);
+                    let has = delta::compare(&check, kept.as_deref().map(Arc::as_ref));
+                    if let (Some(has), Some(kept)) = (&has, kept) && has.same() {
+                        Arc::make_mut(kept).seen = now;
+                    }
+                    match has {
+                        Some(has) => envelope(json!({"at":now,"setupListsHas":has})),
+                        None => envelope(json!({"at":now,"setupListsAck":0})),
+                    }
+                });
+                if let Some(has) = payload.remove("setupListsHas").and_then(|has| serde_json::from_value(has).ok()) {
+                    list_has = Some((key, has));
+                }
                 let list_ack = payload.remove("setupListsAck").and_then(|value| value.as_i64()).map(|at| (key, at));
-                let list_reply = list_reply.and_then(|at| peer.host().map(|host| (host, envelope(json!({"at":now,"setupListsAck":at})))));
+                let list_reply = compared.or_else(|| list_reply.map(|at| envelope(json!({"at":now,"setupListsAck":at}))))
+                    .and_then(|reply| Some((peer.host()?, reply)));
                 let mut missing = Vec::new();
                 if !expand(payload.get_mut("archiveCopy"), self.view.archive_copies.get(&key)) {
                     missing.push("archiveCopy");
@@ -1370,14 +1436,17 @@ impl Resident {
                         now,
                     )?;
                 }
-                let full_directory = payload.get("ask").and_then(Value::as_str) == Some("agentsFull");
-                let ask = full_directory || payload.get("ask").and_then(Value::as_str) == Some("agents");
+                let full_directory = (payload.get("ask").and_then(Value::as_str) == Some("agentsFull"))
+                    .then(|| payload.get("agentsHas").and_then(Value::as_i64).unwrap_or(0));
+                let ask = full_directory.is_some() || payload.get("ask").and_then(Value::as_str) == Some("agents");
                 let reply = if missing == ["archiveCopy"] {
                     peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"archive"}))))
                 } else if !missing.is_empty() {
                     peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"copies","missing":missing}))))
-                } else if agents_at.is_some() && !confirmed {
-                    peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"agentsFull"}))))
+                } else if missed_agents {
+                    peer.host().map(|host| (host, envelope(json!({
+                        "at":now,"ask":"agentsFull","agentsHas":self.view.announced.get(&id).map_or(0, |entry| entry.at)
+                    }))))
                 } else if !self.view.transfers
                     && let (Some(movement), Some(host)) = (payload.get("move"), peer.host())
                 {
@@ -1408,6 +1477,7 @@ impl Resident {
                     reply,
                     list_reply,
                     list_ack,
+                    list_has,
                 });
             }
             _ => {}
@@ -1648,11 +1718,11 @@ mod refresh_batch_tests {
         let asking = [1; 32];
         let reaching = [2; 32];
         let other = [3; 32];
-        batch.merge(Refresh::Peer { key: asking, ask: true, full_directory: false, missing: vec![] });
+        batch.merge(Refresh::Peer { key: asking, ask: true, full_directory: None, missing: vec![] });
         batch.merge(Refresh::Reach { key: reaching });
         for _ in 0..100 {
             batch.merge(Refresh::None);
-            batch.merge(Refresh::Peer { key: asking, ask: false, full_directory: false, missing: vec![] });
+            batch.merge(Refresh::Peer { key: asking, ask: false, full_directory: None, missing: vec![] });
         }
         batch.merge(Refresh::Moves);
         assert!(batch.forced(&asking));

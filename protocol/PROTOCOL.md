@@ -222,6 +222,21 @@ acknowledged base. With `line.setup-lists-revision`, an activity heartbeat confi
 that base with `setupListsAt`. Only an exact match renews it. Earlier delta readers
 still get an empty delta each minute, and whole-list readers still get full copies.
 
+A box that just started doesn't know what the others kept. With `line.setup-lists-check` it asks
+instead of sending everything: `setupListsCheck` has a digest of each section in `parts`, and in
+`rows` one for each group of sessions (a session's group is the first four bytes of its ID's
+SHA-256, big-endian, modulo the number of groups). The answer `setupListsHas` names the revision
+kept (`base`), the `parts` and `groups` that differ, and each session kept in those groups with its
+digest. Nothing different: `base` is the acknowledged revision. Otherwise a `setupListsDelta` on
+`base` follows. A box that kept nothing, or too much of whose copy differs, answers
+`setupListsAck: 0` and gets a full copy, as does one that doesn't answer within a minute.
+
+`agents` is what a box announces of itself. With `line.agents-delta`, a change to it goes as
+`agentsDelta`: `base`, `at`, and `delta` in the form of `line.copy-deltas`, over the announcement's
+compact JSON without its `at`. The minute's heartbeat has its revision in `agentsAt`. A box without
+that revision asks for it whole with `ask: "agentsFull"`, naming the one it has in `agentsHas`.
+Others get the whole announcement at each change, and every ten minutes.
+
 With `line.activity-revisions`, the minute heartbeat can also confirm unchanged activity
 (`activity.same`), archives (`archiveAt`), notices (`noticeAt`) and merged bell decisions
 (`noticeMarksAt`). A receiver missing a revision asks for copies. The same heartbeat can

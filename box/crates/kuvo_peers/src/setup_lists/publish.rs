@@ -5,6 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const ACTIVITY_REVISIONS: &str = "line.activity-revisions";
 pub(super) const ARCHIVE_REVISION: &str = "line.archive-revision";
 pub(super) const AGENTS_REVISION: &str = "line.agents-revision";
+/// Reads what changed in a computer's announcement (`agentsDelta`), and has the minute's mail say
+/// which one it should have.
+pub(super) const AGENTS_DELTA: &str = "line.agents-delta";
 const ANNOUNCEMENT_REFRESH: Millis = 10 * 60_000;
 
 #[derive(Default)]
@@ -14,11 +17,13 @@ pub(super) struct Received {
     pub(super) bot_names_changed: bool,
     pub(super) bell_changed: bool,
     pub(super) ask: bool,
-    pub(super) full_directory: bool,
+    /// Asks for all of the announcement, having one of this revision (0: none said).
+    pub(super) full_directory: Option<Millis>,
     pub(super) missing: Vec<&'static str>,
     pub(super) reply: Option<(Host, Envelope)>,
     pub(super) list_reply: Option<(Host, Envelope)>,
     pub(super) list_ack: Option<(ComputerKey, Millis)>,
+    pub(super) list_has: Option<(ComputerKey, delta::Has)>,
 }
 
 pub(super) enum Refresh {
@@ -27,7 +32,7 @@ pub(super) enum Refresh {
     Ack,
     Moves,
     All,
-    Peer { key: ComputerKey, ask: bool, full_directory: bool, missing: Vec<&'static str> },
+    Peer { key: ComputerKey, ask: bool, full_directory: Option<Millis>, missing: Vec<&'static str> },
     /// Connect: tell this peer alone, and ask for its agents.
     Reach { key: ComputerKey },
 }
@@ -44,7 +49,7 @@ pub(super) struct RefreshBatch {
     pub(super) all: bool,
     pub(super) peers: BTreeMap<ComputerKey, bool>,
     pub(super) reach: BTreeSet<ComputerKey>,
-    full_directories: BTreeSet<ComputerKey>,
+    full_directories: BTreeMap<ComputerKey, Millis>,
     missing: BTreeSet<(ComputerKey, &'static str)>,
 }
 
@@ -61,7 +66,7 @@ impl RefreshBatch {
             Refresh::All => self.all = true,
             Refresh::Peer { key, ask, full_directory, missing } => {
                 self.missing.extend(missing.into_iter().map(|field| (key, field)));
-                if full_directory { self.full_directories.insert(key); }
+                if let Some(has) = full_directory { self.full_directories.insert(key, has); }
                 self.peers.entry(key).and_modify(|before| *before |= ask).or_insert(ask);
             }
             Refresh::Reach { key } => { self.reach.insert(key); }
@@ -70,6 +75,18 @@ impl RefreshBatch {
 
     pub(super) fn forced(&self, key: &ComputerKey) -> bool {
         self.all || self.peers.contains_key(key) || self.reach.contains(key)
+    }
+
+    /// Whether lists on their way to `key` go again: at once over a new connection, while one that
+    /// only asks may have asked before they came.
+    pub(super) fn repeats(&self, key: &ComputerKey) -> delta::Repeat {
+        if self.all || self.disconnected || self.reach.contains(key) {
+            delta::Repeat::AtOnce
+        } else if self.peers.contains_key(key) {
+            delta::Repeat::Asked
+        } else {
+            delta::Repeat::No
+        }
     }
 
     pub(super) fn repeat_moves(&self) -> bool {
@@ -86,6 +103,11 @@ pub(super) struct PendingPublication {
 struct ToldAnnouncement {
     digest: [u8; 32],
     at: Millis,
+    /// When it was last held against what's so, sent or not.
+    looked: Millis,
+    /// As it went, without its `at`, and whether it said what's here.
+    bytes: Vec<u8>,
+    ready: bool,
     sessions: Arc<BTreeSet<String>>,
 }
 
@@ -94,6 +116,7 @@ pub(super) struct Publisher {
     pub(super) ready: watch::Sender<u64>,
     pub(super) task: JoinHandle<()>,
     acknowledgements: Arc<Mutex<BTreeMap<ComputerKey, Millis>>>,
+    compared: Arc<Mutex<BTreeMap<ComputerKey, delta::Has>>>,
     held: Arc<AtomicBool>,
 }
 
@@ -112,6 +135,8 @@ impl Publisher {
         let inbox = pending.clone();
         let acknowledgements = Arc::new(Mutex::new(BTreeMap::<ComputerKey, Millis>::new()));
         let acks = acknowledgements.clone();
+        let compared = Arc::new(Mutex::new(BTreeMap::<ComputerKey, delta::Has>::new()));
+        let answers = compared.clone();
         let task = tokio::spawn(async move {
             let mut previous = Sent::default();
             let mut deltas = BTreeMap::<ComputerKey, delta::SendState>::new();
@@ -141,10 +166,19 @@ impl Publisher {
                                 next = moves.announce(&run, &view.roster, &view.move_waiting, &relay, now).await;
                             }
                             let received = std::mem::take(&mut *acks.lock().unwrap());
-                            let acknowledged = received.into_iter().filter_map(|(key, at)| {
+                            let mut acknowledged = received.into_iter().filter_map(|(key, at)| {
                                 let state = deltas.get_mut(&key)?;
                                 state.acknowledge(at).then_some(key)
                             }).collect::<Vec<_>>();
+                            let compared = std::mem::take(&mut *answers.lock().unwrap());
+                            for (key, has) in compared {
+                                if let Some(state) = deltas.get_mut(&key)
+                                    && let Some(host) = view.roster.member(&key).and_then(|peer| peer.host())
+                                    && state.answer(&relay, &host, &has, now).await
+                                {
+                                    acknowledged.push(key);
+                                }
+                            }
                             deltas.retain(|key, _| view.roster.member(key).is_some());
                             if !repeat && !refresh.plain && !refresh.moves && !refresh.all
                                 && refresh.peers.is_empty() && refresh.reach.is_empty()
@@ -160,7 +194,7 @@ impl Publisher {
                                             && let Some(state) = deltas.get_mut(&key)
                                         {
                                             let current = lists_for(known, lists, &mut projected);
-                                            state.publish(&relay, &host, current, now, false, known).await;
+                                            state.publish(&relay, &host, current, now, delta::Repeat::No, known).await;
                                         }
                                     }
                                 }
@@ -197,7 +231,11 @@ impl Publisher {
                 }
             }
         });
-        Self { pending, ready, task, acknowledgements, held }
+        Self { pending, ready, task, acknowledgements, compared, held }
+    }
+
+    pub(super) fn compared(&self, key: ComputerKey, has: delta::Has) {
+        self.compared.lock().unwrap().insert(key, has);
     }
 
     pub(super) fn release(&mut self) {
@@ -446,41 +484,74 @@ async fn publish_round(
         if away && !forced {
             continue;
         }
+        let by_delta = known.is_some_and(|entry| entry.supports(AGENTS_DELTA));
+        // Goes along with this minute's mail to that computer.
+        let mut agents_change = None;
         if forced
             || before.is_none_or(|sent| {
                 &sent.digest != announcement_digest
-                    || now.saturating_sub(sent.at) >= ANNOUNCEMENT_REFRESH
+                    || now.saturating_sub(sent.looked) >= ANNOUNCEMENT_REFRESH
             })
         {
             let ask = refresh.all || refresh.reach.contains(&peer.key) || (known.is_none() && refresh.plain);
             // Only a recipient that can check its saved revision may skip an
             // unchanged directory. Keep the periodic full refresh as a backstop.
             if let Some(sent) = before.filter(|sent| {
-                forced && !away && ready && !refresh.full_directories.contains(&peer.key)
+                forced && !away && ready && !refresh.full_directories.contains_key(&peer.key)
                     && known.is_some_and(|entry| entry.supports(AGENTS_REVISION))
                     && &sent.digest == announcement_digest
-                    && now.saturating_sub(sent.at) < ANNOUNCEMENT_REFRESH
+                    && now.saturating_sub(sent.looked) < ANNOUNCEMENT_REFRESH
             }) {
                 let mut fields = json!({"at": now, "agentsAt": sent.at});
                 if ask { fields["ask"] = json!("agents"); }
                 let _ = relay.mail(host.clone(), envelope(fields)).await;
             } else {
-                let at = before.map_or(now, |sent| now.max(sent.at.saturating_add(1)));
+                // (Above the one it has, too: it could be from before this computer's clock was set back.)
+                let known_at = refresh.full_directories.get(&peer.key).copied().max(before.map(|sent| sent.at));
+                let at = known_at.map_or(now, |known| now.max(known.saturating_add(1)));
                 let state = fit_announcement(state.clone());
+                let bytes = serde_json::to_vec(&state).expect("announcement serializes");
                 let sessions = Arc::new(
                     state["list"].as_array().into_iter().flatten()
                         .filter_map(|agent| agent["session"].as_str().map(str::to_owned))
                         .collect(),
                 );
-                let mut fields = json!({"at": now, "agents": state});
-                fields["agents"]["at"] = json!(at);
+                let base = before.filter(|sent| {
+                    by_delta && ready && sent.ready && !refresh.full_directories.contains_key(&peer.key)
+                });
+                let change = base.and_then(|sent| {
+                    crate::copy_delta::between(&sent.bytes, &bytes)
+                        .map(|delta| json!({"base": sent.at, "at": at, "delta": delta}))
+                });
+                let same = base.is_some_and(|sent| sent.bytes == bytes);
+                let mut fields = json!({"at": now});
                 if ask {
                     fields["ask"] = json!("agents");
                 }
-                match relay.mail(host.clone(), envelope(fields)).await {
+                if same {
+                    // (The minute's mail says it still holds, to one that reads that.)
+                    fields["agentsAt"] = json!(before.map(|sent| sent.at));
+                } else if let Some(change) = change {
+                    fields["agentsDelta"] = change;
+                } else {
+                    fields["agents"] = state;
+                    fields["agents"]["at"] = json!(at);
+                }
+                let alone = forced || same || !refresh.heartbeat || !view.supports_activity_revisions(&peer.key)
+                    || fields["agentsDelta"].is_null() || fields["agentsDelta"].to_string().len() > 8_192;
+                let sent = if same && !forced {
+                    Ok(())
+                } else if alone {
+                    relay.mail(host.clone(), envelope(fields)).await
+                } else {
+                    agents_change = Some(fields["agentsDelta"].take());
+                    Ok(())
+                };
+                match sent {
                     Ok(()) => {
+                        let at = if same { before.map_or(at, |sent| sent.at) } else { at };
                         announcements.insert(peer.key, ToldAnnouncement {
-                            digest: *announcement_digest, at, sessions,
+                            digest: *announcement_digest, at, looked: now, bytes, ready, sessions,
                         });
                     }
                     // A local envelope failure is different from a disconnected
@@ -522,7 +593,7 @@ async fn publish_round(
             let lists = lists_for(known, lists, &mut projected);
             let state = deltas.entry(peer.key).or_default();
             if known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE) && lists.bots.is_some() {
-                lists_at = state.publish(relay, &host, lists, now, forced || refresh.disconnected, known).await;
+                lists_at = state.publish(relay, &host, lists, now, refresh.repeats(&peer.key), known).await;
             } else {
                 let content = if known.supports(lists::BOT_FEATURE) {
                     serde_json::to_value(lists.as_ref()).expect("lists serialize")
@@ -591,6 +662,11 @@ async fn publish_round(
         }
         if revisions && due {
             if refresh.heartbeat {
+                if let Some(change) = agents_change {
+                    fields["agentsDelta"] = change;
+                } else if by_delta && let Some(told) = announcements.get(&peer.key) {
+                    fields["agentsAt"] = json!(told.at);
+                }
                 let hints = heartbeat.lock().unwrap();
                 if let Some(revision) = &hints.documents {
                     fields["docs"] = json!({"same":revision});

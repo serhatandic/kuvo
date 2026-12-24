@@ -663,7 +663,9 @@ impl View {
         // Peer mail capabilities, not new client route features.
         features.push(crate::setup_lists::LIST_DELTA_FEATURE);
         features.push(delta::REVISION);
+        features.push(delta::CHECK);
         features.push(AGENTS_REVISION);
+        features.push(AGENTS_DELTA);
         features.push(ARCHIVE_REVISION);
         features.push(ACTIVITY_REVISIONS);
         features.push(crate::copy_delta::FEATURE);
