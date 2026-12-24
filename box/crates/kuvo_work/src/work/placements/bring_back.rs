@@ -316,7 +316,7 @@ impl Placements {
             return Ok(json!({"bringBack": {"git": false}}));
         }
         let head = git(&folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
-        let (files, _) = pack::working(&folder, true).await?;
+        let (files, _) = pack::here(&folder, true).await?;
         let base = placement.placed.as_ref().and_then(|placed| placed.head.clone());
         let built = pack::build(&self.home, directory, from, &pack::Ask { have: base.clone(), ..Default::default() }).await?;
         let snapshot = Bringing { id: id.to_owned(), placed: Placed { head, files, ..Placed::default() } };
@@ -345,7 +345,7 @@ impl Placements {
         let (Some(brought), Some(folder)) = (&placement.brought, placement.directory.as_deref()) else { return false };
         let folder = Path::new(folder);
         let head = git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
-        let Ok((files, _)) = pack::working(folder, folder.join(".git").exists()).await else { return false };
+        let Ok((files, _)) = pack::here(folder, folder.join(".git").exists()).await else { return false };
         head == brought.head && files == brought.files
     }
 
