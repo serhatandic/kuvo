@@ -389,7 +389,7 @@ pub async fn onto_branch(pack: &Path, staging: &Path, folder: &Path, base: Optio
     let head = manifest.head.clone().ok_or_else(|| copy_failed("It has no commit there.".into()))?;
     if manifest.bundle {
         let bundle = unpacked.join("bundle").to_string_lossy().into_owned();
-        pack::git_long(folder, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &bundle, "HEAD"]).await.map_err(copy_failed)?;
+        pack::git_long(folder, &["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", &bundle, "HEAD"]).await.map_err(copy_failed)?;
     }
     if git(folder, &["cat-file", "-e", &format!("{head}^{{commit}}")], &[]).await.is_none() {
         return Err(copy_failed("Its commits aren't all here.".into()));

@@ -53,7 +53,7 @@ fn placement() -> Value {
         ("how", maybe(json!("string"))),
         ("fromChecked", json!("bool")),
         ("current", maybe(json!("bool"))),
-        // has_own_changes | local_env | local_files | open_files
+        // has_own_changes | local_env | local_files | staged_files | open_files
         ("behindReason", maybe(json!("string"))),
     ] {
         fields.insert(name.into(), shape);

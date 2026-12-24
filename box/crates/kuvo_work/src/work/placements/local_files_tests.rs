@@ -110,6 +110,8 @@ impl Copied {
         here.look_again();
         tokio::time::timeout(Duration::from_secs(60), async {
             while here.get("plc").unwrap().state.busy() { changed.changed().await.unwrap(); }
+            // (It ends a moment after it's said to be ready.)
+            while here.running.lock().unwrap().contains_key("plc") { tokio::time::sleep(Duration::from_millis(5)).await; }
         }).await.unwrap();
         Self { here, ..self }
     }
@@ -482,7 +484,7 @@ async fn files_staged_here_neither_come_back_nor_hold_up_an_update() {
         git(&copied.folder, &["add", "lib.rs"]);
         write(&copied.folder, "lib.rs", "one\n");
         write(&copied.source, "README.md", "three\n");
-        assert_eq!(copied.refresh().await.behind_reason.as_deref(), Some("local_files"));
+        assert_eq!(copied.refresh().await.behind_reason.as_deref(), Some("staged_files"));
         assert_eq!(git(&copied.folder, &["show", ":lib.rs"]), "only staged");
     }
 }
@@ -555,6 +557,350 @@ async fn a_committed_link_changed_on_the_source_changes_here() {
     assert!(std::fs::symlink_metadata(copied.folder.join("now-a-file")).unwrap().is_file());
     assert!(std::fs::symlink_metadata(copied.folder.join("gone")).is_err());
     assert_eq!(read(&copied.folder, "README.md").as_deref(), Some("one\n"));
+}
+
+/// Gives the copy's `sub` something in it, with a commit and a file git doesn't keep.
+fn fill_submodule(folder: &Path) {
+    let sub = folder.join("sub");
+    write(&sub, "lib.rs", "mine\n");
+    git(&sub, &["init", "-q", "-b", "main"]);
+    git(&sub, &["add", "-A"]);
+    git(&sub, &["-c", "user.email=t@t", "-c", "user.name=T", "commit", "-q", "-m", "sub"]);
+    write(&sub, "notes.txt", "mine\n");
+}
+
+/// The source commits away a submodule that has something in it here, or puts a file in its place:
+/// none of the update goes in and the copy names the folder. Once it's moved, the update goes in.
+#[tokio::test]
+async fn a_submodule_with_something_in_it_is_never_taken_away() {
+    for fast in [false, true] {
+        for file in [true, false] {
+            let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+            let commit = copied.head();
+            git(&copied.source, &["update-index", "--add", "--cacheinfo", &format!("160000,{commit},sub")]);
+            git(&copied.source, &["commit", "-q", "-m", "submodule"]);
+            std::fs::create_dir(copied.source.join("sub")).unwrap();
+            assert_eq!(copied.refresh().await.current, Some(true));
+            fill_submodule(&copied.folder);
+            let before = copied.all();
+            std::fs::remove_dir(copied.source.join("sub")).unwrap();
+            if file { write(&copied.source, "sub", "theirs\n"); }
+            write(&copied.source, "README.md", "two\n");
+            git(&copied.source, &["add", "-A"]);
+            git(&copied.source, &["commit", "-q", "-m", "next"]);
+            let ended = if fast { copied.fast_forward().await } else { copied.refresh().await };
+            let case = format!("fast-forward: {fast}, a file there: {file}");
+            assert_eq!(copied.all(), before, "{case}");
+            assert_eq!(ended.behind_reason.as_deref(), Some("local_files"), "{case}");
+            assert!(copied.words().await.contains("would replace sub."), "{case}: {}", copied.words().await);
+
+            std::fs::rename(copied.folder.join("sub"), copied.home.path().join("aside")).unwrap();
+            assert_eq!(copied.here.told_one("plc", true).await.unwrap()["shown"]["action"]["id"], "retry", "{case}");
+            let ended = if fast { copied.fast_forward().await } else { copied.refresh().await };
+            assert_eq!(ended.current, Some(true), "{case}");
+            assert_eq!(read(&copied.folder, "sub").as_deref(), file.then_some("theirs\n"), "{case}");
+        }
+    }
+}
+
+/// The same without a commit: the folder stays, and the rest of the update goes in.
+#[tokio::test]
+async fn a_submodule_replaced_without_a_commit_stays_where_its_full() {
+    for full in [true, false] {
+        for file in [true, false] {
+            let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+            git(&copied.source, &["update-index", "--add", "--cacheinfo", &format!("160000,{},sub", copied.head())]);
+            git(&copied.source, &["commit", "-q", "-m", "submodule"]);
+            std::fs::create_dir(copied.source.join("sub")).unwrap();
+            copied.refresh().await;
+            if full { fill_submodule(&copied.folder); }
+            std::fs::remove_dir(copied.source.join("sub")).unwrap();
+            if file { write(&copied.source, "sub", "theirs\n"); }
+            for words in ["two\n", "three\n"] {
+                write(&copied.source, "README.md", words);
+                let ended = copied.refresh().await;
+                let case = format!("full: {full}, a file there: {file}");
+                assert_eq!((ended.current, read(&copied.folder, "README.md").as_deref()), (Some(!full), Some(words)), "{case}: {}", copied.words().await);
+                assert_eq!(read(&copied.folder, "sub/notes.txt").is_some(), full, "{case}");
+                assert_eq!(read(&copied.folder, "sub").is_some(), file && !full, "{case}");
+            }
+        }
+    }
+}
+
+/// Where a file of `name` is in a folder, however deep.
+fn find(folder: &Path, name: &str) -> Option<PathBuf> {
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).ok()?.map(Result::unwrap) {
+            if entry.file_type().unwrap().is_dir() { folders.push(entry.path()); } else if entry.file_name() == name { return Some(entry.path()); }
+        }
+    }
+    None
+}
+
+/// An edit is saved just before Kuvo moves the file aside, Kuvo stops before it sees that, and
+/// another file takes its place: the edit is kept, and the copy says where until it's taken.
+#[tokio::test]
+async fn an_edit_that_cant_go_back_after_a_restart_is_kept_and_said() {
+    let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+    write(&copied.source, "draft.txt", "draft\n");
+    copied.refresh().await;
+    write(&copied.source, "draft.txt", "later\n");
+    copied.cut_short_at(&pack::ASIDE_HOLD).await;
+    std::fs::write(find(&copied.staging().join("aside"), "draft.txt").unwrap(), "my edit\n").unwrap();
+    write(&copied.folder, "draft.txt", "another\n");
+    let copied = copied.restarted().await;
+    assert_eq!(read(&copied.folder, "draft.txt").as_deref(), Some("another\n"));
+    let kept = find(&copied.home.path().join("box/kept-files"), "draft.txt").expect("it's kept");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "my edit\n");
+    let words = copied.words().await;
+    assert!(words.contains("draft.txt") && words.contains(kept.parent().unwrap().to_str().unwrap()), "{words}");
+    std::fs::write(kept.with_file_name(".DS_Store"), "finder").unwrap();
+    std::fs::remove_file(kept).unwrap();
+    assert!(!copied.words().await.contains("couldn’t go back"), "{}", copied.words().await);
+}
+
+/// The note of an update that was cut short can't be read, or is of something else: nothing is
+/// cleaned up, and the copy says where the files are. Once they're taken from there, it goes on.
+#[tokio::test]
+async fn an_unreadable_note_of_an_update_never_throws_away_whats_aside() {
+    for note in ["{", r#"{"from":{"head":"another","files":{}},"head":null,"files":{}}"#] {
+        let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+        write(&copied.source, "draft.txt", "draft\n");
+        copied.refresh().await;
+        write(&copied.source, "draft.txt", "later\n");
+        copied.cut_short_at(&pack::ASIDE_HOLD).await;
+        std::fs::write(copied.staging().join("writing.json"), note).unwrap();
+        let mut copied = copied;
+        for _ in 0..2 {
+            copied.here.update("plc", checking);
+            copied = copied.restarted().await;
+            let aside = find(&copied.staging().join("aside"), "draft.txt").expect("still aside");
+            assert_eq!(std::fs::read_to_string(aside).unwrap(), "draft\n");
+            assert_eq!(copied.here.get("plc").unwrap().state, State::Failed);
+            let words = copied.words().await;
+            assert!(words.contains("draft.txt") && words.contains(copied.staging().join("aside").to_str().unwrap()), "{words}");
+        }
+        std::fs::rename(find(&copied.staging().join("aside"), "draft.txt").unwrap(), copied.folder.join("draft.txt")).unwrap();
+        // (What a file browser leaves there is nothing of the person's.)
+        write(&copied.staging(), "aside/.DS_Store", "finder");
+        copied.here.update("plc", checking);
+        let copied = copied.restarted().await;
+        assert_eq!(copied.here.get("plc").unwrap().state, State::Ready);
+        assert_eq!(copied.refresh().await.current, Some(true));
+        assert_eq!(read(&copied.folder, "draft.txt").as_deref(), Some("later\n"));
+    }
+}
+
+/// Kuvo stopped with a file aside, and the person made its folder a link to another one that has a
+/// file of that name: that one is neither removed nor replaced.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_update_cut_short_never_reaches_through_a_folder_made_a_link() {
+    let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+    let first = copied.head();
+    write(&copied.source, "drafts/a.txt", "draft\n");
+    copied.refresh().await;
+    write(&copied.source, "drafts/a.txt", "committed\n");
+    copied.commit(&["drafts/a.txt"]);
+    write(&copied.source, "drafts/a.txt", "draft\n");
+    copied.cut_short_at(&pack::APPLY_HOLD).await;
+    // (As if git hadn't got to it.)
+    git(&copied.folder, &["update-ref", "HEAD", &first]);
+    git(&copied.folder, &["read-tree", "HEAD"]);
+    std::fs::remove_dir_all(copied.folder.join("drafts")).unwrap();
+    let outside = copied.home.path().join("outside");
+    write(&outside, "a.txt", "mine\n");
+    std::os::unix::fs::symlink(&outside, copied.folder.join("drafts")).unwrap();
+    let copied = copied.restarted().await;
+    assert_eq!(read(&outside, "a.txt").as_deref(), Some("mine\n"));
+    assert_eq!(std::fs::read_link(copied.folder.join("drafts")).ok(), Some(outside));
+}
+
+/// Local settings in a committed file that git was told not to look at: a new version on the
+/// source, committed or not, never replaces them, and the copy names the file.
+#[tokio::test]
+async fn an_edit_hidden_from_git_is_kept() {
+    for flag in ["--skip-worktree", "--assume-unchanged"] {
+        for committed in [false, true] {
+            let copied = Copied::new(true, &[("README.md", "one\n"), ("settings.json", "{}\n")]).await;
+            write(&copied.folder, "settings.json", "mine\n");
+            git(&copied.folder, &["update-index", flag, "settings.json"]);
+            write(&copied.source, "settings.json", "theirs\n");
+            if committed { copied.commit(&["settings.json"]); }
+            assert_eq!(copied.refresh().await.current, Some(false), "{flag}, committed: {committed}");
+            assert_eq!(read(&copied.folder, "settings.json").as_deref(), Some("mine\n"), "{flag}, committed: {committed}");
+            assert!(copied.words().await.contains("settings.json"), "{}", copied.words().await);
+        }
+    }
+}
+
+/// A name that begins with a space is never taken for the one without it.
+#[tokio::test]
+async fn a_name_that_begins_with_a_space_is_its_own() {
+    let copied = Copied::new(true, &[(" x", "one\n"), (".gitignore", "/x\n")]).await;
+    write(&copied.folder, "x", "mine\n");
+    write(&copied.source, ".gitignore", "\n");
+    write(&copied.source, "x", "theirs\n");
+    copied.refresh().await;
+    assert_eq!(read(&copied.folder, "x").as_deref(), Some("mine\n"));
+
+    let copied = Copied::new(true, &[(" a", "one\n"), (" b", "one\n")]).await;
+    write(&copied.source, " a", "two\n");
+    copied.refresh().await;
+    assert_eq!(read(&copied.folder, " a").as_deref(), Some("two\n"));
+    write(&copied.folder, " b", "only staged\n");
+    git(&copied.folder, &["add", " b"]);
+    write(&copied.folder, " b", "one\n");
+    write(&copied.source, " a", "three\n");
+    copied.refresh().await;
+    assert_eq!(git(&copied.folder, &["show", ": b"]), "only staged");
+}
+
+fn commit_here(folder: &Path) -> String {
+    write(folder, "mine.txt", "mine\n");
+    git(folder, &["add", "mine.txt"]);
+    git(folder, &["-c", "user.email=t@t", "-c", "user.name=T", "commit", "-q", "-m", "mine"]);
+    git(folder, &["rev-parse", "HEAD"])
+}
+
+/// A session here commits after the copy was looked over and before git takes it to the new commit:
+/// the update stops, and the commit stays on its branch with its files.
+#[tokio::test]
+async fn a_commit_made_here_meanwhile_stops_the_update() {
+    let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+    write(&copied.source, "draft.txt", "draft\n");
+    copied.refresh().await;
+    write(&copied.source, "README.md", "two\n");
+    copied.commit(&["README.md"]);
+    write(&copied.source, "draft.txt", "later\n");
+    let (mut reached, release) = pack::hold_at(&pack::ASIDE_HOLD, &copied.folder);
+    let committing = async {
+        tokio::time::timeout(Duration::from_secs(60), reached.recv()).await.unwrap().unwrap();
+        let mine = commit_here(&copied.folder);
+        release.send(()).unwrap();
+        mine
+    };
+    let (ended, mine) = tokio::join!(copied.refresh(), committing);
+    assert_eq!(git(&copied.folder, &["rev-parse", "main"]), mine);
+    assert_eq!(git(&copied.folder, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!((read(&copied.folder, "mine.txt").as_deref(), read(&copied.folder, "draft.txt").as_deref()), (Some("mine\n"), Some("draft\n")));
+    assert_eq!(ended.behind_reason.as_deref(), Some("has_own_changes"));
+}
+
+/// The same in the moment git takes the copy off its branch: it goes back to the commit.
+#[tokio::test]
+async fn a_commit_made_as_git_leaves_the_branch_is_gone_back_to() {
+    for branch in [Some("main"), None] {
+        let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+        let was = copied.head();
+        if branch.is_none() { git(&copied.folder, &["checkout", "-q", "--detach"]); }
+        let mine = commit_here(&copied.folder);
+        git(&copied.folder, &["checkout", "-q", "--detach", &was]);
+        assert_eq!(live::committed_since(&copied.folder, branch, &was, &was).await, Ok(true));
+        assert_eq!((copied.head(), read(&copied.folder, "mine.txt").as_deref()), (mine, Some("mine\n")));
+        assert_eq!(git(&copied.folder, &["branch", "--show-current"]), branch.unwrap_or_default());
+    }
+}
+
+/// The same just after, on no branch: the copy stays at the commit, and no branch moves over it.
+#[tokio::test]
+async fn a_commit_made_once_git_left_the_branch_stays_checked_out() {
+    let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+    let was = copied.head();
+    git(&copied.folder, &["checkout", "-q", "--detach"]);
+    let mine = commit_here(&copied.folder);
+    assert_eq!(live::committed_since(&copied.folder, Some("main"), &was, &was).await, Ok(true));
+    assert!(!live::follow(&copied.folder, "main", &was, &Default::default()).await);
+    assert_eq!((copied.head(), read(&copied.folder, "mine.txt").as_deref()), (mine, Some("mine\n")));
+    assert_eq!(git(&copied.folder, &["branch", "--show-current"]), "");
+}
+
+/// A commit made here in a submodule stays checked out when the source moves the submodule to
+/// another one, whatever git is told to do with submodules, and the update goes in.
+#[tokio::test]
+async fn a_commit_made_in_a_submodule_stays_when_the_source_moves_it() {
+    let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+    let sub = copied.home.path().join("sub-project");
+    write(&sub, "lib.rs", "one\n");
+    git(&sub, &["init", "-q", "-b", "main"]);
+    for words in ["one\n", "two\n"] {
+        write(&sub, "lib.rs", words);
+        git(&sub, &["add", "-A"]);
+        git(&sub, &["-c", "user.email=t@t", "-c", "user.name=T", "commit", "-q", "-m", "sub"]);
+    }
+    let allow = ["-c", "protocol.file.allow=always"];
+    git(&copied.source, &[&allow[..], &["submodule", "--quiet", "add", sub.to_str().unwrap(), "sub"]].concat());
+    git(&copied.source.join("sub"), &["checkout", "-q", "main~1"]);
+    copied.commit(&["sub", ".gitmodules"]);
+    assert_eq!(copied.refresh().await.current, Some(true));
+    git(&copied.folder, &[&allow[..], &["submodule", "--quiet", "update", "--init"]].concat());
+    git(&copied.folder, &["config", "submodule.recurse", "true"]);
+    let mine = commit_here(&copied.folder.join("sub"));
+    git(&copied.source.join("sub"), &["checkout", "-q", "main"]);
+    write(&copied.source, "README.md", "two\n");
+    copied.commit(&["sub", "README.md"]);
+    assert_eq!(copied.refresh().await.current, Some(true), "{}", copied.words().await);
+    assert_eq!(git(&copied.folder.join("sub"), &["rev-parse", "HEAD"]), mine);
+    assert_eq!(read(&copied.folder, "README.md").as_deref(), Some("two\n"));
+
+    // One the copy hasn't got, from where Kuvo can't fetch it by itself.
+    let next = commit_here(&copied.source.join("sub"));
+    write(&copied.source, "README.md", "three\n");
+    copied.commit(&["sub", "README.md"]);
+    git(&copied.folder.join("sub"), &["remote", "set-url", "origin", "https://kuvo.invalid/sub"]);
+    assert_ne!(next, mine);
+    assert_eq!(copied.refresh().await.current, Some(true), "{}", copied.words().await);
+    assert_eq!(git(&copied.folder.join("sub"), &["rev-parse", "HEAD"]), mine);
+}
+
+/// A file Kuvo put here that git is told not to look at, and nobody edited, holds nothing up.
+#[tokio::test]
+async fn an_unedited_file_hidden_from_git_still_goes_along() {
+    for flag in ["--skip-worktree", "--assume-unchanged"] {
+        let copied = Copied::new(true, &[("README.md", "one\n"), ("settings.json", "{}\n")]).await;
+        write(&copied.source, "settings.json", "theirs\n");
+        copied.refresh().await;
+        git(&copied.folder, &["update-index", flag, "settings.json"]);
+        assert_eq!(copied.words().await, "", "{flag}");
+        for (words, commit) in [("later\n", false), ("{}\n", false), ("draft\n", false), ("committed\n", true)] {
+            write(&copied.source, "settings.json", words);
+            if commit { copied.commit(&["settings.json"]); }
+            assert_eq!(copied.refresh().await.current, Some(true), "{flag}: {words}{}", copied.words().await);
+            assert_eq!(read(&copied.folder, "settings.json").as_deref(), Some(words), "{flag}");
+        }
+    }
+}
+
+/// Kuvo stops between the commit and the branch: once it starts again, the copy is on its branch,
+/// also where the source rewrote it.
+#[tokio::test]
+async fn an_update_cut_short_before_the_branch_moved_ends_on_it() {
+    let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+    let was = copied.head();
+    git(&copied.source, &["commit", "-q", "--amend", "-m", "rewritten"]);
+    copied.cut_short_at(&pack::APPLY_HOLD).await;
+    git(&copied.folder, &["checkout", "-q", "--detach"]);
+    git(&copied.folder, &["update-ref", "refs/heads/main", &was]);
+    let copied = copied.restarted().await;
+    assert_eq!(copied.here.get("plc").unwrap().current, Some(true));
+    assert_eq!(git(&copied.folder, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(copied.head(), git(&copied.source, &["rev-parse", "HEAD"]));
+}
+
+/// The branch is checked out in another worktree of the copy too: it doesn't move under it.
+#[tokio::test]
+async fn a_branch_another_worktree_is_on_never_moves_under_it() {
+    let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+    let was = copied.head();
+    git(&copied.folder, &["worktree", "add", "-q", "-b", "feature", copied.home.path().join("other").to_str().unwrap()]);
+    git(&copied.source, &["checkout", "-q", "-b", "feature"]);
+    write(&copied.source, "README.md", "two\n");
+    copied.commit(&["README.md"]);
+    assert_eq!(copied.refresh().await.current, Some(true));
+    assert_eq!(git(&copied.folder, &["rev-parse", "feature"]), was);
+    assert_eq!(copied.head(), git(&copied.source, &["rev-parse", "HEAD"]));
 }
 
 /// Another program has a file open that the update changes, and Windows won't let it be replaced:

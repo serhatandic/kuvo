@@ -134,11 +134,12 @@ async fn run(mut command: Command, limit: u64) -> Result<Output, String> {
     output.map_err(|error| error.to_string())
 }
 
-/// Git in `folder` by the box itself (`gitLater`): its trimmed output, or none where it failed.
+/// Git in `folder` by the box itself (`gitLater`): its output without the last line's end, or none
+/// where it failed. (Nothing else is trimmed: a path may begin or end with a space.)
 pub(crate) async fn git(folder: &Path, args: &[&str], env: &[(&str, &str)]) -> Option<String> {
     let output = safe::run(folder, args, safe::Intent::Own, env, Duration::from_secs(60)).await.ok()?;
     let said = String::from_utf8_lossy(&output.stdout);
-    output.status.success().then(|| said.trim().to_owned())
+    output.status.success().then(|| said.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 /// The Vault's SSH agent for one clone the person asked for, where this computer has no agent of
