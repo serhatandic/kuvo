@@ -989,8 +989,6 @@ impl ToolRelay {
                         let mut answer = native.request(caller.as_deref(), session != ENGINE_SESSION, message, cancel.clone(), progress).await;
                         if initializing && answer["result"].is_object() {
                             answer["result"]["capabilities"]["tools"]["listChanged"] = json!(true);
-                            let note = answer["result"]["instructions"].as_str().unwrap_or_default();
-                            answer["result"]["instructions"] = json!(format!("{note}\nIf a connected service's tools are missing, use integration_list and integration_call."));
                         }
                         if let Some(integrated) = integrated
                             && let (Some(tools), Some(extra)) = (answer["result"]["tools"].as_array_mut(), integrated["tools"].as_array()) {

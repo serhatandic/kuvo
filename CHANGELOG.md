@@ -2197,6 +2197,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - **Auto** can ask its reviewer to decide whether to allow work beyond the sandbox. **Full Access** asks for confirmation when first enabled on a computer.
 - **/compact** asks the box to summarize the conversation on supported agents. **/btw** opens a side chat for the answer and follow-ups.
 - A bot can run sessions or ask another computer to start one using the destination’s models and project settings. Box-owned notifications report what is waiting for you.
+- Agents on Claude Code now read everything Kuvo tells them at the start. It had grown too long, so the end was cut off: never to ask for a password in the chat, and how to use the Vault.
 
 ## 0.7.2
 
