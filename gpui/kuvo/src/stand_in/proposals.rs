@@ -25,6 +25,10 @@ pub enum Proposal {
     SettingDelete,
     /// One that can't be done any more.
     SettingGone,
+    /// One of another computer's, which can't be reached now.
+    SettingAway,
+    /// The same, changed there since it was asked.
+    SettingSince,
     /// A conversation to move to another computer.
     Move,
     /// The same, while that computer can't be reached.
@@ -310,6 +314,16 @@ pub fn ask(which: Proposal, session: &str) -> Value {
             card["proposal"]["destructive"] = json!(true);
             card["proposal"]["reject"] = json!("Keep");
             card["shown"] = json!({ "title": "Delete Scout?", "line": "This can’t be undone." });
+            card
+        }
+        Proposal::SettingAway | Proposal::SettingSince => {
+            let since = which == Proposal::SettingSince;
+            let mut card = base("Storage", "Setting on Lab", "Change", vec![
+                json!({ "key": "value", "title": "New worktrees go in", "style": "line", "was": if since { "~/work/trees" } else { "~/worktrees" }, "now": "/data/worktrees", "editable": false }),
+            ]);
+            card["proposal"]["kind"] = json!("setting");
+            card["proposal"]["reason"] = json!("The disk its worktrees are on now is almost full. /data has 900 GB free.");
+            if since { card["proposal"]["version"] = json!("1.b"); } else { card["proposal"]["holds"] = json!("Lab can’t be reached now"); }
             card
         }
         Proposal::SettingDelete | Proposal::SettingGone => {
@@ -598,6 +612,7 @@ impl StandIn {
             Proposal::ServiceTurnOn => ("Turn Linear on again", "You decide that one."),
             Proposal::ServiceRemove => ("Remove Linear", "You can also only turn it off here."),
             Proposal::Move | Proposal::MoveAway => ("Move the checkout tests session to the studio-mini, I'm closing this laptop.", "It can go now. Nothing runs in it."),
+            Proposal::SettingAway | Proposal::SettingSince => ("Lab’s disk is almost full. Can its worktrees go somewhere else?", "Its second disk has room. You decide that one."),
             Proposal::SettingDelete | Proposal::SettingGone => ("The disk is almost full. What can go?", "Your archived sessions take 4.2 GB."),
         };
         let mut state = self.state();
@@ -656,6 +671,29 @@ impl StandIn {
                 { "type": "text", "text": "Done. The other two are off only on this Mac." },
             ] }),
             json!({ "type": "idle", "id": "msg_market_i", "time": { "created": now - 30_000. }, "outcome": "succeeded" }),
+        ]);
+        state.asks.remove(session);
+        state.told(session, Followed::Asks);
+    }
+
+    /// `session` as a chat whose agent changed the app's look here and a setting of another
+    /// computer after one request: a call each, one after another.
+    pub fn changed_settings(&self, session: &str, now: f64) {
+        let line = |id: &str, title: &str, words: &str| json!({ "id": id, "kind": "setting", "title": title, "words": words, "undo": "Undo", "changes": [] });
+        let lines = [
+            line("prp_look", "General › Light or dark", "Changed to Dark on MacBook Pro"),
+            line("prp_sound", "Notifications › Play a sound", "Turned off on MacBook Pro"),
+            line("prp_awake", "Overview › Stay awake while agents work", "Turned on on Lab"),
+        ];
+        let mut state = self.state();
+        state.undos.insert(session.to_owned(), lines.iter().map(|line| json!({ "id": line["id"] })).collect());
+        let mut content: Vec<Value> = vec![json!({ "type": "tool", "id": "call_read", "name": "kuvo_settings_read", "state": { "status": "completed", "input": { "page": "app" }, "content": [] } })];
+        content.extend(lines.iter().map(|line| json!({ "type": "tool", "id": format!("call_{}", line["id"].as_str().unwrap_or_default()), "name": "kuvo_settings_change", "title": "Changed Kuvo's settings", "state": { "status": "completed", "input": {}, "content": [] }, "changed": [line] })));
+        content.push(json!({ "type": "text", "text": "It’s dark and quiet here now, and Lab stays awake while its agents work." }));
+        state.messages.insert(session.to_owned(), vec![
+            user("msg_settings_u", now - 90_000., "Dark and no sounds here please, and keep Lab awake while agents work there."),
+            json!({ "type": "assistant", "id": "msg_settings_a", "time": { "created": now - 88_000., "completed": now - 30_000. }, "agent": "build", "finish": "stop", "content": content }),
+            json!({ "type": "idle", "id": "msg_settings_i", "time": { "created": now - 30_000. }, "outcome": "succeeded" }),
         ]);
         state.asks.remove(session);
         state.told(session, Followed::Asks);

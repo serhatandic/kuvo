@@ -1021,6 +1021,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "landed-steps", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("m2", 1)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-elsewhere", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting-gone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-setting-away", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-setting-since", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-setting-since-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "changed-settings", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "changed-settings-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // What the box asks itself: an item from the vault.
     Screen { slug: "asking-project", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-project-folder", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -7372,6 +7377,7 @@ fn main() -> anyhow::Result<()> {
                     for id in ["prp_model", "prp_pause"] { client.answer_ask("ses_dark", id, &kuvo_box::asks::Answer::undo()).expect("undone"); }
                 }
             },
+            _ if screen.slug.starts_with("changed-settings") => stand_in.changed_settings("ses_dark", NOW),
             "changed-market" => stand_in.changed_market("ses_dark", NOW),
             _ if screen.slug.starts_with("proposal-") => {
                 use kuvo::stand_in::proposals::Proposal;
@@ -7392,6 +7398,8 @@ fn main() -> anyhow::Result<()> {
                     "move-away" => Proposal::MoveAway,
                     "setting-delete" => Proposal::SettingDelete,
                     "setting-gone" => Proposal::SettingGone,
+                    "setting-away" => Proposal::SettingAway,
+                    since if since.starts_with("setting-since") => Proposal::SettingSince,
                     "skill-from" | "skill-from-all" => Proposal::SkillFrom,
                     "skill-update" => Proposal::SkillUpdate,
                     "skill-turn-on" => Proposal::SkillTurnOn,
@@ -8579,6 +8587,7 @@ fn main() -> anyhow::Result<()> {
                 match state {
                     "bot-failed" | "bot-failed-narrow" => agents.refuse_proposal(409, "studio-mini has no space left, so the bot couldn’t be made.", None),
                     "name-taken" => agents.refuse_proposal(409, "You already have a skill called Release checklist. Give this one another name.", Some("name")),
+                    since if since.starts_with("setting-since") => agents.refuse_proposal(409, "This has changed on Lab since. Look at it again, then answer.", None),
                     "not-saved" => agents.refuse_proposal(503, "The main computer couldn’t be reached, so nothing was saved. What you changed is still here.", None),
                     _ => {}
                 }
@@ -8595,7 +8604,7 @@ fn main() -> anyhow::Result<()> {
                             "new-edited" => write(card, "description", ", or says one is ready to go out.", ".", cx),
                             "change-whole" => card.edit_proposal(cx),
                             "bot-all" | "skill-from-all" => card.open_proposal(true, None, cx),
-                            "bot-failed" | "bot-failed-narrow" | "bot-created" | "bot-first-done" | "bot-first-done-narrow" | "bot-first-stopped" | "bot-team-created" => card.accept_proposal(cx),
+                            "setting-since" | "setting-since-narrow" | "bot-failed" | "bot-failed-narrow" | "bot-created" | "bot-first-done" | "bot-first-done-narrow" | "bot-first-stopped" | "bot-team-created" => card.accept_proposal(cx),
                             "bot-not-created" | "service-kept" => card.turn_down_proposal(cx),
                             "skills-from-added" | "service-connected" | "service-open-added" | "service-removed" => card.accept_proposal(cx),
                             "skills-from-one" => card.open_row(Some("release-notes"), cx),
