@@ -179,6 +179,11 @@ pub(crate) struct Outgoing {
     pub recovery: Map<String, Value>,
 }
 
+/// What an edit its maker calls `nonce` is filed as here, in `setup`.
+pub(crate) fn filed_as(setup: &str, nonce: &str) -> String {
+    fingerprint(&json!([setup, nonce]))
+}
+
 fn address(operation: &str) -> Result<String, Error> {
     if !safe_token(operation, 43, 43) {
         return Err(Error::Invalid("edit operation"));
@@ -260,7 +265,7 @@ impl Outgoing {
         edit.validate()?;
         let setup = &link.setup()?.position;
         let nonce = edit.operation.clone();
-        let preferred = fingerprint(&json!([setup.id, nonce]));
+        let preferred = filed_as(&setup.id, &nonce);
         // COMPAT(2027-03-11): Read pending edits under their old operation fingerprint. Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let legacy = fingerprint(&json!([setup.id, own, nonce]));
         let previous = read_outgoing(files, &preferred)?.or(read_outgoing(files, &legacy)?);

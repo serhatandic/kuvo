@@ -39,6 +39,11 @@ const has = (ask, section, id, value, words) => until(async () => {
   const row = await rowOf(ask, section, id);
   return row?.value === value && row;
 }, words, slow, 200);
+/** As `has`, once the row says who changed it too: that's noted just after the value, and the page told again. */
+const says = (ask, section, id, value, said, words) => until(async () => {
+  const row = await rowOf(ask, section, id);
+  return row?.value === value && row.said?.words === said && row;
+}, words, slow, 200);
 
 /** Joins `computer` to `main`'s setup and starts it, on `binary`. */
 async function joins(leases, main, computer, binary) {
@@ -87,8 +92,7 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   const used = await lab.ask("POST", "kuvo/settings/computer/before/use", { was: card.revision }, app);
   assert.equal(used.status, 200, used.text);
   assert.equal(await rowOf(lab.ask, "computer", "before"), undefined);
-  const taken = await has(studio, "new-sessions", "branch-prefix", "lab/", "What Lab had never came to Studio.");
-  assert.equal(taken.said.words, "Lab changed this just now. It was “sam/”.");
+  await says(studio, "new-sessions", "branch-prefix", "lab/", "Lab changed this just now. It was “sam/”.", "What Lab had never came to Studio, or not who chose it.");
   assert.equal((await rowOf(lab.ask, "new-sessions", "branch-prefix")).value, "lab/");
 
   // Changed twice in a row, the last one counts, on both.
@@ -99,8 +103,7 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
 
   // From Lab: Studio has it, says who changed it, and Undo there puts it back on both.
   await choose(lab.ask, "new-sessions", "branch-prefix", "new/");
-  const changed = await has(studio, "new-sessions", "branch-prefix", "new/", "Lab's change never came to Studio.");
-  assert.equal(changed.said.words, "Lab changed this just now. It was “sam/”.");
+  const changed = await says(studio, "new-sessions", "branch-prefix", "new/", "Lab changed this just now. It was “sam/”.", "Lab's change never came to Studio, or not who made it.");
   assert.equal((await rowOf(lab.ask, "new-sessions", "branch-prefix")).said, undefined, "nothing to say where it was made");
   await choose(studio, "new-sessions", "branch-prefix", changed.said.undo.value);
   await has(lab.ask, "new-sessions", "branch-prefix", "sam/", "Undo never came to Lab.");
