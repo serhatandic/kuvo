@@ -173,7 +173,10 @@ pub fn take(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path,
     }
     for appearance in [Appearance::Light, Appearance::Dark] {
         cx.update(|cx| Theme::set_appearance(appearance, cx));
-        let client = BoxClient::new(cx.update(|cx| made(cx)));
+        let mac = cx.update(|cx| made(cx));
+        // (Every real computer lists it.)
+        mac.show_vault();
+        let client = BoxClient::new(mac);
         let window = cx.open_window(size(px(*width), px(*height)), |window, cx| cx.new(|cx| Workspace::new(client, reading, window, cx)))?;
         let with = |cx: &mut HeadlessAppContext, does: &mut dyn FnMut(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>)| -> anyhow::Result<()> {
             cx.update_window(window.into(), |root, window, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| does(workspace, window, cx)))?;

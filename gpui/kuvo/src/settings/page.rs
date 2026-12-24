@@ -883,11 +883,7 @@ impl SettingsView {
                         }
                     })
                 };
-                if fallback && let Some(words) = self.session_chip() {
-                    crate::model_picker::session_button(words, open, cx)
-                } else {
-                    crate::model_picker::setting_button(key, shown, open, cx)
-                }
+                crate::model_picker::setting_button(key, shown, open, cx)
             }
             // (More than fit beside the row's words go on under each other, from its end.)
             Control::Buttons(buttons) => div().flex().flex_wrap().justify_end().gap(space::S2).children(self.buttons(key, buttons, cx)).into_any_element(),

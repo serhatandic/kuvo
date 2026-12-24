@@ -1,7 +1,7 @@
 //! The model new sessions start with and how hard it thinks, as one choice: the picker has both. Each
 //! still changes by its own row, at that row's revision, including while the picker stays open.
 use super::{Reading, SettingsView, rows::{Act, At, Block, Control}};
-use crate::model_picker::{ChipWords, ModelPicker, SessionDefaults};
+use crate::model_picker::{ModelPicker, SessionDefaults};
 use gpui::{Context, Entity};
 use kuvo_box::settings_pages::{Can, Row};
 use std::rc::Rc;
@@ -37,17 +37,6 @@ impl SettingsView {
         Some(SessionDefaults {
             levels: thinking.choices.iter().map(|choice| (choice.id.clone(), choice.title.clone())).collect(),
             thinking: thinking.words()?.to_owned(),
-        })
-    }
-
-    pub(super) fn session_chip(&self) -> Option<ChipWords> {
-        let chosen = self.default_row("new-model")?.chosen()?;
-        let thinking = self.default_row("thinking")?.chosen()?;
-        Some(ChipWords {
-            provider: chosen.model.as_ref().map(|model| model.provider_id.clone()),
-            name: chosen.title.clone(),
-            effort: Some(thinking).filter(|level| level.id != AUTOMATIC).map(|level| level.title.clone()),
-            ..Default::default()
         })
     }
 }

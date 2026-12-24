@@ -2731,6 +2731,8 @@ fn the_model_for_new_sessions_says_its_thinking_level_beside_it(cx: &mut TestApp
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
     assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("new-model"), json!("openai/gpt-6")));
     let model = view.read_with(cx, |view, _| view.row_shown("row-new-model")).expect("the model for new sessions");
+    // (The same control as the model below it.)
+    assert_eq!(bounds(cx, "row-new-model-menu").map(|at| (at.right(), at.size.height)), bounds(cx, "row-subagent-model-menu").map(|at| (at.right(), at.size.height)));
     assert!(!model.contains(" · "), "{model}: no level picked yet");
     click(cx, "model-effort-high");
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
