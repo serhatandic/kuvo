@@ -51,7 +51,7 @@ pub(super) struct Adding {
 
 /// A file as the card shows it: its text, or only how large it is.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Shown {
+pub(super) struct Shown {
     path: String,
     size: u64,
     /// Its SHA-256.
