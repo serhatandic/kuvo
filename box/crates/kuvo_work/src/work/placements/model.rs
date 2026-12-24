@@ -95,9 +95,14 @@ pub struct Placed {
     /// in a pack request, a bring-back or the regular file deletion set.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub env_files: std::collections::BTreeMap<String, String>,
-    /// Paths kept on this computer during the last refresh.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kept_env: Vec<String>,
+    /// Files of the person's here that the last refresh left as they are, where the source has its
+    /// own.
+    #[serde(default, rename = "keptEnv", skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
+    /// Where Kuvo left each branch it took the copy off: one that's elsewhere now has commits made
+    /// here.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub branches: std::collections::BTreeMap<String, String>,
 }
 
 /// A project from another of your computers being put on this one.

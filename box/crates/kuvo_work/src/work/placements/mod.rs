@@ -5,6 +5,9 @@
 //! again when the box starts.
 
 pub mod bring_back;
+mod live;
+#[cfg(test)]
+mod local_files_tests;
 pub mod model;
 pub mod pack;
 pub mod project_shown;
@@ -32,6 +35,7 @@ use tokio::{sync::watch, task::AbortHandle};
 
 use futures_util::{StreamExt, stream::FuturesOrdered};
 use model::{Changes, Env, FailCode, Failure, How, Kept, Placed, Placement, State, WaitReason, Waiting};
+use live::NotApplied;
 use source::Facts;
 
 use super::{WorkSettings, projects, projects::CloneFailure};
@@ -340,9 +344,7 @@ impl Placements {
         if changed.state == State::Failed {
             for staging in [before_staging, after_staging].into_iter().flatten() {
                 // (A moved-but-unregistered result keeps its marker for finish_moved.)
-                if !Self::moved_path(&staging).exists() {
-                    discard_tree(&staging);
-                }
+                Self::discard_staging(&staging);
             }
             discard_tree(self.home.join("box/placements").join(id));
         }
@@ -698,8 +700,42 @@ impl Placements {
         let Some(placement) = self.get(id) else { return };
         if !placement.state.busy() && placement.state != State::Waiting { return; }
         if self.step(id, |p| { p.state = State::Checking; p.progress = None; }).is_none() { return; }
+        if self.recovered(&placement, &cancel).await { return; }
         let asked = self.ask_facts(&placement).await;
         self.work_with(id, asked, cancel).await;
+    }
+
+    /// Makes a copy whole again whose update stopped partway, and keeps what's in it now. False if
+    /// it couldn't be done now: what's needed for it stays in staging.
+    async fn mend(&self, id: &str, staging: &Path, folder: &Path, placed: &Placed) -> bool {
+        if !live::cut_short(staging) { return true; }
+        let Ok(now) = live::recover(staging, folder, placed).await else { return false };
+        if let Some(now) = now { self.step(id, |p| p.placed = Some(now)); }
+        live::settled(staging);
+        true
+    }
+
+    /// Kuvo stopped while it wrote an update into the project: that's mended, and the update goes
+    /// in from the pack that's here already. Whether that ended it.
+    async fn recovered(&self, placement: &Placement, cancel: &Arc<AtomicBool>) -> bool {
+        let id = placement.id.as_str();
+        let (Some(folder), Some(staging), Some(placed)) = (placement.directory.as_deref().map(Path::new), Self::staging_of(placement), &placement.placed) else { return false };
+        if !live::cut_short(&staging) { return false; }
+        // (A write like any other: Stop waits for it.)
+        if !self.begin_write(id) { return true; }
+        if !self.mend(id, &staging, folder, placed).await {
+            self.copy_failed(id, "The copy couldn't be put back as it was.".into());
+            return true;
+        }
+        if !self.end_write(id, cancel) { return true; }
+        let Some(placement) = self.get(id) else { return true };
+        let Some(built) = &placement.pulling else { return false };
+        let part = staging.join(format!("{}.part", built.id));
+        let (check, name) = (part.clone(), built.id.clone());
+        if !tokio::task::spawn_blocking(move || pack::verified(&check, &name)).await.is_ok_and(|fine| fine.unwrap_or(false)) { return false; }
+        self.step(id, |p| p.state = State::Copying);
+        self.copy_pulled(&placement, false, false, folder, &staging, &part, placement.placed.as_ref(), cancel.clone()).await;
+        true
     }
 
     /// Goes on with `id` from what the computer it's on said of it.
@@ -830,6 +866,20 @@ impl Placements {
         true
     }
 
+    /// Ends a live write under the Stop lock, with more to do. False if Stop came meanwhile: it's
+    /// recorded.
+    fn end_write(&self, id: &str, cancel: &AtomicBool) -> bool {
+        {
+            let Ok(running) = self.running.lock() else { return false };
+            if !cancel.load(Ordering::SeqCst) {
+                if let Some(run) = running.get(id) { run.writing.store(false, Ordering::SeqCst); }
+                return true;
+            }
+        }
+        self.step(id, stopped);
+        false
+    }
+
     /// Moves a staged project into its reserved folder only while that folder is still empty
     /// (a Finder `.DS_Store` alone doesn't count). Leaves the folder untouched otherwise.
     async fn place_staged(staged: &Path, folder: &Path) -> Result<(), String> {
@@ -926,12 +976,14 @@ impl Placements {
         let _ = staging;
     }
 
+    /// Staging goes, unless a restart or Try Again still needs it: a project moved into its folder
+    /// but not listed yet, or an update cut short with files of the copy's aside.
+    fn discard_staging(staging: &Path) {
+        if !Self::moved_path(staging).exists() && !live::cut_short(staging) { discard_tree(staging); }
+    }
+
     fn remove_staging(&self, placement: &Placement) {
-        if let Some(staging) = Self::staging_of(placement)
-            && !Self::moved_path(&staging).exists()
-        {
-            discard_tree(staging);
-        }
+        if let Some(staging) = Self::staging_of(placement) { Self::discard_staging(&staging); }
         // (Older versions kept staging under Kuvo's home; clean any left behind too.)
         discard_tree(self.home.join("box/placements").join(&placement.id));
     }
@@ -1129,7 +1181,7 @@ impl Placements {
     /// A copy that failed with a staging folder we know: remove it before the placement forgets
     /// the folder it was made beside, then fail.
     fn copy_failed_at(&self, placement: &Placement, staging: &Path, first: bool, made_here: bool, folder: &Path, why: String) {
-        discard_tree(staging);
+        Self::discard_staging(staging);
         if self.get(&placement.id).is_some_and(|p| p.state == State::Cancelled) { return; }
         if first {
             self.step(&placement.id, |p| {
@@ -1235,11 +1287,7 @@ impl Placements {
             return self.copy_failed_at(placement, &staging, first, made_here, &folder, why);
         }
         let placed = placement.placed.clone().filter(|_| !first);
-        let ask = pack::Ask {
-            have: placed.as_ref().and_then(|p| p.head.clone()),
-            files: placed.as_ref().map(|p| p.files.clone()).unwrap_or_default(),
-            env_only: !first && placement.env_only,
-        };
+        let ask = pack::Ask::after(placed.as_ref(), placement.env_only);
         let mut pulling = placement.pulling.clone();
         let mut pulled = Err(Pull::Gone);
         // (A pack gone from there, a day old say, is made again: once.)
@@ -1299,11 +1347,13 @@ impl Placements {
             })
         };
         let applied = pack::apply(part, staging, &apply_target, placed, Some(placement), cancel.clone(), writing).await;
+        // (Not all of it went in: the copy is whole again before anything's said of it.)
+        if !matches!(applied, Ok(Some(_))) && let Some(placed) = placed { self.mend(id, staging, folder, placed).await; }
         let applied = match applied {
             Ok(Some(applied)) => applied,
             // (Changed here while the pack came: its own work stays, and it says so.)
             Ok(None) => {
-                discard_tree(staging);
+                Self::discard_staging(staging);
                 if cancel.load(Ordering::SeqCst) {
                     self.step(id, |p| { p.state = State::Cancelled; p.progress = None; p.pulling = None; });
                     return;
@@ -1311,13 +1361,17 @@ impl Placements {
                 self.step(id, |p| { p.state = State::Ready; p.progress = None; p.pulling = None; p.current = Some(false); p.behind_reason = Some("has_own_changes".into()); });
                 return;
             }
-            Err(why) => {
+            Err(not) => {
                 if cancel.load(Ordering::SeqCst) {
-                    discard_tree(staging);
+                    Self::discard_staging(staging);
                     self.step(id, |p| { p.state = State::Cancelled; p.progress = None; p.pulling = None; });
                     return;
                 }
-                return self.copy_failed_at(placement, staging, first, made_here, folder, why);
+                return match not {
+                    NotApplied::Failed(why) => self.copy_failed_at(placement, staging, first, made_here, folder, why),
+                    NotApplied::InTheWay(paths) => self.not_updated(id, "local_files", paths),
+                    NotApplied::Open(paths) => self.not_updated(id, "open_files", paths),
+                };
             }
         };
         if first {
@@ -1358,17 +1412,34 @@ impl Placements {
             discard_tree(staging);
             return;
         }
-        discard_tree(staging);
+        // (Recorded before staging goes: a restart in between has nothing to recover.)
         self.step(id, |p| {
             p.state = State::Ready;
             p.progress = None;
             p.pulling = None;
             p.env_only = false;
-            let current = applied.placed.kept_env.is_empty();
+            let current = applied.placed.kept.is_empty();
             p.current = Some(current);
             p.behind_reason = (!current).then(|| "local_env".into());
             p.env.copied |= applied.env_copied;
             p.placed = Some(applied.placed);
+        });
+        live::settled(staging);
+        Self::discard_staging(staging);
+    }
+
+    /// An update couldn't go in for `paths` here (`local_files`: they're the person's;
+    /// `open_files`: another program holds them), so nothing was changed.
+    fn not_updated(&self, id: &str, why: &str, paths: Vec<String>) {
+        if let Some(staging) = self.get(id).as_ref().and_then(Self::staging_of) { Self::discard_staging(&staging); }
+        self.step(id, |p| {
+            p.state = State::Ready;
+            p.progress = None;
+            p.pulling = None;
+            p.env_only = false;
+            p.current = Some(false);
+            p.behind_reason = Some(why.into());
+            if let Some(placed) = &mut p.placed { placed.kept = paths; }
         });
     }
 
@@ -1401,30 +1472,33 @@ impl Placements {
         if quick && let Some(target) = &facts.head {
             self.step(id, |p| p.state = State::Updating);
             let fetched = projects::reach_remote(&["fetch", "--quiet", "origin"], Some(folder), folder, &self.home).await;
+            let open = if fetched.is_none() { live::open_files(folder, Some(target), std::iter::empty()).await } else { Vec::new() };
+            if !open.is_empty() { return self.not_updated(id, "open_files", open); }
             if fetched.is_none() {
                 // Stop can interrupt the fetch, but a fast-forward writes the live index and
                 // working tree. Keep the sessions held until Git exits and we record its result.
                 if !self.begin_write(id) { return; }
+                let staging = Self::staging_of(placement);
+                if let Some(staging) = &staging && let Err(why) = live::begin(staging, &placed, Some(target), Default::default()) {
+                    return self.copy_failed(id, why);
+                }
                 #[cfg(test)]
                 pack::held(&pack::APPLY_HOLD, folder).await;
-                let merged = pack::git_long(folder, &["merge", "--ff-only", "--quiet", "--", target]).await.is_ok();
-                if merged {
+                let merged = live::git_writing(folder, &["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", "--", target]).await;
+                if merged.is_ok() {
                     let updated = Placed { head: Some(target.clone()), ..placed };
                     self.git_finished(id, updated, shared_env(facts), placement.how);
+                    if let Some(staging) = &staging { live::settled(staging); Self::discard_staging(staging); }
                     return;
                 }
-                // End the live write under the Stop lock. If Stop arrived
-                // during a failed merge, record it before falling back to copy.
-                {
-                    let Ok(running) = self.running.lock() else { return };
-                    if !cancel.load(Ordering::SeqCst) && let Some(run) = running.get(id) {
-                        run.writing.store(false, Ordering::SeqCst);
-                    }
+                if let Some(staging) = &staging { self.mend(id, staging, folder, &placed).await; }
+                // (A copy would meet the same files. It moves only those Kuvo put here.)
+                if let Err(NotApplied::InTheWay(paths)) = merged {
+                    let (persons, _) = live::sorted_out(folder, target, Some(&placed), &paths).await;
+                    if !persons.is_empty() { return self.not_updated(id, "local_files", persons); }
                 }
-                if cancel.load(Ordering::SeqCst) {
-                    self.step(id, stopped);
-                    return;
-                }
+                // (If Stop arrived during a failed merge, it ends here, not in a copy.)
+                if !self.end_write(id, &cancel) { return; }
             }
         }
         // A previous configuration download cannot satisfy a full refresh.
@@ -1454,7 +1528,7 @@ impl Placements {
         let folder = PathBuf::from(placement.directory.as_deref()?);
         let placed = placement.placed.as_ref()?;
         let is_git = folder.join(".git").exists();
-        let (now, _) = pack::working(&folder, is_git).await.ok()?;
+        let (now, _) = pack::here(&folder, is_git).await.ok()?;
         let mut files: std::collections::BTreeSet<String> = now.iter().filter(|(path, digest)| placed.files.get(*path) != Some(*digest)).map(|(path, _)| path.clone()).collect();
         files.extend(placed.files.keys().filter(|path| !now.contains_key(*path)).cloned());
         let mut commits = 0;

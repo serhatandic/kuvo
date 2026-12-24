@@ -45,6 +45,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Help › Keyboard Shortcuts lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
 - Vault has its own page in Settings. You can add an item while activity from another computer is still loading. If that computer disconnects, its activity loads when it returns. Settings keeps what’s ready on screen and fills in the rest as it arrives.
 
+- Updating a project copied from another computer no longer replaces your own files there, like a local `.env` that a new commit starts to track. The copy stays as it was, says which file is in the way, and updates once you’ve moved it and try again.
+- A file you delete on one computer without committing that goes from the project’s copy on another computer too. It used to come back there.
+- If Kuvo stops while it updates a project’s copy, it goes on with the update once it’s running again.
 - On Linux, quitting Kuvo now stops the remaining agents even when one exits just as Kuvo asks it to stop.
 - On Linux, background services with extra permissions no longer prevent Kuvo from deleting browser downloads or clearing expired recovery copies.
 - On Linux, a background service with extra permissions no longer prevents Kuvo from putting away or removing unused worktrees.
