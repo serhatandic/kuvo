@@ -198,7 +198,7 @@ impl Here {
 
     async fn sweep(&self) {
         let (_due, mut sweeps) = watch::channel(());
-        assert!(self.owner.sweep(&mut sweeps).await.is_ok());
+        assert!(self.owner.sweep(&mut sweeps).await.1.is_ok());
     }
 
     pub(super) async fn away(&self) -> Result<u64, String> {
@@ -1134,6 +1134,37 @@ async fn one_from_before_there_were_marks_goes_only_where_its_known_to_be_kuvos(
     assert!(!known.exists() && own.join("not").exists());
     here.go_on(&known).await.unwrap();
     assert_eq!(std::fs::read_to_string(known.join("theirs.txt")).unwrap(), "theirs\n");
+}
+
+/// A folder that's gone can never be marked: a thousand of them, each with a session, were each
+/// asked about by every sweep, some thirty Gits a second for as long as Kuvo ran.
+#[tokio::test]
+async fn a_sweep_asks_git_once_for_a_project_and_never_about_folders_that_are_gone() {
+    let here = Here::new().await;
+    let own = here.owner.engine.worktrees_home().join("abc123");
+    let here_still = ["a", "b", "c"].map(|name| own.join(name));
+    let gone = (0..1000).map(|n| own.join(format!("gone{n}")));
+    for root in &here_still {
+        git_in(&here.project, &["worktree", "add", "-q", "--detach", root.to_str().unwrap()]);
+    }
+    let roots: Vec<_> = here_still.iter().cloned().chain(gone).collect();
+    for (n, root) in roots.iter().enumerate() {
+        here.session(&format!("ses_old{n}"), root, 0);
+    }
+    let old = roots.iter().map(|root| serde_json::from_value::<Tree>(json!({"project":here.project,"root":root,"branch":"b"})).unwrap());
+    assert!(change(here.home.path(), |records| records.worktrees.extend(old)).await.is_ok());
+
+    let mut asked = Vec::new();
+    for _ in 0..2 {
+        let before = crate::git::safe::STARTED.get();
+        here.sweep().await;
+        asked.push(crate::git::safe::STARTED.get() - before);
+    }
+    assert_eq!(asked, [1, 0], "Gits started by each sweep");
+    let records = here.records();
+    assert_eq!(records.worktrees.len(), 1004, "every record stays");
+    let marked: Vec<_> = records.worktrees.iter().filter(|tree| tree.taken_over == Some(true)).map(|tree| &tree.root).collect();
+    assert_eq!(marked, here_still.iter().collect::<Vec<_>>(), "those that are here are Kuvo's from now on");
 }
 
 /// Back at its place, it can still be lost to a power cut: what was kept stays a week longer.

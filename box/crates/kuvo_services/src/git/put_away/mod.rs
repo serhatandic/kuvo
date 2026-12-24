@@ -14,7 +14,7 @@ mod survey;
 pub(super) use back::{Back, Came, drop_aside, lacks, make, place, remove, unregister};
 pub(super) use keep::{FILES, folder, forget, keep, unnamed};
 pub(crate) use survey::{State, Survey};
-pub(super) use survey::{as_is, beside, gitdir_of, kept_beside, registered, seen_as_is, state, survey, unchanged};
+pub(super) use survey::{Gitdirs, as_is, beside, gitdir_of, kept_beside, registered, seen_as_is, state, survey, unchanged};
 
 use super::safe::{self, Intent};
 use std::{path::Path, time::Duration};

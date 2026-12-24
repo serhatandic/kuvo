@@ -71,6 +71,7 @@ timers! {
     ApprovalGrace => "approval.grace",
     ApprovalRetry => "approval.retry",
     WorktreesMakeRoom => "worktrees.make-room",
+    WorktreesSweepRest => "worktrees.sweep-rest",
     PeerCopyHeartbeat => "peers.copy-heartbeat",
     PeerMoveExpiry => "peers.move-expiry",
     PeerMoveAnnounce => "peers.move-announce",

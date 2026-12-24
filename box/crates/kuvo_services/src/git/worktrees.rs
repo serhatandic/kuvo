@@ -15,6 +15,7 @@ use super::{
 };
 use http::StatusCode;
 use kuvo_engine::{Engine, WorktreeConversation};
+use kuvo_os::timer_fires::{self, Timer};
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use kuvo_store::folders::Place;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tokio::time::Instant;
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 struct Tree {
@@ -817,7 +819,7 @@ impl Owner {
         let Ok(rows) = self.engine.sessions_read().await else { return Ok(()) };
         let rows = Conversations::new(rows);
         for tree in &records.worktrees {
-            if tree.made.as_deref() != Some(tree.branch.as_str()) {
+            if tree.made.as_deref() != Some(tree.branch.as_str()) || !tree.root.is_dir() {
                 continue;
             }
             let place = Place::of(tree.folder());
@@ -883,8 +885,15 @@ impl Owner {
         Ok(())
     }
 
-    async fn sweep(&self, due: &mut tokio::sync::watch::Receiver<()>) -> Result<(), Refusal> {
+    /// Puts away the worktrees no session goes on in, and answers with how long that took of it.
+    async fn sweep(&self, due: &mut tokio::sync::watch::Receiver<()>) -> (Duration, Result<(), Refusal>) {
         let _turn = self.turn.lock().await;
+        let (began, mut putting_away) = (Instant::now(), Duration::ZERO);
+        let swept = self.sweep_in_turn(due, &mut putting_away).await;
+        (began.elapsed().saturating_sub(putting_away), swept)
+    }
+
+    async fn sweep_in_turn(&self, due: &mut tokio::sync::watch::Receiver<()>, putting_away: &mut Duration) -> Result<(), Refusal> {
         let records = read(&self.home)?;
         self.forget_returned(&records).await?;
         if records.worktrees.is_empty() && records.restorable.is_empty() {
@@ -893,7 +902,7 @@ impl Owner {
         due.borrow_and_update();
         self.name_due(&records).await?;
         // (Where one session can't be read, any worktree may be its: all stay.)
-        let Ok(rows) = self.conversations().await else {
+        let Ok(mut rows) = self.conversations().await else {
             return Ok(());
         };
         self.adopt(&records, &rows).await;
@@ -928,22 +937,30 @@ impl Owner {
                 && !here.iter().any(|row| row.running || row.independent && !row.archived)
         };
         for tree in read(&self.home)?.worktrees {
-            if due.has_changed().unwrap_or(true) {
-                return Ok(());
-            }
-            if !goes(&tree, &rows) {
+            if !goes(&tree, &rows) || self.stays_because(&tree.root).is_some() {
                 continue;
+            }
+            // (A conversation changed since they were read: it may be one that goes on in this one.)
+            let Ok(changed) = due.has_changed() else { return Ok(()) };
+            if changed {
+                let Ok(now) = self.conversations().await else { return Ok(()) };
+                rows = now;
+                if !goes(&tree, &rows) {
+                    continue;
+                }
             }
             let keep = tree.has_session(&rows);
-            if self.stays_because(&tree.root).is_some() {
-                continue;
-            }
             // (Nobody said it can go: not at once.)
             let unused = (!keep && tree.named.is_none()).then_some(auto::AT_LEAST);
             let rule = room::Rule { keep, unused, or_merged: false, now: std::time::SystemTime::now(), low: true };
-            let _ = self.put_away_noted(&tree.root, &rows, rule).await;
+            let began = Instant::now();
+            // (One that stays was only looked at, and may be again in the next sweep.)
+            if self.put_away_noted(&tree.root, &rows, rule).await.is_ok() {
+                *putting_away += began.elapsed();
+            }
         }
-        self.forget_alone(&records, &rows).await
+        self.forget_alone(&records, &rows).await?;
+        Ok(())
     }
 
     /// What was kept of those no session goes on in goes: at once where the person agreed to just
@@ -1007,9 +1024,10 @@ impl Owner {
 
     /// Marks those from before there were marks, while a session still says they're Kuvo's.
     async fn adopt(&self, records: &Records, rows: &Conversations) {
+        let mut gitdirs = super::put_away::Gitdirs::default();
         for tree in records.worktrees.iter().filter(|tree| tree.mark.is_none()) {
             if self.old_ones_are_kuvos(tree, tree.has_session(rows))
-                && let Some(gitdir) = super::put_away::gitdir_of(super::put_away::Git { low: true }, &tree.project, &tree.root).await
+                && let Some(gitdir) = gitdirs.of(super::put_away::Git { low: true }, &tree.project, &tree.root).await
             {
                 let _ = self.ours(tree, &gitdir, true).await;
             }
@@ -1021,16 +1039,22 @@ impl Owner {
 /// comes while a sweep runs is told by one sweep after it: a slow sweep never falls behind the
 /// agents' feed, which then lost events and swept again at once, all the time (#5165).
 fn watch(owner: Owner) {
-    let (due, mut sweeps) = tokio::sync::watch::channel(());
+    let (due, sweeps) = tokio::sync::watch::channel(());
     tokio::spawn(listen(owner.clone(), due));
-    tokio::spawn(async move {
-        loop {
-            let _ = owner.sweep(&mut sweeps).await;
-            if sweeps.changed().await.is_err() {
-                return;
-            }
+    tokio::spawn(sweep_when(owner, sweeps));
+}
+
+/// Sweeps now, and once more for all that came since the last one began, after a rest as long as
+/// that one was slow: where conversations change all the time, looking through many worktrees
+/// takes a twentieth of it.
+async fn sweep_when(owner: Owner, mut due: tokio::sync::watch::Receiver<()>) {
+    loop {
+        let (looking, _) = owner.sweep(&mut due).await;
+        timer_fires::sleep(Timer::WorktreesSweepRest, (looking * 20).clamp(Duration::from_secs(1), Duration::from_secs(600))).await;
+        if due.changed().await.is_err() {
+            return;
         }
-    });
+    }
 }
 
 /// What the agents and their files say, turned into "sweep": a conversation made, renamed,
@@ -1322,11 +1346,89 @@ mod sweep_tests {
 
         let before = LOOKED_AT.get();
         let (_due, mut sweeps) = tokio::sync::watch::channel(());
-        assert!(owner.sweep(&mut sweeps).await.is_ok(), "swept");
+        assert!(owner.sweep(&mut sweeps).await.1.is_ok(), "swept");
         let looked = LOOKED_AT.get() - before;
         // (Compared each with each, one pass over them is 120000.)
         assert!(looked < 60_000, "{looked} conversations looked at for 200 worktrees");
         assert!(read(home.path()).is_ok_and(|records| records.worktrees.len() == 200), "all stay");
+    }
+
+    /// Conversations that take a while to read, one of which changes each time they are.
+    struct Busy {
+        reads: AtomicUsize,
+        due: tokio::sync::watch::Sender<()>,
+    }
+
+    impl AgentSessionSource for Busy {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(40)).await;
+                self.due.send_replace(());
+                Ok(Vec::new())
+            })
+        }
+    }
+
+    /// Its sessions can't be read at the moment it would go: every third read of a sweep.
+    struct Unreadable(AtomicUsize, tokio::sync::watch::Sender<()>);
+
+    impl AgentSessionSource for Unreadable {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async {
+                let read = self.0.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                self.1.send_replace(());
+                if read % 3 == 2 { Err(std::io::Error::other("busy")) } else { Ok(Vec::new()) }
+            })
+        }
+    }
+
+    /// Finding out that a worktree stays is looking too, and is rested from.
+    #[tokio::test(start_paused = true)]
+    async fn a_worktree_that_stays_for_now_is_not_looked_at_back_to_back() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("stays");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("work"), "kept").unwrap();
+        let (due, sweeps) = tokio::sync::watch::channel(());
+        let agents = Arc::new(Unreadable(AtomicUsize::new(0), due));
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        let saved = change(home.path(), |records| {
+            records.worktrees = vec![serde_json::from_value(json!({"project": home.path().join("project"), "root": root, "branch": "stays", "used": true})).unwrap()];
+        })
+        .await;
+        assert!(saved.is_ok(), "records kept");
+        let owner = Owner::new(engine, home.path().to_owned());
+        let hour = tokio::time::timeout(Duration::from_secs(3600), sweep_when(owner, sweeps)).await;
+        assert!(hour.is_err(), "it goes on");
+        assert!(root.join("work").exists());
+        // (15 seconds of looking and 300 of rest: 12 sweeps begin in an hour, each with three reads.)
+        assert_eq!(agents.0.load(Ordering::SeqCst), 36);
+    }
+
+    /// A sweep slower than the time between two changes was followed by the next at once, for as
+    /// long as Kuvo ran, and none of them got to putting anything away.
+    #[tokio::test(start_paused = true)]
+    async fn slow_sweeps_rest_between_while_conversations_change_all_the_time_and_still_put_away() {
+        let home = tempfile::tempdir().unwrap();
+        let (due, sweeps) = tokio::sync::watch::channel(());
+        let agents = Arc::new(Busy { reads: AtomicUsize::new(0), due });
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        let saved = change(home.path(), |records| {
+            records.worktrees = [("goes", json!(true)), ("stays", Value::Null)]
+                .map(|(name, used)| serde_json::from_value(json!({"project": home.path().join("project"), "root": home.path().join(name), "branch": name, "used": used})).unwrap())
+                .into();
+        })
+        .await;
+        assert!(saved.is_ok(), "records kept");
+        let owner = Owner::new(engine, home.path().to_owned());
+        let hour = tokio::time::timeout(Duration::from_secs(3600), sweep_when(owner, sweeps)).await;
+        assert!(hour.is_err(), "it goes on");
+        let Ok(records) = read(home.path()) else { panic!("records read") };
+        assert_eq!(records.worktrees.iter().map(|tree| tree.branch.as_str()).collect::<Vec<_>>(), ["stays"]);
+        // (Two in the first sweep, as one changed before a worktree went, and one in each after it.)
+        assert_eq!(agents.reads.load(Ordering::SeqCst), 7);
     }
 
     #[tokio::test]
@@ -1362,7 +1464,7 @@ mod sweep_tests {
         assert!(saved.is_ok(), "records kept");
         let owner = Owner::new(engine, home.path().to_owned());
         let (_due, mut sweeps) = tokio::sync::watch::channel(());
-        assert!(owner.sweep(&mut sweeps).await.is_ok(), "swept");
+        assert!(owner.sweep(&mut sweeps).await.1.is_ok(), "swept");
         let Ok(records) = read(home.path()) else { panic!("records read") };
         assert!(records.worktrees.is_empty(), "both checkouts removed");
         assert!(records.restorable.is_empty(), "the kept one let go");
