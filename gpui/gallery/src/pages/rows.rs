@@ -50,7 +50,7 @@ fn asks(cx: &App) -> impl IntoElement {
     let text = "1. Read the changelog from the last tag on.\n2. Run the tests on a clean checkout.";
     let column = || div().flex_1().min_w_0().flex().flex_col().gap(space::S4);
     let bot = |id: &'static str| AskFrame::new(id, AskLead::face(face(IconName::Bot, px(40.))), "Digest").line(Some("New bot"));
-    let folded = |fold: AskFold| div().child(fold).child(div().relative().h(px(44.)).rounded(radius::CARD).border_1().border_color(cx.theme().colors.border_strong).bg(cx.theme().colors.surface));
+    let folded = |fold: AskFold| div().child(kuvo_ui::OnBox::new().child(fold)).child(div().relative().h(px(44.)).rounded(radius::CARD).border_1().border_color(cx.theme().colors.border_strong).bg(cx.theme().colors.surface));
     div()
         .flex()
         .items_start()

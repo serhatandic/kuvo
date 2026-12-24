@@ -39,10 +39,10 @@ use crate::pictures::{self, Looks, Read};
 use kuvo_box::messages::{Content, Message};
 use kuvo_box::attachments::{Carried, How};
 use kuvo_box::pictures::Picture;
-use crate::entries::{self, BotRow, COLUMN, Entry, Fold};
+use crate::entries::{self, BotRow, Entry, Fold};
 use crate::work_bars::WorkBars;
 
-const QUEUE_ROW_HEIGHT: f32 = 32.;
+const QUEUE_ROW_HEIGHT: gpui::Pixels = kuvo_ui::on_box::ROW;
 /// How often, at most, a conversation with a command printing is drawn again as it prints.
 pub const PRINTING_EVERY: Duration = Duration::from_millis(100);
 
@@ -84,7 +84,7 @@ impl Render for QueueDragPreview {
         // GPUI places the preview at the pointer minus its initial grab offset.
         let left = self.row.left() - (window.mouse_position().x - self.pointer_offset_x);
         div().debug_selector(|| "queue-drag-preview".into())
-            .relative().left(left).top(px(-3.)).w(self.row.size.width).h(px(QUEUE_ROW_HEIGHT))
+            .relative().left(left).top(px(-3.)).w(self.row.size.width).h(QUEUE_ROW_HEIGHT)
             .flex().items_center().gap(space::S2).px(space::S2)
             .rounded(radius::NAV).bg(c.elevated).shadow(theme.card_shadow())
             .child(Icon::new(IconName::QueuedMessage).size(IconSize::Nav).color(c.text_faint))
@@ -852,7 +852,7 @@ impl ConversationView {
         self.import_reminder.as_ref().map(|bar| &bar.reminder)
     }
 
-    /// Quiet 1-line bar above the bot chat composer: small need buttons + dismiss × (draft 07).
+    /// What an imported bot still needs, as a row on its message box: small buttons and a dismiss ×.
     fn import_reminder_view(&self, cx: &App) -> Option<AnyElement> {
         let bar = self.import_reminder.as_ref()?;
         let open: Vec<&kuvo_box::bot_import::Need> = bar.reminder.items.iter().filter(|n| !n.done() && n.kind == "key").collect();
@@ -879,19 +879,12 @@ impl ConversationView {
         let on_dismiss = bar.on_dismiss.clone();
         let bot_id = bar.reminder.bot.clone();
         Some(
-            div()
+            kuvo_ui::on_box::row()
                 .debug_selector(|| "chat-needs-line".into())
-                .w_full()
-                .pb(space::S2)
-                .px(space::S1)
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .gap(space::S2)
-                .children(buttons)
-                .child(div().flex_1())
+                .child(div().flex_1().min_w_0().py(space::S1).flex().flex_wrap().items_center().gap(space::S2).children(buttons))
                 .child(
                     div()
+                        .flex_none()
                         .debug_selector(|| "chat-reminder-dismiss".into())
                         .child(
                             Button::icon_only("chat-reminder-dismiss", IconName::Close, "Dismiss")
@@ -1631,7 +1624,7 @@ impl ConversationView {
         let bounds = self.queue_scroll.bounds();
         if !bounds.contains(&position) { return None; }
         let y = position.y - bounds.top() - self.queue_scroll.offset().y;
-        let index = (f32::from(y) / QUEUE_ROW_HEIGHT).floor() as usize;
+        let index = (y / QUEUE_ROW_HEIGHT).floor() as usize;
         let items = self.queue_items();
         let from = items.iter().position(|item| item.id == drag.item && item.can_reorder())?;
         let anchor = items.get(index)?;
@@ -2788,6 +2781,7 @@ impl ConversationView {
         items
     }
 
+    /// The messages that wait, with what's said over them: rows of the block on the message box.
     fn queue_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut items = self.queue_shown(cx);
         let sending: HashSet<String> = self.pending_queued(cx).into_iter().map(|item| item.id).collect();
@@ -2900,17 +2894,12 @@ impl ConversationView {
                 words: item.words.lines().next().unwrap_or("").to_owned(), action: go_label, steers: go_steers,
             };
             let owner = cx.entity().downgrade();
-            let row = div()
+            let row = kuvo_ui::on_box::row()
                 .id(row_id.clone())
                 .debug_selector(move || selector)
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .h(px(QUEUE_ROW_HEIGHT))
-                .px(space::S2)
-                .rounded(radius::NAV)
+                .h(QUEUE_ROW_HEIGHT)
                 .hover(|s| s.bg(c.hover))
-                .when(item.can_reorder(), |d| d.tab_index(0).focus_visible(|d| d.bg(c.hover)))
+                .when(item.can_reorder(), |d| d.tab_index(0).focus_visible(|d| kuvo_ui::button::line_focus(d, c.accent, c.hover)))
                 .when(draggable, |d| d
                     .cursor_grab()
                     .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
@@ -2963,10 +2952,10 @@ impl ConversationView {
                 )));
             let row = match previous_slots.get(&item.id) {
                 Some(previous) if !dragging_here && *previous != index => {
-                    let distance = (*previous as f32 - index as f32) * QUEUE_ROW_HEIGHT;
+                    let distance = QUEUE_ROW_HEIGHT * (*previous as f32 - index as f32);
                     row.with_animation((row_id, self.queue_drag_motion as usize),
                         Animation::new(std::time::Duration::from_millis(130)).with_easing(gpui::ease_out_quint()),
-                        move |row, progress| row.relative().top(px(distance * (1. - progress))))
+                        move |row, progress| row.relative().top(distance * (1. - progress)))
                         .into_any_element()
                 }
                 _ => row.into_any_element(),
@@ -2977,17 +2966,8 @@ impl ConversationView {
             div()
                 .debug_selector(|| "queue".into())
                 .w_full()
-                .max_w(px(COLUMN))
                 .flex()
                 .flex_col()
-                .px(space::S1)
-                .pt(space::S1)
-                .pb(space::S4)
-                .mb(-space::S3)
-                .rounded_t(radius::CARD)
-                .bg(c.surface.blend(c.sunken.opacity(0.45)))
-                .border_1()
-                .border_color(c.border)
                 .children(header)
                 .children((bar.line.is_some() || bar.go.is_some()).then(|| {
                     div().flex().items_center().justify_between().px(space::S2)
@@ -2998,7 +2978,7 @@ impl ConversationView {
                         )))
                 }))
                 .children(self.queue.line.clone().filter(|_| !hide_line).map(|line| div().debug_selector(|| "queue-line".into()).px(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)))
-                .child(div().id("queue-rows").max_h(px(QUEUE_ROW_HEIGHT * 4.)).overflow_y_scroll().track_scroll(&self.queue_scroll)
+                .child(div().id("queue-rows").max_h(QUEUE_ROW_HEIGHT * 4.).overflow_y_scroll().track_scroll(&self.queue_scroll)
                     .on_drag_move(cx.listener(Self::drag_over_queue))
                     .on_drop(cx.listener(|this, drag: &QueueDrag, window, cx| {
                         if drag.owner != cx.entity().entity_id() { return; }
@@ -3481,8 +3461,8 @@ impl ConversationView {
 
     /// The composer over the transcript's foot, and what's over it (`dock`): the conversation's
     /// notices with its composer's in the one slot (what's wrong with it, asks that couldn't be
-    /// read, the queue's, what couldn't go), then the queue, then what it waits on you for, right
-    /// over the message box. A subagent that takes no messages has why in its place; the row stays
+    /// read, the queue's, what couldn't go), then what it asks you, as a card, then the block on the
+    /// message box: that question folded, and the queue. A subagent that takes no messages has why in its place; the row stays
     /// under it.
     fn dock(&mut self, banner: Option<(String, Tone)>, gone: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut notices: Vec<kuvo_ui::Said> = Vec::new();
@@ -3521,8 +3501,6 @@ impl ConversationView {
         } else {
             let asking = self.asks.read(cx).is_asking();
             self.composer.update(cx, |composer, cx| composer.set_asking(asking, cx));
-            over.extend(self.queue_view(cx));
-            over.extend(self.import_reminder_view(cx));
             // Chief, before any coding agent is signed in: what to sign in to, in the composer's
             // place; once one is, a few starters over it until you've written.
             let chief_sign_in = self.chief.as_ref().and_then(|chief| Some(crate::chief::sign_in(chief.guide.sign_in.as_ref()?, &chief.on_act, cx)));
@@ -3532,11 +3510,13 @@ impl ConversationView {
                 over.push(crate::chief::starters(&chief.guide.starters, &chief.on_act));
             }
             let in_place = self.refuses.clone().map(|refuses| self.refused_bar(&refuses)).or(chief_sign_in);
-            over.extend(crate::ask_card::over(&self.asks, cx));
+            // What takes more than a line is a card; every line stands in one block on the box.
+            over.extend(crate::ask_card::open_over(&self.asks, cx));
+            over.extend(self.composer.update(cx, |composer, cx| composer.full_access_card(cx)));
+            let lines = crate::ask_card::on_box(&self.asks, cx).into_iter().chain(self.import_reminder_view(cx)).chain(self.queue_view(cx));
+            over.extend(kuvo_ui::OnBox::new().children(lines).any().map(IntoElement::into_any_element));
             match in_place {
                 Some(in_place) => {
-                    // (Full Access picked in the model card is asked over what's in its place.)
-                    over.extend(self.composer.update(cx, |composer, cx| composer.full_access_question(cx)).map(|question| div().pb(space::S2).child(question).into_any_element()));
                     let row = if bare_row {
                         crate::composer::row_saying(Vec::new(), notices, Vec::new(), None).into_any_element()
                     } else {

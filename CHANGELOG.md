@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- What waits over the message box is one block now: a folded question is its first line, and your waiting messages follow, all with the same height and edges.
+- A question never takes more than about half the chat. A long one scrolls inside its card, and its choices and buttons stay in sight.
 - Kuvo no longer keeps a processor core busy on a computer with many old worktrees.
 - On Linux, Kuvo no longer keeps processor cores busy reading your accounts over and over.
 - In Marketplace, turn a connected service off and on for one computer from its **⋯** menu. It stays signed in, and the list says it’s off and where. An agent asked to turn one off keeps it signed in too.

@@ -3,8 +3,17 @@
 use super::*;
 use kuvo_ui::{AskFact, AskFrame, AskOption, TextInput};
 
-/// The room a card's middle has, of its window's height: past it, that scrolls.
-pub(super) const SHARE: f32 = 0.46;
+/// The title over a chat, which its height goes without.
+const OVER_CHAT: gpui::Pixels = px(52.);
+
+/// What a question with a few answers needs, in a window however low.
+const LEAST: gpui::Pixels = px(300.);
+
+/// The tallest a card gets: half its chat's height, so what it's about can still be read over it.
+pub(super) fn tallest(window: &Window) -> gpui::Pixels {
+    ((window.viewport_size().height - OVER_CHAT) * 0.5).max(LEAST)
+}
+
 /// How long an answer's label can get before it's cut (all of it shows on hover).
 const LABEL: gpui::Pixels = px(260.);
 
@@ -12,7 +21,7 @@ impl AskCard {
     /// The frame of the ask shown: who asks, the ask, whether something stands still for it, and
     /// which of several it is.
     pub(super) fn frame(&self, shown: &Shown, window: &Window, cx: &mut Context<Self>) -> AskFrame {
-        self.framed("ask", SharedString::from(shown.title.clone()), shown, window, cx)
+        self.framed("ask", SharedString::from(shown.title.clone()), shown, window, cx).long_title(kuvo_ui::ask::is_long(&shown.title))
     }
 
     pub(super) fn framed(&self, id: &str, title: impl IntoElement, shown: &Shown, window: &Window, cx: &mut Context<Self>) -> AskFrame {
@@ -30,7 +39,7 @@ impl AskCard {
         let mut frame = AskFrame::new(self.named(id), lead, title)
             .line(line)
             .waits(shown.waits && !self.is_taken_back())
-            .most_height(window.viewport_size().height * SHARE)
+            .most_height(tallest(window))
             .scroll(&self.scroll)
             .lifted()
             .focused(self.focus.is_focused(window) && window.last_input_was_keyboard());

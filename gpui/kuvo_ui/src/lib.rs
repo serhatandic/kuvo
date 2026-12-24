@@ -30,6 +30,7 @@ pub mod markdown;
 pub mod menu;
 pub mod motion;
 pub mod notice;
+pub mod on_box;
 pub mod option_card;
 pub mod page_line;
 #[cfg(test)]
@@ -67,6 +68,7 @@ pub use picker::{PickerItem, PickerList};
 pub use picker_line::{LineTone, PickerLine, PickerRefresh};
 pub use popover::{PopoverCard, Raised};
 pub use card::Card;
+pub use on_box::OnBox;
 pub use ask::{AskFact, AskFold, AskFrame, AskLead, AskOption, AskRow, AskText, FactIcon};
 pub use divider::Divider;
 pub use bot_message::{MessageActions, MessageFace, PlaceLine, QuietLine, bot_message_inset};
