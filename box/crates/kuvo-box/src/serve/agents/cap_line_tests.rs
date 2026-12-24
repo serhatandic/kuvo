@@ -269,6 +269,13 @@ async fn soon<T>(what: &str, done: impl Future<Output = T>) -> T {
         .unwrap_or_else(|_| panic!("timed out: {what}"))
 }
 
+/// The next that a followed queue says.
+async fn said(queue: &mut kuvo_server::Body) -> String {
+    use http_body_util::BodyExt;
+    let frame = soon("the queue to say something", queue.frame()).await.expect("it goes on").unwrap();
+    String::from_utf8_lossy(&frame.into_data().expect("a line")).into_owned()
+}
+
 /// The conversation's saved queue, once it's `ready`.
 async fn queue(home: &Path, ready: impl Fn(&Value) -> bool) -> Value {
     loop {
@@ -480,25 +487,33 @@ impl Case {
         self.post(&format!("queue/{button}"), json!({})).await;
     }
 
-    async fn post(&self, what: &str, body: Value) {
-        self.ask(Method::POST, what, body).await;
+    /// The queue as a client that shows it follows it, from what it lists now.
+    async fn followed(&self) -> kuvo_server::Body {
+        let request = DispatchRequest {
+            method: Method::GET,
+            path: format!("kuvo/sessions/{SESSION}/queue/events"),
+            headers: HeaderMap::new(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+        let answer = soon("the queue", self.routes.dispatch(request, CancellationToken::new())).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        answer.body
     }
 
-    async fn ask(&self, method: Method, what: &str, body: Value) -> String {
+    async fn post(&self, what: &str, body: Value) {
         let path = format!("kuvo/sessions/{SESSION}/{what}");
         let request = DispatchRequest {
-            method: method.clone(),
+            method: Method::POST,
             path: path.clone(),
             headers: HeaderMap::new(),
-            body: if body.is_null() { Default::default() } else { body.to_string().into() },
+            body: body.to_string().into(),
             caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
         };
         let answer = soon(what, self.routes.dispatch(request, CancellationToken::new())).await;
         let status = answer.status;
-        let bytes = answer.checked_body(method.as_str(), &path).await;
-        let said = String::from_utf8_lossy(&bytes).into_owned();
-        assert_eq!(status, StatusCode::OK, "{said}");
-        said
+        let bytes = answer.checked_body("POST", &path).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
     }
 
     /// What the conversation's open Activity card says: how much is used, and the cap in force.
@@ -737,7 +752,7 @@ async fn letters_are_taken_while_the_agent_they_start_says_nothing_yet() {
                 }
             };
             let (taken, ()) = tokio::join!(taken, ends);
-            let shown = case.ask(Method::GET, "queue?items=1", Value::Null).await;
+            let shown = said(&mut case.followed().await).await;
             assert!(!shown.contains("not confirmed"), "{provider}, {timing:?}: {shown}");
             assert!(taken.is_ok(), "{provider}, {timing:?}: {text} was refused");
             before = Some(case.starts(text).await);
@@ -756,12 +771,9 @@ async fn a_message_whose_agent_never_answered_is_unconfirmed_only_once_its_turn_
     case.first.take().unwrap().send(()).unwrap();
     let second = case.starts("second").await;
     case.press(&format!("{SECOND}/steer")).await;
-    let shown = case.ask(Method::GET, "queue?items=1", Value::Null).await;
+    let mut queue = case.followed().await;
+    let shown = said(&mut queue).await;
     assert!(shown.contains(SECOND) && !shown.contains("not confirmed"), "{shown}");
     drop(second);
-    soon("it to be said", async {
-        while !case.ask(Method::GET, "queue?items=1", Value::Null).await.contains("not confirmed") {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }).await;
+    while !said(&mut queue).await.contains("not confirmed") {}
 }
