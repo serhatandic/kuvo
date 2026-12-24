@@ -197,24 +197,48 @@ fn refusal(error: GroupChatError) -> Refusal {
     Refusal::new(status, error.to_string())
 }
 
-fn older(path: &str) -> Result<Option<GroupChatRef>, Refusal> {
+/// What a list is asked for: an older page of one computer's, and whether the client reads when each
+/// chat was made. An app from before that refuses a list that says it, so only one that asks gets it.
+fn asked(path: &str) -> Result<(Option<GroupChatRef>, bool), Refusal> {
     let Some((_, query)) = path.split_once('?') else {
-        return Ok(None);
+        return Ok((None, false));
     };
     let invalid = || Refusal::new(StatusCode::BAD_REQUEST, "Check the group chat link.");
     let mut host = None;
     let mut before = None;
+    let mut created = false;
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
         match &*key {
             "host" if host.is_none() && !value.is_empty() => host = Some(value.into_owned()),
             "before" if before.is_none() => before = Some(value.parse().map_err(|_| invalid())?),
+            "created" if value == "1" => created = true,
             _ => return Err(invalid()),
         }
     }
-    Ok(Some(GroupChatRef {
-        host: host.ok_or_else(invalid)?,
-        id: before.ok_or_else(invalid)?,
-    }))
+    let page = match (host, before) {
+        (None, None) => None,
+        (Some(host), Some(id)) => Some(GroupChatRef { host, id }),
+        _ => return Err(invalid()),
+    };
+    Ok((page, created))
+}
+
+async fn followed_list(service: &dyn GroupChatService, page: Option<GroupChatRef>) -> Result<watch::Receiver<Arc<GroupChatList>>, Refusal> {
+    let list = match page {
+        Some(cursor) => service.older(cursor).await.map(|page| watch::channel(Arc::new(page)).1),
+        None => service.list().await,
+    };
+    list.map_err(refusal)
+}
+
+fn as_asked(list: &GroupChatList, created: bool) -> GroupChatList {
+    let mut list = list.clone();
+    if !created {
+        for row in &mut list.group_chats {
+            row.created_at = None;
+        }
+    }
+    list
 }
 
 fn reference(call: &RouteCall<()>) -> Result<(GroupChatRef, u64), Refusal> {
@@ -305,50 +329,33 @@ pub fn register_resident(
             ))
         }
     });
-    macro_rules! read {
-        ($route:ident,$stream:ident,$svc:ident,$call:ident,$watch:expr) => {{
-            let source = service.clone();
-            routes.register::<$route::Spec, _, _>(Access::Any, move |$call| {
-                let $svc = source.clone();
-                async move {
-                    let $svc = $svc.map_err(unavailable)?;
-                    let rx = $watch.map_err(refusal)?;
-                    Ok(RouteReply::json::<200>(rx.borrow().as_ref().clone()))
-                }
-            });
-            let source = service.clone();
-            routes.register::<$stream::Spec, _, _>(Access::Any, move |$call| {
-                let $svc = source.clone();
-                async move {
-                    let $svc = $svc.map_err(unavailable)?;
-                    let mut rx = $watch.map_err(refusal)?;
-                    Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
-                        loop {
-                            let value=rx.borrow_and_update().as_ref().clone();
-                            yield JsonLine::new(value)?;
-                            tokio::select!{
-                                _=$call.cancel.cancelled()=>break,
-                                r=rx.changed()=>if r.is_err(){break},
-                            }
-                        }
-                    }))
-                }
-            });
-        }};
-    }
-    read!(
-        get_kuvo_group_chats,
-        get_kuvo_group_chats_stream,
-        svc,
-        call,
-        match older(&call.request.path)? {
-            Some(cursor) => svc
-                .older(cursor)
-                .await
-                .map(|page| tokio::sync::watch::channel(Arc::new(page)).1),
-            None => svc.list().await,
+    let source = service.clone();
+    routes.register::<get_kuvo_group_chats::Spec, _, _>(Access::Any, move |call| {
+        let source = source.clone();
+        async move {
+            let (page, created) = asked(&call.request.path)?;
+            let list = followed_list(&*source.map_err(unavailable)?, page).await?;
+            Ok(RouteReply::json::<200>(as_asked(&list.borrow(), created)))
         }
-    );
+    });
+    let source = service.clone();
+    routes.register::<get_kuvo_group_chats_stream::Spec, _, _>(Access::Any, move |call| {
+        let source = source.clone();
+        async move {
+            let (page, created) = asked(&call.request.path)?;
+            let mut list = followed_list(&*source.map_err(unavailable)?, page).await?;
+            Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
+                loop {
+                    let said = as_asked(&list.borrow_and_update(), created);
+                    yield JsonLine::new(said)?;
+                    tokio::select! {
+                        _ = call.cancel.cancelled() => break,
+                        changed = list.changed() => if changed.is_err() { break },
+                    }
+                }
+            }))
+        }
+    });
     let steps = lines.clone();
     routes.register::<get_kuvo_sessions_id_group_steps::Spec, _, _>(Access::Any, move |call| {
         let steps = steps.clone();
