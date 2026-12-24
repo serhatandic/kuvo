@@ -1978,10 +1978,13 @@ const skillsBox=async(t,name)=>{
   const ask=box.connect(record);
   const folder=(await ask("GET","kuvo/skills")).json.folder;
   assert.ok(folder);
-  const skill=(id,text)=>write(path.join(folder,id,"SKILL.md"),text);
+  // (Put in place whole: a page read while a file is still empty rightly shows it without its skill
+  // or its settings, which isn't what these scenarios are about.)
+  const put=(file,text)=>{write(file+".new",text);renameSync(file+".new",file);};
+  const skill=(id,text)=>put(path.join(folder,id,"SKILL.md"),text);
   skill("release",skillText("release","Write releases","Instructions"));
   const page=async()=>{const r=await ask("GET","kuvo/settings/skills");assert.equal(r.status,200,r.text);return r.json;};
-  const config=(value)=>value===undefined?readFileSync(path.join(box.home,settingsFile),"utf8"):write(path.join(box.home,settingsFile),JSON.stringify(value));
+  const config=(value)=>value===undefined?readFileSync(path.join(box.home,settingsFile),"utf8"):put(path.join(box.home,settingsFile),JSON.stringify(value));
   const change=(r,value,was=r.revision)=>ask("PATCH","kuvo/settings/skills",{row:r.id,value,was});
   return {box,record,ask,folder,skill,page,config,change};
 };
