@@ -199,9 +199,9 @@ ${file("tools.sh").trimEnd()}
 # the service (without its settings or cgroup), so cron is off on rented computers.
 if systemctl list-unit-files cron.service > /dev/null 2>&1; then sudo systemctl disable --now cron.service || true; sudo systemctl mask cron.service; fi
 # Begin rental agents
-# Only programs Accounts runs. Cursor uses its SDK, so both CLI aliases stay.
+# Only programs Accounts runs. Grok Build uses its SDK, so both CLI aliases stay.
 # boat may restore the system tools on resume. Kuvo's own directories stay first.
-for agent in claude codex opencode agy grok; do
+for agent in claude codex opencode agy; do
   sudo rm -rf -- "/opt/$agent" "/usr/local/bin/$agent"
 done
 # Install from the same stable channels as Accounts, with kuvo's privileges,
@@ -216,7 +216,6 @@ install_agent() {
 install_agent claude https://claude.ai/install.sh bash
 install_agent codex https://chatgpt.com/codex/install.sh sh
 install_agent agy https://antigravity.google/cli/install.sh bash
-install_agent grok https://x.ai/cli/install.sh bash
 # End rental agents
 ${ending}`;
 }

@@ -39,6 +39,10 @@ mod update;
 
 pub use update::{HandedRetry, HandedTurn, Handover, NoticeRequests, Update};
 
+/// What a message to a conversation still on the retired Grok agent is told.
+const RETIRED: &str =
+    "Kuvo Code no longer runs Grok’s command line. Choose another model to go on with this conversation.";
+
 /// The owner supplies the same name directory as a normal send. Keep the
 /// derived data outside the edit receipt, which records the caller's input.
 pub type EditNameLookup = Arc<dyn Fn(&str, &[(Value, String)]) -> (Vec<Value>, String) + Send + Sync>;
@@ -286,7 +290,7 @@ const MISSES: u32 = 3;
 #[derive(Clone)]
 struct Live {
     // Retain the rental's shared lock across preparation, retries and the running turn.
-    _rental: Option<Arc<std::fs::File>>,
+    _rental: Option<Arc<kuvo_store::locks::FileLock>>,
     /// Its folder isn't put away while it runs.
     _inside: Option<Arc<kuvo_store::folders::Inside>>,
     turn: RunningTurn,
@@ -2627,7 +2631,7 @@ impl Service {
     }
 
     /// Fence a switch while admitting a turn, before changing its queue.
-    fn admit_turn(&self) -> io::Result<Option<(kuvo_os::rental::Permit, std::fs::File)>> {
+    fn admit_turn(&self) -> io::Result<Option<(kuvo_os::rental::Permit, kuvo_store::locks::FileLock)>> {
         let permit = kuvo_os::rental::enter().map_err(|_| ErrorKind::WouldBlock)?;
         permit.map(|permit| kuvo_store::rental::turn(&self.settings.home).map(|lock| (permit, lock))).transpose()
     }
@@ -3099,8 +3103,10 @@ impl Service {
         provider: &str,
         request: Option<(&str, &str)>,
     ) -> io::Result<Arc<dyn Thread>> {
-        let parsed = Provider::of_model(provider)
-            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "Choose a coding-agent model."))?;
+        let parsed = Provider::of_model(provider).ok_or_else(|| {
+            let why = if Provider::retired(provider) { RETIRED } else { "Choose a coding-agent model." };
+            io::Error::new(ErrorKind::InvalidInput, why)
+        })?;
         let roster = self.agents.roster();
         let entry = roster.find(&parsed).ok_or_else(|| {
             io::Error::new(ErrorKind::NotFound, "That coding-agent account isn't here.")
@@ -3253,7 +3259,7 @@ impl Service {
         note: Option<crate::inbox::RowDetails>,
         shown: Option<Prompt>,
         replay_from: u64,
-        rental: io::Result<Option<Arc<std::fs::File>>>,
+        rental: io::Result<Option<Arc<kuvo_store::locks::FileLock>>>,
     ) -> io::Result<Live> {
         let rental = rental?;
         let _step = kuvo_telemetry::steps::step("kuvo_agents::session_runs::begin");
@@ -3316,6 +3322,14 @@ impl Service {
                     "This session's folder {} no longer exists. Put the folder back, or start a new session in another folder.",
                     directory.display()
                 ),
+            ))
+        } else if Provider::retired(&input.model.provider) {
+            // (Its composer says the same and offers the picker: this is for what a bot, a wake-up
+            // or an older app sends it.)
+            Some((
+                "agent",
+                ErrorKind::PermissionDenied,
+                RETIRED.to_owned(),
             ))
         } else if let Some(kind) = Provider::of_model(&input.model.provider).map(|provider| provider.kind).filter(|kind| self.agents.removed().has(*kind)) {
             // Its agent removed from this computer: added back from Accounts first (#993).

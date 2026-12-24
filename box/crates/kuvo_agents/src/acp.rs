@@ -1,12 +1,10 @@
-//! Agents that speak ACP, the Agent Client Protocol (Grok's CLI and Antigravity's `agy`): one client
-//! for all of them, each a flavour of its own. A process carries several conversations, each one
+//! Agents that speak ACP, the Agent Client Protocol (Antigravity's `agy`): the client, and what
+//! the agent does its own way (its flavour). A process carries several conversations, each one
 //! of its sessions, under one holder: conversations started the same way share it.
 
 mod antigravity;
 mod flavour;
 mod generate;
-mod grok;
-pub(crate) use grok::grok_home;
 pub(crate) mod local;
 pub mod opencode_history;
 mod projection;
@@ -31,9 +29,9 @@ use tokio::sync::Mutex;
 
 use crate::{
     account_check::{AccountStatus, CheckFailure},
-    accounts::{Account, AgentKind},
+    accounts::Account,
     catalog::Models,
-    hold::{Controller, HoldKind, Record, TurnNote},
+    hold::{Controller, Directory, HoldKind, Record, TurnNote},
     program_updates::Definition,
     roster::{Agent, Factory},
     runtime::{AdapterCall, Adoption},
@@ -45,14 +43,29 @@ use crate::{
 pub use crate::opencode::OpenCodeProgram;
 pub use antigravity::retire_earlier_agent as retire_earlier_antigravity;
 use flavour::Flavour;
-pub use grok::{GrokSecret, grok_installed, grok_secret};
 use server::Shared;
 use thread::Conversation;
 
-/// Makes each Grok or Antigravity account's agent.
+/// COMPAT(2027-03-11): What the retired Grok agent left running, which nothing takes up any more: stopped as a
+/// resident starts. The person's own `grok` and its files aren't touched.
+/// Goes once no supported old holder can remain.
+pub async fn stop_grok_holders(home: &Home) {
+    let holders = Directory::for_home(home);
+    match holders.records().await {
+        Ok(records) => {
+            for record in records.iter().filter(|record| record.meta.get("kind").and_then(Value::as_str) == Some("grok")) {
+                if let Err(error) = holders.stop(record) {
+                    eprintln!("The retired Grok agent couldn't be stopped: {error}");
+                }
+            }
+        }
+        Err(error) => eprintln!("Grok's holders: {error}"),
+    }
+}
+
+/// Makes each Antigravity account's agent.
 #[derive(Clone)]
 pub struct AcpFactory {
-    kind: AgentKind,
     home: Home,
     holder_binary: PathBuf,
     relay: Option<ToolRelay>,
@@ -60,16 +73,14 @@ pub struct AcpFactory {
 }
 
 impl AcpFactory {
-    /// `kind`: Grok or Antigravity. `relay`: the resident's, for Kuvo Code's tools and the
+    /// `relay`: the resident's, for Kuvo Code's tools and the
     /// computer's MCP servers.
     pub fn new(
-        kind: AgentKind,
         home: Home,
         holder_binary: PathBuf,
         relay: Option<ToolRelay>,
     ) -> Self {
         Self {
-            kind,
             home,
             holder_binary,
             relay,
@@ -87,28 +98,13 @@ impl AcpFactory {
 impl Factory for AcpFactory {
     fn create(&self, account: &Account, home: Option<PathBuf>) -> io::Result<Arc<dyn Agent>> {
         let provider = account.provider().to_string();
-        let flavour: Arc<dyn Flavour> = match self.kind {
-            AgentKind::Grok => Arc::new(grok::Grok::new(
-                self.home.clone(),
-                provider.clone(),
-                home,
-                self.holder_binary.clone(),
-                self.feed.clone(),
-            )),
-            AgentKind::Antigravity => Arc::new(antigravity::Antigravity::new(
-                self.home.clone(),
-                provider.clone(),
-                home,
-                self.holder_binary.clone(),
-                self.feed.clone(),
-            )),
-            other => {
-                return Err(io::Error::other(format!(
-                    "{} doesn't speak ACP here.",
-                    other.display_name()
-                )));
-            }
-        };
+        let flavour = Arc::new(antigravity::Antigravity::new(
+            self.home.clone(),
+            provider.clone(),
+            home,
+            self.holder_binary.clone(),
+            self.feed.clone(),
+        ));
         Ok(Arc::new(Acp {
             shared: Shared::new(
                 flavour,
@@ -160,14 +156,6 @@ impl Acp {
 }
 
 impl Agent for Acp {
-    fn account_identity(&self) -> BoxFuture<'_, Option<String>> {
-        Box::pin(async { self.flavour().account_identity() })
-    }
-
-    fn inherited_identity(&self) -> Option<String> {
-        self.flavour().inherited_identity()
-    }
-
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
         self.flavour().probe()
     }
@@ -197,12 +185,9 @@ impl Agent for Acp {
         Box::pin(crate::generate::stoppable(move |stop| generate::answer(shared, prompt, model, stop)))
     }
 
-    /// Antigravity's is read from its home's files, at once: as it is the moment its sign-in ends.
+    /// Read from its home's files, at once: as it is the moment its sign-in ends.
     fn keep_account(&self) -> Duration {
-        match self.flavour().kind() {
-            AgentKind::Antigravity => Duration::ZERO,
-            _ => Duration::from_secs(30),
-        }
+        Duration::ZERO
     }
 
     /// A process started on another sign-in starts again at its next turn: `credential` is in
@@ -216,7 +201,7 @@ impl Agent for Acp {
         true
     }
 
-    /// Summarizes when asked (`/compact`): Grok, and Antigravity through `agy`.
+    /// Summarizes when asked (`/compact`), through `agy`.
     fn compacts(&self) -> bool {
         self.flavour().compacts()
     }

@@ -60,8 +60,8 @@ conversation's authenticated loopback HTTP connection.
 ## Agents
 
 No agent is promised to refresh its tool list live: Claude Code does for print/SDK mode (it
-honours list-change notices); Codex only conditionally; OpenCode, Cursor, Grok and Antigravity
-cache their catalog (Grok and Antigravity restart or cache on connect). So every agent gets the
+honours list-change notices); Codex only conditionally; OpenCode, Grok Build and Antigravity
+cache their catalog (Antigravity restarts or caches on connect). So every agent gets the
 generic pair too. The adapter stand-ins exercise the exact MCP connection each adapter supplies,
 including the generic pair before any app is connected; they prove Kuvo's transport and the
 fallback, not a vendor's in-process cache.
@@ -86,7 +86,7 @@ connection for every conversation lists only the bots' own tools of a bot's list
 each conversation that isn't a bot's leaves them out; a box gone back to an older release knows
 only those), so such a bot reaches start_session, show_file, answer_ask and cancel_wake_up
 through `call_tool`. A found tool isn't
-added to the list by `list_changed`: OpenCode, Cursor and Antigravity keep the list they got,
+added to the list by `list_changed`: OpenCode, Grok Build and Antigravity keep the list they got,
 and for the others a changed list would change the start of every later request and its
 cached prompt. The server's notes say how to reach a tool they name that isn't listed.
 

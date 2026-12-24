@@ -121,15 +121,15 @@ fn an_agent_not_there_yet_is_installed_and_then_signed_in_to(cx: &mut TestAppCon
     let (workspace, cx) = open(cx, mac.clone());
     click(cx, "setting-accounts");
     click(cx, "row-add-account-add-account");
-    click(cx, "menu-item-Grok");
+    click(cx, "menu-item-Antigravity");
     assert!(shown(cx, "settings-form"), "which computer");
-    assert_eq!(devbox.agent_stands("grok-cli"), "notInstalled");
+    assert_eq!(devbox.agent_stands("antigravity"), "notInstalled");
     click(cx, "settings-form-computer-key_devbox");
     click(cx, "settings-form-submit");
     assert!(!shown(cx, "settings-form"));
-    assert!(devbox.seen_at("POST", "kuvo/agents/api/integration/grok-cli/install").is_empty(), "this Mac's Kuvo asks devbox, not this app");
+    assert!(devbox.seen_at("POST", "kuvo/agents/api/integration/antigravity/install").is_empty(), "this Mac's Kuvo asks devbox, not this app");
     assert!(shown(cx, "sign-in"), "{:?}", settings(&workspace, cx).read_with(cx, |view, _| view.problem().map(str::to_owned)));
-    assert_eq!((devbox.agent_stands("grok-cli"), mac.agent_stands("grok-cli")), ("signedOut".to_owned(), "notInstalled".to_owned()));
+    assert_eq!((devbox.agent_stands("antigravity"), mac.agent_stands("antigravity")), ("signedOut".to_owned(), "signedOut".to_owned()));
 }
 
 /// A computer that already has the agent opens its sign-in at once; nothing is installed.
@@ -171,14 +171,14 @@ fn a_computer_away_shows_how_it_was_and_offers_nothing_there(cx: &mut TestAppCon
 #[gpui::test]
 fn every_coding_agent_is_told_alike(cx: &mut TestAppContext) {
     let (mac, devbox) = two();
-    let all = ["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli"];
+    let all = ["claude-code", "codex-cli", "antigravity", "cursor"];
     let list: Vec<Own> = all.iter().map(|agent| Own { agent, plan: None, ..SAM }).collect();
     mac.settings(|settings| settings.accounts_are(&list, &[]));
     let ended: Vec<Own> = list.iter().map(|own| Own { ended: true, ..*own }).collect();
     devbox.settings(|settings| settings.accounts_are(&ended, &[]));
     let (workspace, cx) = open(cx, mac);
     click(cx, "setting-accounts");
-    for service in ["claude", "codex", "antigravity", "cursor", "grok"] {
+    for service in ["claude", "codex", "antigravity", "cursor"] {
         assert!(shown(cx, &format!("row-account-{service}-sam@example.com-plan-trouble-0-button")), "{service}: {}", words(&workspace, cx));
     }
 }

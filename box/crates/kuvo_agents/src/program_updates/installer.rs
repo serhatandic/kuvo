@@ -1,5 +1,5 @@
 //! The command offered in Accounts is the command we give the user's installer.
-//! Cursor ships as an SDK. OpenCode on Windows uses the verified native download.
+//! Grok Build ships as an SDK. OpenCode on Windows uses the verified native download.
 
 use crate::accounts::AgentKind;
 use kuvo_os::platform::Platform;
@@ -22,14 +22,12 @@ impl Installer {
             (Codex, Platform::Windows) => {
                 Self::PowerShell("irm https://chatgpt.com/codex/install.ps1 | iex")
             }
-            (Grok, Platform::Windows) => Self::PowerShell("irm https://x.ai/cli/install.ps1 | iex"),
             (Antigravity, Platform::Windows) => {
                 Self::PowerShell("irm https://antigravity.google/cli/install.ps1 | iex")
             }
             (OpenCode, Platform::Windows) => Self::WindowsOpenCode,
             (Claude, _) => Self::Shell("curl -fsSL https://claude.ai/install.sh | bash"),
             (Codex, _) => Self::Shell("curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
-            (Grok, _) => Self::Shell("curl -fsSL https://x.ai/cli/install.sh | bash"),
             (Antigravity, _) => {
                 Self::Shell("curl -fsSL https://antigravity.google/cli/install.sh | bash")
             }

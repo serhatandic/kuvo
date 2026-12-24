@@ -596,10 +596,10 @@ confirms): `ca-certificates curl git unzip xz-utils build-essential pkg-config l
 rustup and Node install into kuvo's home without root.
 
 **Coding agents.** Both the template builder and the interim setup remove Boat's copies of
-`claude`, `codex`, `opencode`, `agy` and `grok` under `/opt` and `/usr/local/bin`. The setup runs
+`claude`, `codex`, `opencode` and `agy` under `/opt` and `/usr/local/bin`. The setup runs
 the stable vendor installers as `kuvo`, except for OpenCode, which Kuvo installs and checks
 after the rental joins. A failed vendor install leaves Install available in Accounts.
-Kuvo puts these directories first even when Boat restores tools on resume. Cursor uses
+Kuvo puts these directories first even when Boat restores tools on resume. Grok Build uses
 Kuvo's pinned SDK, so the setup leaves both Cursor commands alone.
 
 

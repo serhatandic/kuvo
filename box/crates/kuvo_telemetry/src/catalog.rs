@@ -17,7 +17,7 @@ words! {
     Os { Mac = "macos", Linux = "linux", Wsl = "wsl", Windows = "windows" }
     Cpu { Arm64 = "arm64", X86_64 = "x86_64", Other = "other" }
     Agent {
-        Claude = "claude", Codex = "codex", Cursor = "cursor", Grok = "grok",
+        Claude = "claude", Codex = "codex", Cursor = "cursor",
         Antigravity = "antigravity", OpenCode = "opencode",
     }
     Provider {

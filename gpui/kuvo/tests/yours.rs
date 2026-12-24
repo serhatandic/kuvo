@@ -619,7 +619,7 @@ fn update_row(id: &str, title: &str, (service, provider): (&str, &str), state: &
         "updating" => row["progress"] = json!({ "state": "updating", "title": "Updating…" }),
         "updated" => row["progress"] = json!({ "state": "updated", "title": "Updated" }),
         // (Nothing Kuvo can do about it: how to is its words.)
-        "by hand" => row["detail"] = json!("mini-local · Update it with “brew upgrade grok”."),
+        "by hand" => row["detail"] = json!("mini-local · Update it with “brew upgrade agy”."),
         _ => row["action"] = json!({ "id": "update", "title": if why.is_some() { "Try Again" } else { "Update" }, "primary": false, "busy": "Updating…", "again": "Try Again" }),
     }
     if let Some(why) = why {
@@ -874,18 +874,18 @@ fn home_over<'a>(cx: &'a mut TestAppContext, stand_in: StandIn) -> (Entity<Notif
 }
 
 /// Three agents' updates as this Mac's box tells and lists them, newest first: Codex's done
-/// on its own, for the bell alone; Claude Code's out, with Update; and Grok's, which Kuvo can't do.
+/// on its own, for the bell alone; Claude Code's out, with Update; and Antigravity's, which Kuvo can't do.
 fn tell_agents_updates(stand_in: &StandIn) {
-    let (claude, codex, grok) = (("claude", "claude-code"), ("codex", "codex-cli"), ("grok", "grok-cli"));
+    let (claude, codex, antigravity) = (("claude", "claude-code"), ("codex", "codex-cli"), ("antigravity", "antigravity"));
     stand_in.tell_notices(vec![
-        update_notice("ntc_by_hand", 1.0, "Grok 1.1 is available", grok, json!({ "update": "available", "seen": "1", "system": "0" })),
+        update_notice("ntc_by_hand", 1.0, "Antigravity 1.1 is available", antigravity, json!({ "update": "available", "seen": "1", "system": "0" })),
         update_notice("ntc_out", 2.0, "Claude Code 2.4.2 is available", claude, json!({ "update": "available", "action": "update" })),
         update_notice("ntc_itself", 3.0, "Codex updated to 0.60.0", codex, json!({ "update": "updated", "updateState": "updated", "system": "0" })),
     ]);
     stand_in.list_bell(vec![
         update_row("ntc_itself", "Codex updated to 0.60.0", codex, "updated"),
         update_row("ntc_out", "Claude Code 2.4.2 is available", claude, "available"),
-        update_row("ntc_by_hand", "Grok 1.1 is available", grok, "by hand"),
+        update_row("ntc_by_hand", "Antigravity 1.1 is available", antigravity, "by hand"),
     ]);
 }
 
@@ -967,7 +967,7 @@ fn update_in_the_bell_asks_the_notices_own_computer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut out = update_row("ntc_out", "Claude Code 2.4.2 is available", ("claude", "claude-code"), "available");
     (out["computer"], out["computerName"], out["detail"]) = (json!("key_devbox"), json!("devbox"), json!("devbox"));
-    let older = json!({ "id": "ntc_older", "at": 1.0, "computer": "key_devbox", "computerName": "devbox", "title": "Grok 1.1 is available", "detail": "devbox", "seen": false, "action": { "id": "open", "title": "Open" } });
+    let older = json!({ "id": "ntc_older", "at": 1.0, "computer": "key_devbox", "computerName": "devbox", "title": "Antigravity 1.1 is available", "detail": "devbox", "seen": false, "action": { "id": "open", "title": "Open" } });
     stand_in.list_bell(vec![out, older]);
     hear(&stand_in, &notifier, cx);
     notifier.update(cx, |notifier, cx| notifier.update_in_kuvo("ntc_out", cx));
@@ -1194,7 +1194,7 @@ fn the_bell_says_when_each_came_updates_all_at_once_and_clear_all_leaves_what_is
     };
     let rows = |claude: Option<&str>, codex: Option<&str>| vec![
         json!({ "id": "ntc_ask", "at": 5.0, "computer": "here", "session": "ses_1", "title": "Fixer asks", "detail": "Which one?", "atWords": "just now", "seen": true, "action": { "id": "open", "title": "Open" } }),
-        row("ntc_work", "Grok 1.1 is available", "grok-cli", "2m ago", Some("updating")),
+        row("ntc_work", "Antigravity 1.1 is available", "antigravity", "2m ago", Some("updating")),
         row("ntc_claude", "Claude Code 2.1.340 is available", "claude-code", "13m ago", claude),
         row("ntc_codex", "Codex 0.175.0 is available", "codex-cli", "3h ago", codex),
         row("ntc_done", "Amp updated to 1.2", "amp-cli", "16h ago", Some("updated")),
@@ -1250,8 +1250,8 @@ fn the_bell_says_when_each_came_updates_all_at_once_and_clear_all_leaves_what_is
 fn a_bell_row_is_two_lines_its_time_whole_beside_its_agents_mark(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.tell_notices(told_notices());
-    stand_in.list_bell(vec![json!({ "id": "ntc_grok", "at": 1.0, "computer": "here", "title": "Grok updated to 1.0.106", "atWords": "16h ago", "seen": true,
-        "detail": "Serhat MacBook Pro · It was 1.0.104, and before that 1.0.99, as the box says it at length", "service": "grok", "provider": "grok-cli",
+    stand_in.list_bell(vec![json!({ "id": "ntc_agy", "at": 1.0, "computer": "here", "title": "Antigravity updated to 1.0.106", "atWords": "16h ago", "seen": true,
+        "detail": "Serhat MacBook Pro · It was 1.0.104, and before that 1.0.99, as the box says it at length", "service": "antigravity", "provider": "antigravity",
         "progress": { "state": "updated", "title": "Updated" } })]);
     let (notifier, cx) = home_over(cx, stand_in.clone());
     cx.update(|window, _| window.activate_window());
@@ -1260,13 +1260,13 @@ fn a_bell_row_is_two_lines_its_time_whole_beside_its_agents_mark(cx: &mut TestAp
     notifier.update(cx, |notifier, cx| notifier.take_setup(told, keeper, cx));
     cx.run_until_parked();
     click(cx, "notifications");
-    let row = bounds(cx, "notice-ntc_grok").expect("its row");
+    let row = bounds(cx, "notice-ntc_agy").expect("its row");
     let two_lines = kuvo_ui::TypeSize::Small.line_height() + px(1.) + kuvo_ui::TypeSize::Caption.line_height();
     assert!(row.size.height <= two_lines + px(14.) + px(1.), "two lines and its padding, no more: {:?}", row.size.height);
-    let at = bounds(cx, "notice-ntc_grok-at").expect("when it came");
-    let done = bounds(cx, "notice-updated-ntc_grok").expect("its check");
+    let at = bounds(cx, "notice-ntc_agy-at").expect("when it came");
+    let done = bounds(cx, "notice-updated-ntc_agy").expect("its check");
     assert!(at.right() <= done.left() && at.top() >= row.top() + px(7.) + kuvo_ui::TypeSize::Small.line_height(), "on its second line, whole, before its check: {at:?}");
-    let mark = bounds(cx, "notice-ntc_grok-mark").expect("Grok's mark");
+    let mark = bounds(cx, "notice-ntc_agy-mark").expect("its mark");
     assert!((mark.size.height - kuvo_ui::notice::LISTED_GLYPH.pixels()).abs() <= px(1.) && (mark.center().y - row.center().y).abs() <= px(1.), "beside both lines: {mark:?} {row:?}");
 }
 

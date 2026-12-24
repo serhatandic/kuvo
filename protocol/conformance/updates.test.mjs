@@ -1749,7 +1749,7 @@ async function runsOn(record) {
 
 test("the returning bridge stays out of work placement during its Rust trial", { timeout: 60000 }, async t => {
   const binary = boxBinary();
-  // (Their conversations are the coding agents', on the scripted Grok.)
+  // (Their conversations are the coding agents', on the scripted Antigravity.)
   const { main, member, relay } = await pairedUpdateComputers(t, { agents: true });
   const { body, key } = box(t);
   const feed = createServer((_request, response) => response.writeHead(404).end());
@@ -5770,7 +5770,7 @@ async function menuBackground(file, sessions) {
 
 // (It starts 25 agents' turns one after another, over a second each: its time is for those.)
 test("the Helper menu counts local turns, asks and background work and follows changes", { timeout: 120000 }, async t => {
-  // (On the Rust box the conversations are the coding agents', on the scripted Grok: their turns
+  // (On the Rust box the conversations are the coding agents', on the scripted Antigravity: their turns
   // held, the ask one of its own.)
   const { computer } = await bench(t, { agents: true });
   const here = await computer("Helper menu facts");
@@ -5830,8 +5830,8 @@ test("the Helper menu counts local turns, asks and background work and follows c
   assert.equal(initial.computers[0].waiting, 1);
   assert.deepEqual(initial.computers[0].sessions, initial.sessions);
   assert.deepEqual(initial.computers[0].asking, initial.asking);
-  // (The scripted Grok's account has its plan's rings.)
-  assert.deepEqual(initial.rings.filter(ring => ring.service !== "grok"), []);
+  // (The scripted Antigravity's account has its plan's rings.)
+  assert.deepEqual(initial.rings.filter(ring => ring.service !== "antigravity"), []);
   assert.equal((await request(resident, "POST", "kuvo/box/at-work", {})).status, 405);
   const background = path.join(here.home, "run/work/background.json");
   const task = id => ({ tasks: [{ id, since: Date.now() }] });
@@ -5865,7 +5865,7 @@ test("the Helper menu counts local turns, asks and background work and follows c
 });
 
 test("the Helper menu uses authenticated peer facts, and omits unknown and away counts", { timeout: 45000 }, async t => {
-  // (On the Rust box the conversations are the coding agents', on the scripted Grok.)
+  // (On the Rust box the conversations are the coding agents', on the scripted Antigravity.)
   const { computer, relay } = await bench(t, { agents: true, presenceEvents: true });
   const here = await computer("Helper peer facts");
   const { main, member, spare } = seedPeerSetup(here.home, relay.url, 1, 3);
@@ -5915,7 +5915,7 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
   const announced = await peer.receiveComputer(facts => facts.working === 1 && facts.waiting === 0);
   assert.equal(announced.atWork[0].id, local.id);
   assert.equal(announced.atWork[0].title, "Local work");
-  assert.equal(announced.atWork[0].agent, "Grok");
+  assert.equal(announced.atWork[0].agent, "Antigravity");
   assert.ok(Number.isFinite(announced.atWork[0].since));
   assert.deepEqual(announced.asking, []);
   peer.leave();
@@ -6016,7 +6016,7 @@ test("the Helper menu applies only to an own-home Mac", async t => {
 
 
 test("the Helper menu counts a known session's background work, without calling the session at work", { timeout: 45000 }, async t => {
-  // (On the Rust box the conversation is a coding agent's, on the scripted Grok.)
+  // (On the Rust box the conversation is a coding agent's, on the scripted Antigravity.)
   const { computer } = await bench(t, { agents: true });
   const here = await computer("Helper retained background");
   const bot = "bot_background", folder = path.join(here.home, "bots", bot);

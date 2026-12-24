@@ -2,7 +2,7 @@
 // asks": proposals; "Bots": agents' tools): a new bot and a deletion wait for their answer on a
 // card, whatever the conversation's approval; a change is done at once, with an Undo.
 // Real: the boxes, their tool program and the mail between two of them. Stand-ins: the agent (a
-// scripted Grok, on full access) and the relay.
+// scripted Antigravity, on full access) and the relay.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -140,7 +140,7 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   const told = by(card.proposal.changes, "wake:0");
   assert.deepEqual([told?.title, told?.now], ["Told each time", "Look at the board"], "what it's told each time, before the person says yes");
   assert.deepEqual([by(card.proposal.changes, "personality").now, by(card.proposal.changes, "personality").more], ["Personality: Pragmatist", true]);
-  assert.match(by(card.proposal.changes, "model").now, /^Uses your Grok account with /);
+  assert.match(by(card.proposal.changes, "model").now, /^Uses your Antigravity account with /);
   assert.equal(card.proposal.edit, undefined, "its texts are changed where they're read");
 
   // Nothing an agent has makes it: its tools, the routes, or the card's own answer. (`answer_ask`
@@ -157,7 +157,7 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   }
   assert.equal((await d.card(CHILD)).id, childs.id, "it still waits for the person");
   assert.deepEqual(d.bots(), []);
-  const model = { providerID: "grok-cli", id: (await d.call("GET", "kuvo/models/offered", undefined, app)).json.models[0].id };
+  const model = { providerID: "antigravity", id: (await d.call("GET", "kuvo/models/offered", undefined, app)).json.models[0].id };
   await d.agent(propose({ wakes, personality: "pragmatist", answer: "once", create: true, do: "make" }));
   card = await d.card();
   const yes = { answer: "once", version: card.proposal.version };
@@ -351,7 +351,7 @@ test("a created bot says how its first work goes, and keeps the start of its fir
   await d.restart();
   assert.equal((await first()).result, done.result);
   // One made in New Bot has no card to say it on.
-  const model = { providerID: "grok-cli", id: (await d.call("GET", "kuvo/models/offered", undefined, app)).json.models[0].id };
+  const model = { providerID: "antigravity", id: (await d.call("GET", "kuvo/models/offered", undefined, app)).json.models[0].id };
   const own = await d.call("POST", "kuvo/bots", { name: "Mine", model, job: "Wait." }, app, 30000);
   assert.ok(own.status < 300, own.text);
   assert.equal((await d.bot(own.json.bot.id)).first, undefined);

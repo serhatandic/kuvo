@@ -62,7 +62,7 @@ struct Tree {
 }
 
 impl Tree {
-    fn view(&self, rows: &[WorktreeConversation]) -> Value {
+    fn view(&self, rows: &Conversations) -> Value {
         let here = self.among(rows);
         let mut view = json!({"path":self.root,"folder":self.folder(),"project":self.project,"projectName":self.project.file_name().unwrap_or_default().to_string_lossy(),
                 "branch":self.branch,"sessions":here.len(),"archived":here.iter().filter(|row| row.archived).count(),"working":here.iter().any(|row| row.running)});
@@ -86,13 +86,56 @@ impl Tree {
         self.folder.as_deref().unwrap_or(&self.root)
     }
     /// Those of `rows` that are in it, whatever name of its folder they know.
-    fn among<'a>(&self, rows: &'a [WorktreeConversation]) -> Vec<&'a WorktreeConversation> {
-        let place = Place::of(&self.root);
-        rows.iter().filter(|row| place.holds(&row.place) || row.folder.starts_with(&self.root)).collect()
+    fn among<'a>(&self, rows: &'a Conversations) -> Vec<&'a WorktreeConversation> {
+        rows.within(&self.root)
     }
-    fn has_session(&self, rows: &[WorktreeConversation]) -> bool {
+    fn has_session(&self, rows: &Conversations) -> bool {
         self.among(rows).iter().any(|row| row.independent)
     }
+}
+
+/// This computer's conversations as last read, in the order of the folders they work in: those in
+/// a worktree are looked up. Each worktree compared with every conversation took a sweep seconds
+/// with thousands of both, and what it puts away stayed on the lists meanwhile.
+struct Conversations {
+    rows: Vec<WorktreeConversation>,
+    by_place: Vec<usize>,
+    by_folder: Vec<usize>,
+}
+
+impl Conversations {
+    fn new(rows: Vec<WorktreeConversation>) -> Self {
+        let mut by_place: Vec<_> = (0..rows.len()).collect();
+        let mut by_folder = by_place.clone();
+        by_place.sort_by(|one, other| rows[*one].place.cmp(&rows[*other].place));
+        by_folder.sort_by(|one, other| rows[*one].folder.cmp(&rows[*other].folder));
+        Self { rows, by_place, by_folder }
+    }
+
+    /// Those in the folder at `root`, whatever name of it they know, in the order they were read.
+    fn within(&self, root: &Path) -> Vec<&WorktreeConversation> {
+        let place = Place::of(root);
+        // (Paths are ordered by their parts: what's in a folder comes right after it.)
+        let from = self.by_place.partition_point(|row| self.at(*row).place < place);
+        let mut here: Vec<_> = self.by_place[from..].iter().copied().take_while(|row| place.holds(&self.at(*row).place)).collect();
+        let from = self.by_folder.partition_point(|row| self.at(*row).folder < root);
+        here.extend(self.by_folder[from..].iter().take_while(|row| self.at(**row).folder.starts_with(root)));
+        here.sort_unstable();
+        here.dedup();
+        here.into_iter().map(|row| &self.rows[row]).collect()
+    }
+
+    fn at(&self, row: usize) -> &WorktreeConversation {
+        #[cfg(test)]
+        LOOKED_AT.with(|looked| looked.set(looked.get() + 1));
+        &self.rows[row]
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many conversations were compared with a worktree on this thread.
+    static LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -618,15 +661,19 @@ impl Owner {
 }
 
 impl Owner {
+    /// The conversations that can be in a worktree here, as `Engine::worktree_sessions` reads them.
+    async fn conversations(&self) -> std::io::Result<Conversations> {
+        self.engine.worktree_sessions().await.map(Conversations::new)
+    }
+
     /// The worktrees (`raw`: only as recorded), each with what's in it, and its size where `sized`.
     async fn list(&self, raw: bool, sized: bool) -> Result<Value, Refusal> {
         let records = read(&self.home)?;
         let rows = if raw || records.worktrees.is_empty() {
-            Vec::new()
+            Conversations::new(Vec::new())
         } else {
             // An unread conversation inventory is not evidence that these checkouts are unused.
-            self.engine
-                .worktree_sessions()
+            self.conversations()
                 .await
                 .map_err(|error| inventory_unknown(&records.worktrees[0], error))?
         };
@@ -768,12 +815,14 @@ impl Owner {
         }
         // (One session that can't be read keeps no other from its name.)
         let Ok(rows) = self.engine.sessions_read().await else { return Ok(()) };
+        let rows = Conversations::new(rows);
         for tree in &records.worktrees {
             if tree.made.as_deref() != Some(tree.branch.as_str()) {
                 continue;
             }
             let place = Place::of(tree.folder());
             let Some(title) = rows
+                .rows
                 .iter()
                 .filter(|row| row.independent && row.place == place)
                 .map(|row| slug(&row.title))
@@ -844,7 +893,7 @@ impl Owner {
         due.borrow_and_update();
         self.name_due(&records).await?;
         // (Where one session can't be read, any worktree may be its: all stay.)
-        let Ok(rows) = self.engine.worktree_sessions().await else {
+        let Ok(rows) = self.conversations().await else {
             return Ok(());
         };
         self.adopt(&records, &rows).await;
@@ -873,7 +922,7 @@ impl Owner {
             })
             .await?;
         }
-        let goes = |tree: &Tree, rows: &[WorktreeConversation]| {
+        let goes = |tree: &Tree, rows: &Conversations| {
             let here = tree.among(rows);
             (tree.used == Some(true) || (tree.used == Some(false) && !here.iter().any(|row| row.independent)))
                 && !here.iter().any(|row| row.running || row.independent && !row.archived)
@@ -899,7 +948,7 @@ impl Owner {
 
     /// What was kept of those no session goes on in goes: at once where the person agreed to just
     /// that, otherwise after a week.
-    async fn forget_alone(&self, records: &Records, rows: &[WorktreeConversation]) -> Result<(), Refusal> {
+    async fn forget_alone(&self, records: &Records, rows: &Conversations) -> Result<(), Refusal> {
         let now = kuvo_store::now_ms_u64();
         let mut over = Vec::new();
         let (mut alone, mut in_use) = (Vec::new(), Vec::new());
@@ -930,7 +979,7 @@ impl Owner {
         if over.is_empty() {
             return Ok(());
         }
-        let Ok(rows) = self.engine.worktree_sessions().await else { return Ok(()) };
+        let Ok(rows) = self.conversations().await else { return Ok(()) };
         let kept = read(&self.home)?.restorable;
         let still = |saved: &Saved| kept.iter().any(|now| now.tree.root == saved.tree.root && now.id == saved.id && now.snapshot == saved.snapshot);
         let over: Vec<_> = over.into_iter().filter(|(saved, _)| still(saved) && !saved.tree.has_session(&rows)).collect();
@@ -957,7 +1006,7 @@ impl Owner {
     }
 
     /// Marks those from before there were marks, while a session still says they're Kuvo's.
-    async fn adopt(&self, records: &Records, rows: &[WorktreeConversation]) {
+    async fn adopt(&self, records: &Records, rows: &Conversations) {
         for tree in records.worktrees.iter().filter(|tree| tree.mark.is_none()) {
             if self.old_ones_are_kuvos(tree, tree.has_session(rows))
                 && let Some(gitdir) = super::put_away::gitdir_of(super::put_away::Git { low: true }, &tree.project, &tree.root).await
@@ -1205,6 +1254,79 @@ mod sweep_tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Ok(Vec::new()) })
         }
+    }
+
+    /// The lookup finds just those that comparing every conversation finds, in the same order: also
+    /// beside folders whose names begin alike, and for one that knows the folder by another name.
+    #[test]
+    fn a_folders_conversations_are_those_in_it_whatever_is_named_like_it() {
+        let names = ["a", "a/b/c", "a-b", "a.b", "ab", "a/b", "a b", "a/b-c", "A0", "a/b"];
+        let row = |(n, folder): (usize, String)| WorktreeConversation {
+            session: format!("ses_{n}"),
+            title: String::new(),
+            independent: true,
+            place: Place::of(Path::new(folder.trim_start_matches("/named"))),
+            folder: folder.into(),
+            archived: false,
+            running: false,
+            used: None,
+        };
+        let folders = names.iter().flat_map(|name| [format!("/nowhere/{name}"), format!("/named/nowhere/{name}")]);
+        let rows = Conversations::new(folders.enumerate().map(row).collect());
+        for root in names.iter().flat_map(|name| [format!("/nowhere/{name}"), format!("/named/nowhere/{name}")]).chain(["/nowhere".into(), "/no".into()]) {
+            let (root, place) = (Path::new(&root), Place::of(Path::new(&root)));
+            let compared: Vec<_> = rows.rows.iter().filter(|row| place.holds(&row.place) || row.folder.starts_with(root)).collect();
+            assert_eq!(rows.within(root), compared, "{}", root.display());
+        }
+    }
+
+    /// Many conversations, two of them in each of many worktrees.
+    struct Many(std::path::PathBuf);
+
+    impl AgentSessionSource for Many {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async {
+                Ok((0..600)
+                    .map(|n| {
+                        let folder = self.0.join(if n < 400 { format!("t{}/app", n / 2) } else { format!("chat{n}") });
+                        let header = json!({"id": format!("ses_{n}"), "location": {"directory": folder}, "time": {"created": 1}});
+                        kuvo_engine::AgentSessionRow { header: header.as_object().unwrap().clone(), running: false }
+                    })
+                    .collect())
+            })
+        }
+    }
+
+    /// With thousands of conversations and worktrees, comparing each with each took a sweep
+    /// seconds, and a worktree put away stayed on the lists that long.
+    #[tokio::test]
+    async fn a_sweep_looks_up_each_worktrees_conversations_among_many() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_agent_sessions(Arc::new(Many(home.path().to_owned())));
+        let owner = Owner::new(engine, home.path().to_owned());
+        let saved = change(home.path(), |records| {
+            records.worktrees = (0..200)
+                .map(|n| serde_json::from_value(json!({"project": home.path(), "root": home.path().join(format!("t{n}")), "branch": "b", "used": true})).unwrap())
+                .collect();
+        })
+        .await;
+        assert!(saved.is_ok(), "records kept");
+        let Ok(rows) = owner.conversations().await else { panic!("conversations read") };
+        let Ok(records) = read(home.path()) else { panic!("records read") };
+        for (n, tree) in records.worktrees.iter().enumerate() {
+            let here: Vec<_> = tree.among(&rows).iter().map(|row| row.session.clone()).collect();
+            assert_eq!(here, [format!("ses_{}", n * 2), format!("ses_{}", n * 2 + 1)]);
+        }
+
+        let before = LOOKED_AT.get();
+        let (_due, mut sweeps) = tokio::sync::watch::channel(());
+        assert!(owner.sweep(&mut sweeps).await.is_ok(), "swept");
+        let looked = LOOKED_AT.get() - before;
+        // (Compared each with each, one pass over them is 120000.)
+        assert!(looked < 60_000, "{looked} conversations looked at for 200 worktrees");
+        assert!(read(home.path()).is_ok_and(|records| records.worktrees.len() == 200), "all stay");
     }
 
     #[tokio::test]

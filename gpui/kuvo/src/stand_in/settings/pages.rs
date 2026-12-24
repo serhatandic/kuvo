@@ -317,7 +317,7 @@ impl Settings {
     /// As a box describes it (`kuvo_protocol::settings_pages::new_sessions`), for the coding agents
     /// that run here, without the model for new sessions' own levels.
     fn new_sessions_page(&self) -> Value {
-        let agents: Vec<(String, String)> = [("opencode", "OpenCode"), ("claude-code", "Claude Code"), ("codex-cli", "Codex"), ("cursor", "Cursor"), ("grok-cli", "Grok"), ("antigravity", "Antigravity")]
+        let agents: Vec<(String, String)> = [("opencode", "OpenCode"), ("claude-code", "Claude Code"), ("codex-cli", "Codex"), ("cursor", "Grok Build"), ("antigravity", "Antigravity")]
             .map(|(id, name)| (id.to_owned(), name.to_owned()))
             .to_vec();
         fn chosen(picked: &str) -> Option<&str> {

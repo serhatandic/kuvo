@@ -48,7 +48,7 @@ fn title<'a>(service: &'a str, agent: Option<&'a str>) -> &'a str {
         (Some("claude"), _) => "Claude Code",
         (Some("codex"), _) => "Codex",
         (Some("grok"), _) => "Grok",
-        (Some("cursor"), _) => "Cursor",
+        (Some("cursor"), _) => "Grok Build",
         (Some("antigravity"), _) => "Antigravity",
         (Some(unknown), _) => unknown,
         (None, "codex") => "ChatGPT",

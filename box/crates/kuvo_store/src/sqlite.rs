@@ -4,7 +4,6 @@ use crate::format;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::{
-    fs::File,
     io,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
@@ -43,7 +42,7 @@ pub fn open_index(path: &Path, busy: Duration) -> Result<Connection, Error> {
 /// A separate lock file stays stable across a move away and back, and is never carried.
 pub struct AgentIndex {
     connection: Connection,
-    _lease: File,
+    _lease: crate::locks::FileLock,
 }
 impl Deref for AgentIndex {
     type Target = Connection;

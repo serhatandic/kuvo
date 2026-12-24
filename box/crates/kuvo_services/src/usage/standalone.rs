@@ -2,8 +2,7 @@
 //! from this usage service. Each source is the account Kuvo owns, never a
 //! browser or another desktop application's sign-in.
 use super::{
-    engine_readers::{claims, date, fingerprint, grok, number, title, window},
-    grok_native,
+    engine_readers::{claims, date, fingerprint, number, title, window},
     limits::{Account, Provider, Service, now},
     plan_facts::{
         Amount, Balance, Extra, Facts, Problem, ProblemKind, ProblemReason, Unit, free_plan,
@@ -83,9 +82,7 @@ fn sign_mark(secret: &str) -> String {
 
 #[derive(Clone)]
 pub struct Readers {
-    /// Kuvo's folder.
-    kuvo: PathBuf,
-    /// The agents' folder in it.
+    /// The agents' folder in Kuvo's.
     root: PathBuf,
     personal: PathBuf,
     accounts: Accounts,
@@ -133,11 +130,6 @@ struct CursorKey {
 }
 #[derive(Clone)]
 enum Credential {
-    Grok {
-        home: PathBuf,
-        api_key: bool,
-        key: String,
-    },
     Cursor {
         key: String,
         expires_at: Option<u64>,
@@ -261,7 +253,6 @@ impl Readers {
             .build()
             .ok()?;
         Some(Self {
-            kuvo: home.to_owned(),
             root: home.join("agents"),
             personal: personal.to_owned(),
             accounts: Accounts::for_home(&store),
@@ -350,39 +341,6 @@ impl Readers {
         let managed = self.accounts.home(&record);
         let provider = record.provider().to_string();
         let (service, sign_in, who, login, credential) = match record.kind {
-            AgentKind::Grok => {
-                use kuvo_agents::acp::{GrokSecret, grok_installed, grok_secret};
-                // Exactly the credential and installed check Accounts uses. The
-                // transcript index does not participate in sign-in admission.
-                let Some(secret) = grok_secret(managed.as_deref()) else {
-                    return Ok(None);
-                };
-                if !grok_installed() {
-                    return Ok(None);
-                }
-                let mark = secret.credential();
-                let (who, login, api_key, key) = match secret {
-                    GrokSecret::ApiKey(key) => (None, None, true, key),
-                    GrokSecret::SignedIn { key, id_token } => (
-                        jwt_subject(&key)
-                            .or_else(|| id_token.as_deref().and_then(jwt_subject))
-                            .map(|id| identity("xai", &id)),
-                        claims(id_token.as_deref())
-                            .or_else(|| claims(Some(&key)))
-                            .and_then(|v| str_at(&v["email"]).map(str::to_owned)),
-                        false,
-                        key,
-                    ),
-                };
-                let home = grok_native::folder(managed, &self.env, &self.personal);
-                (
-                    Provider::Grok,
-                    mark,
-                    who,
-                    login,
-                    Credential::Grok { home, api_key, key },
-                )
-            }
             AgentKind::Cursor if !self.isolated || self.fixture.is_some() => {
                 let own = managed.is_none();
                 let folder = managed.unwrap_or_else(|| self.root.join("cursor"));
@@ -553,7 +511,6 @@ impl Readers {
                         for record in records {
                             let managed=readers.accounts.home(&record);
                             match record.kind {
-                                AgentKind::Grok=>{wanted.insert(grok_native::folder(managed,&readers.env,&readers.personal).join("auth.json"));},
                                 AgentKind::Cursor if !readers.isolated||readers.fixture.is_some()=>{wanted.insert(managed.unwrap_or_else(||readers.root.join("cursor")).join("auth.json"));},
                                 AgentKind::Antigravity if with_google=>{
                                     let folder=managed.unwrap_or_else(||readers.root.join("antigravity")).join("profile/antigravity-acp");
@@ -623,37 +580,11 @@ impl Readers {
                 }
                 let mut failed = false;
                 let result = match &source.credential {
-                    Credential::Grok { key, api_key, .. } if !explicit => {
-                        self.grok_direct(key, *api_key, at).await
-                    }
-                    Credential::Grok { home, api_key, .. } => {
-                        // Unlike the conversation-driven Codex reader, Grok's plan is
-                        // read here even before a first window exists. A paid plan can
-                        // appear on the same sign-in after an ended or free reading.
-                        // The shared demand schedule above already limits these reads.
-                        match grok_native::read(self.kuvo.clone(), home.clone(), self.isolated, *api_key).await {
-                            Ok(grok_native::Answer::Billing(body)) => grok(&body, at),
-                            Ok(grok_native::Answer::Expired) => Err(problem(
-                                ProblemKind::Expired,
-                                "Grok isn't signed in here now. Sign in again.",
-                            )),
-                            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
-                                Err(Problem::failed(
-                                    ProblemReason::Timeout,
-                                    "Grok took too long to answer about its plan. Try again.",
-                                ))
-                            }
-                            _ => Err(Problem::failed(
-                                ProblemReason::RequestRefused,
-                                "Grok didn't answer about its plan. Try again.",
-                            )),
-                        }
-                    }
                     Credential::Cursor { key, expires_at } => {
                         if expires_at.is_some_and(|end| end <= at) {
                             Err(problem(
                                 ProblemKind::Expired,
-                                "Cursor's sign-in expired. Sign in again.",
+                                "Grok Build's sign-in expired. Sign in again.",
                             ))
                         } else {
                             self.cursor_read(&source.account, key, at, explicit).await
@@ -808,56 +739,6 @@ impl Readers {
         });
         let results = futures_util::future::join_all(reads).await;
         failed || results.into_iter().any(|failed| failed)
-    }
-    /// The same maker billing endpoint used by OpenCode's Grok plan reader.
-    /// Passive checks never launch the CLI to renew an expired token.
-    async fn grok_direct(&self, key: &str, api_key: bool, at: u64) -> Result<Plan, Problem> {
-        if self.isolated && self.fixture.is_none() {
-            return Err(Problem::failed(ProblemReason::NoSource, "No fixture billing endpoint."));
-        }
-        if !api_key
-            && claims(Some(key))
-                .and_then(|claims| number(&claims["exp"]))
-                .is_some_and(|expiry| expiry * 1000.0 <= at as f64)
-        {
-            return Err(problem(
-                ProblemKind::Expired,
-                "Grok's sign-in expired. Sign in again.",
-            ));
-        }
-        let (status, body, retry) = self
-            .send(
-                self.client
-                    .get(self.endpoint(
-                        "grok",
-                        "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
-                    ))
-                    .bearer_auth(key)
-                    .header("X-XAI-Token-Auth", "xai-grok-cli"),
-                "Grok",
-                at,
-            )
-            .await?;
-        match status {
-            200..=299 => grok(&body, at),
-            401 | 403 if !api_key => Err(problem(
-                ProblemKind::Expired,
-                "Grok's sign-in expired. Sign in again.",
-            )),
-            412 if body["error"].as_str().is_some_and(|text| text.to_ascii_lowercase().contains("no personal team")) => Ok((
-                vec![],
-                Facts { no_allowance: Some(true), ..Default::default() },
-                None,
-            )),
-            429 => Err(Problem {
-                until: retry,
-                ..problem(
-                    ProblemKind::RateLimited,
-                    "Grok is turning reads away for now.",
-                )
-            }),
-            _ => Err(Problem::refused("Grok", status)),
-        }
     }
     fn endpoint(&self, fixture: &str, official: &str) -> String {
         self.fixture

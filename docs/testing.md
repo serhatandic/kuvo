@@ -101,7 +101,7 @@ cases that need several coincidences.
 
 ## 9. Every agent
 
-When behaviour differs per agent (Claude Code, Codex, Antigravity, Grok, Cursor, OpenCode), cover
+When behaviour differs per agent (Claude Code, Codex, Antigravity, Grok Build, OpenCode), cover
 each kind, or say in the test file which can't apply and why. The same for Mac box versus Linux
 machine (route scenarios: `"only": "mac"` with a `"why"`).
 
@@ -173,7 +173,7 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_BRIDGE=/path/to/stored/b
 
 Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KUVO_CONFORMANCE_AREA=holder`; see [fixture generation and reproduction](../protocol/conformance/compat/README.md).
 
-For a release switch, run the live-turn continuity scenarios for all six coding agents (`protocol/conformance/agents-*.test.mjs`) with the previous released executable (`KUVO_CONFORMANCE_PREVIOUS_BOX_BIN`) and the candidate (`KUVO_BOX_BIN`), both copied to scratch folders: two installs of the same executable can't show backward compatibility of holder records.
+For a release switch, run the live-turn continuity scenarios for all five coding agents (`protocol/conformance/agents-*.test.mjs`) with the previous released executable (`KUVO_CONFORMANCE_PREVIOUS_BOX_BIN`) and the candidate (`KUVO_BOX_BIN`), both copied to scratch folders: two installs of the same executable can't show backward compatibility of holder records.
 
 Before a release, run `updates.test.mjs` and `compat-repair.test.mjs` through `scripts/heavy.sh box node --test --test-concurrency=1` with the released programs copied to scratch folders (never run from where a release is staged). The cases that need one skip or fail naming the variable they need (`KUVO_CONFORMANCE_BRIDGE`, `…_PREVIOUS_BOX_BIN`, `…_KEEPER_BIN`, `…_OPENCODE`, `…_BETA56_BOX_BIN`, `…_BUN`). Run them on a quiet Mac.
 

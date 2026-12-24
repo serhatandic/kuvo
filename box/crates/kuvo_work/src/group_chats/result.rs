@@ -189,7 +189,8 @@ pub(super) fn finish(group_chat: &mut GroupChat, f: Finish, host: &dyn Host) -> 
 
 fn record(group_chat: &mut GroupChat, r: GroupChatResult, tasks: Vec<Task>) {
     group_chat.requests.clear();
-    group_chat.reserved.clear();
+    group_chat.go_without(|_| true);
+    group_chat.alone = 0;
     group_chat.scopes.clear();
     group_chat.leader_due = false;
     for point in &mut group_chat.agenda {
@@ -222,6 +223,7 @@ fn record(group_chat: &mut GroupChat, r: GroupChatResult, tasks: Vec<Task>) {
         tasks,
         answers: vec![],
         aside: false,
+        allowed: vec![],
     });
     let leader = group_chat.leader_id();
     group_chat.settle_down(RestReason::Result, Some(leader));

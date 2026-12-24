@@ -30,7 +30,7 @@ const account = async (listener) => {
 
 /** A resident of its own for one case. */
 async function withAgy(options, check, prepare = () => {}) {
-  const acp = await scriptedAcp({ names: ["agy"], grok: false, ...options });
+  const acp = await scriptedAcp({ ...options });
   try {
     prepare(acp);
     await acp.start();
@@ -237,7 +237,7 @@ describe("Antigravity's turns", () => {
   let acp;
   const pool = { plain: [], ask: [] };
   before(async () => {
-    acp = await scriptedAcp({ names: ["agy"], grok: false });
+    acp = await scriptedAcp();
     for (const [kind, permissions] of [["plain"], ["ask", askFirst]]) {
       for (let index = 1; index <= 7; index++) {
         const id = `ses_agy_${kind}_${index}`;

@@ -970,7 +970,7 @@ fn json_rpc_runs_through_a_real_holder() {
                         cwd: Some(home.clone()),
                         env: environment(&home),
                         kind: HoldKind::JsonRpc,
-                        meta: json!({"kind":"grok","provider":"grok-cli","turns":{}})
+                        meta: json!({"kind":"antigravity","provider":"antigravity","turns":{}})
                             .as_object()
                             .unwrap()
                             .clone(),

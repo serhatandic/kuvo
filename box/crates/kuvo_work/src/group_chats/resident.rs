@@ -68,11 +68,13 @@ impl Native {
 
 // Async permission reads finish before entering the synchronous reducer.
 // Scope the facts to this exact proposal and discard them after submission.
-// They are never sufficient to authorize a dispatch.
+// Only what the actor saves with the result covers a dispatch.
 pub(super) struct Verified {
     group_chat: GroupChatRef,
     mode: Start,
     parts: Vec<Assignment>,
+    /// What gave the go-ahead for each part, where the work starts by itself.
+    sources: Vec<WorkSource>,
 }
 pub(super) struct Guard(Arc<Native>, Arc<Verified>);
 impl Drop for Guard {
@@ -100,7 +102,7 @@ impl Host for Native {
         })
     }
     fn allows(&self, group_chat: &GroupChat, task: &Task, mode: Start) -> bool {
-        if self.owner(group_chat, &task.assignment).is_err() {
+        if self.place(group_chat, &task.assignment.member).is_err() {
             return false;
         }
         task.status == TaskStatus::Pending
@@ -111,6 +113,15 @@ impl Host for Native {
                         && r.result.assignments == v.parts
                 })
             })
+    }
+    fn sources(&self, group_chat: &GroupChat, result: &GroupChatResult) -> Vec<WorkSource> {
+        self.proposals
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|v| v.mode == Start::Automatic && v.group_chat == group_chat.group_chat && v.parts == result.assignments)
+            .map(|v| v.sources.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -134,20 +145,35 @@ impl Native {
         .then_some(member.admission.conversation.as_deref())?
     }
 
-    fn owner(&self, group_chat: &GroupChat, a: &Assignment) -> Reply<String> {
-        let member = group_chat.member(&a.member).ok_or(GroupChatError::Missing)?;
-        let owner = view::owner(&self.reader, &a.member)?;
-        if member.admission.status != Admission::Joined
-            || member.admission.computer.as_ref() != Some(&owner)
-            || member.unavailable.is_some()
-        {
-            return Err(GroupChatError::Conflict);
-        }
-        Ok(owner)
+    /// The computer a member is on now, and its conversation there. It can have moved since its
+    /// last turn. While nobody can say, that's no answer: `Unavailable`.
+    fn place(&self, group_chat: &GroupChat, id: &MemberId) -> Reply<(String, String)> {
+        let member = group_chat
+            .member(id)
+            .filter(|m| m.admission.status == Admission::Joined)
+            .ok_or(GroupChatError::Missing)?;
+        let owner = view::owner(&self.reader, id)?;
+        let spec = match id {
+            MemberId::Bot(id) => MemberSpec::Bot(id.clone()),
+            MemberId::Session(id) => MemberSpec::Session(id.clone()),
+        };
+        let now = self.member(&group_chat.group_chat, &spec, &member.admission.operation).ok();
+        let there = |a: &AdmissionReceipt| a.conversation.clone().filter(|_| a.computer.as_ref() == Some(&owner));
+        let conversation = now.and_then(|now| there(&now.admission)).or_else(|| there(&member.admission));
+        conversation
+            .map(|conversation| (owner, conversation))
+            .ok_or_else(|| GroupChatError::Unavailable("Checking where this conversation is…".into()))
     }
 
     async fn recipient(&self, leader: &str, a: &Assignment, conversation: &str) -> Reply<()> {
-        if self.work.group_chat_conversation(&a.member).await? != conversation {
+        let here = match self.work.group_chat_conversation(&a.member).await {
+            Err(error) => {
+                let ended = self.work.group_chat_ended(&a.member).await;
+                return Err(ended.map_or(error, |why| GroupChatError::Refused(why.into())));
+            }
+            Ok(here) => here,
+        };
+        if here != conversation {
             return Err(GroupChatError::Conflict);
         }
         if let MemberId::Bot(bot) = &a.member
@@ -204,11 +230,19 @@ impl Native {
     }
 }
 
+fn answer(reply: Option<MailKind>) -> Reply<()> {
+    match reply {
+        Some(MailKind::Ack { .. }) => Ok(()),
+        Some(MailKind::Refused { reason, .. }) => Err(GroupChatError::Refused(reason)),
+        _ => Err(GroupChatError::Unavailable("Waiting for the recipient’s computer.".into())),
+    }
+}
+
 fn task_prompt(part: &GroupChatAssignment) -> Reply<String> {
     Ok(format!("msg_{}", &digest(&("group_chat-task", part))?[..36]))
 }
 
-fn part(group_chat: &GroupChat, task: &Task) -> Reply<GroupChatAssignment> {
+fn part(group_chat: &GroupChat, task: &Task, conversation: String) -> Reply<GroupChatAssignment> {
     let (recorded, _) = group_chat.task(&task.id).ok_or(GroupChatError::Missing)?;
     Ok(GroupChatAssignment {
         group_chat: group_chat.group_chat.clone(),
@@ -216,10 +250,7 @@ fn part(group_chat: &GroupChat, task: &Task) -> Reply<GroupChatAssignment> {
         result: recorded.result.id.clone(),
         assignment: task.assignment.clone(),
         task: task.id.clone(),
-        conversation: group_chat
-            .member(&task.assignment.member)
-            .and_then(|m| m.admission.conversation.clone())
-            .ok_or(GroupChatError::Missing)?,
+        conversation,
     })
 }
 
@@ -236,6 +267,7 @@ impl GroupChats {
         let Some(native) = &self.0.native else {
             return Ok(None);
         };
+        let mut sources = vec![];
         let (mode, parts) = match command {
             Command::Tool(ToolCall {
                 tool: GroupChatTool::GroupChatFinish(f),
@@ -247,14 +279,10 @@ impl GroupChats {
                     return Ok(None);
                 }
                 for a in &f.assignments {
-                    if native
-                        .work
-                        .group_chat_work_source(&group_chat.leader, a)
-                        .await
-                        .is_none()
-                    {
+                    let Some(source) = native.work.group_chat_work_source(&group_chat.leader, a).await else {
                         return Ok(None);
-                    }
+                    };
+                    sources.push(source);
                 }
                 (Start::Automatic, f.assignments.clone())
             }
@@ -271,7 +299,7 @@ impl GroupChats {
                     return Ok(None);
                 }
                 for t in &recorded.tasks {
-                    self.verify_task(&group_chat, t, Start::User, &c.operation)
+                    self.verify_task(&group_chat, t, &c.operation)
                         .await?;
                 }
                 (
@@ -285,56 +313,90 @@ impl GroupChats {
             group_chat: key.clone(),
             mode,
             parts,
+            sources,
         });
         native.proposals.lock().unwrap().push(verified.clone());
         Ok(Some(Guard(native.clone(), verified)))
     }
 
-    async fn verify_task(&self, group_chat: &GroupChat, t: &Task, mode: Start, attempt: &str) -> Reply<()> {
+    async fn verify_task(&self, group_chat: &GroupChat, t: &Task, attempt: &str) -> Reply<()> {
         let native = self.native()?;
-        let owner = native.owner(group_chat, &t.assignment)?;
-        let leader = &group_chat.task(&t.id).ok_or(GroupChatError::Missing)?.0.leader;
-        // Recheck each part, even after a previous dependency took hours.
-        // The person’s own answer is the user's separate authorization.
-        let source = native
-            .work
-            .group_chat_work_source(leader, &t.assignment)
-            .await;
-        if mode == Start::Automatic && (owner != self.here() || source.is_none()) {
-            return Err(GroupChatError::Refused(
-                "This assignment needs your go-ahead.".into(),
-            ));
-        }
-        let part = part(group_chat, t)?;
+        let (owner, conversation) = native.place(group_chat, &t.assignment.member)?;
+        self.authorized(group_chat, t).await?;
+        let part = part(group_chat, t, conversation)?;
         if owner == self.here() {
-            native
-                .recipient(leader, &t.assignment, &part.conversation)
-                .await
-        } else {
-            let id = digest(&("check", &part, attempt))?;
-            self.task_request(owner, id, MailKind::CheckTask { part })
-                .await
+            return native.recipient(&part.leader, &t.assignment, &part.conversation).await;
         }
+        self.tell_result(group_chat, &part, &owner)?;
+        let id = self.deferred_id(&owner, digest(&("check", &part, attempt))?);
+        self.enqueue(owner.clone(), id.clone(), MailKind::CheckTask { part })?;
+        answer(self.response(&owner, &id, Duration::from_secs(15)).await?)
     }
 
-    async fn task_request(&self, peer: String, id: String, body: MailKind) -> Reply<()> {
-        let id = self.deferred_id(&peer, id);
-        let starting = matches!(body, MailKind::StartTask { .. });
-        self.enqueue(peer.clone(), id.clone(), body)?;
-        // Once a start is journaled, a lost ack is an unknown outcome.
-        // Only the recipient can resolve it. Never label that task refused.
-        let reply = if starting {
-            Some(self.wait_for_reply(&peer, &id).await?)
-        } else {
-            self.response(&peer, &id, Duration::from_secs(15)).await?
-        };
-        match reply {
-            Some(MailKind::Ack { .. }) => Ok(()),
-            Some(MailKind::Refused { reason, .. }) => Err(GroupChatError::Refused(reason)),
-            _ => Err(GroupChatError::Unavailable(
-                "Waiting for the recipient’s computer.".into(),
-            )),
+    /// Whoever let the work start, the person's own answer or what the leader's finish was checked
+    /// against, let exactly that work start. That their words can no longer be read says nothing:
+    /// only the person taking it back does.
+    async fn authorized(&self, group_chat: &GroupChat, t: &Task) -> Reply<()> {
+        let recorded = group_chat.task(&t.id).ok_or(GroupChatError::Missing)?.0;
+        let at = work::covered(recorded, t).ok_or_else(|| GroupChatError::Refused("This assignment needs your go-ahead.".into()))?;
+        let Some(source) = recorded.allowed.get(at) else { return Ok(()) };
+        let back = self.native()?.work.group_chat_taken_back(&recorded.leader, source, &t.assignment.task).await;
+        rules::require(!back, "You took this work back before it started.")
+    }
+
+    /// Starts one task where its member is, however long that computer is away. Whoever got it
+    /// says whether it takes it: once its start is on its way, nothing learned here since does.
+    async fn hand_out(&self, group_chat: &GroupChat, task: &Task) -> Reply<()> {
+        if let Some((peer, id)) = self.handed(&group_chat.group_chat, &task.id) {
+            return answer(Some(self.wait_for_reply(&peer, &id).await?));
         }
+        // Before the wait for its computer, and again after it: that can take days.
+        self.authorized(group_chat, task).await?;
+        let native = self.native()?;
+        let mut reader = self.0.reader.clone();
+        let (owner, conversation) = loop {
+            match native.place(group_chat, &task.assignment.member) {
+                Err(GroupChatError::Unavailable(_)) => {
+                    let id = &task.assignment.member;
+                    if group_chat.member(id).is_some_and(|m| m.admission.computer.as_ref() == Some(&self.here()))
+                        && let Some(why) = native.work.group_chat_ended(id).await
+                    {
+                        return Err(GroupChatError::Refused(why.into()));
+                    }
+                    reader.changed().await.map_err(|_| GroupChatError::Missing)?
+                }
+                place => break place?,
+            }
+        };
+        self.authorized(group_chat, task).await?;
+        let part = part(group_chat, task, conversation)?;
+        if owner == self.here() {
+            native.send_task(&part).await?;
+            return self.follow_task(part);
+        }
+        self.tell_result(group_chat, &part, &owner)?;
+        let id = self.deferred_id(&owner, digest(&("start", &part))?);
+        self.enqueue(owner.clone(), id.clone(), MailKind::StartTask { part })?;
+        answer(Some(self.wait_for_reply(&owner, &id).await?))
+    }
+
+    /// A computer takes work only from a result it has. One the member moved to since doesn't.
+    fn tell_result(&self, group_chat: &GroupChat, part: &GroupChatAssignment, peer: &str) -> Reply<()> {
+        let Some((card, member, result, tell)) = group_chat.outbox.iter().find_map(|d| match &d.effect {
+            Effect::Card { member, result, tell } if *member == part.assignment.member && *result == part.result => {
+                let tell = *tell && d.status == DeliveryStatus::Pending;
+                Some((&d.id, member, group_chat.recorded(result)?.result.clone(), tell.then(|| group_chat.name.clone())))
+            }
+            _ => None,
+        }) else {
+            return Ok(());
+        };
+        let id = digest(&("effect", &group_chat.group_chat, card))?;
+        if self.queued(peer, &id) {
+            return Ok(());
+        }
+        let result = MailKind::Result { group_chat: part.group_chat.clone(), member: member.clone(), result, tell };
+        self.enqueue(peer.to_owned(), id, result)
     }
 
     pub(super) async fn native_effect(&self, group_chat: Arc<GroupChat>, delivery: Delivery) -> Reply<()> {
@@ -362,26 +424,8 @@ impl GroupChats {
                 Ok(())
             }
             Effect::Task(id) => {
-                let mode = work::start_mode(&delivery);
-                let (recorded, task) = group_chat.task(id).ok_or(GroupChatError::Missing)?;
-                for t in recorded
-                    .tasks
-                    .iter()
-                    .filter(|t| t.status == TaskStatus::Pending)
-                {
-                    self.verify_task(&group_chat, t, mode, &delivery.id).await?;
-                }
-                let mut task = task.clone();
-                let owner = native.owner(&group_chat, &task.assignment)?;
-                let part = part(&group_chat, &task)?;
-                if owner == self.here() {
-                    native.send_task(&part).await?;
-                    self.follow_task(part)?;
-                } else {
-                    let id = digest(&("start", &part))?;
-                    self.task_request(owner, id, MailKind::StartTask { part })
-                        .await?;
-                }
+                let mut task = group_chat.task(id).ok_or(GroupChatError::Missing)?.1.clone();
+                self.hand_out(&group_chat, &task).await?;
                 task.status = TaskStatus::Started;
                 self.submit(group_chat.group_chat.clone(), Command::Task(task)).await?;
                 Ok(())
@@ -395,12 +439,19 @@ impl GroupChats {
             .tasks()
             .filter(|t| t.status == TaskStatus::Started)
         {
-            if group_chat
-                .member(&task.assignment.member)
-                .and_then(|m| m.admission.computer.as_ref())
-                == Some(&group_chat.group_chat.host)
+            if self.handed(&group_chat.group_chat, &task.id).is_some() {
+                continue;
+            }
+            let id = &task.assignment.member;
+            let now = self.native()?.place(group_chat, id).ok().filter(|(computer, _)| *computer == self.here());
+            let saved = || {
+                let admission = &group_chat.member(id)?.admission;
+                Some((admission.computer.clone()?, admission.conversation.clone()?))
+            };
+            if let Some((computer, conversation)) = now.or_else(saved)
+                && computer == group_chat.group_chat.host
             {
-                self.follow_task(part(group_chat, task)?)?;
+                self.follow_task(part(group_chat, task, conversation)?)?;
             }
         }
         Ok(())
@@ -455,7 +506,7 @@ impl GroupChats {
         let snapshot = self.0.actor.watch(group_chat)?.borrow().clone();
         let mut task = snapshot.task(id).ok_or(GroupChatError::Missing)?.1.clone();
         // Whoever it was handed to says how it went, wherever that member is by now.
-        if sender != self.here() && !self.handed(sender, group_chat, id) {
+        if sender != self.here() && self.handed(group_chat, id).is_none_or(|(peer, _)| peer != sender) {
             return Err(GroupChatError::Conflict);
         }
         task.status = status;

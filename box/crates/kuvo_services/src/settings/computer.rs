@@ -294,10 +294,10 @@ mod tests {
         let catalog = |agents: Vec<Value>, engine: Vec<Value>| json!({"agents":agents,"engine":engine});
         let out = || vec![agent("opencode-agent", "signedOut"), agent("claude-code", "signedOut"), agent("codex-cli", "ended"), agent("cursor", "notInstalled")];
         assert_eq!(no_agent(&catalog(out(), vec![json!({"id":"openai","state":"signedOut"}), json!({"id":"github-work-queue","state":"signedIn"})])), Some(NoAgent::SignedOut));
-        assert_eq!(no_agent(&catalog(vec![agent("codex-cli", "notInstalled"), agent("grok-cli", "notInstalled")], vec![])), Some(NoAgent::NotInstalled));
+        assert_eq!(no_agent(&catalog(vec![agent("codex-cli", "notInstalled"), agent("antigravity", "notInstalled")], vec![])), Some(NoAgent::NotInstalled));
         for one in ["signedIn", "unchecked", "of a newer Kuvo"] {
             let mut agents = out();
-            agents.push(agent("grok-cli", one));
+            agents.push(agent("antigravity", one));
             assert_eq!(no_agent(&catalog(agents, vec![])), None, "{one}");
         }
         assert_eq!(no_agent(&catalog(out(), vec![json!({"id":"openai","state":"signedIn"})])), None);

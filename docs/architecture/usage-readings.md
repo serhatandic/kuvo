@@ -18,11 +18,11 @@ reading comes from see [agent accounts](agent-accounts.md).
   `account/read` on the same server. A changed sign-in triggers a new reading even for the same
   member. On a changed sign-in, plan or set of windows, Codex refreshes its own model cache
   with `debug models` before a new app-server lists the models.
-- **Cursor:** Kuvo owns CLI API keys, exchanged for a short-lived access token. Secondary lookups
+- **Grok Build:** Kuvo owns CLI API keys, exchanged for a short-lived access token. Secondary lookups
   fail without undoing a successful usage read. A failed exchange, deadline, connection and
   unexpected response stay distinguishable.
-- **Grok:** the CLI owns the sign-in; read its billing answer (or the same endpoint for OpenCode
-  credentials). Read settings hourly when billing omits the plan. An explicit team-only quota
+- **SuperGrok (xAI through OpenCode):** read xAI's billing endpoint with OpenCode's
+  credentials. Read settings hourly when billing omits the plan. An explicit team-only quota
   removes an older personal ring.
 - **Antigravity:** never its sign-in: Kuvo doesn't read it, send it anywhere or renew it, and asks
   no Google host (#5778). It's read from agy's own local server, which runs only while agy does, so between its runs there's nothing to ask ("read only while it runs"). A reading it took stays current for
@@ -55,7 +55,7 @@ reading comes from see [agent accounts](agent-accounts.md).
   asks.
 - **Passive reads never launch a CLI.** A passive limits read (rail, menu, deadline wake,
   restart) may read running providers and HTTP makers, never a coding-agent CLI; only an explicit
-  refresh asks the native Codex, Claude or Grok CLI, or opens Antigravity's `agy` to read it. One Claude refresh reads each signed-in
+  refresh asks the native Codex or Claude CLI, or opens Antigravity's `agy` to read it. One Claude refresh reads each signed-in
   account once, in turn, and a second press joins that round. Claude's idle grant check never
   launches a CLI just for a reset deadline. A limits feed a client opened may request a full
   reading when a known account has no reading, only turn data or stale limits.

@@ -1,19 +1,18 @@
 // Composer decisions and local draft recovery through both resident binaries, on a coding agent's
-// conversation (the scripted Grok, `acp.mjs`).
+// conversation (the scripted Antigravity, `acp.mjs`).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { assertPrompts, request, until, write } from "./adapter.mjs";
-import { seedGrokAuth } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 
 const desktop = { "x-kuvo-from": "app" };
 const conversation = "ses_typed";
 const base = "kuvo/sessions/" + conversation;
 const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
-/** A computer with the conversation on its Grok. */
+/** A computer with the conversation on its Antigravity. */
 async function typedOn(t, name, options) {
   const { computer } = await bench(t, { agents: true });
   const here = await computer(name);
@@ -47,13 +46,12 @@ test("a typed decision is answered once across restart and sends no message itse
 
 test("typed and draft sends restore the words while its agent needs a sign-in", { timeout: 60000 }, async t => {
   const here = await typedOn(t, "engine-draft-model-refusal");
-  const grok = path.join(here.agents.root, ".grok");
-  fs.rmSync(path.join(grok, "auth.json"));
+  here.agents.signOut();
   const record = await here.start().ready();
   const text = "!npm test";
   const refuse = {
-    restore: { text }, error: "acp-test needs a sign-in to Grok: sign in, or choose another model.",
-    action: { do: "signIn", label: "Sign In", help: "Sign in to Grok" },
+    restore: { text }, error: "acp-test needs a sign-in to Antigravity: sign in, or choose another model.",
+    action: { do: "signIn", label: "Sign In", help: "Sign in to Antigravity" },
   };
   const typed = value => request(record, "POST", base + "/typed", value, desktop);
   assert.deepEqual((await typed({ text, refusal: "The client's old refusal." })).json, refuse);
@@ -64,7 +62,7 @@ test("typed and draft sends restore the words while its agent needs a sign-in", 
   assert.deepEqual(here.agents.prompts(), []);
 
   // Signed in since: what it's told goes.
-  seedGrokAuth(grok);
+  here.agents.signIn();
   const offered = await request(record, "GET", "kuvo/models/offered?refresh=1", undefined, desktop, 45000);
   assert.equal(offered.status, 200, offered.text);
   await until(async () => {

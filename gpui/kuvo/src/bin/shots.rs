@@ -547,6 +547,12 @@ fn model_picker_search_all(workspace: &mut Workspace, window: &mut Window, cx: &
         picker.update(cx, |picker, cx| picker.type_search("gpt 6", cx));
     }
 }
+/// Grok Build found by the name it had before.
+fn model_picker_grok_build(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = picker_on(workspace, window, cx, "") {
+        picker.update(cx, |picker, cx| picker.type_search("cursor", cx));
+    }
+}
 fn model_picker_row_hover(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(picker) = picker_on(workspace, window, cx, "") {
         picker.update(cx, |picker, cx| picker.highlight(2, cx));
@@ -719,6 +725,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "model-picker-favourites", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_favourites) },
     Screen { slug: "model-picker-search-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search_all) },
     Screen { slug: "model-picker-row-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_row_hover) },
+    Screen { slug: "model-picker-grok-build", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_grok_build) },
     Screen { slug: "model-picker-permissions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_permissions) },
     Screen { slug: "settings-a-models-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(models) },
     Screen { slug: "model-picker-provider", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_provider) },
@@ -1647,6 +1654,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "chip5533-unavailable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "chip5533-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
     Screen { slug: "picker5579-signed-out", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
+    // A conversation from the Grok agent Kuvo no longer runs: it reads, and asks for another model.
+    Screen { slug: "grok-old-conversation", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     // #993: a conversation on a coding agent removed from its computer, offering Add Back.
     Screen { slug: "remove993-composer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "remove993-composer-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
@@ -4135,14 +4144,14 @@ fn bell5344_update_named(w: &mut Workspace, _window: &mut Window, cx: &mut Conte
 /// the rows lined up under the heading, and Clear All.
 fn bell5382_kept(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     let (devbox, studio, here) = (("key_devbox", "devbox"), ("key_studio", "studio"), ("here", "This Mac"));
-    let (claude, codex, grok) = (("claude", "claude-code"), ("codex", "codex-cli"), ("grok", "grok-cli"));
+    let (claude, codex, antigravity) = (("claude", "claude-code"), ("codex", "codex-cli"), ("antigravity", "antigravity"));
     bell_listing(w, cx, vec![
         bell_update("ntc_6", "Claude Code 2.1.333 is available", claude, here, "available"),
         bell_update("ntc_5", "Codex 0.172.0 is available", codex, here, "available"),
         bell_update("ntc_4", "Claude Code 2.1.333 is available", claude, studio, "available"),
         bell_update("ntc_3", "Claude Code 2.1.333 is available", claude, devbox, "available"),
         bell_update("ntc_2", "Codex 0.172.0 is available", codex, devbox, "available"),
-        bell_update("ntc_1", "Grok 1.0.97 is available", grok, studio, "available"),
+        bell_update("ntc_1", "Antigravity 1.0.97 is available", antigravity, studio, "available"),
     ]);
     w.toggle_notifications(cx);
 }
@@ -4238,7 +4247,7 @@ fn bell_worded(w: &mut Workspace, cx: &mut Context<Workspace>, cleared: bool) {
         row("ntc_up1", "key_mini", Some("mini-local"), ("OpenCode 2.5.0 is available", "mini-local", "13m ago"), Some(("opencode", "opencode-agent")), ("action", update.clone()), false),
         row("ntc_up2", "key_lokum", Some("lokum"), ("Codex 0.175.0 is available", "lokum", "1h ago"), Some(("codex", "codex-cli")), ("action", update.clone()), true),
         row("ntc_up3", "here", Some("This Mac"), ("Claude Code 2.1.340 is available", "This Mac", "3h ago"), Some(("claude", "claude-code")), ("action", update), true),
-        row("ntc_done", "key_mbp", Some("Serhat MacBook Pro"), ("Grok updated to 1.0.106", "Serhat MacBook Pro", "16h ago"), Some(("grok", "grok-cli")), ("progress", serde_json::json!({ "state": "updated", "title": "Updated" })), true),
+        row("ntc_done", "key_mbp", Some("Serhat MacBook Pro"), ("Antigravity updated to 1.0.106", "Serhat MacBook Pro", "16h ago"), Some(("antigravity", "antigravity")), ("progress", serde_json::json!({ "state": "updated", "title": "Updated" })), true),
         row("ntc_usage", "here", None, ("Claude Code is at 90% of its weekly limit", "It resets Monday at 09:00.", "2d ago"), Some(("claude", "claude-code")), open, true),
     ] };
     let mut told = serde_json::json!({
@@ -7051,6 +7060,12 @@ fn main() -> anyhow::Result<()> {
                     "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": "Claude Code was removed from this computer: add it back to use opus, or choose another model.",
                     "action": { "do": "add", "label": "Add Back", "help": "Add Claude Code back" } }));
             },
+            "grok-old-conversation" => {
+                stand_in.set_model_state("ses_mira", serde_json::json!({
+                    "model": { "providerID": "grok-cli", "id": "grok-5" }, "runs": false, "missing": "gone", "choose": true,
+                    "refusal": "grok-5 is no longer available: choose another model.",
+                    "action": { "do": "choose", "label": "Choose a Model", "help": "Choose another model" } }));
+            },
             _ if screen.slug.starts_with("chip5533") || screen.slug == "picker5579-signed-out" => {
                 stand_in.set_model_state("ses_mira", serde_json::json!({
                     "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
@@ -7166,6 +7181,9 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_starred(vec![("openai", "gpt-6"), ("codex-cli", "gpt-6-luna"), ("anthropic", "claude-opus-5-5")]);
                 stand_in.more_models(24);
                 stand_in.offers_codex();
+                if screen.slug == "model-picker-grok-build" {
+                    stand_in.offers_grok_build();
+                }
             },
             "model-chip" | "settings-a-models-picker" => {
                 stand_in.set_starred(vec![("openai", "gpt-6"), ("anthropic", "claude-opus-5-5")]);

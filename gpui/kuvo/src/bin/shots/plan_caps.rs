@@ -90,7 +90,7 @@ pub fn stand_in(stand_in: &StandIn, slug: &str, now: f64) {
             "subagents":[
                 {"session":"ses_forms","title":"Check forms","since":now-60000.,"provider":"claude"},
                 {"session":"ses_tests","title":"Check tests","since":now-30000.,"provider":"codex"},
-                {"session":"ses_logs","title":"Read logs","since":now-20000.,"provider":"grok"}
+                {"session":"ses_logs","title":"Read logs","since":now-20000.,"provider":"cursor"}
             ]
         }), &[]);
         stand_in.set_subagents_done("ses_mira", (0..4).map(|ix| json!({

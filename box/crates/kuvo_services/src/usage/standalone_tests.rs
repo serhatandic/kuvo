@@ -1,3 +1,4 @@
+use super::super::engine_readers::grok;
 use super::google::*;
 use super::*;
 
@@ -225,7 +226,7 @@ mod parity_corpus {
 }
 
 #[tokio::test]
-async fn a_grok_refusal_pauses_passive_reads_only_until_the_next_read_is_due() {
+async fn a_refusal_pauses_passive_reads_only_until_the_next_read_is_due() {
     use crate::usage::{
         plan_facts::{Facts, Problem, ProblemKind},
         settings,
@@ -244,8 +245,8 @@ async fn a_grok_refusal_pauses_passive_reads_only_until_the_next_read_is_due() {
         "fixture-local".into(),
     );
     let account = Account {
-        provider: "grok-cli".into(),
-        service: Provider::Grok,
+        provider: "cursor".into(),
+        service: Provider::Cursor,
         account: Some("default".into()),
         identity: Some("abcdefabcdefabcd".into()),
         sign_in: "fixture-sign-in".into(),
@@ -263,10 +264,10 @@ async fn a_grok_refusal_pauses_passive_reads_only_until_the_next_read_is_due() {
             Some(Facts {
                 checked: Some(at),
                 next: Some(at + every),
-                problem: Some(Problem::new(
-                    ProblemKind::Expired,
-                    "Fixture sign-in refused",
-                )),
+                problem: Some(Problem {
+                    until: Some(at + every),
+                    ..Problem::new(ProblemKind::RateLimited, "Fixture turned the read away")
+                }),
                 ..Default::default()
             }),
             at,
@@ -342,7 +343,6 @@ mod cursor_calls {
             let folder = tempfile::tempdir().unwrap();
             let home = kuvo_store::home::Home::new(folder.path().join(".kuvo-code")).unwrap();
             let readers = Readers {
-                kuvo: home.root().to_owned(),
                 root: home.root().join("agents"),
                 personal: folder.path().to_owned(),
                 accounts: Accounts::for_home(&home),
@@ -617,7 +617,7 @@ fn agys_groups_name_the_models_each_window_counts() {
 #[tokio::test]
 #[ignore = "real agy and its sign-in on this computer"]
 async fn a_refresh_reads_idle_agy_and_leaves_its_conversations_as_they_were() {
-    use kuvo_agents::{accounts::AgentKind, roster::Factory};
+    use kuvo_agents::roster::Factory;
     let holder = std::path::PathBuf::from(std::env::var("KUVO_TEST_REAL_AGY_HOLDER").expect("KUVO_TEST_REAL_AGY_HOLDER"));
     let personal = std::path::PathBuf::from(std::env::var("HOME").unwrap());
     let folder = personal.join(".kuvo-code/agents/antigravity");
@@ -634,11 +634,10 @@ async fn a_refresh_reads_idle_agy_and_leaves_its_conversations_as_they_were() {
     let home = kuvo_store::home::Home::new(scratch.path().join(".kuvo-code")).unwrap();
     std::fs::create_dir_all(home.root().join("agents")).unwrap();
     let record: AgentAccount = serde_json::from_value(serde_json::json!({"kind":"antigravity","id":"default"})).unwrap();
-    let agent = kuvo_agents::acp::AcpFactory::new(AgentKind::Antigravity, home.clone(), holder, None)
+    let agent = kuvo_agents::acp::AcpFactory::new(home.clone(), holder, None)
         .create(&record, Some(folder.clone()))
         .unwrap();
     let readers = Readers {
-        kuvo: home.root().to_owned(),
         root: home.root().join("agents"),
         personal: personal.clone(),
         accounts: Accounts::for_home(&home),

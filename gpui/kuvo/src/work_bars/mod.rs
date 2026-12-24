@@ -770,7 +770,7 @@ impl SessionRow {
 /// Draws the box's provider mark. The historical raw provider aliases are accepted for older
 /// Activity feeds that already carried a provider field, never inferred from models or accounts.
 /// Use the same service icons as the usage rings (Claude, Codex/ChatGPT, Antigravity/Gemini,
-/// Grok, Cursor, etc.).
+/// Grok Build, etc.).
 pub(crate) fn session_mark(provider: &str) -> Option<(&'static str, &'static str, Option<gpui::Hsla>)> {
     let base = provider.split('@').next().unwrap_or(provider).trim().to_ascii_lowercase();
     let canonical = match base.as_str() {

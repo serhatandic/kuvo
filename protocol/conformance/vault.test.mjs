@@ -310,7 +310,7 @@ function calling(box, session, name, input, callID) {
 // agent process is needed for a pending vault call.
 function seedVaultSession(box, session) {
   box.engine.sessions.push(session);
-  seedAcpSession(box.home, session.id, providers.grok, {
+  seedAcpSession(box.home, session.id, providers.agy, {
     title: session.title, directory: session.location.directory, parent: session.parentID,
   });
 }

@@ -1,6 +1,6 @@
 // An agent proposes a skill in a chat and the person's answer on its card is what saves it
 // (PROTOCOL.md, "A conversation's asks": proposals).
-// Real: the box and its tool program. Stand-ins: the agent (a scripted Grok, on full access) and the relay.
+// Real: the box and its tool program. Stand-ins: the agent (a scripted Antigravity, on full access) and the relay.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";

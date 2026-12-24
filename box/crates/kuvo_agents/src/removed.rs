@@ -24,8 +24,17 @@ static WRITING: Mutex<()> = Mutex::new(());
 
 #[derive(Default, Deserialize, Serialize)]
 struct Listed {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known")]
     agents: Vec<AgentKind>,
+}
+
+/// The agents this version has: one it retired (Grok's), or a later version's, is passed over,
+/// never the whole list with it.
+fn known<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<AgentKind>, D::Error> {
+    Ok(Vec::<serde_json::Value>::deserialize(from)?
+        .into_iter()
+        .filter_map(|agent| serde_json::from_value(agent).ok())
+        .collect())
 }
 
 /// Where the choice of early versions is kept, under Kuvo's home.
@@ -75,7 +84,7 @@ pub struct EarlyVersions(PathBuf);
 struct Early {
     #[serde(default)]
     all: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "known", skip_serializing_if = "Vec::is_empty")]
     except: Vec<AgentKind>,
 }
 
@@ -157,28 +166,38 @@ mod tests {
         // Taken back where they aren't chosen: nothing to keep.
         early.keep_from(AgentKind::Codex, true).unwrap();
         early.choose(true).unwrap();
-        assert!(early.chosen() && early.has(AgentKind::Codex) && early.has(AgentKind::Grok));
+        assert!(early.chosen() && early.has(AgentKind::Codex) && early.has(AgentKind::Antigravity));
         early.keep_from(AgentKind::Codex, true).unwrap();
         assert!(early.chosen() && !early.has(AgentKind::Codex) && early.has(AgentKind::Claude));
         early.keep_from(AgentKind::Codex, false).unwrap();
         assert!(early.has(AgentKind::Codex));
-        early.keep_from(AgentKind::Grok, true).unwrap();
+        early.keep_from(AgentKind::Antigravity, true).unwrap();
         early.choose(false).unwrap();
         early.choose(true).unwrap();
-        assert!(early.has(AgentKind::Grok), "chosen anew, for all of them");
+        assert!(early.has(AgentKind::Antigravity), "chosen anew, for all of them");
     }
 
     #[test]
     fn removed_agents_are_kept_until_added_back() {
         let scratch = tempfile::tempdir().unwrap();
         let removed = Removed::at(scratch.path());
-        assert!(!removed.has(AgentKind::Grok));
-        removed.set(AgentKind::Grok, true).unwrap();
+        assert!(!removed.has(AgentKind::Antigravity));
+        removed.set(AgentKind::Antigravity, true).unwrap();
         removed.set(AgentKind::Cursor, true).unwrap();
         let again = Removed::at(scratch.path());
-        assert!(again.has(AgentKind::Grok) && again.has(AgentKind::Cursor));
-        again.set(AgentKind::Grok, false).unwrap();
-        assert!(!Removed::at(scratch.path()).has(AgentKind::Grok));
+        assert!(again.has(AgentKind::Antigravity) && again.has(AgentKind::Cursor));
+        again.set(AgentKind::Antigravity, false).unwrap();
+        assert!(!Removed::at(scratch.path()).has(AgentKind::Antigravity));
         assert!(Removed::at(scratch.path()).has(AgentKind::Cursor));
+    }
+
+    #[test]
+    fn a_retired_agent_in_the_list_leaves_the_others_removed() {
+        let scratch = tempfile::tempdir().unwrap();
+        fs::write(scratch.path().join("removed.json"), r#"{"agents":["grok","codex"]}"#).unwrap();
+        assert!(Removed::at(scratch.path()).has(AgentKind::Codex));
+        fs::write(scratch.path().join("early-versions.json"), r#"{"all":true,"except":["grok","codex"]}"#).unwrap();
+        let early = EarlyVersions::at(scratch.path());
+        assert!(early.has(AgentKind::Claude) && !early.has(AgentKind::Codex));
     }
 }
