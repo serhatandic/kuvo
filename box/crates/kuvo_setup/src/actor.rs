@@ -66,7 +66,7 @@ pub use marketplace::MarketplaceSetup;
 pub use vault_catalog::{VaultCatalogChanges, VaultSetup};
 pub use model_stars::ModelStar;
 pub use work_queue::{
-    AcceptedQueueLabels, QueueLabel, QueueLabelLibrary, QueueNumberAllocation, QueueNumberLease,
+    AcceptedQueueLabels, LabelsNotSaved, QueueLabel, QueueLabelLibrary, QueueNumberAllocation, QueueNumberLease,
     QueueSetup,
 };
 
@@ -115,6 +115,16 @@ fn personalities_of(view: &View) -> Vec<Value> {
         .ok()
         .and_then(|library| library["personalities"].as_array().cloned())
         .unwrap_or_default()
+}
+
+/// The setup's Chief, where this computer is the one to make it: it started the setup, or decided
+/// one for a setup from before Chief.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrimaryBot {
+    pub id: String,
+    pub setup: String,
+    /// The setup had finished its getting-started steps before.
+    pub ready: bool,
 }
 
 /// Your personalities as they change (`SetupHandle::personality_changes`).
@@ -167,9 +177,9 @@ impl SetupHandle {
         self
     }
 
-    /// The Chief this computer decided for an existing setup and is to make: its id and setup.
-    pub fn primary_bot_adoption(&self) -> Option<(String, String)> {
-        self.views.borrow().primary_bot_adoption.clone()
+    /// The Chief this computer is to make, or made: see `PrimaryBot`.
+    pub fn primary_bot(&self) -> Option<PrimaryBot> {
+        self.views.borrow().primary_bot.clone()
     }
 
     pub fn with_peers(mut self, peers: kuvo_peers::setup_lists::Reader) -> Self {
@@ -622,7 +632,7 @@ pub(crate) struct View {
     queue_use_revision: Option<(String, u64)>,
     subagents_revision: Option<(String, u64)>,
     whats_new_seen: std::collections::BTreeSet<String>,
-    primary_bot_adoption: Option<(String, String)>,
+    primary_bot: Option<PrimaryBot>,
 }
 
 pub(crate) struct Request {

@@ -211,12 +211,10 @@ impl Owner {
         if self.pending_maintenance() && maintenance.is_none() {
             *maintenance = Some(Instant::now() + Duration::from_secs(2));
         }
-        if self.lease_needed() {
-            if self.next.is_none() {
-                self.next = Some(Instant::now());
-            }
-        } else {
-            self.next = None;
+        // (With no lease to keep, `tick` ends its own timer once it has run. Ended here, a look still
+        // due would never happen: the first one, when a request comes before it.)
+        if self.next.is_none() && self.lease_needed() {
+            self.next = Some(Instant::now());
         }
         true
     }

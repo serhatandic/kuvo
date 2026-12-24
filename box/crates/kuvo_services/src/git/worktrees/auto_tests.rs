@@ -131,8 +131,8 @@ async fn a_round_puts_away_what_nobody_used_for_two_weeks_and_nothing_else() {
     let edited = here.another("edited", 0).await;
     let runs = here.another("runs", 0).await;
     // Someone changed a file in an editor, without a session; and a command was left running.
-    let file = std::fs::File::options().write(true).open(edited.join("code.txt")).unwrap();
-    file.set_modified(SystemTime::now() + 5 * DAY).unwrap();
+    // (Not kept open: that alone could keep it.)
+    std::fs::File::options().write(true).open(edited.join("code.txt")).unwrap().set_modified(SystemTime::now() + 5 * DAY).unwrap();
     here.agents.left_running.lock().unwrap().insert("ses_runs".into());
 
     here.round_in(13, &plenty, &|| false).await;

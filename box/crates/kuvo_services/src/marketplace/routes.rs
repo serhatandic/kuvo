@@ -111,13 +111,24 @@ pub struct PeerAct {
 pub type PeerActFuture<'a> = Pin<Box<dyn Future<Output = (u16, Value)> + Send + 'a>>;
 pub type PeerChangeFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
+/// What's known of the computers as it changes, for one loop: each has its own, and sees every
+/// change. (Shared, a lost connection told to one loop was never told to the other, and the list
+/// stayed confirmed.)
+pub trait PeerChanges: Send {
+    /// Waits until what's known of the computers changed: one went away or came back.
+    fn changed(&mut self) -> PeerChangeFuture<'_>;
+}
+
+struct NoChanges;
+
+impl PeerChanges for NoChanges {
+    fn changed(&mut self) -> PeerChangeFuture<'_> { Box::pin(std::future::pending()) }
+}
+
 pub trait MarketplacePeers: Send + Sync {
     fn computers(&self, here_name: &str) -> Vec<MarketplaceComputer>;
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>>;
-    /// Waits until what's known of the computers changed: one went away or came back.
-    fn changed(&self) -> PeerChangeFuture<'_> {
-        Box::pin(std::future::pending())
-    }
+    fn changes(&self) -> Box<dyn PeerChanges> { Box::new(NoChanges) }
     fn forward<'a>(&'a self, peer_key: &'a str, act: PeerAct) -> PeerActFuture<'a>;
     /// Hands integration `app`'s token (its credential `name`) to computer `peer_key`, sealed to
     /// it over the vault's encrypted copy lane; that computer's answer once it has kept it.

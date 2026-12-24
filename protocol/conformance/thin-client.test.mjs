@@ -51,6 +51,7 @@ function pickChange(row, folder) {
   const drawn = draw.settingsRow(row);
   const fill = form => Object.fromEntries(form.fields.flatMap(field =>
     ["text", "lines"].includes(field.kind) ? [[field.id, field.placeholder || field.title]]
+      : field.kind === "secret" ? [[field.id, "Made up for this list"]]
       : field.kind === "choice" ? [[field.id, field.value ?? field.choices[0].id]] : []));
   // (An action that asks first: the user reads the box's words for it, and goes on.)
   const usable = at => drawn.actions[at]?.can && (!drawn.actions[at].confirm || Object.values(drawn.actions[at].confirm).every(Boolean));

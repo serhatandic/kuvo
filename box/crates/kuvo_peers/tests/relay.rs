@@ -1961,7 +1961,8 @@ async fn a_quiet_peers_move_disappears_from_a_followed_list() {
         serde_json::from_slice(&data).unwrap()
     }
 
-    tokio::time::timeout(Duration::from_secs(12), async {
+    // (Its three minutes of quiet pass in it too, on the runtime's clock.)
+    tokio::time::timeout(Duration::from_secs(12 + 180), async {
         let home = tempfile::tempdir().unwrap();
         let stranger = [31; 32];
         let stranger_address = [32; 16];
@@ -2086,7 +2087,11 @@ async fn a_quiet_peers_move_disappears_from_a_followed_list() {
                 assert!(shown.get("sent").is_none());
             }
         }
+        // Nothing more comes from it: only the time passing ends its move here. (The timers go
+        // along with the clock: one was set for three minutes on by the clock as it was.)
         clock.store(1_180_000, Ordering::Relaxed);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(180)).await;
         let expired = next(&mut body).await;
         assert!(expired.get("elsewhere").is_none());
         assert_eq!(expired["moves"], json!([]));

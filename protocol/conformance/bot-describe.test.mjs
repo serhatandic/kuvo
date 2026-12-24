@@ -66,9 +66,9 @@ const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 /** Studio, then Lab joined to it; Chief lives on Studio. */
 async function two(t, implementation) {
   const { computer, leases } = await bench(t, { agents: true });
-  const [studio, lab] = [await computer("Studio", implementation), await computer("Lab")];
+  const [studio, lab] = [await computer("Studio"), await computer("Lab")];
   ready(studio);
-  const main = studio.start(implementation);
+  let main = studio.start();
   const ask = studio.connect(await main.ready());
   const bot = await chief(ask);
   const setup = (await ask("GET", "kuvo/setup", undefined, app, 30000)).json;
@@ -77,6 +77,12 @@ async function two(t, implementation) {
   await until(() => leases.leaseFor(setup.setup), "The main did not claim its relay lease.");
   const joined = await lab.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
+  // (A released program asks the real service about a setup code: this version joined for it.)
+  if (implementation) {
+    await main.stop();
+    main = studio.start(implementation);
+    await main.ready();
+  }
   ready(lab);
   const there = lab.connect(await lab.start().ready());
   await offered(there);

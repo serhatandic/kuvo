@@ -3067,8 +3067,7 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
 }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const released = boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN);
-  const studio = await computer("Studio", older === "main" ? released : undefined);
-  const lab = await computer("Lab", older === "member" ? released : undefined);
+  const studio = await computer("Studio"), lab = await computer("Lab");
   const here = "ses_QueueMixedMain", there = "ses_QueueMixedMember", barrier = "ses_QueueMixedBarrier";
   studio.agents.seed(here, { title: "Main worker" });
   lab.agents.seed(there, { title: "Member worker" });
@@ -3077,16 +3076,21 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   const item = (letter, number, sessions) => ({ id: "wqi_" + letter.repeat(20), owner: "usr_you", title: "Work " + number, number, order: number,
     status: "backlog", created: stamp, updated: stamp, events: [], notes: [], sessions: sessions.map(session => ({ session, since: 1, onIt: true })) });
   const own = item("a", 1, [here]), far = item("b", 2, [there]), shared = item("c", 3, [here, there]), other = item("d", 4, [barrier]);
-  write(path.join(studio.home, "run/work-queue/model.json"), JSON.stringify({ model: 2, at: 1 }));
-  write(path.join(studio.home, "run/work-queue/queues/usr_you.json"), JSON.stringify({ owner: "usr_you", formatVersion: 1, items: [own, far, shared, other] }));
-  const mainRecord = await studio.start().ready(), main = await connectQueue(studio, mainRecord);
-  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  // (A released program asks the real service about a setup code: this version joins for it.)
+  const first = studio.start(), before = studio.connect(await first.ready());
+  const invite = await before("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
   assert.equal(invite.status, 201, invite.text);
-  const setup = await main("GET", "kuvo/setup");
+  const setup = await before("GET", "kuvo/setup");
   await until(() => leases.leaseFor(setup.json.setup), "The main did not obtain its lease.");
   const joined = await lab.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
-  const member = await connectQueue(lab, await lab.start().ready());
+  await first.stop();
+  const queue = path.join(studio.home, "run/work-queue");
+  rmSync(queue, { recursive: true, force: true });
+  write(path.join(queue, "model.json"), JSON.stringify({ model: 2, at: 1 }));
+  write(path.join(queue, "queues/usr_you.json"), JSON.stringify({ owner: "usr_you", formatVersion: 1, items: [own, far, shared, other] }));
+  const mainRecord = await studio.start(older === "main" ? released : undefined).ready(), main = await connectQueue(studio, mainRecord);
+  const member = await connectQueue(lab, await lab.start(older === "member" ? released : undefined).ready());
   const status = async (ask, row) => (await ask("GET", "kuvo/work-queue/items/" + row.id)).json?.item?.status;
   await until(async () => await status(member, other) === "backlog", "Lab did not get the queue");
   await until(async () => (await member("GET", "kuvo/computers")).json.computers
@@ -7593,8 +7597,9 @@ test("signed label IDs survive a member restore, concurrent edits and a change o
   await add(main, "Initial");
   await check(member, ["lbl_initial"]);
   const backup = readJSON(link);
-  await Promise.all([add(main, "Studio"), add(member, "Lab")]);
-  const expected = ["lbl_initial", "lbl_lab", "lbl_studio"];
+  // (At one moment on both computers, and two on each: every one holds.)
+  await Promise.all([add(main, "Studio"), add(member, "Lab"), add(main, "Desk"), add(member, "Bench")]);
+  const expected = ["lbl_bench", "lbl_desk", "lbl_initial", "lbl_lab", "lbl_studio"];
   for (const ask of [main, member]) await check(ask, expected);
   await labProcess.stop();
   write(link, JSON.stringify(backup));

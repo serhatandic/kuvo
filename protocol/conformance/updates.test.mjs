@@ -3427,6 +3427,8 @@ esac
     const last = recorded();
     await keeper.stop();
     if (last && last !== keeper.child.pid && alive(last).includes(keep)) process.kill(last, "SIGTERM");
+    // A keeper's own children outlast it by a moment, and still write in its folder.
+    await until(() => !spawnSync("/bin/ps", ["-axww", "-o", "command="], { encoding: "utf8" }).stdout.includes(root), "what the keeper started ends");
   }
 });
 

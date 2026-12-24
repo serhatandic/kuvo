@@ -25,6 +25,17 @@ const SETUP_VALUES: [&str; 9] = [SETUP_CHOICES, SETUP_START, SETUP_USAGE_NOTICES
 /// and take a longer one as cut (#5590): without these, a box's list fits. (`vault.system-key`,
 /// since e48ba2af2, is read nowhere, and since #5573 a vault's key may be in a private file.)
 pub(super) const NOT_TOLD: [&str; 1] = ["vault.system-key"];
+/// What the releases that read only 300 names (up to 0.8.0-beta.60) know and look for in another
+/// computer's list, told before everything newer. The list has long outgrown 300: told by name
+/// alone, their part ended before `typed.delivery`, and a message held there waited for good.
+/// Fixed, as no release reads that few any more: a new feature isn't added here.
+/// COMPAT(2027-03-11): Goes once no supported computer can still run one of those releases.
+const TOLD_FIRST: &str = include_str!("told_first.txt");
+
+fn told_first(name: &str) -> bool {
+    static NAMES: std::sync::LazyLock<std::collections::HashSet<&str>> = std::sync::LazyLock::new(|| TOLD_FIRST.lines().collect());
+    NAMES.contains(name)
+}
 
 #[derive(Clone)]
 pub struct View {
@@ -701,7 +712,7 @@ impl View {
             features.push(SESSIONS_STARTING);
         }
         features.retain(|name| !NOT_TOLD.contains(name));
-        features.sort_unstable();
+        features.sort_unstable_by_key(|name| (!told_first(name), *name));
         features.dedup();
         features
     }

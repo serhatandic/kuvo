@@ -134,9 +134,9 @@ fn random<const N: usize>() -> Result<[u8; N], Error> {
 }
 
 pub use actor::{
-    AcceptedQueueLabels, ManagedDeviceChange, ManagedDeviceGrant, ManagedDeviceSave,
+    AcceptedQueueLabels, LabelsNotSaved, ManagedDeviceChange, ManagedDeviceGrant, ManagedDeviceSave,
     MarketplaceSetup, ModelStar, PersonalityChanges, PreparedSetup, QueueLabel, QueueLabelLibrary,
-    QueueNumberAllocation, QueueNumberLease, QueueSetup, SetupHandle, SetupRuntime, UsageSetup, VaultCatalogChanges, VaultSetup,
+    PrimaryBot, QueueNumberAllocation, QueueNumberLease, QueueSetup, SetupHandle, SetupRuntime, UsageSetup, VaultCatalogChanges, VaultSetup,
     transient_ssh_pairings,
 };
 pub use actor::analytics::{AnalyticsChanged, SetupAnalytics, Shared as SharedAnalytics};

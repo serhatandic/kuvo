@@ -145,15 +145,6 @@ impl PreparedSetup {
             .transpose()
     }
 
-    /// Only the computer that actually originated this fresh setup receives the creation intent.
-    /// A joined computer or an older setup never gets one.
-    pub fn primary_bot_origin(&self) -> Option<(String, String)> {
-        let setup = self.link.setup.as_ref()?;
-        let origin = self.link.extra.get("primaryBotOrigin")?;
-        (!setup.aside && origin["setup"].as_str() == Some(&setup.position.id))
-            .then(|| Some((origin["id"].as_str()?.to_owned(), setup.position.id.clone()))).flatten()
-    }
-
     pub fn peer_roster(&self) -> Option<Roster> {
         peer_roster(&self.link, self.identity.as_ref())
     }

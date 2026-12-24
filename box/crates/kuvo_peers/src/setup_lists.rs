@@ -180,8 +180,10 @@ impl Reader {
         self.views.changed().await
     }
     /// A reader whose `changed()` waits for a view change published after this call, not one
-    /// this reader already missed.
-    fn watch(&self) -> Self {
+    /// this reader already missed. Each loop that waits keeps one of its own across its waits: a
+    /// change is seen once by each, and one cloned anew for every wait returns the same missed
+    /// change again and again.
+    pub fn watch(&self) -> Self {
         let mut watch = self.clone();
         watch.views.mark_unchanged();
         watch
@@ -223,22 +225,6 @@ impl Reader {
         } else {
             list.complete.then_some(false)
         }
-    }
-}
-
-/// Waits for changes to a reader's view, keeping one receiver across waits. Cloning the reader
-/// for each wait from one that had already missed a change returned that change at once every
-/// time, spinning a wait loop.
-pub struct ChangeWatch {
-    reader: tokio::sync::Mutex<Reader>,
-}
-
-impl ChangeWatch {
-    pub fn new(reader: Reader) -> Self {
-        Self { reader: tokio::sync::Mutex::new(reader.watch()) }
-    }
-    pub async fn changed(&self) -> Result<(), watch::error::RecvError> {
-        self.reader.lock().await.changed().await
     }
 }
 
@@ -1813,6 +1799,26 @@ mod announced_tests {
         assert!(!told.contains(&"vault.system-key"));
     }
 
+    /// Releases up to 0.8.0-beta.60 read the first 300 names. What they look for is among them,
+    /// however many a computer serves: here everything Kuvo has a name for.
+    #[test]
+    fn a_release_that_reads_300_names_finds_what_it_looks_for_in_a_longer_list() {
+        let run = tempfile::tempdir().unwrap();
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), None).view;
+        view.served = include_str!("../../kuvo_protocol/FEATURES").lines().collect();
+        (view.work_calls, view.transfers, view.agent_moves) = (true, true, true);
+        (view.submission_recovery, view.conversation_search) = (true, true);
+        let told = view.features();
+        assert!(told.len() > 300, "{} names", told.len());
+        let read = &told[..300];
+        for name in ["typed.delivery", "typed.draft", "data.queued-device-authority", "data.owner-request", "vault", "wakes", "work-queue.main"] {
+            assert!(read.contains(&name), "{name} is past what it reads");
+        }
+        let first = include_str!("setup_lists/told_first.txt").lines().collect::<Vec<_>>();
+        assert!(first.len() <= 300, "{} names told first", first.len());
+        for name in told.iter().filter(|name| first.contains(name)) { assert!(read.contains(name), "{name} is past what it reads"); }
+    }
+
     fn other_computer() -> Roster {
         let other = crate::directory::Member {
             id: None, key: [7; 32], address: Some([8; 16]), name: "Other".into(),
@@ -2236,11 +2242,12 @@ mod announced_tests {
         let mut changed = view.clone();
         changed.relay_connected = !view.relay_connected;
         views.send_replace(Arc::new(changed));
-        let watch = ChangeWatch::new(reader);
+        let (mut watch, mut another) = (reader.watch(), reader.watch());
         assert!(watch.changed().now_or_never().is_none(), "a watch returned a change from before it was made");
         views.send_replace(Arc::new(view.clone()));
         assert!(matches!(watch.changed().await, Ok(())), "the view changed");
         assert!(watch.changed().now_or_never().is_none(), "a watch returned the same change twice");
+        assert!(matches!(another.changed().now_or_never(), Some(Ok(()))), "one watch took the change from another");
     }
 
     /// A box just restarted, its own bots not read yet: it still says it takes your other

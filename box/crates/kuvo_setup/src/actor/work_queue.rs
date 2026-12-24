@@ -136,9 +136,41 @@ pub(super) struct Pending {
     reply: oneshot::Sender<Result<Response, Error>>,
 }
 
+/// Why a prepared label library wasn't saved.
+pub enum LabelsNotSaved {
+    /// Another label change was accepted first: the same change can be made on the newer list
+    /// (`SetupHandle::queue_labels_after`).
+    Outrun(Refusal),
+    Refused(Refusal),
+}
+
+impl From<LabelsNotSaved> for Refusal {
+    fn from(why: LabelsNotSaved) -> Self {
+        match why { LabelsNotSaved::Outrun(refusal) | LabelsNotSaved::Refused(refusal) => refusal }
+    }
+}
+
+impl From<Refusal> for LabelsNotSaved {
+    fn from(refusal: Refusal) -> Self { Self::Refused(refusal) }
+}
+
+/// The main's answer to a change prepared on a list that isn't the newest any more.
+const OUTRUN: &str = "labelsChanged";
+
 impl SetupHandle {
     pub fn queue_setup(&self) -> Option<QueueSetup> {
         self.views.borrow().work_queue.clone()
+    }
+
+    /// The setup once its labels are newer than those in `seen`, on a member as soon as the main's
+    /// change reaches it. None when that takes longer than `within`, or the setup or its main changed.
+    pub async fn queue_labels_after(&self, seen: &QueueSetup, within: Duration) -> Option<QueueSetup> {
+        let revision = |setup: &QueueSetup| setup.labels.as_ref().map_or(0, |labels| labels.sequence);
+        let mut views = self.views.clone();
+        let view = tokio::time::timeout(within, views.wait_for(|view| view.work_queue.as_ref().is_none_or(|now| {
+            now.id != seen.id || now.epoch != seen.epoch || revision(now) > revision(seen)
+        }))).await.ok()?.ok()?;
+        view.work_queue.clone().filter(|now| now.id == seen.id && now.epoch == seen.epoch)
     }
 
     pub async fn queue_number_lease(&self) -> Result<Option<QueueNumberLease>, Error> {
@@ -153,7 +185,7 @@ impl SetupHandle {
         caller: &Caller,
         setup: &QueueSetup,
         library: QueueLabelLibrary,
-    ) -> Result<Receipt, Refusal> {
+    ) -> Result<Receipt, LabelsNotSaved> {
         let by = routes::submitter(caller)?;
         self.save_queue_labels_as(by, setup, library).await
     }
@@ -163,7 +195,7 @@ impl SetupHandle {
         &self,
         setup: &QueueSetup,
         library: QueueLabelLibrary,
-    ) -> Result<Receipt, Refusal> {
+    ) -> Result<Receipt, LabelsNotSaved> {
         self.save_queue_labels_as(Submitter::Computer, setup, library)
             .await
     }
@@ -178,7 +210,7 @@ impl SetupHandle {
         by: Submitter,
         setup: &QueueSetup,
         library: QueueLabelLibrary,
-    ) -> Result<Receipt, Refusal> {
+    ) -> Result<Receipt, LabelsNotSaved> {
         let change = Save {
             setup: setup.id.clone(),
             epoch: setup.epoch,
@@ -193,12 +225,14 @@ impl SetupHandle {
         .await
         .map_err(|_| unavailable())??;
         if result.status == 200 {
-            return serde_json::from_value(result.value).map_err(|_| unavailable());
+            return serde_json::from_value(result.value).map_err(|_| unavailable().into());
         }
-        Err(Refusal::json(
+        let outrun = result.value["code"] == OUTRUN;
+        let refusal = Refusal::json(
             StatusCode::from_u16(result.status).unwrap_or(StatusCode::CONFLICT),
             result.value,
-        ))
+        );
+        Err(if outrun { LabelsNotSaved::Outrun(refusal) } else { LabelsNotSaved::Refused(refusal) })
     }
 }
 
@@ -379,6 +413,12 @@ impl Owner {
         }) || !change.library.removed.iter().all(|id| label_id(id))
         {
             return Err(Error::Invalid("Work Queue label library"));
+        }
+        if self.link.shared.get(&LABELS).map_or(0, |entry| entry.sequence) != change.revision {
+            return Ok(Response {
+                status: 409,
+                value: json!({"code": OUTRUN, "message": "The setup changed before this could be saved."}),
+            });
         }
         let receipt = self
             .save(LABELS, json!(change.library), Some(change.revision), None)

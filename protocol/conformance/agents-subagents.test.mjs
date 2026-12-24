@@ -322,7 +322,7 @@ test("Cursor inherits history and offers a configured child its own transcript",
     cursor.script("Use the reviewer",{steps:[{type:"tool-call-started",callId:call,toolCall:task},{type:"tool-call-delta",callId:call,taskUpdate:{type:"text-delta",text:"The child checked it."}},{type:"tool-call-completed",callId:call,toolCall:{...task,result:{status:"success",value:{result:"Review done."}}}},{type:"text-delta",text:"Review received."}],result:{status:"finished"}});
     await cursor.start();await cursor.prompt(id,"Use the reviewer");const rows=await cursor.idles(id,2);
     const sent=cursor.sent().find(row=>row.text.includes("Use the reviewer"));assert.match(sent.text,/Explain the parser\./);assert.match(sent.text,/Reads a token\./);
-    const made=cursor.heard().find(row=>row.op==="create"||row.op==="resume");assert.deepEqual(made.agents.reviewer,{description:"Review a change.",prompt:"Review without editing.",model:{id:"composer-2"}});
+    const made=cursor.heard().find(row=>row.op==="create"||row.op==="resume");assert.deepEqual(made.agents.reviewer,{description:"Review a change.",prompt:"Review without editing.",model:{id:"composer-2",params:[{id:"reasoning_effort",value:"high"}]}});
     const child=toolCalls(rows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
     const header=await request(cursor.listener,"GET",cursor.route(child),undefined,headers);assert.equal(header.json.data.parentID,id);
     const childRows=await cursor.idles(child);assert.match(texts(childRows).join(""),/The child checked it/);assert.equal(childRows.at(-1).outcome,"succeeded");assert.doesNotMatch(texts(rows).join(""),/The child checked it/);

@@ -223,6 +223,7 @@ impl MarketplaceService {
     /// again every few seconds until the main answers. Runs for as long as the box does.
     pub async fn keep_list_confirmed(self: Arc<Self>) {
         let mut resumes = kuvo_os::power::watch_resumes();
+        let mut computers = self.peers.changes();
         loop {
             self.check_list().await;
             tokio::select! {
@@ -230,7 +231,7 @@ impl MarketplaceService {
                     Ok(()) => self.list.woke(),
                     Err(_) => std::future::pending::<()>().await,
                 },
-                () = self.peers.changed() => {}
+                () = computers.changed() => {}
                 () = self.list.wanted.notified() => {}
                 () = tokio::time::sleep(CHECK_EVERY) => {}
             }

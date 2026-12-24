@@ -43,10 +43,13 @@ pub(super) fn make_view(
     let setup = link.setup().ok().filter(|_| own.is_some());
     // (Made by the computer that decided it, also once the main has moved on: the decision names
     // it, and no other computer would.)
-    let primary_bot_adoption = setup.and_then(|setup| {
-        let adoption = link.extra.get("primaryBotAdoption")?;
-        let id = adoption["id"].as_str().filter(|id| kuvo_peers::directory::is_primary_bot(id))?;
-        (adoption["setup"].as_str() == Some(&setup.position.id)).then(|| (id.to_owned(), setup.position.id.clone()))
+    let primary_bot = setup.and_then(|setup| {
+        [("primaryBotOrigin", false), ("primaryBotAdoption", true)].into_iter().find_map(|(field, ready)| {
+            let intent = link.extra.get(field)?;
+            let id = intent["id"].as_str().filter(|id| kuvo_peers::directory::is_primary_bot(id))?;
+            (intent["setup"].as_str() == Some(&setup.position.id))
+                .then(|| super::PrimaryBot { id: id.to_owned(), setup: setup.position.id.clone(), ready })
+        })
     });
     let mut view = json!({
         "setup": null, "epoch": null, "primary": null,
@@ -154,7 +157,7 @@ pub(super) fn make_view(
         queue_use_revision: super::queue_use::revision(link),
         subagents_revision: super::subagents::revision(link),
         whats_new_seen: super::whats_new::kept(link),
-        primary_bot_adoption,
+        primary_bot,
         model_stars: link
             .value(SharedKind::SetupStarredModels)
             .map(|value| model_stars::list(Some(value))),
