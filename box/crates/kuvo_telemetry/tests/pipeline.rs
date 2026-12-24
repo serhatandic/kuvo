@@ -27,6 +27,8 @@ use tokio::{
 struct Capture {
     batches: Arc<Mutex<Vec<(Instant, Value)>>>,
     answers: Arc<Mutex<VecDeque<u16>>>,
+    /// While true, what's sent arrives and isn't answered.
+    holding: tokio::sync::watch::Sender<bool>,
 }
 
 impl Capture {
@@ -61,6 +63,7 @@ impl Capture {
                     };
                     let status = kept.answers.lock().unwrap().pop_front().unwrap_or(202);
                     kept.batches.lock().unwrap().push((Instant::now(), serde_json::from_str(&body).unwrap()));
+                    let _ = kept.holding.subscribe().wait_for(|holding| !holding).await;
                     let reply = format!("HTTP/1.1 {status} X\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}");
                     let _ = stream.write_all(reply.as_bytes()).await;
                 });
@@ -171,7 +174,7 @@ async fn an_unreadable_switch_and_the_opt_outs_send_nothing() {
 }
 
 #[tokio::test]
-async fn turning_it_off_sends_one_last_event_then_nothing_and_clears_the_queue() {
+async fn turning_it_off_deletes_what_waits_and_only_says_that_it_was_turned_off() {
     let (capture, url) = Capture::start(&[]).await;
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("analytics");
@@ -179,22 +182,65 @@ async fn turning_it_off_sends_one_last_event_then_nothing_and_clears_the_queue()
     analytics.record(SystemOperationFailed { operation: Some(Operation::SetupPublish), code: Some(Code::DiskFull) });
     analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
     analytics.change(Some(false), false).await.unwrap();
-    let sent = names(&capture.events());
-    assert_eq!(sent.last().unwrap(), "analytics_preference_changed");
-    assert_eq!(capture.events().last().unwrap()["properties"]["enabled"], false);
     analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
     analytics.flush().await;
-    let after = capture.requests();
+    assert_eq!(names(&capture.events()), ["analytics_preference_changed"], "nothing recorded before the off goes");
+    assert_eq!(capture.events()[0]["properties"]["enabled"], false);
+    assert!(capture.events()[0]["properties"]["setup_id"].is_string());
+    assert_eq!(analytics.store().sent(now_ms()).len(), 1, "the sent log has what went");
     assert!(!folder.join("queue.jsonl").exists());
     assert!(!analytics.status().sending);
     let switch: Value = serde_json::from_slice(&std::fs::read(folder.join("switch.json")).unwrap()).unwrap();
     assert_eq!((&switch["enabled"], &switch["noted"]), (&json!(false), &json!(true)), "{switch}");
     assert!(switch["pendingOff"]["id"].is_u64(), "kept as pending until a setup takes it: {switch}");
-    // On again: sends that it's back on.
+    // On again: sends that it's back on, and nothing from before.
     analytics.change(Some(true), false).await.unwrap();
     analytics.flush().await;
-    assert_eq!(capture.requests(), after + 1);
-    assert_eq!(names(&capture.events()).last().unwrap(), "analytics_preference_changed");
+    assert_eq!(names(&capture.events()), ["analytics_preference_changed"; 2]);
+    assert_eq!(capture.events()[1]["properties"]["enabled"], true);
+}
+
+/// Sharing turned off while a send is under way, here or by another computer: the batches after
+/// the one already on its way never go.
+#[tokio::test]
+async fn an_off_during_a_send_stops_what_is_left_of_it() {
+    let kept = |enabled: bool, revision: u64| SetupSwitch::Kept {
+        enabled, noted: true, setup_id: "00112233445566778899aabbccddeeff".into(), setup_since: None, revision,
+    };
+    for here in [true, false] {
+        let (capture, url) = Capture::start(&[]).await;
+        let home = tempfile::tempdir().unwrap();
+        let (analytics, _ended) = Analytics::start(home.path().join("analytics"), config(&url, 600_000));
+        analytics.setup_switch(kept(true, 1));
+        analytics.flush().await;
+        let before = capture.requests();
+        capture.holding.send_replace(true);
+        // (What waits on disk goes first, then what's in memory: two batches.)
+        analytics.record(AgentCrashed { agent: Some(Agent::Codex) });
+        analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
+        let sending = tokio::spawn({ let analytics = analytics.clone(); async move { analytics.flush().await } });
+        until(|| capture.requests() == before + 1).await;
+        let off = tokio::spawn({
+            let analytics = analytics.clone();
+            let kept = kept(false, 2);
+            async move {
+                if here { analytics.change(Some(false), false).await.unwrap() } else { analytics.setup_switch(kept) }
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        capture.holding.send_replace(false);
+        sending.await.unwrap();
+        off.await.unwrap();
+        analytics.flush().await;
+        assert!(!analytics.status().sending);
+        let sent = names(&capture.events());
+        assert!(!sent.iter().any(|name| name == "feature_used"), "off here: {here}: {sent:?}");
+        // What had reached the server by then is in the log of what was sent.
+        let logged = analytics.store().sent(now_ms());
+        assert!(logged.iter().any(|event| event.name == "agent_crashed"), "off here: {here}");
+        // Only the computer it was turned off on says so.
+        assert_eq!(sent.iter().any(|name| name == "analytics_preference_changed"), here, "{sent:?}");
+    }
 }
 
 #[tokio::test]
@@ -838,6 +884,7 @@ async fn off_writes_nothing_and_runs_no_timer() {
     // What stays: the computer's random IDs and its switch, which holds the "off".
     let left = files_in(&folder);
     assert_eq!(left, ["identity.json", "switch.json"], "off clears everything pending");
+    analytics.flush().await;
     let woke = analytics.wakes();
     tokio::time::sleep(Duration::from_secs(3 * 86_400)).await;
     assert_eq!(analytics.wakes(), woke, "no daily timer while off");
