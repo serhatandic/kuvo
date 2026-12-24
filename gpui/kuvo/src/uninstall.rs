@@ -83,7 +83,7 @@ impl Removes for ThisPc {
             let answer = self.asked(&["describe", REAL_ROOT])?;
             if answer["running"] != true {
                 *self.running.lock().unwrap_or_else(|error| error.into_inner()) = None;
-                return serde_json::from_value(answer).map_err(|error| error.to_string());
+                return serde_json::from_value(answer).map_err(|_| kuvo_box::error::UNREADABLE.to_owned());
             }
             match self.client().map(|client| (client.sheet(), client)) {
                 Some((Ok(sheet), client)) => {

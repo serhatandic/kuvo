@@ -15,6 +15,7 @@ pub struct Search {
     pub(super) fails: bool,
     /// The group chats can't be read.
     pub(super) chats_fail: bool,
+    pub(super) chats_unreadable: bool,
     /// How often the Work Queue was asked for, and conversations.
     pub(super) asked: (usize, usize),
 }
@@ -89,6 +90,13 @@ impl StandIn {
 
     pub fn set_group_chats_fail(&self, fail: bool) {
         self.state().search.chats_fail = fail;
+    }
+
+    /// The group chats answered as only a newer app reads them.
+    pub fn set_group_chats_unreadable(&self) {
+        let mut state = self.state();
+        state.newer = true;
+        state.search.chats_unreadable = true;
     }
 
     pub fn set_search_fails(&self, fails: bool) {
