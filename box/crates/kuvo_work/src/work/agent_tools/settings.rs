@@ -33,6 +33,7 @@ fn listed(names: &[String]) -> String {
     }
 }
 
+// (Their futures are on the heap: under a tool's call, reading and changing a page is deep.)
 impl Work {
     pub fn attach_agent_settings(&self, settings: AgentSettings) {
         settings.reach(Arc::new(Others(self.clone())));
@@ -87,23 +88,25 @@ impl Work {
     }
 
     /// What `AgentSettings::answer` says on another computer. An error is said as it is.
-    async fn settings_there(&self, peer: &Member, caller: &Caller, what: Value) -> Result<Value, String> {
-        let name = name_of(peer);
-        let older = || format!("{name} needs a newer version of Kuvo for this. It updates by itself.");
-        let view = self.peers.view();
-        let away = view.away(&peer.key) && !view.wakes_by_itself(&peer.key);
-        if !away && view.lacks(&peer.key, SETTINGS_FEATURE) { return Err(older()); }
-        let changes = matches!(what["do"].as_str(), Some("change" | "apply" | "undo"));
-        let args = what.as_object().cloned().unwrap_or_default();
-        match self.call_peer(peer, "settings", args, caller, Keep::No, None).await {
-            Went::Answer(answer) if answer.refused => Err(answer.text),
-            Went::Answer(answer) => serde_json::from_str(&answer.text).map_err(|_| format!("{name}’s answer couldn’t be read.")),
-            Went::Failed(why) => Err(why),
-            Went::Older => Err(older()),
-            Went::Offline { .. } => Err(self.offline_words(&name)),
-            Went::Away { sent: true, .. } if changes => Err(format!("{name} didn’t answer in time, so it may be done already. Look at how it is there before you try again.")),
-            Went::Away { why, .. } => Err(format!("{name} isn’t answering ({why}), so its settings can’t be read or changed now, and nothing is kept for later. Try again once it’s back.")),
-        }
+    fn settings_there<'a>(&'a self, peer: &'a Member, caller: &'a Caller, what: Value) -> Later<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let name = name_of(peer);
+            let older = || format!("{name} needs a newer version of Kuvo for this. It updates by itself.");
+            let view = self.peers.view();
+            let away = view.away(&peer.key) && !view.wakes_by_itself(&peer.key);
+            if !away && view.lacks(&peer.key, SETTINGS_FEATURE) { return Err(older()); }
+            let changes = matches!(what["do"].as_str(), Some("change" | "apply" | "undo"));
+            let args = what.as_object().cloned().unwrap_or_default();
+            match self.call_peer(peer, "settings", args, caller, Keep::No, None).await {
+                Went::Answer(answer) if answer.refused => Err(answer.text),
+                Went::Answer(answer) => serde_json::from_str(&answer.text).map_err(|_| format!("{name}’s answer couldn’t be read.")),
+                Went::Failed(why) => Err(why),
+                Went::Older => Err(older()),
+                Went::Offline { .. } => Err(self.offline_words(&name)),
+                Went::Away { sent: true, .. } if changes => Err(format!("{name} didn’t answer in time, so it may be done already. Look at how it is there before you try again.")),
+                Went::Away { why, .. } => Err(format!("{name} isn’t answering ({why}), so its settings can’t be read or changed now, and nothing is kept for later. Try again once it’s back.")),
+            }
+        })
     }
 
     /// The computer the tool is for (`None`: this one). Without a name, the app's own page is the
@@ -133,97 +136,105 @@ impl Work {
         }
     }
 
-    pub(super) async fn settings_read_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
-        let Some(settings) = self.agent_settings.get() else {
-            return refused(STARTING);
-        };
-        match self.settings_of(settings, args) {
-            Err(why) => refused(why),
-            Ok(None) => settings.read(args).await.map_or_else(refused, said),
-            Ok(Some(peer)) => {
-                let Some(caller) = caller else {
-                    return refused("Only a conversation on this computer can read another's settings.");
-                };
-                match self.settings_there(&peer, caller, json!({ "do": "read", "args": without_computer(args) })).await {
-                    Ok(answer) => said(answer["text"].as_str().unwrap_or_default()),
-                    Err(why) => refused(why),
+    pub(super) fn settings_read_tool<'a>(&'a self, caller: Option<&'a Caller>, args: &'a Map<String, Value>) -> Later<'a, Said> {
+        Box::pin(async move {
+            let Some(settings) = self.agent_settings.get() else {
+                return refused(STARTING);
+            };
+            match self.settings_of(settings, args) {
+                Err(why) => refused(why),
+                Ok(None) => settings.read(args).await.map_or_else(refused, said),
+                Ok(Some(peer)) => {
+                    let Some(caller) = caller else {
+                        return refused("Only a conversation on this computer can read another's settings.");
+                    };
+                    match self.settings_there(&peer, caller, json!({ "do": "read", "args": without_computer(args) })).await {
+                        Ok(answer) => said(answer["text"].as_str().unwrap_or_default()),
+                        Err(why) => refused(why),
+                    }
                 }
             }
-        }
+        })
     }
 
-    pub(super) async fn settings_change_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
-        let (Some(settings), Some(_)) = (self.agent_settings.get(), &self.proposing) else {
-            return refused(STARTING);
-        };
-        let Some(caller) = caller else {
-            return refused("Only a conversation on this computer can change settings.");
-        };
-        let reason = args.get("reason").and_then(Value::as_str).map(str::to_owned);
-        let peer = match self.settings_of(settings, args) {
-            Ok(peer) => peer,
-            Err(why) => return refused(why),
-        };
-        let Some(peer) = peer else {
-            return match settings.change(args).await {
-                Asked::Done(did) => self.settings_done(settings, caller, None, *did).await,
-                Asked::Refused(why) => refused(why),
-                Asked::Card(wanted) => {
-                    let title = wanted.title.clone();
-                    self.settings_asked(caller, title, wanted.draft(reason)).await
-                }
+    pub(super) fn settings_change_tool<'a>(&'a self, caller: Option<&'a Caller>, args: &'a Map<String, Value>) -> Later<'a, Said> {
+        Box::pin(async move {
+            let (Some(settings), Some(_)) = (self.agent_settings.get(), &self.proposing) else {
+                return refused(STARTING);
             };
-        };
-        let mut came = match self.settings_there(&peer, caller, json!({ "do": "change", "args": without_computer(args) })).await {
-            Ok(came) => came,
-            Err(why) => return refused(why),
-        };
-        let computer = Computer { key: encode(&peer.key), name: name_of(&peer) };
-        let unread = || refused(format!("{}’s answer couldn’t be read. Look at how it is there before you try again.", computer.name));
-        if came.get("done").is_some() {
-            let Ok(did) = serde_json::from_value::<Did>(came["done"].take()) else { return unread() };
-            return self.settings_done(settings, caller, Some(computer), did).await;
-        }
-        let title = format!("{} on {}", came["card"]["wanted"]["title"].as_str().unwrap_or("This"), computer.name);
-        match settings::draft(computer.clone(), &caller.session, &came["card"], reason) {
-            Ok(draft) => self.settings_asked(caller, title, draft).await,
-            Err(_) => unread(),
-        }
+            let Some(caller) = caller else {
+                return refused("Only a conversation on this computer can change settings.");
+            };
+            let reason = args.get("reason").and_then(Value::as_str).map(str::to_owned);
+            let peer = match self.settings_of(settings, args) {
+                Ok(peer) => peer,
+                Err(why) => return refused(why),
+            };
+            let Some(peer) = peer else {
+                return match settings.change(args).await {
+                    Asked::Done(did) => self.settings_done(settings, caller, None, *did).await,
+                    Asked::Refused(why) => refused(why),
+                    Asked::Card(wanted) => {
+                        let title = wanted.title.clone();
+                        self.settings_asked(caller, title, wanted.draft(reason)).await
+                    }
+                };
+            };
+            let mut came = match self.settings_there(&peer, caller, json!({ "do": "change", "args": without_computer(args) })).await {
+                Ok(came) => came,
+                Err(why) => return refused(why),
+            };
+            let computer = Computer { key: encode(&peer.key), name: name_of(&peer) };
+            let unread = || refused(format!("{}’s answer couldn’t be read. Look at how it is there before you try again.", computer.name));
+            if came.get("done").is_some() {
+                let Ok(did) = serde_json::from_value::<Did>(came["done"].take()) else { return unread() };
+                return self.settings_done(settings, caller, Some(computer), did).await;
+            }
+            let title = format!("{} on {}", came["card"]["wanted"]["title"].as_str().unwrap_or("This"), computer.name);
+            match settings::draft(computer.clone(), &caller.session, &came["card"], reason) {
+                Ok(draft) => self.settings_asked(caller, title, draft).await,
+                Err(_) => unread(),
+            }
+        })
     }
 
     /// What was changed at once, with its line in the conversation.
-    async fn settings_done(&self, settings: &AgentSettings, caller: &Caller, computer: Option<Computer>, did: Did) -> Said {
-        let mut answer = said(did.told.clone());
-        // (In a subagent's own conversation nobody reads it: its agent says so instead.)
-        let (Some(step), Some(asker), Some((proposals, _))) = (did.step, asker(Some(caller)), &self.proposing) else { return answer };
-        let step = step.at_once(computer, &caller.session);
-        let payload = step.payload.clone();
-        match proposals.done_at_once(asker, step) {
-            Ok(step) => {
-                answer.wake.changed = Some(json!([step]));
-                answer
+    fn settings_done<'a>(&'a self, settings: &'a AgentSettings, caller: &'a Caller, computer: Option<Computer>, did: Did) -> Later<'a, Said> {
+        Box::pin(async move {
+            let mut answer = said(did.told.clone());
+            // (In a subagent's own conversation nobody reads it: its agent says so instead.)
+            let (Some(step), Some(asker), Some((proposals, _))) = (did.step, asker(Some(caller)), &self.proposing) else { return answer };
+            let step = step.at_once(computer, &caller.session);
+            let payload = step.payload.clone();
+            match proposals.done_at_once(asker, step) {
+                Ok(step) => {
+                    answer.wake.changed = Some(json!([step]));
+                    answer
+                }
+                // (Without its Undo a change doesn't stay.)
+                Err(why) => refused(match settings.take_back(&payload).await {
+                    Ok(()) => format!("{why} So nothing was changed."),
+                    Err(failed) => format!("{why} It is changed, and couldn't be put back: {failed} Tell the user. {}", did.told),
+                }),
             }
-            // (Without its Undo a change doesn't stay.)
-            Err(why) => refused(match settings.take_back(&payload).await {
-                Ok(()) => format!("{why} So nothing was changed."),
-                Err(failed) => format!("{why} It is changed, and couldn't be put back: {failed} Tell the user. {}", did.told),
-            }),
-        }
+        })
     }
 
-    async fn settings_asked(&self, caller: &Caller, title: String, draft: Draft) -> Said {
-        let Some((proposals, _)) = &self.proposing else { return refused(STARTING) };
-        // (Never in a subagent's own conversation: the person doesn't read there.)
-        let Some(asker): Option<Asker> = asker(Some(caller)) else {
-            return refused(format!("{title} is for the person to decide, and a subagent can't ask them. Say in your result what should change and why, so the conversation you work for asks."));
-        };
-        match proposals.propose(asker, draft).await {
-            Ok(made) => said(format!(
-                "{title} is for the user to decide: asked them, {ON_A_CARD}{}. Nothing is changed yet. You get their answer as a message, so go on or end your turn; don't wait, and don't change it another way. If they leave it for three days it ends, and no message comes.",
-                if made.replaced { ", in place of the one you asked before" } else { "" }
-            )),
-            Err(why) => refused(why),
-        }
+    fn settings_asked<'a>(&'a self, caller: &'a Caller, title: String, draft: Draft) -> Later<'a, Said> {
+        Box::pin(async move {
+            let Some((proposals, _)) = &self.proposing else { return refused(STARTING) };
+            // (Never in a subagent's own conversation: the person doesn't read there.)
+            let Some(asker): Option<Asker> = asker(Some(caller)) else {
+                return refused(format!("{title} is for the person to decide, and a subagent can't ask them. Say in your result what should change and why, so the conversation you work for asks."));
+            };
+            match proposals.propose(asker, draft).await {
+                Ok(made) => said(format!(
+                    "{title} is for the user to decide: asked them, {ON_A_CARD}{}. Nothing is changed yet. You get their answer as a message, so go on or end your turn; don't wait, and don't change it another way. If they leave it for three days it ends, and no message comes.",
+                    if made.replaced { ", in place of the one you asked before" } else { "" }
+                )),
+                Err(why) => refused(why),
+            }
+        })
     }
 }
 

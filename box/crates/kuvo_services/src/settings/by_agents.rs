@@ -6,6 +6,7 @@
 //! says asked. A secret is never said, nor taken from an agent. One on another of the person's
 //! computers is judged and changed there, the same way (`from_others`).
 use super::{from_others::Elsewhere, *};
+use crate::proposals::Later;
 use kuvo_protocol::settings_pages::{marks::{Mark, mark}, sections};
 use kuvo_server::WeakDispatcher;
 use std::fmt::Write as _;
@@ -161,6 +162,31 @@ fn listed() -> impl Iterator<Item = Section> {
 
 pub(super) fn title_of(section: Section) -> &'static str {
     sections::described(section.id()).map_or(section.id(), |each| each.title)
+}
+
+/// Where the person finds a page's row in the app, which draws some pages on another's: its name
+/// there. (`gpui/kuvo/src/settings/layout.rs` has the same places.)
+fn place(section: Section, row: &str) -> &'static str {
+    match section {
+        Section::Clock => "General",
+        Section::Browser if row.is_empty() => "General, and Vault for saving sign-ins",
+        Section::Browser if row == "search-engine" => "General",
+        Section::Browser => "Vault",
+        Section::Instructions | Section::NewSessions | Section::Models => "Sessions",
+        Section::Worktrees => "Projects",
+        Section::Computer => "Overview",
+        Section::Usage if row == "underTenPercent" => "Notifications",
+        Section::Usage => "Accounts",
+        _ => title_of(section),
+    }
+}
+
+/// The same for an agent that reads the page by its own title, where that's another.
+fn drawn_on(section: Section) -> String {
+    match place(section, "") {
+        same if same == title_of(section) => String::new(),
+        place => format!(" (the user finds it in Settings › {place})"),
+    }
 }
 
 /// A page whose words can hold a key (a server's command, address or error): only what's switched
@@ -466,7 +492,7 @@ impl AgentSettings {
             }
         }
         let read = ctx.read(section).await;
-        let head = format!("{} on {} (page {}){note}", title_of(section), pages::computer_title(&ctx).await, section.id());
+        let head = format!("{} on {} (page {}){}{note}", title_of(section), pages::computer_title(&ctx).await, section.id(), drawn_on(section));
         match text("row") {
             None => Ok(format!("{head}{}", page_lines(seen, &read, &words))),
             Some(id) => {
@@ -480,7 +506,7 @@ impl AgentSettings {
         let mut out = format!("Settings on {}. Read one by its page, or find a setting by words.", pages::computer_title(ctx).await);
         for section in listed() {
             let line = sections::described(section.id()).map_or("", |each| each.line);
-            let _ = write!(out, "\n- {}: {} · {line}", section.id(), title_of(section));
+            let _ = write!(out, "\n- {}: {} · {line}{}", section.id(), title_of(section), drawn_on(section));
         }
         out.push_str(&Self::app_line());
         out
@@ -510,12 +536,13 @@ impl AgentSettings {
     }
 
     /// What `settings_change` does: the change itself, a refusal, or what to ask the person.
-    pub async fn change(&self, args: &serde_json::Map<String, Value>) -> Asked {
-        self.change_for(args, false).await
+    pub fn change<'a>(&'a self, args: &'a serde_json::Map<String, Value>) -> Later<'a, Asked> {
+        self.change_for(args, false)
     }
 
-    pub(super) async fn change_for(&self, args: &serde_json::Map<String, Value>, other: bool) -> Asked {
-        self.asked(args, other).await.unwrap_or_else(Asked::Refused)
+    // (On the heap, here and in `done`: under a tool's call, reading and changing a page is deep.)
+    pub(super) fn change_for<'a>(&'a self, args: &'a serde_json::Map<String, Value>, other: bool) -> Later<'a, Asked> {
+        Box::pin(async move { self.asked(args, other).await.unwrap_or_else(Asked::Refused) })
     }
 
     async fn asked(&self, args: &serde_json::Map<String, Value>, other: bool) -> Result<Asked, String> {
@@ -598,7 +625,7 @@ impl AgentSettings {
             return Ok((Value::Null, Value::Null));
         };
         if ["opens", "sheet", "copies", "accountAction"].iter().any(|key| action.get(key).is_some()) {
-            return Err(format!("Only the person does that, in the app: Settings › {} › {}.", title_of(given.section), action["title"].as_str().unwrap_or_default()));
+            return Err(format!("Only the person does that, in the app: Settings › {} › {}.", place(given.section, given.row), action["title"].as_str().unwrap_or_default()));
         }
         if let Some(why) = why_not(action).or_else(|| action["id"].as_str().and_then(|id| kit::why_not_its_menu(row, id))) {
             return Err(why.into());
@@ -625,49 +652,51 @@ impl AgentSettings {
         Ok((given, values))
     }
 
-    async fn done(&self, ctx: Context, given: &Given<'_>, row: &Value, action: Option<&Value>, values: Value, was: &str) -> Result<Did, String> {
-        let section = given.section;
-        let plain = |told: String| Did { told, step: None };
-        let place = place_of(&ctx, section).await;
-        let mut body = json!({"was": was});
-        match action {
-            None => body["value"] = given.value.clone(),
-            Some(_) if !values.is_null() => body["values"] = values,
-            Some(_) => {}
-        }
-        let page = mutate(ctx, section, given.row.into(), given.action.map(str::to_owned), body).await;
-        let page = match page {
-            Ok(page) => page,
-            Err(refusal) => return match sent(refusal).await {
-                Ok(words) => Ok(plain(format!("{}: {words} Tell the user. Read it again later to see how it is; don't change it again before that.", heading(section, &Value::Null, row, action)))),
-                Err(refusal) => Err(pages::said(refusal, "It couldn't be changed.").await),
-            },
-        };
-        let after = find_row(&page, given.row);
-        let title = heading(section, &page, row, action);
-        let back = |before: Value, set: Value| Back { section: section.id().into(), row: given.row.into(), action: given.action.map(str::to_owned), before, set };
-        if let Some(action) = action {
-            let now = after.map(|row| format!(" Now:\n{}", row_lines(section, row, false, ""))).unwrap_or_default();
-            // (Only what it was called can be put back: a form that says one thing.)
-            let step = (given.action == Some("rename")).then(|| named_before(action, given.values)).flatten().map(|(before, set, words)| Step {
-                title: heading(section, &page, row, None),
-                words: format!("Renamed to {words}{place}"),
-                back: back(before, set),
-            });
-            return Ok(Did { told: format!("Done: {title}.{}{now}", if step.is_some() { SEES } else { "" }), step });
-        }
-        let words = |row: &Value| value_words(row, &row["value"], usize::MAX).unwrap_or_else(|| "not set".into());
-        // (What it is now is what the page says, never what was asked for.)
-        let Some(after) = after else {
-            return Ok(plain(format!("{title}: changed; it was {}. The page doesn't show it now.", words(row))));
-        };
-        let step = Step { title: title.clone(), words: format!("{}{place}", changed_to(after)), back: back(row["value"].clone(), after["value"].clone()) };
-        Ok(Did {
-            told: format!(
-                "{title}: it was {}, and is now {}.{SEES} To put it back yourself, send value {} with was={}.",
-                words(row), words(after), row["value"], after["revision"].as_str().unwrap_or_default(),
-            ),
-            step: Some(step),
+    fn done<'a>(&'a self, ctx: Context, given: &'a Given<'a>, row: &'a Value, action: Option<&'a Value>, values: Value, was: &'a str) -> Later<'a, Result<Did, String>> {
+        Box::pin(async move {
+            let section = given.section;
+            let plain = |told: String| Did { told, step: None };
+            let place = place_of(&ctx, section).await;
+            let mut body = json!({"was": was});
+            match action {
+                None => body["value"] = given.value.clone(),
+                Some(_) if !values.is_null() => body["values"] = values,
+                Some(_) => {}
+            }
+            let page = mutate(ctx, section, given.row.into(), given.action.map(str::to_owned), body).await;
+            let page = match page {
+                Ok(page) => page,
+                Err(refusal) => return match sent(refusal).await {
+                    Ok(words) => Ok(plain(format!("{}: {words} Tell the user. Read it again later to see how it is; don't change it again before that.", heading(section, &Value::Null, row, action)))),
+                    Err(refusal) => Err(pages::said(refusal, "It couldn't be changed.").await),
+                },
+            };
+            let after = find_row(&page, given.row);
+            let title = heading(section, &page, row, action);
+            let back = |before: Value, set: Value| Back { section: section.id().into(), row: given.row.into(), action: given.action.map(str::to_owned), before, set };
+            if let Some(action) = action {
+                let now = after.map(|row| format!(" Now:\n{}", row_lines(section, row, false, ""))).unwrap_or_default();
+                // (Only what it was called can be put back: a form that says one thing.)
+                let step = (given.action == Some("rename")).then(|| named_before(action, given.values)).flatten().map(|(before, set, words)| Step {
+                    title: heading(section, &page, row, None),
+                    words: format!("Renamed to {words}{place}"),
+                    back: back(before, set),
+                });
+                return Ok(Did { told: format!("Done: {title}.{}{now}", if step.is_some() { SEES } else { "" }), step });
+            }
+            let words = |row: &Value| value_words(row, &row["value"], usize::MAX).unwrap_or_else(|| "not set".into());
+            // (What it is now is what the page says, never what was asked for.)
+            let Some(after) = after else {
+                return Ok(plain(format!("{title}: changed; it was {}. The page doesn't show it now.", words(row))));
+            };
+            let step = Step { title: title.clone(), words: format!("{}{place}", changed_to(after)), back: back(row["value"].clone(), after["value"].clone()) };
+            Ok(Did {
+                told: format!(
+                    "{title}: it was {}, and is now {}.{SEES} To put it back yourself, send value {} with was={}.",
+                    words(row), words(after), row["value"], after["revision"].as_str().unwrap_or_default(),
+                ),
+                step: Some(step),
+            })
         })
     }
 
@@ -803,18 +832,28 @@ pub(super) fn heading(section: Section, page: &Value, row: &Value, action: Optio
         .find(|group| group["rows"].as_array().is_some_and(|rows| rows.iter().any(|each| each["id"] == row["id"])))
         .and_then(|group| group["title"].as_str());
     let own = row["title"].as_str().filter(|title| !title.is_empty());
+    let place = place(section, row["id"].as_str().unwrap_or_default());
     // (An account's caps are named by their window: whose they are is their card's title.)
     let own = match (row["id"].as_str().is_some_and(|id| id.starts_with("cap-account-")), own, in_group()) {
         (true, Some(own), Some(account)) => Some(format!("{account} › {own}")),
         (_, own, group) => own.or(group).map(str::to_owned),
     };
-    [Some(title_of(section).to_owned()), own.filter(|own| own != title_of(section)), action.and_then(|action| action["title"].as_str()).map(str::to_owned)]
+    [Some(place.to_owned()), own.filter(|own| own != place), action.and_then(|action| action["title"].as_str()).map(str::to_owned)]
         .into_iter().flatten().collect::<Vec<_>>().join(" › ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_is_named_as_the_person_finds_it() {
+        let named = |section, id: &str, title: &str| heading(section, &Value::Null, &json!({ "id": id, "title": title }), None);
+        assert_eq!(named(Section::NewSessions, "branch-prefix", "Branch names start with"), "Sessions › Branch names start with");
+        assert_eq!(named(Section::Clock, "time-zone", "Time zone"), "General › Time zone");
+        assert_eq!((named(Section::Browser, "search-engine", "Search engine"), named(Section::Browser, "offers", "Offer")), ("General › Search engine".into(), "Vault › Offer".into()));
+        assert_eq!((drawn_on(Section::Storage), drawn_on(Section::Clock)), (String::new(), " (the user finds it in Settings › General)".into()));
+    }
 
     fn marked(mark: impl Fn(Mark) -> bool) -> Vec<String> {
         Section::ALL.into_iter().flat_map(|section| pages::marks(section).iter().filter(|each| mark(each.mark))
