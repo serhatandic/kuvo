@@ -3014,7 +3014,7 @@ async fn an_unreadable_queue_at_startup_holds_only_what_it_decides() {
         case.with(|script| script.mode = Mode::Replies);
         case.release(Outcome::Succeeded);
         case.settled(&id, 1).await;
-        let due = kuvo_store::now_ms_u64() + 5_000;
+        let due = kuvo_store::now_ms_u64() + 200;
         let wake = background_result(1, due);
         let words = wake.text.clone();
         let mut kept = Input::new("msg_kept".into(), "kept for the next".into(), vec![], Delivery::Steer);
@@ -3034,8 +3034,8 @@ async fn an_unreadable_queue_at_startup_holds_only_what_it_decides() {
         assert_eq!(case.runs(), ["first"]);
         assert!(case.inbox(&id).await.iter().any(|input| input.id == "msg_kept" && input.held));
 
-        // Readable again before the wake-up is due: its timer was running all along.
-        assert!(kuvo_store::now_ms_u64() < due, "the handoff took too long to settle");
+        // Readable again only after the wake-up came due: it goes by itself, late as that is.
+        assert!(kuvo_store::now_ms_u64() > due);
         std::fs::write(case.root.join("run/queues.json"), "{}").unwrap();
         until("the wake-up went", || case.runs().iter().any(|text| text.contains(&words))).await;
     }

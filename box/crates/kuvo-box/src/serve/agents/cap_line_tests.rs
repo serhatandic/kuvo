@@ -116,7 +116,12 @@ impl Thread for Scripted {
                 };
                 let _ = sink.event(say(TurnEvent::StepStarted { model: None })).await;
                 let _ = started.send((text, end));
-                let _ = ended.await;
+                // (The word dropped, not said: it ends without a sign of having read anything.)
+                if ended.await.is_err() {
+                    let silent = TurnResult { outcome: Outcome::Interrupted, took_prompt: false, missed: Vec::new() };
+                    let _ = sink.event(say(TurnEvent::Finished(silent))).await;
+                    return;
+                }
                 let _ = sink
                     .event(say(TurnEvent::TextDelta {
                         kind: TextKind::Text,
@@ -740,4 +745,23 @@ async fn letters_are_taken_while_the_agent_they_start_says_nothing_yet() {
         before.unwrap().send(()).unwrap();
         case.is_done().await;
     })).await;
+}
+
+// Steer on a message whose own turn is starting changes nothing. Its turn over with no sign that the
+// agent read it, nobody can say whether it did, and its row says so.
+#[tokio::test]
+async fn a_message_whose_agent_never_answered_is_unconfirmed_only_once_its_turn_is_over() {
+    let mut case = Case::new().await;
+    case.press(&format!("{SECOND}/now")).await;
+    case.first.take().unwrap().send(()).unwrap();
+    let second = case.starts("second").await;
+    case.press(&format!("{SECOND}/steer")).await;
+    let shown = case.ask(Method::GET, "queue?items=1", Value::Null).await;
+    assert!(shown.contains(SECOND) && !shown.contains("not confirmed"), "{shown}");
+    drop(second);
+    soon("it to be said", async {
+        while !case.ask(Method::GET, "queue?items=1", Value::Null).await.contains("not confirmed") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await;
 }

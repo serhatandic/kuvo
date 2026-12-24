@@ -24,6 +24,8 @@ use std::{
 
 /// How often uncertain handoffs are looked at again.
 const CHECK_STEERS: Duration = Duration::from_secs(1);
+/// How long a wake-up that's due waits to look again at a queue that couldn't be read.
+const UNREAD_QUEUE: Duration = Duration::from_secs(3);
 /// The next lease deadline, always later than the one it replaces so an old timer never ends
 /// a renewed edit.
 fn next_edit_lease(previous: u64) -> u64 {
@@ -2242,7 +2244,7 @@ impl Service {
             }
             return Ok(());
         }
-        if retry || now {
+        if delivery == Delivery::Steer {
             let input = self.store.line(session).await?.and_then(|line| line.into_iter().find(|input| input.id == id));
             let recorded = retry && match input.as_ref().and_then(|input| input.start_state) {
                 Some(StartState::Handing) => self.start_seen(session, id).await?,
@@ -2942,12 +2944,20 @@ impl Service {
                 return;
             }
         }
-        let Ok(Some((line, held, in_turn))) = self
-            .store
-            .admitted_line(session)
-            .await
-        else {
-            return;
+        let (line, held, in_turn) = match self.store.admitted_line(session).await {
+            Ok(Some(admitted)) => admitted,
+            Ok(None) => return,
+            Err(_) => {
+                // A wake-up due while the queue can't be read has no timer left: it's looked at
+                // again until it can be.
+                if let Ok(Some(line)) = self.store.line(session).await
+                    && let Some(at) = line.iter().filter_map(Input::routine_at).min()
+                {
+                    let again = kuvo_store::now_ms_u64().saturating_add(UNREAD_QUEUE.as_millis() as u64);
+                    self.arm_routine(state, session, at.max(again));
+                }
+                return;
+            }
         };
         if line.iter().any(|input| stopped_answer(input) && input.steer_receipt.is_none() && input.start_state.is_none()) {
             self.check_steers_soon(state, session);

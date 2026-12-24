@@ -1941,7 +1941,7 @@ pub(crate) async fn pack_move(
             .await
             .map_err(MoveEngineError::Storage)?;
         let entries = inbox(engine, target, session).await?;
-        if entries.iter().any(|entry| entry.unconfirmed || entry.send_now)
+        if entries.iter().any(|entry| entry.unconfirmed || entry.preparing || entry.send_now)
             || state.waiting.iter().any(|row| row.send_now)
         {
             return Err(MoveEngineError::WaitingQueue);
@@ -3176,6 +3176,14 @@ impl QueueEvents {
         ) && let Some((_, pending)) = self.drains.remove(session)
         {
             pending.cancel();
+        }
+        // (What began a turn its agent never answered is listed otherwise once that turn is over,
+        // though nothing of it is written: said as it's heard.)
+        if matches!(
+            kind,
+            "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted"
+        ) {
+            engine.queues.notify();
         }
         let at = disk::now();
         if kind == "session.execution.succeeded" {

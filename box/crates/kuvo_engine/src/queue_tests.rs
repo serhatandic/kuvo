@@ -1630,3 +1630,23 @@ fn what_waits_in_the_agents_line_names_whoever_isnt_the_person() {
     assert_eq!(from("user", "Hello", json!({ "person": false, "hologram": {} })).as_deref(), Some("Kuvo"));
     assert_eq!(from("synthetic", "Passed on.", json!({})).as_deref(), Some("Kuvo"));
 }
+
+/// A message whose agent said nothing is listed as starting while its turn goes on, and as
+/// unconfirmed once it's over. Nothing is written then, so an open queue is read again as the end
+/// is heard, whatever ended it.
+#[tokio::test]
+async fn a_turns_end_has_open_queues_read_again() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let mut events = super::QueueEvents::default();
+    for (kind, data) in [
+        ("session.execution.succeeded", json!({})),
+        ("session.execution.failed", json!({"error": {"message": "It broke."}})),
+        ("session.execution.interrupted", json!({"reason": "stopped"})),
+    ] {
+        let mut changes = engine.queues.changes();
+        changes.borrow_and_update();
+        events.hear(&engine, SESSION, kind, &data, Default::default());
+        assert!(changes.has_changed().unwrap(), "{kind}");
+    }
+}
