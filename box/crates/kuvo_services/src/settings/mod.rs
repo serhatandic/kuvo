@@ -3,13 +3,17 @@
 mod activity;
 mod advanced;
 mod agents;
+mod app;
 mod archived;
+pub use app::{AppSettings, PAGE as APP_PAGE};
 mod by_agents;
-pub use by_agents::{AgentSettings, Asked, Wanted};
+pub use by_agents::{AgentSettings, Asked, Did, Step, Wanted, is_app};
 mod claude;
 mod computer;
 mod every_account;
 mod everywhere;
+mod from_others;
+pub use from_others::{Computer, Elsewhere, Stands, about_the_app, draft};
 mod kit;
 mod mcp;
 mod mcp_sign_in;
@@ -29,7 +33,7 @@ mod updates;
 mod vault;
 mod worktrees;
 
-use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc, time::Duration};
 
 use http::{Method, StatusCode};
 use http_body_util::BodyExt;
@@ -49,7 +53,7 @@ use kuvo_protocol::settings_pages::marks::{Marked, asks, does, elsewhere, never}
 
 /// The resident serves the pages, the vault's forms. Your Servers'
 /// sign-ins are its flows (`settings.flows`, advertised with the box's routes).
-pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.room", "settings.away", "settings.vault", "claude-code", "remove-kuvo"];
+pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.room", "settings.away", "settings.app", "settings.vault", "claude-code", "remove-kuvo"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -693,8 +697,8 @@ pub trait ArchiveForward: Send + Sync {
 pub struct ArchiveHandle(Arc<Settings>);
 impl ArchiveHandle {
     /// These pages for the agents' tools.
-    pub fn for_agents(&self) -> AgentSettings {
-        AgentSettings::new(self.0.clone())
+    pub fn for_agents(&self, app: AppSettings) -> AgentSettings {
+        AgentSettings::new(self.0.clone(), app)
     }
 
     fn local_context(&self, dispatcher: Dispatcher) -> Context {

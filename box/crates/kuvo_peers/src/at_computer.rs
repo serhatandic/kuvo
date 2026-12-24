@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use crate::{
+    directory::ComputerKey,
     kept,
     reach::Millis,
     relay::{RelayEvent, RelayHandle},
@@ -198,6 +199,14 @@ impl State {
     }
 }
 
+/// A computer whose app is open, as far as it's known. `key`: none for this one. `at`: the person
+/// is at it now.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Place {
+    pub key: Option<ComputerKey>,
+    pub at: bool,
+}
+
 struct Inner {
     state: Mutex<State>,
     /// Something this computer says changed.
@@ -205,6 +214,7 @@ struct Inner {
     /// The last change passed on, and whether every other computer that's there was sent it.
     told: watch::Sender<(u64, bool)>,
     presence: watch::Sender<Presence>,
+    places: watch::Sender<Vec<Place>>,
     clock: crate::setup_lists::Clock,
 }
 
@@ -240,6 +250,7 @@ impl AtComputer {
             changed: watch::channel(0).0,
             told: watch::channel((0, false)).0,
             presence: watch::channel(Presence::Unknown).0,
+            places: watch::channel(Vec::new()).0,
             clock,
         }))
     }
@@ -247,6 +258,11 @@ impl AtComputer {
     /// The answer now, and each time it changes.
     pub fn presence(&self) -> watch::Receiver<Presence> {
         self.0.presence.subscribe()
+    }
+
+    /// The computers whose app is open now.
+    pub fn places(&self) -> watch::Receiver<Vec<Place>> {
+        self.0.places.subscribe()
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -493,6 +509,18 @@ impl AtComputer {
                 Some(Other { said: state.kept.others.get(id).copied(), link: link.stands(now, due)? })
             })
             .collect();
+        let place = |key, said: Option<Said>| match said?.word {
+            Word::Here => Some(Place { key, at: true }),
+            Word::Away { left: false, .. } | Word::Unknown => Some(Place { key, at: false }),
+            Word::Away { left: true, .. } | Word::Closed { .. } | Word::NoApp => None,
+        };
+        let there = view.roster.members.iter().filter_map(|member| {
+            let id = encode(&member.key);
+            links.0.get(&id).filter(|link| link.lost.is_none() && link.fresh)?;
+            place(Some(member.key), state.kept.others.get(&id).copied())
+        });
+        let places: Vec<Place> = place(None, state.own()).into_iter().chain(there).collect();
+        self.0.places.send_if_modified(|before| (*before != places).then(|| *before = places).is_some());
         let (presence, changes) = combine(state.own(), others, now);
         drop(state);
         if let Some(at) = changes {

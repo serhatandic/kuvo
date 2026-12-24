@@ -88,15 +88,17 @@ pub trait ProposalKind: Send + Sync {
 }
 
 /// A proposal's title, and what's said once it's turned down (as in `Draft`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Named {
     pub title: String,
     pub declined: String,
     pub declined_words: String,
 }
 
-/// What a card shows of its proposal.
-#[derive(Clone, Debug, Default)]
+/// What a card shows of its proposal. (Another of the person's computers can say it: `settings::from_others`.)
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct View {
     /// How it's called now, where what it's about has changed since it was proposed.
     pub named: Option<Named>,
@@ -144,7 +146,7 @@ pub struct View {
     pub base: String,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Style {
     /// The card's own title, as a field.
     Title,
@@ -159,7 +161,8 @@ pub enum Style {
 }
 
 /// One thing a proposal sets.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Change {
     pub key: String,
     pub title: String,
@@ -185,7 +188,8 @@ pub struct Change {
 }
 
 /// One of several things proposed together, or what came of it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Row {
     pub id: String,
     pub title: String,

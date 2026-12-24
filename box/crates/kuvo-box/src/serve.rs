@@ -229,6 +229,8 @@ pub async fn run(
     let mut routes = Registry::new();
     let at_computer = kuvo_peers::at_computer::AtComputer::open(home.join("run"), std::sync::Arc::new(kuvo_peers::setup_lists::system_clock));
     at_computer.register(&mut routes);
+    let app_settings = kuvo_services::settings::AppSettings::new(at_computer.places());
+    app_settings.register(&mut routes);
     let app_lines = routes.app_lines();
     setup.handle().register_enrollment(&mut routes);
     let group_chats = features::GROUP_CHATS;
@@ -1039,9 +1041,10 @@ pub async fn run(
     work.attach_start_link(work_queue.start_link());
     work.propose_bots();
     work.propose_moves();
-    let agent_settings = archives.for_agents();
+    let agent_settings = archives.for_agents(app_settings);
     agent_settings.register(&proposals);
     work.attach_agent_settings(agent_settings.clone());
+    work.follow_settings_cards();
     bots.set_notices(work.notices.clone());
     // (A bot's Vault ask is told as the agents' asks are, and leaves the bell as they do.)
     let _vault_news = work.follow_vault_asks(vault.session_waiting());

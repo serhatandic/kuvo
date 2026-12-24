@@ -590,6 +590,19 @@ sent to the box that lists `to`.
   not known for a day; one that said away stays away while it's gone. Nothing else is sent or kept:
   never which app is used, what for or where.
 
+### The app's own settings
+
+`settings.app`. The app keeps how it looks, sounds and notifies itself; its box only asks it, for an
+agent's `settings_read` and `settings_change` of the page `app`.
+
+- The app follows `kuvo/app-settings/events?app=<id>` for as long as it's open. At `{say: true}` it posts
+  `{app, page}` to `kuvo/app-settings`, and again whenever one of them changes: `page` is `{groups: [{title,
+  rows}]}`, each row `{id, title, kind, value, choices?}` as on a settings page, titled as in Settings.
+- At `{wish: {id, changes: [{row, value}]}}` it makes them all, in their order, as its own controls would,
+  or none where it lacks one. It posts its page with `did: <id>`, and `refused` with why if it didn't.
+- The box tells agents only the rows it knows, and decides what they may do with each. Its Undo is a wish
+  too. Nothing is kept for an app that's closed.
+
 ### Calls, starts and rows
 
 - **Calls** (`work.elsewhere`). A call runs `list_sessions`, `stop_session`, `compact_session` or
@@ -613,6 +626,14 @@ sent to the box that lists `to`.
   `place` as `kuvo/moves/places` has it; `move` begins it and answers `{move}`, its id; `stands` (`move`)
   answers as `kuvo/moves/receipt` does. The asker's box sends `move` only after the person's yes on the
   card there. It's taken only while that computer allows work from your other computers.
+- **Settings there** (`settings.by-agents`), for `settings_read` and `settings_change` with a `computer`.
+  `settings` with `do`: `read` (`args`, as the tool takes them) answers `{text}`; `change` (`args`) answers
+  `{done: {told, step?}}`, or `{card: {wanted, shown, asked?}}` where it's the person's to decide, with
+  nothing changed yet; `apply` (`wanted`, and `base` as the card showed it), sent only after their yes,
+  answers `{done}`, or `{changed}`, how it is now, where that isn't `base` any more; `undo` (`back`, from
+  `step`) answers `{words}`. That computer judges what an agent may do. It's taken only while it allows
+  work from your other computers, except for the page `app` alone. Each call runs once, and none is kept
+  for a computer that's away.
 - **Rows** push sessions whose lead lives on the receiver; an empty `leads` clears them.
 - **Group chats** (`group_chats.v2`). Each remote host contributes all group chats that work or wait and up to
   32 at rest (`state: "resting"`) to the live list. For more of those, call

@@ -27,6 +27,7 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 pub(super) use computers::words_of;
+pub(super) use settings::own_app;
 pub(crate) use listing::{PAGE_CHARS, page_of, search_finds};
 
 use super::{Work, watch::tools::Said};
@@ -649,7 +650,7 @@ impl Work {
         }
         let here = self.own_name_here();
         Ok(match name {
-            "settings_read" => self.settings_read_tool(args).await,
+            "settings_read" => self.settings_read_tool(caller.as_ref(), args).await,
             "settings_change" => self.settings_change_tool(caller.as_ref(), args).await,
             "computers_read" => self.computers_read_tool(args).await,
             "move_session" => self.move_session_tool(caller.as_ref(), args).await,
