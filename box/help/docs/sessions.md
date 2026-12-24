@@ -8,13 +8,13 @@ A session is a conversation with a coding agent. It runs on one of your computer
 
 ## Start a session
 
-Press ⌘N, or choose **File › New Session**. Above the message field, pick the project, or **No project** for a plain chat. In the message field:
+Press ⌘N, or choose **File › New Session**. Above the message field, pick the project, on any of your computers, or **No project** for a plain chat. In the message field:
 
-- **Runs on** picks the computer.
+- **Runs on** picks the computer. It goes with the project you pick.
 - The model menu picks the agent and model (⇧⌘M).
 - **Local** works in the project's folder. **Worktree** works in a copy on a branch of its own.
 
-To add a project, click **+** at the top of the sidebar, then **Open a Folder…**, or choose **File › Open Folder…** (⌘O). Name it and add its folders, all on one computer.
+To add a project, click **+** at the top of the sidebar, then **New Project…**, or choose **File › New Project…** (⌘O). Name it and add its folders, all on one computer. A new session can start one too: click the project’s name over the message box, then **New Project…**.
 
 ## Send, steer and queue
 

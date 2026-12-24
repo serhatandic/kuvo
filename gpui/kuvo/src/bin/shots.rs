@@ -74,6 +74,8 @@ mod every_permission;
 mod every_own;
 #[path = "shots/search.rs"]
 mod every_search;
+#[path = "shots/start_in.rs"]
+mod every_start;
 
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
@@ -9764,6 +9766,7 @@ fn main() -> anyhow::Result<()> {
     every_permission::shots(&mut cx, &only, &out)?;
     every_own::shots(&mut cx, &only, &out)?;
     every_search::shots(&mut cx, &only, &out)?;
+    every_start::shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     live_line::shots(&mut cx, &only, &out)?;

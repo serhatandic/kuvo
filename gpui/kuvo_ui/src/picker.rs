@@ -15,6 +15,11 @@
 //! ([`PickerItem::quiet`]). [`PickerList::spoken`] says the list and its rows to a screen reader,
 //! which follows the highlight while the keyboard stays in the search.
 //!
+//! A list of hundreds ([`PickerList::rows`]) draws only the rows in sight, its headings rows of
+//! their own ([`PickerItem::heading`]), the one over what's in sight kept at its top
+//! ([`PickerList::headings`]); choices that are always there ([`PickerList::under`]) stay
+//! in view under it.
+//!
 //! (The usual picker: a query editor over a list whose highlighted row follows the keyboard and
 //! the pointer, the delegate's state outside it. Kuvo's owner is the view that opens it, so the
 //! picker is an element rather than a view with a delegate; its rows are 30 px, the popover's
@@ -23,9 +28,9 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, Bounds, ClickEvent, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement as _, Pixels, Point,
+    ListSizingBehavior, RenderOnce, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, UniformListDecoration, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder as _, px, relative, uniform_list,
 };
 
 use crate::{
@@ -40,6 +45,33 @@ use crate::{
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type OnHover = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+/// Keeps the heading of the rows in sight at the top of a list drawn as it scrolls; the next one
+/// pushes it out.
+struct HeadingKept {
+    /// Each heading's row and words, in order.
+    headings: Vec<(usize, SharedString)>,
+    id: SharedString,
+}
+
+impl UniformListDecoration for HeadingKept {
+    fn compute(&self, visible: Range<usize>, bounds: Bounds<Pixels>, scroll: Point<Pixels>, row: Pixels, _: usize, _: &mut Window, cx: &mut App) -> AnyElement {
+        let above = self.headings.iter().rposition(|(at, _)| *at <= visible.start).filter(|_| scroll.y < px(0.));
+        let Some(at) = above else { return div().into_any_element() };
+        let c = &cx.theme().colors;
+        let pushed = self.headings.get(at + 1).map_or(px(0.), |(next, _)| (row * *next as f32 + scroll.y - row).min(px(0.)));
+        // (Laid out from the first row, which has scrolled away; over the list's own edge too.)
+        div()
+            .size_full()
+            .child(
+                div().absolute().top(pushed - scroll.y - CARD_INSET).left_0().w(bounds.size.width).h(row + CARD_INSET).pt(CARD_INSET).bg(c.elevated).occlude()
+                    .child(PickerItem::heading(self.id.clone(), self.headings[at].1.clone())),
+            )
+            .into_any_element()
+    }
+}
+
+type RowAt = Box<dyn Fn(usize, &mut Window, &mut App) -> PickerItem>;
 
 /// The height of a choice's row (at the text size picked: [`scaled`]).
 pub const PICKER_ROW: Pixels = px(30.);
@@ -85,6 +117,7 @@ pub struct PickerItem {
     end_kept: bool,
     found: [Vec<Range<usize>>; 3],
     quiet: bool,
+    heading: bool,
     roomy: bool,
     spoken: Option<(usize, usize)>,
     on_click: Option<OnClick>,
@@ -112,11 +145,25 @@ impl PickerItem {
             end_kept: false,
             found: Default::default(),
             quiet: false,
+            heading: false,
             roomy: false,
             spoken: None,
             on_click: None,
             on_hover: None,
         }
+    }
+
+    /// A heading that is a row of its own, as tall as the others: in a list drawn as it scrolls
+    /// ([`PickerList::rows`]), where every row has one height.
+    pub fn heading(id: impl Into<SharedString>, words: impl Into<SharedString>) -> Self {
+        Self { heading: true, quiet: true, ..Self::new(id, words) }
+    }
+
+    /// Its place among the choices and how many there are, for a screen reader, where its list is
+    /// drawn as it scrolls and can't count them itself.
+    pub fn place(mut self, place: usize, of: usize) -> Self {
+        self.spoken = Some((place, of));
+        self
     }
 
     /// Before its words: a mark, a face, an icon.
@@ -237,6 +284,23 @@ impl RenderOnce for PickerItem {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = cx.theme().colors.clone();
         let item = self;
+        if item.heading {
+            let selector = item.id.clone();
+            return div()
+                .id(ElementId::Name(item.id))
+                .debug_selector(move || selector.to_string())
+                .flex()
+                .flex_none()
+                .w_full()
+                .h(scaled(PICKER_ROW))
+                .items_end()
+                .px(ROW_SIDE)
+                .pb(space::S1)
+                .text_ui(TypeSize::Caption)
+                .text_color(c.text_faint)
+                .child(div().min_w_0().truncate().child(item.label))
+                .into_any_element();
+        }
         let on = item.highlighted;
         // (Its words, marks and detail kept readable on the highlight.)
         let row_bg = on.then(|| c.elevated.blend(c.hover));
@@ -356,6 +420,9 @@ pub struct PickerList {
     base: Stateful<Div>,
     search: Option<AnyElement>,
     items: Vec<PickerItem>,
+    rows: Option<(usize, UniformListScrollHandle, RowAt)>,
+    headings: Vec<(usize, SharedString)>,
+    under: Vec<PickerItem>,
     highlighted: Option<usize>,
     shown: Shown,
     footer: Vec<AnyElement>,
@@ -364,6 +431,7 @@ pub struct PickerList {
     spoken: Option<SharedString>,
     said: Option<AnyElement>,
     max_height: Pixels,
+    height: Option<Pixels>,
     scroll: Option<ScrollHandle>,
     inline: bool,
 }
@@ -374,7 +442,7 @@ impl PickerList {
         let id: SharedString = id.into();
         let selector = id.clone();
         let base = div().id(ElementId::Name(id.clone())).debug_selector(move || selector.to_string()).w(px(264.));
-        Self { id, base, search: None, items: Vec::new(), highlighted: None, shown: Shown::Items, footer: Vec::new(), foot: Vec::new(), roomy: false, spoken: None, said: None, max_height: px(308.), scroll: None, inline: false }
+        Self { id, base, search: None, items: Vec::new(), rows: None, headings: Vec::new(), under: Vec::new(), highlighted: None, shown: Shown::Items, footer: Vec::new(), foot: Vec::new(), roomy: false, spoken: None, said: None, max_height: px(308.), height: None, scroll: None, inline: false }
     }
 
     /// Its search, at its top: a [`crate::SearchField`] in its bare look.
@@ -388,6 +456,28 @@ impl PickerList {
         self
     }
 
+    /// Its choices where there can be hundreds: `count` rows of one height, headings among them
+    /// ([`PickerItem::heading`]), each made by `row` only while it's in sight. The owner sets the
+    /// highlight on the row itself ([`PickerItem::highlighted`]) and brings one into view with
+    /// `scroll`.
+    pub fn rows(mut self, count: usize, scroll: &UniformListScrollHandle, row: impl Fn(usize, &mut Window, &mut App) -> PickerItem + 'static) -> Self {
+        self.rows = (count > 0).then(|| (count, scroll.clone(), Box::new(row) as RowAt));
+        self
+    }
+
+    /// Which of its [`PickerList::rows`] are headings, in order, with their words: the one over the
+    /// rows in sight stays at the top while they scroll (found by tests as `{id}-heading`).
+    pub fn headings(mut self, headings: Vec<(usize, SharedString)>) -> Self {
+        self.headings = headings;
+        self
+    }
+
+    /// Choices that stay in view under the list, however far it scrolls: making a new one, none.
+    pub fn under(mut self, items: impl IntoIterator<Item = PickerItem>) -> Self {
+        self.under.extend(items);
+        self
+    }
+
     /// Which choice the keyboard is on, by its place.
     pub fn highlighted(mut self, at: Option<usize>) -> Self {
         self.highlighted = at;
@@ -396,7 +486,7 @@ impl PickerList {
 
     /// Nothing to list: the words to say so (what to do about it, where there's something).
     pub fn empty(mut self, words: impl Into<SharedString>) -> Self {
-        if self.items.is_empty() {
+        if self.items.is_empty() && self.rows.is_none() {
             self.shown = Shown::Empty(words.into());
         }
         self
@@ -462,6 +552,12 @@ impl PickerList {
         self
     }
 
+    /// Its list is this tall whatever it holds, so nothing under it moves as typing narrows it.
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
+        self
+    }
+
     /// Where its list is scrolled, so the owner can keep the highlighted choice in view and the
     /// list can fade its last rows while there's more below.
     pub fn track_scroll(mut self, handle: &ScrollHandle) -> Self {
@@ -489,7 +585,8 @@ impl RenderOnce for PickerList {
         let c = cx.theme().colors.clone();
         let id = self.id;
         // (As it was last drawn: how far it scrolls, and how far it has.)
-        let more_below = self.scroll.as_ref().is_some_and(|scroll| scroll.max_offset().y + scroll.offset().y > px(1.));
+        let scrolled = self.rows.as_ref().map(|(_, scroll, _)| scroll.0.borrow().base_handle.clone()).or_else(|| self.scroll.clone());
+        let more_below = scrolled.is_some_and(|scroll| scroll.max_offset().y + scroll.offset().y > px(1.));
         let highlighted = self.highlighted;
         let (roomy, spoken) = (self.roomy, self.spoken);
         let choices = self.items.iter().filter(|item| !item.quiet).count();
@@ -509,6 +606,57 @@ impl RenderOnce for PickerList {
         };
         let list_id = SharedString::from(format!("{id}-rows"));
         let inline = self.inline;
+        let foot_below = !self.under.is_empty() || !self.foot.is_empty();
+        let under = (!self.under.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .child(crate::Divider::horizontal().mx(if inline { px(0.) } else { crate::popover::content_side() }))
+                .child(div().flex().flex_col().when(!inline, |d| d.p(CARD_INSET)).children(self.under.into_iter().map(|mut item| {
+                    item.roomy = roomy;
+                    item
+                })))
+        });
+        let list = match self.rows {
+            Some((count, scroll, row)) => {
+                let selector = list_id.clone();
+                let said = ElementId::Name(SharedString::from(format!("{id}-list")));
+                let list = uniform_list(ElementId::Name(list_id), count, move |range, window, cx| {
+                    range
+                        .map(|ix| {
+                            let mut item = row(ix, window, cx);
+                            item.roomy = roomy;
+                            item.into_any_element()
+                        })
+                        .collect()
+                })
+                .with_sizing_behavior(ListSizingBehavior::Infer)
+                .with_decoration(HeadingKept { headings: self.headings, id: SharedString::from(format!("{id}-heading")) })
+                .track_scroll(&scroll)
+                .debug_selector(move || selector.to_string())
+                .w_full()
+                .max_h(self.max_height)
+                .when_some(self.height, |d, height| d.h(height))
+                .when(!inline, |d| d.p(CARD_INSET));
+                div().id(said).when_some(spoken, |d, name| d.role(gpui::Role::ListBox).aria_label(name)).child(list).into_any_element()
+            }
+            None => div()
+                .id(ElementId::Name(list_id.clone()))
+                .debug_selector(move || list_id.to_string())
+                .when_some(spoken, |d, name| d.role(gpui::Role::ListBox).aria_label(name))
+                .when_some(self.scroll, |d, scroll| d.track_scroll(&scroll))
+                .max_h(self.max_height)
+                .when_some(self.height, |d, height| d.h(height))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .when(!inline, |d| if roomy { d.px(space::S2).pt(space::S1).pb(space::S2) } else { d.p(CARD_INSET) })
+                .children(rows)
+                .children(state)
+                .children(self.said)
+                .into_any_element(),
+        };
         self.base
             .flex()
             .flex_col()
@@ -519,28 +667,15 @@ impl RenderOnce for PickerList {
             .child(
                 div()
                     .relative()
-                    .child(
-                        div()
-                            .id(ElementId::Name(list_id.clone()))
-                            .debug_selector(move || list_id.to_string())
-                            .when_some(spoken, |d, name| d.role(gpui::Role::ListBox).aria_label(name))
-                            .when_some(self.scroll, |d, scroll| d.track_scroll(&scroll))
-                            .max_h(self.max_height)
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .when(!inline, |d| if roomy { d.px(space::S2).pt(space::S1).pb(space::S2) } else { d.p(CARD_INSET) })
-                            .children(rows)
-                            .children(state)
-                            .children(self.said),
-                    )
+                    .child(list)
                     // More rows than fit: the last ones fade, so it's seen that it scrolls.
                     .when(more_below, |d| {
                         let selector = format!("{id}-more");
                         let fade = crate::marks::ScrollFade::bottom(c.elevated).size(px(28.)).selector(selector);
-                        d.child(if inline { fade } else { fade.corners(radius::POPOVER) })
+                        d.child(if inline || foot_below { fade } else { fade.corners(radius::POPOVER) })
                     }),
             )
+            .children(under)
             .children(self.foot)
             .children(self.footer.into_iter().map(|footer| div().when(!inline, |d| d.px(crate::popover::content_side()).pb(CARD_INSET)).child(footer)))
     }

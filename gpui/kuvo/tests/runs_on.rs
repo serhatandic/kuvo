@@ -224,7 +224,7 @@ fn choosing_another_computer_with_kuvo_code_picked_starts_in_that_computers_kuvo
     let (workspace, cx) = open(cx, stand_in.clone());
     // This computer's Kuvo Code, from the project chip.
     click(cx, "project-chip");
-    click(cx, "menu-item-Kuvo Code");
+    click(cx, &format!("start-in-{HERE_KUVO}"));
     assert_eq!(place(&workspace, cx), StartIn::Project(HERE_KUVO.to_owned()));
     // Then devbox under Runs on: its own Kuvo Code, never this computer's folder.
     click(cx, "runs-on-chip");
@@ -271,7 +271,7 @@ fn a_project_picked_here_goes_with_a_new_session_to_a_computer_that_has_none_of_
     let (stand_in, devbox) = website_here("key_devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "project-chip");
-    click(cx, "menu-item-Website");
+    click(cx, &format!("start-in-{HERE_SITE}"));
     assert_eq!(place(&workspace, cx), StartIn::Project(HERE_SITE.to_owned()));
     click(cx, "runs-on-chip");
     click(cx, "menu-item-devbox");
@@ -281,10 +281,11 @@ fn a_project_picked_here_goes_with_a_new_session_to_a_computer_that_has_none_of_
     workspace.update_in(cx, |workspace, window, cx| workspace.new_session(None, window, cx));
     cx.run_until_parked();
     assert_eq!(place(&workspace, cx), StartIn::Placed(serde_json::from_value(website_put()).unwrap()), "still Website");
-    // devbox's own and this computer's, in one menu.
+    // In the menu it's checked where it is, and choosing it again changes nothing.
     click(cx, "project-chip");
-    assert!(shown(cx, "menu-item-Notes") && shown(cx, "menu-item-Website"));
-    click(cx, "menu-item-Website");
+    assert!(shown(cx, &format!("start-in-{HERE_SITE}-on")));
+    click(cx, &format!("start-in-{HERE_SITE}"));
+    assert_eq!(place(&workspace, cx), StartIn::Placed(serde_json::from_value(website_put()).unwrap()));
 
     write(&workspace, cx, "Fix the footer");
     let asked = stand_in.seen_at("POST", "kuvo/sessions");
@@ -304,7 +305,7 @@ fn another_computers_own_project_from_the_list_starts_in_its_folder_there(cx: &m
     click(cx, "runs-on-chip");
     click(cx, "menu-item-devbox");
     click(cx, "project-chip");
-    click(cx, "menu-item-Notes");
+    click(cx, &format!("start-in-key_devbox:{DEVBOX_NOTES}"));
     assert_eq!(place(&workspace, cx), StartIn::Project(format!("key_devbox:{DEVBOX_NOTES}")));
     write(&workspace, cx, "Tidy the notes");
     assert_eq!(started_in(&devbox), vec![json!(DEVBOX_NOTES)], "started on devbox, in its folder");
@@ -312,19 +313,16 @@ fn another_computers_own_project_from_the_list_starts_in_its_folder_there(cx: &m
 }
 
 #[gpui::test]
-fn a_computer_whose_list_cant_be_said_offers_only_its_own_projects(cx: &mut TestAppContext) {
+fn a_computer_whose_list_cant_be_said_starts_in_one_of_its_own_projects(cx: &mut TestAppContext) {
     // (This box lists another computer's, not devbox's: devbox's is 503, as one away.)
     let (stand_in, _devbox) = website_here("key_other");
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "project-chip");
-    click(cx, "menu-item-Website");
+    click(cx, &format!("start-in-{HERE_SITE}"));
     click(cx, "runs-on-chip");
     click(cx, "menu-item-devbox");
     assert_eq!(stand_in.seen_at("GET", "kuvo/projects/startable").len(), 1);
     assert!(matches!(place(&workspace, cx), StartIn::Project(key) if key.starts_with("key_devbox:")), "devbox's own, as its lists have it");
-    click(cx, "project-chip");
-    assert!(shown(cx, "menu-item-Notes"));
-    assert!(!shown(cx, "menu-item-Website"), "nothing offered that can't be said to be startable there");
 }
 
 #[gpui::test]

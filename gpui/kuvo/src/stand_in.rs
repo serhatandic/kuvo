@@ -666,6 +666,11 @@ impl StandIn {
         self.state().peers.get(key).cloned()
     }
 
+    /// Another of your computers, `peer`, by its key.
+    pub fn add_peer(&self, key: &str, peer: StandIn) {
+        self.state().peers.insert(key.to_owned(), peer);
+    }
+
     /// Your computer `key` is a rented one asleep on standby: not reached until its box wakes it.
     pub fn peer_asleep(&self, key: &str) {
         let mut state = self.state();

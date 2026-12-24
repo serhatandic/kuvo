@@ -73,7 +73,7 @@ pub fn standard(name: &str) -> bool {
 pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
     Some(match name {
         "kuvo::NewSession" => ("General", "New session"),
-        "kuvo::OpenFolder" => ("General", "Open a folder"),
+        "kuvo::OpenFolder" => ("General", "New project"),
         "kuvo::ToggleAppearance" => ("General", "Switch light and dark"),
         "kuvo::Quit" => ("General", "Quit Kuvo"),
         "kuvo::TogglePanel" => ("General", "Show or hide the side panel"),

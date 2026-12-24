@@ -1,4 +1,4 @@
-//! Create Project (the + at Projects, File › Open Folder…): a sheet with the project's name and
+//! New Project (the + in the sidebar, File › New Project…, Start in): a sheet with the project's name and
 //! its source folders. A project is one computer's: a session runs on one computer, and its agent
 //! works only in that computer's folders. So the computer is picked once ("Add a folder on
 //! [this computer ▾]"), every folder is on it, and the pick stays put while any folder is listed.
@@ -26,9 +26,10 @@ use kuvo_ui::{
 
 use crate::new_folder::{MakesFolders, NewFolder};
 
-/// What the sheet tells the workspace: the project was made (its list is read again), or not.
+/// What the sheet tells the workspace: the project was made (its list is read again), by its key in
+/// the lists, or not.
 pub enum CreateProjectEvent {
-    Created,
+    Created(String),
     Cancelled,
 }
 
@@ -129,7 +130,7 @@ impl MakesFolders for CreateProject {
 
 impl CreateProject {
     pub fn new(home: BoxClient, live: bool, computers: Vec<RunsOnComputer>, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| TextField::new(cx).within("Create Project").placeholder("Project name").in_frame());
+        let name = cx.new(|cx| TextField::new(cx).within("New Project").placeholder("Project name").in_frame());
         let name_events = cx.subscribe(&name, |this: &mut Self, _, event: &TextFieldEvent, cx| {
             match event {
                 TextFieldEvent::Submit(_) => this.create(cx),
@@ -311,10 +312,14 @@ impl CreateProject {
         };
         let name = self.name.read(cx).text().trim().to_owned();
         let (directory, folders) = (self.folders[0].clone(), self.folders[1..].to_vec());
-        let after = |this: &mut Self, done: kuvo_box::Result<()>, cx: &mut Context<Self>| {
+        let key = match &self.on {
+            Some(on) => format!("{on}:{directory}"),
+            None => directory.clone(),
+        };
+        let after = move |this: &mut Self, done: kuvo_box::Result<()>, cx: &mut Context<Self>| {
             this.creating = false;
             match done {
-                Ok(()) => cx.emit(CreateProjectEvent::Created),
+                Ok(()) => cx.emit(CreateProjectEvent::Created(key)),
                 Err(error) => this.refused = Some(format!("The project wasn’t created: {}", kuvo_box::accounts::said(&error))),
             }
             cx.notify();
@@ -523,7 +528,7 @@ impl Render for CreateProject {
                 parts
             }
         };
-        let card = kuvo_ui::Modal::new("create-project", "Create Project")
+        let card = kuvo_ui::Modal::new("create-project", "New Project")
             .bars()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
