@@ -1,6 +1,7 @@
-//! 0.8.0 is the one stepping stone, as the real keeper keeps it: a computer before 0.8.0 reads the
-//! feed every older version reads and never takes a box/2 release from it, and only a signed,
-//! selected release counts as past it. A scratch home, a stand-in for GitHub's releases, nothing
+//! The stops on the way to the newest release, as the real keeper keeps them. 0.8.0 is the first: a
+//! computer before it reads the feed every older version reads and never takes a box/2 release from
+//! it, and only a signed, selected release counts as past it. A later release can name a later stop,
+//! which a computer behind it takes first. A scratch home, a stand-in for GitHub's releases, nothing
 //! outside the test's folder.
 #![cfg(unix)]
 
@@ -11,7 +12,7 @@ use std::{
     net::TcpListener,
     path::Path,
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -57,6 +58,11 @@ fn public(format: &str, version: &str, digest: &str) -> Value {
 
 /// GitHub's releases, stood in: `files` by path, anything else "not found"; every path asked.
 fn releases(files: HashMap<String, String>) -> (String, mpsc::Receiver<String>) {
+    releases_now(Arc::new(Mutex::new(files)))
+}
+
+/// The same, with files that change.
+fn releases_now(files: Arc<Mutex<HashMap<String, String>>>) -> (String, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/releases", listener.local_addr().unwrap());
     let (asked, paths) = mpsc::channel();
@@ -66,7 +72,7 @@ fn releases(files: HashMap<String, String>) -> (String, mpsc::Receiver<String>) 
             let mut line = String::new();
             let _ = BufReader::new(&stream).read_line(&mut line);
             let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
-            let answer = match files.get(&path) {
+            let answer = match files.lock().unwrap().get(&path) {
                 Some(body) => format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -339,4 +345,190 @@ fn a_copy_nobody_selected_reads_the_frozen_feed_whatever_its_unsigned_record_say
     let asked = paths.recv_timeout(Duration::from_secs(60));
     stop(keeper, &home);
     assert_eq!(asked.ok().as_deref(), Some("/releases/latest/download/boxes.json"));
+}
+
+/// A public release after 0.8.0 that requires `requires` first.
+fn requiring(version: &str, digest: &str, requires: &str) -> String {
+    needs(public("box/2", version, digest), requires)
+}
+
+/// One whose pack can't be had, so nothing asks GitHub for it.
+fn no_pack(version: &str, digest: &str, requires: &str) -> String {
+    needs(release("box/2", version, digest), requires)
+}
+
+fn needs(mut release: Value, requires: &str) -> String {
+    release["requires"] = requires.into();
+    signed(&release)
+}
+
+/// A release that's on this computer already, made ready to switch to: the real updater selects it
+/// without downloading a pack.
+fn made_ready(home: &Path, version: &str, digest: &str) -> String {
+    let release = format!("versions/{version}-{}", &digest.repeat(32)[..12]);
+    let folder = home.join(&release);
+    fs::create_dir_all(folder.join("bin")).unwrap();
+    fs::write(folder.join("bin/kuvo-box"), "").unwrap();
+    fs::write(folder.join("box.json"), public("box/1", version, digest).to_string()).unwrap();
+    fs::write(home.join("run/fleet-ready.json"), json!({"version": version, "sha256": digest.repeat(32)}).to_string()).unwrap();
+    format!("{release}/bin")
+}
+
+fn until(what: &str, mut holds: impl FnMut() -> bool) -> Result<(), String> {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !holds() {
+        if Instant::now() >= end {
+            return Err(format!("not within a minute: {what}"));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// The feed offers 1.2.0, which requires 0.9.0 first, to a computer on 0.8.0: it takes 0.9.0, from
+/// 0.9.0's own signed record, and only once that's confirmed is 1.2.0 its offer, at once, and taken.
+/// Where 0.9.0 fails here it goes back to 0.8.0 and stays: 0.9.0 isn't tried again, and 1.2.0 isn't
+/// taken instead. A repaired stop, 0.9.1, which requires what 0.9.0 did, is.
+#[test]
+fn a_computer_takes_a_later_stop_before_the_release_that_requires_it() {
+    for confirm in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("state");
+        let run = home.join("run");
+        fs::create_dir_all(&run).unwrap();
+        let old = format!("versions/0.8.0-{}/bin", &"ab".repeat(32)[..12]);
+        let folder = home.join(old.trim_end_matches("/bin"));
+        fs::create_dir_all(folder.join("bin")).unwrap();
+        fs::write(folder.join("boxes.json"), signed(&public("box/1", "0.8.0", "ab"))).unwrap();
+        let selector = home.join(kuvo_keeper::SELECTOR);
+        fs::write(&selector, &old).unwrap();
+        kuvo_store::layout::publish(&kuvo_store::home::Home::new(home.clone()).unwrap()).unwrap();
+        let stop_release = made_ready(&home, "0.9.0", "cd");
+        let live = "/releases/latest/download/boxes-current.json";
+        let record = "/releases/download/v0.9.0/boxes-release.json";
+        let stop_envelope = requiring("0.9.0", "cd", "0.8.0");
+        let newest = no_pack("1.2.0", "ef", "0.9.0");
+        let files = Arc::new(Mutex::new(HashMap::from([
+            (live.to_owned(), newest.clone()),
+            (record.to_owned(), stop_envelope.clone()),
+        ])));
+        let (address, _paths) = releases_now(files.clone());
+        let offer = || fs::read(run.join("keeper-feed.json")).ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|offer| offer["envelope"].as_str().map(str::to_owned));
+
+        let keeper = keeper(dir.path(), &home, &address);
+        let result = (|| {
+            until("0.9.0 is on trial", || fs::read_to_string(&selector).unwrap_or_default() == stop_release)?;
+            let previous = run.join("previous");
+            until("0.8.0 is kept", || previous.exists())?;
+            // On trial 0.8.0 is still what's confirmed: 1.2.0 is no offer yet.
+            fs::write(run.join("keeper-check-now"), "").unwrap();
+            until("it looked", || !run.join("keeper-check-now").exists() && !run.join("keeper-checking").exists())?;
+            if offer().as_deref() != Some(stop_envelope.as_str()) {
+                return Err("on trial, 0.9.0 is no longer its offer".into());
+            }
+            // Stand in for the resident supervisor's verdict.
+            if confirm {
+                fs::remove_file(&previous).unwrap();
+                until("1.2.0 is its offer", || offer().as_deref() == Some(newest.as_str()))?;
+                let release = made_ready(&home, "1.2.0", "ef");
+                fs::write(run.join("keeper-check-now"), "").unwrap();
+                until("1.2.0 is on trial", || fs::read_to_string(&selector).unwrap_or_default() == release)?;
+            } else {
+                fs::write(run.join("update-cannot"), "1 0.9.0 cdcdcdcdcdcd\n").unwrap();
+                fs::write(&selector, &old).unwrap();
+                fs::remove_file(&previous).unwrap();
+                fs::write(run.join("keeper-check-now"), "").unwrap();
+                until("it looked again", || !run.join("keeper-check-now").exists() && !run.join("keeper-checking").exists())?;
+                thread::sleep(Duration::from_secs(3));
+                if fs::read_to_string(&selector).unwrap() != old || previous.exists() {
+                    return Err("0.9.0 was tried again".into());
+                }
+                if offer().as_deref() == Some(newest.as_str()) {
+                    return Err("1.2.0 was offered past the stop".into());
+                }
+                let repaired = made_ready(&home, "0.9.1", "aa");
+                files.lock().unwrap().extend([
+                    (live.to_owned(), no_pack("1.2.1", "bb", "0.9.1")),
+                    ("/releases/download/v0.9.1/boxes-release.json".to_owned(), requiring("0.9.1", "aa", "0.8.0")),
+                ]);
+                fs::write(run.join("keeper-check-now"), "").unwrap();
+                until("0.9.1 is on trial", || fs::read_to_string(&selector).unwrap_or_default() == repaired)?;
+            }
+            Ok(())
+        })();
+        let said = fs::read_to_string(run.join("update.json")).unwrap_or_default();
+        stop(keeper, &home);
+        result.unwrap_or_else(|why: String| panic!("confirm {confirm}: {why}. It says: {said}"));
+    }
+}
+
+/// A later release than the stop that this computer was offered before, and that it could take, but
+/// can't get: the stop is its offer all the same. Else it would wait for that one for good.
+#[test]
+fn an_earlier_offer_that_never_gets_ready_doesnt_keep_the_stop_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("state");
+    let run = home.join("run");
+    fs::create_dir_all(&run).unwrap();
+    let old = format!("versions/0.8.0-{}", &"ab".repeat(32)[..12]);
+    fs::create_dir_all(home.join(&old).join("bin")).unwrap();
+    fs::write(home.join(&old).join("boxes.json"), signed(&public("box/1", "0.8.0", "ab"))).unwrap();
+    fs::write(home.join(kuvo_keeper::SELECTOR), format!("{old}/bin")).unwrap();
+    kuvo_store::layout::publish(&kuvo_store::home::Home::new(home.clone()).unwrap()).unwrap();
+    let stop_envelope = requiring("0.9.0", "cd", "0.8.0");
+    let (address, _paths) = releases(HashMap::from([
+        ("/releases/latest/download/boxes-current.json".into(), no_pack("1.2.0", "ef", "0.9.0")),
+        ("/releases/download/v0.9.0/boxes-release.json".into(), stop_envelope.clone()),
+    ]));
+    let feed = run.join("keeper-feed.json");
+    let offered = json!({"channel": format!("{address}/latest/download/boxes-current.json"),
+        "envelope": signed(&release("box/2", "1.0.0", "aa"))});
+    fs::write(&feed, offered.to_string()).unwrap();
+    let keeper = keeper(dir.path(), &home, &address);
+    let result = until("0.9.0 is its offer", || {
+        fs::read(&feed).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).is_some_and(|offer| offer["envelope"] == *stop_envelope)
+    });
+    let said = fs::read_to_string(run.join("update.json")).unwrap_or_default();
+    stop(keeper, &home);
+    result.unwrap_or_else(|why| panic!("{why}. It says: {said}"));
+}
+
+/// A computer on a private channel, which holds only betas, takes a stop from its public tag. While
+/// it's on trial the private channel stays its own; once it's confirmed the public one is.
+#[test]
+fn a_private_channels_computer_takes_the_public_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("state");
+    let run = home.join("run");
+    fs::create_dir_all(&run).unwrap();
+    let files = Arc::new(Mutex::new(HashMap::new()));
+    let (address, paths) = releases_now(files.clone());
+    let private = address.replace("/releases", "/private");
+    let old = format!("versions/0.8.1-beta.1-{}", &"ab".repeat(32)[..12]);
+    fs::create_dir_all(home.join(&old).join("bin")).unwrap();
+    fs::write(home.join(&old).join("boxes.json"), signed(&release_at("box/2", "0.8.1-beta.1", "ab", &private))).unwrap();
+    let selector = home.join(kuvo_keeper::SELECTOR);
+    fs::write(&selector, format!("{old}/bin")).unwrap();
+    kuvo_store::layout::publish(&kuvo_store::home::Home::new(home.clone()).unwrap()).unwrap();
+    let stop_release = made_ready(&home, "0.9.0", "cd");
+    files.lock().unwrap().extend([
+        ("/private/boxes-current.json".to_owned(), needs(release_at("box/2", "1.2.0-beta.1", "ef", &private), "0.9.0")),
+        ("/releases/download/v0.9.0/boxes-release.json".to_owned(), requiring("0.9.0", "cd", "0.8.0")),
+    ]);
+    let asked = |path: &str| paths.try_iter().any(|asked| asked == path);
+    let keeper = keeper(dir.path(), &home, &address);
+    let result = (|| {
+        until("0.9.0 is on trial", || fs::read_to_string(&selector).unwrap_or_default() == stop_release)?;
+        until("0.8.1-beta.1 is kept", || run.join("previous").exists())?;
+        while paths.try_recv().is_ok() {}
+        fs::write(run.join("keeper-check-now"), "").unwrap();
+        until("on trial it reads the private feed", || asked("/private/boxes-current.json"))?;
+        fs::remove_file(run.join("previous")).unwrap();
+        until("confirmed, it reads the public one", || asked("/releases/latest/download/boxes-current.json"))
+    })();
+    let said = fs::read_to_string(run.join("update.json")).unwrap_or_default();
+    stop(keeper, &home);
+    result.unwrap_or_else(|why| panic!("{why}. It says: {said}"));
 }

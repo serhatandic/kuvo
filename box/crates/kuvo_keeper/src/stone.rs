@@ -1,6 +1,14 @@
-//! 0.8.0, the one stepping stone. A computer that had Kuvo before 0.8.0 runs 0.8.0 first: its own
-//! Rust release, confirmed, with the move of its older folder done. Only then does it take anything
-//! newer. A computer that never had Kuvo can start at the newest.
+//! The stops on the way to the newest release. A release after 0.8.0 names the one a computer runs
+//! before it (`requires`), its own Rust release, confirmed, with the move of its older folder done;
+//! a computer that runs that version or a later one takes it. A computer that never had Kuvo can
+//! start at the newest.
+//!
+//! 0.8.0 is the first stop ([`STONE`]): a computer that had Kuvo before 0.8.0 runs 0.8.0 first,
+//! whatever a release names. A later stop is any release after it. A computer that's behind the one
+//! its feed's newest release names takes that one instead, from its own signed record on its own
+//! tag, or, where it's behind what that one names too, the one before it ([`next_stop`]). Each names
+//! only an older version than its own, so this ends, and a stop that can't be had is waited for,
+//! never passed.
 //!
 //! Two things follow from where a computer stands ([`standing`]):
 //! - Which feed it reads. Until it's past 0.8.0, the names every older version reads, which stay
@@ -43,7 +51,15 @@ fn download(version: &str, name: &str) -> String {
     format!("{}/download/v{version}/{name}", crate::updater::RELEASES)
 }
 
-/// Where a computer stands against the stepping stone.
+/// Whether a release of `version` can name `stop` as what a computer runs before it: 0.8.0 or a
+/// later release, and an earlier one than itself, so the stops before a release never go round.
+pub(crate) fn can_require(version: &str, stop: &str) -> bool {
+    version_order(stop).is_some_and(|order| {
+        version_order(STONE) <= Some(order) && Some(order) < version_order(version)
+    })
+}
+
+/// Where a computer stands against 0.8.0, the first stop.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Standing {
     /// Nothing of Kuvo's is here yet: it can start at the newest.
@@ -57,6 +73,7 @@ pub enum Standing {
 /// A box/2 release this computer can't take yet.
 #[derive(Debug)]
 pub struct Behind {
+    /// The version it takes first: 0.8.0 where it isn't past that, else the one the release names.
     pub requires: String,
 }
 
@@ -110,10 +127,77 @@ pub fn admit(home: &Home, signed: &SignedRelease, keys: &[String]) -> io::Result
 /// The same gate for installers, which also need the version to offer for download.
 pub fn required_first(home: &Home, signed: &SignedRelease, keys: &[String]) -> Option<Behind> {
     let requires = signed.requires()?;
-    (standing(home, keys) == Standing::Behind).then(|| Behind { requires: requires.to_owned() })
+    let first = match running(home, keys) {
+        Running::Nothing => return None,
+        Running::Rust(version) if version_order(&version) >= version_order(STONE) => {
+            if version_order(&version) >= version_order(requires) {
+                return None;
+            }
+            requires
+        }
+        Running::Rust(_) | Running::Other => STONE,
+    };
+    Some(Behind { requires: first.to_owned() })
 }
 
-/// Where this computer stands against [`STONE`].
+/// What a computer takes next where `newest`, its feed's release, is one it can't take yet: the stop
+/// that release names, or, where it can't take that one yet either, the stop before it, and so on.
+/// Each is read from its own signed record, on its tag in `releases`, for a private channel too: a
+/// stop is a full release, and those hold only betas. An error: one of them can't be read, or isn't
+/// what it should be, and nothing is taken in its place. None: `newest` itself can be taken, or this
+/// computer isn't past 0.8.0, whose feed brings it 0.8.0.
+pub async fn next_stop(
+    home: &Home,
+    releases: Option<&str>,
+    newest: &fleet::Candidate,
+    keys: &[String],
+    fetcher: &fleet::Fetcher,
+) -> io::Result<Option<fleet::Candidate>> {
+    let mut found = None;
+    let mut release = newest.clone();
+    // (Each round's version is an earlier one than the round's before: `can_require`.)
+    while let Some(behind) = release.behind(home, keys) {
+        if behind.requires == STONE {
+            return Ok(None);
+        }
+        release = stop(releases, &behind.requires, keys, fetcher).await?;
+        found = Some(release.clone());
+    }
+    Ok(found)
+}
+
+/// `version`'s own signed release.
+async fn stop(
+    releases: Option<&str>,
+    version: &str,
+    keys: &[String],
+    fetcher: &fleet::Fetcher,
+) -> io::Result<fleet::Candidate> {
+    let releases = releases.ok_or_else(|| not_found(version))?.trim_end_matches('/');
+    let stop = fetcher
+        .check(&format!("{releases}/download/v{version}/{RELEASE_RECORD}"), keys)
+        .await?
+        .ok_or_else(|| not_found(version))?
+        .into_shared()?;
+    // (A release after 0.8.0 always names one before it: `SignedRelease::verify`.)
+    if stop.version() != version || stop.requires().is_none() {
+        return Err(another(version, stop.version()));
+    }
+    Ok(stop)
+}
+
+fn not_found(version: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("Kuvo {version} couldn't be found to give this computer first."),
+    )
+}
+
+fn another(version: &str, there: &str) -> io::Error {
+    io::Error::other(format!("The download doesn't hold Kuvo {version}'s release ({there})."))
+}
+
+/// Where this computer stands against [`STONE`]: the feed it reads follows from it.
 pub fn standing(home: &Home, keys: &[String]) -> Standing {
     match running(home, keys) {
         Running::Nothing => Standing::Fresh,
@@ -179,13 +263,10 @@ async fn checked_stone(
     let stone = fetcher
         .check(url, keys)
         .await?
-        .ok_or_else(|| io::Error::other(format!("Kuvo {STONE} couldn't be found to give this computer first.")))?
+        .ok_or_else(|| not_found(STONE))?
         .into_shared()?;
     if stone.version() != STONE || stone.requires().is_some() || !stone.launches_rust() {
-        return Err(io::Error::other(format!(
-            "The download doesn't hold Kuvo {STONE}'s release ({}).",
-            stone.version()
-        )));
+        return Err(another(STONE, stone.version()));
     }
     Ok(stone)
 }
@@ -304,6 +385,13 @@ mod tests {
         body
     }
 
+    /// A release after 0.8.0 that requires `stop` first.
+    fn requiring(version: &str, stop: &str, digest: &str) -> Value {
+        let mut body = body(BOX2, version, digest);
+        body["requires"] = stop.into();
+        body
+    }
+
     fn release(format: &str, version: &str) -> SignedRelease {
         SignedRelease::verify(signed(&body(format, version, "cd")).as_bytes(), &keys()).unwrap()
     }
@@ -391,6 +479,56 @@ mod tests {
         layout::publish(&home).unwrap();
         assert_eq!(standing(&home, &keys()), Standing::Behind);
         assert!(behind(admit(&home, &newer, &keys())), "an unselected, unsigned folder");
+    }
+
+    /// What a computer that runs `version` takes before a release that requires `stop`.
+    fn first(home: &Home, version: &str, stop: &str) -> Option<String> {
+        let release = SignedRelease::verify(signed(&requiring(version, stop, "cd")).as_bytes(), &keys()).unwrap();
+        let first = super::required_first(home, &release, &keys()).map(|behind| behind.requires);
+        assert_eq!(behind(admit(home, &release, &keys())), first.is_some());
+        first
+    }
+
+    #[test]
+    fn a_release_is_taken_only_from_the_stop_it_names_or_later() {
+        let on = |version: &str| {
+            let format = if crate::prepare_command::version_order(version) > crate::prepare_command::version_order("0.8.0") { BOX2 } else { BOX1 };
+            running(version, RUST, &body(format, version, RUST))
+        };
+        for (version, takes) in [
+            ("0.8.0", Some("0.9.0")),
+            ("0.8.7", Some("0.9.0")),
+            ("0.9.0-beta.4", Some("0.9.0")),
+            ("0.9.0", None),
+            ("0.9.1", None),
+            ("1.1.0", None),
+            // Before 0.8.0 that one is first, whatever the release names.
+            ("0.8.0-beta.66", Some("0.8.0")),
+        ] {
+            let (_dir, home) = on(version);
+            assert_eq!(first(&home, "1.2.0", "0.9.0").as_deref(), takes, "{version}");
+        }
+        let (_dir, home) = fresh();
+        assert_eq!(first(&home, "1.2.0", "0.9.0"), None, "a first install starts at the newest");
+        fs::create_dir_all(home.bin()).unwrap();
+        fs::write(home.bin().join("box-version"), "0.7.2\n").unwrap();
+        assert_eq!(first(&home, "1.2.0", "0.9.0").as_deref(), Some("0.8.0"), "0.7.2");
+
+        // The stop on trial: what's confirmed is the release before it.
+        let (_dir, home) = on("0.9.0");
+        let older = format!("versions/0.8.0-{}", "ef".repeat(6));
+        fs::create_dir_all(home.root().join(&older)).unwrap();
+        fs::write(home.root().join(&older).join("boxes.json"), signed(&body(BOX1, "0.8.0", "ef"))).unwrap();
+        fs::create_dir_all(home.run()).unwrap();
+        fs::write(home.run().join("previous"), format!("{older}/bin")).unwrap();
+        assert_eq!(first(&home, "1.2.0", "0.9.0").as_deref(), Some("0.9.0"), "a trial isn't confirmed");
+
+        // By hand or from an installer it's named the same, to download.
+        let (_dir, home) = on("0.8.0");
+        let release = SignedRelease::verify(signed(&requiring("1.2.0", "0.9.0", "cd")).as_bytes(), &keys()).unwrap();
+        let behind = super::required_first(&home, &release, &keys()).unwrap();
+        assert_eq!(behind.to_string(), "This computer updates to Kuvo 0.9.0 first, then to this release.");
+        assert_eq!(behind.installer_url("aarch64-apple-darwin"), format!("{}/download/v0.9.0/KuvoCode.dmg", crate::updater::RELEASES));
     }
 
     #[test]
@@ -483,6 +621,15 @@ mod tests {
         assert!(refused(&|body| { body.as_object_mut().unwrap().remove("requires"); }), "box/2 without requires");
         assert!(refused(&|body| body["requires"] = "soon".into()), "requires no version");
         assert!(refused(&|body| body["requires"] = "0.7.2".into()));
+        // Only a version from 0.8.0 on, and before its own: one that can't be reached is no release.
+        for stop in ["0.8.0-beta.103", "0.8.1", "0.8.2", "0.9.0", "0.8.1-beta.1.2", "v0.8.0", "0.8", " 0.8.0", "", "99999999999999999999.0.0"] {
+            assert!(refused(&|body| body["requires"] = stop.into()), "{stop:?}");
+        }
+        assert!(refused(&|body| body["requires"] = Value::Null));
+        assert!(refused(&|body| body["requires"] = json!(["0.8.0"])));
+        assert!(refused(&|body| body["version"] = "0.8.0".into()), "0.8.0 itself requires nothing");
+        let later = SignedRelease::verify(signed(&requiring("1.2.0", "0.9.0", "cd")).as_bytes(), &keys()).unwrap();
+        assert_eq!(later.requires(), Some("0.9.0"));
         assert!(refused(&|body| { body.as_object_mut().unwrap().remove("launch"); }), "box/2 is only Rust");
         assert!(refused(&|body| body["kuvo"] = BOX1.into()), "box/1 with requires");
         assert!(refused(&|body| body["kuvo"] = "box/3".into()), "a format to come");
@@ -569,6 +716,39 @@ mod tests {
         let newer = Candidate::verify(signed(&private), &keys()).unwrap();
         let given = super::for_older(&home, &newer, &keys(), &crate::fleet::Fetcher::default()).await.unwrap();
         assert_eq!(given.envelope(), stone);
+    }
+
+    /// 2.0.0 requires 1.2.0, which requires 0.9.0, which requires 0.8.0: one after the other.
+    #[tokio::test]
+    async fn several_stops_are_taken_one_after_the_other() {
+        let next = |home: Home, address: String| async move {
+            let newest = Candidate::verify(signed(&requiring("2.0.0", "1.2.0", "ef")), &keys()).unwrap();
+            super::next_stop(&home, Some(&address), &newest, &keys(), &crate::fleet::Fetcher::default()).await
+                .map(|stop| stop.map(|stop| stop.version().to_owned()))
+        };
+        let stops = || vec![
+            ("/releases/download/v1.2.0/boxes-release.json", signed(&requiring("1.2.0", "0.9.0", "cd"))),
+            ("/releases/download/v0.9.0/boxes-release.json", signed(&requiring("0.9.0", "0.8.0", "cd"))),
+        ];
+        for (version, takes) in [("0.8.0", Some("0.9.0")), ("0.9.0", Some("1.2.0")), ("1.2.0", None), ("0.8.0-beta.66", None)] {
+            let record = if version.starts_with("0.8.0") { body(BOX1, version, RUST) } else { requiring(version, "0.8.0", RUST) };
+            let (_dir, home) = running(version, RUST, &record);
+            assert_eq!(next(home, releases(stops())).await.unwrap().as_deref(), takes, "{version}");
+        }
+        // A stop that isn't there, isn't that very release, or that this computer doesn't trust: an
+        // error, never the newest or another stop instead.
+        let (_dir, home) = running("0.8.0", RUST, &body(BOX1, "0.8.0", RUST));
+        let gone = next(home.clone(), releases(stops()[..1].to_vec())).await.unwrap_err();
+        assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(gone.to_string(), "Kuvo 0.9.0 couldn't be found to give this computer first.");
+        let mut unsigned = signed(&requiring("0.9.0", "0.8.0", "cd"));
+        unsigned = unsigned.replacen(&STANDARD.encode(signer().verifying_key().as_bytes()), &STANDARD.encode([9; 32]), 1);
+        for wrong in [signed(&requiring("0.9.1", "0.8.0", "cd")), signed(&body(BOX1, "0.9.0", "cd")), unsigned, "{}".into()] {
+            let mut stops = stops();
+            stops[1].1 = wrong;
+            let refused = next(home.clone(), releases(stops)).await.unwrap_err();
+            assert_ne!(refused.kind(), std::io::ErrorKind::NotFound, "{refused}");
+        }
     }
 
     /// A released machine (0.7.2, beta.1) takes 0.8.0 and nothing newer: a computer past 0.8.0 that

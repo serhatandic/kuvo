@@ -260,3 +260,55 @@ fn a_start_that_fails_leaves_the_kuvo_that_is_set_up_as_it_is() {
     }
     assert!(!home.run().join("off").exists() && !home.root().join("trash").exists());
 }
+
+/// A disk image or a setup over data from before 0.8.0 names 0.8.0 to download, whatever version its own
+/// release requires, and changes nothing.
+#[cfg(unix)]
+#[test]
+fn a_release_that_requires_a_later_stop_still_sends_older_data_through_0_8_0() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ed25519_dalek::Signer as _;
+    use serde_json::json;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let user = scratch.path().canonicalize().unwrap();
+    let home = Home::new(user.join(".kuvo-code")).unwrap();
+    let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let public = STANDARD.encode(key.verifying_key().as_bytes());
+    let media = user.join("media");
+    fs::create_dir_all(&media).unwrap();
+    fs::write(media.join("pack.tar.gz"), "").unwrap();
+    let pack = json!({"url": "https://example.invalid/pack.tar.gz", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"});
+    let target = kuvo_keeper::manifest::local_target().unwrap();
+    let manifest = json!({"kuvo": "box/2", "version": "1.2.0", "requires": "0.9.0", "spreads": true, "launch": "rust",
+        "switchAt": "2026-01-01T00:00:00Z", "pack": pack, "packs": {target: pack}}).to_string();
+    let signature = key.sign(format!("kuvo-box v1\n{manifest}").as_bytes());
+    fs::write(media.join("boxes.json"), json!({"key": public, "manifest": STANDARD.encode(&manifest),
+        "signature": STANDARD.encode(signature.to_bytes())}).to_string()).unwrap();
+    let mut command = support::box_command_with(home.root(), &user);
+    if cfg!(target_os = "macos") {
+        let app = user.join("Fixture.app");
+        fs::create_dir_all(app.join("Contents")).unwrap();
+        fs::write(app.join("Contents/Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>run.kuvo.code.fixture</string></dict></plist>").unwrap();
+        let earlier = user.join("Library/Application Support/run.kuvo.code.fixture/opencode");
+        fs::create_dir_all(&earlier).unwrap();
+        fs::write(earlier.join("opencode.db"), "sessions").unwrap();
+        command.arg("install-media").arg(&media).arg(".kuvo-code").arg(app);
+    } else {
+        kuvo_store::files::create_private_dirs(home.root()).unwrap();
+        kuvo_store::layout::publish(&home).unwrap();
+        command.args(["install-linux", "new"]).arg(&media).arg(".kuvo-code");
+    }
+    let mut before = BTreeMap::new();
+    files_in(&user, &mut before);
+    let output = command.env("KUVO_TEST_RELEASE_KEY", public).output().unwrap();
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+    assert_eq!(answer["result"], "refused", "{answer}");
+    assert_eq!(answer["download"]["label"], "Download Kuvo 0.8.0", "{answer}");
+    assert!(answer["download"]["url"].as_str().is_some_and(|url| url.contains("/v0.8.0")), "{answer}");
+    let mut after = BTreeMap::new();
+    files_in(&user, &mut after);
+    for (file, bytes) in &before {
+        assert_eq!(after.get(file), Some(bytes), "{} was changed", file.display());
+    }
+}
