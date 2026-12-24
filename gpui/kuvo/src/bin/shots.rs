@@ -631,6 +631,11 @@ fn edit_sent_conversation(stand_in: &StandIn, after: bool) {
     stand_in.add_message("ses_dark", idle("msg_d6i", t + 20. * 60_000. + 31_000.));
 }
 
+/// A group chat's title beside its members (`column::titled`).
+const fn title_screen(slug: &'static str, width: f32) -> Screen {
+    Screen { slug, width, height: 480., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::group) }
+}
+
 const fn chrome_screen(slug: &'static str, width: f32) -> Screen {
     Screen { slug, width, height: 600., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None }
 }
@@ -640,7 +645,7 @@ fn chrome_frame(slug: &str) -> Option<kuvo::chrome::Frame> {
     use gpui::{WindowButton::*, WindowButtonLayout};
     use kuvo::chrome::Frame;
     Some(match slug {
-        "chrome-restored" | "chrome-narrow" | "chrome-menu" => Frame::Windows { maximized: false },
+        "chrome-restored" | "chrome-narrow" | "chrome-menu" | "column-title-windows-wide" | "column-title-windows-narrow" | "column-title-windows-smallest" => Frame::Windows { maximized: false },
         "chrome-maximized" => Frame::Windows { maximized: true },
         "chrome-gnome" => Frame::Linux {
             layout: WindowButtonLayout { left: [None; 3], right: [Some(Close), None, None] },
@@ -2273,6 +2278,22 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "column-group-mixed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::group) },
     Screen { slug: "column-group-no-logo", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::group) },
     Screen { slug: "column-group-members", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::group) },
+    title_screen("column-title-long-wide", 1280.),
+    title_screen("column-title-long-narrow", 860.),
+    title_screen("column-title-long-smallest", 720.),
+    title_screen("column-title-long-smallest-larger", 720.),
+    title_screen("column-title-short-wide", 1280.),
+    title_screen("column-title-short-narrow", 860.),
+    title_screen("column-title-short-smallest", 720.),
+    title_screen("column-title-session-wide", 1280.),
+    title_screen("column-title-session-narrow", 860.),
+    title_screen("column-title-session-smallest", 720.),
+    title_screen("column-title-alone-wide", 1280.),
+    title_screen("column-title-alone-narrow", 860.),
+    title_screen("column-title-alone-smallest", 720.),
+    title_screen("column-title-windows-wide", 1280.),
+    title_screen("column-title-windows-narrow", 860.),
+    title_screen("column-title-windows-smallest", 720.),
     Screen { slug: "column-smallest", width: 720., height: 480., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-more", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-help", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
@@ -6841,9 +6862,7 @@ fn main() -> anyhow::Result<()> {
     for screen in screens(&only) {
         for (appearance, theme) in themes.iter().copied() {
             cx.update(|cx| Theme::set_appearance(appearance, cx));
-            if let Some(frame) = chrome_frame(screen.slug) {
-                cx.update(|cx| cx.set_global(frame));
-            }
+            cx.update(|cx| cx.set_global(chrome_frame(screen.slug).unwrap_or(kuvo::chrome::Frame::Mac)));
             // The text size: the default, but where a screen's name says (kept only while the
             // shots run).
             let text_size = if screen.slug.ends_with("-small") {
@@ -6860,6 +6879,8 @@ fn main() -> anyhow::Result<()> {
                     "sidebar-wide" => 420.,
                     "sidebar-narrow-sessions" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
+                    // (Dragged as wide as it goes there.)
+                    slug if slug.starts_with("column-title-") && slug.contains("-smallest") => 440.,
                     "sidebar-narrow-bots" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };

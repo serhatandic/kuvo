@@ -2217,6 +2217,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot can run sessions or ask another computer to start one using the destination’s models and project settings. Box-owned notifications report what is waiting for you.
 - Agents on Claude Code now read everything Kuvo tells them at the start. It had grown too long, so the end was cut off: never to ask for a password in the chat, and how to use the Vault.
 - Turning off **Share anonymous usage** now deletes what was waiting to be sent. Before, the last few minutes were still sent first. Only the fact that you turned it off is sent.
+- In a narrow window the title at the top stays readable: what stands beside it, like “Group Chat”, a project’s name or some of a group chat’s faces, makes room before the title is cut. On Windows a group chat’s title could disappear altogether.
 
 ## 0.7.2
 
