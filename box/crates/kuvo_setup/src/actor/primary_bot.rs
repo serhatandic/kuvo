@@ -387,7 +387,7 @@ mod tests {
             prepared.link.extra.shift_remove("primaryBotOrigin").unwrap();
             let runtime = prepared.start(None).unwrap();
             let mut setup = runtime.handle();
-            setup.request(crate::actor::Command::Welcome(true)).await.unwrap();
+            assert!(setup.request(crate::actor::Command::Welcome(true)).await.is_ok());
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while setup.primary_bot().is_none() {
                     assert!(setup.changed().await);
