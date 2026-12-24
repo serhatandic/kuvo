@@ -1,7 +1,7 @@
 //! Keep releases available to running programs and peer transfers until they let go.
 
 use std::{
-    fs::{self, File},
+    fs,
     io,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -25,16 +25,16 @@ fn lease_path(home: &Path, release: &Release) -> io::Result<PathBuf> {
     Ok(dir.join(name))
 }
 
-pub(crate) fn share(home: &Path, release: &Release) -> io::Result<File> {
+pub(crate) fn share(home: &Path, release: &Release) -> io::Result<locks::FileLock> {
     locks::try_shared_file_lock(&lease_path(home, release)?)
 }
 
-pub(crate) fn exclusive(home: &Path, release: &Release) -> io::Result<File> {
+pub(crate) fn exclusive(home: &Path, release: &Release) -> io::Result<locks::FileLock> {
     locks::try_file_lock(&lease_path(home, release)?)
 }
 
 /// Protect this program's published release until it exits.
-pub fn lease_running_release(home: &Path) -> io::Result<Option<File>> {
+pub fn lease_running_release(home: &Path) -> io::Result<Option<locks::FileLock>> {
     let versions = match home.join("versions").canonicalize() {
         Ok(versions) => versions,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),

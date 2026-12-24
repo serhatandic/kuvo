@@ -1,7 +1,7 @@
 //! Coordination between the independent keeper and a rented resident. File locks
 //! disappear on process exit, including a cold start from a disk snapshot.
-use crate::locks;
-use std::{fs::File, io, path::Path, time::Duration};
+use crate::locks::{self, FileLock};
+use std::{io, path::Path, time::Duration};
 
 const TURNS: &str = "run/.rental-turns.lock";
 const PREPARING: &str = "run/.rental-preparing.lock";
@@ -9,7 +9,7 @@ const PREPARING: &str = "run/.rental-preparing.lock";
 /// From admission through the end of the turn. On Unix the keeper starts the
 /// switch asynchronously. After it drops its lock, previous still names the
 /// outgoing resident's bin until the shell has stopped it and changed the link.
-pub fn turn(home: &Path) -> io::Result<File> {
+pub fn turn(home: &Path) -> io::Result<FileLock> {
     let guard = locks::try_shared_file_lock(&home.join(TURNS))?;
     if let Some(previous) = crate::files::text_of(&home.join("run/previous"))
         && std::fs::read_link(home.join("bin")).is_ok_and(|bin| bin == Path::new(previous.trim()))
@@ -19,18 +19,18 @@ pub fn turn(home: &Path) -> io::Result<File> {
     Ok(guard)
 }
 
-pub fn switch(home: &Path) -> io::Result<File> {
+pub fn switch(home: &Path) -> io::Result<FileLock> {
     locks::try_file_lock(&home.join(TURNS))
 }
 
 /// Only local staging needs protection. Network requests can stop with the VM.
-pub fn prepare(home: &Path) -> io::Result<File> {
+pub fn prepare(home: &Path) -> io::Result<FileLock> {
     locks::try_file_lock(&home.join(PREPARING))
 }
 
 pub struct Standby {
-    _turns: Option<File>,
-    _preparing: Option<File>,
+    _turns: Option<FileLock>,
+    _preparing: Option<FileLock>,
 }
 
 /// Once user idle time has elapsed, allow a two-minute trial and a minute

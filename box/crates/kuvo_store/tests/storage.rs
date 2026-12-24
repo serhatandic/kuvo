@@ -6,7 +6,7 @@ use kuvo_store::{
     format::{self, Error as VersionError, ObjectFormat},
     home::Home,
     layout::{self, Layout},
-    locks::{LaunchLock, OnBusy, OwnedLock, StaleLock, try_file_lock},
+    locks::{LaunchLock, OnBusy, OwnedLock, StaleLock, file_lock, try_file_lock, try_shared_file_lock},
     sqlite,
 };
 use serde_json::json;
@@ -372,6 +372,51 @@ fn writer_locks_refuse_live_owners_and_reclaim_a_process_that_exits() {
     assert!(try_file_lock(&path).is_err());
     drop(guard);
     assert!(try_file_lock(&path).is_ok());
+}
+
+/// A program being started has a copy of every open file until it execs, a lock's too. The lock is
+/// free once its holder lets go, not only once that program runs.
+#[cfg(unix)]
+#[test]
+fn a_program_being_started_does_not_keep_a_lock_its_holder_let_go() {
+    use std::{io::Write, os::unix::{net::UnixStream, process::CommandExt}};
+
+    let temp = tempfile::tempdir().unwrap();
+    for (name, take) in [
+        ("tried", try_file_lock as fn(&std::path::Path) -> io::Result<_>),
+        ("waited", file_lock),
+        ("shared", try_shared_file_lock),
+    ] {
+        let path = temp.path().join(name);
+        let held = take(&path).unwrap();
+        let (mut parent, mut child) = UnixStream::pair().unwrap();
+        parent.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        child.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        let starter = std::thread::spawn(move || {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "exit 0"]).env_clear();
+            // SAFETY: the closure only reads and writes fixed bytes on an already opened Unix
+            // socket; no allocation, locks or other Rust work.
+            unsafe {
+                command.pre_exec(move || {
+                    child.write_all(b"r")?;
+                    child.read_exact(&mut [0])
+                });
+            }
+            command.status()
+        });
+        let started = parent.read_exact(&mut [0]);
+        let refused = try_file_lock(&path).is_err();
+        drop(held);
+        let next = try_file_lock(&path);
+        // (The program is let go and waited for before anything is asserted.)
+        let released = parent.write_all(b"g");
+        assert!(starter.join().unwrap().unwrap().success());
+        started.unwrap();
+        released.unwrap();
+        assert!(refused, "{name}: held until it's let go");
+        assert!(next.is_ok(), "{name}: free once it's let go, though the program hasn't started yet");
+    }
 }
 
 #[test]

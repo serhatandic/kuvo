@@ -24,14 +24,17 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings › Notifications is a short list of switches: a session finishes, a session needs you, a bot or group chat writes, a plan is almost used up. If macOS doesn’t let Kuvo notify you, the page says so and opens the place to allow it.
 - Kuvo now notifies you while it’s in front too, except about the session or chat you’re looking at. The bell lists everything it did before, whatever you switch off.
 - Picking a mode in a session changes only that session. New ones keep starting as you chose in Settings.
+- On a computer with many worktrees, a renamed, pinned, archived or deleted session no longer takes a second or more to change in the lists now and then. A worktree you’re done with leaves the list sooner after you delete its last session.
 - Cursor is now called Grok Build, with Grok’s logo, everywhere in Kuvo. It’s the same agent: your sign-in, settings, bots and conversations go on as they were, and searching for “cursor” still finds it.
 - Kuvo no longer runs Grok’s separate command line, which Grok Build replaces. Your old Grok conversations stay to read: choose another model to go on with one. Bots and defaults set to Grok ask for another model too. Past Grok usage stays in your totals, and the `grok` program and its sign-in on your computer aren’t touched. Grok models through OpenCode work as before.
 - Bots keep a more useful memory: what they’d get wrong without it, not a log of what was said. When a bot’s memory has grown long, Kuvo asks the bot to tidy it along with its next message, and keeps a copy of it as it was first.
 - Agents fill their context more slowly. Bots on Claude Code start with about 5,000 tokens less, all agents are told to print only what they need, and when Kuvo’s instructions change, what no longer holds is named instead of repeated.
 - An agent can ask you to save a key, sign-in, file or note in your Vault without getting to use it. Its card says what, under which name and why; you paste it there, and the agent only hears that it’s saved.
+- Your answer to an agent’s Vault request is no longer lost, nor its request refused, when Kuvo happens to start a program at that moment.
 - Adding a Vault item just after joining a setup no longer stalls while the computers exchange their lists.
 - Changing a setting here no longer briefly credits another computer or offers to undo its earlier change.
 - If adding a computer stops and you start work there, retrying now keeps that work in its own setup.
+- After a limit reset is used, in Kuvo or outside it, every computer shows how many are left together with the new limits. Kuvo counts again as soon as a limit starts over early and when you refresh, and doesn’t offer Use a Reset until it has.
 - A bot’s face now shows only what the bot itself is doing. While only its sessions work, it rests, and “1 at work” with the green dot says so. A session that needs you still shows on its bot.
 - A dash, accented letter or emoji near a colon no longer stops a Codex reply. If Kuvo stops reading a reply, your next message can continue the same conversation.
 - If Kuvo restarts as Codex accepts an answer, the question and your answer stay together in the conversation.

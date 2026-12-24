@@ -514,7 +514,9 @@ test('engine credential plans are read with their own sign-ins and display bound
   const accounts=Object.fromEntries(data.accounts.map(row=>[row.provider,row]));
   assert.equal(accounts.openai.plan,'Plus');
   assert.equal(accounts.openai.windows[0].used,0.3);
-  assert.deepEqual(accounts.openai.extras,[{kind:'left',id:'credits',name:'Extra Usage',amount:821,unit:'credits'},{kind:'resets',id:'resets',name:'Rate Limit Resets',count:0,usable:false}]);
+  // (The count of resets says when it was asked for: it goes by its own time.)
+  const {read:counted,...resets}=accounts.openai.extras[1];assert.ok(counted>=now&&counted<=Date.now());
+  assert.deepEqual([accounts.openai.extras[0],resets],[{kind:'left',id:'credits',name:'Extra Usage',amount:821,unit:'credits'},{kind:'resets',id:'resets',name:'Rate Limit Resets',count:0,usable:false}]);
   assert.equal(accounts.xai.windows[0].used,0.64);assert.equal(accounts.xai.plan,'SuperGrok Heavy');
   assert.equal(accounts.xai.windows[0].minutes,10080);assert.equal(accounts.xai.windows[0].resetsAt,now+4*86400000);
   assert.deepEqual(Object.fromEntries(Object.entries(accounts).map(([id,a])=>[id,a.service])),{openai:'codex',xai:'grok','github-copilot':'copilot',openrouter:'openrouter','zai-coding-plan':'zai','opencode-go':'opencode'});
@@ -2071,7 +2073,7 @@ test('Claude file-owned reset grants spend the maker’s named next grant once, 
   const first=await post({row:row.id,confirm});
   assert.equal(first.json.data.outcome,'unknown');assert.match(first.json.data.message,/may have been used/);assert.equal(spent.length,1);
   assert.equal(spent[0].grant_id,'grant-b');
-  assert.equal(reads,1,'Grant inventory is not fetched again for confirmation');
+  assert.equal(reads,2,'The grants are counted again once one may have been used, never for a confirmation');
   await claude.stop();listener=await claude.start();
   outcome='already_used';
   const retry=await post({row:row.id});assert.equal(retry.status,200,retry.text);assert.notEqual(retry.json.data.confirm,confirm);

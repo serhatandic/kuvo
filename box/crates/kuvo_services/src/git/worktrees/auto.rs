@@ -95,7 +95,7 @@ impl Owner {
         if trees.is_empty() {
             return;
         }
-        let Ok(rows) = self.engine.worktree_sessions().await else { return };
+        let Ok(rows) = self.conversations().await else { return };
         let filling = |tree: &Tree, times: u64| {
             (around.space)(&tree.root).is_some_and(|space| space.available < times * almost_full(&space))
         };
@@ -168,7 +168,7 @@ impl Owner {
         tokio::spawn(async move {
             while let Some((root, unused)) = owner.next_wanted() {
                 let rule = Rule { keep: true, unused, or_merged: true, now: SystemTime::now(), low: false };
-                let gone = match owner.engine.worktree_sessions().await {
+                let gone = match owner.conversations().await {
                     Ok(rows) => owner.put_away_noted(&root, &rows, rule).await,
                     Err(_) => Err(Stays::for_now("Its sessions can’t be read right now.")),
                 };
@@ -403,7 +403,7 @@ impl Owner {
         if trees.is_empty() {
             return Ok(Assessment::default());
         }
-        let rows = self.engine.worktree_sessions().await?;
+        let rows = self.conversations().await?;
         let now = SystemTime::now();
         let mut seen = Vec::with_capacity(trees.len());
         let mut look = Vec::new();

@@ -291,7 +291,7 @@ const MISSES: u32 = 3;
 #[derive(Clone)]
 struct Live {
     // Retain the rental's shared lock across preparation, retries and the running turn.
-    _rental: Option<Arc<std::fs::File>>,
+    _rental: Option<Arc<kuvo_store::locks::FileLock>>,
     /// Its folder isn't put away while it runs.
     _inside: Option<Arc<kuvo_store::folders::Inside>>,
     turn: RunningTurn,
@@ -2632,7 +2632,7 @@ impl Service {
     }
 
     /// Fence a switch while admitting a turn, before changing its queue.
-    fn admit_turn(&self) -> io::Result<Option<(kuvo_os::rental::Permit, std::fs::File)>> {
+    fn admit_turn(&self) -> io::Result<Option<(kuvo_os::rental::Permit, kuvo_store::locks::FileLock)>> {
         let permit = kuvo_os::rental::enter().map_err(|_| ErrorKind::WouldBlock)?;
         permit.map(|permit| kuvo_store::rental::turn(&self.settings.home).map(|lock| (permit, lock))).transpose()
     }
@@ -3260,7 +3260,7 @@ impl Service {
         note: Option<crate::inbox::RowDetails>,
         shown: Option<Prompt>,
         replay_from: u64,
-        rental: io::Result<Option<Arc<std::fs::File>>>,
+        rental: io::Result<Option<Arc<kuvo_store::locks::FileLock>>>,
     ) -> io::Result<Live> {
         let rental = rental?;
         let _step = kuvo_telemetry::steps::step("kuvo_agents::session_runs::begin");

@@ -79,6 +79,8 @@ impl Service {
             refresh: vec![],
             passive_refresh: false,
             notice_setup: scope,
+            resets_used: book.signs_to_tell(now),
+            count_within: BTreeMap::new(),
         }
     }
     pub fn peer_roster(&self, names: &BTreeMap<String, String>, scope: Option<&str>, now: u64) {
@@ -88,6 +90,9 @@ impl Service {
             let (marker_changed, replaced_scope) =
                 update_notice_scope(&mut state, book.scope.as_deref(), scope);
             let roster_changed = book.roster(names, scope);
+            if roster_changed {
+                book.forget_signs(&self.key);
+            }
             let (local_changed, peer_changed) =
                 if marker_changed || roster_changed || replaced_scope {
                     reconcile_notice_pins(&mut state, &mut book, &self.key, now)
@@ -127,6 +132,7 @@ impl Service {
     }
     pub fn take_peer(&self, key: &str, name: &str, reading: Reading, now: u64) {
         let refresh = reading.refresh.clone();
+        let counts = reading.count_within.clone();
         let passive = reading.passive_refresh;
         {
             let has_notices = reading
@@ -147,6 +153,8 @@ impl Service {
             }
             self.save_peers(&book);
         }
+        self.take_count_asks(&counts, now);
+        self.read_counts_behind(now, if passive { &[] } else { &refresh });
         self.replay_notices(now);
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
         if !refresh.is_empty() {

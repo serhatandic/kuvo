@@ -1618,7 +1618,15 @@ pub(crate) async fn git(folder: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often Git was asked for a folder's repository on this thread.
+    pub(crate) static LOCATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) async fn linked_location(folder: &Path) -> Option<PathBuf> {
+    #[cfg(test)]
+    LOCATED.with(|located| located.set(located.get() + 1));
     let folder = fs::canonicalize(folder).await.ok()?;
     let top = fs::canonicalize(git(&folder, &["rev-parse", "--show-toplevel"]).await?)
         .await

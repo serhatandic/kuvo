@@ -1,7 +1,7 @@
 // An agent looks after the person's computers: `computers_read` says how each stands, and
 // `move_session` moves a conversation to another of them once the person said yes on a card, in
 // Full Access too. Real: the boxes, their relay link, moves, tools and cards. Stand-ins: the
-// scripted Grok each conversation runs on, and for the older computer a released box
+// scripted Antigravity each conversation runs on, and for the older computer a released box
 // (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN).
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -75,7 +75,7 @@ test("an agent reads how each computer stands: on with what runs there, and out 
   await until(async () => (said = (await tool("computers_read")).text).includes("Long build"), () => said + "\n" + logs(), 30000);
   const line = name => said.split("\n").find(line => line.startsWith(`- ${name}`));
   assert.match(line("Studio"), /^- Studio \(this computer, the main computer\): on\..*Nothing at work$/);
-  assert.match(line("Lab"), /^- Lab: on\..* At work: “Long build” \(ses_build, Grok, /);
+  assert.match(line("Lab"), /^- Lab: on\..* At work: “Long build” \(ses_build, Antigravity, /);
   assert.match(line("Spare"), /^- Spare: out of reach, last heard from 3h ago: it may be asleep, off or offline, which isn't known from here/);
   assert.match(said, /Kuvo can't wake, put to sleep or turn off the user's own computers/);
   const one = await tool("computers_read", { computer: "lab" });

@@ -80,7 +80,7 @@ pub fn run(home: &Home) -> Outcome {
 
 /// The removal's mark, held. (Whoever looks whether one is under way holds it for a moment.)
 #[cfg(unix)]
-fn hold(home: &Home) -> io::Result<std::fs::File> {
+fn hold(home: &Home) -> io::Result<kuvo_store::locks::FileLock> {
     let until = Instant::now() + Duration::from_secs(3);
     loop {
         match leaving::hold(home.root()) {

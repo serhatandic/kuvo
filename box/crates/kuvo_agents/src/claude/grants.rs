@@ -29,15 +29,22 @@ struct Grants {
 struct Cached {
     mark: String,
     tried: u64,
-    status: Option<Grants>,
+    /// Until when its maker asked for no more, also with a renewed token.
+    wait: u64,
+    /// The last inventory its maker gave, and when it was asked for.
+    status: Option<(u64, Grants)>,
 }
 impl Cached {
     fn begin(&mut self, mark: &str, at: u64, force: bool) -> bool {
         if self.mark != mark {
             *self = Self {
                 mark: mark.to_owned(),
+                wait: self.wait,
                 ..Default::default()
             };
+        }
+        if at < self.wait {
+            return false;
         }
         if force || self.tried == 0 || at.saturating_sub(self.tried) >= HOUR {
             self.tried = at;
@@ -48,7 +55,7 @@ impl Cached {
     }
     fn accept(&mut self, response: Option<Option<Grants>>) {
         if let Some(status) = response {
-            self.status = status;
+            self.status = status.map(|grants| (self.tried, grants));
         }
     }
 }
@@ -124,7 +131,7 @@ impl Grants {
             .iter()
             .find(|g| g.id == next && g.left > 0 && g.ends.is_none_or(|end| end > at))
     }
-    fn view(&self, at: u64) -> ResetInventory {
+    fn view(&self, read: u64, at: u64) -> ResetInventory {
         let mut count = 0u64;
         let mut expiries = vec![];
         if self.eligible {
@@ -144,6 +151,7 @@ impl Grants {
         let next = self.next(at);
         ResetInventory {
             count: count.min(u32::MAX as u64) as u32,
+            read,
             targets: next
                 .into_iter()
                 .map(|g| ResetTarget {
@@ -240,7 +248,7 @@ fn organization(s: &str) -> bool {
         })
 }
 impl Reader {
-    async fn get(&self, program: &Program, force: bool) -> Option<(SignIn, Grants)> {
+    async fn get(&self, program: &Program, force: bool) -> Option<(u64, Grants)> {
         let sign = sign_in(program).await?;
         let at = now();
         let mut cache = self.cache.lock().await;
@@ -252,6 +260,11 @@ impl Reader {
                     .send()
                     .await
                     .ok()?;
+                if reply.status().as_u16() == 429 {
+                    let asked = reply.headers().get("retry-after").and_then(|v| v.to_str().ok());
+                    let wait = asked.and_then(|v| v.trim().parse::<u64>().ok()).map(|s| s.saturating_mul(1000));
+                    cache.wait = at.saturating_add(wait.unwrap_or(HOUR / 12));
+                }
                 if !reply.status().is_success() {
                     return None;
                 }
@@ -260,7 +273,7 @@ impl Reader {
             .await;
             cache.accept(response);
         }
-        cache.status.clone().map(|g| (sign, g))
+        cache.status.clone()
     }
     /// Each usage reading asks the maker anew. A token can remain unchanged
     /// through a plan upgrade or downgrade.
@@ -293,8 +306,10 @@ impl Reader {
         ))
     }
 
-    pub async fn limits(&self, program: &Program) -> Option<ResetInventory> {
-        self.get(program, false).await.map(|(_, g)| g.view(now()))
+    /// Asked of the maker at most hourly, unless `anew`: the box knows when a kept count can
+    /// no longer hold.
+    pub async fn limits(&self, program: &Program, anew: bool) -> Option<ResetInventory> {
+        self.get(program, anew).await.map(|(read, g)| g.view(read, now()))
     }
     pub async fn consume(
         &self,
@@ -365,7 +380,7 @@ impl Reader {
         .json(&json!({"program":"cedar_ember","grant_id":target,"request_id":request}))
         .send()
         .await;
-        let result = match result {
+        match result {
             Err(_) => ResetOutcome::Unknown,
             Ok(reply) => {
                 let status = reply.status().as_u16();
@@ -399,11 +414,7 @@ impl Reader {
                     }
                 }
             }
-        };
-        if matches!(result, ResetOutcome::Reset | ResetOutcome::AlreadyRedeemed) {
-            self.cache.lock().await.tried = 0;
         }
-        result
     }
 }
 
@@ -420,18 +431,23 @@ mod tests {
         assert!(cache.begin("own", START, false));
         cache.accept(Some(Some(result(2))));
         assert!(!cache.begin("own", START + HOUR / 4, false));
-        assert_eq!(cache.status.as_ref().unwrap().view(START).count, 2);
+        assert_eq!(cache.status.as_ref().unwrap().1.view(START, START).count, 2);
         assert!(cache.begin("own", START + HOUR, false));
         cache.accept(Some(Some(result(1))));
-        assert_eq!(cache.status.as_ref().unwrap().view(START + HOUR).count, 1);
+        assert_eq!(cache.status.as_ref().unwrap().1.view(START, START + HOUR).count, 1);
         assert!(cache.begin("own", START + 2 * HOUR, false));
         cache.accept(None);
         assert_eq!(
-            cache.status.as_ref().unwrap().view(START + 2 * HOUR).count,
+            cache.status.as_ref().unwrap().1.view(START, START + 2 * HOUR).count,
             1
         );
+        assert_eq!(cache.status.as_ref().unwrap().0, START + HOUR, "and says when it was read");
         assert!(!cache.begin("own", START + 2 * HOUR + HOUR / 4, false));
         assert!(cache.begin("other", START + 2 * HOUR + HOUR / 4, false));
         assert!(cache.status.is_none());
+        cache.wait = START + 9 * HOUR;
+        assert!(!cache.begin("other", START + 8 * HOUR, true), "its maker asked for a pause");
+        assert!(!cache.begin("renewed", START + 8 * HOUR, true), "also with a new token");
+        assert!(cache.begin("renewed", START + 9 * HOUR, false));
     }
 }
