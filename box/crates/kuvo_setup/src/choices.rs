@@ -154,7 +154,7 @@ pub fn checked(key: &str, value: &Value) -> Option<Value> {
         SEARCH_ENGINE => value.is_null() || text(value, 40) && value != "",
         OFFERS_TO_SAVE | BETAS => value.is_null() || value.is_boolean(),
         START => value.is_null() || mode(value),
-        AGENT_UPDATES => value.as_str().is_some_and(|id| AgentUpdates::parse(id).is_some()),
+        AGENT_UPDATES => value.is_null() || value.as_str().is_some_and(|id| AgentUpdates::parse(id).is_some()),
         PERMISSIONS => value.is_null() || value.as_array().is_some_and(|rules| {
             rules.len() <= MOST_RULES && rules.iter().all(Value::is_object) && small(value)
         }),
@@ -205,7 +205,7 @@ mod tests {
             (AGENT, json!("codex-cli"), json!("")),
             (THINKING, json!("high"), json!(3)),
             (BETAS, json!(true), json!("betas")),
-            (AGENT_UPDATES, json!("early"), Value::Null),
+            (AGENT_UPDATES, json!("early"), json!("sometimes")),
             (COMMIT_INSTRUCTIONS, json!("Short.\nNo prefixes."), json!("")),
             (&of_computer(KEEP_AWAKE, KEY), json!({ "keepsAwake": true, "awakeOnBattery": null }), json!(true)),
             (&of_computer(OTHER_COMPUTERS, KEY), json!(false), Value::Null),

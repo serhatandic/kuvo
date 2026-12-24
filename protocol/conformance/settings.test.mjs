@@ -1334,7 +1334,8 @@ async function signingBox(t, name, options) {
     return perform(ask,"mcp",servers,"add",{...opening(servers,"add"),name:"Cloudflare MCP",runs:"remote",url:server.url,oauth:true,codemode:true},{"x-kuvo-from":"app"});
   };
   const shown=async(what,check)=>{let now;await until(async()=>check(now=item(await page(),"server-Cloudflare-MCP")),()=>`${what}: ${JSON.stringify(now)}`,30000,200);return now;};
-  const noOpenCode=()=>{assert.equal(opencodeStarted(),null,"OpenCode was started");assert.deepEqual(openCodeUnder(started.child.pid),[]);};
+  // (Asking one its version after a start is over in a moment; a server would stay.)
+  const noOpenCode=async()=>{assert.equal(opencodeStarted(),null,"OpenCode was started");await noOpenCodeServer(box,started.child.pid);};
   return {box,server,ask,page,act,add,shown,noOpenCode,plain};
 }
 
@@ -1409,7 +1410,7 @@ test("adding a server on the web that asks for a sign-in starts it: its page ope
   const token=server.calls.find(c=>c.method==="tools/list").authorization.slice("Bearer ".length);
   assert.ok(readFileSync(kept,"utf8").includes(token));
   assert.ok(!readFileSync(path.join(box.home,settingsFile),"utf8").includes(token));
-  noOpenCode();
+  await noOpenCode();
   // Removed: its sign-in goes with it.
   const removed=await perform(ask,"mcp",done,"remove",undefined,{"x-kuvo-from":"app"});
   assert.equal(removed.status,200,removed.text);
@@ -1445,7 +1446,7 @@ test("a sign-in turned down on its page, or cancelled, leaves Sign In on the ser
   const last=item((await act(cancelled,"sign-in")).json,"server-Cloudflare-MCP").flow;
   await fetch(await server.browse(last.opens));
   await shown("Signing in from its row never connected it",s=>s?.flow?.state==="done"&&s.badge?.words==="Connected");
-  noOpenCode();
+  await noOpenCode();
 });
 
 test("Agents and MCP read the running engine's catalog rather than inventing unavailable state", async t => {
