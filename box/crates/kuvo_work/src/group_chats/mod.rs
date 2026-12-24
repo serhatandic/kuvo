@@ -101,6 +101,12 @@ pub enum Command {
     },
     Delivery(Delivery),
     Task(Task),
+    /// `part` can't start where it was handed to. `on_its_way`: its start has left already.
+    Stuck {
+        part: String,
+        why: Why,
+        on_its_way: bool,
+    },
     Resume,
 }
 
@@ -144,6 +150,8 @@ pub mod rules;
 pub mod runner;
 pub mod work;
 mod news;
+mod parts;
+pub(crate) use parts::{ARCHIVED, BOT_DELETED, DELETED};
 mod peer;
 pub mod resident;
 pub mod routes;

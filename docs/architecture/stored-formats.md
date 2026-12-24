@@ -182,6 +182,9 @@ Reading one starts nothing: a closed chat rests until someone writes in it.
   finished with `go`. That covers each task only as the immutable result has it, however late it
   starts, until the person takes it back. Asks aren’t stored: they’re what is still unanswered. `limited` keeps
   a turn that stopped at a usage limit, with its reset.
+  A task keeps its ID while the leader gives it to someone else. `given` lists who had it before and
+  why it left them, and each of them had it under an ID of its own on the wire. `stuck` says what
+  keeps it from starting, since when, and whether the leader heard.
   Each operation receipt binds origin, ID, request digest and response.
   A changed request under the same key conflicts. Delivery progress and task
   reports may change later.
@@ -193,11 +196,15 @@ group chats and journals stay under `backup/recovered/<point>/home/group_chats/`
 including resting group chats whose deliveries may still be pending. They cannot
 dispatch work from there. The ordinary home wipe covers the entire directory.
 The peer journal filename is the lowercase hex SHA-256 digest of the compact
-JSON array `[peer,direction,delivery]`. Retries may only advance the acknowledgement.
+JSON array `[peer,direction,delivery]`. Retries may only advance the acknowledgement and, before
+it, say whether a start left (`unsent`).
 A `kuvo:1` journal in `group_chats/peer/` has the same name and still counts, so no delivery is taken twice.
 
-A start in the outgoing journal is its recipient’s to settle: the host never declines that task
-itself, nor sends it to another computer. A computer that’s away or not yet known makes work wait.
+A start that left this computer is its recipient’s to settle: the host never declines that task
+itself, nor gives it to anyone else. `unsent` in its journal says it never left, and the host clears
+that before it sends it. Until then the task can be taken back. A journal without it may have left.
+A part whose computer is away waits. After 30 minutes the leader hears of it, and after a week nobody
+waits for it any more.
 A stop goes before what the same computer still has to send, and names it in `before`. The host
 never applies one of those once it has the stop.
 

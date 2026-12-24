@@ -40,6 +40,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot’s messages notify you by themselves, up to 3 an hour and 12 a day for what it does on its own. Answers to you and what needs you always do. Bots no longer have a separate way to send you a notification.
 - A group chat is one line in the chat of each bot that takes part, where it began. The line says what goes on there now, and opens it. If you asked for the group chat in a bot’s chat, that bot tells you the result there as its own message.
 - In a group chat, point at a message for the steps its bot or session took before it.
+- Work from a group chat no longer waits for you when it can’t start. If a computer stays off for half an hour, a bot or conversation is gone, or someone declines, the leader gives that part to another member, does it itself or lets it wait. No part is ever done twice, and its row says what happened, like “Given to Mira, lab was off”.
 - Your message also starts a new part of the chat: what the agent did before it folds into its own steps line, and what it does after goes into the next.
 - A message sent to Grok Build during a long step is no longer sent twice.
 - If Kuvo can’t read a saved conversation, opening it no longer says it’s gone. Other conversations can still be found or confirmed missing.

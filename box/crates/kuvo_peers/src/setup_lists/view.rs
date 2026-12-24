@@ -316,6 +316,32 @@ impl View {
         self.reach.away_since(&encode(key)).is_some()
     }
 
+    /// Since when the relay has said a computer isn't there, if it does now.
+    pub fn away_since(&self, key: &ComputerKey) -> Option<Millis> {
+        self.reach.away_since(&encode(key))
+    }
+
+    /// Whether nobody has this record any more, though `last` had it: this computer and every other
+    /// one said what they have, and `last`, where it's still one of yours, answers now. While
+    /// anything of that isn't known, it's false.
+    pub fn held_nowhere(&self, scope: RecordScope, id: &str, last: &str, now: Millis) -> bool {
+        let here = self.roster.here.is_some_and(|key| encode(&key) == last);
+        let answers = |key: &str| self.relay_connected
+            && self.reach.away_since(key).is_none()
+            && self.confirmed_announcement(key).is_some();
+        !self.local.from_last_run
+            && self.local.list.is_some()
+            && self.local.bots.is_some()
+            && self.owner_of(scope, id, now).is_none()
+            && !self.local.ownership.held.contains(&(scope, id.to_owned()))
+            && self.roster.members.iter().all(|peer| {
+                let key = encode(&peer.key);
+                self.announced.get(&key).is_some_and(|said| !said.announces(scope, id))
+                    && (key != last || answers(&key))
+            })
+            && (here || self.relay_connected)
+    }
+
     /// A peer has announced itself on the wire, including older peers without features.
     pub fn has_announcement(&self, key: &ComputerKey) -> bool {
         self.announced.contains_key(&encode(key))

@@ -36,7 +36,7 @@ fn journal() -> PeerJournal {
         mail: serde_json::from_str(include_str!("../../kuvo_protocol/tests/group_chats/peer.json"))
             .unwrap(),
         digest: "first".into(),
-        acknowledged: false,
+        acknowledged: false, unsent: false,
     }
 }
 

@@ -340,6 +340,7 @@ fn doing(group_chat: &GroupChat) -> String {
         };
     }
     match grant.kind {
+        _ if grant.work => format!("{name} is looking after the work…"),
         GrantKind::Speak | GrantKind::Mention => format!("{name} is answering…"),
         GrantKind::Plan => format!("{name} is planning…"),
         GrantKind::Choose => format!("{name} is choosing the next step…"),
@@ -394,30 +395,77 @@ pub fn summary(group_chat: &GroupChat, host_name: String, now: u64) -> GroupChat
     }
 }
 
-fn result(group_chat: &GroupChat, index: usize, waiting: &[asks::Waits], now: u64) -> Reply<ResultCard> {
+/// What goes on with a part, in a few words. `away`: its computer, while that isn't there.
+fn part_words(group_chat: &GroupChat, recorded: &Recorded, t: &Task, away: Option<String>) -> String {
+    let because = |what: &str, why: Option<String>| match why {
+        Some(why) => format!("{what}, {why}"),
+        None => what.to_owned(),
+    };
+    let name = group_chat.name_of(&t.assignment.member);
+    match t.status {
+        TaskStatus::Proposed => String::new(),
+        TaskStatus::Pending => match &t.stuck {
+            Some(Stuck { why: types::Why::Declined(_), .. }) => "Declined".into(),
+            Some(stuck) if stuck.why.for_good() => because("Can’t start", stuck.why.words(name)),
+            _ => {
+                let ready = t.depends_on.iter().all(|id| recorded.tasks.iter().any(|o| o.id == *id && o.status == TaskStatus::Completed));
+                match away.filter(|_| ready) {
+                    Some(computer) => format!("Waiting for {computer}"),
+                    None => "Waiting to start".into(),
+                }
+            }
+        },
+        TaskStatus::Started => match away {
+            Some(computer) => format!("Began, waiting for {computer}"),
+            None => "Working".into(),
+        },
+        TaskStatus::Completed => "Done".into(),
+        TaskStatus::Failed => "Failed".into(),
+        TaskStatus::Refused => match t.stuck.as_ref().map(|s| &s.why) {
+            None | Some(types::Why::Declined(_)) => "Declined".into(),
+            Some(why) => because("Not done", why.words(name)),
+        },
+        TaskStatus::Cancelled if t.depends_on.iter().any(|id| {
+            group_chat.task(id).is_some_and(|(_, o)| o.ended() && o.status != TaskStatus::Completed)
+        }) => "Not started".into(),
+        TaskStatus::Cancelled => "Cancelled".into(),
+    }
+}
+
+fn result(
+    group_chat: &GroupChat,
+    index: usize,
+    waiting: &[asks::Waits],
+    away: &dyn Fn(&MemberId) -> Option<String>,
+    now: u64,
+) -> Reply<ResultCard> {
     let recorded = &group_chat.results[index];
     let r = &recorded.result;
-    let tasks = recorded
-        .tasks
-        .iter()
-        .map(|t| Part {
+    let name = |id: &MemberId| group_chat.member(id).map_or("someone else", |m| &m.name);
+    let mut tasks = vec![];
+    for t in &recorded.tasks {
+        // Whoever had it first keeps a row, which says where it went.
+        for (n, given) in t.given.iter().enumerate() {
+            let to = t.given.get(n + 1).map_or(&t.assignment.member, |next| &next.member);
+            let to = format!("Given to {}", name(to));
+            tasks.push(Part {
+                id: format!("{}_was_{n}", t.id),
+                member: pick(&given.member),
+                task: t.assignment.task.clone(),
+                depends_on: vec![],
+                status: TaskStatus::Cancelled,
+                words: given.why.words(name(&given.member)).map_or(to.clone(), |why| format!("{to}, {why}")),
+            });
+        }
+        tasks.push(Part {
             id: t.id.clone(),
             member: pick(&t.assignment.member),
             task: t.assignment.task.clone(),
             depends_on: t.depends_on.clone(),
             status: t.status,
-            words: match t.status {
-                TaskStatus::Proposed => "",
-                TaskStatus::Pending => "Waiting to start",
-                TaskStatus::Started => "Working",
-                TaskStatus::Completed => "Done",
-                TaskStatus::Failed => "Failed",
-                TaskStatus::Refused => "Declined",
-                TaskStatus::Cancelled => "Cancelled",
-            }
-            .into(),
-        })
-        .collect();
+            words: part_words(group_chat, recorded, t, away(&t.assignment.member)),
+        });
+    }
     let note = group_chat.outbox.iter().find_map(|d| {
         let Effect::Note { item, result } = &d.effect else {
             return None;
@@ -609,7 +657,13 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts
         });
     let live = group_chat.state != GroupChatState::Resting;
     let waiting = asks::waiting(group_chat);
-    let results = (0..group_chat.results.len()).map(|i| result(group_chat, i, &waiting, now)).collect::<Reply<Vec<_>>>()?;
+    let away = |id: &MemberId| {
+        let there = owner(reader, id).ok().or_else(|| group_chat.member(id)?.admission.computer.clone())?;
+        view.roster.members.iter()
+            .find(|m| encode(&m.key) == there && view.relay_connected && view.away(&m.key))
+            .map(|m| m.name.clone())
+    };
+    let results = (0..group_chat.results.len()).map(|i| result(group_chat, i, &waiting, &away, now)).collect::<Reply<Vec<_>>>()?;
     Ok(GroupChatDetail {
         sequence: group_chat.revision.into(),
         summary: summary(group_chat, computers[0].name.clone(), now),

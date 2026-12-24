@@ -205,6 +205,9 @@ pub struct Grant {
     pub since: u64,
     #[serde(default)]
     pub through: u64,
+    /// It's about work already handed out, not about what is discussed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub work: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

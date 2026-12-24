@@ -35,6 +35,11 @@ pub trait Host: Send + Sync {
     fn allows(&self, _group_chat: &GroupChat, _task: &Task, _mode: work::Start) -> bool {
         false
     }
+    /// Takes back a part that was handed out, so it can't start there any more. False: its start has
+    /// left already.
+    fn withdraw(&self, _group_chat: &GroupChatRef, _part: &str) -> bool {
+        true
+    }
     /// What gave the go-ahead for each assignment of a result that starts by itself.
     fn sources(&self, _group_chat: &GroupChat, _result: &GroupChatResult) -> Vec<WorkSource> {
         vec![]

@@ -155,6 +155,13 @@ pub(super) fn finish(group_chat: &mut GroupChat, f: Finish, host: &dyn Host) -> 
             "Not yet. An objection has no answer. Ask someone to answer it, or record the point as open.",
         )?;
     }
+    let unfinished = |a: &Assignment| group_chat.tasks().any(|t| {
+        matches!(t.status, TaskStatus::Pending | TaskStatus::Started) && t.assignment.task.trim() == a.task.trim()
+    });
+    require(
+        !f.assignments.iter().any(unfinished),
+        "This work is handed out already and hasn’t ended. Use group_chat_part to give it to someone else.",
+    )?;
     let count = group_chat.results.len();
     let mut r = GroupChatResult {
         id: if count == 0 {
@@ -244,7 +251,7 @@ impl GroupChat {
     }
 
     pub fn task(&self, id: &str) -> Option<(&Recorded, &Task)> {
-        self.results.iter().find_map(|r| Some((r, r.tasks.iter().find(|t| t.id == id)?)))
+        self.results.iter().find_map(|r| Some((r, r.tasks.iter().find(|t| t.id == id || t.attempt() == id)?)))
     }
 }
 

@@ -58,6 +58,8 @@ pub(super) fn proposal(group_chat: &GroupChat, result: &GroupChatResult) -> Repl
             depends_on,
             status: TaskStatus::Proposed,
             report: None,
+            stuck: None,
+            given: vec![],
         });
     }
     let mut done = HashSet::new();
@@ -77,13 +79,18 @@ pub(super) fn proposal(group_chat: &GroupChat, result: &GroupChatResult) -> Repl
 }
 
 /// The go-ahead for a result is for its work exactly as the result has it: these words, for this
-/// member, after these others. Which of its assignments the task is, or none where it's not one.
+/// member, after these others. Which of its assignments the task is, or none where it's not one. The
+/// leader can only change who does it, and says so (`given`).
 pub(super) fn covered(recorded: &Recorded, task: &Task) -> Option<usize> {
     let assignments = &recorded.result.assignments;
     let id = |i: usize| format!("{}_task_{i}", recorded.result.id);
     let at = (0..assignments.len()).find(|i| id(*i) == task.id)?;
     let after = assignments[at].depends_on.iter().map(|other| assignments.iter().position(|a| a.member == *other).map(id));
-    (assignments[at] == task.assignment && after.eq(task.depends_on.iter().cloned().map(Some))).then_some(at)
+    let mut first = task.assignment.clone();
+    if let Some(given) = task.given.first() {
+        first.member = given.member.clone();
+    }
+    (assignments[at] == first && after.eq(task.depends_on.iter().cloned().map(Some))).then_some(at)
 }
 
 pub fn can_start(group_chat: &GroupChat, host: &dyn Host, result: &str, mode: Start) -> bool {
@@ -124,7 +131,7 @@ pub(super) fn start(group_chat: &mut GroupChat, host: &dyn Host, result: &str, m
 }
 
 /// Within one result. An earlier split keeps its own state.
-fn schedule(group_chat: &mut GroupChat, result: usize, mode: Start) {
+pub(super) fn schedule(group_chat: &mut GroupChat, result: usize, mode: Start) {
     // The durable delivery ID remembers who gave the go-ahead, including
     // for tasks released by reports after a restart.
     let source = match mode {
@@ -135,7 +142,8 @@ fn schedule(group_chat: &mut GroupChat, result: usize, mode: Start) {
         let mut changed = false;
         for i in 0..group_chat.results[result].tasks.len() {
             let t = &group_chat.results[result].tasks[i];
-            if t.status != TaskStatus::Pending {
+            // (The leader still has to say what becomes of one that can't start there any more.)
+            if t.status != TaskStatus::Pending || t.stuck.as_ref().is_some_and(|s| s.why.for_good()) {
                 continue;
             }
             let mut ready = true;
@@ -153,10 +161,12 @@ fn schedule(group_chat: &mut GroupChat, result: usize, mode: Start) {
                 );
             }
             if failed {
-                group_chat.results[result].tasks[i].status = TaskStatus::Cancelled;
+                let t = &mut group_chat.results[result].tasks[i];
+                t.status = TaskStatus::Cancelled;
+                t.stuck = None;
                 changed = true;
             } else if ready {
-                let id = t.id.clone();
+                let id = t.attempt();
                 group_chat.enqueue(format!("{source}_{id}"), Effect::Task(id));
             }
         }
@@ -178,7 +188,7 @@ pub(super) fn report(group_chat: &mut GroupChat, task: Task) -> Reply<()> {
     let d = group_chat
         .outbox
         .iter_mut()
-        .find(|d| d.effect == Effect::Task(task.id.clone()))
+        .find(|d| d.effect == Effect::Task(task.attempt()))
         .ok_or(GroupChatError::Conflict)?;
     let mode = start_mode(d);
     let (result, saved) = group_chat
@@ -193,12 +203,14 @@ pub(super) fn report(group_chat: &mut GroupChat, task: Task) -> Reply<()> {
     require(
         task.assignment == saved.assignment
             && task.depends_on == saved.depends_on
+            && task.given == saved.given
             && matches!(saved.status, TaskStatus::Pending | TaskStatus::Started)
             && !matches!(task.status, TaskStatus::Pending | TaskStatus::Proposed),
         "This task has changed.",
     )?;
     d.status = DeliveryStatus::Accepted;
     *saved = task;
+    saved.stuck = None;
     schedule(group_chat, result, mode);
     Ok(())
 }

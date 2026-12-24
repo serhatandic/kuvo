@@ -486,6 +486,7 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_group_chat_wit
             needs: vec![],
             since: NOW as u64,
             through: 1,
+            work: false,
         };
         group_chat.members.push(Member {
             spec: MemberSpec::Session("ses_neon".into()),
@@ -674,6 +675,7 @@ async fn a_busy_remote_member_receives_one_prompt_until_it_reaches_the_conversat
             needs: vec![],
             since: NOW as u64,
             through: 1,
+            work: false,
         };
         group_chat.grant = Some(grant.clone());
         a.script.commit(&group_chat).unwrap();
@@ -971,6 +973,7 @@ async fn a_cancel_arriving_before_the_grant_still_fences_it_after_reopening_the_
             needs: vec![],
             since: NOW as u64,
             through: 0,
+            work: false,
         };
         let mail = GroupChatMail {
             kuvo: 1,
@@ -1049,7 +1052,7 @@ async fn the_next_grant_follows_a_moved_leader_but_the_group_chat_stays_on_studi
         };
         assert_eq!(member.admission.status,Admission::Joined);
         let key=GrantKey{group_chat:r.clone(),revision:group_chat.revision+1,grant:"lead_next".into(),member:leader,computer:remote,conversation:member.admission.conversation.unwrap(),prompt:"prompt_next".into()};
-        let grant=Grant{key,kind:GrantKind::Choose,question:"What did you decide?".into(),needs:vec![],since:NOW as u64,through:0};
+        let grant=Grant{key,kind:GrantKind::Choose,question:"What did you decide?".into(),needs:vec![],since:NOW as u64,through:0,work:false};
         group_chat.revision+=1;
         group_chat.grant=Some(grant.clone());
         a.script.commit(&group_chat).unwrap();
@@ -1078,7 +1081,7 @@ impl Side {
         }
         .to_owned();
         let key = GrantKey { group_chat, revision: chat.revision, grant: "turn".into(), member, computer, conversation, prompt: "prompt_turn".into() };
-        let grant = Grant { key, kind: GrantKind::Speak, question: "Ready?".into(), needs: vec![], since: NOW as u64, through: 1 };
+        let grant = Grant { key, kind: GrantKind::Speak, question: "Ready?".into(), needs: vec![], since: NOW as u64, through: 1, work: false };
         chat.grant = Some(grant.clone());
         self.script.commit(&chat).unwrap();
         grant
@@ -1158,7 +1161,7 @@ async fn an_answer_kept_while_its_host_was_away_arrives_before_the_end_of_its_tu
         };
         for (delivery, body) in [("1_end", MailKind::Settle { key: grant.key.clone(), outcome: Settlement::NoReply }), ("2_say", MailKind::Action { call })] {
             let mail = GroupChatMail { kuvo: 1, delivery: delivery.into(), body };
-            b.script.store.save_journal(&PeerJournal { kuvo: 2, peer: studio.clone(), direction: Direction::Outgoing, mail, digest: delivery.into(), acknowledged: false }).unwrap();
+            b.script.store.save_journal(&PeerJournal { kuvo: 2, peer: studio.clone(), direction: Direction::Outgoing, mail, digest: delivery.into(), acknowledged: false, unsent: false }).unwrap();
         }
         a.holds(RecordScope::Session, "ses_neon").await;
         b.holds(RecordScope::Bot, "bot_gone").await;
@@ -1221,7 +1224,7 @@ async fn a_turn_its_computer_never_got_ends_when_its_member_moves() {
             messages: vec![], through: 1, more: false, result: None,
         };
         a.script.store.save_journal(&PeerJournal {
-            kuvo: 2, peer: atlas, direction: Direction::Outgoing, digest: "turn".into(), acknowledged: false,
+            kuvo: 2, peer: atlas, direction: Direction::Outgoing, digest: "turn".into(), acknowledged: false, unsent: false,
             mail: GroupChatMail { kuvo: 1, delivery: "q_turn".into(), body: MailKind::Grant { grant: grant.clone(), page } },
         }).unwrap();
         a.holds(RecordScope::Session, "ses_neon").await;
@@ -1285,7 +1288,7 @@ async fn a_turn_still_on_its_way_at_the_update_is_sent_all_the_same() {
             direction: Direction::Outgoing,
             mail: GroupChatMail { kuvo: 1, delivery: "turn".into(), body: MailKind::Grant { grant: Grant { since: 0, through: 0, ..grant.clone() }, page } },
             digest: "earlier".into(),
-            acknowledged: false,
+            acknowledged: false, unsent: false,
         }).unwrap();
         let _a = a.reopen().await;
         assert_eq!(b.prompts.recv().await.unwrap().0.key, grant.key);

@@ -23,6 +23,10 @@ struct Book {
     processing: HashSet<Key>,
     following: HashSet<String>,
     retrying: HashSet<Key>,
+    /// Parts taken back before their start left, until the chat itself says so.
+    withdrawn: HashSet<(GroupChatRef, String)>,
+    /// Parts being given to a conversation here right now.
+    starting: HashSet<(GroupChatRef, String)>,
 }
 pub(super) struct Network {
     relay: Option<RelayHandle>,
@@ -77,6 +81,7 @@ fn journal(
         peer: peer.to_owned(),
         direction,
         digest: digest(&mail)?,
+        unsent: direction == Direction::Outgoing && matches!(mail.body, MailKind::StartTask { .. }),
         mail,
         acknowledged,
     })
@@ -181,7 +186,7 @@ impl GroupChats {
         });
     }
 
-    pub(super) async fn send(&self, peer: &str, mail: &GroupChatMail) -> Reply<()> {
+    fn route(&self, peer: &str) -> Reply<(&RelayHandle, kuvo_wire::keys::Host)> {
         let relay = self
             .0
             .network
@@ -203,6 +208,11 @@ impl GroupChats {
             .find(|m| encode(&m.key) == peer)
             .and_then(|m| m.host())
             .ok_or(GroupChatError::Missing)?;
+        Ok((relay, host))
+    }
+
+    pub(super) async fn send(&self, peer: &str, mail: &GroupChatMail) -> Reply<()> {
+        let (relay, host) = self.route(peer)?;
         for frame in frames(mail, self.now() as i64)? {
             relay
                 .sender
@@ -321,6 +331,11 @@ impl GroupChats {
         frames(&mail, self.now() as i64)?;
         let entry = journal(&peer, mail.clone(), Direction::Outgoing, false)?;
         let mut b = self.0.network.book.lock().unwrap();
+        if let MailKind::StartTask { part } = &mail.body
+            && b.withdrawn.contains(&(part.group_chat.clone(), part.task.clone()))
+        {
+            return Err(GroupChatError::Conflict);
+        }
         let key = (peer.clone(), id);
         if let Some(old) = b.sent.get(&key) {
             return if old.digest == entry.digest {
@@ -335,6 +350,114 @@ impl GroupChats {
         self.0.network.changed.send_replace(());
         self.retry(peer, mail);
         Ok(())
+    }
+
+    /// Whether that part is still handed out as it is here, to this one and not started.
+    fn hands_out(&self, part: &GroupChatAssignment) -> bool {
+        self.0.actor.watch(&part.group_chat).is_ok_and(|chat| {
+            chat.borrow().task(&part.task).is_some_and(|(_, t)| t.attempt() == part.task && t.status == TaskStatus::Pending)
+        })
+    }
+
+    /// Notes that the start of a part leaves this computer now, before it does, and whether that's
+    /// for the first time. None once it was taken back, or where it can't be noted.
+    fn leaves(&self, key: &Key, part: &GroupChatAssignment) -> Option<bool> {
+        let mut b = self.0.network.book.lock().unwrap();
+        if b.withdrawn.contains(&(part.group_chat.clone(), part.task.clone())) {
+            return None;
+        }
+        let sent = b.sent.get_mut(key)?;
+        let first = sent.unsent;
+        if first {
+            let mut updated = sent.clone();
+            updated.unsent = false;
+            self.0.store.save_journal(&updated).ok()?;
+            *sent = updated;
+        }
+        Some(first)
+    }
+
+    /// The start that left didn't get anywhere, and none did before it.
+    fn stayed(&self, key: &Key) {
+        let mut b = self.0.network.book.lock().unwrap();
+        if let Some(sent) = b.sent.get_mut(key).filter(|j| !j.acknowledged) {
+            let mut updated = sent.clone();
+            updated.unsent = true;
+            if self.0.store.save_journal(&updated).is_ok() {
+                *sent = updated;
+            }
+        }
+    }
+
+    /// Sends the start of a part. Whether the relay said it certainly didn't arrive: its computer
+    /// isn't there, though it was thought to be.
+    async fn send_start(&self, peer: &str, mail: &GroupChatMail) -> bool {
+        let Ok((relay, host)) = self.route(peer) else { return true };
+        let Ok(frames) = frames(mail, self.now() as i64) else { return true };
+        let whole = frames.len() == 1;
+        let (failed, failure) = tokio::sync::oneshot::channel();
+        match relay.sender.owner_mail(host, frames, failed).await {
+            Err(kuvo_peers::relay::Error::Offline) => true,
+            Err(_) => false,
+            Ok(()) => tokio::time::timeout(INITIAL_RETRY, failure).await.is_ok_and(|lost| lost.is_ok()) && whole,
+        }
+    }
+
+    /// Takes a part back, if its start hasn't left or whoever got it doesn't take it. From then on
+    /// it can't leave. `settle_withdrawn` follows, once the chat says so too or didn't get to.
+    pub(super) fn withdraw(&self, group_chat: &GroupChatRef, part: &str) -> bool {
+        let mut b = self.0.network.book.lock().unwrap();
+        let of = (group_chat.clone(), part.to_owned());
+        let free = !b.starting.contains(&of) && b.sent.iter()
+            .filter(|(_, j)| matches!(&j.mail.body, MailKind::StartTask { part } if part.group_chat == of.0 && part.task == of.1))
+            .all(|((peer, id), j)| j.unsent || matches!(
+                b.received.get(&(peer.clone(), format!("reply_{id}"))).map(|r| &r.mail.body), Some(MailKind::Refused { .. })
+            ));
+        if free {
+            b.withdrawn.insert(of);
+        }
+        free
+    }
+
+    pub(super) fn settle_withdrawn(&self, group_chat: &GroupChatRef, failed: bool) {
+        let chat = self.0.actor.watch(group_chat).ok().map(|chat| chat.borrow().clone());
+        // Until then it's still the one the chat has: whoever takes it back isn't through yet.
+        let current = |part: &str| chat.as_ref().and_then(|c| c.task(part)).is_some_and(|(_, t)| t.attempt() == part && t.status == TaskStatus::Pending);
+        let mut b = self.0.network.book.lock().unwrap();
+        let before = b.withdrawn.len();
+        b.withdrawn.retain(|(of, part)| of != group_chat || !failed && current(part));
+        if b.withdrawn.len() != before {
+            drop(b);
+            self.0.network.changed.send_replace(());
+        }
+    }
+
+    /// Whether that part's start may have reached its computer by now.
+    pub(super) fn left(&self, group_chat: &GroupChatRef, part: &str) -> bool {
+        self.0.network.book.lock().unwrap().sent.values().any(|j| {
+            !j.unsent && matches!(&j.mail.body, MailKind::StartTask { part: p } if p.group_chat == *group_chat && p.task == part)
+        })
+    }
+
+    /// Gives a part to a conversation here, unless it was taken back.
+    pub(super) async fn begin_here(&self, part: &GroupChatAssignment, start: Pending<'_, ()>) -> Reply<()> {
+        struct Starting<'a>(&'a Mutex<Book>, (GroupChatRef, String));
+        impl Drop for Starting<'_> {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().starting.remove(&self.1);
+            }
+        }
+        let of = (part.group_chat.clone(), part.task.clone());
+        {
+            let mut b = self.0.network.book.lock().unwrap();
+            if b.withdrawn.contains(&of) {
+                return Err(GroupChatError::Conflict);
+            }
+            b.starting.insert(of.clone());
+        }
+        let _starting = Starting(&self.0.network.book, of);
+        rules::require(self.hands_out(part), "This part was given to someone else.")?;
+        start.await
     }
 
     fn acknowledged(&self, peer: &str, mail: &GroupChatMail) -> bool {
@@ -421,6 +544,27 @@ impl GroupChats {
                     if matches!(mail.body, MailKind::Grant { .. }) && !live {
                         let _ = group_chats.mark_sent(&key);
                         break;
+                    }
+                    if let MailKind::StartTask { part } = &mail.body {
+                        if !group_chats.hands_out(part) {
+                            let _ = group_chats.mark_sent(&key);
+                            break;
+                        }
+                        let Some(first) = group_chats.leaves(&key, part) else {
+                            drop(group_chats);
+                            tokio::select! {
+                                r=changed.changed()=>if r.is_err(){break},
+                                _=tokio::time::sleep(INITIAL_RETRY)=>{},
+                            }
+                            continue;
+                        };
+                        // (An earlier try may have arrived without an answer.)
+                        if group_chats.send_start(&peer, &mail).await && first {
+                            group_chats.stayed(&key);
+                        }
+                        next = Some(tokio::time::Instant::now() + delay);
+                        delay = (delay * 2).min(MAX_RETRY);
+                        continue;
                     }
                     let allowed = match &mail.body {
                         // The computer it was given to ends it, also when its member has moved.

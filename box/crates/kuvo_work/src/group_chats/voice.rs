@@ -76,6 +76,7 @@ impl GroupChatVoice {
             return Err(GroupChatError::Conflict);
         }
         let choice = match grant.kind {
+            _ if grant.work => "This is about work you handed out, not a discussion to go on with. You look after it until every part has ended.",
             GrantKind::Plan => {
                 "As leader, set what is discussed and who is needed with group_chat_plan (for a new message, give its sequence as scopeMessage), answer with group_chat_say, or write the result with group_chat_finish."
             }
@@ -840,6 +841,7 @@ mod tests {
             needs: vec![],
             since: 1,
             through: 0,
+            work: false,
         };
         let page = ReadPage {
             group_chat: group_chat.clone(),

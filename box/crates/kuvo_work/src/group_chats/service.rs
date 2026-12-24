@@ -145,7 +145,9 @@ impl GroupChats {
             return Err(GroupChatError::Missing);
         }
         let _verified = self.prepare_work(&group_chat, &c).await?;
-        let outcome = self.0.actor.submit(group_chat.clone(), c, self.now()).await?;
+        let outcome = self.0.actor.submit(group_chat.clone(), c, self.now()).await;
+        self.settle_withdrawn(&group_chat, outcome.is_err());
+        let outcome = outcome?;
         let mut watching = self.0.watching.lock().unwrap();
         if !watching.contains(&group_chat) {
             let rx = self.0.actor.watch(&group_chat)?;
