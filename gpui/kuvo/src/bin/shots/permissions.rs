@@ -54,9 +54,10 @@ const SHOTS: &[Shot] = &[
     ("full-access", SIZE, &[(530., 330.)]),
     ("on-studio-mini", SIZE, &[(1058., 395.)]),
     ("different", SIZE, &[(585., 450.)]),
-    ("its-menu", SIZE, &[(1058., 570.)]),
-    ("add", SIZE, &[(600., 702.)]),
-    ("add-kinds", SIZE, &[(600., 702.), (469., 321.)]),
+    ("its-menu", SIZE, &[(1058., 777.)]),
+    ("asked-not-stopped", SIZE, &[(1089., 570.)]),
+    ("add", SIZE, &[(600., 780.)]),
+    ("add-kinds", SIZE, &[(600., 780.), (469., 321.)]),
     ("not-saved", SIZE, &[(530., 265.)]),
 ];
 
@@ -73,7 +74,7 @@ fn stands(state: &str) -> (Permissions, &'static str) {
             page.stopped = vec![asked_id("shell", "npm run build *")];
         }
         "asked-not-stopped" => page.unsaved = Some("The disk is full on this Mac.".into()),
-        "asked-nothing" => page.asked.clear(),
+        "asked-nothing" | "add" | "add-kinds" => page.asked.clear(),
         "asked-nothing-alone" => {
             page.computers.clear();
             page.asked.clear();

@@ -379,19 +379,17 @@ fn asked(week: &Week) -> Vec<Value> {
     if !unread.is_empty() {
         lines.push(line("asked-unread".into(), format!("What agents asked on {} couldn’t be read.", and(&unread.iter().map(String::as_str).collect::<Vec<_>>()))));
     }
-    if !rows.is_empty() {
-        let mut groups = vec![titled("asked", TITLE, rows)];
-        if !lines.is_empty() {
-            groups.push(untitled("asked-on", lines));
-        }
-        return groups;
+    let mut group = titled("asked", TITLE, rows);
+    if group["rows"].as_array().is_some_and(Vec::is_empty) {
+        // (Nothing is only said to be nothing once every computer that can has told.)
+        let certain = unread.is_empty() && !week.computers.iter().any(|each| each.standing == Standing::Checking);
+        group["note"] = if !certain { lines.remove(0)["title"].take() } else if all.is_empty() { "Nothing so far. What agents ask you most will be here.".into() } else { "What agents asked is all settled below.".into() };
     }
-    let certain = unread.is_empty() && !week.computers.iter().any(|each| each.standing == Standing::Checking);
-    let mut group = titled("asked", TITLE, lines);
-    if certain {
-        group["note"] = if all.is_empty() { "Nothing so far. What agents ask you most will be here." } else { "What agents asked is all settled below." }.into();
+    let mut groups = vec![group];
+    if !lines.is_empty() {
+        groups.push(untitled("asked-on", lines));
     }
-    vec![group]
+    groups
 }
 
 fn rule(rule: &Value, effect: &str, agents: Option<&[Agent]>) -> Value {
@@ -634,13 +632,14 @@ mod tests {
     fn with_nothing_asked_its_one_line_and_a_computer_that_hasnt_told_is_named() {
         let nothing = "Nothing so far. What agents ask you most will be here.";
         let said = |computers: &[Counts]| {
-            let group = week(&[], computers).remove(0);
-            (group["note"].as_str().map(str::to_owned), words(&group, "title"))
+            let groups = week(&[], computers);
+            assert_eq!(groups[0]["rows"], json!([]));
+            (groups[0]["note"].as_str().unwrap().to_owned(), groups.get(1).map(|lines| words(lines, "title")).unwrap_or_default())
         };
-        assert_eq!(said(&[HERE]), (Some(nothing.into()), vec![]));
-        assert_eq!(said(&[HERE, counts("devbox", Standing::Checking, false)]), (None, vec!["Checking devbox…".into()]));
-        assert_eq!(said(&[Counts { unread: true, ..HERE }]), (None, vec!["What agents asked on this Mac couldn’t be read.".into()]));
-        assert_eq!(said(&[HERE, counts("studio-mini", Standing::Away(None), false), counts("old-mini", Standing::Older, false)]), (Some(nothing.into()), vec![
+        assert_eq!(said(&[HERE]), (nothing.into(), vec![]));
+        assert_eq!(said(&[HERE, counts("devbox", Standing::Checking, false)]), ("Checking devbox…".into(), vec![]));
+        assert_eq!(said(&[Counts { unread: true, ..HERE }]), ("What agents asked on this Mac couldn’t be read.".into(), vec![]));
+        assert_eq!(said(&[HERE, counts("studio-mini", Standing::Away(None), false), counts("old-mini", Standing::Older, false)]), (nothing.into(), vec![
             "studio-mini isn’t answering. What was asked there isn’t known yet.".into(), "old-mini counts here once it updates.".into(),
         ]));
         let settled = week(&[asked("shell", "git push *", 5, &[], Now::Settled)], &[HERE]);

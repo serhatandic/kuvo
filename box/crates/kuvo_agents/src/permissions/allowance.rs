@@ -29,7 +29,10 @@ pub(crate) fn kinds(ask: &PermissionAsk, directory: &Path) -> Vec<(String, Strin
     if is_shell(&ask.action) {
         // (An agent that names no command only says what it does, "Run the tests": no command starts so.)
         let command = |kind: &str| kind.split(' ').count() < WORDS && !kind.contains('*') && !kind.starts_with(|first: char| first.is_ascii_uppercase());
-        return named("shell", save_patterns(ask).into_iter().filter(|pattern| pattern.strip_suffix(" *").is_some_and(command)).collect());
+        let patterns: Vec<String> = save_patterns(ask).into_iter().filter(|pattern| pattern.strip_suffix(" *").is_some_and(command)).collect();
+        // (Only what rules for its commands would stop: not `sudo npm test`, say, as `npm test`.)
+        let stops = !ask.resources.is_empty() && ask.resources.iter().all(|line| covered(&patterns, "shell", line));
+        return if stops { named("shell", patterns) } else { Vec::new() };
     }
     if changes(&ask.action) {
         // (One change is rarely of the file the last one was: it's all of them, or none.)
@@ -220,14 +223,19 @@ fn command_kind(command: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::permissions::{Effect, Rule};
+
+    fn ask(action: &str, resources: &[&str], save: &[&str]) -> PermissionAsk {
+        let own = |given: &[&str]| given.iter().map(|each| (*each).to_owned()).collect::<Vec<_>>();
+        PermissionAsk {
+            id: "ask".into(), tool_call_id: None, action: action.into(), resources: own(resources), save: own(save),
+            message: None, metadata: Default::default(), already_weighed: false, unclassified: false,
+        }
+    }
 
     /// What's counted for an ask of `resources`, to be saved as `save`.
     fn counted(action: &str, resources: &[&str], save: &[&str]) -> Vec<(String, String)> {
-        let own = |given: &[&str]| given.iter().map(|each| (*each).to_owned()).collect::<Vec<_>>();
-        kinds(&PermissionAsk {
-            id: "ask".into(), tool_call_id: None, action: action.into(), resources: own(resources), save: own(save),
-            message: None, metadata: Default::default(), already_weighed: false, unclassified: false,
-        }, Path::new("/work/web-shop"))
+        kinds(&ask(action, resources, save), Path::new("/work/web-shop"))
     }
 
     fn as_named(action: &str, resources: &[&str]) -> Vec<(String, String)> {
@@ -237,8 +245,12 @@ mod tests {
     /// One says a command in full with why, one only its site or what it's about to do.
     #[test]
     fn whats_asked_counts_the_same_however_much_its_agent_says() {
+        let mut policy = crate::permissions::Policy::new("/work/web-shop".into(), Some(vec![]));
+        policy.session_rules = vec![Rule::new("shell", "*", Effect::Ask), Rule::new("shell", "npm test *", Effect::Allow)];
         for (resources, save) in [(&["npm test -- --watch"][..], &[][..]), (&["cd site && npm test"], &[]), (&["npm test"], &["npm test *"])] {
             assert_eq!(counted("shell", resources, save), as_named("shell", &["npm test *"]), "{resources:?}");
+            // (Stop Asking adds the rule for what's counted: it isn't asked again.)
+            assert_eq!(crate::permissions::check(&policy, &ask("shell", resources, save), false, |_| false), None, "{resources:?}");
         }
         assert_eq!(counted("bash", &["git add . && git push", "git push"], &[]), as_named("shell", &["git add *", "git push *"]));
         for address in ["https://Docs.rs/serde/latest?token=hidden", "docs.rs", "http://sam:hidden@docs.rs#top"] {

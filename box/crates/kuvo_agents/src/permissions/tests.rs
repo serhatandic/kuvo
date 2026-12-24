@@ -287,6 +287,28 @@ fn always_covers_only_its_commands_and_live_blocks_still_win() {
     );
 }
 
+/// A rule for a command holds in a longer line too, once every command in it has one.
+#[test]
+fn a_rule_that_never_asks_holds_for_each_command_of_a_line() {
+    let rule = |resource: &str, effect| Rule::new("shell", resource, effect);
+    let mut policy = Policy::new(PathBuf::from("project"), Some(Vec::new()));
+    policy.session_rules = vec![Rule::new("*", "*", Effect::Ask), rule("npm test *", Effect::Allow), rule("git status *", Effect::Allow), rule("*--force*", Effect::Ask)];
+    let decided = |policy: &Policy, line: &str| check(policy, &ask("shell", line), false, |_| false);
+    for line in ["npm test", "cd site && npm test -- --watch", "npm test && git status", "cd site; npm test | npm test"] {
+        assert_eq!(decided(&policy, line), None, "{line}");
+    }
+    for line in [
+        "npm test && git push", "cd site", "cd site && rm -rf .", "sudo npm test", "PATH=. npm test", "npm test $(git push)", "bash -c 'npm test; git push'",
+        "npm test --force", "npm test && git status --force", "cd site && npm test 'unfinished", "echo x | xargs npm test",
+    ] {
+        assert_eq!(decided(&policy, line), Some(Decision::Ask), "{line}");
+    }
+    policy.session_rules.push(rule("cd *", Effect::Ask));
+    assert_eq!(decided(&policy, "cd site && npm test"), Some(Decision::Ask), "one of yours for it");
+    policy.session_rules.push(rule("git push *", Effect::Deny));
+    assert_eq!(decided(&policy, "npm test && git push"), Some(Decision::Deny));
+}
+
 #[tokio::test]
 async fn reads_existing_block_settings_in_order_and_leaves_the_files_in_place() {
     let temp = tempfile::tempdir().unwrap();
