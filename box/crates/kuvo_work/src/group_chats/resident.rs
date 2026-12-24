@@ -64,6 +64,10 @@ pub(super) struct Native {
 }
 
 impl Native {
+    pub(super) fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
     pub(super) fn zone(&self) -> jiff::tz::TimeZone {
         kuvo_store::time_labels::display_zone(&self.home)
     }
@@ -78,6 +82,8 @@ pub(super) struct Verified {
     parts: Vec<Assignment>,
     /// What gave the go-ahead for each part, where the work starts by itself.
     sources: Vec<WorkSource>,
+    /// What the person said or gave in the turn that opened or planned the chat.
+    wishes: Vec<Wish>,
 }
 pub(super) struct Guard(Arc<Native>, Arc<Verified>);
 impl Drop for Guard {
@@ -122,6 +128,12 @@ impl Host for Native {
     }
     fn left(&self, group_chat: &GroupChatRef, part: &str) -> bool {
         self.chats.get().and_then(std::sync::Weak::upgrade).is_some_and(|inner| GroupChats(inner).left(group_chat, part))
+    }
+    fn wishes(&self, group_chat: &GroupChatRef) -> Vec<Wish> {
+        self.proposals.lock().unwrap().iter()
+            .filter(|v| v.group_chat == *group_chat)
+            .flat_map(|v| v.wishes.clone())
+            .collect()
     }
     fn sources(&self, group_chat: &GroupChat, result: &GroupChatResult) -> Vec<WorkSource> {
         self.proposals
@@ -209,11 +221,11 @@ impl Native {
                 session,
                 BoxMessage {
                     id: task_prompt(part)?,
-                    text: format!("[Group chat assignment] {}", part.assignment.task),
+                    text: wishes::told(part),
                     from: "Group Chat",
                     words: &part.assignment.task,
                     steer: false,
-                    metadata: Some(json!({"kuvo":{"groupChatTask":part.task,"informationOnly":false}})),
+                    metadata: Some(json!({"kuvo":{"groupChatTask":part.task,"groupChatPart":part,"informationOnly":false}})),
                 },
             )
             .await
@@ -252,7 +264,8 @@ fn task_prompt(part: &GroupChatAssignment) -> Reply<String> {
     Ok(format!("msg_{}", &digest(&("group_chat-task", part))?[..36]))
 }
 
-fn part(group_chat: &GroupChat, task: &Task, conversation: String) -> Reply<GroupChatAssignment> {
+/// `reads`: its computer reads what the person asked for.
+fn part(group_chat: &GroupChat, task: &Task, conversation: String, reads: bool) -> Reply<GroupChatAssignment> {
     let (recorded, _) = group_chat.task(&task.id).ok_or(GroupChatError::Missing)?;
     let result = result_for(recorded, task);
     let mut assignment = task.assignment.clone();
@@ -266,6 +279,9 @@ fn part(group_chat: &GroupChat, task: &Task, conversation: String) -> Reply<Grou
         assignment,
         task: task.attempt(),
         conversation,
+        asked: recorded.wishes.iter().filter(|_| reads)
+            .map(|w| AskedFor { words: w.words.clone(), job: w.from == WishFrom::Job })
+            .collect(),
     })
 }
 
@@ -294,7 +310,19 @@ impl GroupChats {
             return Ok(None);
         };
         let mut sources = vec![];
+        let mut wishes = vec![];
         let (mode, parts) = match command {
+            Command::Tool(ToolCall { tool, conversation, member: MemberId::Bot(bot), computer, .. })
+                if *computer == self.here()
+                    && matches!(tool, GroupChatTool::GroupChatOpen(_) | GroupChatTool::GroupChatPlan(Plan { group_chat: Some(_), .. })) =>
+            {
+                let item = match tool {
+                    GroupChatTool::GroupChatOpen(open) => open.item,
+                    _ => None,
+                };
+                wishes = native.work.group_chat_wishes(bot, conversation, item).await;
+                (Start::Automatic, vec![])
+            }
             Command::Tool(ToolCall {
                 tool: GroupChatTool::GroupChatFinish(f),
                 grant,
@@ -303,6 +331,17 @@ impl GroupChats {
                 let group_chat = self.0.actor.watch(key)?.borrow().clone();
                 if group_chat.grant.as_ref().map(|g| &g.key) != grant.as_ref() {
                     return Ok(None);
+                }
+                if group_chat.wished().is_some() {
+                    // An older computer can't show what was asked, so there the person says yes.
+                    let old = |a: &Assignment| native.place(&group_chat, &a.member).is_ok_and(|(owner, _)| !self.reads_wishes(&owner));
+                    if f.assignments.iter().any(old) {
+                        return Ok(None);
+                    }
+                    let parts = f.assignments.clone();
+                    let verified = Arc::new(Verified { group_chat: key.clone(), mode: Start::Automatic, parts, sources, wishes });
+                    native.proposals.lock().unwrap().push(verified.clone());
+                    return Ok(Some(Guard(native.clone(), verified)));
                 }
                 for a in &f.assignments {
                     let Some(source) = native.work.group_chat_work_source(&group_chat.leader, a).await else {
@@ -362,16 +401,29 @@ impl GroupChats {
             mode,
             parts,
             sources,
+            wishes,
         });
         native.proposals.lock().unwrap().push(verified.clone());
         Ok(Some(Guard(native.clone(), verified)))
+    }
+
+    /// The part as `owner` gets it. Where nobody but the leader said it may start, whoever gets it
+    /// has to be able to hold it against what was asked.
+    fn part(&self, group_chat: &GroupChat, task: &Task, owner: &str, conversation: String) -> Reply<GroupChatAssignment> {
+        let reads = self.reads_wishes(owner);
+        let at = group_chat.results.iter().position(|r| r.tasks.iter().any(|t| t.id == task.id)).ok_or(GroupChatError::Missing)?;
+        let recorded = &group_chat.results[at];
+        let by_itself = group_chat.mode(at) == Start::Automatic && recorded.allowed.is_empty() && !recorded.wishes.is_empty();
+        let computer = || group_chat.member(&task.assignment.member).and_then(|m| m.computer_name.clone()).unwrap_or_else(|| "Its computer".into());
+        rules::require(reads || !by_itself, &format!("{} has an older Kuvo, which can’t take this work before it’s updated.", computer()))?;
+        part(group_chat, task, conversation, reads)
     }
 
     async fn verify_task(&self, group_chat: &GroupChat, t: &Task, attempt: &str) -> Reply<()> {
         let native = self.native()?;
         let (owner, conversation) = native.place(group_chat, &t.assignment.member)?;
         self.authorized(group_chat, t).await?;
-        let part = part(group_chat, t, conversation)?;
+        let part = self.part(group_chat, t, &owner, conversation)?;
         if owner == self.here() {
             return native.recipient(&part.leader, &t.assignment, &part.conversation).await;
         }
@@ -384,12 +436,26 @@ impl GroupChats {
     /// Whoever let the work start, the person's own answer or what the leader's finish was checked
     /// against, let exactly that work start. That their words can no longer be read says nothing:
     /// only the person taking it back does.
-    async fn authorized(&self, group_chat: &GroupChat, t: &Task) -> Reply<()> {
+    pub(super) async fn authorized(&self, group_chat: &GroupChat, t: &Task) -> Reply<()> {
         let recorded = group_chat.task(&t.id).ok_or(GroupChatError::Missing)?.0;
         let at = work::covered(recorded, t).ok_or_else(|| GroupChatError::Refused("This assignment needs your go-ahead.".into()))?;
-        let Some(source) = recorded.allowed.get(at) else { return Ok(()) };
-        let back = self.native()?.work.group_chat_taken_back(&recorded.leader, source, &t.assignment.task).await;
-        rules::require(!back, "You took this work back before it started.")
+        let work = &self.native()?.work;
+        let taken_back = || GroupChatError::Refused("You took this work back before it started.".into());
+        if let Some(source) = recorded.allowed.get(at)
+            && work.group_chat_taken_back(&recorded.leader, source, &t.assignment.task).await
+        {
+            return Err(taken_back());
+        }
+        let result = group_chat.results.iter().position(|r| r.result.id == recorded.result.id).ok_or(GroupChatError::Missing)?;
+        // (Their yes on the card is newer than what they asked for before.)
+        if group_chat.mode(result) == Start::Automatic {
+            for wish in &recorded.wishes {
+                if work.group_chat_wish_gone(&recorded.leader, wish).await {
+                    return Err(taken_back());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Starts one task where its member is, however long that computer is away. Meanwhile the
@@ -435,8 +501,15 @@ impl GroupChats {
             },
             over = self.hindered(key, &attempt, None) => return over.map(|()| false),
         };
+        tokio::select! {
+            heard = self.heard_out(key, &attempt) => heard?,
+            over = self.hindered(key, &attempt, None) => return over.map(|()| false),
+        }
         self.authorized(group_chat, task).await?;
-        let part = part(group_chat, task, conversation)?;
+        let part = match self.part(group_chat, task, &owner, conversation) {
+            Err(GroupChatError::Refused(why)) => return self.takes(key, &attempt, Err(GroupChatError::Refused(why))).await,
+            part => part?,
+        };
         if owner == self.here() {
             let started = self.begin_here(&part, Box::pin(native.send_task(&part))).await;
             if !self.takes(key, &attempt, started).await? {
@@ -550,7 +623,7 @@ impl GroupChats {
             if let Some((computer, conversation)) = now.or_else(saved)
                 && computer == group_chat.group_chat.host
             {
-                self.follow_task(part(group_chat, task, conversation)?)?;
+                self.follow_task(part(group_chat, task, conversation, true)?)?;
             }
         }
         Ok(())
@@ -570,7 +643,7 @@ impl GroupChats {
             let group_chats = GroupChats(inner);
             if part.group_chat.host == group_chats.here() {
                 let _ = group_chats
-                    .report_task(&group_chats.here(), &part.group_chat, &part.task, status)
+                    .report_task(&group_chats.here(), &part.group_chat, &part.task, status, None)
                     .await;
             } else {
                 let _ = group_chats.enqueue(
@@ -580,6 +653,7 @@ impl GroupChats {
                         group_chat: part.group_chat,
                         task: part.task,
                         status,
+                        reason: None,
                     },
                 );
             }
@@ -593,9 +667,11 @@ impl GroupChats {
         group_chat: &GroupChatRef,
         id: &str,
         status: TaskStatus,
+        reason: Option<String>,
     ) -> Reply<()> {
+        let no = reason.filter(|_| status == TaskStatus::Refused);
         if group_chat.host != self.here()
-            || !matches!(
+            || no.is_none() && !matches!(
                 status,
                 TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
             )
@@ -608,6 +684,11 @@ impl GroupChats {
         // Whoever it was handed to says how it went, wherever that member is by now.
         if sender != self.here() && self.handed(group_chat, id).is_none_or(|(peer, _)| peer != sender) {
             return Err(GroupChatError::Conflict);
+        }
+        if let Some(reason) = no {
+            let stuck = Command::Stuck { part: id.to_owned(), why: Why::Declined(reason), on_its_way: false };
+            self.submit(group_chat.clone(), stuck).await?;
+            return Ok(());
         }
         task.status = status;
         self.submit(group_chat.clone(), Command::Task(task)).await?;

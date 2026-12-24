@@ -588,6 +588,9 @@ impl GroupChatService for GroupChats {
     fn receive(&self, sender: String, mail: GroupChatMail) -> Pending<'_, ()> {
         Box::pin(self.incoming(sender, mail))
     }
+    fn decline(&self, part: GroupChatAssignment, reason: String) -> Pending<'_, ()> {
+        Box::pin(self.say_no(part, reason))
+    }
     fn candidates(&self) -> Pending<'_, Candidates> {
         Box::pin(async { Ok(view::candidates(&self.0.reader)) })
     }

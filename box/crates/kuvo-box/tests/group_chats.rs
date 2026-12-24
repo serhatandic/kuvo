@@ -184,6 +184,18 @@ async fn connect(
     enabled: bool,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 ) -> (ResidentPeers, TestRelay) {
+    connect_as(home, key, other, enabled, 2, clock).await
+}
+
+/// `served`: how many of the features of Group chats it has. An older Kuvo has the first alone.
+async fn connect_as(
+    home: &std::path::Path,
+    key: [u8; 32],
+    other: [u8; 32],
+    enabled: bool,
+    served: usize,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+) -> (ResidentPeers, TestRelay) {
     let here = public(key);
     let name = |k| if k == STUDIO { "Studio" } else { "Atlas" };
     let (relay, wire, _) = TestRelay::welcome(|c| {
@@ -216,7 +228,7 @@ async fn connect(
         None,
         clock,
         None,
-        if enabled { &[FEATURE] } else { &[] },
+        if enabled { &[FEATURE, WISHES_FEATURE][..served] } else { &[] },
         false,
         false,
     )
@@ -757,6 +769,7 @@ async fn an_unconfirmed_final_reply_survives_restart_and_backs_off() {
                 },
                 task: "absent".into(),
                 status: TaskStatus::Completed,
+                reason: None,
             },
         };
         b.group_chats.receive(a.group_chats.here(), report).await.unwrap();

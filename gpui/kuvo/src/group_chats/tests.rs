@@ -1096,3 +1096,40 @@ fn a_chat_of_more_than_a_hundred_messages_goes_on_showing_new_ones(cx: &mut Test
     let words = data.read_with(cx, |data, _| data.messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>());
     assert_eq!(words, (1..=102).map(|n| format!("Message {n}")).collect::<Vec<_>>());
 }
+
+#[gpui::test]
+fn work_that_hasnt_begun_can_be_stopped_while_the_chat_rests(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let mut state = host.state.lock().unwrap();
+        state.detail = rested(&state);
+        state.detail.as_object_mut().unwrap().remove("asks");
+        state.detail["actions"]["stop"] = true.into();
+        state.detail["summary"]["revision"] = 2.into();
+    }
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    click(cx, "group-group_chat_search");
+    assert!(cx.debug_bounds("working-row").is_none());
+    click(cx, "composer-stop");
+    assert_eq!(host.writes("kuvo/group_chats/group_chat_search/stop").len(), 1);
+    reread(&workspace, cx);
+    assert!(cx.debug_bounds("composer-stop").is_none());
+}
+
+/// The computer tells what you wrote from what you only passed on.
+#[gpui::test]
+fn what_you_paste_in_a_message_is_marked(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    click(cx, "group-group_chat_search");
+    cx.simulate_input("Fix this: ");
+    let log = (0..20).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(log.clone()));
+    cx.simulate_keystrokes("secondary-v");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let sent = &host.writes("kuvo/group_chats/group_chat_search/send")[0];
+    let text = sent["text"].as_str().unwrap();
+    let (start, end) = (sent["pasted"][0]["start"].as_u64().unwrap() as usize, sent["pasted"][0]["end"].as_u64().unwrap() as usize);
+    assert_eq!(text[start..end].trim(), log);
+}

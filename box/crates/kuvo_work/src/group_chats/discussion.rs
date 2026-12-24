@@ -258,6 +258,7 @@ impl GroupChat {
 
     fn stop(&mut self, host: &dyn Host) {
         self.stop_work(host);
+        self.wishes.clear();
         if self.state == GroupChatState::Resting {
             return;
         }
@@ -1137,14 +1138,15 @@ impl GroupChat {
                 }
                 None
             }
-            ClientCommand::Send(c) if c.group_chat == group_chat => Some(
-                self.send(
-                    host,
-                    c.text,
-                    c.mentions.iter().flatten().map(member_id).collect(),
-                )?
-                .into(),
-            ),
+            ClientCommand::Send(c) if c.group_chat == group_chat => {
+                let pasted: Vec<_> = c.pasted.iter().flatten()
+                    .filter_map(|part| Some((part.start.as_u64()? as usize, part.end.as_u64()? as usize)))
+                    .collect();
+                let words = wishes::typed(&c.text, &pasted);
+                let sequence = self.send(host, c.text, c.mentions.iter().flatten().map(member_id).collect())?;
+                self.wish(words.map(|words| Wish { from: WishFrom::Chat(sequence), words, bot: None }).into_iter().collect());
+                Some(sequence.into())
+            }
             ClientCommand::Stop(c) if c.group_chat == group_chat => {
                 self.stop(host);
                 None
@@ -1192,6 +1194,7 @@ impl GroupChat {
         self.name = open.name;
         self.purpose = Some(open.purpose);
         self.asked_of = open.asked.then(|| call.member.clone());
+        self.wish(host.wishes(&self.group_chat));
         self.item = open
             .item
             .map(|number| host.item(&call, number))
@@ -1355,6 +1358,7 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         item: None,
         purpose: None,
         asked_of: None,
+        wishes: vec![],
         created_at: now,
         updated_at: now,
         revision: 0,

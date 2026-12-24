@@ -44,6 +44,10 @@ pub trait Host: Send + Sync {
     fn left(&self, _group_chat: &GroupChatRef, _part: &str) -> bool {
         false
     }
+    /// What the person said or gave in the turn that opened or planned this chat.
+    fn wishes(&self, _group_chat: &GroupChatRef) -> Vec<Wish> {
+        vec![]
+    }
     /// What gave the go-ahead for each assignment of a result that starts by itself.
     fn sources(&self, _group_chat: &GroupChat, _result: &GroupChatResult) -> Vec<WorkSource> {
         vec![]

@@ -263,9 +263,36 @@ pub struct Recorded {
     /// covers those assignments as the result has them, however long one waits for another.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed: Vec<WorkSource>,
+    /// What the person had asked for when this work was handed out. Each part goes with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wishes: Vec<Wish>,
     /// All its work has ended, and whether the person was told what came of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<Heard>,
+}
+
+/// What the person asked for, as Kuvo itself recorded it: never what an agent passes in, nor what
+/// was quoted or pasted in a message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wish {
+    pub from: WishFrom,
+    pub words: String,
+    /// The bot whose conversation, item or job it is. None: they wrote it in the chat itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WishFrom {
+    /// Their message to the bot, by ID.
+    Message(String),
+    /// Their message in the chat, by sequence.
+    Chat(u64),
+    /// The Work Queue item they gave the bot: its title, an empty line and its text.
+    Item(String),
+    Job,
 }
 
 /// `question` is its place among the open ones. None: the person skipped it.
@@ -337,6 +364,9 @@ pub struct GroupChat {
     pub viewed_through: u64,
     /// Messages from the person not dealt with yet, in order.
     pub asked: Vec<Asked>,
+    /// What the person asked this chat for, in the order they did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wishes: Vec<Wish>,
     /// Messages that may still change what is discussed.
     pub scopes: Vec<u64>,
     /// Questions the leader gave to someone who hasn't joined yet.

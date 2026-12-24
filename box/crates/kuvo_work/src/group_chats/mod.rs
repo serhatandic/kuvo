@@ -143,6 +143,8 @@ pub trait GroupChatService: Send + Sync {
     fn tool(&self, call: ToolCall) -> Pending<'_, ToolReceipt>;
     fn client(&self, origin: String, command: ClientCommand) -> Pending<'_, ClientReceipt>;
     fn receive(&self, sender: String, mail: GroupChatMail) -> Pending<'_, ()>;
+    /// Whoever got a part doesn't do it, and says why.
+    fn decline(&self, part: GroupChatAssignment, reason: String) -> Pending<'_, ()>;
     fn candidates(&self) -> Pending<'_, Candidates>;
     fn list(&self) -> Pending<'_, watch::Receiver<Arc<GroupChatList>>>;
     fn older(&self, cursor: GroupChatRef) -> Pending<'_, GroupChatList>;
@@ -159,6 +161,7 @@ pub mod runner;
 pub mod work;
 mod news;
 mod parts;
+mod wishes;
 pub(crate) use parts::{ARCHIVED, BOT_DELETED, DELETED};
 mod peer;
 pub mod resident;

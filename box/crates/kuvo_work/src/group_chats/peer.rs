@@ -359,6 +359,27 @@ impl GroupChats {
         })
     }
 
+    /// Whether the start of a part can leave now, if it hasn't yet. `Err`: the person took the work
+    /// back, and the chat says so.
+    async fn may_leave(&self, key: &Key, part: &GroupChatAssignment) -> Result<bool, ()> {
+        if self.0.network.book.lock().unwrap().sent.get(key).is_none_or(|j| !j.unsent) {
+            return Ok(true);
+        }
+        let Ok(chat) = self.0.actor.watch(&part.group_chat).map(|chat| chat.borrow().clone()) else { return Ok(false) };
+        let Some((_, task)) = chat.task(&part.task) else { return Ok(false) };
+        if self.unheard(&chat, &part.task).await {
+            return Ok(false);
+        }
+        match self.authorized(&chat, task).await {
+            Err(GroupChatError::Refused(reason)) if self.withdraw(&part.group_chat, &part.task) => {
+                let task = Task { status: TaskStatus::Refused, report: Some(reason), stuck: None, ..task.clone() };
+                self.submit(part.group_chat.clone(), Command::Task(task)).await.map(|_| ()).map_err(|_| ())?;
+                Err(())
+            }
+            answer => Ok(answer.is_ok()),
+        }
+    }
+
     /// Notes that the start of a part leaves this computer now, before it does, and whether that's
     /// for the first time. None once it was taken back, or where it can't be noted.
     fn leaves(&self, key: &Key, part: &GroupChatAssignment) -> Option<bool> {
@@ -550,7 +571,16 @@ impl GroupChats {
                             let _ = group_chats.mark_sent(&key);
                             break;
                         }
-                        let Some(first) = group_chats.leaves(&key, part) else {
+                        // It may have waited for days: whether the person still wants it is asked now.
+                        let first = match group_chats.may_leave(&key, part).await {
+                            Ok(true) => group_chats.leaves(&key, part),
+                            Ok(false) => None,
+                            Err(()) => {
+                                let _ = group_chats.mark_sent(&key);
+                                break;
+                            }
+                        };
+                        let Some(first) = first else {
                             drop(group_chats);
                             tokio::select! {
                                 r=changed.changed()=>if r.is_err(){break},
@@ -1216,8 +1246,8 @@ impl GroupChats {
                     .await?;
                 Ok(ack)
             }
-            TaskReport { group_chat, task, status } => {
-                self.report_task(sender, group_chat, task, *status).await?;
+            TaskReport { group_chat, task, status, reason } => {
+                self.report_task(sender, group_chat, task, *status, reason.clone()).await?;
                 Ok(ack)
             }
             Result {

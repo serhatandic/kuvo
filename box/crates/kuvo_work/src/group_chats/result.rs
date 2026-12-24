@@ -237,6 +237,7 @@ fn record(group_chat: &mut GroupChat, r: GroupChatResult, tasks: Vec<Task>) {
         answers: vec![],
         aside: false,
         allowed: vec![],
+        wishes: vec![],
         closed: None,
     });
     let leader = group_chat.leader_id();

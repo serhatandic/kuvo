@@ -171,6 +171,58 @@ impl Work {
         }
     }
 
+    /// What the person asked `leader` for in the turn it's in: what they typed to it, the task they
+    /// gave it, or its job when a wake-up began the turn. All of it from Kuvo's own records.
+    pub(crate) async fn group_chat_wishes(&self, leader: &str, conversation: &str, item: Option<u64>) -> Vec<Wish> {
+        let wish = |from, words: String| Wish { from, words, bot: Some(leader.to_owned()) };
+        let Some(prompts) = self.list.engine().turn_prompts(conversation).await else { return vec![] };
+        let mut wishes: Vec<_> = prompts.iter().rev()
+            .filter_map(|row| Some(wish(WishFrom::Message(row["id"].as_str()?.to_owned()), kuvo_engine::group_turn::typed(row)?)))
+            .collect();
+        if let (Some(number), Some(link)) = (item, self.links.get())
+            && let Some((id, words)) = link.given_words(conversation, leader, number).await
+        {
+            wishes.push(wish(WishFrom::Item(id), words));
+        }
+        if prompts.last().is_some_and(|row| row["metadata"]["kuvo"]["wake"].is_object() && row["metadata"]["kuvo"]["person"] == false)
+            && let Some(bot) = crate::bots::here::BotHere::read(&self.bots, leader).filter(|bot| !bot.moving() && bot.session == conversation)
+            && let Ok(job) = crate::bots::job::job_checked(&bot)
+            && !job_scope(&job).is_empty()
+        {
+            wishes.push(wish(WishFrom::Job, job_scope(&job).to_owned()));
+        }
+        wishes
+    }
+
+    /// Whether the person has since taken back what they asked for: the item closed, deleted, given
+    /// to someone else or worded anew, or the job changed.
+    pub(crate) async fn group_chat_wish_gone(&self, leader: &str, wish: &Wish) -> bool {
+        match &wish.from {
+            WishFrom::Message(_) | WishFrom::Chat(_) => false,
+            WishFrom::Job => self.group_chat_taken_back(leader, &WorkSource::Job(leader.to_owned()), &wish.words).await,
+            WishFrom::Item(id) => {
+                let source = WorkSource::Task(id.clone());
+                let (title, body) = wish.words.split_once("\n\n").unwrap_or((&wish.words, ""));
+                self.group_chat_taken_back(leader, &source, title).await
+                    || self.group_chat_taken_back(leader, &source, body).await
+            }
+        }
+    }
+
+    async fn group_chat_decline(&self, args: &Map<String, Value>, session: Option<&str>) -> Reply<()> {
+        let none = || GroupChatError::Refused("This works in a turn that has a group chat’s assignment.".into());
+        let service = self.group_chats.get().and_then(std::sync::Weak::upgrade).ok_or(GroupChatError::Unsupported)?;
+        let engine = self.list.engine();
+        let input = Value::Object(args.clone());
+        let active = engine.active_tool(session.ok_or_else(none)?, "group_chat_decline", &input).await.ok_or_else(none)?;
+        let prompts = engine.turn_prompts(&active.root).await.ok_or_else(none)?;
+        let part = prompts.iter().find_map(|row| {
+            serde_json::from_value::<GroupChatAssignment>(row["metadata"]["kuvo"]["groupChatPart"].clone()).ok()
+        }).filter(|part| part.conversation == active.root).ok_or_else(none)?;
+        let reason = args.get("reason").and_then(Value::as_str).unwrap_or_default();
+        service.decline(part, reason.trim().to_owned()).await
+    }
+
     /// Recheck a proposed assignment on the leader's computer. A discussion
     /// session has no starter and cannot count as the leader's prior work.
     pub async fn group_chat_work_source(
@@ -215,6 +267,12 @@ impl Work {
         args: &Map<String, Value>,
         session: Option<&str>,
     ) -> Said {
+        if name == "group_chat_decline" {
+            return match self.group_chat_decline(args, session).await {
+                Ok(()) => said("The leader hears it. Do none of the work, and end your turn."),
+                Err(error) => refused(error.to_string()),
+            };
+        }
         let result = self.group_chat_call(name, args, session).await;
         match result {
             Ok(receipt) => match &receipt.outcome {

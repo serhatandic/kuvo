@@ -41,7 +41,7 @@ pub const GROUP_CHAT_BOT_ONLY: &[&str] = &[
 ];
 pub const GROUP_CHAT_TOOLS: &[&str] = &[
     "group_chat_open", "group_chat_add", "group_chat_plan", "group_chat_floor", "group_chat_wait",
-    "group_chat_finish", "group_chat_part", "group_chat_say", "group_chat_pass", "group_chat_read", "group_chat_request_floor",
+    "group_chat_finish", "group_chat_part", "group_chat_decline", "group_chat_say", "group_chat_pass", "group_chat_read", "group_chat_request_floor",
 ];
 
 /// The tools every conversation is always listed: those agents call in many conversations (in

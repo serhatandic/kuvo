@@ -108,6 +108,7 @@ fn allowed(group_chat: &GroupChat, host: &dyn Host, t: &Task, mode: Start) -> bo
         m.admission.status == Admission::Joined
             && m.unavailable.is_none()
             && (mode == Start::User
+                || group_chat.wished().is_some()
                 || (m.admission.computer.as_ref() == Some(&group_chat.group_chat.host)
                     && !matches!(m.spec, MemberSpec::Fresh(_))))
             && host.allows(group_chat, t, mode)
@@ -123,6 +124,7 @@ pub(super) fn start(group_chat: &mut GroupChat, host: &dyn Host, result: &str, m
     if mode == Start::Automatic {
         group_chat.results[i].allowed = host.sources(group_chat, &group_chat.results[i].result);
     }
+    group_chat.results[i].wishes = group_chat.wished().unwrap_or_default();
     for t in &mut group_chat.results[i].tasks {
         t.status = TaskStatus::Pending;
     }
@@ -199,7 +201,8 @@ pub(super) fn report(group_chat: &mut GroupChat, task: Task) -> Reply<()> {
         .enumerate()
         .find_map(|(i, r)| Some((i, r.tasks.iter_mut().find(|t| t.id == task.id)?)))
         .ok_or(GroupChatError::Conflict)?;
-    if *saved == task {
+    // (It said no, and whatever else its turn came to says nothing.)
+    if *saved == task || saved.stuck.as_ref().is_some_and(|s| matches!(s.why, Why::Declined(_))) {
         return Ok(());
     }
     require(

@@ -72,6 +72,9 @@ impl GroupChatSummary {
 pub const FEATURE: &str = "group_chats";
 /// Shapes are read strictly, so computers take part together only on the same version.
 pub const PEER_FEATURE: &str = "group_chats.v2";
+/// Reads what the person asked for with a part (`GroupChatAssignment.asked`) and lets whoever got
+/// it say no after it began. Without it, work starts only once the person said yes on the card.
+pub const WISHES_FEATURE: &str = "group_chats.wishes";
 
 /// Host-generated opaque component. Never accept paths or the peer spool.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

@@ -79,6 +79,18 @@ pub struct GroupChatAssignment {
     pub task: String,
     pub conversation: String,
     pub assignment: Assignment,
+    /// What the person asked for, for whoever does it to hold the task against. Only to a computer
+    /// that reads it (`WISHES_FEATURE`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<AskedFor>,
+}
+
+/// The person's own words, or the job they gave the leader (`job`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedFor {
+    pub words: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub job: bool,
 }
 
 /// How one part of a result ended, for the bot that tells the person.
@@ -208,6 +220,9 @@ pub enum MailKind {
         group_chat: GroupChatRef,
         task: String,
         status: TaskStatus,
+        // Why whoever got it doesn't do it (`refused`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     Ack {
         delivery: String,

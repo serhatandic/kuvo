@@ -90,9 +90,12 @@ impl GroupChat {
         let Some((r, p)) = self.part(attempt) else { return };
         let task = &mut self.results[r].tasks[p];
         let same = task.stuck.as_ref().is_some_and(|s| s.why == why && s.on_its_way == on_its_way);
-        if task.status != TaskStatus::Pending || same {
+        // (Whoever has it can still say no once it reads what was asked.)
+        let back = task.status == TaskStatus::Started && matches!(why, Why::Declined(_));
+        if task.status != TaskStatus::Pending && !back || same {
             return;
         }
+        task.status = TaskStatus::Pending;
         let over = why.for_good();
         task.stuck = Some(Stuck { why, at, heard: Heard::No, on_its_way });
         if over {
@@ -109,7 +112,7 @@ impl GroupChat {
         }
     }
 
-    fn mode(&self, result: usize) -> work::Start {
+    pub(super) fn mode(&self, result: usize) -> work::Start {
         let of = |d: &&Delivery| matches!(&d.effect, Effect::Task(id) if self.part(id).is_some_and(|(r, _)| r == result)
             || self.results[result].tasks.iter().any(|t| id.starts_with(&t.id)));
         self.outbox.iter().find(of).map_or(work::Start::Automatic, work::start_mode)
@@ -145,8 +148,9 @@ impl GroupChat {
         )?;
         let attempt = task.attempt();
         let name = self.name_of(&task.assignment.member).to_owned();
+        let declined = gone.is_some_and(|s| matches!(s.why, Why::Declined(_)));
         // (Nothing after this can refuse: it's taken back.)
-        if !host.withdraw(&self.group_chat, &attempt) && !(choice.choice == PartChoice::Drop && gone.is_some()) {
+        if !host.withdraw(&self.group_chat, &attempt) && !declined && !(choice.choice == PartChoice::Drop && gone.is_some()) {
             let computer = self.member(&task.assignment.member).and_then(|m| m.computer_name.clone()).unwrap_or_else(|| "its computer".into());
             return Err(GroupChatError::Refused(match gone {
                 Some(_) => format!("Its start had left before that, so {name} may have begun it. It isn’t given to anyone else. Drop it."),

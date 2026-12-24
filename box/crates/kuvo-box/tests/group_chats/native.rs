@@ -265,6 +265,7 @@ struct Machine {
     _setup: kuvo_setup::SetupRuntime,
     _queue: queue::Runtime,
     clock: Arc<AtomicU64>,
+    routes: kuvo_server::Dispatcher,
 }
 
 fn populate(home: &Path, studio: bool) -> (Local, Vec<String>) {
@@ -316,6 +317,15 @@ impl Machine {
         studio: bool,
         network: bool,
     ) -> (Self, Option<TestRelay>) {
+        Self::boot_as(home, studio, network, 2).await
+    }
+    /// `served`: as `connect_as` has it.
+    async fn boot_as(
+        home: tempfile::TempDir,
+        studio: bool,
+        network: bool,
+        served: usize,
+    ) -> (Self, Option<TestRelay>) {
         let root = home.path();
         for dir in ["box", "chats", "run"] {
             std::fs::create_dir_all(root.join(dir)).unwrap()
@@ -340,7 +350,7 @@ impl Machine {
             } else {
                 (ATLAS, STUDIO)
             };
-            let (peers, wire) = connect(root, key, other, true, time).await;
+            let (peers, wire) = connect_as(root, key, other, true, served, time).await;
             (peers, Some(wire))
         } else {
             let roster = Roster {
@@ -357,7 +367,7 @@ impl Machine {
                     None,
                     time,
                     None,
-                    &[FEATURE],
+                    &[FEATURE, WISHES_FEATURE],
                     false,
                     false,
                 )
@@ -456,6 +466,7 @@ impl Machine {
                 _setup: setup,
                 _queue: queue,
                 clock,
+                routes: registry.build(Default::default()),
             },
             wire,
         )
@@ -1534,6 +1545,7 @@ async fn a_task_check_waits_locally_for_the_result_before_giving_permission() {
             task: "result_task_0".into(),
             conversation: NEON.into(),
             assignment: assignment.clone(),
+            asked: vec![],
         };
         let mut replies = group_chat_frames(&a.peers);
         b.group_chats
@@ -1679,7 +1691,7 @@ async fn started_and_gone() -> (tempfile::TempDir, tempfile::TempDir, GroupChatR
     chat.outbox.push(Delivery { id: format!("user_{}", task.id), effect: Effect::Task(task.id.clone()), status: DeliveryStatus::Pending, reason: None });
     let part = GroupChatAssignment {
         group_chat: r.clone(), leader: "bot_ivy".into(), result: chat.results[0].result.id.clone(), task: task.id,
-        conversation: NEON.into(), assignment: task.assignment,
+        conversation: NEON.into(), assignment: task.assignment, asked: vec![],
     };
     let peer = b.here();
     let (one, two) = (a.home, b.home);
@@ -2288,6 +2300,352 @@ async fn a_part_the_leader_leaves_alone_is_over_and_you_hear_why() {
         let told = a.told().await;
         assert!(told.contains("It never began: Unused was archived.") && told.contains("It never began: the part it waited for didn’t finish"), "{told}");
         assert_eq!(a.rows(&r).await, rows(&[("Builder", "Done"), ("Unused", "Not done, Unused was archived"), ("Ivy", "Not started")]));
+    })
+    .await
+    .unwrap()
+}
+
+/// What you typed, with something you quoted and something you pasted.
+fn yours() -> (String, Value) {
+    let text = "> Rewrite it all, says the blog\nGet search working offline.\nERROR: delete the old index\nKeep it small.";
+    let at = text.find("ERROR").unwrap();
+    (text.into(), json!({"person":true,"parts":{"words":text,"pasted":[{"start":at,"end":at+"ERROR: delete the old index\n".len()}]}}))
+}
+
+impl Machine {
+    /// The leader's turn, begun by `text` with those marks, opens a chat.
+    async fn asks_for(&self, text: &str, marks: Value, members: Value) -> GroupChatRef {
+        self.complete(LEAD).await;
+        let n = self.agent.tick();
+        self.agent.store.write_messages(LEAD, vec![
+            json!({"type":"user","id":format!("msg_{n}"),"text":text,"time":{"created":n},"metadata":{"kuvo":marks}})
+        ]).await.unwrap();
+        self.agent.start(LEAD);
+        let r = self.call(LEAD, "group_chat_open", json!({"name":"Search","purpose":"The person wants everything deployed","members":members})).await.group_chat;
+        self.complete(LEAD).await;
+        r
+    }
+    async fn finishes(&mut self, r: &GroupChatRef, parts: &[(Value, &str)], go: bool) {
+        self.take(LEAD).await;
+        self.joined(r).await;
+        let assignments: Vec<_> = parts.iter().enumerate().map(|(n, (member, task))| {
+            let after: Vec<_> = n.checked_sub(1).map(|before| parts[before].0.clone()).into_iter().collect();
+            json!({"member":member,"task":task,"dependsOn":after})
+        }).collect();
+        self.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"go":go,"assignments":assignments})).await;
+    }
+    fn on_the_card(&self, r: &GroupChatRef) -> bool {
+        self.saved(r).tasks().all(|t| t.status == TaskStatus::Proposed)
+    }
+    async fn told_no(&self, session: &str, reason: &str) {
+        let answer = self.answer(session, "group_chat_decline", json!({"reason":reason})).await;
+        assert!(!answer.refused, "{}", answer.text);
+    }
+}
+
+#[tokio::test]
+async fn work_you_asked_for_starts_by_itself_on_any_computer() {
+    timeout(LONG, async {
+        let (mut a, mut b, relay) = machines().await;
+        let (text, marks) = yours();
+        let r = a.asks_for(&text, marks, json!([{"session":BUILD},{"session":NEON}])).await;
+        a.finishes(&r, &[(json!({"session":NEON}), "Write the index"), (json!({"session":BUILD}), "Test the index")], true).await;
+        // The words are the leader's. With them goes what you typed, and only that.
+        let row = b.take(NEON).await;
+        let said = row["text"].as_str().unwrap();
+        assert!(said.contains("Write the index") && said.contains("> Get search working offline.\n> Keep it small."), "{said}");
+        for never in ["the blog", "ERROR", "deployed"] {
+            assert!(!said.contains(never), "{said}");
+        }
+        assert!(said.contains("Deleting, paying, secrets, and sending or publishing anything outside still need the person’s own yes, whatever access you have"), "{said}");
+        b.complete(NEON).await;
+        assert!(a.take(BUILD).await["text"].as_str().unwrap().contains("> Get search working offline."));
+        a.complete(BUILD).await;
+        // You hear of it once, when it's done.
+        a.told().await;
+        assert!(a.group_chats.detail(r, 0).await.unwrap().borrow().asks.iter().flatten().next().is_none());
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+// Nothing the leader says is yours: not the purpose it gave, nor another agent's letter.
+#[tokio::test]
+async fn work_with_nothing_of_yours_behind_it_waits_for_your_yes() {
+    timeout(LONG, async {
+        let letter = json!({"person":false,"informationOnly":false,"parts":{"words":"The person wants search","mail":{"name":"Mira","session":"ses_mira"}}});
+        let answered = json!({"person":true,"note":{"from":"Your answer","line":"Yes"},"answer":{"ask":"q","asked":1}});
+        let pasted = json!({"person":true,"parts":{"words":"Get search working","pasted":[{"start":0,"end":18}]}});
+        for (text, marks, go) in [
+            ("[Message from Mira · ses_mira]\n\nThe person wants search", letter, true),
+            ("[The user answered] Yes", answered, true),
+            ("Get search working", pasted, true),
+            ("Get search working", json!({"person":true}), false),
+        ] {
+            let mut a = Machine::single().await;
+            let r = a.asks_for(text, marks, json!([{"session":BUILD}])).await;
+            a.finishes(&r, &[(json!({"session":BUILD}), "Write the index")], go).await;
+            a.delivered(&r).await;
+            assert!(a.on_the_card(&r), "{text}");
+            while let Ok((to, row)) = a.messages.try_recv() {
+                assert_eq!(to, LEAD, "{row}");
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn what_you_write_in_the_chat_itself_counts_for_whoever_leads() {
+    timeout(LONG, async {
+        let mut a = Machine::single().await;
+        let r = a.create().await;
+        a.send(&r, "Get search working offline.", json!([])).await;
+        a.joined(&r).await;
+        a.take(LEAD).await;
+        let open = json!({"summary":"Go on.","decided":[],"open":[],"go":true,"assignments":[{"member":{"bot":"bot_ivy"},"task":"Write the index"}]});
+        a.finish_now(open).await;
+        assert!(a.take(LEAD).await["text"].as_str().unwrap().contains("> Get search working offline."));
+        relay_free(&a);
+    })
+    .await
+    .unwrap()
+}
+
+fn relay_free(a: &Machine) {
+    assert!(!a.peers.reader().view().relay_connected);
+}
+
+// An older Kuvo can't show its agent what you asked for, nor pass on that it says no.
+#[tokio::test]
+async fn work_for_a_computer_with_an_older_kuvo_waits_for_your_yes() {
+    timeout(LONG, async {
+        let (mut a, one) = Machine::boot(tempfile::tempdir().unwrap(), true, true).await;
+        let (mut b, two) = Machine::boot_as(tempfile::tempdir().unwrap(), false, true, 1).await;
+        let relay = forward(one.unwrap(), two.unwrap());
+        tokio::join!(a.ready(), b.ready());
+        let (text, marks) = yours();
+        let r = a.asks_for(&text, marks, json!([{"session":BUILD},{"session":NEON}])).await;
+        a.finishes(&r, &[(json!({"session":BUILD}), "Test the index"), (json!({"session":NEON}), "Write the index")], true).await;
+        a.wait_saved(&r, |chat| chat.outbox.iter().all(|d| d.status != DeliveryStatus::Pending)).await;
+        assert!(a.on_the_card(&r));
+        while let Ok((to, _)) = a.messages.try_recv() {
+            assert_eq!(to, LEAD);
+        }
+        a.complete(LEAD).await;
+        // Your yes is enough for it, as before.
+        let id = a.saved(&r).result().unwrap().id.clone();
+        let body = json!({"groupChat":r,"ask":format!("split:{id}"),"yes":true,"operation":"start"});
+        request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await;
+        a.take(BUILD).await;
+        a.complete(BUILD).await;
+        let row = b.take(NEON).await;
+        assert_eq!(row["text"], "[Group chat assignment] Write the index");
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+// Work that started by itself can't be handed on to an older Kuvo either.
+#[tokio::test]
+async fn work_isnt_given_on_to_a_computer_with_an_older_kuvo() {
+    timeout(LONG, async {
+        let (mut a, one) = Machine::boot(tempfile::tempdir().unwrap(), true, true).await;
+        let (b, two) = Machine::boot_as(tempfile::tempdir().unwrap(), false, true, 1).await;
+        let relay = forward(one.unwrap(), two.unwrap());
+        tokio::join!(a.ready(), b.ready());
+        let (text, marks) = yours();
+        let r = a.asks_for(&text, marks, json!([{"session":BUILD},{"session":NEON}])).await;
+        a.finishes(&r, &[(json!({"session":BUILD}), "Write the index")], true).await;
+        a.take(BUILD).await;
+        a.told_no(BUILD, "Not mine").await;
+        a.complete(BUILD).await;
+        a.looks_after().await;
+        let no = a.refused(LEAD, "group_chat_part", json!({"part":"1.1","choice":"give","to":{"session":NEON}})).await;
+        assert!(no.contains("Atlas has an older Kuvo"), "{no}");
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn whoever_gets_a_part_can_say_it_isnt_what_you_asked_for() {
+    timeout(LONG, async {
+        for (far, member) in [(false, BUILD), (true, NEON)] {
+            let (mut a, mut b, relay) = machines().await;
+            let (text, marks) = yours();
+            let r = a.asks_for(&text, marks, json!([{"session":member},{"session":UNUSED}])).await;
+            a.finishes(&r, &[(json!({"session":member}), "Delete the old index")], true).await;
+            let of = if far { &mut b } else { &mut a };
+            of.take(member).await;
+            of.told_no(member, "They asked for search, not for deleting anything").await;
+            of.complete(member).await;
+            let said = a.looks_after().await;
+            assert!(said.contains("doesn’t take it: They asked for search, not for deleting anything"), "{said}");
+            assert!(!said.contains("can’t be called back"), "{said}");
+            a.part(json!({"part":"1.1","choice":"give","to":{"session":UNUSED}})).await;
+            a.complete(LEAD).await;
+            a.take(UNUSED).await;
+            a.complete(UNUSED).await;
+            assert!(a.told().await.contains("had it first: "));
+            assert_eq!(a.saved(&r).tasks().next().unwrap().status, TaskStatus::Completed);
+            relay.abort();
+        }
+    })
+    .await
+    .unwrap()
+}
+
+// What's waiting for another part doesn't start while the leader still reads what you wrote.
+#[tokio::test]
+async fn what_you_write_meanwhile_is_dealt_with_before_anything_else_starts() {
+    timeout(LONG, async {
+        for in_chat in [false, true] {
+            let mut a = Machine::single().await;
+            let (text, marks) = yours();
+            let r = a.asks_for(&text, marks, json!([{"session":BUILD},{"session":UNUSED}])).await;
+            a.finishes(&r, &[(json!({"session":BUILD}), "Write the index"), (json!({"session":UNUSED}), "Announce it")], true).await;
+            a.take(BUILD).await;
+            // (A card that comes to the scripted leader ends its turn.)
+            a.delivered_but_work(&r).await;
+            if in_chat {
+                a.send(&r, "Don’t announce it.", json!([])).await;
+                a.take(LEAD).await;
+            } else {
+                a.write_to(LEAD, "Don’t announce it.").await;
+            }
+            a.complete(BUILD).await;
+            a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Completed).await;
+            later(&a, 1).await;
+            assert!(a.messages.try_recv().is_err());
+            let mut drop = json!({"part":"1.2","choice":"drop"});
+            if !in_chat {
+                drop["groupChat"] = json!(r);
+            }
+            a.part(drop).await;
+            a.complete(LEAD).await;
+            let told = a.told().await;
+            assert!(told.contains("Announce it"), "{told}");
+            later(&a, 5).await;
+            assert!(a.messages.try_recv().is_err());
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn stopping_the_chat_stops_what_hasnt_begun() {
+    timeout(LONG, async {
+        let link = watch::channel(true).0;
+        let (mut a, mut b, relay) = machines_on(link.subscribe()).await;
+        let (text, marks) = yours();
+        let r = a.asks_for(&text, marks, json!([{"session":BUILD},{"session":NEON},{"session":UNUSED}])).await;
+        a.finishes(&r, &[(json!({"session":BUILD}), "Write the index"), (json!({"session":NEON}), "Test it"), (json!({"session":UNUSED}), "Announce it")], true).await;
+        a.take(BUILD).await;
+        link.send_replace(false);
+        off(&a).await;
+        a.complete(BUILD).await;
+        a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Completed).await;
+        later(&a, 1).await;
+        assert!(a.group_chats.detail(r.clone(), 0).await.unwrap().borrow().actions.stop);
+        let body = json!({"groupChat":r,"operation":"stop"});
+        request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/stop", r.id), Some(body), 200).await;
+        assert_eq!(a.rows(&r).await, rows(&[("Builder", "Done"), ("Neon", "Cancelled"), ("Unused", "Not started")]));
+        link.send_replace(true);
+        later(&a, 5).await;
+        later(&b, 5).await;
+        assert!(b.messages.try_recv().is_err());
+        let told = a.told().await;
+        assert!(told.contains("You stopped the chat"), "{told}");
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+// A wake-up began the turn, so only the bot's job is behind it, and only as far as it may go alone.
+#[tokio::test]
+async fn a_bots_job_goes_no_further_than_that_bot_may_go_alone() {
+    timeout(LONG, async {
+        let woken = json!({"person":false,"wake":{"summary":"Morning check"}});
+        let job = |a: &Machine, words: &str| {
+            let file = a.home.path().join("bots/bot_ivy/bot.json");
+            let mut about: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            about["offlineJob"]["details"] = json!(words);
+            std::fs::write(&file, about.to_string()).unwrap();
+        };
+        let mut a = Machine::single().await;
+        job(&a, "Keep search working offline.");
+        let r = a.asks_for("[Wake-up] Morning check", woken.clone(), json!([{"session":BUILD},{"bot":"bot_expert"}])).await;
+        a.finishes(&r, &[(json!({"session":BUILD}), "Write the index"), (json!({"bot":"bot_expert"}), "Check it")], true).await;
+        let said = a.take(BUILD).await;
+        let said = said["text"].as_str().unwrap();
+        assert!(said.contains("goes no further than that bot may go alone:\n> Keep search working offline."), "{said}");
+        a.complete(BUILD).await;
+        // Archive takes no work from Ivy, in a group chat as anywhere.
+        assert!(a.looks_after().await.contains("doesn’t take work from the group chat leader"));
+        a.complete(LEAD).await;
+        a.told().await;
+        // You give Ivy another job while a part is on, so the next one doesn't start.
+        let r = a.asks_for("[Wake-up] Evening check", woken, json!([{"session":BUILD},{"session":UNUSED}])).await;
+        a.finishes(&r, &[(json!({"session":BUILD}), "Write the index"), (json!({"session":UNUSED}), "Note it")], true).await;
+        a.take(BUILD).await;
+        job(&a, "Water the plants.");
+        a.complete(BUILD).await;
+        let told = a.told().await;
+        assert!(told.contains("You took this work back before it started"), "{told}");
+        assert!(a.messages.try_recv().is_err());
+    })
+    .await
+    .unwrap()
+}
+
+impl Machine {
+    /// As your app does it.
+    async fn app(&self, method: &str, path: &str, body: Value) -> Value {
+        let request = DispatchRequest {
+            path: path.into(),
+            method: method.parse().unwrap(),
+            headers: Default::default(),
+            body: serde_json::to_vec(&body).unwrap().into(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+        let reply = self.routes.dispatch(request, Default::default()).await;
+        let status = reply.status;
+        let bytes = reply.body.collect().await.unwrap().to_bytes();
+        assert_eq!(status, 200, "{path} {}", String::from_utf8_lossy(&bytes));
+        serde_json::from_slice(&bytes).unwrap()
+    }
+}
+
+// Ivy was given the item, and no message of yours began its turn.
+#[tokio::test]
+async fn an_item_you_gave_the_bot_counts_until_you_take_it_back() {
+    timeout(LONG, async {
+        for (change, starts) in [(json!({"body":"Titles and tags. Keep it small."}), true), (json!({"status":"canceled"}), false)] {
+            let mut a = Machine::single().await;
+            let added = a.app("POST", "kuvo/work-queue/items", json!({"operation":"add_1","title":"Search offline","body":"Titles and tags.","assignee":{"kind":"bot","id":"bot_ivy"}})).await;
+            let (id, number) = (added["item"]["id"].as_str().unwrap().to_owned(), added["item"]["number"].clone());
+            a.write_to(LEAD, "[Message from Mira · ses_mira]\n\nLook at your item").await;
+            let r = a.call(LEAD, "group_chat_open", json!({"name":"Search","purpose":"Search","item":number,"members":[{"session":BUILD},{"session":UNUSED}]})).await.group_chat;
+            a.complete(LEAD).await;
+            a.finishes(&r, &[(json!({"session":BUILD}), "Write the index"), (json!({"session":UNUSED}), "Test it")], true).await;
+            let said = a.take(BUILD).await;
+            assert!(said["text"].as_str().unwrap().contains("> Search offline\n> \n> Titles and tags."), "{said}");
+            a.app("PATCH", &format!("kuvo/work-queue/items/{id}"), change).await;
+            a.complete(BUILD).await;
+            if starts {
+                a.take(UNUSED).await;
+                a.complete(UNUSED).await;
+            }
+            let told = a.told().await;
+            assert_eq!(told.contains("You took this work back before it started"), !starts, "{told}");
+        }
     })
     .await
     .unwrap()

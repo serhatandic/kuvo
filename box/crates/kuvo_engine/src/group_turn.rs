@@ -158,6 +158,40 @@ fn by_user(row: &Value) -> bool {
         && row["text"].as_str().is_some_and(|text| !kuvo_store::message_origin::has_automated_opening(text))
 }
 
+/// What the person typed in this message to an agent, by Kuvo's own mark that they wrote it. Their
+/// answers and approvals passed on aren't it, nor what they quoted or pasted.
+pub fn typed(row: &Value) -> Option<String> {
+    let marks = &row["metadata"]["kuvo"];
+    if marks["person"] != true || !by_user(row) || !marks["questionAnswer"].is_null() || !marks["answer"].is_null() {
+        return None;
+    }
+    let parts = &marks["parts"];
+    let words = parts["words"].as_str().or(row["text"].as_str())?;
+    let at = |value: &Value| usize::try_from(value.as_u64()?).ok();
+    let pasted: Vec<_> = parts["pasted"].as_array().into_iter().flatten()
+        .filter_map(|part| Some((at(&part["start"])?, at(&part["end"])?)))
+        .collect();
+    typed_words(words, &pasted)
+}
+
+/// `text` without what was pasted in it (`pasted`, in UTF-8 bytes) or quoted.
+pub fn typed_words(text: &str, pasted: &[(usize, usize)]) -> Option<String> {
+    let mut kept = String::new();
+    let mut from = 0;
+    for (start, end) in pasted {
+        // (Marks that don't fit say something was pasted, and not where.)
+        if *start < from || end < start {
+            return None;
+        }
+        kept.push_str(text.get(from..*start)?);
+        from = *end;
+    }
+    kept.push_str(text.get(from..)?);
+    let lines: Vec<_> = kept.lines().filter(|line| !line.trim_start().starts_with('>')).collect();
+    let kept = lines.join("\n").trim().to_owned();
+    kept.chars().any(char::is_alphanumeric).then_some(kept)
+}
+
 /// What the user wrote after `at` (ms) in `rows` (newest first) that no turn has ended on yet.
 fn unread_since(rows: &[Value], at: u64) -> Option<u64> {
     rows.iter().take_while(|row| row["type"] != "idle").filter(|row| by_user(row))
