@@ -1,7 +1,8 @@
 //! A message is sent once by its id. Where it goes keeps it durably: the conversation's line
 //! (or the queue waiting for it), which takes an id once. Its answer is then noted, unflushed,
 //! for a send again to get; a claim an earlier version left without one is checked against
-//! the queue, inbox and transcript before the prompt is offered again.
+//! the queue, inbox and transcript before the prompt is offered again. Once answered, the record
+//! no longer has the message itself (`short_receipts`).
 
 use std::{io, path::PathBuf, sync::atomic::Ordering, time::Duration};
 
@@ -19,7 +20,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     Engine, api, disk, parts,
     queue::{self, Delivery, Prompt},
-    sessions,
+    sessions, short_receipts,
 };
 
 const BAD_ID: &str = "This message couldn’t be queued. Send it again as a new message.";
@@ -96,6 +97,29 @@ struct Answer {
     delivered: bool,
 }
 
+impl Receipt {
+    /// An answered one is only asked for its answer: what the message said and carried goes.
+    fn short(mut self) -> Self {
+        if self.answer.is_some() {
+            let Send { prompt, words, from, before, .. } = &mut self.request;
+            prompt.text.clear();
+            prompt.files.clear();
+            prompt.metadata = None;
+            (*words, *from, *before) = (None, None, None);
+        }
+        self
+    }
+}
+
+/// An answered record without its message; None where there's nothing to take out.
+pub(crate) fn shortened(record: &[u8]) -> Option<Vec<u8>> {
+    let receipt = serde_json::from_slice::<Receipt>(record)
+        .ok()
+        .filter(|receipt| receipt.format_version == 1 && receipt.answer.is_some())?;
+    let short = serde_json::to_vec(&receipt.short()).ok()?;
+    (short.len() < record.len()).then_some(short)
+}
+
 fn receipt_path(engine: &Engine, session: &str, id: &str) -> PathBuf {
     engine
         .home
@@ -158,7 +182,11 @@ pub(crate) async fn was_sent(engine: &Engine, session: &str, id: &str) -> Result
 
 pub(crate) async fn forget(engine: &Engine, session: &str, id: &str) -> Result<(), Refusal> {
     let path = receipt_path(engine, session, id);
-    tokio::task::spawn_blocking(move || kuvo_store::files::remove_file_synced(&path))
+    let removals = engine.receipt_removals.clone();
+    tokio::task::spawn_blocking(move || {
+        let _removing = removals.lock().unwrap_or_else(|error| error.into_inner());
+        kuvo_store::files::remove_file_synced(&path)
+    })
         .await.map_err(io::Error::other).map_err(disk_failure)?.map_err(disk_failure)
 }
 
@@ -477,6 +505,8 @@ async fn take(
     // Claim the composed prompt before the first handoff. A repeat uses the same
     // payload and operation id, even when settings or attachments changed meanwhile.
     disk::durable(path.clone(), receipt.clone()).await.map_err(disk_failure)?;
+    #[cfg(debug_assertions)]
+    short_receipts::stop_for_test("message-begun");
     let queue = engine.queues.get(session).await.map_err(disk_failure)?;
     let arriving = queue.arriving(id);
     let mut admitted = queue.contains(id);
@@ -566,6 +596,8 @@ async fn take(
             answer["line"] = json!(line);
         }
     }
+    #[cfg(debug_assertions)]
+    short_receipts::stop_for_test("message-taken");
     let undo = receipt.request.undo;
     let id = receipt.request.prompt.id.clone();
     let persons = message_origin::persons_mark(receipt.request.prompt.metadata.as_ref()) == Some(true);
@@ -573,7 +605,9 @@ async fn take(
         value: answer.clone(),
         delivered,
     });
-    disk::durable(path, receipt).await.map_err(disk_failure)?;
+    short_receipts::save(engine, path, receipt, Receipt::short).await.map_err(disk_failure)?;
+    #[cfg(debug_assertions)]
+    short_receipts::stop_for_test("message-answered");
     if undo {
         queue::finish_undo(engine, session, &id)
             .await

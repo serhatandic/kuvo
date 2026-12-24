@@ -147,11 +147,9 @@ impl Service {
         Ok(step)
     }
 
-    /// While this release can still be gone back from: the keeper keeps the release it would go
-    /// back to (`run/previous`), or is going back (`run/keeper-rollback`).
+    /// While this release can still be gone back from.
     fn on_trial(&self) -> bool {
-        let run = self.home.join("run");
-        run.join("previous").exists() || run.join("keeper-rollback").exists()
+        kuvo_store::kuvo_updates::on_trial(&self.home)
     }
 
     /// COMPAT(2027-03-11): One step of keeping `db` bounded; on the `older` index (from before #5574) only what the

@@ -15,7 +15,7 @@ use kuvo_server::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::{Engine, LocalSessions, disk, models, send, sessions};
+use crate::{Engine, LocalSessions, disk, models, send, sessions, short_receipts};
 
 const KEEP_FOR: u64 = 60 * 60 * 1000;
 const KEEP_MOST: usize = 1000;
@@ -140,6 +140,8 @@ async fn typed(
     Ok(answer)
 }
 
+/// Answered ones are known by a digest of this as it's written: a field added later must be left
+/// out while it's empty (`skip_serializing_if`), or every earlier message is refused when it comes again.
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Draft {
@@ -154,7 +156,10 @@ pub(crate) struct Draft {
 struct DraftReceipt {
     format_version: u32,
     author: String,
+    /// Empty once it's answered: `digest` tells it then.
     draft: Draft,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest: Option<String>,
     decision: Value,
     outcome: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +167,65 @@ struct DraftReceipt {
     /// Where it waited before it came here, for a late one to be traced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from: Option<Waited>,
+}
+
+/// What an answered draft is known by when it comes again.
+fn digest(author: &str, draft: &Draft, submission: Option<&str>) -> String {
+    crate::submissions::fingerprint(json!([author, draft, submission]))
+}
+
+/// The answer's parts that say the draft's words again.
+const WORDED: [&str; 2] = ["send", "restore"];
+
+impl DraftReceipt {
+    fn is_of(&self, author: &str, draft: &Draft, submission: Option<&str>) -> bool {
+        match &self.digest {
+            Some(known) => *known == digest(author, draft, submission),
+            None => self.author == author && self.draft == *draft && self.submission.as_deref() == submission,
+        }
+    }
+
+    /// An answered one keeps a digest in place of the draft, and leaves the draft's words out of
+    /// its answer: `answered` puts them back from the draft sent again.
+    fn short(mut self) -> Self {
+        let Some(outcome) = self.outcome.as_mut().filter(|_| self.digest.is_none()) else {
+            return self;
+        };
+        self.digest = Some(digest(&self.author, &self.draft, self.submission.as_deref()));
+        self.draft.quoted_text = None;
+        self.draft.message.clear();
+        let text = std::mem::take(&mut self.draft.text);
+        for said in [outcome.get_mut("answer"), Some(&mut self.decision)].into_iter().flatten() {
+            for part in WORDED {
+                if said[part]["text"] == text.as_str()
+                    && let Some(part) = said[part].as_object_mut()
+                {
+                    part.remove("text");
+                }
+            }
+        }
+        self
+    }
+
+    fn answered(self, draft: &Draft) -> Option<Value> {
+        let mut outcome = self.outcome?;
+        for part in WORDED {
+            if let Some(part) = outcome.pointer_mut(&format!("/answer/{part}")).and_then(Value::as_object_mut)
+                && !part.contains_key("text")
+            {
+                part.insert("text".into(), json!(draft.text));
+            }
+        }
+        Some(outcome)
+    }
+}
+
+/// An answered record without its draft; None where there's nothing to take out.
+pub(crate) fn shortened(record: &[u8]) -> Option<Vec<u8>> {
+    let receipt = serde_json::from_slice::<DraftReceipt>(record).ok().filter(|receipt| {
+        receipt.format_version == 1 && receipt.outcome.is_some() && receipt.digest.is_none()
+    })?;
+    serde_json::to_vec(&receipt.short()).ok()
 }
 
 /// A draft held on another computer, then handed here: that computer (its key), when it was
@@ -261,17 +325,14 @@ pub(crate) async fn submit(
                     "This computer can't read the saved draft.",
                 ));
             }
-            if receipt.author != author
-                || receipt.draft != draft
-                || receipt.submission.as_deref() != submission
-            {
+            if !receipt.is_of(author, &draft, submission) {
                 return Err(Refusal::new(
                     StatusCode::CONFLICT,
                     "That operation id is already in use.",
                 ));
             }
-            if let Some(outcome) = receipt.outcome {
-                return Ok(outcome);
+            if receipt.outcome.is_some() {
+                return Ok(receipt.answered(&draft).expect("an answered draft"));
             }
             receipt
         }
@@ -282,6 +343,7 @@ pub(crate) async fn submit(
                 format_version: 1,
                 author: author.to_owned(),
                 draft,
+                digest: None,
                 decision,
                 outcome: None,
                 submission: submission.map(str::to_owned),
@@ -325,6 +387,8 @@ pub(crate) async fn submit(
         disk::durable(path.clone(), receipt.clone())
             .await
             .map_err(store_error)?;
+        #[cfg(debug_assertions)]
+        short_receipts::stop_for_test("draft-begun");
         match send::send_draft(engine, list, session, message, caller).await {
             Ok(_) => {
                 json!({ "answer": receipt.decision, "message": receipt.draft.id, "acceptedAt": disk::now() })
@@ -365,7 +429,9 @@ pub(crate) async fn submit(
         json!({ "answer": receipt.decision })
     };
     receipt.outcome = Some(answer.clone());
-    disk::durable(path, receipt).await.map_err(store_error)?;
+    short_receipts::save(engine, path, receipt, DraftReceipt::short).await.map_err(store_error)?;
+    #[cfg(debug_assertions)]
+    short_receipts::stop_for_test("draft-answered");
     Ok(answer)
 }
 
@@ -460,4 +526,58 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             Ok(RouteReply::json::<200>(sessions::typed(answer)?))
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answered(answer: Value) -> (Draft, DraftReceipt) {
+        let draft = Draft {
+            id: "msg_known".into(),
+            text: "What was written".into(),
+            quoted_text: None,
+            message: json!({ "files": [{ "uri": "data:image/png;base64,AAAA" }] }).as_object().unwrap().clone(),
+        };
+        let receipt = DraftReceipt {
+            format_version: 1,
+            author: "computer".into(),
+            draft: draft.clone(),
+            digest: None,
+            decision: answer.clone(),
+            submission: None,
+            from: None,
+            outcome: Some(json!({ "answer": answer, "message": "msg_known" })),
+        };
+        (draft, receipt)
+    }
+
+    #[test]
+    fn a_short_record_gives_its_answer_as_it_was_whatever_words_it_has() {
+        for answer in [
+            json!({ "send": { "text": "What was written", "quoted": true } }),
+            json!({ "restore": { "text": "What was written" }, "notice": "Sign in first." }),
+            json!({ "send": { "text": "Other words than the draft's", "quoted": true } }),
+            json!({ "ambiguous": ["What was written", "Something else"] }),
+            json!({ "say": "Done." }),
+        ] {
+            let (draft, receipt) = answered(answer);
+            let whole = receipt.outcome.clone();
+            let short = shortened(&serde_json::to_vec(&receipt).unwrap()).unwrap();
+            assert_eq!(shortened(&short), None, "it's short already");
+            let short: DraftReceipt = serde_json::from_slice(&short).unwrap();
+            assert!(short.draft.text.is_empty() && short.draft.message.is_empty());
+            assert!(short.is_of("computer", &draft, None));
+            assert!(!short.is_of("phone", &draft, None));
+            assert!(!short.is_of("computer", &draft, Some("another")));
+            assert_eq!(short.answered(&draft), whole);
+        }
+    }
+
+    /// Records already on people's computers have this digest: a change to it refuses their messages.
+    #[test]
+    fn a_draft_keeps_the_digest_its_record_was_saved_with() {
+        let (draft, _) = answered(json!({}));
+        assert_eq!(digest("computer", &draft, None), "GKADFHcC3izw7oG36OD5YmL8MoRkikb4JjzFRJ3QBxI");
+    }
 }

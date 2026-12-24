@@ -72,6 +72,7 @@ const areas = new Map([
   ["session-prs", "./session-prs.test.mjs"],
   ["terminals", "./terminals.test.mjs"],
   ["engine-typed", "./engine-typed.test.mjs"],
+  ["sent-records", "./sent-records.test.mjs"],
   ["engine-delivery", "./engine-delivery.test.mjs"],
   ["engine-delivery-mixed", "./engine-delivery-mixed.test.mjs"],
   ["engine-asks", "./engine-asks.test.mjs"],

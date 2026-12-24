@@ -58,6 +58,8 @@ pub struct Engine {
         Option<tokio::sync::watch::Receiver<std::sync::Arc<Vec<crate::PeerWaiting>>>>,
     pub(crate) raw_prompts: crate::raw_prompts::RawPrompts,
     pub(crate) receipt_index: crate::receipt_index::ReceiptIndex,
+    /// Held while a message's record is taken away, or earlier ones are shortened.
+    pub(crate) receipt_removals: std::sync::Arc<std::sync::Mutex<()>>,
     pub(crate) message_clock: std::sync::Arc<std::sync::atomic::AtomicU64>,
     turns: Turns,
     pub(crate) submission_turns: Turns,
@@ -164,6 +166,7 @@ impl Engine {
             peer_waiting: None,
             raw_prompts: crate::raw_prompts::RawPrompts::start(),
             receipt_index: crate::receipt_index::ReceiptIndex::start(&home),
+            receipt_removals: Default::default(),
             message_clock: Default::default(),
             home,
             account_home,
