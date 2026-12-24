@@ -423,6 +423,7 @@ impl Workspace {
                 // Sessions started here are in the list now: what their box said of them goes.
                 let listing = &self.listing;
                 self.started.retain(|session, _| listing.facts(session).is_none());
+                self.begun.retain(|session, _| listing.facts(session).is_none());
                 // A composer opened before the list knew its conversation's folder (or since it
                 // moved): what's offered is read there now.
                 let moved: Vec<_> = self

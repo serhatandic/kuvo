@@ -4,10 +4,12 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{AppDetails, IntegrationAdded, Market, MarketAction, MarketComputer, MarketItem, ROOT};
+use super::{AppDetails, IntegrationAdded, Market, MarketAction, MarketComputer, MarketItem};
 use crate::BoxClient;
 use crate::Result;
 use crate::transport::Request;
+
+const ROOT: &str = "kuvo/marketplace";
 
 /// The box looks at any pasted text and says what it is, and says what's in Yours and Browse.
 pub const LOOK: &str = "marketplace.look";
@@ -47,6 +49,9 @@ pub struct Row {
     pub title: String,
     #[serde(default)]
     pub by: Option<String>,
+    /// Where it is, when that isn't on every computer alike: goes before whose it is.
+    #[serde(default)]
+    pub place: Option<String>,
     #[serde(default)]
     pub line: String,
     /// Someone has to act: its line says what.

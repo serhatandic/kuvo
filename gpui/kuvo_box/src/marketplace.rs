@@ -79,6 +79,8 @@ pub struct ImportBlocked {
     pub reason: Option<String>,
     pub name: String,
     #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
     pub state: ImportState,
 }
 
@@ -94,6 +96,15 @@ pub struct ImportSkill {
     pub clash: bool,
     #[serde(default)]
     pub alternative: Option<String>,
+    /// Its name as the lists show it, and the other name's.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default, rename = "alternativeTitle")]
+    pub alternative_title: Option<String>,
+}
+
+impl ImportSkill {
+    pub fn shown(&self) -> &str { self.title.as_deref().unwrap_or(&self.name) }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -125,6 +136,8 @@ pub struct ImportCopied {
     pub name: String,
     #[serde(default)]
     pub from: String,
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -140,6 +153,8 @@ pub struct ImportFailed {
     pub source: String,
     pub name: String,
     pub reason: String,
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 /// What the Marketplace shows now: its computers and its three areas (Apps, Agents, Skills).
@@ -998,6 +1013,9 @@ pub struct SkillChat {
     /// Where the skill waits on its card. None: a new one's, which the app opens.
     #[serde(default)]
     pub session: Option<String>,
+    /// What that chat is called.
+    #[serde(default)]
+    pub chat: Option<String>,
 }
 
 /// A step of signing in on every computer.

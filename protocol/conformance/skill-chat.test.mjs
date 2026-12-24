@@ -129,7 +129,8 @@ test("a skill changed by hand reaches the other computer, whose own ones keep th
   assert.deepEqual([taken.status, taken.json.field], [409, "name"], taken.text);
   const saved = await studio.save(chat.session, card, { "file:guide.md": "After" });
   assert.equal(saved.status, 200, saved.text);
-  await until(() => text(b, "notes", "guide.md") === "After", "Edit did not arrive", 25000);
+  // (Its folder is swapped for the new one: for a moment there may be neither.)
+  await until(() => fs.existsSync(path.join(folder(b, "notes"), "guide.md")) && text(b, "notes", "guide.md") === "After", "Edit did not arrive", 25000);
   assert.ok(fs.readFileSync(path.join(folder(b, "notes"), "sample.bin")).equals(data));
   assert.equal(fs.readFileSync(path.join(source, "guide.md"), "utf8"), "Before", "the other agent's own is left alone");
 

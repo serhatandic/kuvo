@@ -165,6 +165,21 @@ The card is drawn from how the skill is now, never from how it was when proposed
 covers both the proposal and the skill, so an answer to anything older is refused and the card is
 drawn again. Proposing the same skill again in that conversation replaces the open card.
 
+What else Marketplace does with a skill, an agent does when asked (`skill_tools.rs`), through the
+same functions as the page's buttons:
+
+| | |
+|---|---|
+| `skill_add`, `skill_change` with `update` | Asks on a card: it brings text agents follow, and may bring scripts. |
+| `skill_change` with `turn_off`, `delete` | Done at once, with Undo in the chat: each can be put back. |
+| `skill_change` with `turn_on`, `restore` | Asks on a card: it gives agents something to use. |
+
+An add card holds each file as the agent's request found it, and the yes adds exactly that: a
+repository is fetched again at the same commit, and a folder or ZIP that says something else by then
+is shown again instead (`Keep::payload`). Services and MCP servers have the same (`service_tools.rs`,
+`marketplace-sign-in.md`). `settings_change` leads to these tools for the rows they cover
+(`Mark::Elsewhere`), so there is one way to do each.
+
 The store knows nothing about skills. Another kind of thing registers its own
 `ProposalKind`: `view` says what would change now, `apply` carries out a yes, and `undo` takes back
 what was done at once (`Proposals::done_at_once`). Bots do both: see `bots-by-agents.md`.

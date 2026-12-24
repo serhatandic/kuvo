@@ -42,7 +42,8 @@ impl Workspace {
         match self.opened() {
             Some(session) => {
                 let facts = self.listing.facts(session);
-                let title = facts.map_or(kuvo_box::sessions::UNTITLED, |facts| facts.shown_title()).to_owned();
+                let begun = || self.begun.get(session).map_or(kuvo_box::sessions::UNTITLED, String::as_str);
+                let title = facts.map_or_else(begun, |facts| facts.shown_title()).to_owned();
                 // (One started here, before the list has it: the project its box said.)
                 let project = facts.and_then(|facts| facts.project.clone()).or_else(|| self.started.get(session).cloned().flatten()).map(|project| self.project_name(&project));
                 (Some(title.into()), project.map(SharedString::from))
@@ -349,6 +350,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.show_area(Area::Insights, window, cx)))
             .when(library_here, |d| d.on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show_area(Area::Library, window, cx))))
             .when(market_here, |d| d.on_action(cx.listener(|this, _: &ShowMarketplace, window, cx| this.press_marketplace(window, cx))))
+            .on_action(cx.listener(|this, place: &OpenPlace, window, cx| {
+                if let Some(place) = crate::proposal::opens(&place.what) { this.open_place(&place, None, window, cx); }
+            }))
             .on_action(cx.listener(|this, filter: &UsageFilter, window, cx| this.open_insights(Some(filter.clone()), window, cx)))
             .on_action(cx.listener(|this, _: &ShowAccounts, window, cx| this.show_setting(crate::settings::ACCOUNTS, window, cx)))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.go_back(window, cx)))

@@ -470,12 +470,12 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
 
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
 pub(super) const MARKS: &[Marked] = &[
-    asks("skill-*", None),
-    asks("skills", Some("add")),
-    asks("skill-*", Some("edit")),
-    asks("skill-*", Some("remove")),
-    asks("trash-*", Some("restore")),
-    asks("install", Some("install")),
+    elsewhere("skill-*", None, "skill_change"),
+    elsewhere("skills", Some("add"), "skill_add, or skill_propose for one you write"),
+    elsewhere("skill-*", Some("edit"), "skill_propose"),
+    elsewhere("skill-*", Some("remove"), "skill_change"),
+    elsewhere("trash-*", Some("restore"), "skill_change"),
+    elsewhere("install", Some("install"), "skill_add"),
     asks("places", Some("add")),
     asks("place-*", Some("remove")),
 ];

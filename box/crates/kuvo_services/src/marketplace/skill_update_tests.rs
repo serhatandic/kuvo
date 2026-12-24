@@ -526,7 +526,7 @@ async fn a_daily_check_tells_once_for_new_skill_updates_and_stays_quiet_for_the_
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].names, ["pr-checklist", "second-skill"]);
     assert!(first[0].title.contains("2 skills"), "{:?}", first[0]);
-    assert!(first[0].body.contains("pr-checklist") && first[0].body.contains("second-skill"), "{:?}", first[0]);
+    assert_eq!(first[0].body, "PR checklist and Second skill");
 
     // The same versions the next day stay quiet, in this box and after a restart.
     b.service.check_skill_updates().await;

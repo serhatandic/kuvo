@@ -1,7 +1,7 @@
 ---
 title: Bots
 description: Agents with a name and one job, that remember what they learn, wake themselves up and talk it through in group chats.
-updated: 2026-12-12
+updated: 2026-12-24
 ---
 
 A bot is an agent with a name, a look and one job, like keeping a build green or sending a morning summary. It lives on one of your computers and works there by itself, telling you when it needs you.
@@ -22,7 +22,16 @@ When you ask an agent for something a bot could do by itself, a line under its a
 
 ## Change or delete a bot
 
-Ask Chief, or any other agent, for another name, job, personality or model, or to pause a bot. It's done at once, and a line in the chat says each change, with its own **Undo**. Deleting a bot always asks you first, on a card. You can do all of it on the bot's page too: click **Bot Settings** in its chat.
+Ask Chief, or any other agent, for another name, job, personality or model, or to pause a bot. It's done at once, and a line in the chat says each change, with its own **Undo**. Deleting a bot always asks you first, on a card. You can change or delete a bot yourself on its page too. To pause one, ask an agent.
+
+## A bot's page
+
+Click **Bot Settings** in a bot's chat to open its page. **Open Chat** takes you back. It has four tabs:
+
+- **Work**: its sessions, its wake-ups and watches, and its Work Queue items.
+- **Job**: what it takes care of, what it may do by itself and what it should ask you first. Click **Edit** to change it.
+- **Memory**: the notes it keeps.
+- **Settings**: its look, name, model, personality and computer, and deleting it.
 
 ## Memory
 
@@ -42,12 +51,14 @@ To give a bot a new task, select its name in **Bots** and send a message in its 
 
 ## Group chats
 
-A group chat brings a few bots together to talk something through.
+A group chat brings a few bots together to talk something through. Sessions can take part too.
 
-1. In **Bots**, click **+** beside **Group Chats** to open **New Group**.
-2. Give it a **Name**, say **What it's for**, and pick its bots.
-3. Click **Create Group**.
+1. In the sidebar, click **+** beside **Group Chats**.
+2. Under **Leader**, choose the bot that leads. To choose who else takes part, click **Add Members**. The leader can also invite bots and sessions, or start new sessions, as needed.
+3. Click **Create Group Chat**, then write in the chat. Your first message starts the discussion.
 
-Write in the chat and the bots weigh in and answer each other. Type `@` and a name to ask one directly. When the bots agree on who does what, click **Hand Out the Work**: each bot does its part in its own conversation, and reports back in the chat.
+Members can read all messages in the chat, including earlier ones. Type `@` and a name to ask one directly.
 
-When a bot needs you while it answers in the chat (to run a command, an answer to a question, or something from the Vault), its card shows in the chat above the message field, under its name, as it does in its own conversation. Answer it in either place, or from the bell: it's answered everywhere, on all your computers. The chat keeps one line saying what you chose, never what you typed. Until then, the chat's row in **Bots** and the bell say it's waiting on you.
+The leader writes the result. If it leaves something to you, a card above the message field asks. Work you haven't asked for yet is handed out only after you say yes on a card that shows who does what. Each member does its part in its own conversation. You can write again after a result, and the chat goes on.
+
+When a bot needs you while it answers in the chat (to run a command, an answer to a question, or something from the Vault), its card shows in the chat above the message field, under its name, as it does in its own conversation. Answer it in either place, or from the bell: it's answered everywhere, on all your computers. The chat keeps one line saying what you chose, never what you typed.

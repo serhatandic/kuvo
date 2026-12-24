@@ -368,7 +368,7 @@ impl MarketplaceView {
         self.run(
             move |client| client.skill_chat(skill.as_deref()),
             |this, begun, _, cx| match begun {
-                Ok(SkillChat { draft, session: Some(session) }) => cx.emit(MarketEvent::Chat { session, draft }),
+                Ok(SkillChat { draft, session: Some(session), chat }) => cx.emit(MarketEvent::Chat { session, title: chat, draft }),
                 Ok(SkillChat { draft, .. }) => cx.emit(MarketEvent::Draft(draft)),
                 Err(error) => {
                     let said = Some(kuvo_box::accounts::said(&error));

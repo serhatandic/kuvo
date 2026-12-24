@@ -1,7 +1,7 @@
 ---
 title: Settings
 description: What's in Settings, and Kuvo's keyboard shortcuts.
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 Open **Settings** with ⌘, or the button at the foot of the rail. Its sidebar lists this app's own settings first, then your computers by name. The search finds settings in both.
@@ -10,7 +10,7 @@ Open **Settings** with ⌘, or the button at the foot of the rail. Its sidebar l
 
 ## Your settings
 
-This app's own, on this Mac, with what's the same on all your computers:
+This app's own, on this computer, with what's the same on all your computers:
 
 - **Kuvo Account**, **General** (light or dark, themes and text size, what the sidebar shows, which key sends, the time zone bots’ schedules go by, the search engine of Kuvo’s browser, and whether you share anonymous usage) and **Notifications** (what you’re told about, and with a sound or not).
 - **Updates**: which computers have the newest Kuvo, and how new versions of Kuvo and of your coding agents are installed on all of them.
@@ -28,7 +28,7 @@ Each computer keeps these for itself. Pick the computer in the sidebar, then a t
 - **Overview**: how much is free, whether it stays awake while agents work, and whether your other computers can start work there. The last two can be changed while it's away: they count once it's back.
 - **Projects**: **New Projects** (where projects your bots make go).
 - **Storage**: how much is free, what Kuvo takes, its worktrees and where new ones go, old sessions and downloads.
-- **Advanced**: removing Kuvo from the computer, and anything else.
+- **Advanced**: Kuvo's logs, and anything else.
 
 MCP servers and skills are in **Marketplace**.
 

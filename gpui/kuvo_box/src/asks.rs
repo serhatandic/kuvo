@@ -156,6 +156,9 @@ pub struct Proposal {
     /// Goes ahead; none where it can't any more.
     #[serde(default)]
     pub accept: Option<String>,
+    /// Where `accept` leads instead of answering ("service:linear"): the person does it there.
+    #[serde(default)]
+    pub goes: Option<String>,
     #[serde(default)]
     pub reject: Option<String>,
     /// Shows all of the texts to change, where only what differs is shown first.

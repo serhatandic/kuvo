@@ -362,8 +362,11 @@ impl Workspace {
     }
 
     /// A chat the box began, with `words` typed and the cursor after them. Nothing is sent.
-    pub fn open_begun(&mut self, session: &str, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_begun(&mut self, session: &str, title: Option<String>, words: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.started.insert(session.to_owned(), None);
+        if let Some(title) = title {
+            self.begun.insert(session.to_owned(), title);
+        }
         let composer = self.composer_on(session, self.client.clone(), None, window, cx);
         let field = composer.read(cx).field().clone();
         // (Begun before and not sent: what's typed there stays.)

@@ -11,17 +11,17 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     ]});
     let skill = json!({"object":{
         "id":"string","name":"string","description":"string","synced":"bool",
-        "clash":"bool","alternative?":"string"
+        "clash":"bool","alternative?":"string","title?":"string","alternativeTitle?":"string"
     }});
-    let blocked = json!({"object":{"name":"string","state":state,"reason?":"string"}});
+    let blocked = json!({"object":{"name":"string","state":state,"reason?":"string","title?":"string"}});
     let agent = json!({"object":{
         "id":"string","title":"string","skills":{"list":skill},"blocked?":{"list":blocked}
     }});
     let scan = json!({"object":{"agents":{"list":agent}}});
     let pick = json!({"object":{"agent":"string","skill":"string","choice?":"string"}});
-    let copied = json!({"object":{"agent":"string","source":"string","name":"string","from":"string"}});
+    let copied = json!({"object":{"agent":"string","source":"string","name":"string","from":"string","title?":"string"}});
     let skipped = json!({"object":{"agent":"string","source":"string","name":"string"}});
-    let failed = json!({"object":{"agent":"string","source":"string","name":"string","reason":"string"}});
+    let failed = json!({"object":{"agent":"string","source":"string","name":"string","reason":"string","title?":"string"}});
     let result = json!({"object":{
         "copied":{"list":copied},"skipped":{"list":skipped},"failed":{"list":failed},"notTried?":{"list":skipped},"problems":{"list":"string"}
     }});

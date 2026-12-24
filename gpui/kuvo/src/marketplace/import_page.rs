@@ -20,7 +20,8 @@ pub(super) struct Import {
     picked: HashSet<Key>,
     adding: bool,
     /// What was added from here, by where it was, to the name it got.
-    added: HashMap<Key, String>,
+    /// What each was added as: its name, and that as it's shown.
+    added: HashMap<Key, (String, String)>,
     problem: Option<String>,
     scan: Option<Task<()>>,
     copy: Option<Task<()>>,
@@ -129,7 +130,7 @@ impl MarketplaceView {
                     let from = if copied.from.is_empty() { &copied.name } else { &copied.from };
                     let place = import.found().iter().filter(|agent| agent.id == copied.agent).flat_map(|agent| &agent.skills).find(|skill| skill.name == *from);
                     if let Some(skill) = place {
-                        kept.insert((copied.agent.clone(), skill.id.clone()), copied.name.clone());
+                        kept.insert((copied.agent.clone(), skill.id.clone()), (copied.name.clone(), copied.title.clone().unwrap_or_else(|| copied.name.clone())));
                     }
                 }
                 // (What couldn't be added stays ticked, to try again.)
@@ -137,8 +138,8 @@ impl MarketplaceView {
                 import.added.extend(kept);
                 import.problem = match (done.failed.first(), done.not_tried.len()) {
                     (None, _) => None,
-                    (Some(failed), 0) => Some(format!("{} wasn’t added. {}", failed.name, failed.reason)),
-                    (Some(failed), rest) => Some(format!("{} and {rest} more weren’t added. {}", failed.name, failed.reason)),
+                    (Some(failed), 0) => Some(format!("{} wasn’t added. {}", failed.title.as_deref().unwrap_or(&failed.name), failed.reason)),
+                    (Some(failed), rest) => Some(format!("{} and {rest} more weren’t added. {}", failed.title.as_deref().unwrap_or(&failed.name), failed.reason)),
                 };
             }
             Err(error) => import.problem = Some(kuvo_box::accounts::said(&error)),
@@ -200,7 +201,7 @@ impl MarketplaceView {
         for blocked in &agent.blocked {
             let c = cx.theme().colors.clone();
             let why = blocked.reason.clone().filter(|why| !why.is_empty()).unwrap_or_else(|| blocked_reason(blocked.state).to_owned());
-            let row = ListRow::new(SharedString::from(format!("market-import-blocked-{}-{}", agent.id, blocked.name)), blocked.name.clone())
+            let row = ListRow::new(SharedString::from(format!("market-import-blocked-{}-{}", agent.id, blocked.name)), blocked.title.clone().unwrap_or_else(|| blocked.name.clone()))
                 .inset()
                 .spacing(RowSpacing::Dense)
                 .muted(true)
@@ -218,7 +219,7 @@ impl MarketplaceView {
         let c = cx.theme().colors.clone();
         let key: Key = (agent.id.clone(), skill.id.clone());
         let (picked, got) = self.import.as_ref().map(|import| (import.picked.contains(&key), import.added.get(&key).cloned())).unwrap_or_default();
-        let (line, warns) = match &skill.alternative {
+        let (line, warns) = match skill.alternative_title.as_ref().or(skill.alternative.as_ref()) {
             // (Said before it's ticked too: the name is what a person would look for afterwards.)
             Some(other) if skill.clash && got.is_none() => (format!("You have one with this name. This one is added as “{other}”."), true),
             _ => (skill.description.clone(), false),
@@ -236,12 +237,12 @@ impl MarketplaceView {
                 }))
                 .into_any_element()
         };
-        let mut row = ListRow::new(SharedString::from(format!("market-import-{name}")), skill.name.clone()).inset().spacing(RowSpacing::Dense).start_slot(start);
+        let mut row = ListRow::new(SharedString::from(format!("market-import-{name}")), skill.shown().to_owned()).inset().spacing(RowSpacing::Dense).start_slot(start);
         if !line.is_empty() {
             row = row.description_element(div().truncate().text_role(TextRole::RowDetail).text_color(if warns { c.warning_text } else { c.text_muted }).child(line));
         }
         row = match got {
-            Some(name_got) => row.end_slot(added(format!("market-import-added-{name}"), if name_got == skill.name { "Added".into() } else { format!("Added as {name_got}") }, cx)),
+            Some((name_got, title)) => row.end_slot(added(format!("market-import-added-{name}"), if name_got == skill.name { "Added".into() } else { format!("Added as {title}") }, cx)),
             None => row.on_click(cx.listener(move |this, _, _, cx| this.pick_import(&pressed, cx))),
         };
         ruled(row, None)
@@ -300,7 +301,7 @@ impl MarketplaceView {
 
     /// Yours, with what was just added marked in it.
     fn show_imported(&mut self, cx: &mut Context<Self>) {
-        let mut ids: Vec<String> = self.import.as_ref().map(|import| import.added.values().cloned().collect()).unwrap_or_default();
+        let mut ids: Vec<String> = self.import.as_ref().map(|import| import.added.values().map(|(name, _)| name.clone()).collect()).unwrap_or_default();
         ids.sort();
         self.dismiss_import(cx);
         self.show_half(Half::Yours, cx);

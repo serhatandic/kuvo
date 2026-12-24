@@ -575,10 +575,10 @@ const SIGNS_IN: &str = "Only the person signs in to a server: Marketplace › Yo
 
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
 pub(super) const MARKS: &[Marked] = &[
-    asks("server-*", None),
+    elsewhere("server-*", None, "service_change"),
     asks("servers", Some("add")),
     asks("server-*", Some("edit")),
-    asks("server-*", Some("remove")),
+    elsewhere("server-*", Some("remove"), "service_change"),
     asks("server-*", Some("try-again")),
     never("server-*", Some("sign-in"), SIGNS_IN),
     never("server-*", Some("finish"), SIGNS_IN),

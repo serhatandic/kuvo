@@ -80,6 +80,11 @@ pub trait ProposalKind: Send + Sync {
     fn past(&self, _payload: &Value) -> Option<String> {
         None
     }
+    /// What came of it, where the person did what an open card asks for elsewhere in the app
+    /// (`View::goes`): the card then ends with that.
+    fn settled<'a>(&'a self, _payload: &'a Value) -> Later<'a, Option<Done>> {
+        Box::pin(async { None })
+    }
 }
 
 /// A proposal's title, and what's said once it's turned down (as in `Draft`).
@@ -102,6 +107,9 @@ pub struct View {
     /// The button that carries it out ("Add", "Save"). None: it can't be carried out any more, and
     /// `stale` says why.
     pub verb: Option<String>,
+    /// Where `verb` leads instead of answering ("service:linear", "sign-in:<computer>:linear", "add-service:https://…"): the person does it there, and
+    /// the card ends by itself (`ProposalKind::settled`).
+    pub goes: Option<String>,
     /// The button that turns it down, where "Not Now" doesn't say it ("Keep").
     pub reject: Option<String>,
     /// What's shown is how things are: there's nothing to say yes or no to until the person
@@ -470,6 +478,34 @@ impl Proposals {
                 }
             }
         });
+    }
+
+    /// Ends the open cards whose question the person has answered elsewhere in the app.
+    pub async fn settle(&self) {
+        let mut ended = false;
+        for record in self.open() {
+            let Some(done) = (match self.kind(&record.kind) {
+                Some(kind) => kind.settled(&record.payload).await,
+                None => None,
+            }) else { continue };
+            if !self.0.applying.lock().expect("proposals").insert(record.id.clone()) { continue; }
+            let _claim = Claim(self.clone(), record.id.clone());
+            let _writing = self.0.writing.lock().expect("proposals");
+            let Some(mut record) = self.open().into_iter().find(|now| now.id == record.id && now.revision == record.revision) else { continue };
+            if let Some(title) = done.title { record.title = title; }
+            let mut shown = json!({ "words": done.words });
+            if let Some(open) = done.open { shown["open"] = json!(open); }
+            let card = kept_card(&record, &View { line: done.brief, look: done.look, ..View::default() }, shown);
+            record.answered = Some(Answered { accepted: true, line: done.line, told: done.told, at: now_ms(), card, delivered: false, left: false, then: done.then });
+            match self.write(&record) {
+                Ok(()) => ended = true,
+                Err(error) => eprintln!("A card that's done with couldn't be ended: {error}"),
+            }
+        }
+        if ended {
+            self.changed();
+            self.0.answered.notify_one();
+        }
     }
 
     pub fn waiting(&self) -> watch::Receiver<Arc<Vec<ExternalWaiting>>> {
@@ -1150,7 +1186,7 @@ fn card(record: &Record, view: Result<View, String>) -> Value {
             "kind": record.kind,
             "version": token(record, &view.base),
             "line": view.line, "look": view.look, "reason": record.reason,
-            "accept": view.verb, "reject": (!view.by_hand).then(|| view.reject.clone().unwrap_or_else(|| "Not Now".into())),
+            "accept": view.verb, "goes": view.goes, "reject": (!view.by_hand).then(|| view.reject.clone().unwrap_or_else(|| "Not Now".into())),
             "byHand": view.by_hand.then_some("Changed by you"),
             "edit": (!view.by_hand && !view.in_place && view.verb.is_some() && view.changes.iter().any(|change| change.editable)).then_some("Edit Text"),
             "destructive": view.destructive, "warning": view.warning,

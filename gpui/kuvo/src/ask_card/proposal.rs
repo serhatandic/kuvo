@@ -299,7 +299,9 @@ impl AskCard {
         if one.is_some() { (says.line, says.note) = (None, None); }
         let opened = one.is_some();
         let proposal = one.unwrap_or_else(|| Proposal { changes: if all.rows.is_empty() { all.changes.clone() } else { Vec::new() }, ..all.clone() });
-        let title = says.title.clone();
+        // (Its own name, where no field of it is that.)
+        let title = self.proposing.as_ref()?.row.as_ref().and_then(|open| all.rows.iter().find(|row| row.id == *open))
+            .map_or_else(|| says.title.clone(), |row| row.title.clone().into());
         let failed = self.failure().is_some();
         let (busy, rests) = (self.answering.is_some(), self.rests());
         let presentation = self.presentation;
@@ -386,8 +388,22 @@ impl AskCard {
             card = card.text(self.facts(&facts, folds, proposing, cx));
         }
 
+        // (Where there are no facts to have it, the way to what's folded has a line of its own.)
+        if folds && !opened && proposal.changes.iter().all(|change| change.fact.is_none()) {
+            let behind: Vec<_> = proposal.changes.iter().filter(|change| change.more).collect();
+            let label = match behind.as_slice() {
+                _ if proposing.open => "Show Less".to_owned(),
+                [one] => format!("Show {}", one.title),
+                more => format!("Show {} More Files", more.len()),
+            };
+            let open = !proposing.open;
+            let button = self.button("proposal-more", label).ghost().hanging().on_click(cx.listener(move |this, _, _, cx| this.open_proposal(open, None, cx)));
+            let selector = self.named("proposal-more");
+            card = card.part(div().flex().child(div().debug_selector(move || selector).child(button)));
+        }
+
         for row in &proposal.rows {
-            card = card.row(self.row_of(row, proposing, cx));
+            card = card.row(self.row_of(&all.kind, row, proposing, cx));
         }
         if opened {
             card = card.aside(self.button("proposal-back", "Back").ghost().icon(IconName::ChevronLeft).on_click(cx.listener(|this, _, _, cx| this.open_row(None, cx))));
@@ -429,17 +445,22 @@ impl AskCard {
             let label = if failed && proposing.yes && proposing.refused.is_none() { "Try Again".to_owned() } else { accept };
             let yes = button("proposal-accept", label);
             let yes = if proposal.destructive { yes.destructive() } else { yes.primary() };
-            card = card.action(placed("proposal-accept", yes.loading(busy && proposing.yes).in_place().disabled(rests || none || proposal.holds.is_some() || busy && !proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
-                if this.presentation == presentation { this.accept_proposal(cx); }
+            card = card.action(placed("proposal-accept", yes.loading(busy && proposing.yes).in_place().disabled(rests || none || proposal.holds.is_some() || busy && !proposing.yes).on_click(cx.listener(move |this, _, window, cx| {
+                if this.presentation != presentation || this.still() { return; }
+                // (Done elsewhere in the app: the card waits, and ends by itself once it is.)
+                match this.proposal().and_then(|proposal| proposal.goes.clone()).filter(|goes| proposal::opens(goes).is_some()) {
+                    Some(goes) => window.dispatch_action(Box::new(crate::area::OpenPlace { what: goes }), cx),
+                    None => this.accept_proposal(cx),
+                }
             }))));
         }
         Some(card.into_any_element())
     }
 
     /// One of several, on its line: whether it's in, its face, its name and what it does.
-    fn row_of(&self, row: &ProposedRow, proposing: &Proposing, cx: &mut Context<Self>) -> kuvo_ui::AskRow {
+    fn row_of(&self, kind: &str, row: &ProposedRow, proposing: &Proposing, cx: &mut Context<Self>) -> kuvo_ui::AskRow {
         let id = self.named(&format!("proposal-row-{}", row.id));
-        let face = row.look.as_ref().map_or_else(|| gpui::div().into_any_element(), |look| crate::areas::bot_face(&row.id, look, kuvo_ui::ask::LEAD));
+        let face = row.look.as_ref().map_or_else(|| kuvo_ui::AskLead::from(proposal::icon(kind)).alone(cx), |look| crate::areas::bot_face(&row.id, look, kuvo_ui::ask::LEAD));
         // (What the person wrote on it is what they'd say yes to.)
         let written = |key: &str| proposing.field(&format!("{}/{key}", row.id)).map(|field| field.read(cx).text().to_owned());
         let edited = |key: &str| proposing.fields.iter().find(|text| text.key == format!("{}/{key}", row.id)).is_some_and(|text| text.field.read(cx).text() != text.told);
