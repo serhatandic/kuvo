@@ -373,7 +373,7 @@ pub struct Exported {
 fn answered<T: serde::de::DeserializeOwned>(client: &BoxClient, request: &Request) -> Answered<T> {
     let response = client.send(request)?;
     if response.is_success() {
-        return serde_json::from_slice(&response.body).map(Ok).map_err(|error| Error::BadAnswer(format!("The answer couldn't be read: {error}")));
+        return crate::client::decode(request, &response).map(Ok);
     }
     let body: Value = serde_json::from_slice(&response.body).unwrap_or_default();
     let refusal = crate::Refusal::from_answer(response.status, &response.body);

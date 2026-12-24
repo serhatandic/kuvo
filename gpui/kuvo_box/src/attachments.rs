@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::client::{BoxClient, decode};
+use crate::client::BoxClient;
 use crate::error::{Error, Result};
 use crate::messages::UserMessage;
 use crate::parts::{Parts, Pasted};
@@ -105,12 +105,11 @@ impl BoxClient {
             route.push_str("&taken=");
             route.push_str(&paths::query_value(name));
         }
-        let response = self.send(&Request::get(route))?;
-        let reply: Reply = decode(&response)?;
+        let reply: Reply = self.get(&route)?;
         if !reply.exists {
             return Err(Error::NotFound);
         }
-        reply.tile.ok_or_else(|| Error::BadAnswer("The box did not say the file.".into()))
+        reply.tile.ok_or(Error::Unreadable)
     }
 
     /// A preview's picture, by the address its box gave (`Tile::preview.picture`): its bytes and

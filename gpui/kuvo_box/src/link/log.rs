@@ -1,5 +1,6 @@
 //! The link's own log: each relay connection made and lost, each session with a box ended, and
-//! each message sent again, with why, so a "Couldn't connect" can be told apart afterwards. Never
+//! each message sent again, with why, so a "Couldn't connect" can be told apart afterwards. And
+//! what this version couldn't read of an answer, by its place in it. Never
 //! shown on screen; only what the app names ([`to_file`]) gets it, and nothing of what's sent (no
 //! words, no files, no keys): times, sizes, which computer and why.
 //!
@@ -28,6 +29,7 @@ pub fn to_file(path: PathBuf) {
         let _ = folders.create(folder);
     }
     *FILE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
+    kuvo_protocol::later::log_to(|left| note(left));
 }
 
 /// Notes `what`, with the time (UTC).

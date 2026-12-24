@@ -38,11 +38,12 @@ pub struct Feed<T> {
 }
 
 impl<T: DeserializeOwned + Send + 'static> Feed<T> {
-    fn channel() -> (impl Fn(Said) + Send + Sync + 'static, async_channel::Receiver<Result<Option<T>>>) {
+    fn channel(route: String) -> (impl Fn(Said) + Send + Sync + 'static, async_channel::Receiver<Result<Option<T>>>) {
         let (tx, updates) = async_channel::bounded(32);
+        let asked = Request::get(route);
         let sink = move |said| {
             let event = match said {
-                Said::Data(value) => serde_json::from_value(value).map(Some).map_err(|e| Error::BadAnswer(e.to_string())),
+                Said::Data(value) => crate::client::read_value(&asked, &value).map(Some),
                 Said::Gap | Said::Fresh => Ok(None),
                 Said::Refused(why) => Err(Error::Refused(why)),
             };
@@ -116,8 +117,8 @@ impl BoxClient {
     }
 
     pub fn follow_group_chats(&self) -> Feed<GroupChatList> {
-        let (sink, updates) = Feed::channel();
         let route = |created| asked("kuvo/group_chats/stream", created);
+        let (sink, updates) = Feed::channel(route(false));
         let box_ = self.clone();
         let watch = self.line().watch_negotiated(route(self.advertised(CREATED_FEATURE)), self.gate() == Gate::Unknown, move || {
             box_.connect().ok().map(|info| route(info.has(CREATED_FEATURE)))
@@ -134,11 +135,9 @@ impl BoxClient {
     }
 
     pub fn follow_group_chat(&self, group_chat: &Reference, after: u64) -> Feed<GroupChatDetail> {
-        let (sink, updates) = Feed::channel();
-        let watch = self.line().watch(
-            format!("kuvo/group_chats/{}/events?host={}&after={after}", paths::segment(&group_chat.id), paths::query_value(&group_chat.host)),
-            sink,
-        );
+        let route = format!("kuvo/group_chats/{}/events?host={}&after={after}", paths::segment(&group_chat.id), paths::query_value(&group_chat.host));
+        let (sink, updates) = Feed::channel(route.clone());
+        let watch = self.line().watch(route, sink);
         Feed { _watch: watch, updates }
     }
 

@@ -608,7 +608,7 @@ fn outcome_of(request: &Request, response: &Response) -> Result<Outcome> {
     if !response.is_success() {
         return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
     }
-    let answer: Answer = decode(response)?;
+    let answer: Answer = decode(request, response)?;
     // An older owner can accept a PATCH while ignoring fields it doesn't know.
     if let Some(file) = request.body.as_ref().and_then(|body| body["memory"]["file"].as_str())
         && answer.memory_saved.as_deref() != Some(file)
@@ -802,7 +802,7 @@ impl BoxClient {
     pub fn bots_said(&self) -> Result<BotsSaid> {
         let answer: Value = self.get("kuvo/bots")?;
         if !answer.get("bots").is_some_and(Value::is_array) {
-            return Err(Error::BadAnswer("The box didn’t list its bots.".into()));
+            return Err(Error::Unreadable);
         }
         Ok(said(&answer))
     }
@@ -873,7 +873,7 @@ impl BoxClient {
         let request = Self::patch(bot, &change);
         let response = self.send(&request)?;
         // (Another refusal, like a bot being moved, is only its words.)
-        if response.status == 409 && let Ok(changed) = serde_json::from_slice(&response.body) {
+        if response.status == 409 && let Ok(changed) = crate::client::read(&request, &response) {
             return Ok(JobSaved::Changed(Box::new(changed)));
         }
         self.said_behind(&change, outcome_of(&request, &response)).map(JobSaved::Done)
@@ -1131,7 +1131,8 @@ impl BoxClient {
             path.push_str("&memoryFile=");
             path.push_str(&crate::paths::query_value(file));
         }
-        let mut said: serde_json::Value = self.get(&path)?;
+        let request = Request::get(path);
+        let mut said: serde_json::Value = self.value(&request)?;
         // COMPAT(2027-06-22): a computer from before `work=short` lists its work whole.
         let sections = said["sections"].as_array();
         if sections.is_some_and(|sections| sections.iter().any(|section| section["id"] == "sources")) {
@@ -1139,7 +1140,7 @@ impl BoxClient {
             kuvo_protocol::bot_page::short(&mut said, None);
             said["sections"][0]["rest"] = kuvo_protocol::bot_page::left_out(&said["sections"][0], listed.unwrap_or_default());
         }
-        let page: BotPage = serde_json::from_value(said).map_err(|error| Error::BadAnswer(error.to_string()))?;
+        let page: BotPage = crate::client::read_value(&request, &said)?;
         if page.bot.id != id {
             return Err(Error::BadAnswer("The computer answered for another bot.".into()));
         }

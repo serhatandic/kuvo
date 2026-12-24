@@ -312,15 +312,7 @@ impl BoxClient {
         if !query.is_empty() {
             path.push_str(&format!("?{}", query.join("&")));
         }
-        let request = Request::delete(path);
-        let read = || {
-            let response = self.send(&request)?;
-            if !response.is_success() {
-                return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
-            }
-            serde_json::from_slice::<Answer>(&response.body).map_err(|error| Error::BadAnswer(error.to_string()))
-        };
-        Ok(read()?.removed)
+        Ok(self.value::<Answer>(&Request::delete(path))?.removed)
     }
 
     /// Opens `item` for Edit (`queue.edit`): its words, files and revision.
@@ -348,17 +340,10 @@ impl BoxClient {
     /// Renews the lease of an open Edit (`queue.edit`): whether the message is still held.
     pub fn renew_queued(&self, session: &str, item: &str) -> std::result::Result<bool, NotEdited> {
         let path = format!("{}/{}/edit/renew", route(session), paths::segment(item));
-        let response = self
-            .send(&Request::post(path, serde_json::json!({})))
-            .map_err(NotEdited::Failed)?;
-        if !response.is_success() {
-            return Err(NotEdited::read(response.status, &response.body));
-        }
-        let answer: serde_json::Value = serde_json::from_slice(&response.body)
-            .map_err(|error| NotEdited::Failed(Error::BadAnswer(error.to_string())))?;
+        let answer: serde_json::Value = edit_answer(self, &Request::post(path, serde_json::json!({})))?;
         answer["held"]
             .as_bool()
-            .ok_or_else(|| NotEdited::Failed(Error::BadAnswer("The edit's hold wasn't said.".into())))
+            .ok_or(NotEdited::Failed(Error::Unreadable))
     }
 
     /// Release a durable removal receipt once the client has used its draft or discarded it.
@@ -368,20 +353,20 @@ impl BoxClient {
 }
 
 fn opened(client: &BoxClient, path: &str) -> std::result::Result<Opened, NotEdited> {
-    let response = client.send(&Request::get(path.to_owned())).map_err(NotEdited::Failed)?;
+    edit_answer(client, &Request::get(path.to_owned()))
+}
+
+fn edit_answer<T: serde::de::DeserializeOwned>(client: &BoxClient, request: &Request) -> std::result::Result<T, NotEdited> {
+    let response = client.send(request).map_err(NotEdited::Failed)?;
     if !response.is_success() {
         return Err(NotEdited::read(response.status, &response.body));
     }
-    serde_json::from_slice(&response.body).map_err(|error| NotEdited::Failed(Error::BadAnswer(error.to_string())))
+    crate::client::decode(request, &response).map_err(NotEdited::Failed)
 }
 
 fn saved(client: &BoxClient, path: &str, body: serde_json::Value) -> std::result::Result<u32, NotEdited> {
-    let response = client.send(&Request::post(path.to_owned(), body)).map_err(NotEdited::Failed)?;
-    if !response.is_success() {
-        return Err(NotEdited::read(response.status, &response.body));
-    }
-    let answer: serde_json::Value = serde_json::from_slice(&response.body).map_err(|error| NotEdited::Failed(Error::BadAnswer(error.to_string())))?;
-    answer["edited"]["revision"].as_u64().map(|revision| revision as u32).ok_or_else(|| NotEdited::Failed(Error::BadAnswer("The edit's revision wasn't said.".into())))
+    let answer: serde_json::Value = edit_answer(client, &Request::post(path.to_owned(), body))?;
+    answer["edited"]["revision"].as_u64().map(|revision| revision as u32).ok_or(NotEdited::Failed(Error::Unreadable))
 }
 
 /// Whether a removal (or its acknowledgement) wasn't taken now: its box never answered (it's
@@ -413,9 +398,10 @@ impl DeliveryBox {
     }
 
     pub fn send(&self, session: &str, draft: &Draft, quote: Option<&dyn Fn(&str) -> String>) -> Result<Sent> {
-        let response = self.client.send(&Request::post(self.path(session, ""), draft_body(draft, quote)))?;
+        let request = Request::post(self.path(session, ""), draft_body(draft, quote));
+        let response = self.client.send(&request)?;
         match response.status {
-            202 => Ok(Sent::Pending { id: draft.id.clone(), receipt: crate::client::decode(&response)? }),
+            202 => Ok(Sent::Pending { id: draft.id.clone(), receipt: crate::client::decode(&request, &response)? }),
             200 => Ok(Sent::Message { id: draft.id.clone() }),
             status => Err(Error::Refused(Refusal::from_answer(status, &response.body))),
         }

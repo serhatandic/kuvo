@@ -2226,6 +2226,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot’s name and its few words have no filled bar behind them while you type.
 - **New Skill** in Marketplace opens the new session on **No project**, and your other new sessions keep starting in the project you last picked.
 - The Work Queue’s menus show each bot’s face beside its name, as your bots’ list has it, and the names line up with the labels over them.
+- An open app keeps showing your group chats and lists when one of your computers updates before it does, and computers on different versions keep reading each other’s. When something can only be read by a newer Kuvo, the app says so and offers **Restart to Update** once that’s ready.
 
 ## 0.7.2
 
