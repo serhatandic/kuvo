@@ -16,6 +16,7 @@ import { askFirst, canUse, claudeEnvironment, headers, result, seedSession, stop
 import { seedCodexSession, standInCodex } from "./codex.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
+import { openApp } from "./app-settings.mjs";
 
 const LISTED = ["queue_show", "queue_update", "queue_add", "queue_list", "send_message", "read_conversation", "plan_limits", "run_in_background"];
 const PAIR = ["find_tools", "call_tool"];
@@ -115,6 +116,18 @@ async function asksToAdd(tools, listener, session) {
   await hasTheCard(await tools.call("call_tool", adding), listener, session);
 }
 
+/** The app's own settings, changed through this agent's own tools, whoever's agent it is. */
+async function changesTheApp(t, tools, listener) {
+  const window = await openApp(t, listener);
+  const use = (name, args) => tools.call("call_tool", { name, arguments: args });
+  const read = await until(async () => { const said = await use("settings_read", { page: "app" }); return !said.isError && said.text; }, "The app's settings were never read.", 20000);
+  const was = read.match(/- text-size: .* was=(\S+)/)[1];
+  const done = await use("settings_change", { page: "app", row: "text-size", value: "large", was });
+  assert.equal(done.isError, false, done.text);
+  assert.match(done.text, /^General › Text size on .+: it was "?default"? .*is now "?large"?/);
+  assert.equal(window.row("text-size").value, "large");
+}
+
 async function hasTheCard(asked, listener, session) {
   assert.equal(asked.isError, false, asked.text);
   assert.match(asked.text, /^Asked the user, on a card in this conversation/);
@@ -171,6 +184,7 @@ async function runsWhileItsStepRuns(t, { env, listener, route, box }, given, go)
   assert.equal(ran.isError, false, ran.text);
   assert.match(ran.text, /Finder/);
   await asksToAdd(tools, listener, "ses_finder");
+  await changesTheApp(t, tools, listener);
   go();
   let rows;
   await until(async () => (rows = await transcript(listener, route)).some(row => row.type === "idle"), "The turn never ended.", 30000);

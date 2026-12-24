@@ -3,11 +3,13 @@
 // them on the OpenCode agent (on `opencode serve`); these cases assert only what the app reads.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { stopFixtureHolders } from "./claude.mjs";
 import { boxBinary, isolatedEnv, localRelay, privateHome, releasedStart, request, scratch, startBox, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
+import { openApp } from "./app-settings.mjs";
 import { feedOf, first, rest, wordsGrow } from "./agent-feed.mjs";
 import { installOpenCode, openCodeEnv, openCodeConfig, STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
 
@@ -343,6 +345,28 @@ describe("OpenCode conversations", { skip }, () => {
     const refused = model.requests.flatMap(asked => asked.messages).filter(message => message.role === "tool").map(words).find(text => /queue_labels/.test(text) && !/Finder/.test(text));
     assert.ok(refused, JSON.stringify(steps).slice(0, 3000));
     console.log("OpenCode, a call to a tool it wasn't given:", refused.slice(0, 300));
+  });
+
+  test("OpenCode changes how the app looks at once, with its line in the chat, as every agent does", {
+    timeout: 90000, skip: (process.platform === "win32") && "The Rust box, as a Unix release starts it.",
+  }, async t => {
+    const window = await openApp(t, listener);
+    const through = (name, args) => ({ tools: [{ name: "kuvo_call_tool", args: { name, arguments: args } }] });
+    // (The revision is the row and its value's: what settings_read said of it.)
+    const was = createHash("sha256").update(JSON.stringify(["text-size", "default"])).digest("hex").slice(0, 12);
+    script.push(through("settings_read", { page: "app" }), through("settings_change", { page: "app", row: "text-size", value: "large", was }), { text: "The text is larger now." });
+    const id = await begin();
+    await send(id, "Make the text larger.");
+    const allowing = setInterval(async () => {
+      for (const ask of ((await call("GET", `kuvo/sessions/${id}/asks`)).json?.asks ?? []).filter(each => each.kind === "permission")) await call("POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(ask.id)}`, { answer: "once" });
+    }, 250);
+    try { await answered(id, "The text is larger now."); } finally { clearInterval(allowing); }
+    assert.equal(window.row("text-size").value, "large");
+    const [line] = tools(await messages(id)).flatMap(part => part.changed ?? []);
+    assert.deepEqual([line?.title, line?.undo], ["General › Text size", "Undo"]);
+    assert.match(line.words, /^Changed to Large on /);
+    assert.equal((await call("POST", `kuvo/sessions/${id}/asks/${line.id}`, { answer: "undo" })).status, 200);
+    assert.equal(window.row("text-size").value, "default");
   });
 
   test("OpenCode asks on a card to add an MCP server, as every agent does", {
