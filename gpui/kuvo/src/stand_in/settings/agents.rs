@@ -1,9 +1,7 @@
-//! The stand-in's Agents (`kuvo/settings/agents`), as a box describes it (PROTOCOL.md, "A box's
-//! settings", Agents): the page built by the box's own builder
-//! (`kuvo_protocol::settings_pages::agents`) from made-up agents and Claude Code's, the checks its
-//! forms answer, and what's sent kept for tests. No agent logic is copied here: a switch flips its
-//! row, Delete takes its row out, Import takes its row out, and a form's values are kept as they're
-//! sent.
+//! The stand-in's subagents (`kuvo/settings/agents`), as a box describes them (PROTOCOL.md, "A box's
+//! settings", Subagents): the page, its forms' checks and what a form changes are the box's own
+//! (`kuvo_protocol::settings_pages::agents`), over made-up subagents and Claude Code's; what's sent is
+//! kept for tests.
 
 use kuvo_protocol::settings_pages::agents::{self, Facts};
 use serde_json::{Value, json};
@@ -14,8 +12,9 @@ use super::Settings;
 pub struct Agents {
     /// Its section is listed (tests that don't look at it leave it out).
     pub on: bool,
-    page: Value,
-    facts: Facts,
+    pub facts: Facts,
+    /// Claude Code's own on this computer, as its listing says them.
+    pub claude: Vec<Value>,
     /// What was sent, in order: the row, the action, its values.
     pub sent: Vec<(String, String, Value)>,
 }
@@ -66,7 +65,8 @@ fn sample_facts() -> Facts {
             }
         }),
         models: Some(models),
-        where_: "this Mac".into(),
+        computer: "This Mac".into(),
+        only_told: vec!["Codex".into(), "Antigravity".into()],
     }
 }
 
@@ -89,45 +89,9 @@ fn claude_agents() -> Vec<Value> {
     ]
 }
 
-/// A row with its revision, its list items and forms too.
-fn stamped_row(mut value: Value) -> Value {
-    if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
-        for item in items {
-            *item = stamped_row(item.take());
-        }
-    }
-    if let Some(actions) = value.get_mut("actions").and_then(Value::as_array_mut) {
-        for action in actions {
-            if let Some(form) = action.get_mut("form") {
-                *form = stamped_row(form.take());
-            }
-        }
-    }
-    if let Some(form) = value.get_mut("add").and_then(|add| add.get_mut("form")) {
-        *form = stamped_row(form.take());
-    }
-    super::pages::row(value)
-}
-
-fn stamped_page(mut page: Value) -> Value {
-    if let Some(groups) = page.get_mut("groups").and_then(Value::as_array_mut) {
-        for group in groups {
-            if let Some(rows) = group.get_mut("rows").and_then(Value::as_array_mut) {
-                for row in rows {
-                    *row = stamped_row(row.take());
-                }
-            }
-        }
-    }
-    page
-}
-
 impl Default for Agents {
     fn default() -> Agents {
-        let facts = sample_facts();
-        let claude = claude_agents();
-        let page = stamped_page(agents::page(&facts, Some(&claude)));
-        Agents { on: false, page, facts, sent: Vec::new() }
+        Agents { on: false, facts: sample_facts(), claude: claude_agents(), sent: Vec::new() }
     }
 }
 
@@ -135,32 +99,22 @@ fn refused(status: u16, message: &str) -> (u16, Value) {
     (status, json!({ "message": message }))
 }
 
-/// Each row on the page, a list's items too, changed in place by `change`.
-fn each_row(page: &mut Value, change: &mut dyn FnMut(&mut Value)) {
-    // (`get_mut`, never `[…]`, which would add the key to a row without it.)
-    for group in page.get_mut("groups").and_then(Value::as_array_mut).into_iter().flatten() {
-        for row in group.get_mut("rows").and_then(Value::as_array_mut).into_iter().flatten() {
-            for item in row.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
-                change(item);
-            }
-            change(row);
-        }
-    }
-}
-
-fn find(page: &Value, id: &str) -> Option<Value> {
-    page["groups"].as_array()?.iter().flat_map(|group| group["rows"].as_array().into_iter().flatten()).flat_map(|row| std::iter::once(row).chain(row["items"].as_array().into_iter().flatten())).find(|row| row["id"] == json!(id)).cloned()
-}
-
-/// A row's revision once it changed.
-fn changed(row: &mut Value) {
-    let revision = row["revision"].as_str().unwrap_or_default().to_owned();
-    row["revision"] = json!(format!("{revision}~"));
-}
-
 impl Agents {
     pub fn page(&self) -> Value {
-        self.page.clone()
+        let mut page = agents::page(&self.facts, Some(&self.claude));
+        for row in kuvo_protocol::settings_pages::rows_mut(&mut page) {
+            // (Of the whole row: a subagent's words are its own, and changed in its form.)
+            row["revision"] = json!(super::pages::hashed(&row.to_string()));
+        }
+        page
+    }
+
+    fn change(&mut self, changes: &[Value]) {
+        for change in changes {
+            let Some(name) = change["path"][1].as_str() else { continue };
+            let Some(all) = self.facts.config["agents"].as_object_mut() else { continue };
+            if change["value"].is_null() { all.remove(name); } else { all.insert(name.to_owned(), change["value"].clone()); }
+        }
     }
 }
 
@@ -170,59 +124,35 @@ impl Settings {
         if !self.agent_settings.on {
             return None;
         }
-        let page = self.agent_settings.page();
+        let page = if self.damaged { super::pages::damaged_page("agents", "Subagents") } else { self.agent_settings.page() };
         Some(match (method, tail) {
             ("GET", []) | ("GET", ["events"]) => (200, page),
-            ("PATCH", []) => {
-                let Some(id) = body["row"].as_str() else { return Some(refused(400, "Name the row to change (row).")) };
-                let Some(at) = find(&page, id) else { return Some(refused(404, "That isn’t on this page now.")) };
+            ("POST", [row, action, rest @ ..]) => {
+                let at = page["groups"].as_array().into_iter().flatten().flat_map(|group| group["rows"].as_array().into_iter().flatten()).find(|each| each["id"] == json!(row)).cloned();
+                let Some(at) = at else { return Some(refused(404, "That isn’t on this page now.")) };
+                let offered = at["actions"].as_array().into_iter().flatten().any(|each| each["id"] == json!(action));
+                if !offered {
+                    return Some(refused(404, "That isn't something it does."));
+                }
                 if at["revision"] != body["was"] {
                     return Some((409, json!({ "message": "It changed since you read it.", "page": page })));
                 }
-                let Some(on) = body["value"].as_bool() else { return Some(refused(400, "Send true or false.")) };
-                each_row(&mut self.agent_settings.page, &mut |row| {
-                    if row["id"] == json!(id) {
-                        row["value"] = json!(on);
-                        changed(row);
-                    }
-                });
-                (200, self.agent_settings.page())
-            }
-            ("POST", [row, action, rest @ ..]) => {
-                let Some(at) = find(&page, row) else { return Some(refused(404, "That isn’t on this page now.")) };
-                let offered = at["actions"].as_array().into_iter().flatten().chain(at.get("add")).find(|each| each["id"] == json!(action)).cloned();
-                let Some(offered) = offered else { return Some(refused(404, "That isn't something it does.")) };
-                let was = offered["form"]["revision"].as_str().map(|form| json!(form)).unwrap_or_else(|| at["revision"].clone());
-                if was != body["was"] {
-                    return Some((409, json!({ "message": "It changed since you read it.", "page": page })));
-                }
+                let editing = (*action == "edit").then(|| row.strip_prefix("agent-")).flatten();
+                let checked = agents::checked(&self.agent_settings.facts, editing, &body["values"]);
                 if rest == ["check"] {
-                    let editing = (*action == "edit").then(|| row.strip_prefix("agent-")).flatten();
-                    let checked = agents::checked(&self.agent_settings.facts, editing, &body["values"]);
                     return Some((200, checked.answer));
                 }
                 self.agent_settings.sent.push((row.to_string(), action.to_string(), body["values"].clone()));
                 match *action {
-                    "delete" => {
-                        each_row(&mut self.agent_settings.page, &mut |list| {
-                            if let Some(items) = list.get_mut("items").and_then(Value::as_array_mut) {
-                                items.retain(|item| item["id"] != json!(row));
-                                changed(list);
-                            }
-                        });
+                    "delete" => self.agent_settings.change(&[json!({ "path": ["agents", row.trim_start_matches("agent-")], "value": null })]),
+                    agents::IMPORT => {
+                        let theirs: Vec<Value> = self.agent_settings.claude.iter_mut().filter(|each| each["imported"] != true).map(|each| {
+                            each["imported"] = json!(true);
+                            json!({ "path": each["path"], "value": each["settings"] })
+                        }).collect();
+                        self.agent_settings.change(&theirs);
                     }
-                    "import" => {
-                        // (One imported is among your agents: it leaves the card, and the card goes with its last.)
-                        if let Some(groups) = self.agent_settings.page["groups"].as_array_mut() {
-                            for group in groups.iter_mut() {
-                                if let Some(rows) = group["rows"].as_array_mut() {
-                                    rows.retain(|each| each["id"] != json!(row));
-                                }
-                            }
-                            groups.retain(|group| group["id"] != json!("claude-code") || group["rows"].as_array().is_some_and(|rows| !rows.is_empty()));
-                        }
-                    }
-                    _ => {}
+                    _ => self.agent_settings.change(&checked.changes),
                 }
                 (200, self.agent_settings.page())
             }

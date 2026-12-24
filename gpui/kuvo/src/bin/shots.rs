@@ -1689,8 +1689,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "projects-header-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "remove-project-elsewhere-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
-    Screen { slug: "settings-row-git-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_git) },
-    Screen { slug: "settings-row-git", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_git) },
     // The rail's rings, each filled with what's left, and a ring's card open beside it.
     Screen { slug: "rail-ring-card", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     // The rings past the rail's room, open beside "+2", and one of their cards.
@@ -2826,7 +2824,8 @@ fn next_prompt_said(stand_in: &StandIn, slug: &'static str) {
     }
     if slug.starts_with("suggest-settings-") && !slug.ends_with("-off") {
         use kuvo_box::transport::{Request, Transport as _};
-        let body = serde_json::json!({ "row": "suggestion-model", "value": "openai/gpt-6", "was": "suggestion-model-automatic" });
+        let was = BoxClient::new(stand_in.clone()).settings_page("models").ok().and_then(|page| page.row("suggestion-model").map(|row| row.revision.clone()));
+        let body = serde_json::json!({ "row": "suggestion-model", "value": "openai/gpt-6", "was": was });
         stand_in.send(&Request { method: "PATCH".into(), path: "kuvo/settings/models".into(), headers: Vec::new(), body: Some(body) }).expect("a model picked");
     }
     if slug.ends_with("-signed-out") {
@@ -4304,7 +4303,6 @@ fn bell_with_agents_updates(w: &mut Workspace, cx: &mut Context<Workspace>) -> g
     ])
 }
 
-fn row_git(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "git", window, cx); }
 fn row_archived(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "archived", window, cx); }
 fn agents_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "agents", window, cx); }
 /// An agent's form, opened from its row (`row`, `action`), with `name` typed into New Agent's.

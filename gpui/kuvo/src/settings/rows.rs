@@ -3,7 +3,6 @@
 
 use kuvo_box::accounts::Side;
 use kuvo_box::areas::Level;
-use kuvo_box::settings::UsageSettings;
 use kuvo_box::settings_pages::{BadgeTone, Confirm as Asks, FlowState, Form, Row as Described};
 use kuvo_ui::IconName;
 use serde_json::Value;
@@ -36,7 +35,9 @@ pub const YOURS: &[Listed] = &[
     listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts allow bell usage plan limits notices"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install"),
     listed("accounts", "Accounts", IconName::Key, "", "sign in sign out plan subscription provider api key coding agents add account limits"),
-    listed("agents", "Agents", IconName::Bot, "", "instructions every session use the work queue items status archive inactive merged pull request default model thinking subagents titles branch commit"),
+    listed("agents", "Sessions", IconName::Message, "", "agents instructions commit pull request new sessions default model thinking branch names suggest what to write next bots archive old merged"),
+    // (A page behind Sessions' row for them: `layout::behind`.)
+    listed("subagents", "Subagents", IconName::Bot, "", "agents helpers reviewer claude code"),
     listed("vault", "Vault", IconName::Hand, "", "sign-ins keys passwords secrets activity"),
     listed("permissions", "Permissions", IconName::Shield, "", "allow ask never always rules commands files websites mode new sessions full access what agents may do"),
 ];
@@ -115,14 +116,8 @@ pub enum Act {
     Analytics(bool),
     Tray(bool),
     ReadTray,
-    /// Sessions working from the Work Queue on or off, for all your computers.
-    UseWorkQueue(bool),
     SignIn { side: Side, account: String, name: String, sheet_title: String, on: SheetOn },
     AddAgent { account: String, name: String, sheet_title: String, on: SheetOn },
-    /// Sessions archived by themselves after this many days without activity (none: never).
-    SetAutoArchiveDays(Option<u32>),
-    /// Sessions archived by themselves once their pull request is merged.
-    SetAutoArchiveMerged(bool),
     /// One of your own settings changed, kept on this device.
     Yours(crate::yours::Change),
     /// The app restarts into the version that's ready (`crate::updates`).
@@ -705,10 +700,16 @@ pub fn note(key: &str, words: impl Into<String>, busy: bool) -> Block {
     Block::Note { key: key.into(), words: words.into(), busy, warning: false }
 }
 
+/// The box's card of the settings file that can't be read: alone in its group, on every page read from it.
+pub(super) fn is_unread_card(block: &Block) -> bool {
+    matches!(block, Block::Group(_, _, rows) if matches!(&rows[..], [row] if row.key == super::described::key("settings-unread")))
+}
+
 /// What several sections of one topic each say in the same words is said once, under the last of them.
 pub(super) fn say_once(blocks: &mut Vec<Block>) {
     let words = |block: &Block| match block {
         Block::Note { words, .. } => Some(words.clone()),
+        Block::Group(_, _, rows) if is_unread_card(block) => rows.first().map(|row| row.title.clone()),
         _ => None,
     };
     for ix in (0..blocks.len()).rev() {
@@ -716,20 +717,6 @@ pub(super) fn say_once(blocks: &mut Vec<Block>) {
             blocks.remove(ix);
         }
     }
-}
-
-/// A reading's state as a note: loading, or why it couldn't be read.
-fn unread<T>(reading: &Reading<T>, key: &str, what: &str) -> Option<Block> {
-    match reading {
-        Reading::NotYet => Some(note(key, format!("Reading {what}…"), true)),
-        Reading::Failed(why) => Some(Block::Note { key: key.into(), words: format!("{} couldn’t be read: {why}", capitalized(what)), busy: false, warning: true }),
-        Reading::Ready(_) => None,
-    }
-}
-
-fn capitalized(words: &str) -> String {
-    let mut chars = words.chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 /// What your own settings' pages are drawn from: your settings now, and what this device has.
@@ -740,10 +727,6 @@ pub struct YoursFacts<'a> {
     pub tray: &'a Reading<Option<kuvo_box::settings::Tray>>,
     /// The anonymous usage switch, as the window's computer has it.
     pub analytics: &'a Reading<kuvo_box::settings::Analytics>,
-    /// The Work Queue's choices, as the window's computer has them.
-    pub queue_preferences: &'a Reading<kuvo_box::work_queue::QueuePreferences>,
-    /// The sessions' archive choices, as the window's computer has them.
-    pub archive: &'a Reading<UsageSettings>,
     /// Rows with a change on its way, by key.
     pub busy: &'a [(String, String)],
     /// The editors on this Mac General offers.
@@ -767,11 +750,6 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
     use crate::yours::Change;
     let mut blocks = match section {
         "general" => general(facts),
-        "agents" => {
-            let mut blocks = work_queue(facts.queue_preferences);
-            blocks.extend(auto_archive(facts.archive, facts.busy));
-            blocks
-        }
         "updates" => updates(facts.updates),
         "notifications" => {
             use kuvo_box::notices::NoticeKind;
@@ -806,58 +784,6 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
     }
     blocks
 }
-
-/// The setup-wide Work Queue switch, once read.
-fn work_queue(preferences: &Reading<kuvo_box::work_queue::QueuePreferences>) -> Vec<Block> {
-    let line = "Sessions work from Work Queue items and keep their status up to date.";
-    let row = match preferences {
-        Reading::Ready(preferences) => {
-            let on = preferences.use_work_queue;
-            Row::new(USE_WORK_QUEUE, "Use the Work Queue", line, Control::Switch { on, act: Some(Act::UseWorkQueue(!on)) })
-        }
-        Reading::Failed(why) => Row::new(USE_WORK_QUEUE, "Use the Work Queue", format!("It couldn’t be read: {why}"), Control::None).warning(true),
-        Reading::NotYet => return Vec::new(),
-    };
-    vec![Block::Group("Work Queue".into(), String::new(), vec![row])]
-}
-
-/// Sessions archived by themselves, for all your computers: after N days without activity, or once
-/// their pull request is merged. Never one that's working, asking, queued or pinned. Not drawn
-/// until read; why it couldn't be, if it couldn't.
-fn auto_archive(archive: &Reading<UsageSettings>, busy: &[(String, String)]) -> Option<Block> {
-    let archive = match archive {
-        Reading::Ready(archive) => archive,
-        Reading::NotYet => return None,
-        failed @ Reading::Failed(_) => return unread(failed, "note-auto-archive", "auto-archive"),
-    };
-    let working = |key: &str| busy.iter().find(|(busy, _)| busy == key).map(|(_, words)| Control::Busy(words.clone()));
-    let waiting = busy.iter().any(|(busy, _)| busy.starts_with("auto-archive-"));
-    let days = archive.auto_archive_days;
-    let day_words = |days: Option<u32>| days.map_or("Off".to_owned(), |days| format!("{days} days"));
-    let by_days = Row::new(
-        "auto-archive-days",
-        "Auto-archive inactive sessions",
-        "After this many days without activity. Never a session that’s working, waiting on you or pinned.",
-        working("auto-archive-days").unwrap_or(Control::Menu { lines: Vec::new(),
-            shown: Some(day_words(days)),
-            choices: [None, Some(7), Some(14), Some(30), Some(90)]
-                .into_iter()
-                .map(|choice| (day_words(choice), None, None, (!waiting).then_some(Act::SetAutoArchiveDays(choice)), choice == days))
-                .collect(),
-        }),
-    );
-    let merged = archive.auto_archive_merged;
-    let by_merge = Row::new(
-        "auto-archive-merged",
-        "Auto-archive after PR is merged",
-        "Once a session’s pull request is merged.",
-        working("auto-archive-merged").unwrap_or(Control::Switch { on: merged, act: (!waiting).then_some(Act::SetAutoArchiveMerged(!merged)) }),
-    );
-    Some(Block::Group("Sessions".into(), "For sessions on every computer. Archived sessions can be restored.".into(), vec![by_days, by_merge]))
-}
-
-/// The row of whether sessions work from the Work Queue (Agents).
-pub const USE_WORK_QUEUE: &str = "row-use-work-queue";
 
 // MARK: Updates
 
@@ -910,20 +836,6 @@ mod storage_unit_tests {
         let at = At::of("storage", &row);
         assert_eq!(at.unit.as_ref().unwrap().display(1073741824.0), "1.07 GB");
         assert_eq!(at.field_value("1.07", true), Some(serde_json::json!(1073741824)));
-    }
-}
-
-#[cfg(test)]
-mod work_queue_unit_tests {
-    use super::*;
-
-    #[test]
-    fn use_the_work_queue_shows_only_where_the_box_says_it() {
-        let said = |answer| Reading::Ready(serde_json::from_value::<kuvo_box::work_queue::QueuePreferences>(answer).unwrap());
-        assert!(work_queue(&Reading::NotYet).is_empty());
-        let blocks = work_queue(&said(serde_json::json!({ "visible": true, "useWorkQueue": false })));
-        let [Block::Group(_, _, rows)] = blocks.as_slice() else { panic!("one card") };
-        assert!(matches!(rows.as_slice(), [row] if row.key == USE_WORK_QUEUE && matches!(row.control, Control::Switch { on: false, .. })));
     }
 }
 

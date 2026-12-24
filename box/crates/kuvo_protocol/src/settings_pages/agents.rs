@@ -1,29 +1,22 @@
-//! Your setup-wide subagents and the shared permission-rule form: the page, each agent's form and
-//! the checks its fields answer as they're typed.
+//! Your subagents, on every computer: the page, the form each is made and changed in, and the
+//! checks its fields answer as they're typed.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::approval::{ACTIONS, EFFECTS, engine_default};
+use super::{everywhere::and, page as made, untitled};
 
-const NOT_LIST: &str = "Your subagents couldn't be read.";
-const RULE_FIELDS: [(&str, &str, &str, &str); 3] = [
-    (
-        "allowed",
-        "allow",
-        "Allowed Without Asking",
-        "Run commands: npm test *",
-    ),
-    ("asks", "ask", "Asks First", "Run commands: git push *"),
-    ("never", "deny", "Never Allowed", "Edit files: *.pem"),
-];
-const OTHER: [&str; 6] = [
-    "question",
-    "browser",
-    "todowrite",
-    "tool.use",
-    "provider.use",
-    "integration.use",
-];
+const UNREADABLE: &str = "Your subagents couldn't be read.";
+/// What a subagent may do: whatever its session may, only read, or (one from before there was
+/// this choice) by rules of its own.
+const SESSION: &str = "session";
+const READ: &str = "read";
+const OWN: &str = "own";
+/// The row, and its action, that makes a new one; and the one that starts from an example.
+pub const ADD: &str = "add";
+pub const REVIEWER: &str = "reviewer";
+/// The row of what's in Claude Code alone, and its action.
+pub const CLAUDE: &str = "claude-code";
+pub const IMPORT: &str = "import";
 
 /// Whether `name` is one of the engine's own agents, never saved as one of yours.
 pub fn built_in(name: &str) -> bool {
@@ -33,284 +26,164 @@ pub fn built_in(name: &str) -> bool {
     )
 }
 
-/// What the page and its forms are made from: the engine's settings (`kuvo/config`) with your
-/// agents under `agents`, the models it offers (none where they couldn't be read), and the
-/// computer's name as a sentence says it.
+/// The rules of one that only reads: it changes no file, and runs only the commands that show what
+/// changed. The last rule that fits a command counts.
+pub fn read_only() -> Value {
+    let rule = |action: &str, resource: &str, effect: &str| json!({ "action": action, "resource": resource, "effect": effect });
+    let mut rules = vec![rule("edit", "*", "deny"), rule("shell", "*", "deny")];
+    rules.extend(["git diff *", "git log *", "git show *", "git status *"].map(|command| rule("shell", command, "allow")));
+    // (Each can also write what it shows to a file.)
+    rules.extend(["*>*", "* --output*"].map(|writes| rule("shell", writes, "deny")));
+    json!(rules)
+}
+
+/// What the page and its forms are made from: the settings (`kuvo/config`) with your subagents
+/// under `agents`, the models offered (none where they couldn't be read), what this computer is
+/// called, and the coding agents of yours that can only be told to change nothing.
 #[derive(Clone, Debug)]
 pub struct Facts {
     pub config: Value,
     pub models: Option<Vec<Value>>,
-    pub where_: String,
+    pub computer: String,
+    pub only_told: Vec<String>,
 }
 
-fn text(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
-}
-
-fn choice<'a>(rules: &'a Value, action: &str) -> Option<&'a str> {
-    rules
-        .as_array()?
-        .iter()
-        .rev()
-        .find(|r| r["action"] == action && r["resource"] == "*" && r["effect"].is_string())
-        .and_then(|r| r["effect"].as_str())
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
 }
 
 fn model_id(value: &Value) -> String {
     if let Some(model) = value.as_str() {
         return model.to_owned();
     }
-    match (
-        value["providerID"].as_str(),
-        value["id"].as_str().or_else(|| value["modelID"].as_str()),
-    ) {
+    match (value["providerID"].as_str(), value["id"].as_str().or_else(|| value["modelID"].as_str())) {
         (Some(provider), Some(id)) => format!("{provider}/{id}"),
         _ => String::new(),
     }
 }
 
+/// What `entry` may do, as its form shows it.
+fn may(entry: &Value) -> &'static str {
+    match &entry["permissions"] {
+        Value::Null => SESSION,
+        Value::Array(rules) if rules.is_empty() => SESSION,
+        rules if *rules == read_only() => READ,
+        _ => OWN,
+    }
+}
+
+fn off(entry: &Value) -> bool {
+    entry["disabled"] == true
+}
+
+/// What yours are called, from the settings, in order.
+pub fn listed(config: &Value) -> Vec<String> {
+    let mut yours: Vec<String> = config["agents"].as_object().into_iter().flatten()
+        .filter(|(id, entry)| !built_in(id) && entry.is_object())
+        .map(|(id, _)| id.clone())
+        .collect();
+    yours.sort_by_key(|id| id.to_lowercase());
+    yours
+}
+
 impl Facts {
     pub fn listed(&self) -> Vec<String> {
-        let mut yours = self.config["agents"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(id, v)| !built_in(id) && v.is_object())
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        yours.sort_by_key(|id| id.to_lowercase());
-        yours
+        listed(&self.config)
     }
+
     pub fn editable(&self) -> bool {
         self.config.get("agents").is_none_or(Value::is_object)
     }
+
     pub fn entry(&self, id: &str) -> &Value {
-        self.config["agents"]
-            .get(id)
-            .filter(|v| v.is_object())
-            .unwrap_or(&Value::Null)
-    }
-    pub fn name(&self, id: &str) -> String {
-        id.into()
-    }
-    pub fn inherited(&self, _id: &str, action: &str) -> &str {
-        choice(&self.config["permissions"], action).unwrap_or_else(|| engine_default(action))
+        self.config["agents"].get(id).filter(|entry| entry.is_object()).unwrap_or(&Value::Null)
     }
 }
 
-fn is_rule(v: &Value) -> bool {
-    v["action"].is_string() && v["resource"].is_string() && v["effect"].is_string()
-}
-fn is_choice(v: &Value) -> bool {
-    is_rule(v) && v["resource"] == "*" && ACTIONS.iter().any(|(id, _, _)| v["action"] == *id)
-}
-fn title_of(action: &str) -> &str {
-    ACTIONS
-        .iter()
-        .find(|(id, _, _)| *id == action)
-        .map(|(_, title, _)| *title)
-        .unwrap_or(action)
-}
-fn own_rules(entry: &Value) -> (Vec<&Value>, bool, bool) {
-    if entry.get("permissions").is_some_and(|v| !v.is_array()) {
-        return (vec![], false, false);
-    }
-    let all = entry["permissions"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let rules = all.iter().filter(|r| !is_choice(r)).collect::<Vec<_>>();
-    let choices_first = all
-        .iter()
-        .skip_while(|r| is_choice(r))
-        .all(|r| !is_choice(r));
-    let rank = |r: &Value| {
-        if is_rule(r) {
-            RULE_FIELDS
-                .iter()
-                .position(|(_, effect, _, _)| r["effect"] == *effect)
-        } else {
-            None
-        }
-    };
-    let ordered = rules.iter().enumerate().all(|(i, r)| {
-        rank(r).is_some_and(|rank_r| {
-            i == 0 || rank(rules[i - 1]).is_some_and(|previous| previous <= rank_r)
-        })
-    });
-    (rules, choices_first && ordered, true)
-}
-fn parse_rules(typed: &str, effect: &str, known: &[&str]) -> Result<Vec<Value>, String> {
-    let names = ACTIONS
-        .iter()
-        .flat_map(|(id, title, _)| [(*title, *id), (*id, *id)])
-        .chain(known.iter().map(|n| (*n, *n)))
-        .collect::<Vec<_>>();
-    let mut rules = Vec::new();
-    for line in typed.lines().map(str::trim).filter(|s| !s.is_empty()) {
-        let lower = line.to_lowercase();
-        let Some((name, id)) = names
-            .iter()
-            .filter(|(name, _)| lower.starts_with(&format!("{}:", name.to_lowercase())))
-            .max_by_key(|(name, _)| name.len())
-            .copied()
-        else {
-            return Err(format!(
-                "“{line}” needs what it's for first, like Run commands: npm test *."
-            ));
-        };
-        let resource = line[name.len() + 1..].trim();
-        if resource.is_empty() {
-            return Err(format!(
-                "Add a pattern after {name}:, like Run commands: npm test *."
-            ));
-        }
-        if resource == "*" && ACTIONS.iter().any(|(at, _, _)| *at == id) {
-            return Err(format!("For all of them, set {} above.", title_of(id)));
-        }
-        rules.push(json!({"action":id,"resource":resource,"effect":effect}));
-    }
-    Ok(rules)
-}
-fn form(known: &Facts, id: Option<&str>) -> Value {
-    let before = id.map(|id| known.entry(id)).unwrap_or(&Value::Null);
-    let (rules, editable, list) = own_rules(before);
-    let lock = if !list {
-        Some("Its permissions in the settings file aren't a list of rules: change them there.")
-    } else if !editable {
-        Some("Its permissions are in an order only the settings file keeps: change them there.")
-    } else {
-        None
-    };
-    let model = model_id(&before["model"]);
-    let mut models = vec![
-        json!({"id":"","title":"Default","line":"Uses the model Settings › Models gives subagents."}),
-    ];
+/// The form for the one called `id` (none: a new one), filled in from `entry`.
+fn form(known: &Facts, id: Option<&str>, entry: &Value) -> Value {
+    let model = model_id(&entry["model"]);
+    let every = if known.config["subagent_model"].is_null() { "Same as the session" } else { "The one for subagents" };
+    let mut models = vec![json!({ "id": "", "title": every })];
     models.extend(known.models.clone().unwrap_or_default());
-    if !model.is_empty() && !models.iter().any(|v| v["id"] == model) {
-        models.push(json!({"id":model,"title":model,"line":if known.models.is_some(){"Not available here now"}else{"As the settings name it"}}));
+    if !model.is_empty() && !models.iter().any(|each| each["id"] == model) {
+        models.push(json!({ "id": model, "title": model, "line": if known.models.is_some() { "Not available here now" } else { "As the settings name it" } }));
     }
-    let mut fields = Vec::new();
-    if id.is_none() {
-        fields.push(
-            json!({"id":"name","title":"Name","kind":"text","value":"","placeholder":"Bug Hunter"}),
-        );
+    let mut may_do = vec![json!({ "id": SESSION, "title": "What the session may" }), json!({ "id": READ, "title": "Read only" })];
+    if may(entry) == OWN {
+        may_do.push(json!({ "id": OWN, "title": "As it was set before" }));
     }
-    fields.extend([
-        json!({"id":"description","title":"Description","kind":"lines","value":text(&before["description"]),"placeholder":"What it's for, like: Finds bugs and explains them, without changing code","line":"Other agents read it to know when to hand it work."}),
-        json!({"id":"model","title":"Model","kind":"choice","value":model,"choices":models}),
+    let mut may_field = json!({ "id": "may", "title": "May do", "kind": "choice", "look": "menu", "value": may(entry), "choices": may_do });
+    if !known.only_told.is_empty() {
+        let names: Vec<_> = known.only_told.iter().map(String::as_str).collect();
+        may_field["line"] = json!(format!("Read only is a request in {}: {} can’t be held to it.", and(&names), if names.len() == 1 { "it" } else { "they" }));
+    }
+    let fields = json!([
+        { "id": "name", "title": "Name", "kind": "text", "value": id.or_else(|| entry["name"].as_str()).unwrap_or_default(), "placeholder": "reviewer" },
+        { "id": "description", "title": "What it’s for", "kind": "text", "value": text(&entry["description"]), "placeholder": "Reads a change and says what could break", "line": "Other agents read this to know when to ask it." },
+        { "id": "system", "title": "Instructions", "kind": "lines", "value": text(&entry["system"]) },
+        { "id": "model", "title": "Model", "kind": "choice", "look": "menu", "value": model, "choices": models },
+        may_field,
     ]);
-    if id.is_some() {
-        fields.push(json!({"id":"on","title":"Use this agent","kind":"switch","value":before["disabled"]!=true}));
-    }
-    fields.push(json!({"id":"system","title":"Instructions","kind":"lines","value":text(&before["system"]),"placeholder":"How it works: what to look for, what to leave alone, how to report back.","line":"The project's AGENTS.md, skills and MCP servers apply too."}));
-    for (i, (action, title, _)) in ACTIONS.iter().enumerate() {
-        let chosen = choice(&before["permissions"], action);
-        let inherited = known.inherited(id.unwrap_or_default(), action);
-        let mut choices=EFFECTS.iter().map(|(effect,title)|json!({"id":effect,"title":if *effect==inherited{format!("{title} (Default)")}else{title.to_string()}})).collect::<Vec<_>>();
-        if let Some(chosen) = chosen.filter(|c| !EFFECTS.iter().any(|(effect, _)| effect == c)) {
-            choices.push(json!({"id":chosen,"title":"Set by a Newer Engine"}));
-        }
-        let mut field = json!({"id":format!("may-{action}"),"title":title,"kind":"choice","value":chosen.unwrap_or(inherited),"choices":choices});
-        if i == 0 {
-            field["line"] = json!(
-                "Default does what Settings › Permissions says. A choice here wins over it for this agent."
-            );
-        }
-        if let Some(why) = lock {
-            field["can"] = json!({"why":why});
-        }
-        fields.push(field);
-    }
-    for (i, (id, effect, title, placeholder)) in RULE_FIELDS.iter().enumerate() {
-        let value = if editable {
-            rules
-                .iter()
-                .filter(|r| is_rule(r) && r["effect"] == *effect)
-                .map(|r| format!("{}: {}", title_of(text(&r["action"])), text(&r["resource"])))
-                .collect::<Vec<_>>()
-                .join("\n")
-        } else {
-            String::new()
-        };
-        let mut field = json!({"id":id,"title":title,"kind":"lines","mono":true,"value":value,"placeholder":placeholder});
-        if i == 0 {
-            field["line"] = json!(
-                "For particular commands, files or sites, one a line: what it's for, then a pattern. * matches anything."
-            );
-        }
-        if i == 2 {
-            field["line"] = json!(
-                "Never Allowed wins over Asks First, which wins over Allowed Without Asking."
-            );
-        }
-        if let Some(why) = lock {
-            field["can"] = json!({"why":why});
-        }
-        fields.push(field);
-    }
-    if let Some(id) = id {
-        json!({"title":known.name(id),"submit":"Save","fields":fields})
-    } else {
-        json!({"title":"New Agent","submit":"Create Agent","fields":fields,"note":"On every computer, for every project."})
+    match id {
+        Some(_) if off(entry) => json!({ "title": "Change subagent", "submit": "Save and Turn On", "fields": fields, "deletes": "delete" }),
+        Some(_) => json!({ "title": "Change subagent", "submit": "Save", "fields": fields, "deletes": "delete" }),
+        None => json!({ "title": "New subagent", "submit": "Make Subagent", "fields": fields }),
     }
 }
 
-/// The page: your agents, each with how it's used and what it may do, and Claude Code's agents not
-/// brought over yet (`claude`: its listing's `agents`, none where it couldn't be read).
+/// The one offered where there's none yet, ready to change.
+fn reviewer() -> Value {
+    json!({ "name": REVIEWER, "description": "Reads a change and says what could break.",
+        "system": "Read the whole change first. Say what breaks, for whom, and how sure you are.", "permissions": read_only() })
+}
+
+/// The page: your subagents, each opening its form, and those in Claude Code on this computer that
+/// aren't here yet (`claude`: its listing's `agents`, none where it couldn't be read).
 pub fn page(known: &Facts, claude: Option<&[Value]>) -> Value {
-    let editable = known.editable();
-    let items=known.listed().iter().map(|id|{
-        let entry=known.entry(id);let name=known.name(id);
-        let desc=entry["description"].as_str().unwrap_or_default().lines().next().unwrap_or_default();
-        let actions=vec![json!({"id":"edit","title":"Edit…","form":form(known,Some(id))}),
-            json!({"id":"delete","title":"Delete Agent…","style":"destructive","confirm":{"title":format!("Delete {name}?"),"body":"It's removed from every computer.","button":"Delete"}})];
-        let mut item = json!({"id":format!("agent-{id}"),"title":name,"line":(["A subagent",desc].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" · ")),"kind":"switch","value":entry["disabled"]!=true,"can":editable,"actions":actions});
-        if entry["migrationNeedsPermissionsReview"] == true && entry["disabled"] == true {
-            item["notice"] = json!({"words":"Imported with OpenCode's own permissions. Check its permissions before turning it on.","tone":"warning"});
-        }
-        item
-    }).collect::<Vec<_>>();
-    let mut list =
-        json!({"id":"agents","title":"Agents","kind":"list","items":items,"empty":"None yet."});
-    if editable {
-        list["add"] = json!({"id":"add","title":"New Agent…","form":form(known,None)});
+    let listed = known.listed();
+    if !known.editable() {
+        let mut page = made("agents", "Subagents", Vec::new());
+        page["notes"] = json!([{ "words": UNREADABLE, "tone": "warning" }]);
+        return page;
     }
-    let mut card = json!({"id":"agents","rows":[list]});
-    card["title"] = json!("Agents");
-    card["note"] = json!(
-        "Your subagents are shared across your computers and work when you name one in a message, or when an agent hands one part of a task."
-    );
-    let mut groups = vec![card];
-    // Claude Code's own agents not brought over yet, each to import (one imported is among the
-    // agents above).
-    if let Some(agents) = claude
-        .map(|agents| agents.iter().filter(|each| each["imported"] != true).collect::<Vec<_>>())
-        .filter(|agents| !agents.is_empty())
-    {
-        let mut card = json!({
-            "id": "claude-code",
-            "rows": agents.iter().map(|each| {
-                let mut row=json!({"id":format!("claude-{}",text(&each["path"][1])),"title":each["name"],"kind":"actions"});
-                if let Some(line)=each["description"].as_str().and_then(|s|s.lines().next()).filter(|s|!s.is_empty()){row["line"]=json!(line);}
-                let mut action=json!({"id":"import","title":"Import"});if !editable{action["can"]=json!({"why":NOT_LIST});}row["actions"]=json!([action]);row
-            }).collect::<Vec<_>>()
-        });
-        card["title"] = json!("From Claude Code");
-        card["note"] = json!(format!(
-            "Agents in ~/.claude/agents on {}, brought over as subagents with their description and instructions. They use the session's model and the permissions here, not the tools and model Claude Code gives them.",
-            known.where_
-        ));
-        groups.push(card);
+    let add = json!({ "id": "agents", "title": "", "kind": "actions", "value": { "layout": "pageAction", "main": listed.is_empty() },
+        "actions": [{ "id": ADD, "title": "New Subagent…", "icon": "plus", "form": form(known, None, &Value::Null) }] });
+    let rows = if listed.is_empty() {
+        vec![json!({ "id": "none", "title": "None yet", "line": "Try a reviewer that reads each change and says what could break.", "kind": "actions",
+            "actions": [{ "id": REVIEWER, "title": "Make a Reviewer…", "form": form(known, None, &reviewer()) }] })]
+    } else {
+        listed.iter().map(|id| {
+            let entry = known.entry(id);
+            let line = text(&entry["description"]).lines().next().unwrap_or_default();
+            let mut row = json!({ "id": format!("agent-{id}"), "title": id, "line": line, "kind": "open", "icon": "bot", "plainIcon": true, "can": true, "actions": [
+                { "id": "edit", "title": "Edit…", "form": form(known, Some(id), entry) },
+                { "id": "delete", "title": "Delete", "style": "destructive", "confirm": { "title": format!("Delete {id}?"), "body": "It goes from every computer.", "button": "Delete" } },
+            ] });
+            if off(entry) {
+                row["badge"] = json!({ "words": "Off", "tone": "quiet" });
+                if entry["migrationNeedsPermissionsReview"] == true {
+                    row["notice"] = json!({ "words": "Brought over from OpenCode. It’s off until you’ve looked at what it may do and saved it.", "tone": "warning" });
+                }
+            }
+            row
+        }).collect()
+    };
+    // (The page's title is theirs: no heading says it again.)
+    let mut yours = untitled("agents", rows);
+    yours["apart"] = json!(true);
+    let mut groups = vec![untitled("new", vec![add]), yours];
+    let theirs: Vec<&Value> = claude.into_iter().flatten().filter(|each| each["imported"] != true).collect();
+    if !theirs.is_empty() {
+        let more = if listed.is_empty() { String::new() } else { "more ".to_owned() };
+        let names = theirs.iter().map(|each| text(&each["name"])).collect::<Vec<_>>().join(", ");
+        let mut group = untitled(CLAUDE, vec![json!({ "id": CLAUDE, "title": format!("{} {more}in Claude Code on {}", theirs.len(), super::in_words(&known.computer)), "line": names, "mark": "claude", "kind": "actions",
+            "actions": [{ "id": IMPORT, "title": "Use Here Too" }] })]);
+        group["apart"] = json!(true);
+        groups.push(group);
     }
-    let mut notes = Vec::new();
-    if !editable {
-        notes.push(json!({"words":NOT_LIST,"tone":"warning"}));
-    }
-    let mut page = super::page("agents", "Agents", groups);
-    if !notes.is_empty() {
-        page["notes"] = json!(notes);
-    }
+    let mut page = made("agents", "Subagents", groups);
+    page["line"] = json!("An agent hands them part of its work, or you name one in a message.");
     page
 }
 
@@ -320,226 +193,182 @@ pub struct Checked {
     pub changes: Vec<Value>,
 }
 
-/// Checks a form's values (`id`: the agent edited, none for a new one), as the box answers its
+/// A name as it's kept: letters, numbers, `_` and `-`, one space between words.
+fn named(typed: &str) -> String {
+    let kept: String = typed.chars().filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' ')).collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Why `name` can't be one's name, where `id` is the one it's for.
+fn refused(known: &Facts, id: Option<&str>, name: &str, typed: &str) -> Option<String> {
+    let lower = name.to_lowercase();
+    let taken = built_in(&lower) || known.config["agents"].as_object().into_iter().flatten().any(|(other, _)| Some(other.as_str()) != id && other.to_lowercase() == lower);
+    if name.is_empty() {
+        return (!typed.is_empty()).then(|| "A name needs a letter or a number.".into());
+    }
+    if name.encode_utf16().count() > 64 {
+        return Some("A name of 64 characters at most.".into());
+    }
+    if matches!(name, "__proto__" | "constructor" | "prototype" | "toString" | "valueOf" | "hasOwnProperty") {
+        return Some("Pick another name.".into());
+    }
+    taken.then(|| format!("There’s a subagent called {name} already."))
+}
+
+/// Checks a form's values (`id`: the one changed, none for a new one), as the box answers its
 /// `…/check`: why each field isn't ready, and the changes the form would make.
 pub fn checked(known: &Facts, id: Option<&str>, values: &Value) -> Checked {
-    let mut fields = Vec::new();
-    let mut ready = true;
-    let mut target = id.unwrap_or_default().to_owned();
+    let refuse = |fields: Value| Checked { answer: json!({ "ready": false, "fields": fields }), changes: Vec::new() };
     if !known.editable() {
-        return Checked {
-            answer: json!({"ready":false,"fields":[{"id":"name","words":NOT_LIST,"tone":"warning"}]}),
-            changes: vec![],
-        };
+        return refuse(json!([{ "id": "name", "words": UNREADABLE, "tone": "warning" }]));
     }
     if id.is_some_and(|id| !known.listed().iter().any(|name| name == id)) {
-        return Checked { answer: json!({"ready":false,"fields":[]}), changes:vec![] };
+        return refuse(json!([]));
     }
-    if id.is_none() {
-        let typed = text(&values["name"]).trim();
-        target = typed
-            .chars()
-            .filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' '))
-            .collect::<String>()
-            .split(' ')
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let lower = target.to_lowercase();
-        let taken = known.config["agents"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .any(|(id, _)| id.to_lowercase() == lower)
-            || built_in(&lower);
-        let warning = if target.is_empty() && !typed.is_empty() {
-            Some("A name needs a letter or a number.".into())
-        } else if target.encode_utf16().count() > 64 {
-            Some("A name of 64 characters at most.".into())
-        } else if matches!(
-            target.as_str(),
-            "__proto__" | "constructor" | "prototype" | "toString" | "valueOf" | "hasOwnProperty"
-        ) {
-            Some("Pick another name.".into())
-        } else if taken {
-            Some(format!("There's an agent called {target} already."))
-        } else {
-            None
-        };
-        if let Some(warning) = warning {
-            fields.push(json!({"id":"name","words":warning,"tone":"warning"}));
-            ready = false;
-        } else if target.is_empty() {
-            fields.push(json!({"id":"name","words":"How other agents ask for it.","tone":"quiet"}));
-            ready = false;
-        } else if target != typed {
-            fields.push(
-                json!({"id":"name","words":format!("It'll be called {target}."),"tone":"quiet"}),
-            );
-        }
+    let before = id.map_or(&Value::Null, |id| known.entry(id));
+    let mut fields = Vec::new();
+    let mut ready = true;
+    let typed = text(&values["name"]).trim();
+    // (One named by hand in the settings file keeps its name until it's given another.)
+    let name = if id == Some(typed) { typed.to_owned() } else { named(typed) };
+    if let Some(words) = refused(known, id, &name, typed).filter(|_| id != Some(name.as_str())) {
+        fields.push(json!({ "id": "name", "words": words, "tone": "warning" }));
+        ready = false;
+    } else if name.is_empty() {
+        ready = false;
+    } else if name != typed {
+        fields.push(json!({ "id": "name", "words": format!("It’ll be called {name}."), "tone": "quiet" }));
     }
-    let before = if id.is_some() {
-        known.entry(&target)
-    } else {
-        &Value::Null
-    };
     let model = text(&values["model"]);
-    if !model.is_empty()
-        && model != model_id(&before["model"])
-        && !known
-            .models
-            .as_ref()
-            .is_some_and(|m| m.iter().any(|v| v["id"] == model))
-    {
-        fields.push(
-            json!({"id":"model","words":format!("{model} isn't a model here."),"tone":"warning"}),
-        );
+    if !model.is_empty() && model != model_id(&before["model"]) && !known.models.as_ref().is_some_and(|models| models.iter().any(|each| each["id"] == model)) {
+        fields.push(json!({ "id": "model", "words": format!("{model} isn’t a model here."), "tone": "warning" }));
         ready = false;
     }
-    let (own, editable, _) = own_rules(before);
-    let mut entry = before.as_object().cloned().unwrap_or_default();
-    if editable {
-        let mut permissions = Vec::new();
-        for (action, _, _) in ACTIONS {
-            let field = format!("may-{action}");
-            let chosen = choice(&before["permissions"], action);
-            let inherited = known.inherited(&target, action);
-            let picked = values[&field].as_str();
-            if picked.is_none_or(|pick| {
-                !EFFECTS.iter().any(|(effect, _)| *effect == pick) && chosen != Some(pick)
-            }) {
-                fields.push(json!({"id":field,"words":"Pick one.","tone":"warning"}));
-                ready = false;
-                continue;
-            }
-            let picked = picked.unwrap();
-            if picked == inherited && chosen != Some(picked) {
-                continue;
-            }
-            permissions.push(json!({"action":action,"resource":"*","effect":picked}));
-        }
-        let known = OTHER
-            .into_iter()
-            .chain(
-                own.iter()
-                    .filter(|r| is_rule(r))
-                    .map(|r| text(&r["action"])),
-            )
-            .collect::<Vec<_>>();
-        for (field, effect, _, _) in RULE_FIELDS {
-            match parse_rules(text(&values[field]), effect, &known) {
-                Ok(rules) => permissions.extend(rules),
-                Err(words) => {
-                    fields.push(json!({"id":field,"words":words,"tone":"warning"}));
-                    ready = false;
-                }
-            }
-        }
-        if permissions.is_empty() {
-            entry.retain(|name, _| name != "permissions");
-        } else {
-            entry.insert("permissions".into(), json!(permissions));
+    let mut entry: Map<String, Value> = before.as_object().cloned().unwrap_or_default();
+    match text(&values["may"]) {
+        SESSION => { entry.shift_remove("permissions"); }
+        READ => { entry.insert("permissions".into(), read_only()); }
+        OWN if may(before) == OWN => {}
+        _ => {
+            fields.push(json!({ "id": "may", "words": "Pick one.", "tone": "warning" }));
+            ready = false;
         }
     }
     entry.insert("mode".into(), json!("subagent"));
-    for (key, value) in [
-        ("description", text(&values["description"]).trim()),
-        ("system", text(&values["system"]).trim()),
-    ] {
-        if !value.is_empty() {
-            entry.insert(key.into(), json!(value));
-        } else if before[key].is_string() {
-            entry.retain(|name, _| name != key);
+    for key in ["description", "system"] {
+        match text(&values[key]).trim() {
+            "" => { entry.shift_remove(key); }
+            given => { entry.insert(key.into(), json!(given)); }
         }
     }
-    if model != model_id(&before["model"]) {
-        if model.is_empty() { entry.retain(|name, _| name != "model"); }
-        else { entry.insert("model".into(), json!(model)); }
+    if model.is_empty() {
+        entry.shift_remove("model");
+    } else if model != model_id(&before["model"]) {
+        entry.insert("model".into(), json!(model));
     }
-    if id.is_some() && values["on"] == false {
-        entry.insert("disabled".into(), json!(true));
-    } else {
-        entry.retain(|name, _| name != "disabled");
-    }
+    // (Saved, it's looked at, and in use.)
+    entry.shift_remove("disabled");
+    entry.shift_remove("migrationNeedsPermissionsReview");
     let mut changes = Vec::new();
     if ready {
-        changes.push(json!({"path":["agents",target],"value":Value::Object(entry),"was":before}));
+        match id {
+            Some(old) if old != name => {
+                changes.push(json!({ "path": ["agents", old], "value": null, "was": before }));
+                changes.push(json!({ "path": ["agents", name], "value": entry, "was": known.config["agents"].get(&name) }));
+            }
+            _ => changes.push(json!({ "path": ["agents", name], "value": entry, "was": before })),
+        }
     }
-    Checked {
-        answer: json!({"ready":ready,"fields":fields}),
-        changes,
-    }
+    Checked { answer: json!({ "ready": ready, "fields": fields }), changes }
 }
 
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
 pub const MARKS: &[super::marks::Marked] = &[
-    super::marks::asks("agent-*", None),
-    super::marks::asks("agents", Some("add")),
+    super::marks::asks("agents", Some(ADD)),
+    super::marks::asks("none", Some(REVIEWER)),
     super::marks::asks("agent-*", Some("edit")),
     super::marks::asks("agent-*", Some("delete")),
-    super::marks::asks("claude-*", Some("import")),
+    super::marks::asks(CLAUDE, Some(IMPORT)),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample() -> Facts {
+    fn facts(agents: Value) -> Facts {
         Facts {
-            config: json!({
-                "agents": {
-                    "reviewer": {
-                        "mode": "subagent",
-                        "description": "Reviews a change.\nSays what's wrong.",
-                        "permissions": [
-                            {"action": "edit", "resource": "*", "effect": "deny"},
-                            {"action": "shell", "resource": "git diff *", "effect": "allow"}
-                        ]
-                    }
-                }
-            }),
-            models: Some(vec![json!({"id":"lab/fast","title":"Lab Fast","line":"lab","model":{"providerID":"lab","id":"fast"}})]),
-            where_: "this Mac".into(),
+            config: json!({ "agents": agents }),
+            models: Some(vec![json!({ "id": "lab/fast", "title": "Lab Fast", "model": { "providerID": "lab", "id": "fast" } })]),
+            computer: "This Mac".into(),
+            only_told: Vec::new(),
         }
     }
 
-    #[test]
-    fn the_page_lists_your_agents_and_claude_codes_not_brought_over() {
-        let facts = sample();
-        let claude = json!([
-            {"name":"Test Writer","description":"Writes the tests a change is missing.","path":["agents","test-writer"],"imported":false},
-            {"name":"Security Auditor","description":"Checks a change.","path":["agents","security-auditor"],"imported":true}
-        ]);
-        let page = page(&facts, claude.as_array().map(Vec::as_slice));
-        let list = &page["groups"][0]["rows"][0];
-        assert_eq!(list["items"].as_array().unwrap().len(), 1);
-        let item = &list["items"][0];
-        assert_eq!((item["id"].as_str(), item["line"].as_str()), (Some("agent-reviewer"), Some("A subagent · Reviews a change.")));
-        let claude_group = &page["groups"][1];
-        let rows = claude_group["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["id"], json!("claude-test-writer"));
+    fn rows(page: &Value, group: usize) -> &Vec<Value> {
+        page["groups"][group]["rows"].as_array().unwrap()
+    }
+
+    fn values(form: &Value) -> Value {
+        form["fields"].as_array().unwrap().iter().map(|field| (field["id"].as_str().unwrap().to_owned(), field["value"].clone())).collect::<Map<_, _>>().into()
     }
 
     #[test]
-    fn a_new_agents_check_names_what_will_be_saved_and_refuses_a_taken_name() {
-        let facts = sample();
-        let values = json!({
-            "name": "Bug  Hunter!",
-            "description": "Finds bugs.",
-            "model": "",
-            "system": "Look for bugs.",
-            "may-edit": "allow", "may-shell": "allow", "may-read": "allow",
-            "may-external_directory": "ask", "may-webfetch": "allow", "may-websearch": "allow",
-            "may-subagent": "allow", "may-skill": "allow",
-            "allowed": "Run commands: npm test *", "asks": "", "never": ""
-        });
-        let answer = checked(&facts, None, &values);
-        assert_eq!(answer.answer["ready"], true);
-        assert_eq!(answer.answer["fields"][0], json!({"id":"name","words":"It'll be called Bug Hunter.","tone":"quiet"}));
-        assert_eq!(answer.changes[0]["path"], json!(["agents", "Bug Hunter"]));
-        let taken = checked(&facts, None, &json!({"name": "reviewer"}));
-        assert_eq!(taken.answer["ready"], false);
-        assert_eq!(taken.answer["fields"][0]["words"], json!("There's an agent called reviewer already."));
+    fn the_page_opens_each_of_yours_and_offers_those_only_claude_code_has() {
+        let known = facts(json!({ "reviewer": { "mode": "subagent", "description": "Reads a change.\nAnd more." }, "build": {} }));
+        let claude = json!([
+            { "name": "Test Writer", "path": ["agents", "test-writer"], "imported": false },
+            { "name": "Security Auditor", "path": ["agents", "security-auditor"], "imported": true }
+        ]);
+        let page = page(&known, claude.as_array().map(Vec::as_slice));
+        assert_eq!(rows(&page, 0)[0]["value"]["main"], false);
+        assert_eq!(rows(&page, 1).iter().map(|row| (row["id"].as_str().unwrap(), row["line"].as_str().unwrap())).collect::<Vec<_>>(), [("agent-reviewer", "Reads a change.")]);
+        assert_eq!((&rows(&page, 2)[0]["title"], &rows(&page, 2)[0]["line"]), (&json!("1 more in Claude Code on this Mac"), &json!("Test Writer")));
+    }
+
+    #[test]
+    fn with_none_yet_a_reviewer_is_ready_to_be_made() {
+        let known = facts(json!({}));
+        let page = page(&known, None);
+        assert_eq!(rows(&page, 0)[0]["value"]["main"], true);
+        let example = values(&rows(&page, 1)[0]["actions"][0]["form"]);
+        let made = checked(&known, None, &example);
+        assert_eq!(made.answer, json!({ "ready": true, "fields": [] }));
+        assert_eq!(made.changes[0]["path"], json!(["agents", REVIEWER]));
+        assert_eq!(made.changes[0]["value"]["permissions"], read_only());
+    }
+
+    #[test]
+    fn a_name_is_kept_as_it_can_be_and_never_taken_twice() {
+        let known = facts(json!({ "reviewer": { "mode": "subagent" }, "writer": { "mode": "subagent", "description": "Writes." } }));
+        let form = |name: &str| json!({ "name": name, "description": "", "system": "", "model": "", "may": SESSION });
+        let made = checked(&known, None, &form("Bug  Hunter!"));
+        assert_eq!((&made.answer["ready"], &made.answer["fields"][0]["words"]), (&json!(true), &json!("It’ll be called Bug Hunter.")));
+        for (id, name) in [(None, "Reviewer"), (Some("writer"), "reviewer"), (None, "plan"), (None, "!")] {
+            let refused = checked(&known, id, &form(name));
+            assert_eq!((&refused.answer["ready"], &refused.answer["fields"][0]["tone"]), (&json!(false), &json!("warning")), "{name}");
+        }
+        assert_eq!(checked(&known, None, &form("")).answer, json!({ "ready": false, "fields": [] }));
+        // Another name: the same one, moved.
+        let moved = checked(&known, Some("writer"), &form("author"));
+        assert_eq!(moved.changes.iter().map(|change| (change["path"][1].as_str().unwrap(), change["value"].is_null())).collect::<Vec<_>>(), [("writer", true), ("author", false)]);
+    }
+
+    #[test]
+    fn what_one_may_do_is_kept_where_it_had_rules_of_its_own() {
+        let own = json!([{ "action": "webfetch", "resource": "*", "effect": "deny" }]);
+        let known = facts(json!({ "old": { "mode": "subagent", "permissions": own, "disabled": true, "migrationNeedsPermissionsReview": true } }));
+        let page = page(&known, None);
+        let form = &rows(&page, 1)[0]["actions"][0]["form"];
+        assert_eq!(form["submit"], "Save and Turn On");
+        let mut given = values(form);
+        assert_eq!(given["may"], OWN);
+        let saved = checked(&known, Some("old"), &given).changes[0]["value"].clone();
+        assert_eq!(saved, json!({ "mode": "subagent", "permissions": own }), "looked at and saved, it's in use");
+        given["may"] = json!(READ);
+        assert_eq!(checked(&known, Some("old"), &given).changes[0]["value"]["permissions"], read_only());
+        given["may"] = json!(SESSION);
+        assert!(checked(&known, Some("old"), &given).changes[0]["value"]["permissions"].is_null());
+        // One that never had any can't be given them here.
+        assert_eq!(checked(&facts(json!({})), None, &json!({ "name": "new", "may": OWN })).answer["ready"], false);
     }
 }

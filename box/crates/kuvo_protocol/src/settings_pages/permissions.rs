@@ -5,7 +5,7 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
-use super::{everywhere::{and, saved_for}, in_words, titled};
+use super::{damaged::Damaged, everywhere::{and, saved_for}, in_words, titled};
 use crate::approval::{Asks, FIRST, OFFERED, offered};
 
 pub const SECTION: &str = "permissions";
@@ -202,16 +202,18 @@ fn modes(whose: &str, there: &str) -> Vec<Value> {
     }).collect()
 }
 
-/// How sessions start on every computer (`mode`; none where that couldn't be read: `why`), and on
-/// those that are different.
-fn start(computers: &[Computer], mode: Option<&str>, why: Option<&str>) -> Value {
+/// The approvals' card, where they can't be read on the computer called `computer` in a sentence.
+/// (Sessions start in the first mode then, and Full Access isn't allowed.)
+pub fn damaged<'a>(computer: &str, file: &'a str, opens: Option<String>) -> Damaged<'a> {
+    Damaged { id: "start-unread", title: format!("How new sessions start on {computer} can’t be read"), until: "They start in Ask First until the file is put right.", file, opens }
+}
+
+/// How sessions start on every computer (`mode`), and on those that are different.
+fn start(computers: &[Computer], mode: Result<&str, Value>) -> Value {
     let alone = computers.len() < 2;
-    let Some(mode) = mode else {
-        let mut row = json!({ "id": START, "title": "How new sessions start couldn’t be read", "kind": "status", "tone": "warning" });
-        if let Some(why) = why {
-            row["line"] = why.into();
-        }
-        return titled(START, "New Sessions Start In", vec![row]);
+    let mode = match mode {
+        Ok(mode) => mode,
+        Err(card) => return card,
     };
     let (whose, there) = if alone { ("", "") } else { (" on all your computers", " there") };
     let mut rows = vec![json!({ "id": START, "title": "New sessions start in", "kind": "choice", "look": "rows", "can": true,
@@ -298,11 +300,10 @@ fn rules(rules: Rules, agents: Option<&[Agent]>) -> Value {
     titled("rules", "Always the Same, in Every Session", rows)
 }
 
-/// The page. `mode`: how sessions start on every computer; none where it couldn't be read.
+/// The page. `mode`: how sessions start on every computer, or the card in its place (`damaged`).
 /// `agents`: those set up on any of the computers; none where that couldn't be read.
-pub fn page(computers: &[Computer], mode: Option<&str>, own: Rules, agents: Option<&[Agent]>) -> Value {
-    let why = if let Rules::Unread(why) = own { Some(why) } else { None };
-    super::page(SECTION, TITLE, vec![start(computers, mode, why), rules(own, agents)])
+pub fn page(computers: &[Computer], mode: Result<&str, Value>, own: Rules, agents: Option<&[Agent]>) -> Value {
+    super::page(SECTION, TITLE, vec![start(computers, mode), rules(own, agents)])
 }
 
 /// What an agent may do on this page by itself (`marks`): each gives agents more power, or less.
@@ -332,7 +333,7 @@ mod tests {
     }
 
     fn lines(all: &[Value], agents: &[Agent]) -> Vec<(String, String)> {
-        let page = page(&[], Some("askFirst"), Rules::Are(all), Some(agents));
+        let page = page(&[], Ok("askFirst"), Rules::Are(all), Some(agents));
         let mut rows = rows(&page, 1);
         assert_eq!(rows.pop().unwrap()["id"], ADD);
         rows.iter().map(|row| (row["title"].as_str().unwrap().to_owned(), row["line"].as_str().unwrap().to_owned())).collect()
@@ -345,7 +346,7 @@ mod tests {
     #[test]
     fn one_computer_has_only_the_modes_and_full_access_is_asked_first() {
         let alone = [Computer { id: "here", name: "This Mac", here: true, ..Computer::default() }];
-        let page = page(&alone, Some("acceptEdits"), Rules::Are(&[]), Some(&[]));
+        let page = page(&alone, Ok("acceptEdits"), Rules::Are(&[]), Some(&[]));
         let rows = rows(&page, 0);
         assert_eq!(rows.len(), 1);
         assert_eq!((&rows[0]["value"], &rows[0]["look"]), (&json!("acceptEdits"), &json!("rows")));
@@ -360,7 +361,7 @@ mod tests {
             Computer { id: "mini", name: "studio-mini", own: Some("fullAccess"), waits: true, ..Computer::default() },
             Computer { id: "old", name: "old-mini", older: true, ..Computer::default() },
         ];
-        let page = page(&computers, Some("askFirst"), Rules::Are(&[]), Some(&[]));
+        let page = page(&computers, Ok("askFirst"), Rules::Are(&[]), Some(&[]));
         let rows = rows(&page, 0);
         assert_eq!(rows.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), [START, "start:mini", DIFFERENT]);
         assert_eq!(rows[0]["choices"][2]["confirm"]["title"], "Let new sessions on all your computers do anything?");
@@ -369,7 +370,7 @@ mod tests {
         assert_eq!(rows[1]["said"]["words"], "Saved. It counts once studio-mini is back.");
         assert_eq!(rows[2]["actions"][0]["menu"], json!([{ "id": "on-here", "title": "This Mac" }]));
         let every = [Computer { own: Some("askFirst"), ..computers[0] }, computers[1]];
-        assert!(!super::page(&every, Some("askFirst"), Rules::Are(&[]), Some(&[])).to_string().contains(DIFFERENT), "none is left");
+        assert!(!super::page(&every, Ok("askFirst"), Rules::Are(&[]), Some(&[])).to_string().contains(DIFFERENT), "none is left");
     }
 
     #[test]
@@ -392,7 +393,7 @@ mod tests {
             says("~/Documents", "When an agent works there. Doesn’t hold for Grok Build, which works there without asking Kuvo. Codex and Antigravity don’t ask before they read there."),
         ]);
         assert!(lines(&rules, &[CLAUDE]).iter().all(|(_, line)| !line.contains("Kuvo")), "one that asks everything is held to each");
-        let unread = page(&[], None, Rules::Are(&[of("read", "*.pem", "deny"), of("shell", "make *", "allow")]), None);
+        let unread = page(&[], Ok("askFirst"), Rules::Are(&[of("read", "*.pem", "deny"), of("shell", "make *", "allow")]), None);
         assert_eq!(rows(&unread, 1)[0]["line"], "When an agent reads it. Not every agent asks Kuvo first.", "which there are couldn't be read");
         assert_eq!(rows(&unread, 1)[1]["line"], "When an agent runs it");
     }
@@ -422,9 +423,14 @@ mod tests {
 
     #[test]
     fn what_couldnt_be_read_is_said_and_offers_nothing() {
-        let page = page(&[], None, Rules::Unread("It didn’t answer."), None);
-        assert_eq!((rows(&page, 0).len(), rows(&page, 1).len()), (1, 1));
-        assert!(!page.to_string().contains(ADD_BUTTON) && !page.to_string().contains("choices"));
+        let card = || super::super::damaged::card(&damaged("this Mac", "~/.kuvo-code/box/approval.json", None));
+        let unread = page(&[], Err(card()), Rules::Unread("It didn’t answer."), None);
+        assert_eq!((rows(&unread, 0).len(), rows(&unread, 1).len()), (1, 1));
+        assert!(!unread.to_string().contains(ADD_BUTTON) && !unread.to_string().contains("choices"));
+        // One of its two files damaged: said for what's in it, and the rest goes on.
+        let page = page(&[], Err(card()), Rules::Are(&[]), None);
+        assert_eq!(rows(&page, 0)[0]["line"], "They start in Ask First until the file is put right. It’s ~/.kuvo-code/box/approval.json.");
+        assert!(page.to_string().contains(ADD_BUTTON));
     }
 
     const ADD_BUTTON: &str = "Add a Command";

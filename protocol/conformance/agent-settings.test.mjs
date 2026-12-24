@@ -55,26 +55,26 @@ function toolsOf(ask) {
 
 test("a setting easy to put back is changed at once: an open page shows it, and the answer says what it was and is", { timeout: 90000 }, async t => {
   const { record, read, page, change } = await lab(t);
-  assert.match(await read(), /- git: Git/);
-  assert.match(await read({ find: "branch prefix" }), /page git, row branch-prefix/);
-  assert.match(await read({ page: "git" }), /- branch-prefix: Branch prefix = "kuvo\/" \[you can\] was=/);
-  const followed = await openLine(record, "", "kuvo/settings/git/events", {}, 45000);
+  assert.match(await read(), /- new-sessions: New Sessions/);
+  assert.match(await read({ find: "branch names" }), /page new-sessions, row branch-prefix/);
+  assert.match(await read({ page: "new-sessions" }), /- branch-prefix: Branch names start with = "kuvo\/" \[you can\] was=/);
+  const followed = await openLine(record, "", "kuvo/settings/new-sessions/events", {}, 45000);
   const frames = followed.frames();
   try {
     assert.equal(row((await frames.next()).value, "branch-prefix").value, "kuvo/");
     for (const [session, value, before] of [["ses_asks", "mira/", "kuvo/"], ["ses_full", "feat/", "mira/"]]) {
-      const done = await change({ page: "git", row: "branch-prefix", value }, session);
+      const done = await change({ page: "new-sessions", row: "branch-prefix", value }, session);
       assert.equal(done.isError, false, done.text);
-      assert.ok(done.text.startsWith(`Git › Branch prefix: it was ${JSON.stringify(before)}, and is now ${JSON.stringify(value)}.`), done.text);
+      assert.ok(done.text.startsWith(`New Sessions › Branch names start with: it was ${JSON.stringify(before)}, and is now ${JSON.stringify(value)}.`), done.text);
       let shown;
       do shown = row((await frames.next()).value, "branch-prefix").value; while (shown !== value);
       // Put back with what the answer says to send.
       const [, back, was] = done.text.match(/send value (.*) with was=(\S+)\.$/);
       assert.equal(JSON.parse(back), before);
       if (session === "ses_full") {
-        const undone = await change({ page: "git", row: "branch-prefix", value: JSON.parse(back), was }, session);
+        const undone = await change({ page: "new-sessions", row: "branch-prefix", value: JSON.parse(back), was }, session);
         assert.equal(undone.isError, false, undone.text);
-        assert.equal(row(await page("git"), "branch-prefix").value, before);
+        assert.equal(row(await page("new-sessions"), "branch-prefix").value, before);
       }
     }
   } finally { followed.close(); }
@@ -91,16 +91,16 @@ test("a setting easy to put back is changed at once: an open page shows it, and 
 
 test("a change on what's been read before, or one its control wouldn't take, changes nothing", { timeout: 60000 }, async t => {
   const { read, page, change, revision, call } = await lab(t);
-  const was = await revision("git", "branch-prefix");
-  assert.equal((await change({ page: "git", row: "branch-prefix", value: "one/" })).isError, false);
-  const late = await change({ page: "git", row: "branch-prefix", value: "two/", was });
+  const was = await revision("new-sessions", "branch-prefix");
+  assert.equal((await change({ page: "new-sessions", row: "branch-prefix", value: "one/" })).isError, false);
+  const late = await change({ page: "new-sessions", row: "branch-prefix", value: "two/", was });
   assert.equal(late.isError, true);
-  assert.match(late.text, /changed since you read it\. Now:\n- branch-prefix: Branch prefix = "one\/"/);
+  assert.match(late.text, /changed since you read it\. Now:\n- branch-prefix: Branch names start with = "one\/"/);
   for (const [args, why] of [
     [{ page: "browser", row: "search-engine", value: "no-such-engine" }, /Pick one of its choices/],
     [{ page: "browser", row: "offers", value: "yes" }, /true or false/],
-    [{ page: "git", row: "branch-prefix", value: "one/" }, /already so/],
-    [{ page: "git", row: "no-such-row", value: "x", was: "x" }, /no row no-such-row/],
+    [{ page: "new-sessions", row: "branch-prefix", value: "one/" }, /already so/],
+    [{ page: "new-sessions", row: "no-such-row", value: "x", was: "x" }, /no row no-such-row/],
     [{ page: "no-such-page", row: "x", value: "x", was: "x" }, /no settings page/],
     [{ page: "storage", row: "used", action: "format", was: "x" }, /no action format/],
   ]) {
@@ -108,7 +108,7 @@ test("a change on what's been read before, or one its control wouldn't take, cha
     assert.equal(refused.isError, true, JSON.stringify(args));
     assert.match(refused.text, why);
   }
-  assert.equal(row(await page("git"), "branch-prefix").value, "one/");
+  assert.equal(row(await page("new-sessions"), "branch-prefix").value, "one/");
   assert.match(await read({ page: "models", refresh: true }), /model lists were read again/);
   // What fills the disk is the Storage page's own numbers, once it has them.
   const storage = await until(async () => {

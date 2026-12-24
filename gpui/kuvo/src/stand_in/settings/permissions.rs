@@ -2,6 +2,7 @@
 //! from what a test says of the computers: how new sessions start on them, and your own rules.
 
 use kuvo_protocol::approval::{Asks, FIRST};
+use kuvo_protocol::settings_pages::damaged;
 use kuvo_protocol::settings_pages::permissions::{self as page, Agent, Computer, Rules};
 use serde_json::{Value, json};
 
@@ -34,8 +35,8 @@ pub struct Permissions {
     /// As this computer's settings have them.
     pub rules: Value,
     pub agents: Vec<Agent<'static>>,
-    /// Why nothing could be read.
-    pub unread: Option<String>,
+    /// The computer's approvals can't be read.
+    pub start_unread: bool,
     /// Why nothing chosen can be saved.
     pub unsaved: Option<String>,
 }
@@ -52,18 +53,17 @@ pub fn rule(action: &str, resource: &str, effect: &str) -> Value {
 
 impl Default for Permissions {
     fn default() -> Self {
-        Permissions { computers: Vec::new(), rules: json!([rule("shell", "git push *", "ask"), rule("shell", "npm test *", "allow")]), agents: vec![CLAUDE, CODEX], unread: None, unsaved: None }
+        Permissions { computers: Vec::new(), rules: json!([rule("shell", "git push *", "ask"), rule("shell", "npm test *", "allow")]), agents: vec![CLAUDE, CODEX], start_unread: false, unsaved: None }
     }
 }
 
 impl Permissions {
     pub(super) fn page(&self, start: &Here) -> Value {
         let computers: Vec<Computer> = self.computers.iter().enumerate().map(|(ix, its)| Computer { id: &its.id, name: &its.name, here: ix == 0, own: its.own.as_deref(), older: its.older, waits: its.waits }).collect();
-        let rules = match (&self.unread, &self.rules) {
-            (Some(why), _) => Rules::Unread(why),
-            (None, rules) => Rules::Are(rules.as_array().map(Vec::as_slice).unwrap_or_default()),
-        };
-        page::page(&computers, self.unread.is_none().then_some(start.default.as_str()), rules, Some(&self.agents))
+        let rules = Rules::Are(self.rules.as_array().map(Vec::as_slice).unwrap_or_default());
+        let file = "/Users/sam/.kuvo-code/box/approval.json";
+        let mode = if self.start_unread { Err(damaged::card(&page::damaged("this Mac", file, Some(format!("file://{file}"))))) } else { Ok(start.default.as_str()) };
+        page::page(&computers, mode, rules, Some(&self.agents))
     }
 
     fn keep(&mut self, action: &str, resource: &str, effect: Option<&str>) {

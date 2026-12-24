@@ -11,7 +11,7 @@ mod sign_in;
 
 use gpui::{Context, Task};
 use kuvo_box::BoxClient;
-use kuvo_box::plans::{Availability, Billing, Licence, Me, Rental, Subscription};
+use kuvo_box::plans::{Availability, Licence, Me, Rental, Subscription};
 
 use crate::areas::{Reading, reading};
 

@@ -105,6 +105,8 @@ pub enum FormEvent {
     Cancelled,
     /// Its button opens a sign-in sheet for what's picked, and nothing is sent.
     SignIn(Box<kuvo_box::settings_pages::AccountAction>),
+    /// Its Delete: what the form changes goes, by that action of its row, which asks first.
+    Deletes(String),
     /// Its button pressed on one that takes its time (`behind`): sent by the page, whose row says
     /// how it goes.
     Behind { at_revision: String, action: String, values: Map<String, Value> },
@@ -590,6 +592,11 @@ impl FormSheet {
             text.set_masked(!multi, cx);
         });
         cx.notify();
+    }
+
+    /// Whether it changes `row` of `section`.
+    pub(super) fn is_of(&self, section: &str, row: &str) -> bool {
+        self.target.section == section && self.target.row == row
     }
 
     /// The page under it was read again (`page`). A kept value is shown only while the page still
@@ -1140,13 +1147,25 @@ impl Render for FormSheet {
             modal
         } else {
             let fields: Vec<_> = self.form.fields.iter().filter(|field| field.is_shown(&values)).cloned().collect();
-            modal.children(fields.iter().map(|field| self.field(field, &values, cx))).footer_start(
+            let deletes = self.form.deletes.clone().map(|deletes| {
+                Button::new("settings-form-delete", "Delete").removal().disabled(self.sending).on_click(cx.listener(move |_, _, _, cx| cx.emit(FormEvent::Deletes(deletes.clone()))))
+            });
+            // (Short choices one after the other share a line.)
+            let mut lines: Vec<AnyElement> = Vec::new();
+            for beside in fields.chunk_by(|one, next| is_menu(one) && is_menu(next)) {
+                let mut drawn: Vec<AnyElement> = beside.iter().map(|field| self.field(field, &values, cx)).collect();
+                lines.push(if drawn.len() == 1 { drawn.remove(0) } else {
+                    div().flex().items_start().gap(space::S6).children(drawn.into_iter().map(|field| div().flex_1().min_w_0().child(field))).into_any_element()
+                });
+            }
+            modal.children(lines).footer_start(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
                     .gap(space::S2)
+                    .children(deletes)
                     .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).children(footer_note))
                     .when(self.sending, |d| d.child(spinner("settings-form-sending", IconSize::Nav, c.text_muted))),
             )
@@ -1154,6 +1173,11 @@ impl Render for FormSheet {
         modal.button(Button::new("settings-form-cancel", if all_locked { "Close" } else { "Cancel" }).on_click(cx.listener(|this, _, _, cx| this.cancel(cx))))
             .when(!all_locked, |d| d.button(Button::new("settings-form-submit", submit).primary().disabled(!ready).on_click(cx.listener(|this, _, _, cx| this.submit(cx)))))
     }
+}
+
+/// A choice the box wants as a menu, however few it has.
+fn is_menu(field: &Field) -> bool {
+    field.kind == FieldKind::Choice && field.look.as_deref() == Some("menu")
 }
 
 impl FormSheet {
@@ -1284,7 +1308,7 @@ impl FormSheet {
             }
             // More choices than fit side by side (a model): a menu, as a choice row's.
             // (And any whose choices have lines, which a segment can't show.)
-            FieldKind::Choice if field.choices.len() > MOST_SEGMENTS || field.choices.iter().any(|choice| choice.line.is_some()) => {
+            FieldKind::Choice if is_menu(field) || field.choices.len() > MOST_SEGMENTS || field.choices.iter().any(|choice| choice.line.is_some()) => {
                 let chosen = values.get(&id).and_then(Value::as_str).unwrap_or_default().to_owned();
                 let shown = field.choices.iter().find(|choice| choice.id == chosen).map(|choice| choice.title.clone()).unwrap_or_else(|| chosen.clone());
                 let trigger_id = SharedString::from(format!("settings-form-{id}-menu"));

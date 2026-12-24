@@ -6,18 +6,18 @@ use kuvo_protocol::settings_pages::permissions::{self as page, Agent, Computer, 
 use kuvo_setup::choices;
 use kuvo_store::new_sessions;
 
-use super::pages::{computer_title, said};
+use super::pages::{computer_title, damaged, said, settings_damaged};
 use super::*;
 use crate::setup_choices;
 
-/// Which coding agents are set up on any of the computers, and what each asks.
-fn agents(accounts: &[Option<&[Value]>]) -> Vec<Agent<'static>> {
+/// The coding agents set up on any of the computers, from what each lists.
+pub(super) fn set_up(accounts: &[Option<&[Value]>]) -> Vec<AgentKind> {
     let has = |kind: AgentKind| accounts.iter().flatten().flat_map(|rows| rows.iter()).any(|row| {
         let service = row["service"].as_str().or_else(|| row["id"].as_str()).unwrap_or_default();
         row["side"] != "engine" && row["added"] != true && row["section"] != "addCodingAgent" && row["state"] != "notInstalled"
             && (service == kind.name() || service == kind.provider())
     });
-    AgentKind::ALL.into_iter().filter(|kind| has(*kind)).map(|kind| Agent { name: kind.display_name(), asks: kind.asks() }).collect()
+    AgentKind::ALL.into_iter().filter(|kind| has(*kind)).collect()
 }
 
 /// How sessions start, as this computer has it: on every computer, and here where that's another.
@@ -28,7 +28,8 @@ struct Start {
 
 async fn start(ctx: &Context) -> Option<new_sessions::Start> {
     let home = ctx.settings.home.clone();
-    tokio::task::spawn_blocking(move || new_sessions::start(&home)).await.ok()?.ok()
+    let read = tokio::task::spawn_blocking(move || new_sessions::start(&home)).await.ok()?;
+    read.inspect_err(|error| eprintln!("Kuvo could not read how sessions start: {error}")).ok()
 }
 
 pub async fn read(ctx: &Context) -> Value {
@@ -39,6 +40,10 @@ pub async fn read(ctx: &Context) -> Value {
         ctx.ask(Method::GET, "kuvo/config", None),
         start(ctx),
     );
+    // (Nothing chosen here holds until that file can be read: one card says so, for all of it.)
+    if config.is_err() && let Some(card) = settings_damaged(ctx).await {
+        return stamped(kuvo_protocol::settings_pages::page(page::SECTION, page::TITLE, vec![card]));
+    }
     let own_accounts = catalog.as_ref().ok().and_then(|catalog| catalog["agents"].as_array().cloned());
     let (view, now) = (peers.view(), peers.now());
     let told = view.accounts(now);
@@ -80,7 +85,7 @@ pub async fn read(ctx: &Context) -> Value {
     // (Of one computer alone, or before the setup is heard, only what's here is certain.)
     let computers = if alone { &computers[..0] } else { &computers[..] };
     let accounts: Vec<Option<&[Value]>> = told.iter().map(|each| if each.origin.here { own_accounts.as_deref() } else { each.accounts.as_ref().map(|accounts| &accounts.rows[..]) }).collect();
-    let agents = own_accounts.is_some().then(|| agents(&accounts));
+    let agents = own_accounts.is_some().then(|| set_up(&accounts).into_iter().map(|kind| Agent { name: kind.display_name(), asks: kind.asks() }).collect::<Vec<_>>());
     let config = match config {
         Ok(config) => Ok(config),
         Err(error) => Err(said(error, "This computer’s settings didn’t answer.").await),
@@ -90,8 +95,12 @@ pub async fn read(ctx: &Context) -> Value {
         Ok(config) => Rules::Are(config["permissions"].as_array().map(Vec::as_slice).unwrap_or_default()),
         Err(why) => Rules::Unread(why),
     };
-    let mode = mode.as_ref().map(|mode| mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST));
-    stamped(page::page(computers, mode, rules, agents.as_deref()))
+    let agents = agents.as_deref();
+    let Some(mode) = &mode else {
+        let card = damaged(ctx, new_sessions::APPROVALS, page::damaged).await;
+        return stamped(page::page(computers, Err(card), rules, agents));
+    };
+    stamped(page::page(computers, Ok(mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST)), rules, agents))
 }
 
 fn unsaved(error: impl std::fmt::Display) -> Refusal {
@@ -199,7 +208,6 @@ mod tests {
     fn the_agents_set_up_on_any_computer_count() {
         let here = [json!({ "service": "claude", "side": "agents", "state": "signedIn" }), json!({ "service": "codex", "side": "agents", "state": "notInstalled" })];
         let there = [json!({ "service": "cursor", "side": "agents", "state": "signedOut" })];
-        let named: Vec<_> = agents(&[Some(&here), Some(&there), None]).iter().map(|agent| agent.name).collect();
-        assert_eq!(named, [AgentKind::Claude.display_name(), AgentKind::Cursor.display_name()]);
+        assert_eq!(set_up(&[Some(&here[..]), Some(&there[..]), None]), [AgentKind::Claude, AgentKind::Cursor]);
     }
 }

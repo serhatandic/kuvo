@@ -8,8 +8,8 @@ use crate::{
     inbox::InboxEvent,
     resident::ResidentAgents,
     session::{ModelRef, Outcome, Usage},
-    session_runs::SessionRuns,
-    session_store::{MessageOrder, SessionStore},
+    session_runs::{SessionRuns, cheap_model},
+    session_store::{MessageOrder, SessionHeader, SessionStore},
 };
 use kuvo_os::watch::{FileSet, WatchHub};
 use serde_json::Value;
@@ -23,8 +23,12 @@ use std::{
 use tokio::sync::{broadcast, watch};
 use tokio_util::task::AbortOnDropHandle;
 
-/// Where the model is kept among the computer's settings, as "provider/model". Absent is off.
-pub const SETTING: &str = "suggestion_model";
+/// Where the model is kept among the computer's settings, as "provider/model", or [`KUVO_PICKS`].
+/// Absent is off.
+pub const SETTING: &str = kuvo_protocol::settings_pages::models::SUGGESTIONS.key;
+
+/// No one model: a small one of the agent each conversation is on, on the account it's on.
+pub const KUVO_PICKS: &str = kuvo_protocol::settings_pages::models::KUVO_PICKS;
 
 /// What a computer that makes suggestions says it can.
 pub const FEATURE: &str = "sessions.suggestion";
@@ -78,12 +82,19 @@ pub enum Standing {
     Held { name: String, held: Held },
 }
 
+/// What the person chose to have suggestions made by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Picked {
+    KuvoPicks,
+    Model(ModelRef),
+}
+
 #[derive(Default)]
 struct Conversation {
     /// Its followers have the conversation open.
     shown: watch::Sender<Option<Suggestion>>,
-    /// The model that made it.
-    by: Option<ModelRef>,
+    /// What was picked as it was made.
+    by: Option<Picked>,
     turn: Option<String>,
     /// What went into the conversation since it was last idle, and whether the person typed it.
     delivered: Vec<(String, bool)>,
@@ -165,7 +176,9 @@ impl Suggestions {
     /// Whether suggestions are made now, by the picked model alone: never another in its place.
     pub async fn standing(&self) -> Standing {
         match self.0.picked() {
-            Some(model) => self.0.standing(&model, None).await,
+            Some(Picked::Model(model)) => self.0.standing(&model, None).await,
+            // (Whether one can be made is each conversation's own agent's.)
+            Some(Picked::KuvoPicks) => Standing::Ready,
             None => Standing::Off,
         }
     }
@@ -232,7 +245,7 @@ impl Inner {
         let picked = self.picked();
         for conversation in self.conversations().values_mut() {
             let made = conversation.shown.borrow().is_some();
-            if made && !same(conversation.by.as_ref(), picked.as_ref()) {
+            if made && conversation.by != picked {
                 conversation.clear();
             }
         }
@@ -318,24 +331,40 @@ impl Inner {
                     None
                 }
             };
-            let Some((text, model)) = made else { return };
+            let Some((text, picked)) = made else { return };
             if let Some(conversation) = service.conversations().get_mut(&session)
                 && conversation.epoch == epoch
             {
-                conversation.by = Some(model);
+                conversation.by = Some(picked);
                 conversation.shown.send_replace(Some(Suggestion { id: turn, text }));
             }
         })));
     }
 
-    fn picked(&self) -> Option<ModelRef> {
+    fn picked(&self) -> Option<Picked> {
         let settings = kuvo_store::settings::load(&self.home, self.mac).ok()??;
-        let (provider, id) = settings.get(SETTING)?.as_str()?.split_once('/')?;
-        (!provider.is_empty() && !id.is_empty()).then(|| ModelRef {
+        let kept = settings.get(SETTING)?.as_str()?;
+        if kept == KUVO_PICKS {
+            return Some(Picked::KuvoPicks);
+        }
+        let (provider, id) = kept.split_once('/')?;
+        (!provider.is_empty() && !id.is_empty()).then(|| Picked::Model(ModelRef {
             provider: provider.into(),
             id: id.into(),
             variant: None,
-        })
+        }))
+    }
+
+    /// A small model of the agent and account `session` is on: its words go to nobody new. None
+    /// where that agent lists no small one.
+    async fn small_model(&self, session: &str, header: &SessionHeader) -> io::Result<Option<ModelRef>> {
+        let Some(on) = self.store.holding_model(session, header.shared_fields().get("model")).await? else { return Ok(None) };
+        let Some(named) = on["providerID"].as_str() else { return Ok(None) };
+        let Some(provider) = Provider::of_model(named) else { return Ok(None) };
+        let roster = self.agents.roster();
+        let Some(entry) = roster.find(&provider) else { return Ok(None) };
+        let Ok(Ok(models)) = tokio::time::timeout(CHECK, entry.agent.choice_models()).await else { return Ok(None) };
+        Ok(cheap_model(provider.kind, named, &models.models).map(|id| ModelRef { provider: named.to_owned(), id, variant: None }))
     }
 
     async fn standing(&self, model: &ModelRef, session: Option<&str>) -> Standing {
@@ -363,16 +392,25 @@ impl Inner {
         }
     }
 
-    async fn make(&self, session: &str) -> io::Result<Option<(String, ModelRef)>> {
+    async fn make(&self, session: &str) -> io::Result<Option<(String, Picked)>> {
         // Off: nothing is read, and nothing leaves this computer.
-        let Some(mut model) = self.picked() else { return Ok(None) };
+        let Some(picked) = self.picked() else { return Ok(None) };
         let Some(header) = self.store.read(session).await? else { return Ok(None) };
         let marks = header.shared_fields().get("metadata");
         if header.parent().is_some()
             || marks.is_some_and(|marks| marks["kuvoSubagent"] == true)
             || self.waits(session).await?
-            || self.standing(&model, Some(session)).await != Standing::Ready
         {
+            return Ok(None);
+        }
+        let mut model = match &picked {
+            Picked::Model(model) => model.clone(),
+            Picked::KuvoPicks => match self.small_model(session, &header).await? {
+                Some(model) => model,
+                None => return Ok(None),
+            },
+        };
+        if self.standing(&model, Some(session)).await != Standing::Ready {
             return Ok(None);
         }
         let messages = self.recent(session).await?;
@@ -397,14 +435,14 @@ impl Inner {
         if let Some(usage) = usage {
             self.plans.spent(session, &model, usage);
         }
-        if !same(self.picked().as_ref(), Some(&model)) || self.waits(session).await? {
+        if self.picked().as_ref() != Some(&picked) || self.waits(session).await? {
             return Ok(None);
         }
         let last = messages.iter().rev().find_map(|said| match said {
             Said::Person(text) => Some(text.as_str()),
             Said::Agent(_) => None,
         });
-        Ok(clean(&text, last).map(|text| (text, model)))
+        Ok(clean(&text, last).map(|text| (text, picked)))
     }
 
     /// Whether something of `session` waits already: a message to go, or a question to answer.
@@ -439,11 +477,6 @@ impl Inner {
 }
 
 /// Whether both are the same model, at whatever effort.
-fn same(one: Option<&ModelRef>, other: Option<&ModelRef>) -> bool {
-    let name = |model: &ModelRef| (model.provider.clone(), model.id.clone());
-    one.map(name) == other.map(name)
-}
-
 /// Forgets conversations nobody has open: at once where nothing is due, else past `UNOPENED`.
 fn tidy(conversations: &mut HashMap<String, Conversation>) {
     let open = |conversation: &Conversation| conversation.shown.receiver_count() > 0 || conversation.turn.is_some();

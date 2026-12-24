@@ -35,13 +35,12 @@ const TABS: &[(&str, &[&str])] = &[
 ];
 
 /// The sections drawn on no tab: on a topic, or elsewhere in the app.
-const OFF_TABS: &[&str] = &["clock", "instructions", "activity", "models", "new-sessions", "git", "agents", "browser", "permissions", "archived", "skills", "mcp", "every-account"];
+const OFF_TABS: &[&str] = &["clock", "instructions", "activity", "models", "new-sessions", "agents", "browser", "permissions", "archived", "skills", "mcp", "every-account"];
 
-/// Accounts (each computer's own, as a box tells older apps), Models and Usage in `kuvo/settings`:
+/// Accounts (each computer's own, as a box tells older apps) and Usage in `kuvo/settings`:
 /// the sections it describes besides the rest.
 const DESCRIBED: &[(&str, &str, &str, Option<&str>, &str)] = &[
     ("accounts", "Accounts", "user", Some("accounts"), "Coding agents and providers, and how each is signed in."),
-    ("models", "Models", "sparkle", None, "Models used by default, on every computer."),
     ("usage", "Usage", "bell", Some("accounts"), "Notices when a limit is close."),
 ];
 
@@ -191,29 +190,27 @@ impl StandIn {
                 }
                 Some(answer(200, json!({ "id": tab, "sections": pages, "retryAfter": 10000 })))
             }
-            ("GET", ["kuvo", "settings", id @ ("models" | "usage")]) => {
+            ("GET", ["kuvo", "settings", "usage"]) => {
+                note(self);
+                Some(answer(200, self.page("usage")))
+            }
+            // (Their words need the models offered, which only this whole box knows.)
+            ("GET", ["kuvo", "settings", id @ ("models" | "new-sessions")] | ["kuvo", "settings", id @ ("models" | "new-sessions"), "events"]) if !self.state().settings.pages_down => {
                 note(self);
                 Some(answer(200, self.page(id)))
             }
-            // (Its words need the models offered, which only this whole box knows.)
-            ("GET" | "PATCH", ["kuvo", "settings", "new-sessions"]) => Some(self.route(request).map(|response| match serde_json::from_slice(&response.body) {
-                Ok(page) => Response { body: serde_json::to_vec(&self.with_start(page)).unwrap_or_default(), ..response },
-                Err(_) => response,
-            })),
-            ("PATCH", ["kuvo", "settings", "models"]) => {
+            ("PATCH", ["kuvo", "settings", id @ ("models" | "new-sessions")]) => {
                 note(self);
-                let path: &[&str] = match body["row"].as_str() {
-                    Some("new-model") => &["model"],
-                    Some("title-model") => &["agents", "title", "model"],
-                    Some("suggestion-model") => &["suggestion_model"],
-                    Some("subagent-model") => &["subagent_model"],
-                    _ => return Some(answer(404, json!({ "message": "There's no such setting." }))),
-                };
-                let value = if body["value"] == "automatic" { Value::Null } else { body["value"].clone() };
-                let config = self.inside(Request::get("kuvo/config"));
-                let was = path.iter().fold(&config, |at, key| &at[*key]).clone();
-                self.inside(Request { method: "PATCH".into(), path: "kuvo/config".into(), headers: Vec::new(), body: Some(json!({ "changes": [{ "path": path, "value": value, "was": was }] })) });
-                Some(answer(200, self.page("models")))
+                let page = self.page(id);
+                let Some(at) = rows(&page).find(|row| row["id"] == body["row"]).cloned() else { return Some(answer(404, json!({ "message": "There's no such setting." }))) };
+                if at["revision"] != body["was"] {
+                    return Some(answer(409, json!({ "message": "It changed since you read it.", "page": page })));
+                }
+                if let Some(why) = at["can"]["why"].as_str() {
+                    return Some(answer(403, json!({ "message": why })));
+                }
+                self.state().settings.choose(body["row"].as_str().unwrap_or_default(), &body["value"]);
+                Some(answer(200, self.page(id)))
             }
             ("PATCH", ["kuvo", "settings", "usage"]) => {
                 note(self);
@@ -234,8 +231,7 @@ impl StandIn {
     /// A section's page, as the box reads it inside a tab.
     fn page(&self, id: &str) -> Value {
         let mut page = match id {
-            "models" => self.models_page(),
-            "new-sessions" => self.with_start(self.inside(Request::get("kuvo/settings/new-sessions"))),
+            "models" | "new-sessions" => self.choices_page(id),
             "usage" => self.usage_page(),
             _ => self.inside(Request::get(format!("kuvo/settings/{id}"))),
         };
@@ -251,60 +247,19 @@ impl StandIn {
         page
     }
 
-    /// New Sessions' page, with what they start with as the box says it.
-    fn with_start(&self, mut page: Value) -> Value {
-        if page["groups"][0]["note"].is_string() {
-            let offered = self.inside(Request::get("kuvo/models/offered"));
-            page["groups"][0]["note"] = json!(kuvo_protocol::settings_pages::new_sessions::start_note(&offered));
-        }
-        page
-    }
-
-    fn models_page(&self) -> Value {
-        let config = match self.asked(Request::get("kuvo/config")) {
-            Ok(config) => config,
-            Err(why) => return json!({ "id": "models", "title": "Models", "groups": [unavailable("defaults", "Defaults", &why.unwrap_or_else(|| "Settings couldn’t be read.".into()))] }),
-        };
+    fn choices_page(&self, id: &str) -> Value {
         let offered = self.asked(Request::get("kuvo/models/offered?for=defaults")).ok();
-        // (The level new sessions think at, where one's picked: said beside the model for them.)
-        let thinking = self.inside(Request::get("kuvo/settings/new-sessions"));
-        let thinking = rows(&thinking).find(|row| row["id"] == "thinking").and_then(|row| row["value"].as_str()).filter(|level| *level != kuvo_protocol::settings_pages::new_sessions::AUTOMATIC).map(kuvo_protocol::settings_pages::new_sessions::thinking_title);
-        let offered = offered.unwrap_or(Value::Null);
-        let choices = kuvo_protocol::settings_pages::model_choices(&offered);
-        let settings: [(&str, &[&str], &str, &str, &str); 4] = [
-            ("new-model", &["model"], "Default model", "", "The engine’s choice"),
-            ("title-model", &["agents", "title", "model"], "Model for session titles", "A small, fast model is enough for titles.", "The session’s model"),
-            ("subagent-model", &["subagent_model"], "Subagents use", "For the parts of a task an agent hands off.", "Same as the conversation"),
-            ("suggestion-model", &["suggestion_model"], "Suggest what to write next", "Recent messages go to the model you pick. Each suggestion uses a little of its plan.", "Off"),
-        ];
-        let (stopped, none_here) = { let state = self.state(); (state.suggestions_stopped.clone(), state.no_suggestions) };
-        let rows: Vec<Value> = settings.iter().filter(|(id, ..)| !(none_here && *id == "suggestion-model")).map(|(id, path, title, line, none)| {
-            let raw = path.iter().fold(&config, |at, key| &at[*key]);
-            let current = raw.as_str().unwrap_or("automatic").to_owned();
-            let can = if offered["known"]["engine"] != true && offered["known"]["agents"] != true { json!({ "why": "The models offered couldn’t be read." }) } else if !raw.is_null() && !raw.is_string() { json!({ "why": "This model is set in the settings file." }) } else { json!(true) };
-            let mut all = vec![json!({ "id": "automatic", "title": none })];
-            all.extend(choices.iter().cloned());
-            if !all.iter().any(|choice| choice["id"] == current.as_str()) {
-                all.push(json!({ "id": current, "title": current }));
+        let state = self.state();
+        let mut page = state.settings.choices_page(id, offered.as_ref());
+        if let Some((why, sign_in)) = &state.suggestions_stopped
+            && let Some(row) = kuvo_protocol::settings_pages::rows_mut(&mut page).find(|row| row["id"] == kuvo_protocol::settings_pages::models::SUGGESTIONS.id)
+        {
+            row["notice"] = json!({ "words": why, "tone": "warning" });
+            if let Some(sign_in) = sign_in {
+                row["actions"] = json!([sign_in]);
             }
-            let mut words = all.iter().find(|choice| choice["id"] == current.as_str()).and_then(|choice| choice["title"].as_str()).unwrap_or(&current).to_owned();
-            if let Some(level) = thinking.as_ref().filter(|_| *id == "new-model" && current != "automatic") {
-                words = format!("{words} · {level}");
-            }
-            let mut row = json!({ "id": id, "title": title, "kind": "choice", "value": current, "choices": all, "can": can, "words": words, "revision": format!("{id}-{current}") });
-            if !line.is_empty() {
-                row["line"] = json!(line);
-            }
-            if let Some((why, sign_in)) = stopped.as_ref().filter(|_| *id == "suggestion-model") {
-                row["notice"] = json!({ "words": why, "tone": "warning" });
-                if let Some(sign_in) = sign_in {
-                    row["actions"] = json!([sign_in]);
-                }
-            }
-            row
-        }).collect();
-        let mut page = json!({ "id": "models", "title": "Models", "groups": [{ "id": "defaults", "title": "Defaults", "rows": rows }] });
-        self.state().settings.everywhere_said("models", &mut page);
+        }
+        state.settings.everywhere_said(id, &mut page);
         page
     }
 

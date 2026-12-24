@@ -571,13 +571,53 @@ pub(crate) fn look() {
     CHANGED.notify_one();
 }
 
+/// What was written for commits and for pull requests alone, each with what it's called in the one
+/// text every agent is given.
+const WRITTEN_APART: [(&str, &str); 2] = [("commit_instructions", "Commits"), ("pull_request_instructions", "Pull requests")];
+
+/// The part of the one text that says `written`, which was kept apart as `named`.
+fn part(named: &str, written: &str) -> String {
+    format!("{named}:{}{written}", if written.contains('\n') { '\n' } else { ' ' })
+}
+
+/// What was written apart goes into the one text, on the computer that has it for the others. It's
+/// taken from its old place only once it's there.
+async fn into_one_text(paths: &ConfigPaths, setup: &SetupHandle) -> Result<(), String> {
+    if setup.choices().is_some_and(|accepted| !accepted.primary()) || !paths.owns_settings() {
+        return Ok(());
+    }
+    let reading = paths.clone();
+    let SettingsRead::Ok(settings) = off(move || reading.read_settings()).await? else { return Ok(()) };
+    let apart: Vec<_> = WRITTEN_APART.into_iter().filter_map(|(key, named)| Some((key, named, settings.get(key)?.as_str()?))).collect();
+    if apart.is_empty() {
+        return Ok(());
+    }
+    let now = setup.instructions();
+    let missing: Vec<_> = apart.iter().filter(|(.., written)| !written.trim().is_empty()).map(|(_, named, written)| part(named, written.trim())).filter(|part| !now.contains(part)).collect();
+    if !missing.is_empty() {
+        setup.add_to_instructions(&missing.join("\n")).await.map_err(|refusal| format!("they weren't taken ({})", refusal.status()))?;
+    }
+    let changes: Vec<_> = apart.iter().map(|(key, _, written)| json!({ "path": [key], "value": null, "was": written })).collect();
+    let writing = paths.clone();
+    match off(move || writing.change_settings(&json!(changes))).await? {
+        SettingsChanged::Err { message, .. } => Err(message),
+        SettingsChanged::Ok(_) => Ok(()),
+    }
+}
+
 /// Until the setup's owner is gone.
 pub async fn follow(paths: ConfigPaths, own: Arc<dyn Own>, mut setup: SetupHandle) {
     let mut kept = Kept { paths, own, key: String::new() };
     let mut files = FileSet::new(WatchHub::default());
     files.set_files(kept.files());
     let (mut said, mut first) = (None, true);
+    let mut unmoved = None;
     loop {
+        let moved = into_one_text(&kept.paths, &setup).await.err();
+        if let Some(error) = moved.as_ref().filter(|_| moved != unmoved) {
+            eprintln!("bringing commit and pull request instructions into your instructions: {error}");
+        }
+        unmoved = moved;
         let again = match setup.choices() {
             None => false,
             Some(accepted) => {

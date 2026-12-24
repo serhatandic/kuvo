@@ -1,6 +1,6 @@
 //! COMPAT(2027-03-11): The compatibility page for Skills; files and trash remain owned by the skills routes.
 //! Goes when all supported peers, clients and rollback releases use the replacement.
-use super::pages::said;
+use super::pages::unread_from;
 use super::*;
 use crate::skills::names::{skill_about, skill_name};
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,11 +140,7 @@ pub async fn read(ctx: &Context) -> Value {
     let known = match facts(ctx).await {
         Ok(k) => k,
         Err(e) => {
-            return unread(
-                "skills",
-                "Skills",
-                said(e, "This computer’s skills couldn’t be read.").await,
-            );
+            return unread_from(ctx, "skills", "Skills", e, "This computer’s skills couldn’t be read.").await;
         }
     };
     let names = known

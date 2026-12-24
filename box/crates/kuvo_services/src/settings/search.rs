@@ -120,10 +120,10 @@ mod tests {
 
     #[test]
     fn a_row_with_no_title_is_named_by_its_card() {
-        let group = json!({"id":"commit","title":"Commit Instructions","rows":[]});
-        let found = found_row(Section::Git, &json!("Git"), &group, &json!({"id":"commit-instructions","title":"","line":"Added when…"}));
-        assert_eq!(found, json!({"section":"git","row":"commit-instructions","title":"Commit Instructions","line":"Added when…","group":"Commit Instructions"}));
-        let untitled = found_row(Section::Git, &json!("Git"), &json!({"id":"x","rows":[]}), &json!({"id":"y","title":"","line":"Words"}));
-        assert_eq!(untitled["title"], "Git", "its page's name, where its card has none");
+        let group = json!({"id":"every","title":"For Every Session","rows":[]});
+        let found = found_row(Section::Instructions, &json!("Instructions"), &group, &json!({"id":"text","title":"","line":"Told to each…"}));
+        assert_eq!(found, json!({"section":"instructions","row":"text","title":"For Every Session","line":"Told to each…","group":"For Every Session"}));
+        let untitled = found_row(Section::Instructions, &json!("Instructions"), &json!({"id":"x","rows":[]}), &json!({"id":"y","title":"","line":"Words"}));
+        assert_eq!(untitled["title"], "Instructions", "its page's name, where its card has none");
     }
 }

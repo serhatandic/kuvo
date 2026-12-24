@@ -420,6 +420,7 @@ async fn enroll(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installer::Invitation;
 
     #[test]
     fn desktop_join_keeps_the_resident_identity_and_refuses_uncarried_work() {

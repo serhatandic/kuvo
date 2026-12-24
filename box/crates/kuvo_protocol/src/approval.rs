@@ -82,26 +82,6 @@ pub fn here(full_access: bool, default: &str, other_computers: bool) -> Value {
     })
 }
 
-/// What a subagent's permissions are set for, each with its title and line, in order.
-pub const ACTIONS: [(&str, &str, Option<&str>); 8] = [
-    ("edit", "Edit files", Some("Changing, creating or deleting files.")),
-    ("shell", "Run commands", Some("In the terminal.")),
-    ("read", "Read files", Some("Files ending in .env ask first unless you allow this.")),
-    ("external_directory", "Work outside the project", Some("In folders that aren't the project's.")),
-    ("webfetch", "Open web pages", None),
-    ("websearch", "Search the web", None),
-    ("subagent", "Hand work to subagents", None),
-    ("skill", "Use skills", None),
-];
-
-/// What each of them can be set to, with its title.
-pub const EFFECTS: [(&str, &str); 3] = [("allow", "Allow"), ("ask", "Ask First"), ("deny", "Don't Allow")];
-
-/// What the engine does for `action` until it's set: work outside the project asks first.
-pub fn engine_default(action: &str) -> &'static str {
-    if action == "external_directory" { "ask" } else { "allow" }
-}
-
 #[cfg(test)]
 mod tests {
     use super::OFFERED;

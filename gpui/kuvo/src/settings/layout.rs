@@ -24,11 +24,18 @@ const fn tab(id: &'static str, title: &'static str, icon: IconName, sections: &'
 /// Advanced, so nothing it says is lost.
 pub(crate) const TABS: &[Tab] = &[
     tab("overview", "Overview", IconName::Computer, &["computer"], "running restart version devices connect macos allows helper"),
-    tab("agents", "Agents", IconName::Bot, &["conversations"], "summarize"),
     tab("projects", "Projects", IconName::Folder, &["worktrees"], "new projects folder"),
     tab("storage", "Storage", IconName::Drive, &["storage"], "disk full free space make room clean up worktrees put away worktree folder older versions downloads"),
     tab("advanced", "Advanced", IconName::Sliders, &[], ""),
 ];
+
+/// The topic with your subagents, a page behind Sessions' row for them.
+pub(crate) const SUBAGENTS: &str = "subagents";
+
+/// The topic that `topic` is a page behind: it has no row of its own in the sidebar, and leads back.
+pub(crate) fn behind(topic: &str) -> Option<&'static str> {
+    (topic == SUBAGENTS).then_some("agents")
+}
 
 /// The tab a computer opens on.
 pub(crate) const FIRST_TAB: &str = "overview";
@@ -41,21 +48,21 @@ pub const SHARED: &[(&str, &str)] = &[
     ("updates", "updates"),
     ("accounts", EVERY_ACCOUNT),
     ("agents", "instructions"),
-    ("agents", "models"),
     ("agents", "new-sessions"),
-    ("agents", "git"),
-    ("agents", "agents"),
+    ("agents", "models"),
+    ("subagents", "agents"),
     ("permissions", "permissions"),
     ("vault", "vault"),
 ];
 
 /// A computer's box sections drawn elsewhere in the app, not in Settings: archived sessions are
 /// the sessions list's filter; skills and servers are in Marketplace (the Agents tab points there).
-/// What the Activity card shows is chosen on the card itself.
+/// What the Activity card shows is chosen on the card itself, and when a conversation is summarized
+/// on its Context line.
 /// The usage switches in older Accounts pages are superseded by Notifications. What computers that
 /// are away keep for themselves is on each one's own Overview. A computer's own Accounts, which its
 /// box still tells older apps, is on `EVERY_ACCOUNT` with every other's.
-pub const ELSEWHERE: &[&str] = &["activity", "archived", "skills", "mcp", "usage", AWAY, OWN_ACCOUNTS];
+pub const ELSEWHERE: &[&str] = &["activity", "conversations", "archived", "skills", "mcp", "usage", AWAY, OWN_ACCOUNTS];
 
 /// The section with one computer's own accounts: what names it (a computer's row, a place kept from
 /// before) opens the Accounts topic.

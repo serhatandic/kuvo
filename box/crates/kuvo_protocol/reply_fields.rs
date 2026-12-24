@@ -97,6 +97,8 @@ fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>
     let form = ["actions", "*", "form"];
     on_row(&form, "style", r#"{"oneOf":[{"literal":"default"},{"literal":"destructive"}]}"#)?;
     on_row(&[&form[..], &["fields", "*"]].concat(), "look", r#""string""#)?;
+    // (The row's action that deletes what the form is about, offered in it.)
+    on_row(&form, "deletes", r#""string""#)?;
     let choice = [&form[..], &["fields", "*", "choices", "*"]].concat();
     for (name, kind) in [("aside", r#""string""#), ("submit", r#""string""#), ("note", r#""string""#), ("can", r#"{"oneOf":[{"literal":true},{"object":{"why":"string"}}]}"#)] {
         on_row(&choice, name, kind)?;

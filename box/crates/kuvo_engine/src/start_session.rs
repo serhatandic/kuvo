@@ -646,8 +646,8 @@ async fn create_as(
     if let Some(title) = title {
         body["title"] = json!(title);
     }
-    if let Some(model) = model {
-        body["model"] = model;
+    if let Some(model) = &model {
+        body["model"] = model.clone();
     }
     // A side chat is made only while its conversation stays here: not while it's being moved
     // (it would be left behind) or deleted (it would be left without it).
@@ -889,6 +889,11 @@ async fn create_as(
         if let Some(tree) = created_tree {
             answer["worktree"] = tree.record;
         }
+    }
+    if person && parent.is_none() && remote.is_none() && group_chat.is_none() && side.is_none()
+        && let Some(model) = &model
+    {
+        crate::models::used(engine, model).await;
     }
     Ok(answer)
 }
@@ -1212,7 +1217,7 @@ impl std::fmt::Display for Made {
 }
 
 /// The model a new conversation starts on here with none named: the configured default, else the
-/// preserved agent, then a signed-in coding agent before the engine's fallback.
+/// one used last, the preserved agent, then a signed-in coding agent before the engine's fallback.
 pub(crate) async fn starting_model(engine: &Engine) -> Option<Value> {
     crate::models::starting_here(engine, None, "").await.flatten()
 }

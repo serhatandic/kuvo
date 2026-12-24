@@ -197,7 +197,7 @@ fn older_deadline_is_pending_and_the_client_reasks(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_slow_refresh_keeps_every_open_page_and_joins_the_read(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
-    for (id, tab) in [("conversations", "agents"), ("storage", "storage")] {
+    for (id, tab) in [("storage", "storage")] {
         stand_in.add_settings_section(
             serde_json::json!({"id":id,"title":id,"icon":"settings","group":"","line":"","keywords":[],"tab":tab}),
             serde_json::json!({"id":id,"title":id,"groups":[{"id":"one","rows":[
@@ -209,7 +209,7 @@ fn a_slow_refresh_keeps_every_open_page_and_joins_the_read(cx: &mut TestAppConte
     stand_in.with_vault(|v| v.topic("slow"));
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = this_computer(&workspace, cx);
-    for tab in ["overview", "agents", "projects", "storage", "advanced", "vault"] {
+    for tab in ["overview", "projects", "storage", "advanced", "vault"] {
         view.update(cx, |view, cx| view.set_place(&format!("box//{tab}"), cx));
         cx.run_until_parked();
         assert!(view.read_with(cx, |view, _| view.section() == tab), "selected {tab}");

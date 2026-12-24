@@ -26,6 +26,28 @@ pub struct NewSessions {
     /// One of [`THINKING`]; none: the model's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
+    /// The model the person last wrote to in a session on this computer, and how hard it thought:
+    /// what a new one starts on where no model is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<Used>,
+}
+
+/// A model as a session names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Used {
+    #[serde(rename = "providerID")]
+    pub provider: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+}
+
+/// The person wrote to `model` in a session here. (Kept only where it's another than the last.)
+pub fn used(home: &Path, model: Used) -> io::Result<()> {
+    if read_for_change(home)?.last.as_ref() == Some(&model) {
+        return Ok(());
+    }
+    change(home, |chosen| chosen.last = Some(model))
 }
 
 /// As kept here (nothing kept, or unreadable: nothing chosen).
@@ -195,20 +217,31 @@ mod tests {
         super::super::files::write_atomic(&file, b"{unreadable").unwrap();
         assert!(change(home.path(), |chosen| chosen.agent = Some("codex-cli".into())).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"{unreadable");
-        write(home.path(), &NewSessions { agent: Some("codex-cli".into()), thinking: Some("high".into()) }).unwrap();
+        write(home.path(), &NewSessions { agent: Some("codex-cli".into()), thinking: Some("high".into()), last: None }).unwrap();
         change(home.path(), |chosen| chosen.thinking = Some("low".into())).unwrap();
-        assert_eq!(read(home.path()), NewSessions { agent: Some("codex-cli".into()), thinking: Some("low".into()) });
+        assert_eq!(read(home.path()), NewSessions { agent: Some("codex-cli".into()), thinking: Some("low".into()), last: None });
     }
 
     #[test]
     fn chosen_is_kept_and_nothing_chosen_takes_the_file_away() {
         let home = tempfile::tempdir().unwrap();
         assert_eq!(read(home.path()), NewSessions::default());
-        let chosen = NewSessions { agent: Some("codex-cli".into()), thinking: Some("high".into()) };
+        let chosen = NewSessions { agent: Some("codex-cli".into()), thinking: Some("high".into()), last: None };
         write(home.path(), &chosen).unwrap();
         assert_eq!(read(home.path()), chosen);
         write(home.path(), &NewSessions::default()).unwrap();
         assert!(!home.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn the_model_used_last_is_kept_beside_what_was_chosen() {
+        let home = tempfile::tempdir().unwrap();
+        change(home.path(), |chosen| chosen.thinking = Some("low".into())).unwrap();
+        for id in ["opus", "opus", "gpt-6"] {
+            used(home.path(), Used { provider: "claude-code".into(), id: id.into(), variant: Some("high".into()) }).unwrap();
+        }
+        let now = read(home.path());
+        assert_eq!((now.thinking.as_deref(), now.last.map(|last| last.id).as_deref()), (Some("low"), Some("gpt-6")));
     }
 
     #[test]

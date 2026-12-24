@@ -1,5 +1,5 @@
 //! MCP server settings, using the existing config, catalog and program routes.
-use super::pages::{computer_title, said};
+use super::pages::{computer_title, unread_from};
 use super::*;
 use kuvo_agents::{redact_credentials, tool_relay::{refers, sign_ins}};
 use crate::integrations::{
@@ -96,11 +96,7 @@ pub async fn read(ctx: &Context) -> Value {
     let known = match facts(ctx).await {
         Ok(f) => f,
         Err(e) => {
-            return unread(
-                "mcp",
-                "MCP Servers",
-                said(e, "This computer's settings couldn't be read.").await,
-            );
+            return unread_from(ctx, "mcp", "MCP Servers", e, "This computer’s settings couldn’t be read.").await;
         }
     };
     let where_ = &known.where_;

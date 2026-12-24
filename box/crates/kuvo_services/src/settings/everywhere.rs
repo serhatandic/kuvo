@@ -1,7 +1,7 @@
 //! What a page says of its choices that count on every computer (`setup_choices`): who changed one, that
 //! it waits for the main computer, and which computers can't use it. And what's a computer's own while it's
 //! away: its rows, kept by the setup, to change from here (the page `away`).
-use kuvo_protocol::settings_pages::{computer, everywhere as words, everywhere::{Instead, Offers}, git, new_sessions::AUTOMATIC, permissions as rules, updates};
+use kuvo_protocol::settings_pages::{computer, everywhere as words, everywhere::{Instead, Offers}, new_sessions::{self, AUTOMATIC}, permissions as rules, updates};
 use kuvo_setup::choices;
 
 use super::pages::computer_title;
@@ -12,19 +12,16 @@ use crate::setup_choices::{self, Said};
 const JUST_NOW: i64 = 3_600_000;
 
 /// The pages whose choices count on every computer.
-pub(super) const SHARED: [Section; 7] = [Section::Models, Section::NewSessions, Section::Git, Section::Agents, Section::Browser, Section::Permissions, Section::Updates];
+pub(super) const SHARED: [Section; 6] = [Section::Models, Section::NewSessions, Section::Agents, Section::Browser, Section::Permissions, Section::Updates];
 
 /// Where the setup keeps a row's value; none for a row that isn't one of its choices.
 fn choice_of(section: Section, row: &str, own: &str) -> Option<String> {
     let key = match (section, row) {
-        (Section::Models, "new-model") => choices::MODEL,
         (Section::Models, "subagent-model") => choices::SUBAGENT_MODEL,
         (Section::Models, "suggestion-model") => choices::SUGGESTION_MODEL,
-        (Section::NewSessions, "agent") => choices::AGENT,
-        (Section::NewSessions, "thinking") => choices::THINKING,
-        (Section::Git, "branch-prefix") => choices::BRANCH_PREFIX,
-        (Section::Git, "commit-instructions") => choices::COMMIT_INSTRUCTIONS,
-        (Section::Git, "pull-request-instructions") => choices::PULL_REQUEST_INSTRUCTIONS,
+        (Section::NewSessions, "new-model") => choices::MODEL,
+        (Section::NewSessions, new_sessions::LEVEL) => choices::THINKING,
+        (Section::NewSessions, new_sessions::PREFIX) => choices::BRANCH_PREFIX,
         (Section::Browser, "search-engine") => choices::SEARCH_ENGINE,
         (Section::Browser, "offers") => choices::OFFERS_TO_SAVE,
         (Section::Browser, "never") => choices::NEVER_OFFERED,
@@ -43,8 +40,8 @@ fn choice_of(section: Section, row: &str, own: &str) -> Option<String> {
 /// What the row showed while the setup had `kept`; none where it can't say.
 fn shown(section: Section, id: &str, kept: &Value) -> Option<Value> {
     match (section, id) {
+        (Section::NewSessions, new_sessions::PREFIX) => Some(json!(new_sessions::prefix(kept))),
         (Section::Models | Section::NewSessions, _) => Some(if kept.is_null() { json!(AUTOMATIC) } else { kept.clone() }),
-        (Section::Git, _) => git::ROWS.iter().find(|row| row.id == id).map(|row| json!(git::value(row, Some(kept).filter(|kept| !kept.is_null())))),
         (Section::Browser, "search-engine") => kept.is_string().then(|| kept.clone()),
         (Section::Browser, "offers") => Some(json!(*kept != false)),
         // (Nobody's: each computer went on with the kind it had.)
@@ -125,7 +122,7 @@ pub(super) async fn dressed(ctx: &Context, section: Section, mut page: Value) ->
     }
     let Some(accepted) = ctx.settings.setup.choices() else {
         // (One computer alone can still have a model it can't use now.)
-        name_and_check(ctx, section, &mut page, &Value::Null).await;
+        name_and_check(ctx, section, &mut page).await;
         return page;
     };
     let home = ctx.settings.home.clone();
@@ -136,7 +133,7 @@ pub(super) async fn dressed(ctx: &Context, section: Section, mut page: Value) ->
         let Some(key) = row["id"].as_str().and_then(|id| choice_of(section, id, &accepted.own)) else { continue };
         say(row, section, &key, &said, &others, now);
     }
-    name_and_check(ctx, section, &mut page, accepted.fields.get(choices::MODEL).unwrap_or(&Value::Null)).await;
+    name_and_check(ctx, section, &mut page).await;
     if section == Section::Computer && !said.before.is_empty() {
         let (home, named) = (ctx.settings.home.clone(), said.before.clone());
         let values = tokio::task::spawn_blocking(move || setup_choices::before_of(&home, &named)).await.unwrap_or_default();
@@ -208,7 +205,7 @@ fn named(key: &str) -> Option<&'static str> {
     Some(match key {
         choices::MODEL => "default model",
         choices::SUBAGENT_MODEL => "model for subagents",
-        choices::SUGGESTION_MODEL => "model for suggestions",
+        choices::SUGGESTION_MODEL => "suggestions",
         choices::AGENT => "agent for new sessions",
         choices::THINKING => "thinking level",
         choices::PERMISSIONS => "permissions",
@@ -280,8 +277,8 @@ fn offers<'a>(runs: &'a Value, title: &'a str) -> Vec<Offers<'a>> {
 }
 
 /// Names a model this computer doesn't offer as another does, and says which computers can't use what's
-/// chosen, and what happens there. `model`: the setup's default one.
-async fn name_and_check(ctx: &Context, section: Section, page: &mut Value, model: &Value) {
+/// chosen, and what happens there.
+async fn name_and_check(ctx: &Context, section: Section, page: &mut Value) {
     if !matches!(section, Section::Models | Section::NewSessions) {
         return;
     }
@@ -292,7 +289,7 @@ async fn name_and_check(ctx: &Context, section: Section, page: &mut Value, model
     for row in kuvo_protocol::settings_pages::rows_mut(page) {
         let Some(value) = row["value"].as_str().filter(|value| *value != AUTOMATIC).map(str::to_owned) else { continue };
         let cant = match row["id"].as_str() {
-            Some("new-model") => words::cant_use_model(&value, &computers, Instead::PicksModel),
+            Some("new-model") => words::cant_use_model(&value, &computers, Instead::LastUsed),
             Some("subagent-model") => words::cant_use_model(&value, &computers, Instead::SubagentsUseTheirs),
             // (Why not here is the row's own notice, with the way out.)
             Some("suggestion-model") => {
@@ -300,9 +297,6 @@ async fn name_and_check(ctx: &Context, section: Section, page: &mut Value, model
                 let computers: Vec<_> = computers.iter().filter(|each| !(told && each.here)).copied().collect();
                 words::cant_use_model(&value, &computers, Instead::NothingSuggested)
             }
-            Some("title-model") => words::cant_use_model(&value, &computers, Instead::TitlesUseTheirs),
-            // (Where a model is chosen, sessions start on that one's agent.)
-            Some("agent") if model.is_null() => words::cant_use_agent(&value, &computers),
             _ => None,
         };
         if let Some(line) = cant {
@@ -424,8 +418,8 @@ mod tests {
 
     #[test]
     fn what_a_row_showed_is_read_from_what_the_setup_had() {
-        assert_eq!(shown(Section::Models, "new-model", &Value::Null), Some(json!("automatic")));
-        assert_eq!(shown(Section::Git, "branch-prefix", &Value::Null), Some(json!("kuvo/")));
+        assert_eq!(shown(Section::NewSessions, "new-model", &Value::Null), Some(json!("automatic")));
+        assert_eq!(shown(Section::NewSessions, "branch-prefix", &Value::Null), Some(json!("kuvo/")));
         let kept = json!([{ "action": "shell", "resource": "git push *", "effect": "ask" }]);
         assert_eq!(shown(Section::Permissions, &rules::rule_id("shell", "git push *"), &kept), Some(json!("ask")));
         assert_eq!(shown(Section::Permissions, &rules::rule_id("shell", "npm test *"), &kept), None, "there was none");

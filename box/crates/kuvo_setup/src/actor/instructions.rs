@@ -47,8 +47,8 @@ fn checked(text: &str) -> Result<String, &'static str> {
 }
 
 /// The settings page: the one field, its revision the text it shows.
-pub fn page(text: &str, setup_wide: bool) -> Value {
-    let mut page = kuvo_protocol::settings_pages::instructions::page(text, setup_wide);
+pub fn page(text: &str) -> Value {
+    let mut page = kuvo_protocol::settings_pages::instructions::page(text);
     page["groups"][0]["rows"][0]["revision"] = json!(revision(text));
     page
 }
@@ -69,8 +69,15 @@ impl SetupHandle {
 
     /// The Instructions settings page.
     pub fn instructions_page(&self) -> Value {
-        let computers = self.views.borrow().setup["computers"].as_array().map_or(0, Vec::len);
-        page(&self.instructions(), computers > 1)
+        page(&self.instructions())
+    }
+
+    /// Adds `more` at their end, for all the setup's computers.
+    pub async fn add_to_instructions(&self, more: &str) -> Result<(), kuvo_server::Refusal> {
+        let now = your_instructions::read_for_change(self.files.root())
+            .map_err(|error| kuvo_server::Refusal::new(http::StatusCode::SERVICE_UNAVAILABLE, format!("The saved instructions couldn't be read: {error}")))?;
+        let text = if now.is_empty() { more.to_owned() } else { format!("{now}\n\n{more}") };
+        self.change_instructions(&text, &revision(&now)).await.map(|_| ())
     }
 
     /// Changes them for all the setup's computers (this one's alone outside a setup), from the
@@ -148,7 +155,7 @@ mod tests {
 
     #[test]
     fn the_page_shows_the_text_and_a_revision_that_follows_it() {
-        let page = page("Use pnpm.", true);
+        let page = page("Use pnpm.");
         let row = &page["groups"][0]["rows"][0];
         assert_eq!(row["value"], "Use pnpm.");
         assert_eq!(row["revision"], revision("Use pnpm."));

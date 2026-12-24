@@ -43,7 +43,12 @@ impl SettingsView {
             // The open one under the theme's own selected wash (not a raised card, #723).
             div().debug_selector(move || selector).pb(space::S0_5).child(row.selected(open)).into_any_element()
         };
+        let behind = open.as_deref().and_then(super::layout::behind).map(str::to_owned);
+        let open = behind.or(open);
         for entry in self.entries(Side::Yours) {
+            if super::layout::behind(&entry.id).is_some() {
+                continue;
+            }
             let selector = format!("setting-{}", entry.id);
             let place = yours_key(&entry.id);
             let open = open.as_deref() == Some(entry.id.as_str());
@@ -192,13 +197,35 @@ impl SettingsView {
                     let control = busy.map_or_else(|| Control::Steps(vec![step]), Control::Busy);
                     div().flex_none().child(self.control(&key, control, cx))
                 });
-                div().pt(space::S8).flex().items_center().justify_between().gap(space::S4)
+                // (A page behind another's row: the way back over its title.)
+                let back = super::layout::behind(self.section()).filter(|_| self.side() == Side::Yours && !self.is_searching());
+                let back = back.and_then(|topic| super::rows::YOURS.iter().find(|listed| listed.id == topic)).map(|listed| {
+                    let place = yours_key(listed.id);
+                    div().pt(space::S6).pb(space::S2).flex().child(
+                        Button::new("settings-back", listed.title).ghost().icon(IconName::ChevronLeft).size(ButtonSize::Small).hanging().on_click(cx.listener(move |_, _, _, cx| cx.emit(Pick { place: place.clone(), record: true }))),
+                    )
+                });
+                let head = div().when(back.is_none(), |d| d.pt(space::S8)).flex().items_center().justify_between().gap(space::S4)
                     .child(div().debug_selector(|| "settings-title".into()).min_w_0().text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
-                    .children(action)
-                    .into_any_element()
+                    .children(action);
+                div().children(back).child(head).into_any_element()
             }
             // Every group's heading (a group never draws without one: `mod.rs`).
-            Item::Group { label, words } => ListHeader::new(("settings-group", ix), label).selector(format!("settings-group-{ix}")).meta(words).into_any_element(),
+            Item::Group { label, words } => {
+                // (What's typed in the field under it and isn't saved yet.)
+                let typed = match self.items.get(ix + 1) {
+                    Some(Item::Row { row, .. }) if self.can_save(row, cx) => Some((row.key.clone(), matches!(row.control, Control::Field { busy: Some(_), .. }))),
+                    _ => None,
+                };
+                let save = typed.map(|(key, busy)| {
+                    Button::new(SharedString::from(format!("{key}-save")), "Save").size(ButtonSize::Row).outlined().disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.save_field(&key, false, cx)))
+                });
+                let head = ListHeader::new(("settings-group", ix), label).selector(format!("settings-group-{ix}")).meta(words);
+                match save {
+                    Some(save) => head.end_slot(save),
+                    None => head,
+                }.into_any_element()
+            }
             Item::Row { row, first, last } => {
                 // (With no heading over it, the room one would have.)
                 let apart = first && row.apart;
@@ -640,8 +667,9 @@ impl SettingsView {
 
     /// A row on the page itself: a group's one multi-line field, full width.
     fn bare_row(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
-        let Row { key, why, control, .. } = row;
+        let Row { key, why, control, notice, .. } = row;
         let selector = key.clone();
+        let notice = notice.map(|(words, _)| div().pt(space::S2).child(kuvo_ui::Notice::inline(format!("{key}-notice"), kuvo_ui::Tone::Warning, words)));
         let why = why.map(|why| Empty::new(SharedString::from(format!("{key}-why")), why).reason());
         let field = self.field(&key).cloned();
         let body: AnyElement = match (field, &control) {
@@ -658,7 +686,7 @@ impl SettingsView {
             }
             _ => self.control(&key, control, cx),
         };
-        div().id(SharedString::from(key)).debug_selector(move || selector).w_full().child(body).children(why).into_any_element()
+        div().id(SharedString::from(key)).debug_selector(move || selector).w_full().child(body).children(notice).children(why).into_any_element()
     }
 
     /// A flow the box leads for a row, under it: a spinner and the box's words while it waits, a
@@ -1449,9 +1477,10 @@ impl Render for SettingsView {
                 }))
             })
             .child(div().size_full().flex().flex_col().children(problem).children(head).child(div().flex_1().min_h_0().child(page)).children(picks_foot))
-            .children(confirm)
             .children(sign_in)
             .children(form)
+            // (Over the form it's asked from.)
+            .children(confirm)
             .children(vault_sheet)
             .children(folder_picker)
             .children(why_skipped)

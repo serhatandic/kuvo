@@ -1742,7 +1742,7 @@ What a client must know that the routes don't say.
   client keeps no index of them. An `open` row with `integration` opens that integration's sheet in
   Integrations (the same on every computer); a row's `logo` is a picture route of the same box,
   drawn before its title.
-- **Choices for every computer.** With `settings.away`, the sections `models`, `new-sessions`, `git`,
+- **Choices for every computer.** With `settings.away`, the sections `models`, `new-sessions`,
   `agents`, `browser` and `permissions` are the same on every computer of a setup. Draw them once, from the
   box the window is on, and send changes there. It writes them into its own settings and sends them on;
   while the main computer is away they count here and wait. A row's `said: {words, undo?, wordsChangeAt?}`

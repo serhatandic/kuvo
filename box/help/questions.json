@@ -415,9 +415,8 @@
     "question": "Where can I turn off Use the Work Queue for agents?",
     "path": [
       "Sidebar",
-      "Settings",
-      "Agents",
-      "Use the Work Queue"
+      "Work Queue",
+      "Agents Use the Work Queue"
     ],
     "platforms": [
       "mac",
@@ -473,8 +472,8 @@
     "path": [
       "Sidebar",
       "Settings",
-      "Agents",
-      "Branch prefix"
+      "Sessions",
+      "Branch names start with"
     ],
     "platforms": [
       "mac",
@@ -487,8 +486,7 @@
     "path": [
       "Sidebar",
       "Settings",
-      "Agents",
-      "Commit instructions"
+      "Sessions"
     ],
     "platforms": [
       "mac",
@@ -501,52 +499,7 @@
     "path": [
       "Sidebar",
       "Settings",
-      "Agents",
-      "Pull request instructions"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
-    "question": "Where do I control when bots' conversations summarize?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "{computer}",
-      "Agents",
-      "Bots' conversations"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
-    "question": "Where do I control when sessions and chats summarize?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "{computer}",
-      "Agents",
-      "Sessions and chats"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
-    "question": "Where do I change which agent new sessions start with?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "Agents",
-      "Agent"
+      "Sessions"
     ],
     "platforms": [
       "mac",
@@ -559,7 +512,7 @@
     "path": [
       "Sidebar",
       "Settings",
-      "Agents",
+      "Sessions",
       "Thinking"
     ],
     "platforms": [
@@ -573,8 +526,8 @@
     "path": [
       "Sidebar",
       "Settings",
-      "Agents",
-      "Default model"
+      "Sessions",
+      "Model"
     ],
     "platforms": [
       "mac",
@@ -596,12 +549,13 @@
     ]
   },
   {
-    "question": "Where can I add a new agent?",
+    "question": "Where can I add a new subagent?",
     "path": [
       "Sidebar",
       "Settings",
-      "Agents",
-      "New Agent…"
+      "Sessions",
+      "Your subagents",
+      "New Subagent…"
     ],
     "platforms": [
       "mac",

@@ -341,6 +341,9 @@ async fn compose(
         metadata,
     };
     prompt.mark_person(person);
+    if person {
+        crate::models::used_in(engine, session).await;
+    }
     Ok(Send {
         form,
         prompt,

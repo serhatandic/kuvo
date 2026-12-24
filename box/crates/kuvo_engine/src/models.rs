@@ -1022,8 +1022,8 @@ async fn offer(
         wanted = header.get("model").cloned().and_then(|model| serde_json::from_value::<ModelRef>(model).ok())
             .filter(|model| model.provider != "auto" && !model.id.is_empty());
     }
-    // A new conversation with no model named starts on this computer's choices for new sessions:
-    // its default model, else its preserved agent, then how hard its model thinks.
+    // A new conversation with no model named starts on the model chosen for new sessions, else the
+    // one used last here, else the agent chosen before there was that, then how hard it thinks.
     let chosen = wanted.is_none().then(|| kuvo_store::new_sessions::read(&engine.home));
     let configured = if wanted.is_none() {
         configured_default(engine).await
@@ -1031,12 +1031,16 @@ async fn offer(
         None
     };
     let configured = configured.and_then(|model| usable_here(model, catalog.as_deref(), agents.as_ref()));
-    let wanted = wanted.or(configured).or_else(|| preferred_agent(agents.as_ref()?, chosen.as_ref()?));
+    let last = wanted.is_none() && configured.is_none();
+    let last = chosen.as_ref().filter(|_| last).and_then(last_used).and_then(|model| usable_here(model, catalog.as_deref(), agents.as_ref()));
+    // (The one used last thinks as it did.)
+    let thinking = chosen.as_ref().filter(|_| last.is_none()).and_then(|chosen| chosen.thinking.as_deref());
+    let wanted = wanted.or(configured).or(last).or_else(|| preferred_agent(agents.as_ref()?, chosen.as_ref()?));
     let starting = settle_starting(
         catalog.as_deref(),
         agents.as_ref(),
         wanted,
-        chosen.as_ref().and_then(|chosen| chosen.thinking.as_deref()),
+        thinking,
         lease.is_some(),
     );
     let defaults = query("for").as_deref() == Some("defaults");
@@ -1170,6 +1174,37 @@ fn usable_here(model: ModelRef, catalog: Option<&Catalog>, agents: Option<&crate
     }
 }
 
+fn last_used(chosen: &kuvo_store::new_sessions::NewSessions) -> Option<ModelRef> {
+    let last = chosen.last.clone()?;
+    Some(ModelRef { provider: last.provider, id: last.id, variant: last.variant })
+}
+
+/// The person started a session here on `model`, or wrote to one on it: the next starts on it too,
+/// where no model is chosen for new sessions.
+pub(crate) async fn used(engine: &Engine, model: &Value) {
+    let Ok(model) = serde_json::from_value::<ModelRef>(model.clone()) else { return };
+    if model.provider == "auto" || model.provider.is_empty() || model.id.is_empty() {
+        return;
+    }
+    let home = engine.home.clone();
+    let used = kuvo_store::new_sessions::Used { provider: model.provider, id: model.id, variant: model.variant };
+    match tokio::task::spawn_blocking(move || kuvo_store::new_sessions::used(&home, used)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("Kuvo couldn't keep which model was used last: {error}"),
+        Err(error) => eprintln!("Kuvo couldn't keep which model was used last: {error}"),
+    }
+}
+
+/// The same, of the session `id`: not a bot's, whose model is its own.
+pub(crate) async fn used_in(engine: &Engine, id: &str) {
+    if let Ok(Some((_, header))) = engine.agent_session(id).await {
+        let session = Value::Object(header);
+        if !kuvo_store::bot_note::is_bot(&session) {
+            used(engine, &session["model"]).await;
+        }
+    }
+}
+
 /// A saved agent wins, where it runs here. Otherwise prefer a signed-in coding agent to a
 /// provider default. The OpenCode adapter is ready just by being installed.
 fn preferred_agent(agents: &crate::AgentCatalog, chosen: &kuvo_store::new_sessions::NewSessions) -> Option<ModelRef> {
@@ -1284,7 +1319,13 @@ pub(crate) async fn starting_here_with(
     };
     let (catalog, agents, configured) = tokio::join!(read_engine, read_agents, configured_default(engine));
     let configured = configured.and_then(|model| usable_here(model, catalog.as_deref(), agents.as_ref()));
-    let wanted = configured.or_else(|| preferred_agent(agents.as_ref()?, &chosen));
+    // (Not for the welcome bot: made as the box starts, before the person used any.)
+    let last = last_used(&chosen)
+        .filter(|_| configured.is_none() && matches!(purpose, StartFor::Conversation))
+        .and_then(|model| usable_here(model, catalog.as_deref(), agents.as_ref()));
+    // (It thinks as it did.)
+    let thinking = chosen.thinking.as_deref().filter(|_| last.is_none());
+    let wanted = configured.or(last).or_else(|| preferred_agent(agents.as_ref()?, &chosen));
     // Chief can exist before sign-in. A transient engine default must not
     // become a permanent bot preference while accounts are still arriving.
     // The first actual turn can still take the ordinary conversation fallback.
@@ -1297,7 +1338,7 @@ pub(crate) async fn starting_here_with(
         catalog.as_deref(),
         agents.as_ref(),
         wanted,
-        chosen.thinking.as_deref(),
+        thinking,
         lease.is_some(),
     )?;
     match starting {

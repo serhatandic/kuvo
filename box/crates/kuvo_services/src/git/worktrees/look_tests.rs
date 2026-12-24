@@ -16,7 +16,7 @@ fn routes(here: &Here) -> Dispatcher {
         worktrees: Some(here.owner.clone()),
     };
     crate::files::register_files(&mut registry, &places);
-    super::super::routes::register(&mut registry, here.home.path().to_owned(), false, here.owner.engine.folders());
+    super::super::routes::register(&mut registry, here.home.path().to_owned(), here.owner.engine.folders());
     registry.build(LineTiming::default())
 }
 

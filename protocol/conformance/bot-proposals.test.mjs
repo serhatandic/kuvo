@@ -518,8 +518,8 @@ test("a suggested bot is one line, once a week at most, and never again once the
   const suggest = (over = {}) => d.agent(propose({ suggest: "You’ve asked this three Mondays in a row.", ...over }));
   const press = (id, answer) => d.call("POST", `${ASKS}/${id}`, { answer }, app, 30000);
   const switched = async on => {
-    const row = (await d.call("GET", "kuvo/settings/conversations", undefined, app)).json.groups.flatMap(group => group.rows).find(row => row.id === "suggest-bots");
-    const saved = await d.call("PATCH", "kuvo/settings/conversations", { row: row.id, was: row.revision, value: on }, app);
+    const row = (await d.call("GET", "kuvo/settings/models", undefined, app)).json.groups.flatMap(group => group.rows).find(row => row.id === "suggest-bots");
+    const saved = await d.call("PATCH", "kuvo/settings/models", { row: row.id, was: row.revision, value: on }, app);
     assert.equal(saved.status, 200, saved.text);
     return row.value;
   };
@@ -573,7 +573,7 @@ test("switching off suggestions withdraws an open offer and refuses an old Show 
   const d = await desk(t);
   await d.agent(propose({ suggest: "Three Mondays in a row." }));
   const [line] = await d.step();
-  const route = "kuvo/settings/conversations";
+  const route = "kuvo/settings/models";
   const row = (await d.call("GET", route, undefined, app)).json.groups.flatMap(group => group.rows).find(row => row.id === "suggest-bots");
   assert.equal((await d.call("PATCH", route, { row: row.id, was: row.revision, value: false }, app)).status, 200);
   assert.deepEqual(await d.undos(), []);

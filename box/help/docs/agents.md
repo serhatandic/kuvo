@@ -22,7 +22,7 @@ Each computer has its own sign-ins, all on this one page. With several computers
 
 ## Pick a model
 
-Every session picks its agent and model in the message field's model menu (⇧⌘M). To set what new sessions start with, open **Settings › Agents**: it counts on all your computers.
+Every session picks its agent and model in the message field's model menu (⇧⌘M). To set what new sessions start with, open **Settings › Sessions**: it counts on all your computers.
 
 <!-- picture: the rail's usage circles with one card open -->
 

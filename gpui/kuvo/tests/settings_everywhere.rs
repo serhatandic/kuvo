@@ -63,7 +63,7 @@ fn changes(stand_in: &StandIn, section: &str) -> Vec<(Value, Value)> {
     stand_in.seen_at("PATCH", &format!("kuvo/settings/{section}")).into_iter().filter_map(|seen| seen.body).map(|body| (body["row"].clone(), body["value"].clone())).collect()
 }
 
-/// What counts on every computer is on General, Agents and Permissions, and on no computer's own
+/// What counts on every computer is on General, Sessions and Permissions, and on no computer's own
 /// tabs. After another computer's settings, a topic is still read from, and changed on, this
 /// window's own computer.
 #[gpui::test]

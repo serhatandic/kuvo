@@ -336,6 +336,9 @@ pub struct Form {
     /// `destructive`: it takes something away for good, so it's asked as a confirmation is.
     #[serde(default)]
     pub style: Option<String>,
+    /// The action of its row that takes away what the form changes: offered at its foot.
+    #[serde(default)]
+    pub deletes: Option<String>,
     /// Sent, its sheet closes: its row says how it goes (something that takes its time).
     #[serde(default)]
     pub behind: bool,

@@ -1,9 +1,10 @@
 //! The computer describes its accounts, model defaults, and usage notice settings.
-use kuvo_protocol::settings_pages::accounts;
+use kuvo_protocol::settings_pages::{accounts, models};
 
-use super::pages::{computer_title, in_words, said};
+use super::pages::{computer_title, in_words, said, unread_from};
 use super::*;
-use kuvo_agents::suggestions::{self, Standing};
+use kuvo_agents::suggestions::Standing;
+use kuvo_setup::auto_archive;
 
 fn card(id: &str, title: &str, rows: Vec<Value>) -> Value {
     let mut result = group(id, rows);
@@ -53,40 +54,6 @@ pub async fn accounts(ctx: &Context) -> Value {
     stamped(accounts::page(&catalog, super::pages::from_here(ctx)))
 }
 
-/// Only where this computer makes them.
-const SUGGESTIONS: &str = "suggestion-model";
-
-const MODELS: &[(&str, &[&str], &str, &str, &str)] = &[
-    (
-        "new-model",
-        &["model"],
-        "Default model",
-        "",
-        "The engine’s choice",
-    ),
-    (
-        "title-model",
-        &["agents", "title", "model"],
-        "Model for session titles",
-        "A small, fast model is enough for titles.",
-        "The session’s model",
-    ),
-    (
-        "subagent-model",
-        &["subagent_model"],
-        "Subagents use",
-        "For the parts of a task an agent hands off.",
-        "Same as the conversation",
-    ),
-    (
-        SUGGESTIONS,
-        &[suggestions::SETTING],
-        "Suggest what to write next",
-        "Recent messages go to the model you pick. Each suggestion uses a little of its plan.",
-        "Off",
-    ),
-];
-
 /// Why nothing is suggested although a model is picked, and the way out where there's one. The
 /// model stays picked: another is never taken in its place.
 fn suggestions_stopped(standing: &Standing, computer: &str, when: impl Fn(u64) -> String) -> Option<(String, Option<Value>)> {
@@ -118,54 +85,6 @@ fn suggestions_stopped(standing: &Standing, computer: &str, when: impl Fn(u64) -
     }
 }
 
-fn at_path<'a>(config: &'a Value, path: &[&str]) -> &'a Value {
-    path.iter().fold(config, |value, key| &value[*key])
-}
-
-/// A model setting's value: its model id as text, "automatic" when absent, or the raw setting
-/// when the settings file holds something other than text.
-fn setting_value(raw: &Value) -> String {
-    if raw.is_null() {
-        "automatic".into()
-    } else if let Some(text) = raw.as_str() {
-        text.to_owned()
-    } else {
-        raw.to_string()
-    }
-}
-
-fn model_rows(config: &Value, offered: Option<&Value>, thinking: Option<String>) -> Vec<Value> {
-    let choices = offered.map(kuvo_protocol::settings_pages::model_choices).unwrap_or_default();
-    let known = offered.is_some_and(|answer| answer["known"]["engine"] == true || answer["known"]["agents"] == true);
-    MODELS.iter().map(|(id,path,title,line,none)| {
-        let raw = at_path(config,path);
-        let current = setting_value(raw);
-        let from_file = !raw.is_null() && !raw.is_string();
-        let mut choices = choices.clone();
-        choices.insert(0,json!({"id":"automatic","title":none}));
-        if !from_file && !choices.iter().any(|choice| choice["id"].as_str() == Some(current.as_str())) {
-            choices.push(json!({"id":current,"title":current}));
-        }
-        let can = if !known { json!({"why":"The models offered couldn’t be read."}) } else if from_file { json!({"why":"This model is set in the settings file."}) } else { json!(true) };
-        let mut words = if from_file {
-            "Set in the settings file".to_owned()
-        } else {
-            choices.iter().find(|choice| choice["id"].as_str() == Some(current.as_str())).and_then(|choice| choice["title"].as_str()).unwrap_or(&current).to_owned()
-        };
-        if *id == "new-model" && !from_file && current != "automatic" {
-            if let Some(level) = thinking.as_deref() {
-                words.push_str(" · ");
-                words.push_str(level);
-            }
-        }
-        let mut row = json!({"id":id,"title":title,"kind":"choice","value":current,"choices":choices,"can":can,"words":words});
-        if !line.is_empty() {
-            row["line"] = json!(line);
-        }
-        row
-    }).collect()
-}
-
 pub async fn models(ctx: &Context) -> Value {
     let (config, offered) = tokio::join!(
         ctx.ask(Method::GET, "kuvo/config", None),
@@ -173,54 +92,62 @@ pub async fn models(ctx: &Context) -> Value {
     );
     let config = match config {
         Ok(config) => config,
-        Err(e) => return unread("models", "Models", said(e, "Model defaults couldn’t be read.").await),
+        Err(e) => return unread_from(ctx, "models", "While You Work", e, "This computer’s settings couldn’t be read.").await,
     };
-    let thinking = kuvo_store::new_sessions::read(&ctx.settings.home).thinking.map(|level| kuvo_protocol::settings_pages::new_sessions::thinking_title(&level).to_owned());
-    let mut rows = model_rows(&config, offered.as_ref().ok(), thinking);
-    match &ctx.settings.suggestions {
-        Some(suggestions) => {
-            let (standing, computer) = tokio::join!(suggestions.standing(), computer_title(ctx));
-            let now = kuvo_store::now_ms_u64();
-            let when = |at| kuvo_engine::moment_words(&ctx.settings.home, at, now);
-            if let Some((words, action)) = suggestions_stopped(&standing, &in_words(&computer), when)
-                && let Some(row) = rows.iter_mut().find(|row| row["id"] == SUGGESTIONS)
-            {
-                row["notice"] = json!({"words":words,"tone":"warning"});
-                if let Some(action) = action {
-                    row["actions"] = json!([action]);
-                }
+    let usage = &ctx.settings.usage;
+    let mut page = models::page(&models::Facts {
+        config: &config,
+        offered: offered.as_ref().ok(),
+        suggests: ctx.settings.suggestions.is_some(),
+        bots: usage.bot_suggestions().map(|kept| !kept.off),
+        archive: usage.auto_archive_kept().map(|(days, merged)| models::Archive { days, merged }),
+        subagents: kuvo_protocol::settings_pages::agents::listed(&config),
+    });
+    if let Some(suggestions) = &ctx.settings.suggestions {
+        let (standing, computer) = tokio::join!(suggestions.standing(), computer_title(ctx));
+        let now = kuvo_store::now_ms_u64();
+        let when = |at| kuvo_engine::moment_words(&ctx.settings.home, at, now);
+        if let Some((words, action)) = suggestions_stopped(&standing, &in_words(&computer), when)
+            && let Some(row) = kuvo_protocol::settings_pages::rows_mut(&mut page).find(|row| row["id"] == models::SUGGESTIONS.id)
+        {
+            row["notice"] = json!({"words":words,"tone":"warning"});
+            if let Some(action) = action {
+                row["actions"] = json!([action]);
             }
         }
-        None => rows.retain(|row| row["id"] != SUGGESTIONS),
     }
-    let mut groups = Vec::new();
-    groups.push(card("defaults", "Defaults", rows));
-    page("models", "Models", groups)
+    stamped(page)
 }
 
+/// Changes one of the models chosen (`models::setting`), on whichever page its row is.
 pub async fn change_model(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
-    let (_, path, _, _, _) = MODELS
-        .iter()
-        .find(|(id, _, _, _, _)| at["id"] == *id)
-        .ok_or_else(no_action)?;
+    let setting = at["id"].as_str().and_then(models::setting).ok_or_else(no_action)?;
     let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
-    let actual = at_path(&config, path);
-    if setting_value(actual) != at["value"].as_str().unwrap_or_default() {
-        return Err(stale(models(ctx).await));
+    let actual = &config[setting.key];
+    if models::value(actual) != at["value"].as_str().unwrap_or_default() {
+        let page = if setting.id == models::NEW.id { new_sessions::read(ctx).await } else { self::models(ctx).await };
+        return Err(stale(page));
     }
-    let value = if value == "automatic" {
-        Value::Null
-    } else {
-        value.clone()
-    };
-    ctx.ask(
-        Method::PATCH,
-        "kuvo/config",
-        Some(json!({"changes":[{"path":path,"value":value,"was":actual}]})),
-    )
-    .await?;
-    if at["id"] == SUGGESTIONS && let Some(suggestions) = &ctx.settings.suggestions {
+    let value = if value == models::AUTOMATIC { Value::Null } else { value.clone() };
+    ctx.ask(Method::PATCH, "kuvo/config", Some(json!({"changes":[{"path":[setting.key],"value":value,"was":actual}]}))).await?;
+    if setting.id == models::SUGGESTIONS.id && let Some(suggestions) = &ctx.settings.suggestions {
         suggestions.setting_changed();
+    }
+    Ok(())
+}
+
+/// When sessions nobody used are archived, for every computer: both its parts, each kept by itself.
+pub async fn change_archive(ctx: &Context, value: &Value) -> Result<(), Refusal> {
+    let picked = value.as_str().and_then(models::Archive::picked).ok_or_else(|| bad("That isn't one of its choices."))?;
+    let answer = ctx.ask(Method::GET, USAGE, None).await?;
+    let data = answer.get("data").unwrap_or(&answer);
+    for (part, value) in [(auto_archive::DAYS, json!(picked.days)), (auto_archive::MERGED, json!(picked.merged))] {
+        if data["settings"][part] != value {
+            let kept = keep_usage(ctx, part, value, &data["versions"][part]).await?;
+            if kept["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|each| each == part)) {
+                return Err(stale(self::models(ctx).await));
+            }
+        }
     }
     Ok(())
 }
@@ -493,12 +420,6 @@ pub async fn act_account(
 }
 
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
-pub(super) const MODEL_MARKS: &[Marked] = &[
-    does("new-model", None),
-    does("title-model", None),
-    does("subagent-model", None),
-];
-
 pub(super) const USAGE_MARKS: &[Marked] = &[
     does("underTenPercent", None),
     asks("cap-default-*", None),
@@ -511,31 +432,8 @@ mod tests {
     use accounts::account_row;
 
     #[test]
-    fn a_non_text_model_setting_does_not_read_as_the_default() {
-        let offered = json!({"known":{"engine":true},"models":[],"providers":[]});
-        let config = json!({"subagent_model":{"providerID":"openai","id":"second"}});
-        let rows = model_rows(&config, Some(&offered), None);
-        let row = rows.iter().find(|row| row["id"] == "subagent-model").unwrap();
-        assert_eq!(row["words"], "Set in the settings file");
-        assert_eq!(row["can"], json!({"why":"This model is set in the settings file."}));
-        assert_ne!(row["value"], "automatic");
-        let row = model_rows(&config, None, None).into_iter().find(|row| row["id"] == "subagent-model").unwrap();
-        assert_eq!(row["words"], "Set in the settings file");
-        assert_eq!(row["can"], json!({"why":"The models offered couldn’t be read."}));
-        let rows = model_rows(&json!({}), Some(&offered), None);
-        let row = rows.iter().find(|row| row["id"] == "subagent-model").unwrap();
-        assert_eq!((row["value"].as_str(), row["words"].as_str()), (Some("automatic"), Some("Same as the conversation")));
-    }
-
-    #[test]
-    fn the_suggestions_row_is_off_until_a_model_is_picked_and_says_why_it_stopped() {
+    fn the_suggestions_row_says_why_nothing_is_suggested() {
         use kuvo_agents::suggestions::Held;
-        let offered = json!({"known":{"engine":true},"models":[{"providerID":"codex-cli","id":"astra","name":"GPT-6 Astra"}],"providers":[]});
-        let rows = model_rows(&json!({}), Some(&offered), None);
-        assert_eq!(rows.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), ["new-model", "title-model", "subagent-model", "suggestion-model"]);
-        assert_eq!((rows[3]["words"].as_str(), rows[3]["choices"][0]["title"].as_str()), (Some("Off"), Some("Off")));
-        let rows = model_rows(&json!({"suggestion_model":"codex-cli/astra"}), Some(&offered), None);
-        assert_eq!(rows[3]["words"], "GPT-6 Astra");
         let said = |standing: Standing| suggestions_stopped(&standing, "this Mac", |_| "Thursday at 09:00".into());
         assert!(said(Standing::Off).is_none() && said(Standing::Ready).is_none());
         let (words, action) = said(Standing::SignedOut { provider: "codex-cli".into(), name: "Codex".into() }).unwrap();

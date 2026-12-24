@@ -1566,26 +1566,30 @@ fn privacy_shares_anonymous_usage_through_the_windows_computer(cx: &mut TestAppC
     assert_eq!(stand_in.seen_at("PUT", "kuvo/analytics").last().and_then(|seen| seen.body.clone()), Some(json!({ "enabled": true })));
 }
 
-/// Use the Work Queue (Agents) is the window's computer's switch for all your computers
-/// (`useWorkQueue` in `kuvo/work-queue/preferences`): read as the page opens, turned off and on
-/// again through it.
+/// Whether agents use the Work Queue is in the queue's own ⋯ menu, for all your computers
+/// (`useWorkQueue` in `kuvo/work-queue/preferences`), and a search in Settings says so.
 #[gpui::test]
-fn use_the_work_queue_is_read_and_set_through_the_windows_computer(cx: &mut TestAppContext) {
+fn agents_use_the_work_queue_from_its_menu(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
-    click(cx, "rail-settings");
-    click(cx, "setting-agents");
-    assert!(!stand_in.seen_at("GET", "kuvo/work-queue/preferences").is_empty(), "read as the page opens");
-    assert!(shown(cx, "row-use-work-queue"), "its row");
+    click(cx, "rail-queue");
     let told = |stand_in: &StandIn| stand_in.seen_at("PATCH", "kuvo/work-queue/preferences").into_iter().filter_map(|seen| seen.body).filter(|body| body.get("useWorkQueue").is_some()).collect::<Vec<_>>();
-    click(cx, "row-use-work-queue-switch");
+    click(cx, "queue-more");
+    click(cx, "menu-item-Agents Use the Work Queue");
     assert_eq!(told(&stand_in), vec![json!({ "useWorkQueue": false })]);
     assert!(!stand_in.uses_work_queue());
-    // Off as the box answers: the next click turns it on again.
-    click(cx, "row-use-work-queue-switch");
+    click(cx, "queue-more");
+    click(cx, "menu-item-Agents Use the Work Queue");
     assert_eq!(told(&stand_in).last(), Some(&json!({ "useWorkQueue": true })));
     assert!(stand_in.uses_work_queue());
+    click(cx, "rail-settings");
+    click(cx, "setting-agents");
+    assert!(!shown(cx, "row-use-work-queue"));
+    click(cx, "settings-search");
+    cx.simulate_input("work queue");
+    cx.run_until_parked();
+    assert!(shown(cx, "found-use-work-queue"));
 }
 
 /// Its note not shown yet, nothing is sent; the row is its switch, title and line alone, with no

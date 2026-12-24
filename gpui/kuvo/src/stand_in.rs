@@ -3110,7 +3110,14 @@ impl StandIn {
 
     /// A box from before it suggested anything: no such route, and no row in Settings.
     pub fn without_suggestions(&self) {
-        self.state().no_suggestions = true;
+        let mut state = self.state();
+        state.no_suggestions = true;
+        state.settings.no_suggestions = true;
+    }
+
+    /// When sessions are archived can't be read (or can, again).
+    pub fn set_archive_unread(&self, unread: bool) {
+        self.state().settings.archive_unread = unread;
     }
 
     /// Settings says why nothing is suggested, with `sign_in`'s Sign In where that helps.

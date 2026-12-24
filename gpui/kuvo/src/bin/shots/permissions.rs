@@ -32,6 +32,7 @@ const SHOTS: &[Shot] = &[
     shot("before"),
     shot("many"),
     shot("unread"),
+    shot("start-unread"),
     shot("reading"),
     shot("cant-be-read"),
     ("full-access", SIZE, &[(530., 330.)]),
@@ -78,7 +79,7 @@ fn stands(state: &str) -> (Permissions, &'static str) {
             ]);
         }
         "not-saved" => page.unsaved = Some("The disk is full on this Mac.".into()),
-        "unread" => page.unread = Some("Couldn't read settings at /Users/sam/.kuvo-code/box/kuvo-settings-v1.json: invalid type: map, expected a sequence".into()),
+        "start-unread" => page.start_unread = true,
         _ => {}
     }
     (page, if state == "changed-elsewhere" { "acceptEdits" } else { "askFirst" })
@@ -91,6 +92,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
             let (page, start) = stands(state);
             mac.settings(|settings| {
                 settings.permissions = page;
+                settings.damaged = *state == "unread";
                 settings.approval.default = start.into();
             });
             mac.set_everywhere(|said| match *state {

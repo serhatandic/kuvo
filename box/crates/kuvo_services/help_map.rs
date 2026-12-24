@@ -298,13 +298,19 @@ impl Navigation {
     fn settings(&self, section: &str, yours: bool) -> Vec<String> {
         let mut path = vec!["Sidebar".into(), self.area("Settings")];
         if yours || self.shared.contains_key(section) {
-            let topic = self.shared.get(section).map_or(section, String::as_str);
-            if let Some(label) = self.topics.get(topic) {
+            // (A topic may have the name of a section that's drawn on another.)
+            let topic = if yours && self.topics.contains_key(section) { section } else { self.shared.get(section).map_or(section, String::as_str) };
+            if topic == "subagents" {
+                // (A page behind Sessions' row for them.)
+                path.extend([self.topics["agents"].clone(), "Your subagents".into()]);
+            } else if let Some(label) = self.topics.get(topic) {
                 path.push(label.clone());
             }
         } else if self.elsewhere.contains(section) {
             return if section == "archived" {
                 vec!["Sidebar".into(), self.area("Sessions")]
+            } else if matches!(section, "activity" | "conversations") {
+                vec!["Conversation".into(), "Activity".into()]
             } else {
                 vec![
                     "Sidebar".into(),

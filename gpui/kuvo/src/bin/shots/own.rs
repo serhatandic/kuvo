@@ -9,6 +9,7 @@ use kuvo::stand_in::{Replies, StandIn};
 use kuvo::yours::{self, Change};
 use kuvo_box::BoxClient;
 use kuvo_box::notices::NoticeKind;
+use kuvo_box::transport::{Request, Transport as _};
 use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
 
@@ -252,7 +253,97 @@ fn add(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> a
     Ok(())
 }
 
+thread_local! {
+    /// The computer the Sessions pictures are of, for what happens to it while its page is open.
+    static MAC: std::cell::RefCell<Option<StandIn>> = const { std::cell::RefCell::new(None) };
+}
+
+const WORDS: &str = "Write short commit messages in the present tense, and say why.\nRun only the tests for what you changed.\nAsk before you add a package.";
+
+/// New words for the instructions, typed; saved too once `then` has happened to the computer.
+fn typed(settings: &mut SettingsView, then: Option<fn(&StandIn)>, cx: &mut gpui::Context<SettingsView>) {
+    if let Some(field) = settings.field("row-instructions").cloned() {
+        field.update(cx, |field, cx| field.set_text(&format!("{WORDS}\nNever push."), cx));
+    }
+    let Some(then) = then else { return cx.notify() };
+    let mac = MAC.with(|mac| mac.borrow().clone()).expect("its computer");
+    let page = BoxClient::new(mac.clone()).settings_page("instructions").expect("its instructions");
+    let at = kuvo::settings::At::of("instructions", page.row("instructions").expect("their row"));
+    then(&mac);
+    settings.act(kuvo::settings::Act::Save { at, number: false }, cx);
+}
+
+fn instruct(mac: &StandIn, words: &str) {
+    let was = BoxClient::new(mac.clone()).settings_page("instructions").ok().and_then(|page| page.row("instructions").map(|row| row.revision.clone()));
+    mac.send(&Request { method: "PATCH".into(), path: "kuvo/settings/instructions".into(), headers: Vec::new(), body: Some(json!({ "row": "instructions", "value": words, "was": was })) }).expect("instructions kept");
+}
+
+fn sessions(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
+    const TALL: (f32, f32) = (1280., 1000.);
+    let states: [(&str, (f32, f32), &[(f32, f32)]); 19] = [
+        ("sessions-well", TALL, &[]),
+        ("sessions-narrow", (760., 1000.), &[]),
+        ("sessions-first", TALL, &[]),
+        ("sessions-reading", TALL, &[]),
+        ("sessions-cant-be-read", TALL, &[]),
+        ("sessions-unread", TALL, &[]),
+        ("sessions-typing", TALL, &[]),
+        ("sessions-not-saved", TALL, &[]),
+        ("sessions-changed-meanwhile", TALL, &[]),
+        ("sessions-changed-elsewhere", TALL, &[]),
+        ("sessions-cant-use-it", TALL, &[]),
+        ("sessions-archive-unread", TALL, &[]),
+        ("sessions-older", TALL, &[]),
+        ("subagents-well", SIZE, &[]),
+        ("subagents-narrow", (760., 720.), &[]),
+        ("subagents-none", SIZE, &[]),
+        ("subagents-unread", SIZE, &[]),
+        ("subagents-change", (1280., 860.), &[(777., 300.)]),
+        ("subagents-delete", (1280., 860.), &[(777., 300.), (427., 657.)]),
+    ];
+    for (state, size, presses) in states {
+        let told: Option<fn(&mut SettingsView, &mut gpui::Context<SettingsView>)> = match state {
+            "sessions-typing" => Some(|settings, cx| typed(settings, None, cx)),
+            "sessions-not-saved" => Some(|settings, cx| typed(settings, Some(|mac| mac.set_down(true)), cx)),
+            "sessions-changed-meanwhile" => Some(|settings, cx| typed(settings, Some(|mac| instruct(mac, "Answer in Turkish.")), cx)),
+            _ => None,
+        };
+        let place = if state.starts_with("subagents") { "yours/subagents" } else { "yours/agents" };
+        take(cx, only, out, &Page { slug: format!("every-{state}"), size, presses, place, reading: state == "sessions-reading", told }, &|_| {
+            let mac = StandIn::at(Replies::Never, super::NOW);
+            mac.show_agents();
+            if !state.ends_with("-first") {
+                instruct(&mac, WORDS);
+            }
+            match state {
+                "sessions-first" | "subagents-none" => mac.settings(|settings| {
+                    settings.agent_settings.facts.config = json!({});
+                    settings.agent_settings.claude.clear();
+                }),
+                "sessions-cant-be-read" => mac.settings_readable(false),
+                "sessions-unread" | "subagents-unread" => mac.settings(|settings| settings.damaged = true),
+                "sessions-changed-elsewhere" => mac.set_everywhere(|said| {
+                    said.changed.insert("branch-prefix".into(), ("studio-mini".into(), "at 21:40".into(), json!("sam/")));
+                }),
+                "sessions-cant-use-it" => {
+                    mac.set_config_value(&["model"], json!("anthropic/claude-opus-5-5"));
+                    mac.set_everywhere(|said| {
+                        said.cant.insert("new-model".into(), "devbox isn’t signed in to Claude Code, so Kuvo picks the model there.".into());
+                    });
+                }
+                "sessions-archive-unread" => mac.set_archive_unread(true),
+                "sessions-older" => mac.set_everywhere(|said| said.older = vec!["old-mini".into()]),
+                _ => {}
+            }
+            MAC.with(|kept| *kept.borrow_mut() = Some(mac.clone()));
+            mac
+        })?;
+    }
+    Ok(())
+}
+
 pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
+    sessions(cx, only, out)?;
     general(cx, only, out)?;
     account(cx, only, out)?;
     add(cx, only, out)?;

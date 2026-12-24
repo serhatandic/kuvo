@@ -564,6 +564,9 @@ fn in_trouble(described: &Described, id: &str) -> bool {
     troubles(described).any(|trouble| trouble["action"] == id)
 }
 
+/// Reads the page again, on the card of what can't be read (`settings_pages::damaged`).
+const READ_AGAIN: &str = "read-again";
+
 /// A web page is opened at any box's word; anything else only at the word of the box on this
 /// computer (its own Software Update).
 fn opens(address: &str, here: bool) -> bool {
@@ -588,6 +591,7 @@ pub(super) fn push(described: &Described, action: &Action, drawing: &Drawing) ->
         (_, Some(_)) => None,
         (Some(address), None) => opens(address, drawing.here).then(|| Act::Open(address.clone())),
         (None, None) if let Some(account) = &action.account_action => Some(account_act(account, &action.title)),
+        (None, None) if action.id == READ_AGAIN => Some(Act::ReadAgain),
         (None, None) if action.copies.is_some() => action.copies.clone().map(Act::Copy),
         (None, None) if action.sheet.as_deref() == Some("remove-kuvo") => Some(Act::RemoveKuvo),
         (None, None) if action.sheet.as_deref() == Some("cancel-sandbox") => Some(Act::CancelSandbox),

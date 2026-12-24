@@ -443,12 +443,17 @@ impl Service {
     }
     /// Only accepted preferences drive archival, never an optimistic proposal.
     pub fn auto_archive(&self) -> (Option<u64>, bool) {
-        let Ok(settings) = self.read(self.shared().as_ref()) else { return (None, false); };
-        (
+        self.auto_archive_kept().unwrap_or_default()
+    }
+
+    /// The same, and none while they can't be read.
+    pub fn auto_archive_kept(&self) -> Option<(Option<u64>, bool)> {
+        let settings = self.read(self.shared().as_ref()).ok()?;
+        Some((
             settings.units.get(kuvo_setup::auto_archive::DAYS).and_then(|unit| unit.value.as_u64())
                 .filter(|days| matches!(*days, 7 | 14 | 30 | 90)),
             settings.units.get(kuvo_setup::auto_archive::MERGED).is_some_and(|unit| unit.value == true),
-        )
+        ))
     }
 
     /// Only saved (or main-computer accepted) caps enforce a pause.

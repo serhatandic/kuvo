@@ -282,7 +282,7 @@ async fn a_default_this_computer_cant_run_starts_as_if_none_were_chosen() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("box")).unwrap();
         std::fs::write(home.path().join("box/kuvo-settings-v1.json"), json!({"model":default}).to_string()).unwrap();
-        kuvo_store::new_sessions::write(home.path(), &kuvo_store::new_sessions::NewSessions { agent: agent.map(str::to_owned), thinking: Some("high".into()) }).unwrap();
+        kuvo_store::new_sessions::write(home.path(), &kuvo_store::new_sessions::NewSessions { agent: agent.map(str::to_owned), thinking: Some("high".into()), last: None }).unwrap();
         if opencode {
             let accounts = vec![json!({"id":"openai","name":"OpenAI"})];
             kept::keep(home.path(), &kept::Raw { providers: accounts.clone(), accounts, models: vec![json!({"providerID":"openai","id":"gpt-6","name":"GPT-6"})], fallback: Some(openai.clone()) });
@@ -290,6 +290,35 @@ async fn a_default_this_computer_cant_run_starts_as_if_none_were_chosen() {
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_model_source(std::sync::Arc::new(Agents));
         let list = LocalSessions::start(engine.clone());
         let case = format!("{default} {agent:?} {opencode}");
+        assert_eq!(&engine.offered_here(&list, None, false).await.unwrap()["starting"], starts, "{case}");
+        assert_eq!(crate::start_session::starting_model(&engine).await.as_ref(), Some(starts), "{case}");
+    }
+}
+
+/// Where nobody chose a model for new sessions, one starts on what the person used last here; a
+/// choice wins over it, and so does what this computer can run.
+#[tokio::test]
+async fn a_new_session_starts_on_the_model_used_last_here() {
+    let opus = json!({"providerID":"claude-code","id":"opus"});
+    let codex = json!({"providerID":"codex-cli","id":"gpt-6"});
+    for (default, last, agent, starts) in [
+        (None, Some(("codex-cli", "gpt-6")), None, &codex),
+        (None, Some(("codex-cli", "gpt-6")), Some("claude-code"), &codex),
+        (Some("claude-code/opus"), Some(("codex-cli", "gpt-6")), None, &opus),
+        (None, Some(("cursor", "auto")), None, &opus),
+        (None, None, Some("codex-cli"), &codex),
+        (None, None, None, &opus),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        if let Some(default) = default {
+            std::fs::write(home.path().join("box/kuvo-settings-v1.json"), json!({"model":default}).to_string()).unwrap();
+        }
+        let last = last.map(|(provider, id)| kuvo_store::new_sessions::Used { provider: provider.into(), id: id.into(), variant: None });
+        kuvo_store::new_sessions::write(home.path(), &kuvo_store::new_sessions::NewSessions { agent: agent.map(str::to_owned), thinking: None, last: last.clone() }).unwrap();
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_model_source(std::sync::Arc::new(Agents));
+        let list = LocalSessions::start(engine.clone());
+        let case = format!("{default:?} {last:?} {agent:?}");
         assert_eq!(&engine.offered_here(&list, None, false).await.unwrap()["starting"], starts, "{case}");
         assert_eq!(crate::start_session::starting_model(&engine).await.as_ref(), Some(starts), "{case}");
     }
@@ -353,7 +382,7 @@ async fn fresh_setup_starts_the_picker_and_first_message_on_the_signed_in_agent(
         assert_eq!(crate::start_session::starting_model(&engine).await, Some(signed_in));
         assert_eq!(engine.offered_here(&list, Some(&other), false).await.unwrap()["starting"], other);
         kuvo_store::new_sessions::write(home.path(), &kuvo_store::new_sessions::NewSessions {
-            agent: Some("opencode".into()), thinking: None,
+            agent: Some("opencode".into()), thinking: None, last: None,
         }).unwrap();
         assert_eq!(crate::start_session::starting_model(&engine).await, Some(other));
     }

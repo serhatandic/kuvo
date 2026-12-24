@@ -65,7 +65,6 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
                 "agents-main-older" => drop(said.waits.insert("branch-prefix".into(), ("studio-mini".into(), true))),
                 "agents-cant" => {
                     said.cant.insert("new-model".into(), "devbox isn’t signed in to Claude Code, so Kuvo picks the model there.".into());
-                    said.cant.insert("title-model".into(), "devbox and studio-mini can’t use it, so titles there use the session’s model.".into());
                 }
                 "agents-older" => said.older = vec!["old-mini".into()],
                 "before" => said.before = had(&[("default model", "Claude Sonnet 4.5", false), ("branch prefix", "“work/”", false)]),

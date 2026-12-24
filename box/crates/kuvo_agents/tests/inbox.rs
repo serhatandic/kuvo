@@ -4587,6 +4587,18 @@ async fn an_answered_message_gets_one_suggestion_until_the_next_one() {
     on.nothing_for(&mut shown).await;
 }
 
+// Left to Kuvo, it's a small model of the agent the conversation is on, at its least effort.
+#[tokio::test]
+async fn a_model_kuvo_picks_is_a_small_one_of_the_same_agent() {
+    let mut on = Suggesting::new("Run the tests again").await;
+    on.pick(Some("auto"));
+    let id = on.case.create("ses_picked");
+    let mut shown = on.suggestions.watch(&id);
+    on.case.send(&id, "Fix the login", Delivery::Steer).await;
+    suggested(&mut shown).await;
+    assert_eq!(on.case.with(|script| (script.judged[0].1.clone(), script.judged_at[0].clone())), ("stand-mini".into(), Some("low".into())));
+}
+
 // Turned off on another computer, what's shown here goes too.
 #[tokio::test]
 async fn a_suggestion_goes_when_another_computer_turns_them_off() {

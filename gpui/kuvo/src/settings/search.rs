@@ -261,6 +261,12 @@ impl SettingsView {
         if has_all("what the activity card shows context wake-ups outputs subagents side chats processes customize", words) {
             found.push(Row::new("found-activity-card", "What the Activity card shows", "Customize, at the foot of the card in a session", Control::None));
         }
+        if has_all("when a conversation is summarized summarize summarise compact context tokens", words) {
+            found.push(Row::new("found-summarize", "When a conversation is summarized", "Context, on the Activity card in a session", Control::None));
+        }
+        if has_all("agents use the work queue sessions items status", words) {
+            found.push(Row::new("found-use-work-queue", "Agents use the Work Queue", "The ⋯ menu of the Work Queue", Control::None));
+        }
         found
     }
 

@@ -246,7 +246,7 @@ impl Subagents {
                     .map_or_else(|| json!("inherit"), |model| json!({"id":model}));
                 (
                     agent.name.clone(),
-                    json!({"description":agent.description,"prompt":prompt(agent),"model":model}),
+                    json!({"description":agent.description,"prompt":told(agent),"model":model}),
                 )
             })
             .collect()
@@ -271,7 +271,7 @@ impl Subagents {
             } else {
                 name
             };
-            let mut lines = format!("developer_instructions = {}\n", quoted(prompt(agent)));
+            let mut lines = format!("developer_instructions = {}\n", quoted(&told(agent)));
             if let Some(model) = native(agent.model.as_ref(), AgentKind::Codex) {
                 lines.push_str(&format!("model = {}\n", quoted(model)));
             }
@@ -310,7 +310,7 @@ impl Subagents {
             if let Some(tier) = tier(agent.model.as_ref()) {
                 front.push(("model", json!(tier)));
             }
-            files.insert(format!("{name}.md"), front_matter(front, &agent.prompt));
+            files.insert(format!("{name}.md"), front_matter(front, &told(agent)));
         }
         let config = account.join("config");
         let folder = config.join("agents");
@@ -383,6 +383,15 @@ fn prompt(agent: &Definition) -> &str {
     } else {
         &agent.prompt
     }
+}
+
+/// What an agent that takes no rules for one role is told, for a role that may change nothing: it
+/// can't be held to it.
+const READS: &str = "You only read: change, create and delete no file, and run no command that does.";
+
+/// `agent`'s prompt for an agent that can only be told what the role may do.
+fn told(agent: &Definition) -> String {
+    if wholly(&agent.rules, "edit") { format!("{}\n\n{READS}", prompt(agent)) } else { prompt(agent).to_owned() }
 }
 
 fn tier(model: Option<&Model>) -> Option<&'static str> {
@@ -600,6 +609,32 @@ mod tests {
             disallowed(&make(json!([{"action":"*","resource":"*","effect":"deny"}])).rules)
                 .contains(&"Bash")
         );
+    }
+
+    /// One that only reads is held to it where an agent takes its rules, and told so elsewhere.
+    #[test]
+    fn one_that_only_reads_is_held_to_it_or_told() {
+        let home = tempfile::tempdir().unwrap();
+        let subagents = Subagents { agents: vec![agent("reviewer", kuvo_protocol::settings_pages::agents::read_only()), agent("writer", json!([]))], ..Subagents::default() };
+        let claude = subagents.claude();
+        assert_eq!(claude.agents["reviewer"]["disallowedTools"], json!(["Edit", "MultiEdit", "Write", "NotebookEdit"]));
+        assert_eq!(claude.agents["reviewer"]["prompt"], "You are reviewer.");
+        assert_eq!(claude.rules["reviewer"], subagents.agents[0].rules, "its commands are asked of Kuvo");
+        let cursor = subagents.cursor();
+        let codex = subagents.codex(home.path()).unwrap();
+        let codex = |role: &str| fs::read_to_string(codex[&format!("agents.{role}.config_file")].as_str().unwrap()).unwrap();
+        let account = home.path().join("account");
+        fs::create_dir_all(&account).unwrap();
+        subagents.antigravity(&account).unwrap();
+        let antigravity = |role: &str| fs::read_to_string(account.join("config/agents").join(format!("{role}.md"))).unwrap();
+        for (told, says) in [
+            (cursor["reviewer"]["prompt"].as_str().unwrap().to_owned(), true), (cursor["writer"]["prompt"].as_str().unwrap().to_owned(), false),
+            (codex("reviewer"), true), (codex("writer"), false), (antigravity("reviewer"), true), (antigravity("writer"), false),
+        ] {
+            assert_eq!(told.contains(READS), says, "{told}");
+        }
+        // The commands that show what changed stay, so its shell does too.
+        assert!(!codex("reviewer").contains("shell_tool"));
     }
 
     #[test]

@@ -1,11 +1,25 @@
-//! Your setup-wide subagents and the shared permission-rule form.
-use super::pages::{computer_title, said};
+//! Your subagents.
+use super::pages::{computer_title, unread_from};
 use super::*;
+use kuvo_agents::accounts::AgentKind;
 use kuvo_protocol::settings_pages::agents;
 
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
+
+/// The coding agents of yours, on any computer, that hear what a subagent may do and can't be held
+/// to it: the others take its rules with it.
+async fn only_told(ctx: &Context) -> Vec<String> {
+    let catalog = model_settings::catalog(ctx).await.ok();
+    let own = catalog.as_ref().and_then(|catalog| catalog["agents"].as_array()).map(Vec::as_slice);
+    let peers = &ctx.settings.peers;
+    let view = peers.view();
+    let told = view.accounts(peers.now());
+    let lists: Vec<Option<&[Value]>> = told.iter().map(|each| if each.origin.here { own } else { each.accounts.as_ref().map(|accounts| &accounts.rows[..]) }).collect();
+    permissions::set_up(&lists).into_iter().filter(|kind| !matches!(kind, AgentKind::Claude | AgentKind::OpenCode)).map(|kind| kind.display_name().to_owned()).collect()
+}
+
 async fn facts(ctx: &Context) -> Result<agents::Facts, Refusal> {
     let home = ctx.settings.home.clone();
     let (config, agents) = tokio::task::spawn_blocking(move || {
@@ -29,23 +43,14 @@ async fn facts(ctx: &Context) -> Result<agents::Facts, Refusal> {
             choice
         }).collect()
     });
-    let title = computer_title(ctx).await;
-    let where_ = super::pages::in_words(&title);
-    Ok(agents::Facts {
-        config,
-        models,
-        where_,
-    })
+    let (computer, only_told) = tokio::join!(computer_title(ctx), only_told(ctx));
+    Ok(agents::Facts { config, models, computer, only_told })
 }
 pub async fn read(ctx: &Context) -> Value {
     let known = match facts(ctx).await {
         Ok(v) => v,
         Err(e) => {
-            return unread(
-                "agents",
-                "Agents",
-                said(e, "This computer's settings couldn't be read.").await,
-            );
+            return unread_from(ctx, "agents", "Subagents", e, "This computer’s settings couldn’t be read.").await;
         }
     };
     let claude = ctx.ask(Method::GET, "kuvo/claude-code", None).await.ok();
@@ -74,45 +79,21 @@ async fn write(ctx: &Context, changes: Vec<Value>) -> Result<(), Refusal> {
     ctx.ask(Method::PATCH, "kuvo/config", Some(json!({"changes":changes}))).await?;
     Ok(())
 }
-pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
-    let known = facts(ctx).await?;
-    let id = text(&at["id"])
-        .strip_prefix("agent-")
-        .filter(|id| known.listed().iter().any(|s| s == id))
-        .ok_or_else(|| bad("That isn't something to change."))?;
-    let entry = known.entry(id);
-    if (entry["disabled"] != true) != at["value"].as_bool().unwrap_or_default() {
-        return Err(stale(read(ctx).await));
-    }
-    if value == &at["value"] {
-        return Ok(());
-    }
-    let keeps = entry.as_object().is_some_and(|e| e.len() == 1);
-    let changes = vec![
-        json!({"path":["agents",id,"disabled"],"value":if value==true{if keeps{json!(false)}else{Value::Null}}else{json!(true)},"was":entry["disabled"]}),
-    ];
-    write(ctx, changes).await
-}
 pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> Result<(), Refusal> {
     let known = facts(ctx).await?;
     let id = text(&at["id"]);
     let action = text(&action["id"]);
-    if let Some(id) = id.strip_prefix("claude-").filter(|_| action == "import") {
+    if (id, action) == (agents::CLAUDE, agents::IMPORT) {
         let claude = ctx.ask(Method::GET, "kuvo/claude-code", None).await?;
-        let found = claude["agents"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|v| v["path"][1] == id && v["imported"] != true)
-            .ok_or_else(|| stale(json!({})))?;
-        return write(
-            ctx,
-            vec![json!({"path":found["path"],"value":found["settings"],"was":null})],
-        )
-        .await;
+        let changes: Vec<Value> = claude["agents"].as_array().into_iter().flatten().filter(|found| found["imported"] != true)
+            .map(|found| json!({"path":found["path"],"value":found["settings"],"was":null})).collect();
+        if changes.is_empty() {
+            return Err(stale(read(ctx).await));
+        }
+        return write(ctx, changes).await;
     }
     let name = id.strip_prefix("agent-");
-    if action == "add" && id == "agents" || action == "edit" && name.is_some() {
+    if matches!((id, action), ("agents", agents::ADD) | ("none", agents::REVIEWER)) || action == "edit" && name.is_some() {
         let checked = agents::checked(&known, name, values);
         if checked.answer["ready"] != true {
             let words = checked.answer["fields"]
