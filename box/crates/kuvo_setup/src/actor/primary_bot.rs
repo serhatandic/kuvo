@@ -382,9 +382,9 @@ mod tests {
         for _ in 0..24 {
             let root = tempfile::tempdir().unwrap();
             Files::new(root.path().to_owned()).write("run/welcomed.json", &json!({"formatVersion": 1})).unwrap();
-            let mut prepared = crate::SetupRuntime::prepare(root.path(), "Desk".into(), false, None).await.unwrap();
-            // (As a setup from before Chief has none.)
-            prepared.link.extra.shift_remove("primaryBotOrigin").unwrap();
+            // (Welcomed before there was a Chief: which one is this setup's is still to be decided.)
+            let prepared = crate::SetupRuntime::prepare(root.path(), "Desk".into(), false, None).await.unwrap();
+            assert!(!prepared.link.extra.contains_key("primaryBotOrigin"));
             let runtime = prepared.start(None).unwrap();
             let mut setup = runtime.handle();
             assert!(setup.request(crate::actor::Command::Welcome(true)).await.is_ok());
