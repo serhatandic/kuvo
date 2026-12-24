@@ -987,8 +987,34 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "proposal-left-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting-delete", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-skill-from", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-skill-from-all", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-skills-from", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-skills-from-one", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-skills-from-added", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-skill-update", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-skill-turn-on", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-skill-restore", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-connect", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-connected", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-sign-in", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-key", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-open", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-open-added", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-command", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-away", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-turn-on", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-remove", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-removed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-kept", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-skills-from-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-command-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "changed-market", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-move", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-move-away", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-report-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-report-plain", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-report", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Where what you answered lands.
     Screen { slug: "landed-answer", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-answer-narrow", width: 760., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -7349,6 +7375,7 @@ fn main() -> anyhow::Result<()> {
                     for id in ["prp_model", "prp_pause"] { client.answer_ask("ses_dark", id, &kuvo_box::asks::Answer::undo()).expect("undone"); }
                 }
             },
+            "changed-market" => stand_in.changed_market("ses_dark", NOW),
             _ if screen.slug.starts_with("proposal-") => {
                 use kuvo::stand_in::proposals::Proposal;
                 stand_in.proposing("ses_dark", match screen.slug.trim_start_matches("proposal-") {
@@ -7366,8 +7393,23 @@ fn main() -> anyhow::Result<()> {
                     "setting" => Proposal::Setting,
                     "move" => Proposal::Move,
                     "move-away" => Proposal::MoveAway,
+                    "report" | "report-narrow" => Proposal::Report,
+                    "report-plain" => Proposal::ReportPlain,
                     "setting-delete" => Proposal::SettingDelete,
                     "setting-gone" => Proposal::SettingGone,
+                    "skill-from" | "skill-from-all" => Proposal::SkillFrom,
+                    "skill-update" => Proposal::SkillUpdate,
+                    "skill-turn-on" => Proposal::SkillTurnOn,
+                    "skill-restore" => Proposal::SkillRestore,
+                    skills if skills.starts_with("skills-from") => Proposal::SkillsFrom,
+                    "service-connect" | "service-connected" => Proposal::ServiceConnect,
+                    "service-sign-in" => Proposal::ServiceSignIn,
+                    "service-key" => Proposal::ServiceKey,
+                    "service-open" | "service-open-added" => Proposal::ServiceOpen,
+                    "service-command" | "service-command-narrow" => Proposal::ServiceCommand,
+                    "service-away" => Proposal::ServiceAway,
+                    "service-turn-on" => Proposal::ServiceTurnOn,
+                    "service-remove" | "service-removed" | "service-kept" => Proposal::ServiceRemove,
                     _ => Proposal::New,
                 }, NOW);
                 match screen.slug.trim_start_matches("proposal-") {
@@ -8557,9 +8599,11 @@ fn main() -> anyhow::Result<()> {
                         match state {
                             "new-edited" => write(card, "description", ", or says one is ready to go out.", ".", cx),
                             "change-whole" => card.edit_proposal(cx),
-                            "bot-all" => card.open_proposal(true, None, cx),
+                            "bot-all" | "skill-from-all" => card.open_proposal(true, None, cx),
                             "bot-failed" | "bot-failed-narrow" | "bot-created" | "bot-first-done" | "bot-first-done-narrow" | "bot-first-stopped" | "bot-team-created" => card.accept_proposal(cx),
-                            "bot-not-created" => card.turn_down_proposal(cx),
+                            "bot-not-created" | "service-kept" => card.turn_down_proposal(cx),
+                            "skills-from-added" | "service-connected" | "service-open-added" | "service-removed" => card.accept_proposal(cx),
+                            "skills-from-one" => card.open_row(Some("release-notes"), cx),
                             "bot-team-out" => card.pick_row("bot_deps", false, cx),
                             "bot-team-one" => card.open_row(Some("bot_review"), cx),
                             "by-hand-changed" => write(card, "instructions", "more than 5%", "more than 2%", cx),
@@ -8570,7 +8614,7 @@ fn main() -> anyhow::Result<()> {
                     });
                 })?;
                 cx.run_until_parked();
-                if matches!(state, "added" | "saved" | "not-added" | "bot-created" | "bot-first-done" | "bot-first-done-narrow" | "bot-first-stopped" | "bot-not-created" | "bot-team-created") {
+                if matches!(state, "added" | "saved" | "not-added" | "bot-created" | "bot-first-done" | "bot-first-done-narrow" | "bot-first-stopped" | "bot-not-created" | "bot-team-created" | "service-kept" | "skills-from-added" | "service-connected" | "service-open-added" | "service-removed") {
                     cx.update_window(any, |root, window, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| {
                         workspace.open_read_at_once("ses_dark", window, cx);
                         workspace.read_bots_at_once(cx);

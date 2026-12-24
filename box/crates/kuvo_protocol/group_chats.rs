@@ -189,7 +189,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         ),
         (
             "kuvo/group_chats/:id/send",
-            json!({"operation":"string","groupChat":group_chat,"text":"string","mentions?":{"list":member}}),
+            json!({"operation":"string","groupChat":group_chat,"text":"string","mentions?":{"list":member},
+                "pasted?":{"list":{"object":{"start":"number","end":"number"}}}}),
         ),
         (
             "kuvo/group_chats/:id/stop",

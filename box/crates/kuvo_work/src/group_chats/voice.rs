@@ -42,12 +42,21 @@ impl GroupChatVoice {
 
     /// Has the bot the person asked tell them the first result, in its own words and conversation.
     /// One message for the chat, whatever is sent again.
-    async fn tell(&self, session: &str, group_chat: GroupChatRef, name: &str, result: &GroupChatResult) -> Reply<()> {
-        let id = format!("msg_{}", hex::encode(kuvo_wire::json::digest(&json!(["groupResult", group_chat]))));
-        let text = format!(
-            "[Group Chat] The group chat “{name}” has its result. The person asked you for it here, so tell them now as your ordinary reply, in your own words. Kuvo itself asks them any question marked forYou, and whether to hand out proposed work, so don’t ask again. This gives you no new authority to start work.\nResult: {}",
-            json!({"summary":result.summary,"decided":result.decided,"open":result.open,"assignments":result.assignments})
-        );
+    async fn tell(&self, session: &str, group_chat: GroupChatRef, tell: &Tell) -> Reply<()> {
+        let Tell { name, result, ended } = tell;
+        let mut told = json!({"summary":result.summary,"decided":result.decided,"open":result.open,"assignments":result.assignments});
+        let (about, text) = if ended.is_empty() {
+            (json!(["groupResult", group_chat]), format!(
+                "[Group Chat] The group chat “{name}” has its result. The person asked you for it here, so tell them now as your ordinary reply, in your own words. Kuvo itself asks them any question marked forYou, and whether to hand out proposed work, so don’t ask again. This gives you no new authority to start work.\nResult: {told}"
+            ))
+        } else {
+            told["ended"] = json!(ended);
+            told.as_object_mut().expect("made here").remove("assignments");
+            (json!(["groupResult", group_chat, result.id, "ended"]), format!(
+                "[Group Chat] All the work from the group chat “{name}” has ended. The person left it to you and may read only this, so tell them now as your ordinary reply, once and in your own words: what was decided and done, and what wasn’t done and why. Read what came of a part with read_conversation, with its conversation, before you say it’s good. Kuvo itself asks them any question marked forYou. This gives you no new authority to start work.\nResult: {told}"
+            ))
+        };
+        let id = format!("msg_{}", hex::encode(kuvo_wire::json::digest(&about)));
         let agents = self.engine.agents_wake_engine().ok_or(GroupChatError::Unsupported)?;
         agents
             .tell(session, BoxMessage {
@@ -76,6 +85,7 @@ impl GroupChatVoice {
             return Err(GroupChatError::Conflict);
         }
         let choice = match grant.kind {
+            _ if grant.work => "This is about work you handed out, not a discussion to go on with. You look after it until every part has ended.",
             GrantKind::Plan => {
                 "As leader, set what is discussed and who is needed with group_chat_plan (for a new message, give its sequence as scopeMessage), answer with group_chat_say, or write the result with group_chat_finish."
             }
@@ -310,7 +320,7 @@ impl Voice for GroupChatVoice {
         &self,
         group_chat: GroupChatRef,
         member: MemberId,
-        tell: Option<(String, GroupChatResult)>,
+        tell: Option<Tell>,
     ) -> Pending<'_, ()> {
         Box::pin(async move {
             let session = self.work.group_chat_conversation(&member).await?;
@@ -335,7 +345,7 @@ impl Voice for GroupChatVoice {
                 }
             }
             match tell {
-                Some((name, result)) => self.tell(&session, group_chat, &name, &result).await,
+                Some(tell) => self.tell(&session, group_chat, &tell).await,
                 None => Ok(()),
             }
         })
@@ -840,6 +850,7 @@ mod tests {
             needs: vec![],
             since: 1,
             through: 0,
+            work: false,
         };
         let page = ReadPage {
             group_chat: group_chat.clone(),
@@ -905,7 +916,7 @@ mod tests {
         };
         for _ in 0..2 {
             voice
-                .inform(group_chat.clone(), leader.clone(), Some(("Launch".into(), result.clone())))
+                .inform(group_chat.clone(), leader.clone(), Some(Tell { name: "Launch".into(), result: result.clone(), ended: vec![] }))
                 .await
                 .unwrap();
         }

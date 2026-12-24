@@ -160,7 +160,8 @@ pub struct StartLink(
     Arc<std::sync::Mutex<std::collections::HashMap<String, HashSet<String>>>>,
 );
 
-fn assigned(item: &Item, session: &str, bot: &str, words: &str, target: Option<&str>) -> bool {
+/// Whether the person wrote this open task, all of it, and it's this bot's.
+fn given(item: &Item, session: &str, bot: &str) -> bool {
     let mine = match item.saved.get("assignee") {
         Some(who) if !who.is_null() => who["kind"] == "bot" && who["id"] == bot,
         _ => item.owner == session,
@@ -169,11 +170,15 @@ fn assigned(item: &Item, session: &str, bot: &str, words: &str, target: Option<&
     // history the current text alone cannot establish who supplied it.
     mine && !item.waiting && item.removed.is_none() && !status::closed(&item.status)
         && item.saved.get("created").is_some_and(|created| created["by"]["user"] == true)
-        && !words.is_empty() && (item.title.trim() == words || item.body.trim() == words)
         && item.events.len() < 50
         && !item.events.iter().any(|event| event["kind"] == "edited" && event["by"]["user"] != true
             && event["fields"].as_array().is_none_or(|fields| fields.iter()
                 .any(|field| matches!(field.as_str(), Some("title" | "body" | "assignee")))))
+}
+
+fn assigned(item: &Item, session: &str, bot: &str, words: &str, target: Option<&str>) -> bool {
+    given(item, session, bot)
+        && !words.is_empty() && (item.title.trim() == words || item.body.trim() == words)
         && target.is_none_or(|id| item.sessions.iter().any(|link| link["session"] == id))
 }
 
@@ -243,6 +248,21 @@ impl StartLink {
             if matches.next().is_some() || writer.admit(&session).is_err() { return None; }
             Some(item.id.clone())
         }).await.ok()?
+    }
+
+    /// The ID and the words of a task the person gave this bot.
+    pub(crate) async fn given_words(&self, session: &str, bot: &str, number: u64) -> Option<(String, String)> {
+        let writer = self.0.clone();
+        writer.store.check_ready().ok()?;
+        let (session, bot) = (session.to_owned(), bot.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let all = writer.store.items().ok()?;
+            let item = writer.refs.find(&all, &writer.refs.parse(&number.to_string())?)?;
+            (given(item, &session, &bot) && writer.admit(&session).is_ok())
+                .then(|| (item.id.clone(), format!("{}\n\n{}", item.title.trim(), item.body.trim()).trim().to_owned()))
+        })
+        .await
+        .ok()?
     }
 
     /// See `taken_back`. An item that isn't known here says nothing.

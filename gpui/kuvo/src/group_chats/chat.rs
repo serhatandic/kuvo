@@ -223,7 +223,12 @@ impl Chat {
         let away = (!data.fresh() && !d.actions.send).then(|| data.status_words(d));
         let host = d.summary.host_name.clone();
         let members = d.members.iter().filter(|m| m.admission == Admission::Joined).map(mention).collect();
-        let running = !matches!(d.summary.state, GroupChatState::Resting | GroupChatState::AwaitingPurpose);
+        let running = match d.summary.state {
+            GroupChatState::AwaitingPurpose => false,
+            // (Work it handed out may not have begun.)
+            GroupChatState::Resting => d.actions.stop,
+            _ => true,
+        };
         self.composer.update(cx, |c, cx| {
             c.set_placeholder(placeholder.into(), cx);
             c.set_group_chat_members(members, cx);
@@ -275,14 +280,16 @@ impl Chat {
             .filter(|m| format!("{} {}", m.person.name, role(&m.person)).to_lowercase().contains(&query))
             .collect()
     }
+    /// What's typed, after what it replies to.
+    fn words(&self, cx: &App) -> String {
+        let composer = self.composer.read(cx);
+        let (text, quotes) = (composer.text(cx), composer.quotes());
+        if quotes.is_empty() { text } else { kuvo_box::quoting::message(&quotes, &text) }
+    }
     // Paths belong to this computer. Only the file name and location go into public history.
     fn message(&self, cx: &App) -> String {
         let composer = self.composer.read(cx);
-        let mut text = composer.text(cx);
-        let quotes = composer.quotes();
-        if !quotes.is_empty() {
-            text = kuvo_box::quoting::message(&quotes, &text);
-        }
+        let mut text = self.words(cx);
         for path in composer.attached() {
             if !text.is_empty() {
                 text.push('\n');
@@ -308,11 +315,13 @@ impl Chat {
             .filter_map(|id| d.members.iter().find(|m| m.admission == Admission::Joined && member_id(&m.person) == id))
             .map(|m| m.person.member.clone())
             .collect();
+        let pasted = self.composer.read(cx).pasted_for(&self.words(cx), cx);
         let mut send = SendMessage {
             operation: BoxClient::new_id(),
             group_chat: data.group_chat.clone(),
             text,
             mentions: (!mentions.is_empty()).then_some(mentions),
+            pasted: Some(pasted.iter().map(|part| Pasted { start: part.start.into(), end: part.end.into() }).collect()),
         };
         if let Some(ClientCommand::Send(old)) = &self.retry
             && old.text == send.text

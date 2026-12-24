@@ -183,11 +183,12 @@ pub(super) fn owner_of(row: &Value) -> Option<&str> {
     row["computer"]["name"].as_str().filter(|name| !name.is_empty())
 }
 
-fn says(mark: Mark) -> &'static str {
+fn says(mark: Mark) -> String {
     match mark {
-        Mark::Does => "you can",
-        Mark::Asks => "asks the person",
-        Mark::Never(_) => "person only",
+        Mark::Does => "you can".into(),
+        Mark::Asks => "asks the person".into(),
+        Mark::Elsewhere(tool) => format!("use {tool}"),
+        Mark::Never(_) => "person only".into(),
     }
 }
 
@@ -445,8 +446,10 @@ impl AgentSettings {
         };
         let section = given.section;
         // (What's never an agent's is refused before anything is read, whatever else it sent.)
-        if let Mark::Never(why) = judged(section, given.row, given.action, None) {
-            return Err(why.into());
+        match judged(section, given.row, given.action, None) {
+            Mark::Never(why) => return Err(why.into()),
+            Mark::Elsewhere(tool) => return Err(format!("That's done with another tool: {tool}. Nothing was changed.")),
+            Mark::Does | Mark::Asks => {}
         }
         if given.action.is_none() && given.value.is_null() {
             return Err("Give the row's new value, or the action to do.".into());
@@ -460,10 +463,15 @@ impl AgentSettings {
             return Err(format!("It has changed since you read it. Now:\n{}", row_lines(section, row, true, "")));
         }
         let (given_values, filled_in) = self.fits(&ctx, &given, row, action).await?;
+        // (What service_add reads and shows by itself has that one way in.)
+        if section == Section::Mcp && given.action == Some("add") {
+            let public = || given_values["url"].as_str().and_then(|url| url::Url::parse(url).ok()).is_some_and(|url| crate::skills::web::allowed(&url));
+            if given_values["runs"] == "local" || public() { return Err("Add a command, or a public https address, with service_add. Here you add only a server on the user's own computer or network.".into()); }
+        }
         let mark = judged(section, given.row, given.action, action);
         let lowers = given.value.as_f64().zip(row["confirmBelow"]["value"].as_f64()).is_some_and(|(value, limit)| value < limit);
         match mark {
-            Mark::Never(why) => Err(why.into()),
+            Mark::Never(why) | Mark::Elsewhere(why) => Err(why.into()),
             Mark::Does if !lowers => self.done(ctx, &given, row, action, filled_in, was).await.map(Asked::Done),
             _ => {
                 let title = heading(section, &page, row, action);
@@ -698,7 +706,7 @@ mod tests {
             (Section::Agents, "claude-code", Some("import")),
             (Section::Models, "suggestion-model", None),
             (Section::Mcp, "servers", Some("add")),
-            (Section::Skills, "install", Some("install")),
+            (Section::Skills, "places", Some("add")),
             (Section::Accounts, "agents-updates", Some("updateAll")),
             (Section::Accounts, "account-agents-codex-cli", Some("signOut")),
         ] {

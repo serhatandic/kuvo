@@ -147,7 +147,7 @@ impl Work {
         let _ = self.routes.set(dispatcher.downgrade());
     }
 
-    async fn own_route(&self, method: Method, path: String, body: Option<Value>, caller: Option<Requester>) -> Result<Value, Refusal> {
+    pub(super) async fn own_route(&self, method: Method, path: String, body: Option<Value>, caller: Option<Requester>) -> Result<Value, Refusal> {
         let starting = || Refusal::new(StatusCode::SERVICE_UNAVAILABLE, STARTING);
         let dispatcher = self.routes.get().and_then(WeakDispatcher::upgrade).ok_or_else(starting)?;
         let request = DispatchRequest {

@@ -647,16 +647,7 @@ impl Service {
         let usage = &state.rail_use;
         let mut totals = BTreeMap::<&str, TurnUse>::new();
         for row in &rows {
-            // Insights records either a known sign-in or the slot on its originating computer.
-            // A row without an identity is itself a slot, so count it just once.
-            let id = row["id"].as_str().unwrap_or_default();
-            let mut ids = BTreeSet::from([id.to_owned()]);
-            ids.extend(joined.get(id).into_iter().flatten().cloned());
-            for slot in row["boxes"].as_array().into_iter().flatten() {
-                if let (Some(key), Some(provider)) = (slot["key"].as_str(), slot["provider"].as_str()) {
-                    ids.insert(format!("{key}/{provider}"));
-                }
-            }
+            let ids = counted_as(row, &joined);
             let total = totals.entry(view::rail_key(row)).or_default();
             for account in ids.iter().filter_map(|id| usage.get(id)) {
                 total.turns += account.turns;
@@ -742,6 +733,20 @@ fn one_go_plan(months: &[GoMonth], now: u64) -> Vec<Vec<usize>> {
         }
     }
     plans.into_iter().filter(|plan| plan.len() > 1).map(|plan| plan.into_iter().map(|month| month.at).collect()).collect()
+}
+
+/// What Insights may have counted a row's usage under: a known sign-in, or the slot on the computer
+/// it ran on. A row without an identity is itself a slot, so it's there just once.
+pub(super) fn counted_as(row: &Value, joined: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {
+    let id = row["id"].as_str().unwrap_or_default();
+    let mut ids = BTreeSet::from([id.to_owned()]);
+    ids.extend(joined.get(id).into_iter().flatten().cloned());
+    for slot in row["boxes"].as_array().into_iter().flatten() {
+        if let (Some(key), Some(provider)) = (slot["key"].as_str(), slot["provider"].as_str()) {
+            ids.insert(format!("{key}/{provider}"));
+        }
+    }
+    ids
 }
 
 /// One account's readings from several sign-ins to it, the newest accepted of each limit, by what

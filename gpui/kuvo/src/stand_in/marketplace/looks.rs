@@ -291,8 +291,8 @@ impl Market {
                 return row;
             }
             let by = if kuvos { "Kuvo".to_owned() } else { owner.unwrap_or_else(|| "You".to_owned()) };
-            let place = text(item, "detail");
-            row["by"] = json!(if place.is_empty() { by } else { format!("{by}, {}", place.replacen("Only", "only", 1)) });
+            row["by"] = json!(by);
+            if let Some(place) = item["detail"].as_str() { row["place"] = json!(place); }
             row["on"] = item["enabled"].clone();
             if let Some(update) = action(item, "update") { row["action"] = update; }
             row

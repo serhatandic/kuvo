@@ -75,6 +75,7 @@ pub(super) fn advertised(
     features.extend_from_slice(kuvo_work::groups::FEATURES);
     if group_chats.is_some() {
         features.push(kuvo_protocol::group_chats::FEATURE);
+        features.push(kuvo_protocol::group_chats::WISHES_FEATURE);
     }
     features.extend_from_slice(kuvo_work::asks::FEATURES);
     features.extend_from_slice(kuvo_work::accounts::FEATURES);
@@ -252,6 +253,7 @@ pub(super) fn advertised(
         kuvo_peers::calls::DELETE_NAMED,
         kuvo_peers::calls::COMPUTERS_FEATURE,
         "letters-read",
+        kuvo_peers::calls::HOW_IT_ENDED,
         "messages.session-news",
         "messages.wake-cards",
         "work",
@@ -347,6 +349,15 @@ mod tests {
                 served.len(),
                 kuvo_peers::directory::ANNOUNCED_FEATURES
             );
+        }
+    }
+    // A box doesn't start with one that its own answer of what it can do doesn't know.
+    #[tokio::test]
+    async fn everything_a_box_says_it_can_is_a_known_feature() {
+        let known: std::collections::HashSet<_> = include_str!("../../../kuvo_protocol/FEATURES").lines().collect();
+        for is_mac in [true, false] {
+            let unknown: Vec<_> = served(is_mac).await.into_iter().filter(|name| !known.contains(name)).collect();
+            assert!(unknown.is_empty(), "{unknown:?}");
         }
     }
 }

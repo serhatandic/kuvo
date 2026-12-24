@@ -43,7 +43,7 @@ struct Row {
     problem: Option<Problem>,
     usage: Option<Value>,
 }
-fn title<'a>(service: &'a str, agent: Option<&'a str>) -> &'a str {
+pub(super) fn title<'a>(service: &'a str, agent: Option<&'a str>) -> &'a str {
     match (agent, service) {
         (Some("claude"), _) => "Claude Code",
         (Some("codex"), _) => "Codex",

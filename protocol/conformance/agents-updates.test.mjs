@@ -20,6 +20,9 @@ import { registry } from "./stand-ins/npm-registry.mjs";
 const headers = { "x-kuvo-from": "app" };
 const updates = "kuvo/agents/api/kuvo/updates";
 
+/** The check of the programs that comes a while after a start, with nobody looking: at once. */
+const checksSoon = (box) => { box.env.KUVO_TEST_FIRST_AGENT_CHECK_MS = "0"; };
+
 /** A box with Codex at `installed`, npm's newest `latest`, and (`work`) an account added to it. */
 async function withPrograms({ installed, latest, work = false, prepare = () => {} }, check) {
   const npm = await registry(latest);
@@ -98,7 +101,7 @@ function terminalUpdate(codex, version) {
 }
 
 test("the background version read is cached, and reopening Settings or restarting doesn't run the unchanged binary", {timeout:90000}, () =>
-  withPrograms({installed:"1.0.0",latest:"2.0.0"}, async box => {
+  withPrograms({installed:"1.0.0",latest:"2.0.0",prepare:checksSoon}, async box => {
     const versions=()=>box.codex.heard().filter(line=>line.version).length;
     // The resident now reads versions without the page. The picker does not
     // restart an unchanged executable on top of that background read.
@@ -158,6 +161,7 @@ test("Update All: the box picks a program behind once, answers as it starts, a s
 
 test("the bell's update follows the owner's progress and settles in place", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
+    checksSoon(codex);
     codex.go("codex-update-waits");
     write(path.join(codex.root, "codex-update-to"), "2.0.0");
   } }, async box => {
@@ -629,6 +633,7 @@ test("update notices are shared, seen without removal, dismissed individually an
 
 test("legacy retained update metadata is restored without opening Accounts", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
+    checksSoon(codex);
     // This is the format before the updater kept provider and installer metadata.
     write(path.join(codex.home, "agents", "update-notices.json"), JSON.stringify({
       versions: { codex: "1.0.0" },
@@ -715,6 +720,7 @@ test("update notices, on: nothing is raised for what's out: it's updated by itse
 
 test("an agent that updated itself is news for the bell, but not a system notification", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => {
+    checksSoon(codex);
     write(path.join(codex.home, "box", "agents-update-themselves.json"), "true");
     write(path.join(codex.root, "codex-update-to"), "2.0.0");
   } }, async (box) => {
@@ -1435,6 +1441,7 @@ test("a PATH-only OpenCode gets leases and background notices without a private 
   const npm = await opencodeRegistry(box,good,"2.4.4");
   try {
     box.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+    checksSoon(box);
     write(program, good("2.2.6"), {mode:0o700});
     let listener = await box.start();
     const notices = async () => {

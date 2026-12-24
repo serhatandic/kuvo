@@ -345,6 +345,25 @@ describe("OpenCode conversations", { skip }, () => {
     console.log("OpenCode, a call to a tool it wasn't given:", refused.slice(0, 300));
   });
 
+  test("OpenCode asks on a card to add an MCP server, as every agent does", {
+    timeout: 90000, skip: (process.platform === "win32") && "The Rust box, as a Unix release starts it.",
+  }, async () => {
+    script.push(
+      { tools: [{ name: "kuvo_call_tool", args: { name: "service_add", arguments: { from: "notes-mcp --stdio", name: "notes" } } }] },
+      { text: "It waits for you." },
+    );
+    const id = await begin();
+    await send(id, "Add the notes server.");
+    const asks = async () => (await call("GET", `kuvo/sessions/${id}/asks`)).json?.asks ?? [];
+    // (A conversation that asks first asks for the tool too.)
+    const allowing = setInterval(async () => {
+      for (const ask of (await asks()).filter(each => each.kind === "permission")) await call("POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(ask.id)}`, { answer: "once" });
+    }, 250);
+    try { await answered(id, "It waits for you."); } finally { clearInterval(allowing); }
+    const card = (await asks()).find(ask => ask.proposal?.kind === "service");
+    assert.deepEqual([card?.shown.title, card?.proposal.accept, card?.proposal.changes.map(change => change.now)], ["Add notes?", "Add", ["notes-mcp --stdio"]]);
+  });
+
   test("OpenCode asks for something to be saved in the Vault, and hears the answer after its turn", {
     timeout: 90000, skip: (process.platform === "win32") && "The Rust box, as a Unix release starts it.",
   }, async () => {
@@ -407,10 +426,8 @@ describe("OpenCode conversations", { skip }, () => {
     assert.deepEqual(await permission(), []);
   });
 
-  test("a command it asks to run waits on the app's asks; Allow Once runs it", { timeout: 90000 }, async () => {
-    script.push({ tools: [{ name: "shell", args: { command: "echo made > made.txt", description: "Make a file" } }] }, { text: "Made it." });
-    const id = await begin({ approval: "askFirst" });
-    await send(id, "Make a file.");
+  /** Allows the command the conversation asks to run, as its card's Allow Once does. */
+  async function allowOnce(id) {
     const ask = await until(async () => {
       const reply = await call("GET", `kuvo/sessions/${id}/asks`);
       assert.equal(reply.status, 200, reply.text);
@@ -418,6 +435,13 @@ describe("OpenCode conversations", { skip }, () => {
     }, "No permission ask for the command.", 60000, 250);
     const reply = await call("POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(ask.id)}`, { answer: "once" });
     assert.ok(reply.status < 300, reply.text);
+  }
+
+  test("a command it asks to run waits on the app's asks; Allow Once runs it", { timeout: 90000 }, async () => {
+    script.push({ tools: [{ name: "shell", args: { command: "echo made > made.txt", description: "Make a file" } }] }, { text: "Made it." });
+    const id = await begin({ approval: "askFirst" });
+    await send(id, "Make a file.");
+    await allowOnce(id);
     const rows = await answered(id, "Made it.");
     assert.ok(fs.existsSync(path.join(work, "made.txt")), "The command didn't run.");
     assert.ok(tools(rows).some(part => part.state?.status === "completed"), JSON.stringify(tools(rows)));
@@ -438,6 +462,8 @@ describe("OpenCode conversations", { skip }, () => {
     const id = await begin();
     script.push({ tools: [{ name: "shell", args: { command: "echo after > edit-undo.txt", description: "Change the file" } }] }, { text: "Original done." });
     await send(id, "Original editable words", "msg_originalEdit");
+    // (A new conversation asks first.)
+    await allowOnce(id);
     await answered(id, "Original done.");
     assert.equal(fs.readFileSync(file, "utf8").trim(), "after");
     const note = path.join(home, "agents/sessions", id, "agent.json");

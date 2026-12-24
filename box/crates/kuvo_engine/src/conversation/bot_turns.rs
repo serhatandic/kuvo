@@ -179,7 +179,7 @@ fn groups_answer(row: &Value) -> bool {
     kuvo["groupCard"].is_string() || kuvo["questionAnswer"]["turn"].is_string()
 }
 
-/// What `settings_change` and `move_session` answer once they asked the person.
+/// What a tool that asks only for some of what it does answers where it's the person's to decide.
 pub const ON_A_CARD: &str = "on a card in this conversation";
 
 /// A tool that puts a card before the person.
@@ -191,7 +191,8 @@ fn asks(part: &Value) -> bool {
         "question" | "request_user_input" | "request_user_input_async" | "ask_user_question" | "askuserquestion"
             | "vault_ask" | "browser_ask_code" | "browser_ask_user" | "make_project" | "skill_propose" | "bot_propose"
             | "bot_delete" | "group_chat_plan" | "use_limit_reset" | "settings_change" | "move_session"
-    ) && (!matches!(name.as_str(), "settings_change" | "move_session") || answered(ON_A_CARD))
+            | "skill_add" | "skill_change" | "service_add" | "service_change" | "report_problem"
+    ) && (!matches!(name.as_str(), "settings_change" | "move_session" | "skill_add" | "skill_change" | "service_add" | "service_change" | "report_problem") || answered(ON_A_CARD))
         && (name != "use_limit_reset" || part["state"]["input"]["withdraw"] != true)
         && !matches!(part["state"]["status"].as_str(), Some("error" | "failed"))
 }

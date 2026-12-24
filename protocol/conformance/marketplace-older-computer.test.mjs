@@ -5,11 +5,11 @@
 // GitHub, the relay and the sign-in are stand-ins on this computer.
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { boxBinary, readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { github } from "./github-fixture.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const commit = "a".repeat(40);
@@ -36,28 +36,12 @@ function repository() {
   return files;
 }
 
-async function github(t, files) {
-  const server = http.createServer((request, response) => {
-    const parts = new URL(request.url, "http://x").pathname.split("/").filter(Boolean).map(decodeURIComponent);
-    const json = (status, body) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-    if (parts[0] === "repos" && parts[3] === "commits") return json(200, { sha: commit });
-    if (parts[0] === "repos" && parts[3] === "git") return json(200, { sha: commit, truncated: false,
-      tree: [...files].map(([file, bytes]) => ({ path: file, mode: "100644", type: "blob", size: bytes.length })) });
-    if (parts[0] === "repos") return json(200, { default_branch: "main", description: "Fixture" });
-    const bytes = files.get(parts.slice(3).join("/"));
-    return bytes ? response.writeHead(200).end(bytes) : json(404, { message: "Not Found" });
-  });
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
-  return `http://127.0.0.1:${server.address().port}`;
-}
-
 test("a computer that hasn't updated keeps its sign-in and skills, leads, and gets the larger skills once it updates", {
   skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
   timeout: 600000,
 }, async t => {
   const files = repository();
-  const hub = await github(t, files);
+  const hub = await github(t, { files, commit });
   const { computer, leases } = await bench(t, { handover: true, presenceEvents: true });
   const env = () => ({
     KUVO_TEST_GITHUB: hub, KUVO_TEST_MARKETPLACE_CATALOG: "http://127.0.0.1:1/index.json",

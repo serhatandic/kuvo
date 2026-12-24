@@ -218,6 +218,29 @@ pub struct RequestFloor {
     pub reason: String,
 }
 
+/// What becomes of a part the leader handed out that hasn't started. The task stays word for word
+/// what it was: only who does it changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandOn {
+    /// Only from a turn of the leader's own.
+    pub group_chat: Option<GroupChatRef>,
+    /// As Kuvo names it: the result's number and the part's in it, like "1.2".
+    pub part: String,
+    pub choice: PartChoice,
+    /// Who takes it over, with `give`.
+    pub to: Option<MemberId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PartChoice {
+    Give,
+    /// Only its computer can do it: it starts once that's back.
+    Wait,
+    Drop,
+}
+
 /// The bridge wraps the exact tool name and its arguments. Open is bot-only,
 /// read and request require membership, plan and say also work from a turn of
 /// the member's own when they name the chat, other calls require a live grant.
@@ -235,6 +258,7 @@ pub enum GroupChatTool {
     GroupChatFloor(Floor),
     GroupChatWait(Wait),
     GroupChatFinish(Finish),
+    GroupChatPart(HandOn),
     GroupChatSay(Say),
     GroupChatPass {},
     GroupChatRead(Read),
@@ -247,6 +271,7 @@ impl GroupChatTool {
         match self {
             Self::GroupChatPlan(plan) => plan.group_chat.as_ref(),
             Self::GroupChatSay(say) => say.group_chat.as_ref(),
+            Self::GroupChatPart(part) => part.group_chat.as_ref(),
             _ => None,
         }
     }
@@ -337,6 +362,10 @@ pub enum ToolOutcome {
         sequence: u64,
     },
     Passed,
+    Part {
+        part: String,
+        choice: PartChoice,
+    },
     Read {
         page: ReadPage,
     },

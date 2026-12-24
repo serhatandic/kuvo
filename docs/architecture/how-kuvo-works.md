@@ -55,7 +55,9 @@ not as the authority for the library.
 - **Settings for agents:** `settings_read` and `settings_change` go through the same page and the
   same change as a click (`box/crates/kuvo_services/src/settings/by_agents.rs`). Each row and
   action is marked beside its page (`MARKS`): an agent does it, it asks the person on a card, or
-  it's never an agent's. One without a mark asks. The box judges the mark in every permission mode,
+  it's never an agent's. A skill's or an MCP server's row names the tool that does it instead
+  (`Mark::Elsewhere`): `skill_add`, `skill_change`, `service_add` and `service_change`, which do what
+  Marketplace's buttons do (`skills.md`, `marketplace-sign-in.md`). One without a mark asks. The box judges the mark in every permission mode,
   and no setting changes one. A new row that an agent may change by itself is the user's to decide.
 - **Computers for agents:** `computers_read` says how each computer stands from the Computers page's own
   row (`kuvo/computers`), so it asks the others nothing; `move_session` moves a conversation to another
@@ -63,6 +65,13 @@ not as the authority for the library.
   (`box/crates/kuvo_work/src/work/agent_tools/computers.rs`). One on another computer is moved by its
   own, through one peer call (`Tool::Computers`, `computers.by-agents`). No agent wakes, stops, adds or
   removes a computer.
+- **Usage, stops and reports for agents:** `plan_limits` with `days`, `account` or `session` puts the
+  Insights page's own summary (`kuvo/insights/summary`) in words, so an agent never counts anything
+  itself (`agent_tools/usage.rs`). `read_conversation` with `stopped` says how the last turn ended
+  from what the conversation, its queue and this process know (`kuvo_engine/src/how_it_ended.rs`); what
+  isn't recorded is said as that. Both name only what the asker can already read. `report_problem` writes
+  a report that goes where Send Feedback goes, always on a card (`agent_tools/reports.rs`). Log lines
+  leave a computer only through `kuvo_engine/src/logs.rs`, which takes secrets out.
 - **Side panel:** files, terminals, Changes and the browser. Each is a box route that the app draws (`box/crates/kuvo_services`; `gpui/kuvo`).
 
 ## Where new code goes

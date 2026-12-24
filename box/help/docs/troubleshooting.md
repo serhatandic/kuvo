@@ -1,7 +1,7 @@
 ---
 title: Troubleshooting
 description: The problems people run into most, and how to fix each.
-updated: 2026-12-12
+updated: 2026-12-24
 ---
 
 ## Kuvo isn't running
@@ -22,7 +22,7 @@ If an agent stops with a sign-in that's over, or says it **Needs an update**, si
 
 ## A computer's Kuvo is older than the app
 
-In **Settings**, a computer says **Older than this app**. Kuvo updates itself on every computer. Leave it on, and it catches up. **Settings › Updates** says what it's waiting for.
+In **Settings**, a computer says **Not up to date**, or that it has an older Kuvo. Kuvo updates itself on every computer. Leave it on, and it catches up. **Settings › Updates** says what it's waiting for.
 
 ## The browser isn't showing anything
 
@@ -32,6 +32,14 @@ The side panel says **Browser Not Running**. Each computer's browser starts when
 
 The agent stops when a limit is reached. Rest the pointer on its usage circle to see when it resets, use a reset if your plan offers one, or pick another model in the message field's model menu (⇧⌘M).
 
+## A session failed or stopped
+
+Ask any agent why, for example "Why did my Checkout tests session stop?" It says when that was, what stopped it (an error, a limit, a restart, sleep or you), what helps now, and what Kuvo's log says about it.
+
+## Send a bug report
+
+Ask any agent to send a bug report with the logs. It writes what happened, and a card shows everything that is sent to the Kuvo team, with the last lines of Kuvo's log. Secrets, email addresses and your home folder's name are taken out of the log lines. Change the text or clear the log lines, then press **Send Report**. Nothing is sent before that.
+
 ## Still stuck
 
-Click **Help** at the foot of the rail, then **Send Feedback**. Or write to [info@kuvo.run](mailto:info@kuvo.run).
+Click **Help** at the foot of the rail, then **Send Feedback**. Or write to [hello@kuvo.run](mailto:hello@kuvo.run).

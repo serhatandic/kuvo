@@ -906,6 +906,13 @@ impl Composer {
         self.field.read(cx).text().to_owned()
     }
 
+    /// What was pasted in it, where it is in `sent`, the words it's sent as.
+    pub(crate) fn pasted_for(&self, sent: &str, cx: &App) -> Vec<kuvo_box::parts::Pasted> {
+        let field = self.field.read(cx);
+        let pasted: Vec<_> = field.pasted().into_iter().map(|part| kuvo_box::parts::Pasted { start: part.start, end: part.end }).collect();
+        kuvo_box::parts::pasted_for(field.text(), sent, &pasted)
+    }
+
     /// Where a new conversation starts (the landing view's project chip).
     pub fn set_start(&mut self, place: StartIn, cx: &mut Context<Self>) {
         // (Its models are read again by what moved it: opening the landing view, or a pick.)

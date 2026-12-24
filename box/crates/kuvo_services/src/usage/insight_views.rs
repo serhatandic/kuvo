@@ -70,7 +70,12 @@ impl Filter {
             Sql::Text(serde_json::to_string(keys).expect("computer keys")),
             Sql::Text(serde_json::to_string(selected).expect("selected keys")),
         ];
-        for key in ["bot", "account", "provider", "session"] {
+        // (An account is a list of what its usage is counted under: `Service::account_slots`.)
+        if let Some(slots) = given.get("account").filter(|v| !v.is_empty()) {
+            values.push(Sql::Text(slots.clone()));
+            clauses.push(format!("event.account IN (SELECT value FROM json_each(?{}))", values.len()));
+        }
+        for key in ["bot", "provider", "session"] {
             if let Some(value) = given.get(key).filter(|v| !v.is_empty()) {
                 values.push(Sql::Text(value.clone()));
                 clauses.push(format!("event.{key}=?{}", values.len()));
@@ -100,7 +105,25 @@ pub(super) enum View {
     Detail,
 }
 impl Service {
+    /// `params` with the account they narrow to as all its usage may be counted under. An account is
+    /// asked for by its row in Usage, while a call names the sign-in's place on its computer.
+    pub(super) fn account_slots(&self, mut params: BTreeMap<String, String>) -> BTreeMap<String, String> {
+        if let Some(account) = params.get("account").filter(|v| !v.is_empty()) {
+            let mut slots = match &self.history {
+                Some(history) => history.limits.counted_as(account),
+                None => BTreeSet::from([account.clone()]),
+            };
+            // (The local index may predate pairing, as the rail's reader says.)
+            let own = format!("{}/", self.own_key());
+            let local: Vec<String> = slots.iter().filter_map(|slot| slot.strip_prefix(&own)).map(|provider| format!("{}/{provider}", self.alias())).collect();
+            slots.extend(local);
+            params.insert("account".into(), json!(slots).to_string());
+        }
+        params
+    }
+
     pub(super) fn view(&self, params: BTreeMap<String, String>, view: View) -> Result<Value> {
+        let params = self.account_slots(params);
         let now = super::super::limits::now() as i64;
         let period = params
             .get("period")

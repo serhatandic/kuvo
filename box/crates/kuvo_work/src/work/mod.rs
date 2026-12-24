@@ -39,6 +39,7 @@ use kuvo_protocol::routes::{
 use kuvo_server::{Access, JsonLine, Refusal, Registry, RouteReply};
 use serde_json::{Value, json};
 
+pub use agent_tools::ReportPort;
 pub use records::Records;
 pub use settings::WorkSettings;
 pub use unanswering::Unanswerings;

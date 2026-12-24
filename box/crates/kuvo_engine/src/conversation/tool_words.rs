@@ -705,7 +705,21 @@ fn asked_words(name: &str, state: &Value) -> Option<String> {
             _ => "Proposed a skill".to_owned(),
         });
     }
+    if own(name, "skill_change") || own(name, "service_change") {
+        let thing = if own(name, "skill_change") { "skill" } else { "service" };
+        let act = match state["input"]["do"].as_str() {
+            Some("update") => "update",
+            Some("turn_on") => "turn on",
+            Some("turn_off") => "turn off",
+            Some("remove") => "remove",
+            Some("sign_in") => return Some("Asked to sign in to a service".to_owned()),
+            _ => "change",
+        };
+        return Some(format!("Asked to {act} a {thing}"));
+    }
     for (tool, said) in [
+        ("skill_add", "Asked to add skills"),
+        ("service_add", "Asked to add a service"),
         ("vault_run", "Asked to run a command with vault values"),
         ("browser_sign_in", "Asked to sign in"),
         ("browser_fill", "Asked to fill a field from the vault"),

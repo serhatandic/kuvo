@@ -142,6 +142,7 @@ git.push
 git.status
 git.words
 group_chats
+group_chats.wishes
 groups
 groups.delete
 groups.edit
@@ -158,6 +159,7 @@ instructions
 integrations
 keys
 letters-read
+letters-read.stopped
 library
 limits
 limits.bar

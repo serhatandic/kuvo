@@ -97,6 +97,37 @@ fn begin_hold<G: 'static>(
 type ResumeSenders = Mutex<HashMap<tokio::runtime::Id, watch::Sender<u64>>>;
 static RESUMES: LazyLock<ResumeSenders> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// A time this computer was asleep, in ms since 1970.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sleep {
+    pub from: u64,
+    pub to: u64,
+}
+
+/// A shorter one ends no connection worth telling.
+const SLEPT: Duration = Duration::from_secs(60);
+/// Awake for less than this between two sleeps (a Mac's own upkeep), it's one sleep.
+const UPKEEP: u64 = 2 * 60 * 1000;
+const SLEEPS_KEPT: usize = 64;
+static SLEEPS: Mutex<Vec<Sleep>> = Mutex::new(Vec::new());
+
+fn note_sleep(sleeps: &mut Vec<Sleep>, slept: Duration, to: u64) {
+    let from = to.saturating_sub(slept.as_millis() as u64);
+    match sleeps.last_mut() {
+        Some(last) if from <= last.to.saturating_add(UPKEEP) => last.to = to.max(last.to),
+        _ if slept < SLEPT => {}
+        _ => sleeps.push(Sleep { from, to }),
+    }
+    let old = sleeps.len().saturating_sub(SLEEPS_KEPT);
+    sleeps.drain(..old);
+}
+
+/// When this computer slept, oldest first, as heard since this process watches for it
+/// (`watch_resumes`).
+pub fn sleeps() -> Vec<Sleep> {
+    SLEEPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
 struct Monitor {
     runtime: tokio::runtime::Id,
     sender: watch::Sender<u64>,
@@ -140,6 +171,7 @@ pub fn watch_resumes() -> watch::Receiver<u64> {
     let (native, mut notifications) = tokio::sync::mpsc::channel(1);
     let native_guard = sys::subscribe(native);
     let mut clock = sys::suspended_time();
+    let mut counted = clock;
     drop(watches);
     tokio::spawn(async move {
         let _monitor = monitor;
@@ -179,6 +211,12 @@ pub fn watch_resumes() -> watch::Receiver<u64> {
             };
             if woke {
                 clock = sys::suspended_time().or(clock);
+                if let Some(slept) = clock.zip(counted).and_then(|(now, before)| now.checked_sub(before))
+                    && let Ok(at) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                {
+                    note_sleep(&mut SLEEPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner), slept, at.as_millis() as u64);
+                }
+                counted = clock;
                 changed.send_modify(|generation| *generation = generation.wrapping_add(1));
             }
         }
@@ -203,6 +241,18 @@ mod tests {
         // While the computer slept, boot time moved but awake time did not.
         assert_eq!(sample(100, 250, 100), Some(Duration::from_millis(150)));
         assert_eq!(sample(100, 251, 102), Some(Duration::from_millis(150)));
+    }
+
+    #[test]
+    fn a_sleep_is_kept_whole_through_its_short_wakes() {
+        let minutes = |n: u64| n * 60_000;
+        let mut sleeps = Vec::new();
+        note_sleep(&mut sleeps, Duration::from_secs(5), minutes(9));
+        assert!(sleeps.is_empty(), "a moment isn't a sleep to tell of");
+        note_sleep(&mut sleeps, Duration::from_secs(600), minutes(20));
+        note_sleep(&mut sleeps, Duration::from_secs(1200), minutes(41));
+        note_sleep(&mut sleeps, Duration::from_secs(300), minutes(90));
+        assert_eq!(sleeps, [Sleep { from: minutes(10), to: minutes(41) }, Sleep { from: minutes(85), to: minutes(90) }]);
     }
 
     struct Fake(mpsc::Sender<&'static str>);

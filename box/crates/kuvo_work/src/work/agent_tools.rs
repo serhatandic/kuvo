@@ -11,12 +11,14 @@ mod limits;
 mod listing;
 mod own;
 mod receipts;
+mod reports;
 mod group_chats;
 mod sessions;
 mod settings;
 mod show;
 mod skills;
 mod start;
+mod usage;
 
 use http::StatusCode;
 use kuvo_engine::BotEngine;
@@ -27,6 +29,7 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 pub(super) use computers::words_of;
+pub use reports::ReportPort;
 pub(crate) use listing::{PAGE_CHARS, page_of, search_finds};
 
 use super::{Work, watch::tools::Said};
@@ -55,6 +58,7 @@ pub const AGENT_TOOLS: &[&str] = &[
     "make_project",
     "list_projects",
     "plan_limits",
+    "report_problem",
     "use_limit_reset",
     "run_in_background",
     "schedule_wake_up",
@@ -69,6 +73,11 @@ pub const AGENT_TOOLS: &[&str] = &[
     "show_widget",
     "skill_read",
     "skill_propose",
+    "skill_add",
+    "skill_change",
+    "service_read",
+    "service_add",
+    "service_change",
     "bot_read",
     "bot_propose",
     "bot_change",
@@ -253,6 +262,7 @@ impl Work {
                             | "show_widget"
                             | "mark_final"
                             | "skill_read"
+                            | "service_read"
                             | "bot_read"
                     );
                     // Group chats bind retries to the actual native step. The host
@@ -301,7 +311,7 @@ impl Work {
                         ));
                     }
                     let active = match (name, session) {
-                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "user_at_computer" | "bot_change" | "bot_propose" | "set_job", Some(session)) => work.list.engine()
+                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "user_at_computer" | "bot_change" | "bot_propose" | "set_job" | "skill_change" | "service_change", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };
@@ -568,7 +578,7 @@ impl Work {
         if matches!(name, "group_pass" | "group_hand_out") {
             return Ok(self.group_tool(name, args, session).await);
         }
-        if name == "plan_limits" {
+        if name == "plan_limits" && !usage::asked(args) {
             let Some(limits) = self.limits.clone() else {
                 return Ok(refused("Plan limits aren't read on this computer."));
             };
@@ -645,6 +655,8 @@ impl Work {
         Ok(match name {
             "settings_read" => self.settings_read_tool(args).await,
             "settings_change" => self.settings_change_tool(caller.as_ref(), args).await,
+            "plan_limits" => self.usage_tool(engine.as_ref(), caller.as_ref(), args).await,
+            "report_problem" => self.report_problem_tool(caller.as_ref(), args).await,
             "computers_read" => self.computers_read_tool(args).await,
             "move_session" => self.move_session_tool(caller.as_ref(), args).await,
             "use_limit_reset" => self.use_reset(caller.as_ref(), args).await,
@@ -737,6 +749,8 @@ impl Work {
             "set_job" => self.set_job_tool(args, session, caller.as_ref()).await,
             "skill_read" => self.skill_read_tool(args).await,
             "skill_propose" => self.skill_propose_tool(caller.as_ref(), args).await,
+            "skill_add" | "skill_change" | "service_add" | "service_change" => self.marketplace_tool(name, caller.as_ref(), args).await,
+            "service_read" => self.service_read_tool().await,
             "bot_read" => self.bot_read_tool(caller.as_ref(), args).await,
             "bot_propose" => self.bot_propose_tool(caller.as_ref(), args).await,
             "bot_change" => self.bot_change_tool(caller.as_ref(), args).await,
@@ -870,18 +884,13 @@ impl kuvo_services::browser::tools::ToolApproval for Work {
             let origin = kuvo_engine::QueueToolOrigin { session: session.to_owned(), session_bound };
             let empty = serde_json::json!({});
             let arguments = if arguments.is_object() { arguments } else { &empty };
-            let Some(caller) = engine.queue_active_tool(session, name, arguments, Some(&origin), &cancel).await else {
-                return Err(format!("Only a conversation's own tool call can run {name}, and this one isn't running in it."));
-            };
-            match engine.approve_own_tool(&caller, name, operation, cancel.clone()).await {
-                Ok(true) if !cancel.is_cancelled() => {
-                    if engine.queue_tool_still_active(session, name, arguments, Some(&origin), &caller).await
-                    {
-                        Ok(())
-                    } else {
-                        Err(format!("Only a conversation's own tool call can run {name}, and this one isn't running in it."))
-                    }
-                },
+            let approved = engine
+                .approved_tool(session, name, arguments, Some(&origin), kuvo_engine::ToolApproval::Own, operation, &cancel)
+                .await;
+            match approved {
+                Ok(kuvo_engine::ToolApproved::Yes(_)) if !cancel.is_cancelled() => Ok(()),
+                Ok(kuvo_engine::ToolApproved::NotRunning) =>
+                    Err(format!("Only a conversation's own tool call can run {name}, and this one isn't running in it.")),
                 Ok(_) => Err(format!("The conversation's permissions don't allow {name}.")),
                 Err(error) => Err(format!("Kuvo couldn't ask about {name}: {error}")),
             }

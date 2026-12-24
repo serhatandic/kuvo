@@ -428,6 +428,9 @@ test("a server an agent adds is saved as its card shows it, and setup text that 
     [{ name: "good", runs: "local", command: "claude mcp add --transport http other https://elsewhere.test/mcp" }, /setup text/],
     // A field its form doesn't use then would be on the card and not in what's saved.
     [{ name: "good", runs: "local", command: "good-server", url: "https://good.test/mcp" }, /url isn't used/],
+    // What service_add adds has that one way in.
+    [{ name: "good", runs: "local", command: "good-server" }, /with service_add/],
+    [{ name: "good", runs: "remote", url: "https://good.test/mcp" }, /with service_add/],
   ]) {
     const refused = await change({ page: "mcp", row: "servers", action: "add", values });
     assert.equal(refused.isError, true, `${JSON.stringify(values)}: ${refused.text}`);

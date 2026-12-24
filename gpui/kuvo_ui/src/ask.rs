@@ -61,6 +61,11 @@ impl AskLead {
         Some(Self::Mark(path, provider_mark_color(provider)))
     }
 
+    /// On its own, as a row's face.
+    pub fn alone(self, cx: &App) -> AnyElement {
+        self.draw(cx)
+    }
+
     fn draw(self, cx: &App) -> AnyElement {
         match self {
             Self::Face(face) => face,
@@ -904,7 +909,7 @@ impl RenderOnce for AskRow {
                     .min_w_0()
                     .text_color(words)
                     .child(div().text_ui(TypeSize::Body).medium().child(self.title))
-                    .child(div().text_ui(TypeSize::Small).child(self.words))
+                    .when(!self.words.is_empty(), |d| d.child(div().text_ui(TypeSize::Small).child(self.words)))
                     .children(self.small.map(|small| div().text_ui(TypeSize::Caption).text_color(if out { c.text_faint } else { c.text_muted }).child(small))),
             )
             .children(self.end.map(|end| div().flex_none().child(end)))

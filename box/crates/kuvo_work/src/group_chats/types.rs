@@ -124,6 +124,74 @@ pub struct Task {
     pub depends_on: Vec<String>,
     pub status: TaskStatus,
     pub report: Option<String>,
+    /// Why it can't start as things are. The leader hears of it once and says what becomes of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<Stuck>,
+    /// Who had it before and never started it, first to last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<Given>,
+}
+
+impl Task {
+    /// The part as it goes to whoever has it now. Handed on, it's another one to them: what was
+    /// said of the earlier one says nothing of this one.
+    pub fn attempt(&self) -> String {
+        match self.given.len() {
+            0 => self.id.clone(),
+            n => format!("{}_on_{n}_task_0", self.id),
+        }
+    }
+
+    pub fn ended(&self) -> bool {
+        !matches!(self.status, TaskStatus::Proposed | TaskStatus::Pending | TaskStatus::Started)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stuck {
+    pub why: Why,
+    pub at: u64,
+    pub heard: Heard,
+    /// Its start left this computer and nobody answered it yet, so it can still begin there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_its_way: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Given {
+    pub member: MemberId,
+    pub why: Why,
+}
+
+/// What keeps a part from starting. All but `Away` are for good.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Why {
+    /// Its computer, by name.
+    Away(String),
+    Left(String),
+    /// It was away for so long that nobody waits for it any more.
+    Lost(String),
+    Deleted,
+    Archived,
+    /// Its computer is there, and still it couldn't be begun for as long as one may be away.
+    Unable,
+    /// Whoever got it doesn't take it, in the words its computer gave.
+    Declined(String),
+    /// The leader gave it on by itself.
+    Chosen,
+}
+
+/// How far the leader is with something it's to hear of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Heard {
+    No,
+    /// In the turn it has now.
+    Now,
+    Yes,
 }
 
 /// Host records origin and canonical request digest with each response.
@@ -197,6 +265,46 @@ pub struct Recorded {
     /// covers those assignments as the result has them, however long one waits for another.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed: Vec<WorkSource>,
+    /// What the person had asked for when this work was handed out. Each part goes with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wishes: Vec<Wish>,
+    /// All its work has ended, and whether the person was told what came of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<Heard>,
+}
+
+/// What the person asked for, as Kuvo itself recorded it: never what an agent passes in, nor what
+/// was quoted or pasted in a message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wish {
+    pub from: WishFrom,
+    pub words: String,
+    /// The bot whose conversation, item or job it is. None: they wrote it in the chat itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    /// The work for it has ended, or they said no to it. It's still passed on, for what it says of
+    /// how they want things, but new work needs something newer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub used: bool,
+}
+
+impl Wish {
+    pub fn same(&self, other: &Self) -> bool {
+        (&self.from, &self.words, &self.bot) == (&other.from, &other.words, &other.bot)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WishFrom {
+    /// Their message to the bot, by ID.
+    Message(String),
+    /// Their message in the chat, by sequence.
+    Chat(u64),
+    /// The Work Queue item they gave the bot: its title, an empty line and its text.
+    Item(String),
+    Job,
 }
 
 /// `question` is its place among the open ones. None: the person skipped it.
@@ -268,6 +376,13 @@ pub struct GroupChat {
     pub viewed_through: u64,
     /// Messages from the person not dealt with yet, in order.
     pub asked: Vec<Asked>,
+    /// The newest of them that the leader isn't through with, however its turns went. Work that
+    /// hasn't started waits for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unheard: Option<u64>,
+    /// What the person asked this chat for, in the order they did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wishes: Vec<Wish>,
     /// Messages that may still change what is discussed.
     pub scopes: Vec<u64>,
     /// Questions the leader gave to someone who hasn't joined yet.
@@ -299,6 +414,9 @@ pub struct PeerJournal {
     pub mail: GroupChatMail,
     pub digest: String,
     pub acknowledged: bool,
+    /// It never left this computer. One from before this was noted may have.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsent: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

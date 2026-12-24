@@ -15,10 +15,12 @@ mod disk;
 mod ended_sign_ins;
 mod legacy_sign_ins;
 mod external_asks;
+mod how_it_ended;
 pub mod group_turn;
-pub mod mask;
 mod launch;
 mod led_session;
+pub mod logs;
+pub mod mask;
 mod lifetime;
 mod model_preferences;
 mod model_refresh;
@@ -84,7 +86,7 @@ pub const FEATURES: &[&str] = &[
     "typed.submission-recovery",
 ];
 
-pub use active_tool::{ActiveTool, QueueToolOrigin, StartedComputer, StartedSession};
+pub use active_tool::{ActiveTool, QueueToolOrigin, StartedComputer, StartedSession, ToolApproval, ToolApproved};
 pub use send_result::{SEND_RESULT_FEATURE, SendOutcome, SendResult};
 pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, CapInForce, CatalogRead, EarlyVersion, ModelAccount, PlanAccount, PlanCap,
