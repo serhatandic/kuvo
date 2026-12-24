@@ -99,7 +99,7 @@ impl Service {
                         }
                         tokio::select! {
                             _ = migration.changed() => break,
-                            _ = files.changed() => {}
+                            () = files.written() => {}
                         }
                     }
                     continue;

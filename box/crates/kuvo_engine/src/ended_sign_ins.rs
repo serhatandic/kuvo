@@ -22,7 +22,7 @@ use crate::{
     sessions,
 };
 
-const RECORD: &str = "run/ended-sign-ins.json";
+pub(crate) const RECORD: &str = "run/ended-sign-ins.json";
 const VERSION: &str = "/formatVersion";
 
 fn read(path: &Path) -> Result<Map<String, Value>, kuvo_store::format::Error> {

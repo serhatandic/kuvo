@@ -843,6 +843,35 @@ pub struct FileSet {
     watches: BTreeMap<PathBuf, (Targets, JoinHandle<()>)>,
     tx: mpsc::UnboundedSender<()>,
     rx: mpsc::UnboundedReceiver<()>,
+    written: Written,
+}
+/// What tells one content of the named files from the next, without opening them.
+#[derive(Default)]
+struct Written {
+    files: Vec<Option<(u64, std::time::SystemTime)>>,
+    /// One was written within a tick of the clock before this was read: the next write can leave
+    /// it looking the same.
+    just_now: bool,
+}
+
+impl Written {
+    fn read(paths: &[PathBuf]) -> Self {
+        const TICK: Duration = Duration::from_millis(50);
+        let now = std::time::SystemTime::now();
+        let files: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                // (A reader leaves an empty log beside a database that had none: the same.)
+                let meta = std::fs::metadata(path).ok().filter(|meta| meta.len() > 0)?;
+                Some((meta.len(), meta.modified().ok()?))
+            })
+            .collect();
+        let just_now = files.iter().flatten().any(|(_, at)| match now.duration_since(*at) {
+            Ok(ago) => ago < TICK,
+            Err(ahead) => ahead.duration() < TICK,
+        });
+        Self { files, just_now }
+    }
 }
 #[derive(Default, PartialEq, Eq, Clone)]
 struct Targets {
@@ -878,6 +907,7 @@ impl FileSet {
             watches: BTreeMap::new(),
             tx,
             rx,
+            written: Written::default(),
         }
     }
     pub fn clear(&mut self) {
@@ -894,7 +924,21 @@ impl FileSet {
         while self.rx.try_recv().is_ok() {}
         self.bind();
     }
+    /// `changed`, but not where the files named (`set_files`) are as they were. Linux also tells of
+    /// an SQLite database that was only read: its reader sets the permissions of the log beside it,
+    /// and closes it as open for writing. Whoever reads one at each change would go on for good.
+    pub async fn written(&mut self) {
+        loop {
+            self.changed().await;
+            let now = Written::read(&self.paths);
+            let before = std::mem::replace(&mut self.written, now);
+            if before.just_now || before.files != self.written.files {
+                return;
+            }
+        }
+    }
     pub fn set_files(&mut self, paths: Vec<PathBuf>) {
+        self.written = Written::read(&paths);
         self.set_targets(paths, Vec::new());
     }
     /// Watch named files and directory contents. A folder receives its own shallow or recursive

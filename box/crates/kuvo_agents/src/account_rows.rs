@@ -197,6 +197,28 @@ fn without_nones(mut value: Value) -> Value {
     value
 }
 
+/// An account's name, and its plan where it's read, by its provider and the sign-in it had then.
+pub type PlanNames = Box<dyn Fn(&str, &str) -> Option<(String, Option<String>)> + Send + Sync>;
+
+/// The accounts' names for one list: read for all of them, once the first is looked up.
+struct Names {
+    source: Option<Arc<dyn Fn() -> PlanNames + Send + Sync>>,
+    read: std::sync::OnceLock<PlanNames>,
+}
+
+impl Names {
+    async fn of(&self, entry: &Entry, status: Option<&AccountStatus>) -> (String, Option<String>) {
+        if let Some(status) = status
+            && let Some(mark) = entry.display_mark(status).await
+            && let Some(source) = &self.source
+            && let Some(name) = self.read.get_or_init(|| source())(&entry.account.provider().to_string(), &mark)
+        {
+            return name;
+        }
+        (entry.account.display_name(status), None)
+    }
+}
+
 /// When two local slots hold the same account and have the same label,
 /// keep the sign-in slot distinguishable in the account list.
 fn distinguish_rows(mut rows: Vec<Value>) -> Vec<Value> {
@@ -245,7 +267,7 @@ struct Inner {
     automatic_attempts: Plain<HashMap<String, (String, std::time::Instant)>>,
     opencode_staged: Plain<Option<FileStamp>>,
     looks: look::Looks,
-    plan_names: std::sync::OnceLock<Arc<dyn Fn(&str, &str) -> Option<(String, Option<String>)> + Send + Sync>>,
+    plan_names: std::sync::OnceLock<Arc<dyn Fn() -> PlanNames + Send + Sync>>,
 }
 
 #[derive(Clone)]
@@ -331,19 +353,13 @@ impl AccountRows {
         rows
     }
 
-    pub fn use_plan_names(&self, names: impl Fn(&str, &str) -> Option<(String, Option<String>)> + Send + Sync + 'static) {
+    /// `names` makes them for every account at once: it's asked once for each list.
+    pub fn use_plan_names(&self, names: impl Fn() -> PlanNames + Send + Sync + 'static) {
         let _ = self.0.plan_names.set(Arc::new(names));
     }
 
-    async fn account_name(&self, entry: &Entry, status: Option<&AccountStatus>) -> (String, Option<String>) {
-        if let Some(status) = status
-            && let Some(mark) = entry.display_mark(status).await
-            && let Some(names) = self.0.plan_names.get()
-            && let Some(name) = names(&entry.account.provider().to_string(), &mark)
-        {
-            return name;
-        }
-        (entry.account.display_name(status), None)
+    fn names(&self) -> Names {
+        Names { source: self.0.plan_names.get().cloned(), read: Default::default() }
     }
 
     /// What the agents tell their clients.
@@ -701,20 +717,20 @@ impl AccountRows {
 
     /// Every account's row (`fresh`: asked anew).
     pub async fn list(&self, fresh: bool) -> Vec<Value> {
-        let roster = self.0.agents.roster();
+        let (roster, names) = (self.0.agents.roster(), self.names());
         // (A removed agent is one row, its own, to add back: accounts you added wait with it.)
         let removed = self.0.agents.removed();
         let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
-        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh, Versions::Now))).await)
+        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh, Versions::Now, &names))).await)
     }
 
     /// Settings reads ordinary account facts while program maintenance fills in later. `versions`:
     /// whether it's checked for this, or only what's known is listed.
     pub async fn list_deferred(&self, versions: Versions) -> Vec<Value> {
-        let roster = self.0.agents.roster();
+        let (roster, names) = (self.0.agents.roster(), self.names());
         let removed = self.0.agents.removed();
         let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
-        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, false, versions))).await)
+        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, false, versions, &names))).await)
     }
 
     fn maintained_later(&self, entry: &Entry) -> Option<Maintenance> {
@@ -734,13 +750,13 @@ impl AccountRows {
     /// Help reads only already-observed account state. No program version
     /// check, vendor process, account update or sign-in observation is started.
     pub async fn list_passive(&self) -> Vec<Value> {
-        let roster = self.0.agents.roster();
+        let (roster, names) = (self.0.agents.roster(), self.names());
         let mut rows = Vec::new();
         for entry in roster.all() {
             let kind = entry.account.kind;
             let status = entry.known_status().await;
             let facts = facts(kind, entry.account.id == "default");
-            let (name, plan) = self.account_name(entry, status.as_ref()).await;
+            let (name, plan) = names.of(entry, status.as_ref()).await;
             let connections = if kind != AgentKind::OpenCode
                 && status.as_ref().is_some_and(|status| status.signed_in)
             {
@@ -777,13 +793,13 @@ impl AccountRows {
     pub async fn one(&self, provider: &Provider) -> Option<Value> {
         let roster = self.0.agents.roster();
         let entry = roster.find(provider)?;
-        Some(self.row(entry, true, Versions::Now).await)
+        Some(self.row(entry, true, Versions::Now, &self.names()).await)
     }
 
-    async fn read_account(&self, entry: &Entry, fresh: bool, deferred: bool) -> (Account, String, Option<String>) {
+    async fn read_account(&self, entry: &Entry, fresh: bool, deferred: bool, names: &Names) -> (Account, String, Option<String>) {
         if !deferred {
             let status = entry.status(fresh).await;
-            let (name, plan) = self.account_name(entry, status.as_ref().ok()).await;
+            let (name, plan) = names.of(entry, status.as_ref().ok()).await;
             return (Account::from(status), name, plan);
         }
 
@@ -797,7 +813,7 @@ impl AccountRows {
             if status.unchecked {
                 return None;
             }
-            let (name, plan) = self.account_name(entry, Some(&status)).await;
+            let (name, plan) = names.of(entry, Some(&status)).await;
             Some((Account::from(Ok(status)), name, plan))
         };
         match tokio::time::timeout(Duration::from_millis(850), checked).await {
@@ -806,12 +822,12 @@ impl AccountRows {
         }
     }
 
-    async fn row(&self, entry: &Entry, fresh: bool, versions: Versions) -> Value {
+    async fn row(&self, entry: &Entry, fresh: bool, versions: Versions, names: &Names) -> Value {
         let defer_versions = versions != Versions::Now;
         // (One removed here isn't read for its version or update.)
         let removed = self.0.agents.removed().has(entry.account.kind);
         let (reading, maintained) = tokio::join!(
-            self.read_account(entry, fresh, defer_versions),
+            self.read_account(entry, fresh, defer_versions, names),
             async {
                 if removed { return None; }
                 match versions {
