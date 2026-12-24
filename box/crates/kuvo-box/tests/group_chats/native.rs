@@ -504,7 +504,7 @@ impl Machine {
         serde_json::from_value(answer["groupChat"].clone()).unwrap()
     }
     async fn send(&self, r: &GroupChatRef, text: &str, mentions: Value) {
-        let body = json!({"groupChat":r,"operation":text,"text":text,"mentions":mentions});
+        let body = json!({"groupChat":r,"operation":text,"text":text,"mentions":mentions,"pasted":[]});
         let answer = request(
             self.group_chats.clone(),
             self.here(),
@@ -2466,6 +2466,43 @@ async fn work_isnt_given_on_to_a_computer_with_an_older_kuvo() {
         a.looks_after().await;
         let no = a.refused(LEAD, "group_chat_part", json!({"part":"1.1","choice":"give","to":{"session":NEON}})).await;
         assert!(no.contains("Atlas has an older Kuvo"), "{no}");
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+// An older app doesn't say which words you pasted, so none of them count as yours.
+#[tokio::test]
+async fn a_message_from_an_app_that_doesnt_say_what_was_pasted_starts_nothing() {
+    timeout(LONG, async {
+        let mut a = Machine::single().await;
+        let r = a.create().await;
+        let body = json!({"groupChat":r,"operation":"first","text":"Get search working offline.","mentions":[]});
+        request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/send", r.id), Some(body), 200).await;
+        a.take(LEAD).await;
+        a.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"go":true,"assignments":[{"member":{"bot":"bot_ivy"},"task":"Write the index"}]})).await;
+        later(&a, 1).await;
+        assert!(a.on_the_card(&r));
+    })
+    .await
+    .unwrap()
+}
+
+// The leader's computer couldn't do anything with a no, so whoever has the part says it in its reply.
+#[tokio::test]
+async fn a_no_isnt_sent_to_a_leader_on_an_older_kuvo() {
+    timeout(LONG, async {
+        let (mut a, one) = Machine::boot_as(tempfile::tempdir().unwrap(), true, true, 1).await;
+        let (mut b, two) = Machine::boot(tempfile::tempdir().unwrap(), false, true).await;
+        let relay = forward(one.unwrap(), two.unwrap());
+        tokio::join!(a.ready(), b.ready());
+        let (text, marks) = yours();
+        let r = a.asks_for(&text, marks, json!([{"session":NEON}])).await;
+        a.finishes(&r, &[(json!({"session":NEON}), "Write the index")], true).await;
+        b.take(NEON).await;
+        let no = b.refused(NEON, "group_chat_decline", json!({"reason":"Not mine"})).await;
+        assert!(no.contains("has an older Kuvo") && no.contains("say why as your reply"), "{no}");
         relay.abort();
     })
     .await

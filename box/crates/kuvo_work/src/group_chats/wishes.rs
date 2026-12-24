@@ -74,6 +74,10 @@ impl GroupChats {
     /// Whoever got `part` doesn't do it. The leader hears why, on whichever computer it is.
     pub(super) async fn say_no(&self, part: GroupChatAssignment, reason: String) -> Reply<()> {
         rules::require(!reason.trim().is_empty() && reason.len() <= 2_000, "Say why, in a sentence or two.")?;
+        rules::require(
+            self.reads_wishes(&part.group_chat.host),
+            "The group chat’s computer has an older Kuvo, which can’t take a no here. Do none of the work and say why as your reply.",
+        )?;
         let (chat, task) = (part.group_chat.clone(), part.task.clone());
         if chat.host == self.here() {
             return self.report_task(&self.here(), &chat, &task, TaskStatus::Refused, Some(reason)).await;

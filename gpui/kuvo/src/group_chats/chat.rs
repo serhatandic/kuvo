@@ -321,7 +321,7 @@ impl Chat {
             group_chat: data.group_chat.clone(),
             text,
             mentions: (!mentions.is_empty()).then_some(mentions),
-            pasted: (!pasted.is_empty()).then(|| pasted.iter().map(|part| Pasted { start: part.start.into(), end: part.end.into() }).collect()),
+            pasted: Some(pasted.iter().map(|part| Pasted { start: part.start.into(), end: part.end.into() }).collect()),
         };
         if let Some(ClientCommand::Send(old)) = &self.retry
             && old.text == send.text

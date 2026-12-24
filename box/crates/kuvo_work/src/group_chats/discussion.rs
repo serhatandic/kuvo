@@ -1148,10 +1148,11 @@ impl GroupChat {
                 None
             }
             ClientCommand::Send(c) if c.group_chat == group_chat => {
-                let pasted: Vec<_> = c.pasted.iter().flatten()
-                    .filter_map(|part| Some((part.start.as_u64()? as usize, part.end.as_u64()? as usize)))
-                    .collect();
-                let words = wishes::typed(&c.text, &pasted);
+                // (An app that doesn't say what was pasted doesn't say that nothing was.)
+                let words = c.pasted.as_ref().and_then(|pasted| {
+                    let pasted = pasted.iter().map(|part| Some((part.start.as_u64()? as usize, part.end.as_u64()? as usize)));
+                    wishes::typed(&c.text, &pasted.collect::<Option<Vec<_>>>()?)
+                });
                 let sequence = self.send(host, c.text, c.mentions.iter().flatten().map(member_id).collect())?;
                 self.wish(words.map(|words| Wish { from: WishFrom::Chat(sequence), words, bot: None }).into_iter().collect());
                 Some(sequence.into())
