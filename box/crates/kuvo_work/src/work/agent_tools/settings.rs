@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use kuvo_engine::bot_turns::ON_A_CARD;
+use kuvo_store::bot_turns::ON_A_CARD;
 use kuvo_peers::{calls::{SETTINGS_FEATURE, Tool}, directory::Member};
 use kuvo_services::{
     proposals::{Asker, Draft, Later},

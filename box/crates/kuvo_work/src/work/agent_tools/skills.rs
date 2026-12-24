@@ -3,7 +3,7 @@
 //! And what else Marketplace does with a skill or a service, when they ask an agent for it: each
 //! asks them on a card, or is done at once with its Undo in the chat.
 
-use kuvo_engine::bot_turns::ON_A_CARD;
+use kuvo_store::bot_turns::ON_A_CARD;
 use kuvo_services::{marketplace::routes::skill_tools::Came, proposals::Asker};
 use serde_json::{Map, Value, json};
 

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
-use super::{Says, asked_for, last_words, says};
+use kuvo_store::bot_turns::{Says, asked_for, last_words, says};
 use crate::{GroupPost, AgentCall, AgentSessionRead, AgentSessionSource, Engine};
 
 struct Rows {

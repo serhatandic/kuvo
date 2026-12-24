@@ -7,6 +7,8 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 
+use super::tool_words::{blank, own, shown_in_flow};
+
 /// Adds the page's words: its rows (`data`) as a page has them, newest first or oldest first. A
 /// single row read alone (not a page) gets its own words, but no groups: a group can reach past it.
 pub(crate) fn fill(page: &mut Value) {
@@ -519,10 +521,6 @@ fn run_kind(call: &Value) -> String {
     }
 }
 
-pub(super) fn blank(text: &Value) -> bool {
-    text.as_str().is_none_or(|text| text.trim().is_empty())
-}
-
 /// Whether a row other than the agent's shows something that ends the agent's group of steps.
 fn breaks(row: &Value) -> bool {
     match row["type"].as_str() {
@@ -557,17 +555,10 @@ fn refused(part: &Value) -> bool {
 fn sends(part: &Value) -> bool {
     let name = part["name"].as_str().unwrap_or_default();
     // (Kuvo's own, by any of its names, or a tool named plainly so.)
-    ((super::tool_words::own(name, "send_message") || name == "send_message" || part.get("sendResult").is_some_and(|sent| !sent.is_null()))
+    ((own(name, "send_message") || name == "send_message" || part.get("sendResult").is_some_and(|sent| !sent.is_null()))
         && !refused(part))
         || named(part, "startedSession")
         || named(part, "answeredSession")
-}
-
-/// A file shown to you in the conversation's flow, not as a step (a completed `show_file`).
-pub(super) fn shown_in_flow(part: &Value) -> bool {
-    super::tool_words::own(part["name"].as_str().unwrap_or_default(), "show_file")
-        && part["state"]["status"] == "completed"
-        && part["state"]["input"]["path"].as_str().and_then(|path| path.rsplit('/').next()).is_some_and(|name| !name.is_empty())
 }
 
 fn under_way(part: &Value) -> bool {
