@@ -1112,7 +1112,13 @@ fn install_status(
         #[cfg(not(target_os = "macos"))]
         None
     };
-    let judge = kuvo_move::install::judge(&home, source.as_deref(), platform, helper_ready)?;
+    let judge = match kuvo_move::install::judge(&home, source.as_deref(), platform, helper_ready) {
+        Ok(judge) => judge,
+        Err(error) => {
+            println!("{}", serde_json::json!({"result":"failed","message":error.said()}));
+            return Ok(ExitCode::FAILURE);
+        }
+    };
     if let Some(message) = judge.unreadable_move() {
         println!(
             "{}",

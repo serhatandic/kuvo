@@ -12,6 +12,7 @@ const areas = new Map([
   ["link-updates", "./link-updates.test.mjs"],
   ["removal", "./removal.test.mjs"],
   ["remove-kuvo", "./remove-kuvo.test.mjs"],
+  ["deleted-by-hand", "./deleted-by-hand.test.mjs"],
   ["setup-judge", "./setup-judge.test.mjs"],
   ["ssh-adding", "./ssh-adding.test.mjs"],
   ["adding", "./adding.test.mjs"],

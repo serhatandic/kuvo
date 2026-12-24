@@ -2272,3 +2272,96 @@ esac
     assert_eq!(same_identity["signIns"]["total"], 9);
     assert!(same_identity["signIns"].get("failure").is_none());
 }
+
+/// The release put in the installer's folder again, as each start of the app puts it there.
+fn stage_release_again(app: &App) {
+    for name in ["bin/kuvo-box", "bin/kuvo-start", "bin/Kuvo Helper.app/Contents/MacOS/Kuvo Helper"] {
+        put(&app.release.join(name), b"fixture program");
+    }
+}
+
+/// Kuvo's folder was deleted by hand while its background part ran, which makes `run` again as the
+/// earlier app's sessions move.
+#[test]
+fn a_folder_made_again_during_the_move_never_stops_the_next_try() {
+    let root = tempfile::tempdir().unwrap();
+    let app = staged_release(root.path());
+    put(&app.source.join("Chats/c1/notes.md"), b"chat");
+    let run = app.destination.join("run");
+    put(&run.join("serve.log"), b"written after the folder was deleted");
+    let first = serde_json::to_value(publish(&app, |step| {
+        if step == CutoverStep::FirstDisplacement {
+            put(&run.join("permissions.json"), b"written during the move");
+        }
+    }))
+    .unwrap();
+    assert_eq!(first["result"], "failed", "{first}");
+    assert!(!first["message"].as_str().unwrap().contains("Cannot"), "{first}");
+    assert_eq!(fs::read(run.join("serve.log")).unwrap(), b"written after the folder was deleted");
+    let trash = snapshot(&app.destination.join("trash"));
+    assert!(trash.keys().any(|path| path.ends_with("run/permissions.json")), "what was written meanwhile is kept: {:?}", trash.keys());
+
+    stage_release_again(&app);
+    let next = serde_json::to_value(publish(&app, |_| {})).unwrap();
+    assert_eq!(next["result"], "done", "{next}");
+    assert_eq!(fs::read(app.destination.join("chats/c1/notes.md")).unwrap(), b"chat");
+}
+
+/// An earlier version stopped halfway through taking a move back, and every start after it said so.
+#[test]
+fn a_move_left_half_taken_back_is_made_anew_at_the_next_start() {
+    let root = tempfile::tempdir().unwrap();
+    let app = staged_release(root.path());
+    put(&app.source.join("Chats/c1/notes.md"), b"chat");
+    let run = app.destination.join("run");
+    put(&run.join("serve.log"), b"written after the folder was deleted");
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        publish(&app, |step| assert!(step != CutoverStep::FirstDisplacement, "Kuvo stops here"))
+    }));
+    assert!(stopped.is_err());
+    let pending = app.destination.join("updates/rehome/publication.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&pending).unwrap()).unwrap();
+    record["phase"] = "abort".into();
+    put(&pending, &serde_json::to_vec(&record).unwrap());
+    put(&run.join("permissions.json"), b"written during the move");
+
+    stage_release_again(&app);
+    let next = serde_json::to_value(publish(&app, |_| {})).unwrap();
+    assert_eq!(next["result"], "done", "{next}");
+    assert_eq!(fs::read(app.destination.join("chats/c1/notes.md")).unwrap(), b"chat");
+}
+
+/// Words from inside the code are for the log.
+#[test]
+fn what_stops_a_move_is_said_in_words_for_a_person() {
+    let root = tempfile::tempdir().unwrap();
+    let app = staged_release(root.path());
+    fs::create_dir_all(app.destination.join("updates/rehome/publication.json")).unwrap();
+    let answer = serde_json::to_value(publish(&app, |_| {})).unwrap();
+    let message = answer["message"].as_str().unwrap();
+    assert!(!message.contains("Cannot") && !message.contains(".json") && message.ends_with("ry again."), "{message}");
+}
+
+/// Only what the earlier app kept makes a folder its own: anything else left there is no app to move.
+#[test]
+fn what_isnt_the_earlier_apps_data_is_never_moved() {
+    let root = tempfile::tempdir().unwrap();
+    let home = Home::new(root.path().join(".kuvo-code")).unwrap();
+    let folder = root.path().join("Library/Application Support/run.kuvo.code");
+    let verdict = || {
+        let judged = kuvo_move::install::judge(&home, Some(&folder), kuvo_os::platform::Platform::Mac, None).unwrap();
+        serde_json::to_value(judged.verdict).unwrap()
+    };
+    put(&folder.join(".DS_Store"), b"Finder");
+    put(&folder.join("Crashes/settings.dat"), b"not Kuvo's");
+    fs::create_dir_all(folder.join("Chats")).unwrap();
+    fs::create_dir_all(folder.join("opencode/data")).unwrap();
+    assert_eq!(verdict(), "fresh");
+    for kept in ["Chats/c1/notes.md", "opencode/data/opencode/opencode.db", "bots.json", "Browser/history.json", "box/models.json"] {
+        let file = folder.join(kept);
+        put(&file, b"{}");
+        assert_eq!(verdict(), "app-07", "{kept}");
+        fs::remove_file(file).unwrap();
+        assert_eq!(verdict(), "fresh", "{kept}");
+    }
+}

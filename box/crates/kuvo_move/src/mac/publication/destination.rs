@@ -131,8 +131,14 @@ impl Destination {
             if let Some(meta) = metadata(&kept)?
                 && EntryIdentity::from(&meta) == entry.identity
             {
+                // (Something wrote there meanwhile. It's kept too: what was there before comes back.)
                 if metadata(&original)?.is_some() {
-                    return Err(Error::Busy(original));
+                    let again = disk.path(made_again(time)?.join(&entry.relative))?;
+                    files::create_private_dirs(again.parent().expect("a kept copy has a parent"))?;
+                    if metadata(&again)?.is_some() {
+                        return Err(Error::Busy(original));
+                    }
+                    files::place_mac_entry(&original, &again)?;
                 }
                 files::place_mac_entry(&kept, &original)?;
             }
@@ -183,6 +189,11 @@ impl Entry {
 
 fn aside(time: u64) -> Result<PathBuf, Error> {
     Ok(Path::new("trash").join(format!("earlier-box-{}", stamp(time)?)))
+}
+
+/// Where what was written over a move goes as the move is taken back.
+fn made_again(time: u64) -> Result<PathBuf, Error> {
+    Ok(Path::new("trash").join(format!("made-again-{}", stamp(time)?)))
 }
 
 fn archived_name(path: &Path) -> Option<&Path> {

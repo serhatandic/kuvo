@@ -12,6 +12,8 @@ mod lease;
 pub mod own;
 pub mod pause;
 #[cfg(target_os = "macos")]
+pub mod left_running;
+#[cfg(target_os = "macos")]
 pub mod mac_helper;
 pub mod manifest;
 pub mod prepare_command;
