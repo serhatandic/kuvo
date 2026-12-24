@@ -548,6 +548,7 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
     ),
     ("computers_read", "Checked the computers", "Checking the computers"),
     ("move_session", "Asked to move a session", "Asking to move a session"),
+    ("report_problem", "Wrote a report for the Kuvo team", "Writing a report for the Kuvo team"),
     ("list_models", "Listed the models", "Listing the models"),
     ("make_project", "Made a project", "Making a project"),
     ("skill_read", "Read the skills", "Reading the skills"),

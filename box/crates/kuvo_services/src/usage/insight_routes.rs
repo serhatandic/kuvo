@@ -151,8 +151,8 @@ pub fn register(routes: &mut Registry, service: Service) {
         async move {
             validate_period(
                 &mut params,
-                &[7, 30, 90],
-                "Choose a 7, 30 or 90 day period.",
+                &super::summary::PERIODS,
+                super::summary::PERIOD_WORDS,
             )?;
             if params.get("refresh").is_some_and(|value| value == "1") {
                 service.request_peer_refresh();

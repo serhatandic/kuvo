@@ -11,12 +11,14 @@ mod limits;
 mod listing;
 mod own;
 mod receipts;
+mod reports;
 mod group_chats;
 mod sessions;
 mod settings;
 mod show;
 mod skills;
 mod start;
+mod usage;
 
 use http::StatusCode;
 use kuvo_engine::BotEngine;
@@ -27,6 +29,7 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 pub(super) use computers::words_of;
+pub use reports::ReportPort;
 pub(crate) use listing::{PAGE_CHARS, page_of, search_finds};
 
 use super::{Work, watch::tools::Said};
@@ -55,6 +58,7 @@ pub const AGENT_TOOLS: &[&str] = &[
     "make_project",
     "list_projects",
     "plan_limits",
+    "report_problem",
     "use_limit_reset",
     "run_in_background",
     "schedule_wake_up",
@@ -568,7 +572,7 @@ impl Work {
         if matches!(name, "group_pass" | "group_hand_out") {
             return Ok(self.group_tool(name, args, session).await);
         }
-        if name == "plan_limits" {
+        if name == "plan_limits" && !usage::asked(args) {
             let Some(limits) = self.limits.clone() else {
                 return Ok(refused("Plan limits aren't read on this computer."));
             };
@@ -645,6 +649,8 @@ impl Work {
         Ok(match name {
             "settings_read" => self.settings_read_tool(args).await,
             "settings_change" => self.settings_change_tool(caller.as_ref(), args).await,
+            "plan_limits" => self.usage_tool(engine.as_ref(), caller.as_ref(), args).await,
+            "report_problem" => self.report_problem_tool(caller.as_ref(), args).await,
             "computers_read" => self.computers_read_tool(args).await,
             "move_session" => self.move_session_tool(caller.as_ref(), args).await,
             "use_limit_reset" => self.use_reset(caller.as_ref(), args).await,

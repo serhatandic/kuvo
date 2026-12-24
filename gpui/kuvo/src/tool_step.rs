@@ -268,6 +268,7 @@ pub fn note(name: &str, state: &Value) -> Option<Note> {
         "user_at_computer" => note_from_fields(input, &["wake_when_back"]),
         "watch_for_change" => note_watch(input),
         "settings_change" | "move_session" => note_from_fields(input, &["reason"]),
+        "report_problem" => note_from_fields(input, &["what"]),
         "notify_user" => note_from_fields(input, &["body", "message", "text", "note"]),
         "read_conversation" => None,
         "start_session" => note_from_fields(input, &["prompt", "message", "text", "task"]),

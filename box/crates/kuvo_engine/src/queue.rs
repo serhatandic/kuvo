@@ -43,7 +43,7 @@ mod owner;
 mod target;
 mod views;
 
-use owner::HeldBy;
+pub(crate) use owner::HeldBy;
 
 pub(crate) use target::{Place, Target};
 
@@ -834,6 +834,11 @@ impl Queue {
     pub(crate) fn is_paused(&self) -> bool {
         self.held_by.is_some()
     }
+
+    pub(crate) fn held_by(&self) -> Option<HeldBy> { self.held_by }
+
+    /// When it was last stopped, by the person or its lead.
+    pub(crate) fn stopped_at(&self) -> Option<u64> { self.stopped }
 
     pub(crate) fn letter_wait_reason(&self, home: &Path) -> String {
         let returns = "Its answer, if it writes one, comes to you as a message.";

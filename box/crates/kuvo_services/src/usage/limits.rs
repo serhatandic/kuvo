@@ -1039,6 +1039,18 @@ impl Service {
         let answer = self.answer(now);
         super::plan_tool_words::describe(&self.name, &answer["data"]["rows"], now, zone)
     }
+    /// The same of these accounts alone, by their rows' ids; none where none of them is read.
+    pub fn describe_these(&self, zone: Option<&str>, ids: &[String]) -> Option<String> {
+        let now = now();
+        let mut rows = self.answer(now)["data"]["rows"].take();
+        rows.as_array_mut()?.retain(|row| ids.iter().any(|id| row["id"] == **id));
+        rows.as_array().is_some_and(|rows| !rows.is_empty())
+            .then(|| super::plan_tool_words::describe(&self.name, &rows, now, zone))
+    }
+    /// Every account Usage reads, as an agent may name it.
+    pub fn accounts_named(&self) -> Vec<super::used_words::Account> {
+        super::used_words::accounts(&self.answer(now())["data"]["rows"])
+    }
     /// Services whose accepted plan rows belong to each computer, in the
     /// same order as the limits answer; one title per service.
     pub fn computer_services(&self) -> kuvo_peers::routes::LimitServices {

@@ -1417,7 +1417,7 @@ pub async fn run(
         move || setup.lease_holder()
     })?;
     account_plans::register(&mut routes, &account_plans);
-    feedback::register(home, peers.reader(), &account_plans, &mut routes)?;
+    feedback::register(home, peers.reader(), &account_plans, &work, &mut routes)?;
     account_plans.follow_rental_enrollment(setup_routes.clone());
     let rental_read: Option<kuvo_peers::routes::RentalRead> = if account_plans.enabled() {
         let mut changes = account_plans.subscribe();

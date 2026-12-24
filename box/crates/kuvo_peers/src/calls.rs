@@ -58,6 +58,8 @@ pub enum Tool {
 /// A computer that takes `Tool::Bots`.
 pub const BOTS_FEATURE: &str = "bots.by-agents";
 /// A computer that takes `Tool::Computers`.
+/// A read by letter can ask how the last turn ended (`read: {stopped: true}`).
+pub const HOW_IT_ENDED: &str = "letters-read.stopped";
 pub const COMPUTERS_FEATURE: &str = "computers.by-agents";
 /// Checks the name on the person's delete card under the bot's edit lock.
 pub const DELETE_NAMED: &str = "bots.delete-named";

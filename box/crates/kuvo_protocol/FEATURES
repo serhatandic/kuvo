@@ -158,6 +158,7 @@ instructions
 integrations
 keys
 letters-read
+letters-read.stopped
 library
 limits
 limits.bar

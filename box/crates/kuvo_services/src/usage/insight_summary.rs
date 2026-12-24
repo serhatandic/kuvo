@@ -3,6 +3,10 @@
 use super::*;
 pub(super) use kuvo_engine::model_name::{capital, model_name};
 
+/// The days it can be asked for: today, or the last 7, 30 or 90 with today.
+pub(super) const PERIODS: [i32; 4] = [1, 7, 30, 90];
+pub(super) const PERIOD_WORDS: &str = "Choose a 1, 7, 30 or 90 day period.";
+
 pub(super) struct Kept {
     until: i64,
     revision: u64,
@@ -323,8 +327,8 @@ impl Service {
             .map(|s| s.parse::<i32>())
             .transpose()?
             .unwrap_or(30);
-        if ![7, 30, 90].contains(&period) {
-            return Err("Choose a 7, 30 or 90 day period.".into());
+        if !PERIODS.contains(&period) {
+            return Err(PERIOD_WORDS.into());
         }
         let zone = params
             .get("zone")
@@ -384,7 +388,8 @@ impl Service {
     }
 
     fn kept_summary(&self, query: &Query) -> Option<Value> {
-        if query.fresh {
+        // (Today's alone isn't kept: tomorrow it would be yesterday's.)
+        if query.fresh || query.period == 1 {
             return None;
         }
         let mut slot = self.kept_summary.lock().expect("kept Insights summary");
@@ -664,18 +669,24 @@ impl Service {
             rank_rows(loose, None)
         };
         let mut providers = BTreeMap::<String, Sums>::new();
+        // Calls with no price known, and those of them whose agent reports no tokens.
+        let mut unknown = BTreeMap::<String, (u64, u64)>::new();
         let mut models = BTreeMap::<String, (String, Sums, BTreeMap<String, Sums>)>::new();
         {
-            let mut query=db.prepare(&format!("SELECT provider,model,{SUMS} FROM {records} WHERE {wh} AND human=0 GROUP BY provider,model"))?;
+            let mut query=db.prepare(&format!("SELECT provider,model,{SUMS},COALESCE(SUM(unpriced),0),COALESCE(SUM(partial),0) FROM {records} WHERE {wh} AND human=0 GROUP BY provider,model"))?;
             let rows = query.query_map(filter.args(), |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?,
                     sums(r, 2)?,
+                    (r.get::<_, u64>(6)?, r.get::<_, u64>(7)?),
                 ))
             })?;
             for row in rows {
-                let (provider, model, s) = row?;
+                let (provider, model, s, (unpriced, partial)) = row?;
+                let missing = unknown.entry(provider.clone()).or_default();
+                missing.0 += unpriced;
+                missing.1 += partial;
                 providers.entry(provider.clone()).or_default().add(&s);
                 let (key, name) = model_name(model.as_deref());
                 let entry = models
@@ -691,6 +702,13 @@ impl Service {
                 .map(|(id, s)| {
                     let mut row = item("provider", &id, &provider_name(&id), &s, overall);
                     row["provider"] = json!(id);
+                    let (unpriced, partial) = unknown.get(&id).copied().unwrap_or_default();
+                    if unpriced > 0 {
+                        row["unpriced"] = json!(unpriced);
+                    }
+                    if partial > 0 {
+                        row["partial"] = json!(partial);
+                    }
                     row
                 })
                 .collect(),
@@ -801,7 +819,7 @@ impl Service {
                 );
             }
         }
-        if state != "loading" {
+        if state != "loading" && period != 1 {
             // Serialize writes, but the request path never waits for the disk sync
             // while it clones the previous answer from the read cache.
             let _persist = self

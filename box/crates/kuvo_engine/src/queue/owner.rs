@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum HeldBy {
+pub(crate) enum HeldBy {
     /// The person stopped it, or held what waits.
     Person,
     /// The agent that started the conversation stopped it.

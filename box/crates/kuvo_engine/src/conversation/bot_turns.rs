@@ -179,7 +179,7 @@ fn groups_answer(row: &Value) -> bool {
     kuvo["groupCard"].is_string() || kuvo["questionAnswer"]["turn"].is_string()
 }
 
-/// What `settings_change` and `move_session` answer once they asked the person.
+/// What `settings_change`, `move_session` and `report_problem` answer once they asked the person.
 pub const ON_A_CARD: &str = "on a card in this conversation";
 
 /// A tool that puts a card before the person.
@@ -190,8 +190,8 @@ fn asks(part: &Value) -> bool {
         name.as_str(),
         "question" | "request_user_input" | "request_user_input_async" | "ask_user_question" | "askuserquestion"
             | "vault_ask" | "browser_ask_code" | "browser_ask_user" | "make_project" | "skill_propose" | "bot_propose"
-            | "bot_delete" | "group_chat_plan" | "use_limit_reset" | "settings_change" | "move_session"
-    ) && (!matches!(name.as_str(), "settings_change" | "move_session") || answered(ON_A_CARD))
+            | "bot_delete" | "group_chat_plan" | "use_limit_reset" | "settings_change" | "move_session" | "report_problem"
+    ) && (!matches!(name.as_str(), "settings_change" | "move_session" | "report_problem") || answered(ON_A_CARD))
         && (name != "use_limit_reset" || part["state"]["input"]["withdraw"] != true)
         && !matches!(part["state"]["status"].as_str(), Some("error" | "failed"))
 }
