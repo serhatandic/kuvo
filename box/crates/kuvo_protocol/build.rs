@@ -21,6 +21,7 @@ mod model_look;
 mod finished_pages;
 mod generate;
 mod installed_app;
+mod pins;
 mod project_place;
 mod project_removal;
 mod project_remote;
@@ -341,6 +342,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     bell_notices::extend(&mut answers)?;
     bot_import::extend(&mut answers)?;
     bot_memory::extend(&mut answers)?;
+    pins::extend(&mut answers)?;
     file_previews::extend(&mut answers)?;
     message_files::extend(&mut answers)?;
     extend_edit_resend(&mut answers)?;

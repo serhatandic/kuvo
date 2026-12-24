@@ -1179,6 +1179,15 @@ the line with `tried=1` to show `retry`. The general offline list still omits st
   bot, archived, in another project or itself listed only under another, and always in `pinned`. A
   session over one at work or waiting on you is ordered as those are. The cursors of these lists
   give their pages the same way.
+- **The sessions bots started** (`sessions.by-bots`): a client that keeps them apart follows the
+  merged list with `started=under&bots=apart`. The projects' lists and `chats` then leave them out
+  (`shown`, `total`, `more`), and say how many there are in `byBots`: `total`, `working` and
+  `unread`, all of them and not only those shown. One you pinned stays in its list, and one that
+  waits on you is in `needsYou` as ever. A project's `updated`, and so `projectOrder`, count your
+  own sessions alone. One that a bot's session started in its turn is a bot's too (`line`), also where its
+  row names no `bot`. Each has its row in `sessions` all the same.
+  `kuvo/sessions/page?project=<key>&bots=only` gives them in their order, with a cursor for more.
+  Computers tell each other nothing for this.
 
 ### What waits on you
 
@@ -1829,6 +1838,16 @@ What a client must know that the routes don't say.
   is named) and send it there the same way. `accounts`: open Accounts. The bot then comes as a proposal
   card in that conversation. While `looking` it isn't known: nothing can be pressed, and it's asked again.
   `bot` is Chief, for its face, also where a session takes over. Ask again as bots or computers change.
+- **Pinned** (`bots.pins`). `kuvo/bots` and its events say `pins`: the bots and group chats pinned on
+  top of the sidebar, in `order`, by id, the same on every computer, and how many can be (`most`). Without it
+  they couldn't be read: say that, not that nothing is pinned. An id a client doesn't know yet is of a
+  computer that hasn't said its bots, however long it's away. While nothing is pinned and Chief may be one
+  of those, nothing can be pinned (503, in words). `waiting` names the main computer while something pinned here hasn't got
+  there: it's away, or (`updates`) it has to update first. `PUT kuvo/pins/<id>` pins one or moves it
+  (`{before}`), `DELETE kuvo/pins/<id>` unpins it. Chief is pinned for as long as nobody pinned or
+  unpinned anything. `order` lists every bot of `bots` and `elsewhere` by id, in the order to draw them on
+  every computer: Chief, then by computer and by when each was made (by id, until a computer that just
+  joined has that one's lists). It never changes because a bot works.
 - **Chief** (`bots.primary`). `GET kuvo/bots` and its events can name `primaryBot`
   (a bot ID from `bots` or `elsewhere`). Follow its ordinary conversation; no separate greeting
   call. Absence is not a request to create one, including on a joined computer.

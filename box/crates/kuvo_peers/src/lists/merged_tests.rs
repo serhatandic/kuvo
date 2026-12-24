@@ -539,13 +539,13 @@ fn a_started_session_is_only_under_its_starter_for_an_app_that_draws_it_there() 
     put(&mut list, "ses_talk", "chat", 5, json!({}));
     put(&mut list, "ses_talks", "chat", 6, json!({"line": ["ses_talk"]}));
 
-    let (mut merged, mut told) = (MergedList::new(true), BTreeMap::new());
+    let (mut merged, mut told) = (MergedList::new(Beside::Under), BTreeMap::new());
     let mut step = |merged: &mut MergedList, view: &mut View, list: &LocalList| {
         view.local = Arc::new(Local { list: Some(list.clone()), ..(*view.local).clone() });
         let next = merged.next(view, NOW);
         take(&mut told, merged, next);
         // (Row by row or made whole, the same; its rows are every follower's.)
-        let mut whole = MergedList::new(true);
+        let mut whole = MergedList::new(Beside::Under);
         whole.next(view, NOW);
         assert_eq!(merged.line(), whole.line());
         assert_eq!(told, view.sidebar(NOW).unwrap().sessions);
@@ -562,7 +562,7 @@ fn a_started_session_is_only_under_its_starter_for_an_app_that_draws_it_there() 
     let subs = line.sessions["ses_lead"].sub_sessions.as_ref().unwrap();
     assert!(subs.contains(&"ses_part".to_owned()) && subs.contains(&"ses_site".to_owned()), "each under its starter all the same");
     // Its next page, by its own cursor.
-    let next = serde_json::to_value(page_under(&view, NOW, "/work/app", 14, 1).unwrap()).unwrap();
+    let next = serde_json::to_value(page_listed(&view, NOW, "/work/app", 14, 1, Beside::Under).unwrap()).unwrap();
     assert_eq!((next["sessions"].as_array().unwrap().len(), &next["total"], &next["more"]), (14, &json!(14), &Value::Null));
     assert!(!next["sessions"].as_array().unwrap().contains(&json!("ses_part")));
     // Another app's list: beside each other, by its own cursor.
@@ -591,4 +591,135 @@ fn a_started_session_is_only_under_its_starter_for_an_app_that_draws_it_there() 
     assert_eq!(app(line)["shown"][0], "ses_part");
     assert_eq!(line.chats.as_ref().unwrap().shown, ["ses_talks"]);
     assert_eq!(merged.wholes, 1, "all of it row by row");
+}
+
+/// For an app that keeps the sessions bots started apart (`bots=apart`): yours alone are in the
+/// projects' lists and Chats, however many a bot starts on either computer, and those are counted
+/// whole and paged by themselves. One you pinned stays with yours, one that asks still waits on you,
+/// and a bot at work moves no project.
+#[test]
+fn sessions_bots_started_are_counted_and_paged_apart_from_yours() {
+    let run = tempfile::tempdir().unwrap();
+    let member = Member { id: None, key: PEER, address: None, name: "Other".into(), kind: ComputerKind::Machine };
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members: vec![member] };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    let mut list = LocalList { epoch: "fixture".into(), seq: 1, needs_you: Some(vec![]), ..LocalList::default() };
+    let put = |list: &mut LocalList, id: &str, kind: &str, updated: u64, more: Value| {
+        let mut facts = json!({"updated": updated});
+        if kind == "project" {
+            facts["project"] = json!("/work/app");
+        }
+        facts.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        list.sessions.insert(id.into(), here(kind, id, facts));
+        list.seq += 1;
+    };
+    let mira = |more: Value| {
+        let mut facts = json!({"bot": "bot_mira", "line": ["ses_mira"]});
+        facts.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        facts
+    };
+    for (key, updated) in [("/work/app", 900), ("/work/site", 50)] {
+        list.projects.insert(key.into(), serde_json::from_value(json!({"asking": 0, "working": 0, "shown": [], "total": 0, "updated": updated})).unwrap());
+    }
+    put(&mut list, "ses_mira", "bot", 1, json!({"bot": "bot_mira"}));
+    put(&mut list, "ses_own", "project", 10, json!({}));
+    put(&mut list, "ses_site", "project", 50, json!({"project": "/work/site"}));
+    for n in 0..130 {
+        put(&mut list, &format!("ses_job{n:03}"), "project", 100 + n, mira(json!({})));
+    }
+    put(&mut list, "ses_kept", "project", 5, mira(json!({"pinned": true})));
+    put(&mut list, "ses_old", "project", 6, mira(json!({"archived": true})));
+    put(&mut list, "ses_asks", "project", 7, mira(json!({"asked": 20})));
+    put(&mut list, "ses_works", "project", 8, mira(json!({"atWork": true, "unread": 4})));
+    // What that one started in its turn is the bot's too, and so is one the bot never asked to hear
+    // of: neither says which bot, only who started it.
+    put(&mut list, "ses_part", "project", 9, json!({"line": ["ses_mira", "ses_works"]}));
+    put(&mut list, "ses_quiet", "project", 3, json!({"project": "/work/site", "line": ["ses_mira"]}));
+    put(&mut list, "ses_talk", "chat", 5, json!({}));
+    put(&mut list, "ses_botchat", "chat", 6, mira(json!({})));
+    list.needs_you = Some(vec![NeedsYou { session: "ses_asks".into(), asks: default_ask() }]);
+    let mut rows = vec![
+        there("ses_there1", "Mine there", json!({"kind": "project", "directory": "/work/peer", "project": "/work/peer", "updated": 30})),
+        there("ses_there2", "A bot's there", json!({"kind": "project", "directory": "/work/peer", "project": "/work/peer", "updated": 40, "bot": "bot_there"})),
+    ];
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    view.lists.insert(PEER, Arc::new(ListCopy { at: NOW, seen: NOW, value: Lists {
+        sessions: rows,
+        projects: vec![Project { directory: "/work/peer".into(), facts: project("Peer", 2) }],
+        waiting: vec![], queues: vec![], catalog: Catalog::default(), agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
+    } }));
+
+    let mut merged = MergedList::new(Beside::BotsApart);
+    let step = |merged: &mut MergedList, view: &mut View, list: &LocalList| {
+        view.local = Arc::new(Local { list: Some(list.clone()), ..(*view.local).clone() });
+        merged.next(view, NOW);
+        let mut whole = MergedList::new(Beside::BotsApart);
+        whole.next(view, NOW);
+        assert_eq!(merged.line(), whole.line(), "row by row as made whole");
+    };
+    let said = |line: &SidebarLine, key: &str| {
+        let (_, facts) = line.projects.iter().find(|(name, _)| name.ends_with(key)).unwrap();
+        serde_json::to_value(facts).unwrap()
+    };
+
+    step(&mut merged, &mut view, &list);
+    let line = merged.line().unwrap();
+    let app = said(line, "/work/app");
+    assert_eq!(app["shown"], json!(["ses_kept", "ses_own"]));
+    assert_eq!((&app["total"], app.get("more")), (&json!(2), None));
+    assert_eq!(app["byBots"], json!({"total": 133, "working": 1, "unread": 1}));
+    assert_eq!(said(line, "/work/peer")["shown"], json!(["ses_there1"]));
+    assert_eq!(said(line, "/work/peer")["byBots"], json!({"total": 1, "working": 0, "unread": 0}));
+    assert_eq!(said(line, "/work/site")["byBots"], json!({"total": 1, "working": 0, "unread": 0}));
+    assert_eq!(said(line, "/work/site")["shown"], json!(["ses_site"]));
+    let chats = serde_json::to_value(&line.chats).unwrap();
+    assert_eq!((&chats["shown"], &chats["total"]), (&json!(["ses_talk"]), &json!(1)));
+    assert_eq!(chats["byBots"], json!({"total": 1, "working": 0, "unread": 0}));
+    assert_eq!(line.needs_you[0].session, "ses_asks");
+    assert!(line.sessions.contains_key("ses_job000"), "its row is there to open");
+    // (Your own newest is in the other project, however late a bot worked in this one.)
+    assert_eq!(line.project_order.as_ref().unwrap(), &["/work/site", "/work/app"]);
+    put(&mut list, "ses_job000", "project", 5000, mira(json!({"atWork": true})));
+    step(&mut merged, &mut view, &list);
+    let line = merged.line().unwrap();
+    assert_eq!(line.project_order.as_ref().unwrap(), &["/work/site", "/work/app"]);
+    assert_eq!(said(line, "/work/app")["byBots"]["working"], 2);
+    // One you pin is yours, one archived is in neither, one gone isn't counted; and one is a bot's from
+    // the moment its row says so.
+    let total = |merged: &MergedList| said(merged.line().unwrap(), "/work/app")["byBots"]["total"].clone();
+    put(&mut list, "ses_fresh", "project", 6000, json!({}));
+    step(&mut merged, &mut view, &list);
+    assert_eq!((total(&merged), said(merged.line().unwrap(), "/work/app")["shown"].clone()), (json!(133), json!(["ses_kept", "ses_fresh", "ses_own"])));
+    put(&mut list, "ses_fresh", "project", 6000, json!({"line": ["ses_mira"]}));
+    step(&mut merged, &mut view, &list);
+    assert_eq!((total(&merged), said(merged.line().unwrap(), "/work/app")["shown"].clone()), (json!(134), json!(["ses_kept", "ses_own"])));
+    put(&mut list, "ses_fresh", "project", 6000, json!({"line": ["ses_mira"], "pinned": true}));
+    step(&mut merged, &mut view, &list);
+    assert_eq!((total(&merged), said(merged.line().unwrap(), "/work/app")["shown"].clone()), (json!(133), json!(["ses_fresh", "ses_kept", "ses_own"])));
+    put(&mut list, "ses_fresh", "project", 6000, json!({"line": ["ses_mira"], "archived": true}));
+    step(&mut merged, &mut view, &list);
+    assert_eq!((total(&merged), said(merged.line().unwrap(), "/work/app")["shown"].clone()), (json!(133), json!(["ses_kept", "ses_own"])));
+    list.sessions.remove("ses_fresh");
+    list.seq += 1;
+    step(&mut merged, &mut view, &list);
+    assert_eq!(total(&merged), json!(133));
+    assert_eq!(merged.wholes, 1, "row by row");
+
+    // Their own pages: those that ask, those at work, then the newest, to the last one.
+    let page = |project: &str, shown: usize, step: u32| {
+        serde_json::to_value(page_listed(&view, NOW, project, shown, step, Beside::ByBots).unwrap()).unwrap()
+    };
+    let first = page("/work/app", 50, 3);
+    assert_eq!(&first["sessions"].as_array().unwrap()[..4], &json!(["ses_asks", "ses_job000", "ses_works", "ses_job129"]).as_array().unwrap()[..]);
+    assert_eq!((&first["total"], &first["more"]), (&json!(133), &json!({"cursor": "o130.4", "count": 80})));
+    let all = page("/work/app", 5000, 9);
+    assert_eq!((all["sessions"].as_array().unwrap().len(), &all["more"]), (133, &Value::Null));
+    assert_eq!(page("chats", 50, 3)["sessions"], json!(["ses_botchat"]));
+    // An earlier app's list has them all beside each other, as it always did.
+    // (The one a bot's session started is under that one there.)
+    for (listed, total) in [(Beside::All, 135), (Beside::Under, 134)] {
+        assert_eq!(serde_json::to_value(page_listed(&view, NOW, "/work/app", 5000, 9, listed).unwrap()).unwrap()["total"], total);
+    }
 }
