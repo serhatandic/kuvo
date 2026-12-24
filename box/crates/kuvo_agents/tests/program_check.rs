@@ -2,7 +2,7 @@
 
 use kuvo_agents::{
     account_check::{AccountStatus, CheckFailure},
-    account_rows::AccountRows,
+    account_rows::{AccountRows, Versions},
     accounts::{Account, AgentKind},
     catalog::Models,
     feed::Feed,
@@ -243,4 +243,73 @@ async fn an_installed_agent_is_listed_as_installed_at_once() {
         assert!(rows.install(&provider).await.map_err(|refused| refused.message).unwrap().installed);
         assert!(installed().await, "{kind:?} still reads as not installed");
     }
+}
+
+/// What the setup's other computers say of this one's agent: listed anew, without starting its
+/// program, each time its accounts are told to have changed, and never in between.
+struct Elsewhere {
+    said: tokio::sync::watch::Receiver<serde_json::Value>,
+}
+
+impl Elsewhere {
+    fn of(rows: &AccountRows) -> Self {
+        let (tell, said) = tokio::sync::watch::channel(serde_json::Value::Null);
+        let (rows, mut heard) = (rows.clone(), rows.feed().subscribe());
+        tokio::spawn(async move {
+            while let Ok(event) = heard.recv().await {
+                if event.kind == "integration.updated" {
+                    let listed = rows.list_deferred(Versions::Known).await;
+                    if tell.send(listed[0]["metadata"].clone()).is_err() { return }
+                }
+            }
+        });
+        Self { said }
+    }
+
+    async fn says(&mut self, what: &str, so: impl FnMut(&serde_json::Value) -> bool) {
+        let heard = tokio::time::timeout(Duration::from_secs(10), self.said.wait_for(so)).await.map(|said| said.is_ok());
+        assert!(matches!(heard, Ok(true)), "{what}: {}", *self.said.borrow());
+    }
+}
+
+/// A newer version is known here a moment after its update ended, or after somebody updated the
+/// program in a terminal: the other computers hear of it then, not only of the update.
+#[tokio::test]
+async fn the_other_computers_hear_what_an_update_came_to() {
+    let temp = tempfile::tempdir().unwrap();
+    let prefix = temp.path().canonicalize().unwrap();
+    let home = kuvo_store::home::Home::new(prefix.join("box")).unwrap();
+    let exe = prefix.join("Cellar/codex/1/bin/codex");
+    let to = prefix.join("upgrade-to");
+    script(&exe, "echo 1.0.0");
+    // (The program is in place a while before its installer is done, as an installer's is.)
+    script(
+        &prefix.join("bin/brew"),
+        &format!(
+            "case \"$1\" in --prefix) echo '{prefix}' ;; info) echo '{{\"formulae\":[{{\"versions\":{{\"stable\":\"2.0.0\"}}}}]}}' ;; \
+             upgrade) [ -f '{to}' ] || exit 1; cp '{to}' '{exe}'; sleep 1 ;; *) exit 1 ;; esac",
+            prefix = prefix.display(), to = to.display(), exe = exe.display(),
+        ),
+    );
+    let stand = Stand(Definition { name: "Codex".into(), executable: exe.clone(), npm_package: None, native: None, early: None });
+    let (agents, _) = ResidentAgents::start(Runtime::for_home(&home), HashMap::from([(AgentKind::Codex, Arc::new(stand) as Arc<dyn Factory>)]))
+        .await
+        .unwrap();
+    let agents = agents.with_feed(Feed::default());
+    let codex = agents.roster().all()[0].account.provider();
+    let rows = AccountRows::new(home.root().to_owned(), agents);
+    let mut elsewhere = Elsewhere::of(&rows);
+    elsewhere.says("its first version", |said| said["version"] == "1.0.0" && said["outdated"] == true).await;
+
+    // One that fails leaves it as it was, and says so.
+    rows.update(&codex).map_err(|refused| refused.message).unwrap();
+    elsewhere.says("an update that failed", |said| said["programUpdate"]["state"] == "failed" && said["version"] == "1.0.0" && said["outdated"] == true).await;
+
+    script(&to, "echo 2.0.0 # updated");
+    rows.update(&codex).map_err(|refused| refused.message).unwrap();
+    elsewhere.says("an update from Kuvo", |said| said["version"] == "2.0.0" && said["outdated"] != true).await;
+
+    // Changed in a terminal.
+    script(&exe, "echo 1.5.0 # by hand");
+    elsewhere.says("one made outside Kuvo", |said| said["version"] == "1.5.0" && said["outdated"] == true).await;
 }

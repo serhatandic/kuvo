@@ -666,7 +666,7 @@ impl AccountRows {
         let read = self.read_program(entry, Newest::Asked, true).await;
         let at = now_ms();
         kept(match read {
-            Some((value, _)) if !value.unconfirmed => Check::Checked { at },
+            Some(value) if !value.unconfirmed => Check::Checked { at },
             _ => Check::Failed { at },
         });
         tell(self.feed(), &self.0.agents, program);
