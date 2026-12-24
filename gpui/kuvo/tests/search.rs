@@ -441,6 +441,21 @@ fn going_elsewhere_by_its_keys_puts_it_away_and_no_sheet_hides_it(cx: &mut TestA
 }
 
 #[gpui::test]
+fn group_chats_that_could_not_be_read_are_never_said_not_to_be_there(cx: &mut TestAppContext) {
+    let stand_in = sample();
+    stand_in.list_group_chats(&[("group_chat_names", "Zeppelin names", json!({}))]);
+    stand_in.set_group_chats_fail(true);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    search(cx, "zeppelin");
+    assert!(shown(cx, "search-nothing") && shown(cx, "search-unread"));
+    // Once they come they're there, without typing again.
+    stand_in.set_group_chats_fail(false);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_bots_at_once(cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "search-nothing") && !shown(cx, "search-unread"));
+}
+
+#[gpui::test]
 fn what_was_opened_stays_open_as_a_list_comes_late(cx: &mut TestAppContext) {
     let stand_in = sample();
     for n in 0..9 {

@@ -13,6 +13,8 @@ pub struct Search {
     pub(super) away: Vec<String>,
     /// Conversations can't be searched.
     pub(super) fails: bool,
+    /// The group chats can't be read.
+    pub(super) chats_fail: bool,
     /// How often the Work Queue was asked for, and conversations.
     pub(super) asked: (usize, usize),
 }
@@ -83,6 +85,10 @@ impl StandIn {
     /// The computers that don't answer when conversations are searched.
     pub fn set_search_away(&self, names: &[&str]) {
         self.state().search.away = names.iter().map(|name| (*name).to_owned()).collect();
+    }
+
+    pub fn set_group_chats_fail(&self, fail: bool) {
+        self.state().search.chats_fail = fail;
     }
 
     pub fn set_search_fails(&self, fails: bool) {

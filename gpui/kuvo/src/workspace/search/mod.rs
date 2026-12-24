@@ -74,7 +74,7 @@ pub(super) struct Search {
     named: Asked<Named>,
     said: Asked<SearchAnswer>,
     /// How far the lists were read when the names were looked for in them.
-    read: (bool, Vec<String>),
+    read: (bool, Vec<&'static str>, Vec<String>),
     /// Why the row last pressed didn't open.
     problem: Option<String>,
     /// Return was pressed before anything was found: the first row opens as it comes.
@@ -226,7 +226,7 @@ impl Workspace {
         } else {
             self.named_here(&search.query, cx)
         };
-        let read = (self.names_read(cx), self.names_pending(cx));
+        let read = (self.names_read(cx), self.names_failed(cx), self.names_pending(cx));
         if search.named != Asked::Waiting {
             self.add_names_to(&mut results, search, read.0, cx);
         }
@@ -350,7 +350,7 @@ impl Workspace {
     /// As it's drawn: a list read, or a computer's first copy come, since the names were looked for.
     fn follow_lists(&mut self, cx: &mut Context<Self>) {
         let Some(search) = &self.quick_search else { return };
-        if search.read != (self.names_read(cx), self.names_pending(cx)) {
+        if search.read != (self.names_read(cx), self.names_failed(cx), self.names_pending(cx)) {
             // (The highlight stays on its row, wherever that is now.)
             self.find_names(cx);
             self.read_marks(cx);

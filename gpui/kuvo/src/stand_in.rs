@@ -5254,6 +5254,7 @@ impl StandIn {
                 Some(steps) => answer(200, json!({ "data": steps })),
                 None => answer(404, json!({ "message": "Its steps aren’t there any more." })),
             },
+            ("GET", ["kuvo", "group_chats"]) if state.search.chats_fail => answer(503, json!({ "message": "The group chats couldn’t be read." })),
             ("GET", ["kuvo", "group_chats"]) if let Some(chat) = &state.live_group_chat => {
                 let rows = [&[chat["summary"].clone()], state.group_chat_rows.as_slice()].concat();
                 answer(200, json!({"sequence":1,"computers":[chat["members"][0]["person"]["computer"]],"groupChats":rows}))
