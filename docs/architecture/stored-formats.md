@@ -212,7 +212,8 @@ A `kuvo:1` journal in `group_chats/peer/` has the same name and still counts, so
 A start that left this computer is its recipient’s to settle: the host never declines that task
 itself, nor gives it to anyone else. `unsent` in its journal says it never left, and the host clears
 that before it sends it. Until then the task can be taken back. A journal without it may have left.
-A part whose computer is away waits. After 30 minutes the leader hears of it, and after a week nobody
+A part whose computer is away waits. After 30 minutes the leader hears of it, also when only the conversation
+doesn’t take it though its computer is there (`unable`), and after a week nobody
 waits for it any more.
 A stop goes before what the same computer still has to send, and names it in `before`. The host
 never applies one of those once it has the stop.

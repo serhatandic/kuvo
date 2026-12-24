@@ -32,6 +32,7 @@ impl Why {
             Self::Lost(computer) => format!("{computer} didn’t come back"),
             Self::Deleted => format!("{name} was deleted"),
             Self::Archived => format!("{name} was archived"),
+            Self::Unable => format!("{name} couldn’t take it"),
             Self::Declined(_) => format!("{name} declined"),
             Self::Chosen => return None,
         })
@@ -45,6 +46,7 @@ impl Why {
             Self::Lost(computer) => format!("{computer} has been away for a week."),
             Self::Deleted => format!("{name} was deleted."),
             Self::Archived => format!("{name} was archived."),
+            Self::Unable => format!("{name} couldn’t be given it for half an hour, though its computer is there."),
             Self::Declined(reason) => format!("{name} doesn’t take it: {reason}"),
             Self::Chosen => String::new(),
         }
@@ -456,11 +458,14 @@ impl GroupChats {
     }
 
     /// Follows a part that hasn't started and tells the chat what keeps it. `sent_to`: the computer
-    /// its start went to. Ends once it can't start there any more.
-    pub(super) async fn hindered(&self, key: &GroupChatRef, attempt: &str, sent_to: Option<&str>) -> Reply<()> {
+    /// its start went to. `ready`: only where it goes keeps it now, nothing the person or the leader
+    /// has to do first. Ends once it can't start there any more.
+    pub(super) async fn hindered(&self, key: &GroupChatRef, attempt: &str, sent_to: Option<&str>, ready: bool) -> Reply<()> {
         let mut reader = self.0.reader.clone();
         let mut saved = self.0.actor.watch(key)?;
         let mut sure: Option<(String, tokio::time::Instant)> = None;
+        // Since when nothing seemed to be in its way, and it still didn't begin.
+        let mut fine: Option<tokio::time::Instant> = None;
         loop {
             let chat = saved.borrow_and_update().clone();
             // Given to someone else, dropped or begun: nothing holds it up any more.
@@ -475,9 +480,20 @@ impl GroupChats {
             let (what, why, after) = match place {
                 Place::Fine => {
                     sure = None;
+                    // (Off the network itself, this computer can't tell.)
+                    let here = view::owner(&self.0.reader, &id).is_ok_and(|owner| owner == self.here());
+                    let since = (ready && (here || reader.view().relay_connected)).then(|| fine.unwrap_or(instant));
+                    fine = since;
+                    let until = since.map(|since| since + Duration::from_millis(AWAY_FOR));
+                    if until.is_some_and(|until| until <= instant) {
+                        let on_its_way = self.left(key, attempt);
+                        self.submit(key.clone(), Command::Stuck { part: attempt.to_owned(), why: Why::Unable, on_its_way }).await?;
+                        return Ok(());
+                    }
                     tokio::select! {
                         told = reader.changed() => told.map_err(|_| GroupChatError::Missing)?,
                         told = saved.changed() => told.map_err(|_| GroupChatError::Missing)?,
+                        _ = async { if let Some(until) = until { tokio::time::sleep_until(until).await } else { std::future::pending().await } } => {}
                     }
                     continue;
                 }
@@ -487,7 +503,7 @@ impl GroupChats {
                     let known = chat.task(attempt).and_then(|(_, t)| t.stuck.as_ref()).map(|s| s.why == Why::Away(computer.clone()));
                     let (due, why) = if known == Some(true) { (LOST_AFTER, Why::Lost(computer)) } else { (AWAY_FOR, Why::Away(computer)) };
                     if away < due {
-                        sure = None;
+                        (sure, fine) = (None, None);
                         tokio::select! {
                             told = reader.changed() => told.map_err(|_| GroupChatError::Missing)?,
                             told = saved.changed() => told.map_err(|_| GroupChatError::Missing)?,
@@ -498,6 +514,7 @@ impl GroupChats {
                     (format!("{why:?}"), why, SURE)
                 }
             };
+            fine = None;
             let since = match &sure {
                 Some((same, since)) if *same == what => *since,
                 _ => {

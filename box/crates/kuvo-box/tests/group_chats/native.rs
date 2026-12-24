@@ -32,6 +32,8 @@ struct Agent {
     directory: Arc<ResidentPeers>,
     running: watch::Sender<Arc<BTreeSet<String>>>,
     observed: watch::Sender<BTreeSet<String>>,
+    /// A conversation that takes no message now.
+    unable: std::sync::Mutex<Option<String>>,
     messages: mpsc::UnboundedSender<(String, Value)>,
     tick: AtomicU64,
 }
@@ -65,6 +67,9 @@ impl Agent {
         text: String,
         mut metadata: Option<Map<String, Value>>,
     ) -> std::io::Result<()> {
+        if self.unable.lock().unwrap().as_deref() == Some(id) {
+            return Err(std::io::Error::other("Not now."));
+        }
         // As a conversation's own line takes it.
         kuvo_store::message_origin::mark_unsaid(&mut metadata);
         let n = self.tick();
@@ -398,6 +403,7 @@ impl Machine {
             tick: AtomicU64::new(kuvo_store::now_ms_u64()),
             running: watch::channel(Arc::default()).0,
             observed: watch::channel(BTreeSet::new()).0,
+            unable: Default::default(),
         });
         let engine = Engine::new(root.to_owned(), Default::default())
             .unwrap()
@@ -2893,6 +2899,33 @@ async fn work_waits_while_the_leader_couldnt_deal_with_what_you_wrote() {
         assert!(a.take(LEAD).await["text"].as_str().unwrap().contains("Don’t announce it."));
         a.part(json!({"part":"1.2","choice":"drop"})).await;
         a.complete(LEAD).await;
+        a.told().await;
+    })
+    .await
+    .unwrap()
+}
+
+// Nothing seems wrong with where it goes, and still it never begins.
+#[tokio::test]
+async fn a_part_its_conversation_never_takes_goes_back_to_the_leader() {
+    // (Its half hour really passes on the test's clock.)
+    timeout(3 * LONG, async {
+        let mut a = Machine::single().await;
+        let r = a.open("Plan the handoff", json!([{"session":BUILD},{"session":UNUSED}])).await;
+        a.hands_out(&r, &[(json!({"session":BUILD}), "Build"), (json!({"session":UNUSED}), "Review")]).await;
+        a.take(BUILD).await;
+        *a.agent.unable.lock().unwrap() = Some(UNUSED.into());
+        a.complete(BUILD).await;
+        a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Completed).await;
+        for _ in 0..12 {
+            later(&a, 3).await;
+        }
+        assert!(a.looks_after().await.contains("Unused couldn’t be given it for half an hour"));
+        a.part(json!({"part":"1.2","choice":"give","to":{"session":BUILD}})).await;
+        a.take(BUILD).await;
+        a.complete(LEAD).await;
+        assert_eq!(a.rows(&r).await[1].1, "Given to Builder, Unused couldn’t take it");
+        a.complete(BUILD).await;
         a.told().await;
     })
     .await

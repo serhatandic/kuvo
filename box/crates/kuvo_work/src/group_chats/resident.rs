@@ -508,7 +508,7 @@ impl GroupChats {
         let asked = async |peer: &str, id: &str| {
             let reply = tokio::select! {
                 reply = self.wait_for_reply(peer, id) => reply?,
-                over = self.hindered(key, &attempt, Some(peer)) => return over.map(|()| None),
+                over = self.hindered(key, &attempt, Some(peer), true) => return over.map(|()| None),
             };
             Ok(self.takes(key, &attempt, answer(Some(reply))).await?.then_some(Began { _starting: None }))
         };
@@ -543,22 +543,31 @@ impl GroupChats {
                 }
                 place => place?,
             },
-            over = self.hindered(key, &attempt, None) => return over.map(|()| None),
+            over = self.hindered(key, &attempt, None, true) => return over.map(|()| None),
         };
-        tokio::select! {
-            heard = self.heard_out(key, &attempt) => heard?,
-            over = self.hindered(key, &attempt, None) => return over.map(|()| None),
-        }
-        self.authorized(group_chat, task).await?;
-        let part = match self.part(group_chat, task, &owner, conversation) {
-            Err(GroupChatError::Refused(why)) => {
-                self.takes(key, &attempt, Err(GroupChatError::Refused(why))).await?;
-                return Ok(None);
+        // (A conversation here that can't take it yet can a little later.)
+        let mut kept = std::pin::pin!(self.hindered(key, &attempt, None, true));
+        let part = loop {
+            tokio::select! {
+                heard = self.heard_out(key, &attempt) => heard?,
+                over = self.hindered(key, &attempt, None, false) => return over.map(|()| None),
             }
-            part => part?,
-        };
-        if owner == self.here() {
+            self.authorized(group_chat, task).await?;
+            let part = match self.part(group_chat, task, &owner, conversation.clone()) {
+                Err(GroupChatError::Refused(why)) => {
+                    self.takes(key, &attempt, Err(GroupChatError::Refused(why))).await?;
+                    return Ok(None);
+                }
+                part => part?,
+            };
+            if owner != self.here() {
+                break part;
+            }
             let (started, starting) = match self.begin_here(&part, Box::pin(native.send_task(&part))).await {
+                Err(GroupChatError::Unavailable(_)) => tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(60)) => continue,
+                    over = &mut kept => return over.map(|()| None),
+                },
                 Ok(starting) => (Ok(()), Some(starting)),
                 Err(error) => (Err(error), None),
             };
@@ -567,7 +576,7 @@ impl GroupChats {
             }
             self.follow_task(part)?;
             return Ok(Some(Began { _starting: starting }));
-        }
+        };
         self.tell_result(group_chat, task, &part, &owner)?;
         let id = self.deferred_id(&owner, digest(&("start", &part))?);
         self.enqueue(owner.clone(), id.clone(), MailKind::StartTask { part })?;

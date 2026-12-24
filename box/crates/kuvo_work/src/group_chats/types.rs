@@ -176,6 +176,8 @@ pub enum Why {
     Lost(String),
     Deleted,
     Archived,
+    /// Its computer is there, and still it couldn't be begun for as long as one may be away.
+    Unable,
     /// Whoever got it doesn't take it, in the words its computer gave.
     Declined(String),
     /// The leader gave it on by itself.
