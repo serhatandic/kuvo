@@ -683,7 +683,7 @@ impl Element for TextElement {
             // With no frame to end at, text that goes on below fades.
             let field = self.field.read(cx);
             if field.inline && field.lines.is_some() && field.layout.as_ref().is_some_and(|layout| layout.content_height - field.scroll > bounds.size.height + px(1.)) {
-                let under = if focus.is_focused(window) { colors.surface.blend(colors.hover) } else { colors.surface };
+                let under = colors.surface;
                 let height = prepainted.line_height * 1.5;
                 let edge = Bounds::new(point(bounds.left(), bounds.bottom() - height), size(bounds.size.width, height));
                 window.paint_quad(fill(edge, gpui::linear_gradient(180., gpui::linear_color_stop(under.opacity(0.), 0.), gpui::linear_color_stop(under, 1.))));

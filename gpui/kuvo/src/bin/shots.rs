@@ -3170,7 +3170,10 @@ fn bot_new_refused(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
 }
 fn bot_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bots(workspace, window, cx);
-    bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::Rename, cx));
+    bots_page(workspace, cx).update(cx, |page, cx| {
+        page.show_tab("settings", cx);
+        page.act(BotAct::Rename, cx);
+    });
 }
 fn bot_memory(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     // (Mira is on devbox where its computer matters.)

@@ -2223,6 +2223,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - On a Work Queue item’s page, a note shows who wrote it: a bot’s face or a session’s agent logo stands before the name, and the sessions working on the item have theirs too. An item for a bot on another of your computers shows that bot’s face instead of a letter.
 - A usage card at the sidebar’s foot stays open while you press something in it, also one opened through **+2**, and what you press does its work.
 - On the pages of archived sessions and sessions started by bots, pointing at a row no longer opens a preview over the list and the sidebar.
+- A bot’s name and its few words have no filled bar behind them while you type.
 - **New Skill** in Marketplace opens the new session on **No project**, and your other new sessions keep starting in the project you last picked.
 
 ## 0.7.2
