@@ -482,6 +482,14 @@ impl Resets {
         Ok(())
     }
     pub async fn offer(&self, row: &str) -> Answer<Value> {
+        if self.limits.row(row).is_none() {
+            return Err(missing("No account of yours by that name."));
+        }
+        if !self.limits.count_settled(row).await {
+            return Err(conflict(
+                "Kuvo couldn't check how many resets this account has left. Try again in a moment.",
+            ));
+        }
         let card = self
             .limits
             .row(row)
@@ -787,9 +795,13 @@ impl Resets {
             completion.outcome,
             Outcome::Reset | Outcome::Unconfirmed | Outcome::NoReset | Outcome::Unknown
         ) {
+            // Whatever was counted before is no longer known to be left, also if the reading
+            // below fails or takes longer than this answer waits.
+            self.limits.reset_may_be_used(&journal.spends[i].row, now());
+            let (port, provider) = (self.port.clone(), account.provider.clone());
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(8),
-                self.port.refresh(&account.provider),
+                tokio::spawn(async move { port.refresh(&provider).await }),
             )
             .await;
             if !still_open && journal.spends[i].finished.is_some_and(|at| at < now()) {

@@ -1,5 +1,5 @@
 //! Limits observed from the agents and their logs, and the notices they raise.
-use super::*;
+use super::{counts::Count, *};
 use kuvo_setup::usage_notices::Delivery;
 
 /// A native quota log cannot identify its maker. Codex shadow homes share
@@ -379,6 +379,12 @@ impl Service {
                 window_order.push(id.clone());
             }
         }
+        // Fewer resets left: one was used, which also explains a window starting over early.
+        let used_by = facts.as_ref().and_then(|facts| {
+            let count = Count::of(&entry.account.service, facts)?;
+            let before = Count::of(&entry.account.service, &entry.facts)?;
+            count.fell(&before).then_some(count.read)
+        });
         if let Some(mut facts) = facts {
             if !only_resets && facts.problem.is_none() {
                 entry.borrowed_until = None;
@@ -548,6 +554,9 @@ impl Service {
         let mut facts = vec![];
         let row_id = entry.account.row(&self.key);
         let mut book = self.peer_book.lock().expect("peer limits");
+        let mut reset_noticed = used_by.is_some_and(|at| book.know_reset(&row_id, at));
+        let used = book.resets_used.get(&row_id).copied();
+        let mut refilled = None;
         for window in windows {
             let toggles = self.settings.notification_milestones(
                 entry.account.service.name(),
@@ -570,9 +579,12 @@ impl Service {
             let prior_id = equivalent_trail(&entry.trails, &window);
             let mut local = prior_id.as_ref().and_then(|id| entry.trails.remove(id));
             if let Some(trail) = local.as_mut() {
+                let before = trail.current.clone();
+                trail.know_reset(used);
                 let observed = trail.observe_for(
                     &entry.account.service, window.clone(), local_toggles.as_ref(), now,
                 );
+                refilled = refilled.max(before.refilled_early(&trail.current, used));
                 if let Some(fired) = observed {
                     trail.codex_account_proven =
                         entry.account.service == Provider::Codex && heard && !require_current;
@@ -612,9 +624,12 @@ impl Service {
                 if let Some(local) = local.as_ref() {
                     shared.merge_fired(local);
                 }
+                let before = shared.current.clone();
+                shared.know_reset(used);
                 let observed = shared.observe_for(
                     &entry.account.service, window, toggles.as_ref(), now,
                 );
+                refilled = refilled.max(before.refilled_early(&shared.current, used));
                 if let Some(fired) = observed {
                     for m in fired {
                         if let Some(local) = local.as_mut() {
@@ -646,6 +661,7 @@ impl Service {
                 entry.trails.insert(trail.current.id.clone(), trail);
             }
         }
+        reset_noticed |= refilled.is_some_and(|at| book.know_reset(&row_id, at));
         // Keep the chosen forwarder pinned to the fact. A peer merely relaying it cannot
         // create another push or tell it again.
         for fact in &mut facts {
@@ -707,6 +723,7 @@ impl Service {
         let last = self.last_turn_save.load(Relaxed);
         let persist = !heard
             || critical
+            || reset_noticed
             || !facts.is_empty()
             || last == 0
             || now.saturating_sub(last) >= 30_000;
@@ -729,7 +746,7 @@ impl Service {
                 self.last_turn_save.store(now, Relaxed);
             }
             let book = self.peer_book.lock().expect("peer limits");
-            if book.groups.contains_key(&row_id) {
+            if reset_noticed || book.groups.contains_key(&row_id) {
                 self.save_peers(&book);
             }
         }

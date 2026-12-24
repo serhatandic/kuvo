@@ -261,6 +261,7 @@ fn reset_extra(v: &Value, now: u64) -> Option<Extra> {
         expiries,
         refills: vec![],
         usable: count > 0,
+        read: Some(now),
     })
 }
 pub(super) fn fingerprint(secret: &str) -> String {

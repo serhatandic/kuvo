@@ -92,6 +92,7 @@ pub fn register_refresh<F, Fut, V, Checked>(
 {
     let read = Arc::new(read);
     follow_local_refreshes(service.clone(), read.clone());
+    service.follow_counts(read.clone());
     let mut passive = service.peer_passive_refresh.subscribe();
     let peer_service = service.clone();
     let peer_reader = read.clone();
@@ -247,6 +248,7 @@ pub fn register_refresh<F, Fut, V, Checked>(
                             .into_iter()
                             .flatten()
                         }).chain(entry.plan_deadline())
+                            .chain(count_until(&entry.account.service, &entry.facts))
                     })
                     .chain(
                         book.peers
@@ -266,7 +268,7 @@ pub fn register_refresh<F, Fut, V, Checked>(
                                         ]
                                         .into_iter()
                                         .flatten()
-                                    })
+                                    }).chain(count_until(&account.service, &account.facts))
                                 })
                             }),
                     )
@@ -491,6 +493,11 @@ where
     }
 }
 
+/// When a count of resets is too old to offer, or its first one expires.
+fn count_until(service: &Provider, facts: &super::super::plan_facts::Facts) -> Option<u64> {
+    counts::Count::of(service, facts).map(|count| count.until())
+}
+
 fn sign_ins(service: &Service) -> BTreeMap<String, String> {
     service
         .state
@@ -521,6 +528,7 @@ fn launch_read<F, Fut>(
     use std::sync::atomic::Ordering::Relaxed;
     if explicit && fanout {
         *service.explicit_sign_ins.lock().expect("manual sign-ins") = sign_ins(service);
+        service.ask_counts(now());
         service.explicit_round.fetch_add(1, Relaxed);
     }
     let service = service.clone();

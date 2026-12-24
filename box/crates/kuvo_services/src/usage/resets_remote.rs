@@ -108,7 +108,16 @@ impl Resets {
             (spend.id.clone(), remote_ask(spend), open.is_some(), later)
         };
         loop {
+            let asked = now();
             let (sent, result) = self.remote_exchange(via, ask.clone()).await;
+            // (No answer may mean it was used: the count from before isn't offered again.)
+            if sent
+                && result.as_ref().is_none_or(|answer| {
+                    matches!(answer.outcome, Outcome::Reset | Outcome::NoReset) || answer.outcome.open()
+                })
+            {
+                self.limits.reset_may_be_used(row, asked);
+            }
             let Some(answer) = result else {
                 if later {
                     let mut inner = self.inner.lock().await;

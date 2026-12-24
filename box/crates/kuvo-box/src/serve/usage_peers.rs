@@ -8,12 +8,13 @@ use kuvo_peers::{
 use kuvo_services::usage::{
     limits::{self, Service},
     limits_peers::Reading,
+    plan_facts::Extra,
     resets::{PeerTransport, ResetMail, Resets},
 };
 use kuvo_setup::SetupHandle;
 use kuvo_wire::{keys::encode, mail::Envelope};
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, time::Duration};
 
 struct Told {
     at: u64,
@@ -41,6 +42,20 @@ impl Told {
         (self.checked == checked && self.scope.as_deref() == scope && now < throttle)
             .then_some(throttle)
     }
+}
+/// What another computer hears at once rather than within a minute: a maker's answer, about the
+/// limits or about the resets left, and that a reset was used.
+fn checks(snapshot: &Reading) -> Vec<Option<u64>> {
+    let counted = |extra: &Extra| match extra {
+        Extra::Resets { read, .. } => *read,
+        _ => None,
+    };
+    snapshot
+        .accounts
+        .iter()
+        .flat_map(|a| [a.facts.checked, a.facts.extras.iter().find_map(counted)])
+        .chain(snapshot.resets_used.values().copied().map(Some))
+        .collect()
 }
 fn can_answer(last: Option<u64>, now: u64) -> bool {
     last.is_none_or(|at| now.saturating_sub(at) >= 60_000)
@@ -126,12 +141,8 @@ pub async fn follow_limits(
         if connected && !names.is_empty() {
             let at = limits::now();
             let snapshot = service.peer_snapshot(scope.clone(), at);
-            let contents = json!([snapshot.accounts, snapshot.notice_setup]);
-            let checked = snapshot
-                .accounts
-                .iter()
-                .map(|a| a.facts.checked)
-                .collect::<Vec<_>>();
+            let contents = json!([snapshot.accounts, snapshot.notice_setup, snapshot.resets_used]);
+            let checked = checks(&snapshot);
             for member in &view.roster.members {
                 let Some(host) = member.host() else {
                     continue;
@@ -176,10 +187,13 @@ pub async fn follow_limits(
                 let view=directory.view();
                 let scope=setup.config_receipt_scope().map(|(id,_)|id);
                 let now=limits::now();
-                for (id,rows) in service.peer_refresh_targets_for(now, !manual){
+                let mut refresh=service.peer_refresh_targets_for(now, !manual);
+                let mut counts=service.peer_count_asks(now, manual);
+                for id in refresh.keys().chain(counts.keys()).cloned().collect::<BTreeSet<_>>() {
                     if let Some(host)=view.roster.members.iter().find(|m|encode(&m.key)==id).and_then(|m|m.host()){
                         let mut snapshot=service.peer_snapshot(scope.clone(),now);
-                        snapshot.refresh=rows;
+                        snapshot.refresh=refresh.remove(&id).unwrap_or_default();
+                        snapshot.count_after=counts.remove(&id).unwrap_or_default();
                         snapshot.passive_refresh=!manual;
                         send(&relay,host,snapshot).await;
                     }
@@ -206,8 +220,8 @@ pub async fn follow_limits(
                     service.take_peer(&id,&member.name,reading,now);
                     if ask && can_answer(answered.get(&id).copied(),now) && let Some(host)=member.host() {
                         let snapshot=service.peer_snapshot(scope.clone(),now);
-                        let contents=json!([snapshot.accounts,snapshot.notice_setup]);
-                        let checked=snapshot.accounts.iter().map(|a|a.facts.checked).collect();
+                        let contents=json!([snapshot.accounts,snapshot.notice_setup,snapshot.resets_used]);
+                        let checked=checks(&snapshot);
                         if send(&relay,host,snapshot).await {
                             answered.insert(id.clone(),now);
                             told.insert(id,Told{at:now,contents,checked,scope});

@@ -15,6 +15,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Adding a Vault item just after joining a setup no longer stalls while the computers exchange their lists.
 - Changing a setting here no longer briefly credits another computer or offers to undo its earlier change.
 - If adding a computer stops and you start work there, retrying now keeps that work in its own setup.
+- After a limit reset is used, in Kuvo or outside it, every computer shows how many are left together with the new limits. Kuvo counts again as soon as a limit starts over early and when you refresh, and doesn’t offer Use a Reset until it has.
 - A bot’s face now shows only what the bot itself is doing. While only its sessions work, it rests, and “1 at work” with the green dot says so. A session that needs you still shows on its bot.
 - A dash, accented letter or emoji near a colon no longer stops a Codex reply. If Kuvo stops reading a reply, your next message can continue the same conversation.
 - If Kuvo restarts as Codex accepts an answer, the question and your answer stay together in the conversation.

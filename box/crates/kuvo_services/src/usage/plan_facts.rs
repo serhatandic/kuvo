@@ -60,6 +60,10 @@ pub enum Extra {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         refills: Vec<String>,
         usable: bool,
+        /// When its maker was asked: often another moment, and another computer, than the
+        /// limits beside it. Older computers don't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        read: Option<u64>,
     },
     Unreadable {
         id: String,

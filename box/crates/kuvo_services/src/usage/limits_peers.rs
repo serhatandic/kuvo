@@ -73,6 +73,24 @@ pub struct Reading {
     pub passive_refresh: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_setup: Option<String>,
+    /// By when a reset of each account may have been used, as far as this computer knows.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resets_used: BTreeMap<String, u64>,
+    /// Counts of resets the receiver is asked to read, each no older than this.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub count_after: BTreeMap<String, u64>,
+}
+/// Times by account row, in this computer's clock. A clock that runs a little ahead isn't
+/// corrected, so one can be just past now: what's read for it then is said to be from then too.
+fn row_times(value: &Value, offset: i128, now: u64) -> BTreeMap<String, u64> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(row, _)| !row.is_empty() && row.encode_utf16().count() <= 300)
+        .filter_map(|(row, at)| Some((row.clone(), clock(time(at)?, offset, now.saturating_add(SKEW)))))
+        .take(MOST_ACCOUNTS)
+        .collect()
 }
 fn words(value: &Value, most: usize) -> Option<String> {
     let text = value.as_str()?;
@@ -159,6 +177,12 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
             e["id"] = json!(words(&e["id"], 200)?);
             e["name"] = json!(words(&e["name"], 100)?);
             if e["kind"] == "resets" {
+                if let Some(e) = e.as_object_mut() {
+                    match e.get("read").and_then(time) {
+                        Some(read) => e.insert("read".into(), json!(clock(read, offset, now))),
+                        None => e.shift_remove("read"),
+                    };
+                }
                 e["usable"] = json!(e["usable"] == true);
                 if let Some(count) = e["count"].as_f64().filter(|n| n.is_finite() && *n >= 0.0) {
                     e["count"] = json!(count.floor() as u32);
@@ -383,6 +407,8 @@ impl Reading {
                 .collect(),
             passive_refresh: value["passiveRefresh"] == true,
             notice_setup,
+            resets_used: row_times(&value["resetsUsed"], offset, now),
+            count_after: row_times(&value["countAfter"], offset, now),
         })
     }
     pub fn wire(&self) -> Value {
@@ -452,6 +478,10 @@ pub struct Book {
     pub groups: BTreeMap<String, BTreeMap<String, Trail>>,
     #[serde(default)]
     pub scope: Option<String>,
+    /// By when a reset of each account may have been used, whichever computer noticed: a count
+    /// read before then says nothing now.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resets_used: BTreeMap<String, u64>,
     #[serde(skip)]
     pub roster: BTreeMap<String, String>,
 }
@@ -610,8 +640,12 @@ impl Book {
             .collect::<BTreeSet<_>>();
         let mut trails = BTreeMap::new();
         let mut notices = vec![];
+        for (row, at) in &reading.resets_used {
+            self.know_reset(row, *at);
+        }
         for account in &mut reading.accounts {
             let row = account.row(key);
+            let used = self.resets_used.get(&row).copied();
             let mut trail = prior
                 .as_ref()
                 .and_then(|p| p.trails_for(key, account))
@@ -666,6 +700,7 @@ impl Book {
                 let mut current = old_id.as_ref().and_then(|id| trail.remove(id));
                 if let Some(existing) = current.as_mut() {
                     if let Some(candidate) = Trail::new(window) {
+                        existing.know_reset(used);
                         existing.merge_for(&account.service, &candidate, now);
                     }
                 } else {

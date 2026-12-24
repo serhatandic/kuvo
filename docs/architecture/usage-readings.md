@@ -75,6 +75,20 @@ reading comes from see [agent accounts](agent-accounts.md).
   sign-ins never overwrite one another. Merge accepted snapshots by newest still-valid reading: an
   expired or stale snapshot cannot block a valid new one. Keep corroboration for dubious local
   observations and the notice deduplication/pace trail. Never assume a match for unknown identities.
+- **Resets left** (`limits_counts.rs`): a count is an observation of its own, with its own time
+  (`read`), and the computer that can make it is often not the one that read the limits beside it:
+  on a Mac, Claude's sign-in is in the Keychain, so only a Linux or Windows computer counts its
+  resets. The row shows the newest count of any computer, never one picked by who read the limits.
+  A window that starts over before its time, a count that went down without an expiry, and a use in
+  Kuvo each mean a reset may be used by then: `resets_used` keeps that time per account, travels
+  with the readings, and no count from before it is offered (`old` on the row's extra; the card has
+  no reset row and `usable` is false). It's then counted again at once by the computer whose count
+  was the newest, asked with `countAfter` in the peer mail. A press asks the same. Otherwise a count
+  is asked at most hourly, only while someone looks, by one computer for all, and isn't offered
+  once it's two hours old. Fresh limits of another computer never put off a count that's due. Claude
+  answers resets apart from the limits (`Agent::read_plan_resets`); Codex and ChatGPT give both in
+  one answer, which is also what backs a window starting over early. A provider that gets resets
+  gives its count's `read` time and has the rest.
 - **Views:** account rows, card words, Ledger meters and menu rings are all assembled in the
   resident from the same accepted reading, freshness and error state; the app draws, it never
   reads or merges usage. Old fields stay for mixed versions.

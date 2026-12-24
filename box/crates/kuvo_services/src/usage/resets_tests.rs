@@ -114,6 +114,7 @@ mod admission_tests {
                         expiries: vec![at + 3600000],
                         refills: vec!["primary".into()],
                         usable: true,
+                        read: Some(at),
                     }],
                     ..Default::default()
                 }),
@@ -192,6 +193,7 @@ mod admission_tests {
                 expiries: vec![at + 3600000],
                 refills: vec!["primary".into()],
                 usable: true,
+                read: Some(at),
             }],
             ..Default::default()
         }
@@ -305,6 +307,8 @@ mod admission_tests {
             refresh: vec![],
             passive_refresh: false,
             notice_setup: None,
+            resets_used: Default::default(),
+            count_after: Default::default(),
         };
         let reading = Reading::from(&reading.wire(), at, None).unwrap();
         limits.take_peer("fixture-peer", "Studio", reading, at);

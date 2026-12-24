@@ -408,6 +408,7 @@ impl Agent for Codex {
                 targets.sort_by_key(|t| t.expires_at.unwrap_or(u64::MAX));
                 direct.resets = Some(crate::session::ResetInventory {
                     count: count.min(u64::from(u32::MAX)) as u32,
+                    read: now,
                     targets,
                     refills: vec![],
                     display_expiries: None,
