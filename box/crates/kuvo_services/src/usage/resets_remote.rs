@@ -108,7 +108,27 @@ impl Resets {
             (spend.id.clone(), remote_ask(spend), open.is_some(), later)
         };
         loop {
+            let asked = now();
             let (sent, result) = self.remote_exchange(via, ask.clone()).await;
+            let settled = |answer: &RemoteAnswer| {
+                !matches!(answer.outcome, Outcome::Reset | Outcome::NoReset) && !answer.outcome.open()
+            };
+            match &result {
+                Some(answer) if answer.sign.is_some() => {
+                    let sign = answer.sign.expect("a sign");
+                    self.limits.hear_reset(via, row, sign);
+                }
+                // Without an answer it may have been used, and an older computer doesn't say: the
+                // count from before isn't offered again.
+                answer if sent
+                    && !answer.as_ref().is_some_and(settled)
+                    && !self.limits.reset_known_since(row, asked) =>
+                {
+                    let used = answer.as_ref().is_some_and(|a| a.outcome == Outcome::Reset);
+                    self.limits.reset_may_be_used(row, used);
+                }
+                _ => {}
+            }
             let Some(answer) = result else {
                 if later {
                     let mut inner = self.inner.lock().await;
@@ -283,6 +303,7 @@ impl Resets {
             already: false,
             until: None,
             message: Some(message.into()),
+            sign: None,
         };
         if !valid_id(&ask.id) || !shared_row(&ask.row) {
             return failed("That isn't a reset request.");
@@ -368,6 +389,9 @@ impl Resets {
             already: already && outcome == Outcome::Reset,
             until: answer["until"].as_u64(),
             message: answer["message"].as_str().map(str::to_owned),
+            sign: (matches!(outcome, Outcome::Reset | Outcome::NoReset) || outcome.open())
+                .then(|| self.limits.own_sign(&ask.row))
+                .flatten(),
         }
     }
 

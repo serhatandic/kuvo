@@ -8,6 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use futures_util::{StreamExt, stream};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use crate::sessions::Session;
@@ -24,16 +25,28 @@ pub(super) struct EngineFacts {
     linked: BTreeMap<PathBuf, PathBuf>,
 }
 
-/// Each linked worktree's repository as last read from its `.git` file, and when: one read
-/// within `LOOK_AGAIN` isn't read again for each change (#5263). Whether a folder is in a linked
-/// worktree is looked at each time, as before.
+/// Each linked worktree's repository as Git last said it, and when they were looked at: within
+/// `LOOK_AGAIN` they aren't looked at again for each change (#5263). After it, Git is asked again
+/// only of those whose own files say something else: three commands for each of a hundred
+/// worktrees kept a change off the list for seconds. Whether a folder is in a linked worktree is
+/// looked at each time, as before.
 #[derive(Clone, Default)]
 pub(super) struct Linked {
-    origins: Arc<BTreeMap<PathBuf, Option<PathBuf>>>,
+    origins: Arc<BTreeMap<PathBuf, Origin>>,
     at: Option<std::time::Instant>,
 }
 
+#[derive(Clone)]
+struct Origin {
+    /// What its files said when Git was asked (`links`). None: they couldn't be read.
+    links: Option<(String, String)>,
+    /// None: Git couldn't say, so it's asked again.
+    folder: Option<PathBuf>,
+}
+
 const LOOK_AGAIN: Duration = Duration::from_secs(30);
+/// How many worktrees Git is asked about side by side.
+const ASKED_AT_ONCE: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Databases {
@@ -68,8 +81,8 @@ impl EngineFacts {
         (self.linked.clone(), self.databases.roots.clone())
     }
 
-    /// The linked worktrees the rows' folders are in. Each worktree's repository is read again
-    /// only once the last read is older than `LOOK_AGAIN`. What was read, for the next time.
+    /// The linked worktrees the rows' folders are in, their repositories as `previous` has them
+    /// where those still hold. What was read, for the next time.
     pub(super) async fn add_linked<'a>(
         &mut self,
         rows: impl Iterator<Item = &'a Session>,
@@ -79,39 +92,53 @@ impl EngineFacts {
         let folders = rows
             .map(|session| Path::new(session.directory()))
             .filter(|folder| folder.is_absolute())
-            .collect::<BTreeSet<_>>();
-        let mut origins = BTreeMap::new();
-        for folder in folders {
-            let mut worktree = None;
-            for ancestor in folder.ancestors() {
-                match tokio::fs::symlink_metadata(ancestor.join(".git")).await {
-                    Ok(marker) => {
-                        worktree = marker.is_file().then_some(ancestor);
-                        break;
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(Path::to_owned)
+            .collect();
+        let known = Arc::clone(&previous.origins);
+        // (One turn on a thread for all of it, not one for each look: thousands of them waited
+        // behind whatever else this computer's disk was asked.)
+        let Ok((inside, looked)) = tokio::task::spawn_blocking(move || {
+            let inside = in_worktrees(folders, |folder| fs::symlink_metadata(folder.join(".git")).map(|marker| marker.is_file()));
+            let worktrees: BTreeSet<_> = inside.iter().map(|(_, worktree)| worktree.clone()).collect();
+            let looked: Vec<_> = worktrees
+                .into_iter()
+                .map(|worktree| {
+                    let known = known.get(&worktree).filter(|known| known.folder.is_some());
+                    if let Some(known) = known.filter(|_| fresh) {
+                        return (worktree, known.links.clone(), Some(known.clone()));
                     }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(_) => break,
-                }
-            }
-            let Some(worktree) = worktree else { continue };
-            let origin = match origins.entry(worktree.to_owned()) {
-                std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
-                std::collections::btree_map::Entry::Vacant(missing) => {
-                    // (One that couldn't be read is read again.)
-                    let origin = match previous.origins.get(worktree).filter(|known| fresh && known.is_some()) {
-                        Some(known) => known.clone(),
-                        None => crate::start_session::linked_location(worktree)
-                            .await
-                            .map(|origin| {
-                                kuvo_os::platform::windows_conventional_path(&origin)
-                                    .unwrap_or(origin)
-                            }),
-                    };
-                    missing.insert(origin)
-                }
-            };
-            if let Some(origin) = origin {
-                self.linked.insert(folder.to_owned(), origin.clone());
+                    let links = links(&worktree);
+                    let known = known.filter(|known| links.is_some() && known.links == links).cloned();
+                    (worktree, links, known)
+                })
+                .collect();
+            (inside, looked)
+        })
+        .await
+        else {
+            return previous;
+        };
+        let origins: BTreeMap<_, _> = stream::iter(looked)
+            .map(|(worktree, links, known)| async move {
+                let origin = match known {
+                    Some(known) => known,
+                    None => Origin {
+                        links,
+                        folder: crate::start_session::linked_location(&worktree).await.map(|origin| {
+                            kuvo_os::platform::windows_conventional_path(&origin).unwrap_or(origin)
+                        }),
+                    },
+                };
+                (worktree, origin)
+            })
+            .buffer_unordered(ASKED_AT_ONCE)
+            .collect()
+            .await;
+        for (folder, worktree) in inside {
+            if let Some(origin) = origins.get(&worktree).and_then(|origin| origin.folder.clone()) {
+                self.linked.insert(folder, origin);
             }
         }
         Linked {
@@ -119,6 +146,49 @@ impl EngineFacts {
             at: if fresh { previous.at } else { Some(std::time::Instant::now()) },
         }
     }
+}
+
+/// Each of `folders` that's in a linked worktree, with that worktree: the nearest folder above it
+/// (or itself) that has a `.git`, where that's a file (`marker`). Each folder is looked at once,
+/// however many are under it.
+fn in_worktrees(folders: Vec<PathBuf>, mut marker: impl FnMut(&Path) -> io::Result<bool>) -> Vec<(PathBuf, PathBuf)> {
+    // (What each folder looked at is in: its worktree, or none.)
+    let mut known = BTreeMap::<PathBuf, Option<PathBuf>>::new();
+    let mut inside = Vec::new();
+    for folder in folders {
+        let mut passed = Vec::new();
+        let mut worktree = None;
+        for ancestor in folder.ancestors() {
+            if let Some(known) = known.get(ancestor) {
+                worktree.clone_from(known);
+                break;
+            }
+            passed.push(ancestor.to_owned());
+            match marker(ancestor) {
+                Ok(linked) => {
+                    worktree = linked.then(|| ancestor.to_owned());
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => break,
+            }
+        }
+        known.extend(passed.into_iter().map(|folder| (folder, worktree.clone())));
+        if let Some(worktree) = worktree {
+            inside.push((folder, worktree));
+        }
+    }
+    inside
+}
+
+/// What ties a linked worktree to its repository: where its `.git` file leads, and where that
+/// leads back. Unchanged, Git says the same of it. None where either isn't there (its repository
+/// was moved, say).
+fn links(worktree: &Path) -> Option<(String, String)> {
+    let there = fs::read_to_string(worktree.join(".git")).ok()?;
+    let private = worktree.join(there.strip_prefix("gitdir:")?.trim());
+    let back = fs::read_to_string(private.join("gitdir")).ok()?;
+    Some((there, back))
 }
 
 pub(super) async fn read(home: &Path, previous: Option<Arc<Databases>>) -> EngineFacts {
@@ -279,4 +349,77 @@ fn read_channel(source: &Path) -> rusqlite::Result<Databases> {
         );
     }
     Ok(facts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::start_session::LOCATED;
+
+    fn git(folder: &Path, args: &[&str]) {
+        let done = std::process::Command::new(kuvo_os::git::program())
+            .args(["-c", "user.name=T", "-c", "user.email=t@localhost"])
+            .args(args)
+            .current_dir(folder)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    }
+
+    async fn filed(folder: &Path, previous: Linked) -> (Option<PathBuf>, Linked, usize) {
+        let session: Session =
+            serde_json::from_value(serde_json::json!({ "id": "ses_one", "location": { "directory": folder } })).unwrap();
+        let before = LOCATED.get();
+        let mut facts = EngineFacts::default();
+        let linked = facts.add_linked([&session].into_iter(), previous).await;
+        (facts.linked.get(folder).cloned(), linked, LOCATED.get() - before)
+    }
+
+    /// Git asked again of every worktree, each half minute, kept the next change off the list for
+    /// seconds on a computer with a hundred of them.
+    #[tokio::test]
+    async fn git_is_asked_of_a_worktree_again_only_once_its_files_say_something_else() {
+        let home = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(home.path()).unwrap();
+        let (shop, tree) = (home.join("shop"), home.join("tree"));
+        fs::create_dir(&shop).unwrap();
+        git(&shop, &["init", "-q", "-b", "main"]);
+        git(&shop, &["commit", "-qm", "First", "--allow-empty"]);
+        git(&shop, &["worktree", "add", "-qb", "work", tree.to_str().unwrap()]);
+        let old = |mut linked: Linked| {
+            linked.at = std::time::Instant::now().checked_sub(LOOK_AGAIN);
+            linked
+        };
+
+        let (project, linked, asked) = filed(&tree, Linked::default()).await;
+        assert_eq!((project, asked), (Some(shop.clone()), 1));
+        let (project, linked, asked) = filed(&tree, linked).await;
+        assert_eq!((project, asked), (Some(shop.clone()), 0), "just read");
+        let (project, linked, asked) = filed(&tree, old(linked)).await;
+        assert_eq!((project, asked), (Some(shop.clone()), 0), "read a while ago, its files the same");
+
+        // The project moved: until Git ties them together again, the worktree is in none.
+        let moved = home.join("moved");
+        fs::rename(&shop, &moved).unwrap();
+        let (project, linked, asked) = filed(&tree, old(linked)).await;
+        assert_eq!((project, asked), (None, 1), "its repository isn't there");
+        git(&moved, &["worktree", "repair", tree.to_str().unwrap()]);
+        let (project, _, asked) = filed(&tree, linked).await;
+        assert_eq!((project, asked), (Some(moved), 1), "tied to its repository again");
+    }
+
+    #[test]
+    fn a_folder_many_conversations_are_under_is_looked_at_once() {
+        let folders: Vec<_> = (0..50).flat_map(|n| [format!("/code/trees/t{n}"), format!("/code/trees/t{n}/app")]).map(PathBuf::from).collect();
+        let mut looked = BTreeMap::<PathBuf, usize>::new();
+        let inside = in_worktrees(folders, |folder| {
+            *looked.entry(folder.to_owned()).or_default() += 1;
+            if folder == Path::new("/code/trees/t7") { Ok(true) } else { Err(io::ErrorKind::NotFound.into()) }
+        });
+        let tree = PathBuf::from("/code/trees/t7");
+        assert_eq!(inside, [(tree.clone(), tree.clone()), (tree.join("app"), tree)]);
+        assert!(looked.values().all(|times| *times == 1), "{looked:?}");
+    }
 }

@@ -246,6 +246,7 @@ impl Agent for Codex {
     ) -> AdapterCall<'_, Option<crate::session::DirectPlanReading>> {
         Box::pin(async move {
             let mut accepted = None;
+            let asked = kuvo_store::now_ms_u64();
             // A switch may race the first ask, or the maker may tell us an
             // app-server kept a different account. Reconcile once in this
             // demand round rather than waiting for the next manual refresh.
@@ -408,6 +409,7 @@ impl Agent for Codex {
                 targets.sort_by_key(|t| t.expires_at.unwrap_or(u64::MAX));
                 direct.resets = Some(crate::session::ResetInventory {
                     count: count.min(u64::from(u32::MAX)) as u32,
+                    read: asked,
                     targets,
                     refills: vec![],
                     display_expiries: None,

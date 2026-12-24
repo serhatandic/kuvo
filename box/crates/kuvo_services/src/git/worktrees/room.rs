@@ -8,7 +8,7 @@
 
 use super::{
     super::put_away::{self, Back, Git, State, Stays, Survey},
-    Owner, Records, Returned, Saved, Tree, change, read,
+    Conversations, Owner, Records, Returned, Saved, Tree, change, read,
 };
 use kuvo_engine::{WorktreeConversation, WorktreeUse};
 use kuvo_store::folders::{Keeper, Place, real};
@@ -149,7 +149,7 @@ pub(super) fn unused_sessions(rows: &[&WorktreeConversation], unused: Duration, 
 impl Owner {
     /// Puts the worktree at `root` away as `rule` says, and answers with what that freed. `rows`:
     /// this computer's conversations as last read. The worktree is as it was where it stays.
-    pub(super) async fn put_away(&self, root: &Path, rows: &[WorktreeConversation], rule: Rule) -> Result<u64, Stays> {
+    pub(super) async fn put_away(&self, root: &Path, rows: &Conversations, rule: Rule) -> Result<u64, Stays> {
         self.recover().await;
         let _one = self.away.lock().await;
         let mut tree = read(&self.home)
@@ -168,7 +168,7 @@ impl Owner {
             return self.tidy_leftover(&tree, tree.has_session(rows)).await.map(|()| 0);
         }
         // (Read again: one can have started here since `rows` were, and from now on none can.)
-        let rows = self.engine.worktree_sessions().await.map_err(|_| Stays::for_now("Its sessions can’t be read right now."))?;
+        let rows = self.conversations().await.map_err(|_| Stays::for_now("Its sessions can’t be read right now."))?;
         let here = tree.among(&rows);
         if rule.keep != here.iter().any(|row| row.independent) {
             return Err(Stays::for_now(if rule.keep { NO_SESSION } else { "A session is still in it." }));
@@ -423,7 +423,7 @@ impl Owner {
 
     /// Puts it away, and keeps why it stays where only something about it can change that: the
     /// Storage page says so, and a sweep doesn't look it through again at once.
-    pub(super) async fn put_away_noted(&self, root: &Path, rows: &[WorktreeConversation], rule: Rule) -> Result<u64, Stays> {
+    pub(super) async fn put_away_noted(&self, root: &Path, rows: &Conversations, rule: Rule) -> Result<u64, Stays> {
         let gone = self.put_away(root, rows, rule).await;
         let mut stays = self.stays.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match &gone {
@@ -689,6 +689,7 @@ impl Owner {
         let (Some(source), Ok(rows)) = (self.engine.agent_source(), self.engine.sessions_read().await) else {
             return;
         };
+        let rows = Conversations::new(rows);
         let told = back_note(lacks, off.as_ref().map(|(why, head)| (why.as_str(), head.as_str())), lost);
         for row in tree.among(&rows) {
             let _ = self.engine.tell_worktree(&row.session).await;

@@ -196,14 +196,33 @@ pub fn agent_updates(home: &Path) -> AgentUpdates {
     }
 }
 
-pub fn choose_agent_updates(home: &Path, chosen: AgentUpdates) -> std::io::Result<()> {
+/// The same as somebody chose it. Nothing until then: what holds without a choice is nobody's.
+pub fn chosen_agent_updates(home: &Path) -> std::io::Result<Option<AgentUpdates>> {
+    match std::fs::read(home.join(THEMSELVES)) {
+        Ok(bytes) => {
+            serde_json::from_slice::<bool>(&bytes).map_err(std::io::Error::other)?;
+            Ok(Some(agent_updates(home)))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Keeps what was chosen, also where it's what held anyway. Nothing takes a choice back.
+pub fn choose_agent_updates(home: &Path, chosen: Option<AgentUpdates>) -> std::io::Result<()> {
+    let Some(chosen) = chosen else {
+        return match std::fs::remove_file(home.join(THEMSELVES)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+    };
     let early = || EarlyVersions::at(&home.join("agents")).choose(chosen == AgentUpdates::Early);
     let themselves = chosen != AgentUpdates::Asks;
     // (Whoever reads between the two finds the one before or the one chosen, never a third.)
     if themselves {
         early()?;
     }
-    if agents_update_themselves(home) != themselves {
+    if !matches!(chosen_agent_updates(home), Ok(Some(now)) if (now != AgentUpdates::Asks) == themselves) {
         std::fs::create_dir_all(home.join("box"))?;
         files::write_atomic(&home.join(THEMSELVES), if themselves { b"true" } else { b"false" })?;
     }
@@ -612,12 +631,16 @@ mod tests {
     fn how_agents_are_updated_is_one_choice_of_three() {
         let home = tempfile::tempdir().unwrap();
         assert_eq!(agent_updates(home.path()), AgentUpdates::Asks);
-        for chosen in [AgentUpdates::Early, AgentUpdates::Asks, AgentUpdates::Itself, AgentUpdates::Early, AgentUpdates::Itself] {
-            choose_agent_updates(home.path(), chosen).unwrap();
+        assert_eq!(chosen_agent_updates(home.path()).unwrap(), None, "nobody chose it");
+        for chosen in [AgentUpdates::Asks, AgentUpdates::Early, AgentUpdates::Asks, AgentUpdates::Itself, AgentUpdates::Early, AgentUpdates::Itself] {
+            choose_agent_updates(home.path(), Some(chosen)).unwrap();
             assert_eq!(agent_updates(home.path()), chosen);
+            assert_eq!(chosen_agent_updates(home.path()).unwrap(), Some(chosen));
             assert_eq!(agents_update_themselves(home.path()), chosen != AgentUpdates::Asks);
             assert_eq!(EarlyVersions::at(&home.path().join("agents")).has(crate::accounts::AgentKind::Codex), chosen == AgentUpdates::Early);
         }
+        choose_agent_updates(home.path(), None).unwrap();
+        assert_eq!((chosen_agent_updates(home.path()).unwrap(), agent_updates(home.path())), (None, AgentUpdates::Asks));
     }
 
     /// An update run from Kuvo keeps one row (#5534): available, updating, then "Codex updated to

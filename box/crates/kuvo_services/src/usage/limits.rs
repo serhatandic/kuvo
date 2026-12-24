@@ -8,6 +8,9 @@ use super::{
 use kuvo_os::timer_fires::{self, Timer};
 #[path = "limits_confirm.rs"]
 mod confirm;
+#[path = "limits_counts.rs"]
+mod counts;
+pub use counts::{Sign, Signs};
 #[path = "limits_observe.rs"]
 mod observe;
 #[path = "limits_project.rs"]
@@ -630,6 +633,9 @@ pub struct Service {
     /// Replacements found before the refresh reader starts must survive startup.
     codex_changes: Arc<Mutex<BTreeSet<String>>>,
     peer_passive_refresh: tokio::sync::watch::Sender<u64>,
+    counts: Arc<Mutex<counts::Asked>>,
+    /// Sign-ins whose count of resets is to be read again.
+    count_reads: tokio::sync::broadcast::Sender<String>,
     /// Isolated scenarios opt in to Antigravity readings.
     antigravity: bool,
 }
@@ -730,6 +736,8 @@ impl Service {
             turn_refresh: tokio::sync::broadcast::channel(128).0,
             codex_changes: Arc::default(),
             peer_passive_refresh: tokio::sync::watch::channel(0).0,
+            counts: Arc::default(),
+            count_reads: tokio::sync::broadcast::channel(128).0,
             antigravity: antigravity_plan_limits(),
         };
         // An accepted cap change (from Settings here or another computer) wakes the engine's

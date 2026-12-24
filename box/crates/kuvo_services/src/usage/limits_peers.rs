@@ -1,7 +1,7 @@
 //! The limits portion of authenticated peer mail. Only account hashes and
 //! readings cross this edge; no provider credential, target ID or sign-in mark.
 use super::{
-    limits::{Account, Fact, Provider},
+    limits::{Account, Fact, Provider, Sign, Signs},
     plan_facts::{Balance, Extra, Facts, Problem, ProblemKind},
     readings::{NoticeState, Source, Trail, Window, equivalent_trail},
 };
@@ -73,6 +73,24 @@ pub struct Reading {
     pub passive_refresh: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_setup: Option<String>,
+    /// The signs that a reset of an account may have been used, by account row and the computer
+    /// that noticed, as that one told them: nobody converts their times.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resets_used: BTreeMap<String, BTreeMap<String, Sign>>,
+    /// Counts of resets the receiver is asked for, each at most this many milliseconds old.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub count_within: BTreeMap<String, u64>,
+}
+/// What a peer says by account row or computer, within bounds.
+fn by_row<T: serde::de::DeserializeOwned>(value: &Value) -> BTreeMap<String, T> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(row, _)| !row.is_empty() && row.encode_utf16().count() <= 300)
+        .filter_map(|(row, said)| Some((row.clone(), serde_json::from_value(said.clone()).ok()?)))
+        .take(MOST_ACCOUNTS)
+        .collect()
 }
 fn words(value: &Value, most: usize) -> Option<String> {
     let text = value.as_str()?;
@@ -159,6 +177,14 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
             e["id"] = json!(words(&e["id"], 200)?);
             e["name"] = json!(words(&e["name"], 100)?);
             if e["kind"] == "resets" {
+                if let Some(e) = e.as_object_mut() {
+                    match e.get("read").and_then(time) {
+                        Some(read) => e.insert("read".into(), json!(clock(read, offset, now))),
+                        None => e.shift_remove("read"),
+                    };
+                    let knew = by_row::<u64>(&e.get("knew").cloned().unwrap_or_default());
+                    e.insert("knew".into(), json!(knew));
+                }
                 e["usable"] = json!(e["usable"] == true);
                 if let Some(count) = e["count"].as_f64().filter(|n| n.is_finite() && *n >= 0.0) {
                     e["count"] = json!(count.floor() as u32);
@@ -383,6 +409,11 @@ impl Reading {
                 .collect(),
             passive_refresh: value["passiveRefresh"] == true,
             notice_setup,
+            resets_used: by_row::<Value>(&value["resetsUsed"])
+                .into_iter()
+                .map(|(row, signs)| (row, by_row(&signs)))
+                .collect(),
+            count_within: by_row(&value["countWithin"]),
         })
     }
     pub fn wire(&self) -> Value {
@@ -452,6 +483,10 @@ pub struct Book {
     pub groups: BTreeMap<String, BTreeMap<String, Trail>>,
     #[serde(default)]
     pub scope: Option<String>,
+    /// The signs that a reset of an account may have been used, by its row and the computer that
+    /// noticed: a count asked before says nothing now.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resets_used: BTreeMap<String, Signs>,
     #[serde(skip)]
     pub roster: BTreeMap<String, String>,
 }
@@ -610,8 +645,10 @@ impl Book {
             .collect::<BTreeSet<_>>();
         let mut trails = BTreeMap::new();
         let mut notices = vec![];
+        self.hear_resets(key, &reading, now);
         for account in &mut reading.accounts {
             let row = account.row(key);
+            let used = self.reset_known(&row, now, true);
             let mut trail = prior
                 .as_ref()
                 .and_then(|p| p.trails_for(key, account))
@@ -666,6 +703,7 @@ impl Book {
                 let mut current = old_id.as_ref().and_then(|id| trail.remove(id));
                 if let Some(existing) = current.as_mut() {
                     if let Some(candidate) = Trail::new(window) {
+                        existing.know_reset(used);
                         existing.merge_for(&account.service, &candidate, now);
                     }
                 } else {

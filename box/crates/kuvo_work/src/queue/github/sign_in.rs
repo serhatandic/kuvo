@@ -228,6 +228,18 @@ impl GitHubSignIn {
             *cache = Some((now + Duration::from_secs(30), connected));
             connected
         };
+        Self::listed(signed_in)
+    }
+
+    /// As `integration`, for your other computers: GitHub CLI runs only where it may be signed in.
+    pub async fn told(&self) -> Value {
+        if command::gh(&[]).is_ok() && command::never_signed_in() {
+            return Self::listed(false);
+        }
+        self.integration().await
+    }
+
+    fn listed(signed_in: bool) -> Value {
         json!({
             "id":crate::accounts::WORK_QUEUE,"name":"GitHub for Work Queue","metadata":{"source":"work-queue"},
             "methods":[{"type":"oauth","id":"device","label":"Sign in with GitHub"}],

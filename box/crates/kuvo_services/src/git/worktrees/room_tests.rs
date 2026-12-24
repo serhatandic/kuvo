@@ -206,7 +206,7 @@ impl Here {
     }
 
     async fn away_as(&self, rule: Rule) -> Result<u64, String> {
-        let rows = self.owner.engine.worktree_sessions().await.unwrap();
+        let rows = self.owner.conversations().await.unwrap();
         self.owner.put_away(&self.root, &rows, rule).await.map_err(|stays| stays.why)
     }
 
@@ -460,7 +460,7 @@ async fn a_worktree_not_made_by_kuvo_and_the_projects_own_folder_are_never_put_a
     let theirs = here.root.with_file_name("theirs");
     git_in(&here.project, &["worktree", "add", "-q", theirs.to_str().unwrap()]);
     let rule = Rule { keep: true, unused: None, or_merged: false, now: SystemTime::now(), low: false };
-    let rows = here.owner.engine.worktree_sessions().await.unwrap();
+    let rows = here.owner.conversations().await.unwrap();
     for root in [&theirs, &here.project] {
         assert!(here.owner.put_away(root, &rows, rule).await.is_err());
         assert!(root.join("code.txt").exists());
@@ -817,7 +817,7 @@ async fn an_empty_leftover_goes_and_with_a_session_comes_back_as_its_last_commit
     // Its disk not connected is no leftover.
     here.record(Path::new("/nowhere/at/all"), "kuvo/one").await;
     let rule = Rule { keep: true, unused: None, or_merged: false, now: SystemTime::now(), low: false };
-    let said = here.owner.put_away(Path::new("/nowhere/at/all"), &[], rule).await.unwrap_err();
+    let said = here.owner.put_away(Path::new("/nowhere/at/all"), &Conversations::new(Vec::new()), rule).await.unwrap_err();
     assert_eq!(said.why, "Its folder isn’t there now.");
     assert_eq!(here.records().worktrees.len(), 1);
 }
@@ -1087,7 +1087,7 @@ async fn one_from_before_there_were_marks_goes_only_where_its_known_to_be_kuvos(
             here.session("ses_known", &root, 0);
         }
     }
-    let rows = here.owner.engine.worktree_sessions().await.unwrap();
+    let rows = here.owner.conversations().await.unwrap();
     let said = here.owner.put_away(&own.join("not"), &rows, rule(false)).await.unwrap_err();
     assert_eq!(said.why, "Kuvo can’t tell whether it made it.");
     // A sweep marks the one that's known: it can be put away from then on, also once its session is gone.
@@ -1103,7 +1103,7 @@ async fn one_from_before_there_were_marks_goes_only_where_its_known_to_be_kuvos(
     assert!(named.is_some());
     let agreed = change(here.home.path(), |records| records.worktrees.iter_mut().for_each(|tree| tree.named = named.clone()));
     assert!(agreed.await.is_ok());
-    here.owner.put_away(&known, &[], rule(false)).await.unwrap();
+    here.owner.put_away(&known, &Conversations::new(Vec::new()), rule(false)).await.unwrap();
     assert!(!known.exists() && own.join("not").exists());
     here.go_on(&known).await.unwrap();
     assert_eq!(std::fs::read_to_string(known.join("theirs.txt")).unwrap(), "theirs\n");

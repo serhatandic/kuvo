@@ -124,6 +124,14 @@ pub trait Agent: Adoption {
         Box::pin(async { Ok(None) })
     }
 
+    /// The limit resets left, asked of the maker now, where it answers them apart from the
+    /// limits. None where every reading of the limits says them too.
+    fn read_plan_resets(
+        &self,
+    ) -> Option<AdapterCall<'_, Option<crate::session::DirectPlanReading>>> {
+        None
+    }
+
     /// A changed plan can expose a different catalog even for the same member.
     fn refresh_plan_models(&self) {}
 

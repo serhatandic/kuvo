@@ -138,6 +138,9 @@ pub struct RemoteAnswer {
     pub until: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// That a reset may have been used, as this computer tells it with its limits too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign: Option<super::limits::Sign>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemoteDecision {
@@ -482,6 +485,14 @@ impl Resets {
         Ok(())
     }
     pub async fn offer(&self, row: &str) -> Answer<Value> {
+        if self.limits.row(row).is_none() {
+            return Err(missing("No account of yours by that name."));
+        }
+        if !self.limits.count_settled(row).await {
+            return Err(conflict(
+                "Kuvo couldn't check how many resets this account has left. Try again in a moment.",
+            ));
+        }
         let card = self
             .limits
             .row(row)
@@ -787,9 +798,16 @@ impl Resets {
             completion.outcome,
             Outcome::Reset | Outcome::Unconfirmed | Outcome::NoReset | Outcome::Unknown
         ) {
+            // Whatever was counted before is no longer known to be left, also if the reading
+            // below fails or takes longer than this answer waits.
+            self.limits.reset_may_be_used(
+                &journal.spends[i].row,
+                completion.outcome == Outcome::Reset,
+            );
+            let (port, provider) = (self.port.clone(), account.provider.clone());
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(8),
-                self.port.refresh(&account.provider),
+                tokio::spawn(async move { port.refresh(&provider).await }),
             )
             .await;
             if !still_open && journal.spends[i].finished.is_some_and(|at| at < now()) {

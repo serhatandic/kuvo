@@ -326,7 +326,9 @@ impl Kept {
         if let Ok(betas) = kuvo_updates::betas_for_change(&self.paths.home) {
             own.insert(choices::BETAS.into(), json!(betas));
         }
-        own.insert(choices::AGENT_UPDATES.into(), json!(notices::agent_updates(&self.paths.home).id()));
+        if let Ok(chosen) = notices::chosen_agent_updates(&self.paths.home) {
+            own.insert(choices::AGENT_UPDATES.into(), json!(chosen.map(AgentUpdates::id)));
+        }
         for (name, value) in self.own.read() {
             let key = choices::of_computer(&name, &self.key);
             own.extend(choices::checked(&key, &value).map(|value| (key, value)));
@@ -367,11 +369,15 @@ impl Kept {
                 .and_then(|now| if same(choices::BETAS, json!(now)) { kuvo_updates::choose_betas(&self.paths.home, betas.as_bool()) } else { Ok(()) });
             failed = done.err().map(|error| error.to_string()).or(failed);
         }
-        if let Some(chosen) = taken.get(choices::AGENT_UPDATES).and_then(Value::as_str).and_then(AgentUpdates::parse)
-            && same(choices::AGENT_UPDATES, json!(notices::agent_updates(&self.paths.home).id()))
-            && let Err(error) = notices::choose_agent_updates(&self.paths.home, chosen)
-        {
-            failed = Some(error.to_string());
+        if let Some(chosen) = taken.get(choices::AGENT_UPDATES) {
+            let done = notices::chosen_agent_updates(&self.paths.home).and_then(|now| {
+                if same(choices::AGENT_UPDATES, json!(now.map(AgentUpdates::id))) {
+                    notices::choose_agent_updates(&self.paths.home, chosen.as_str().and_then(AgentUpdates::parse))
+                } else {
+                    Ok(())
+                }
+            });
+            failed = done.err().map(|error| error.to_string()).or(failed);
         }
         for (key, value) in taken.iter().filter(|(key, _)| choices::whose(key) == Some(&self.key)) {
             if let Err(error) = self.own.write(key.split(':').next().unwrap_or_default(), value) {
@@ -626,6 +632,21 @@ mod tests {
         let alone = Common { setup: "s".into(), alone: waits.alone, ..Default::default() };
         let came = steps(&own, &setup(false, 3, json!({ "model": "theirs", "branchPrefix": "x/" })), &alone, never);
         assert_eq!((came.take, came.before), (map(json!({ "model": "theirs", "branchPrefix": "x/" })), map(json!({ "model": "a" }))));
+    }
+
+    /// What a computer does by itself is nobody's choice. Told as one, a computer that was only
+    /// started would count as used, and the main computer's would replace what somebody chose elsewhere.
+    #[test]
+    fn a_computer_where_nobody_chose_has_nothing_to_tell() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = Kept { paths: ConfigPaths::for_home(home.path(), true), own: Arc::new(Nothing), key: String::new() };
+        let own = kept.read();
+        assert!(!own.is_empty() && own.values().all(Value::is_null), "{own:?}");
+        assert_eq!(steps(&own, &setup(true, 0, json!({})), &Common::default(), never).tell, Map::new());
+        // One somebody made is told, also where it's what held anyway, and one taken is kept.
+        kept.write(&map(json!({ (choices::AGENT_UPDATES): "asks" })), &own).unwrap();
+        let chosen = kept.read();
+        assert_eq!(steps(&chosen, &setup(true, 0, json!({})), &Common::default(), never).tell, map(json!({ (choices::AGENT_UPDATES): "asks" })));
     }
 
     #[test]
