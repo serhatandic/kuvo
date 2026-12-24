@@ -95,7 +95,7 @@ impl Work {
 }
 
 /// Who asks. None: a subagent's own conversation, or none here, where the person doesn't read.
-fn asker(caller: Option<&Caller>) -> Option<Asker> {
+pub(super) fn asker(caller: Option<&Caller>) -> Option<Asker> {
     let caller = caller.filter(|caller| !caller.data["parentID"].is_string() && !caller.data["metadata"]["kuvo"]["engineFor"].is_string())?;
     Some(Asker {
         session: caller.session.clone(),

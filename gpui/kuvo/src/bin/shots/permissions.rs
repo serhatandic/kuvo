@@ -2,7 +2,9 @@
 //! and dark.
 
 use gpui::HeadlessAppContext;
-use kuvo::stand_in::settings::permissions::{CLAUDE, CODEX, GROK_BUILD, ANTIGRAVITY, Its, Permissions, rule};
+use kuvo::stand_in::settings::permissions::{CLAUDE, CODEX, GROK_BUILD, ANTIGRAVITY, Its, Permissions, asked, counts, rule};
+use kuvo_protocol::settings_pages::every_account::Standing;
+use kuvo_protocol::settings_pages::permissions::{Counts, asked_id};
 use kuvo::stand_in::{Replies, StandIn};
 use serde_json::json;
 
@@ -19,6 +21,20 @@ const fn shot(state: &'static str) -> Shot {
 
 const SHOTS: &[Shot] = &[
     shot("well"),
+    shot("asked-stopped"),
+    shot("asked-nothing"),
+    shot("asked-nothing-alone"),
+    shot("asked-settled"),
+    shot("asked-checking"),
+    shot("asked-some-checking"),
+    shot("asked-away"),
+    shot("asked-away-unknown"),
+    shot("asked-older"),
+    shot("asked-unread"),
+    shot("asked-unread-there"),
+    shot("asked-many"),
+    ("asked-narrow", (760., 900.), &[]),
+    shot("asked-file"),
     ("narrow", (760., 900.), &[]),
     shot("held"),
     shot("alone"),
@@ -38,9 +54,10 @@ const SHOTS: &[Shot] = &[
     ("full-access", SIZE, &[(530., 330.)]),
     ("on-studio-mini", SIZE, &[(1058., 395.)]),
     ("different", SIZE, &[(585., 450.)]),
-    ("its-menu", SIZE, &[(1058., 570.)]),
-    ("add", SIZE, &[(600., 702.)]),
-    ("add-kinds", SIZE, &[(600., 702.), (469., 321.)]),
+    ("its-menu", SIZE, &[(1058., 777.)]),
+    ("asked-not-stopped", SIZE, &[(1089., 570.)]),
+    ("add", SIZE, &[(600., 780.)]),
+    ("add-kinds", SIZE, &[(600., 780.), (469., 321.)]),
     ("not-saved", SIZE, &[(530., 265.)]),
 ];
 
@@ -52,6 +69,47 @@ fn stands(state: &str) -> (Permissions, &'static str) {
         ..Permissions::default()
     };
     match state {
+        "asked-stopped" => {
+            page.rules = json!([rule("shell", "git push *", "ask"), rule("shell", "npm run build *", "allow")]);
+            page.stopped = vec![asked_id("shell", "npm run build *")];
+        }
+        "asked-not-stopped" => page.unsaved = Some("The disk is full on this Mac.".into()),
+        "asked-nothing" | "add" | "add-kinds" => page.asked.clear(),
+        "asked-nothing-alone" => {
+            page.computers.clear();
+            page.asked.clear();
+            page.rules = json!([]);
+        }
+        "asked-settled" => page.asked = vec![asked("shell", "git push *", 31, &["web-shop"])],
+        "asked-checking" => {
+            page.asked.clear();
+            page.told.push(counts("devbox", Standing::Checking, false));
+        }
+        "asked-some-checking" => page.told.push(counts("devbox", Standing::Checking, false)),
+        "asked-away" => page.told.push(counts("studio-mini", Standing::Away(Some("at 14:05")), true)),
+        "asked-away-unknown" => {
+            page.asked.clear();
+            page.told.push(counts("studio-mini", Standing::Away(None), false));
+        }
+        "asked-older" => page.told.push(counts("old-mini", Standing::Older, false)),
+        "asked-unread" => {
+            page.asked.clear();
+            page.told[0].unread = true;
+        }
+        "asked-unread-there" => page.told.push(Counts { unread: true, ..counts("devbox", Standing::Answers, true) }),
+        "asked-many" | "asked-narrow" => {
+            page.asked = vec![
+                asked("shell", "npm run build *", 1204, &["web-shop", "newsletter", "a-project-with-a-very-long-name-that-keeps-going", "notes"]),
+                asked("edit", "*", 96, &["web-shop"]),
+                asked("webfetch", "documentation.a-website-with-a-long-name.example.com", 31, &["web-shop", "newsletter"]),
+                asked("external_directory", "~/Library/Application Support/A Folder With a Long Name/that/goes/on/for/a/while", 8, &["web-shop"]),
+                asked("websearch", "*", 1, &[]),
+                asked("read", "~/notes/plan.md", 1, &["notes"]),
+            ];
+            page.asked[1].elsewhere = true;
+            page.told.extend([counts("studio-mini", Standing::Away(Some("yesterday at 21:40")), true), counts("devbox", Standing::Checking, false)]);
+        }
+        "asked-file" => page.asked = vec![asked("read", "~/notes/plan.md", 4, &["notes"]), asked("webfetch", "docs.rs", 1, &["web-shop"])],
         "held" => {
             page.agents = vec![CLAUDE, CODEX, GROK_BUILD, ANTIGRAVITY];
             page.rules = json!([rule("shell", "git push *", "ask"), rule("read", "*.pem", "deny"), rule("shell", "npm test *", "allow")]);

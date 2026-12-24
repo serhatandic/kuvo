@@ -8,6 +8,7 @@
 // Real: the box, its tool program. Stand-ins: the agents.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -16,6 +17,7 @@ import { askFirst, canUse, claudeEnvironment, headers, result, seedSession, stop
 import { seedCodexSession, standInCodex } from "./codex.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
+import { openApp } from "./app-settings.mjs";
 
 const LISTED = ["queue_show", "queue_update", "queue_add", "queue_list", "send_message", "read_conversation", "plan_limits", "run_in_background"];
 const PAIR = ["find_tools", "call_tool"];
@@ -109,10 +111,36 @@ async function listsAndFinds(tools) {
 }
 
 const adding = { name: "service_add", arguments: { from: "notes-mcp --stdio", name: "notes" } };
+// (A row's revision is its id's and value's, as settings_read says it: the step is written before that.)
+const was = createHash("sha256").update(JSON.stringify(["text-size", "default"])).digest("hex").slice(0, 12);
+const reading = { name: "settings_read", arguments: { page: "app" } };
+const changing = { name: "settings_change", arguments: { page: "app", row: "text-size", value: "large", was } };
 
 /** Adding a service through this agent's own tools asks the person on the same card, whoever's agent it is. */
 async function asksToAdd(tools, listener, session) {
   await hasTheCard(await tools.call("call_tool", adding), listener, session);
+}
+
+/** The app's own settings, changed through this agent's own tools, whoever's agent it is. */
+async function changesTheApp(t, tools, listener) {
+  const window = await openApp(t, listener);
+  let read;
+  await until(async () => { read = await tools.call("call_tool", reading); return !read.isError; }, () => `The app's settings were never read: ${read?.text}`, 20000);
+  assert.ok(read.text.includes(`was=${was}`), read.text);
+  hasChanged(await tools.call("call_tool", changing), window);
+}
+
+function hasChanged(said, window) {
+  assert.equal(said.isError, false, said.text);
+  assert.match(said.text, /^General › Text size on .+: it was "?default"? .*is now "?large"?/);
+  assert.equal(window.row("text-size").value, "large");
+}
+
+/** The change's line in the chat, on the step that made it. */
+function hasTheLine(rows) {
+  const [line] = toolCalls(rows).flatMap(call => call.changed ?? []);
+  assert.deepEqual([line?.title, line?.undo], ["General › Text size", "Undo"], JSON.stringify(toolCalls(rows)));
+  assert.match(line.words, /^Changed to Large on /);
 }
 
 async function hasTheCard(asked, listener, session) {
@@ -171,10 +199,12 @@ async function runsWhileItsStepRuns(t, { env, listener, route, box }, given, go)
   assert.equal(ran.isError, false, ran.text);
   assert.match(ran.text, /Finder/);
   await asksToAdd(tools, listener, "ses_finder");
+  await changesTheApp(t, tools, listener);
   go();
   let rows;
   await until(async () => (rows = await transcript(listener, route)).some(row => row.type === "idle"), "The turn never ended.", 30000);
   shownAsRun(rows);
+  hasTheLine(rows);
 }
 
 test("Claude Code: a tool that isn't listed is found and run through call_tool", { timeout: 120000 }, async t => {
@@ -183,8 +213,9 @@ test("Claude Code: a tool that isn't listed is found and run through call_tool",
     (home, id, directory) => seedSession(home, id, { directory, model: "default", ...allowed }));
   const call = "toolu_finder";
   write(path.join(box.env.HOME, "claude-script.json"), JSON.stringify({
-    "find labels": [...streams("$UUID", [{ type: "tool_use", id: call, name: "mcp__kuvo__call_tool", input: through }, { type: "tool_use", id: call + "_add", name: "mcp__kuvo__call_tool", input: adding }]),
-      { until: "go" }, toolResult(call, "Labels."), toolResult(call + "_add", "Asked."), result(["$UUID"])],
+    "find labels": [...streams("$UUID", [{ type: "tool_use", id: call, name: "mcp__kuvo__call_tool", input: through }, { type: "tool_use", id: call + "_add", name: "mcp__kuvo__call_tool", input: adding },
+      { type: "tool_use", id: call + "_read", name: "mcp__kuvo__call_tool", input: reading }, { type: "tool_use", id: call + "_change", name: "mcp__kuvo__call_tool", input: changing }]),
+      { until: "go" }, toolResult(call, "Labels."), toolResult(call + "_add", "Asked."), toolResult(call + "_read", "Read."), toolResult(call + "_change", "Changed."), result(["$UUID"])],
   }));
   const given = env => [...heard(path.join(env.HOME, "claude-heard.jsonl"))].reverse().find(line => line.request?.subtype === "mcp_set_servers" && line.request.servers?.kuvo)?.request.servers.kuvo;
   await runsWhileItsStepRuns(t, box, given, () => write(path.join(box.env.HOME, "go"), ""));
@@ -199,10 +230,10 @@ test("Codex: a tool that isn't listed is found and run through call_tool", { tim
     },
     (home, id, directory) => seedCodexSession(home, id, { directory, ...allowed }));
   const item = { type: "mcpToolCall", id: "call_finder", server: "kuvo", tool: "call_tool", arguments: through, status: "inProgress" };
-  const second = { ...item, id: "call_adding", arguments: adding };
+  const items = [item, ...[adding, reading, changing].map((given, at) => ({ ...item, id: `call_more_${at}`, arguments: given }))];
   const over = { status: "completed", result: { content: [] } };
   write(path.join(box.env.HOME, "codex-script.json"), JSON.stringify({
-    "find labels": [["item/started", { item }], ["item/started", { item: second }], { until: "go" }, ["item/completed", { item: { ...item, ...over } }], ["item/completed", { item: { ...second, ...over } }]],
+    "find labels": [...items.map(item => ["item/started", { item }]), { until: "go" }, ...items.map(item => ["item/completed", { item: { ...item, ...over } }])],
   }));
   const given = env => heard(path.join(env.HOME, "codex-heard.jsonl")).filter(line => ["thread/start", "thread/resume"].includes(line.message?.method))
     .map(line => line.message.params.config?.["mcp_servers.kuvo"]).filter(Boolean).at(-1);
@@ -216,14 +247,12 @@ test("Cursor: a tool that isn't listed is found and run through call_tool", { ti
   const id = "ses_finder";
   cur.seed(id, { directory: cur.home, ...allowed });
   const toolCall = { type: "mcp", args: { providerIdentifier: "kuvo", toolName: "call_tool", args: through } };
-  const second = { type: "mcp", args: { ...toolCall.args, args: adding } };
+  const calls = [through, adding, reading, changing].map(args => ({ type: "mcp", args: { ...toolCall.args, args } }));
   cur.script("find labels", {
     steps: [
-      { type: "tool-call-started", callId: "f1", toolCall },
-      { type: "tool-call-started", callId: "f2", toolCall: second },
+      ...calls.map((toolCall, at) => ({ type: "tool-call-started", callId: `f${at}`, toolCall })),
       { until: "go" },
-      { type: "tool-call-completed", callId: "f2", toolCall: { ...second, result: { status: "success", value: { content: [{ text: { text: "Asked." } }] } } } },
-      { type: "tool-call-completed", callId: "f1", toolCall: { ...toolCall, result: { status: "success", value: { content: [{ text: { text: "Labels." } }] } } } },
+      ...calls.map((toolCall, at) => ({ type: "tool-call-completed", callId: `f${at}`, toolCall: { ...toolCall, result: { status: "success", value: { content: [{ text: { text: "Said." } }] } } } })),
       { type: "text-delta", text: "Done." },
       { type: "turn-ended", usage: { inputTokens: 10, outputTokens: 2, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } },
     ],
@@ -255,12 +284,14 @@ test("Antigravity: a tool that isn't listed is found and run through call_tool, 
     ...kuvo("f2", "call_tool", through, false),
     ...kuvo("f3", "call_tool", { name: "queue_labels", arguments: { add: "Wrapped" } }, true),
     ...kuvo("f4", "call_tool", adding, false),
+    ...kuvo("f5", "call_tool", changing, false),
     { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } },
   ]);
+  const window = await openApp(t, acp.listener);
   await acp.prompt(id, "find labels");
   const rows = await acp.idles(id);
   const said = acp.heard().filter(line => line.mcp).map(line => line.mcp);
-  const [found, ran, wrapped, asked] = said;
+  const [found, ran, wrapped, asked, changed] = said;
   assert.equal(found?.name, "find_tools", JSON.stringify(said));
   assert.equal(found.isError, false, found.text);
   assert.equal(JSON.parse(found.text.split("\n")[0])[0].name, "queue_labels", found.text);
@@ -275,6 +306,8 @@ test("Antigravity: a tool that isn't listed is found and run through call_tool, 
   t.after(() => tools.close());
   await listsAndFinds(tools);
   await hasTheCard(asked, acp.listener, id);
+  hasChanged(changed, window);
+  hasTheLine(rows);
 });
 
 // A tool run through call_tool is weighed on the box as a direct call to it is, whatever the agent

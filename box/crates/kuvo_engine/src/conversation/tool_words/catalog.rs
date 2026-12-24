@@ -543,8 +543,8 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
     ),
     (
         "settings_change",
-        "Asked for a change in Settings",
-        "Asking for a change in Settings",
+        "Changed Kuvo's settings",
+        "Changing Kuvo's settings",
     ),
     ("computers_read", "Checked the computers", "Checking the computers"),
     ("move_session", "Asked to move a session", "Asking to move a session"),

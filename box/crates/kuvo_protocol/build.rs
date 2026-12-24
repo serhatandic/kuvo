@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
 
+mod app_settings;
 mod at_computer;
 mod bell_notices;
 mod reply_fields;
@@ -366,6 +367,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     stale_lines::extend(&mut answers)?;
     model_look::extend(&mut answers)?;
     bot_describe::extend(&mut answers)?;
+    app_settings::extend(&mut answers)?;
     at_computer::extend(&mut answers)?;
     finished_pages::extend(&mut answers)?;
     worded_facts::extend(&mut answers)?;

@@ -229,6 +229,8 @@ pub async fn run(
     let mut routes = Registry::new();
     let at_computer = kuvo_peers::at_computer::AtComputer::open(home.join("run"), std::sync::Arc::new(kuvo_peers::setup_lists::system_clock));
     at_computer.register(&mut routes);
+    let app_settings = kuvo_services::settings::AppSettings::new(at_computer.places());
+    app_settings.register(&mut routes);
     let app_lines = routes.app_lines();
     setup.handle().register_enrollment(&mut routes);
     let group_chats = features::GROUP_CHATS;
@@ -1039,9 +1041,10 @@ pub async fn run(
     work.attach_start_link(work_queue.start_link());
     work.propose_bots();
     work.propose_moves();
-    let agent_settings = archives.for_agents();
+    let agent_settings = archives.for_agents(app_settings);
     agent_settings.register(&proposals);
     work.attach_agent_settings(agent_settings.clone());
+    work.follow_settings_cards();
     bots.set_notices(work.notices.clone());
     // (A bot's Vault ask is told as the agents' asks are, and leaves the bell as they do.)
     let _vault_news = work.follow_vault_asks(vault.session_waiting());
@@ -1683,6 +1686,8 @@ pub async fn run(
     let sign_in_source = tokio::spawn(follow_agent_sign_ins(
         bots.engine().clone(), agent_shutdown.clone(), accounts_told, dispatcher.clone(), signed_in,
     ));
+    let (asked, asks) = tokio::sync::watch::channel(read_asked(home).await);
+    let asked_source = tokio::spawn(follow_asked(home.to_owned(), asked));
     let session_source = tokio::spawn(publish_local_sessions(
         home.join("run"),
         peers,
@@ -1690,6 +1695,7 @@ pub async fn run(
         bots.clone(),
         wakes.changes(),
         sign_ins,
+        asks,
     ));
     let firing = wakes.start(bots);
     let finishing = setup.handle();
@@ -1836,6 +1842,7 @@ pub async fn run(
     session_prs.abort();
     session_source.abort();
     sign_in_source.abort();
+    asked_source.abort();
     queue_waiting_source.abort();
     let _ = queue_waiting_source.await;
     auto_archive.abort();
@@ -2044,6 +2051,36 @@ async fn follow_agent_sign_ins(
     }
 }
 
+/// What agents asked here this week, as your other computers are told it.
+async fn read_asked(home: &Path) -> Option<Arc<kuvo_peers::lists::asked::Week>> {
+    let home = home.to_owned();
+    let read = tokio::task::spawn_blocking(move || kuvo_store::asked::counted(&home, jiff::Zoned::now().date())).await.ok()?;
+    Some(Arc::new(match read {
+        Ok(asked) => kuvo_peers::lists::asked::Week { asked, unread: false },
+        Err(error) => {
+            eprintln!("Kuvo could not read what agents asked: {error}");
+            kuvo_peers::lists::asked::Week { unread: true, ..Default::default() }
+        }
+    }))
+}
+
+/// How long after an ask is counted your other computers are told: those of one moment go together.
+const ASKED_SETTLES: std::time::Duration = std::time::Duration::from_secs(5);
+
+async fn follow_asked(home: std::path::PathBuf, asked: tokio::sync::watch::Sender<Option<Arc<kuvo_peers::lists::asked::Week>>>) {
+    let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+    files.set_files(vec![home.join(kuvo_store::asked::FILE)]);
+    loop {
+        tokio::select! {
+            () = asked.closed() => return,
+            _ = files.changed() => {}
+        }
+        timer_fires::sleep(Timer::AskedTold, ASKED_SETTLES).await;
+        let read = read_asked(&home).await;
+        asked.send_if_modified(|prior| if *prior == read { false } else { *prior = read; true });
+    }
+}
+
 /// Whether the session list handed to peers is the one the engine has now. Published archive
 /// menus wait for it, because a forwarded action checks ownership against that list.
 fn local_list_published(
@@ -2072,6 +2109,7 @@ async fn publish_local_sessions(
     bots: kuvo_work::bots::Bots,
     mut wakes: tokio::sync::watch::Receiver<u64>,
     mut sign_ins: tokio::sync::watch::Receiver<SignIns>,
+    mut asks: tokio::sync::watch::Receiver<Option<Arc<kuvo_peers::lists::asked::Week>>>,
 ) {
     let mut views = peers.reader();
     let mut bot_changes = bots.changes();
@@ -2092,11 +2130,13 @@ async fn publish_local_sessions(
                 followed = Some(list.clone());
                 let (run, listed) = (run.clone(), bots.clone());
                 let known = sign_ins.borrow_and_update().clone();
+                let asked = asks.borrow_and_update().clone();
                 if let Ok(local) = tokio::task::spawn_blocking(move || {
                     let mut local = Local::load_with_list(&run, Some(list));
                     local.bots = bot_activity(&listed).0;
                     local.agent_signed_in = known.any;
                     local.accounts = known.accounts;
+                    local.asked = asked;
                     local
                 })
                 .await
@@ -2151,6 +2191,7 @@ async fn publish_local_sessions(
                 if changed.is_ok() { list_changed = true } else { wakes_open = false }
             }
             changed = sign_ins.changed() => if changed.is_ok() { list_changed = true } else { break },
+            changed = asks.changed() => if changed.is_ok() { list_changed = true } else { break },
             changed = views.changed(), if settle.is_none() => {
                 if changed.is_err() { break }
                 settle = Some(tokio::time::Instant::now() + BOTS_TOLD_SETTLES);

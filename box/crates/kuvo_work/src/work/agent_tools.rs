@@ -29,8 +29,9 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 pub(super) use computers::words_of;
-pub use reports::ReportPort;
+pub(super) use settings::own_app;
 pub(crate) use listing::{PAGE_CHARS, page_of, search_finds};
+pub use reports::ReportPort;
 
 use super::{Work, watch::tools::Said};
 use crate::bots::here::BotHere;
@@ -311,7 +312,7 @@ impl Work {
                         ));
                     }
                     let active = match (name, session) {
-                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "user_at_computer" | "bot_change" | "bot_propose" | "set_job" | "skill_change" | "service_change", Some(session)) => work.list.engine()
+                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "user_at_computer" | "bot_change" | "bot_propose" | "set_job" | "skill_change" | "service_change" | "settings_change", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };
@@ -653,7 +654,7 @@ impl Work {
         }
         let here = self.own_name_here();
         Ok(match name {
-            "settings_read" => self.settings_read_tool(args).await,
+            "settings_read" => self.settings_read_tool(caller.as_ref(), args).await,
             "settings_change" => self.settings_change_tool(caller.as_ref(), args).await,
             "plan_limits" => self.usage_tool(engine.as_ref(), caller.as_ref(), args).await,
             "report_problem" => self.report_problem_tool(caller.as_ref(), args).await,

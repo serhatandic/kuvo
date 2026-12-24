@@ -291,7 +291,9 @@ sessions.suggestion
 sessions.summary-limits
 sessions.unread
 settings
+settings.app
 settings.away
+settings.by-agents
 settings.flows
 settings.room
 settings.tabs

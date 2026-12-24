@@ -252,6 +252,7 @@ pub(super) fn advertised(
         kuvo_peers::calls::BOTS_FEATURE,
         kuvo_peers::calls::DELETE_NAMED,
         kuvo_peers::calls::COMPUTERS_FEATURE,
+        kuvo_peers::calls::SETTINGS_FEATURE,
         "letters-read",
         kuvo_peers::calls::HOW_IT_ENDED,
         "messages.session-news",

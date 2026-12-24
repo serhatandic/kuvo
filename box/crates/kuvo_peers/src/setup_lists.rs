@@ -2031,6 +2031,44 @@ mod announced_tests {
         assert!(sent(&resident.view.announced[&encode(&[7; 32])]));
     }
 
+    /// What was asked on a computer comes with its lists and their changes, and stays while it's away.
+    /// One from before it was told is said to be that, and isn't sent this one's.
+    #[test]
+    fn what_was_asked_on_a_computer_is_told_and_an_older_one_is_said_to_be_that() {
+        let run = tempfile::tempdir().unwrap();
+        let mut resident = Resident::load(run.path().to_owned(), other_computer(), None);
+        let mail = |value| relay::Event::Mail { from: [8; 16], key: [7; 32], envelope: envelope(value) };
+        let there = |resident: &Resident, now| resident.view.asked(now).pop().unwrap();
+        let week = |times: u64| Some(Arc::new(lists::asked::Week {
+            asked: vec![serde_json::from_value(json!({"action": "shell", "resource": "npm test *", "project": "web-shop", "days": {"2026-12-24": times}})).unwrap()],
+            unread: false,
+        }));
+        let list = lists::LocalList { epoch: "e".into(), seq: 1, needs_you: Some(vec![]), ..Default::default() };
+        let told = |asked| Local { list: Some(list.clone()), bots: Some(Default::default()), asked, ..Default::default() }.publication().unwrap();
+        let features = resident.view.features();
+        resident.receive(mail(json!({"agents": {"at": 10, "list": [], "features": features}})), 10).unwrap();
+        assert!(there(&resident, 10).week.is_none() && !there(&resident, 10).older, "not heard of yet");
+        let first = told(week(3));
+        let mut value = serde_json::to_value(&first).unwrap();
+        value["at"] = json!(11);
+        resident.receive(mail(json!({"setupLists": value})), 11).unwrap();
+        assert_eq!(there(&resident, 11).week, week(3));
+        let second = told(week(4));
+        resident.receive(mail(json!({"setupListsDelta": delta::Delta::between(&first, &second, 11, 12)})), 12).unwrap();
+        assert_eq!(there(&resident, 12).week, week(4));
+        let later = there(&resident, 12 + 86_400_000);
+        assert!(later.origin.standing.away() && later.week == week(4));
+
+        let older: Vec<_> = features.iter().filter(|name| **name != lists::asked::FEATURE).collect();
+        let mut before = Resident::load(tempfile::tempdir().unwrap().path().to_owned(), other_computer(), None);
+        before.receive(mail(json!({"agents": {"at": 10, "list": [], "features": older}})), 10).unwrap();
+        assert!(there(&before, 10).older);
+        let lists = Arc::new(second);
+        let sent = |known: &Announcement| publish::lists_for(known, &lists, &mut Default::default()).asked.is_some();
+        assert!(!sent(&before.view.announced[&encode(&[7; 32])]));
+        assert!(sent(&resident.view.announced[&encode(&[7; 32])]));
+    }
+
     #[test]
     fn a_restart_waits_for_current_usage_capabilities_before_offering_history() {
         let run = tempfile::tempdir().unwrap();

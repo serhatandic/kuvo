@@ -30,6 +30,8 @@ export async function desk(t, env = {}) {
     folder: name => path.join(box.home, "config/opencode/skills", name),
     skill: name => fs.readFileSync(path.join(desk.folder(name), "SKILL.md"), "utf8"),
     call: (...args) => call(...args),
+    /** How its box is reached now. */
+    reached: () => record,
     async start() {
       resident = box.start(undefined, env);
       record = await resident.ready();

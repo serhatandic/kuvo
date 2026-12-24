@@ -513,6 +513,14 @@
       "area": "box",
       "description": "This Mac's app hands its box a notice for an ask from its panel's browser."
     },
+    "GET kuvo/app-settings/events": {
+      "area": "box",
+      "description": "Followed by this computer's own app (`?app=`, an id it makes for this opening) for as long as it's open, for the settings it keeps itself (light or dark, themes, text size, what the sidebar shows, notifications). A line with say asks it to say them; one with wish, to make its changes in their order as its own controls would."
+    },
+    "POST kuvo/app-settings": {
+      "area": "box",
+      "description": "The app's own settings as they are now (page: groups of rows, each a switch or a choice), said as it's asked, as they change, and after a wish (did: its id; refused: why it wasn't made). Agents read and change them through settings_read and settings_change, page app. 404 for an app that isn't following."
+    },
     "GET kuvo/at-computer/app/events": {
       "area": "box",
       "description": "Followed by this computer's own app (`?app=`, an id it makes for this opening) for as long as it's open: what it says of the person counts only while it is. Its one line has how long after the last input (ms) nobody counts as being there, and asks the app to say how it stands now."

@@ -1,4 +1,4 @@
-use super::{Allowance, ConfigLocation, Decision, Effect, Policy, Rule, check, read_blocks, shell};
+use super::{Allowance, ConfigLocation, Decision, Effect, Policy, Rule, check, read_blocks, shell, turn};
 use crate::session::PermissionAsk;
 use std::{fs, path::PathBuf};
 
@@ -287,6 +287,28 @@ fn always_covers_only_its_commands_and_live_blocks_still_win() {
     );
 }
 
+/// A rule for a command holds in a longer line too, once every command in it has one.
+#[test]
+fn a_rule_that_never_asks_holds_for_each_command_of_a_line() {
+    let rule = |resource: &str, effect| Rule::new("shell", resource, effect);
+    let mut policy = Policy::new(PathBuf::from("project"), Some(Vec::new()));
+    policy.session_rules = vec![Rule::new("*", "*", Effect::Ask), rule("npm test *", Effect::Allow), rule("git status *", Effect::Allow), rule("*--force*", Effect::Ask)];
+    let decided = |policy: &Policy, line: &str| check(policy, &ask("shell", line), false, |_| false);
+    for line in ["npm test", "cd site && npm test -- --watch", "npm test && git status", "cd site; npm test | npm test"] {
+        assert_eq!(decided(&policy, line), None, "{line}");
+    }
+    for line in [
+        "npm test && git push", "cd site", "cd site && rm -rf .", "sudo npm test", "PATH=. npm test", "npm test $(git push)", "bash -c 'npm test; git push'",
+        "npm test --force", "npm test && git status --force", "cd site && npm test 'unfinished", "echo x | xargs npm test",
+    ] {
+        assert_eq!(decided(&policy, line), Some(Decision::Ask), "{line}");
+    }
+    policy.session_rules.push(rule("cd *", Effect::Ask));
+    assert_eq!(decided(&policy, "cd site && npm test"), Some(Decision::Ask), "one of yours for it");
+    policy.session_rules.push(rule("git push *", Effect::Deny));
+    assert_eq!(decided(&policy, "npm test && git push"), Some(Decision::Deny));
+}
+
 #[tokio::test]
 async fn reads_existing_block_settings_in_order_and_leaves_the_files_in_place() {
     let temp = tempfile::tempdir().unwrap();
@@ -339,4 +361,14 @@ fn a_rule_saved_for_kuvos_tools_by_their_old_name_still_holds_for_them() {
     assert_eq!(check(&policy, &ask("kuvo-browser_browser_upload", "*"), false, |_| false), Some(Decision::Deny));
     assert_eq!(check(&policy, &ask("kuvo_watch_for_change", "*"), false, |_| false), Some(Decision::Ask));
     assert_eq!(check(&policy, &ask("other_browser_upload", "*"), false, |_| false), None);
+}
+
+#[test]
+fn a_skill_denied_for_every_project_and_allowed_in_this_one_is_not_off() {
+    let rule = |name: &str, effect| Rule::new("skill", name, effect);
+    let mut policy = Policy::new("/work".into(), Some(vec![rule("notes", Effect::Deny), rule("deploy", Effect::Deny), rule("notes", Effect::Allow)]));
+    policy.session_rules = vec![rule("review", Effect::Deny), rule("*", Effect::Allow), rule("draft", Effect::Deny)];
+    let held = turn::held(&policy).into_iter().map(|rule| (rule.resource, rule.effect)).collect::<Vec<_>>();
+    let is = |name: &str, effect| (name.to_owned(), effect);
+    assert_eq!(held, [is("notes", Effect::Ask), is("deploy", Effect::Deny), is("review", Effect::Ask), is("draft", Effect::Deny)]);
 }

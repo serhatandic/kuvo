@@ -116,7 +116,7 @@ impl WorkHandle {
         // never before, so it's never started twice. (One that doesn't wake in time is said to
         // be away, with nothing sent.) A move does once the person said yes, never to ask how it stands.
         let wakes = match request.tool {
-            calls::Tool::StartSession | calls::Tool::Bots => true,
+            calls::Tool::StartSession | calls::Tool::Bots | calls::Tool::Settings => true,
             calls::Tool::Computers => request.args.get("do").is_some_and(|what| what == "move"),
             _ => false,
         };

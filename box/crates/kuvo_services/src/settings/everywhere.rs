@@ -386,10 +386,10 @@ pub(super) async fn change_away(ctx: &Context, at: &Value, value: &Value) -> Res
     setup_choices::choose_for(&ctx.settings.home, &ctx.settings.setup, &choice, value).await
 }
 
-/// What an agent may do on the page of what's away by itself (`marks`): as on that computer's own.
+/// What an agent may do on the page of what's away by itself (`marks`). (Whether one takes work
+/// from the others is never an agent's to say of another computer: `by_agents::judged`.)
 pub(super) const AWAY_MARKS: &[Marked] = &[
     asks("keep-awake:*", None),
-    asks("other-computers:*", None),
 ];
 
 #[cfg(test)]

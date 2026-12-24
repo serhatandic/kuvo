@@ -613,7 +613,7 @@ impl View {
     /// everything its `kuvo/info` serves, with the peer capabilities only once they're ready.
     pub(crate) fn features(&self) -> Vec<&'static str> {
         let gated: [(&[&'static str], bool); 6] = [
-            (&[crate::calls::FEATURE, "work.elsewhere.start", crate::calls::SWITCH_FEATURE, crate::calls::BOTS_FEATURE, crate::calls::DELETE_NAMED, crate::calls::COMPUTERS_FEATURE], self.work_calls),
+            (&[crate::calls::FEATURE, "work.elsewhere.start", crate::calls::SWITCH_FEATURE, crate::calls::BOTS_FEATURE, crate::calls::DELETE_NAMED, crate::calls::COMPUTERS_FEATURE, crate::calls::SETTINGS_FEATURE], self.work_calls),
             (
                 &[
                     "moves",
@@ -658,6 +658,7 @@ impl View {
         features.push(crate::copy_delta::FEATURE);
         features.push(USAGE_FALLBACK_REVISION);
         features.push(lists::accounts::FEATURE);
+        features.push(lists::asked::FEATURE);
         features.push(crate::outbox::LETTER_PARTS);
         // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
         // answer groups elsewhere, in their own conversations: `groups.seats` says so to the

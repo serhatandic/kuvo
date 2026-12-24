@@ -69,8 +69,9 @@ pub enum Entry {
     Asked { key: String, line: String, answer: String },
     /// What an agent proposed, as you answered it.
     Proposed { id: String, record: Box<kuvo_box::asks::ProposalRecord> },
-    /// Something the agent changed at once, with its way back; or that it was taken back.
-    Changed { key: String, record: Box<kuvo_box::asks::ProposalRecord> },
+    /// Something the agent changed at once, with its way back; or that it was taken back. `joined`:
+    /// the next change stands right after it.
+    Changed { key: String, record: Box<kuvo_box::asks::ProposalRecord>, joined: bool },
     /// How a turn ended, at its end, where its box words it (stopped, or failed): its `line`, in
     /// the box's words, and whether it's said as a failure (`danger`). A finished turn shows
     /// nothing there (the user, 11-17: no "Worked for" line).
@@ -885,6 +886,12 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                 if !posted {
                     flush(&mut words, false, n, rows, revisions);
                 }
+                // (Several things changed one after another stand together: what did the next one
+                // goes with the steps over them.)
+                if group.is_none() && matches!(content, Content::Tool { changed, .. } if !changed.is_empty()) {
+                    let first = rows.iter().rposition(|row| !matches!(row, Entry::Changed { .. })).filter(|ix| ix + 1 < rows.len());
+                    *group = first.filter(|ix| matches!(rows[*ix], Entry::Steps { .. }));
+                }
                 match *group {
                     Some(ix) => {
                         if let Some(Entry::Steps { items, .. }) = rows.get_mut(ix) {
@@ -902,7 +909,10 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                     flush(&mut words, false, n, rows, revisions);
                     *group = None;
                     for record in changed {
-                        rows.push(Entry::Changed { key: format!("changed-{}", record.id), record: Box::new(record.clone()) });
+                        if let (Some(Entry::Changed { joined, .. }), Some(before)) = (rows.last_mut(), revisions.last_mut()) {
+                            (*joined, *before) = (true, revision.max(*before));
+                        }
+                        rows.push(Entry::Changed { key: format!("changed-{}", record.id), record: Box::new(record.clone()), joined: false });
                         revisions.push(revision);
                     }
                 }
@@ -1180,7 +1190,7 @@ pub fn render(
             let whole = open.contains(&fold);
             crate::proposal::record(record, around.records.as_ref(), whole, Rc::new(move |_, cx| toggle(fold.clone(), cx)), cx)
         }
-        Entry::Changed { key, record } => {
+        Entry::Changed { key, record, .. } => {
             let fold = Fold::Card(key.clone(), 0);
             let whole = open.contains(&fold);
             crate::proposal::changed(record, around.records.as_ref(), whole, Rc::new(move |_, cx| toggle(fold.clone(), cx)), cx)
@@ -1208,6 +1218,7 @@ pub fn render(
         Entry::Quiet { .. } | Entry::Updates { .. } if entry.quiet_open(open) => space::S1,
         Entry::Quiet { listed: true, .. } | Entry::Group { .. } if around.bot.is_some_and(|row| row.listed) => px(0.),
         Entry::Words { joined: true, .. } | Entry::Steps { joined: true, .. } => PARAGRAPHS,
+        Entry::Changed { joined: true, .. } => space::S2,
         // (What started it stands right over what it said; opened, a little apart.)
         Entry::Message(message) if bot.is_some_and(|row| row.leads) => match open.iter().any(|fold| matches!(fold, Fold::Card(card, _) if card == message.id())) {
             true => space::S3,

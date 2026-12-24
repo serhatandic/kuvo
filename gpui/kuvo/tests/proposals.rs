@@ -342,6 +342,22 @@ fn each_change_to_a_bot_goes_back_by_itself(cx: &mut TestAppContext) {
     assert!(!desk.shows("proposed-prp_model"), "said once, where the change stands");
 }
 
+/// What one request changed stands together, though each was a call of its own, with the steps over it.
+#[gpui::test]
+fn settings_changed_one_after_another_stand_together(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.changed_settings(CHAT, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    let lines: Vec<_> = ["prp_look", "prp_sound", "prp_awake"].map(|id| {
+        assert!(desk.shows(&format!("changed-{id}-undo")), "{id}");
+        desk.at(&format!("changed-{id}")).unwrap()
+    }).into();
+    for pair in lines.windows(2) {
+        let between = pair[1].origin.y - (pair[0].origin.y + pair[0].size.height);
+        assert!(between >= gpui::px(0.) && between <= gpui::px(12.), "{between:?} between them");
+    }
+}
+
 /// Changed again since, it can't go back: the line says so and opens the bot.
 #[gpui::test]
 fn a_change_that_was_changed_since_offers_no_undo(cx: &mut TestAppContext) {

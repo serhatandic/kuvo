@@ -168,9 +168,14 @@ impl Settings {
                 }
                 match *section {
                     "updates" => self.updates.act(id, action),
-                    "permissions" => if let Err(refusal) = self.permissions.act(&self.approval, action, &body["values"]) {
-                        return Some(refusal);
-                    },
+                    "permissions" => {
+                        if let Some(why) = &self.permissions.unsaved {
+                            return Some(refused(400, why));
+                        }
+                        if let Err(refusal) = self.permissions.act(&self.approval, id, action, &body["values"]) {
+                            return Some(refusal);
+                        }
+                    }
                     _ => self.act(id, action),
                 }
                 (200, self.page(section, name, here)?)

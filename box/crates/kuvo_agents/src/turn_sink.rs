@@ -251,13 +251,15 @@ impl AskPort {
     }
 
     /// Counts that the person is asked, for Settings › Permissions. The ask never waits for it.
-    fn count(&self, ask: &PermissionAsk) {
-        let kinds = crate::permissions::kinds(ask);
-        let (Some(home), false) = (self.store.home(), kinds.is_empty()) else { return };
+    fn count(&self, card: PermissionAsk) {
+        let Some(home) = self.store.home() else { return };
         let (store, session) = (self.store.clone(), self.asks.session().to_owned());
         tokio::spawn(async move {
             let folder = store.read(&session).await.ok().flatten().and_then(|header| header.directory().map(str::to_owned)).unwrap_or_default();
-            let counted = tokio::task::spawn_blocking(move || kuvo_store::asked::count(&home, &folder, &kinds, jiff::Zoned::now().date())).await;
+            let counted = tokio::task::spawn_blocking(move || {
+                let kinds = crate::permissions::kinds(&card, std::path::Path::new(&folder));
+                kuvo_store::asked::count(&home, &folder, &kinds, kuvo_os::platform::person_home().as_deref(), jiff::Zoned::now().date())
+            }).await;
             if let Err(error) = counted.map_err(io::Error::other).flatten() {
                 eprintln!("Kuvo could not count what an agent asked: {error}");
             }
@@ -337,7 +339,7 @@ impl AskSink for AskPort {
                 Err(_) => {}
             }
             let card = self.policy.card(ask.clone()).await?;
-            self.count(&ask);
+            self.count(card.clone());
             let asked = std::time::Instant::now();
             let (waiting, joined) = oneshot::channel();
             let answer = self.asks.permission_with_policy(card, self.policy.clone(), waiting);

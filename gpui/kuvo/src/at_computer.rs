@@ -161,7 +161,7 @@ fn run(system: &dyn System, heard: &Receiver<Event>, nearest: &BoxClient, app: &
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
 }
 

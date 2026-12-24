@@ -220,6 +220,29 @@ fn how_sessions_start_is_picked_for_all_and_for_one_computer(cx: &mut TestAppCon
     assert!(!shown(cx, own));
 }
 
+/// What's asked most is stopped where it stands, and can be asked again from there; its rule is
+/// in the list below meanwhile.
+#[gpui::test]
+fn what_is_asked_most_is_stopped_and_asked_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "setting-permissions");
+    use kuvo_protocol::settings_pages::permissions::{asked_id, rule_id};
+    let (row, rule) = (format!("row-{}", asked_id("shell", "npm run build *")), format!("row-{}", rule_id("shell", "npm run build *")));
+    let view = settings(&workspace, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.row_title(&row)).as_deref(), Some("npm run build"));
+    assert!(!shown(cx, &rule));
+    click(cx, &format!("{row}-stop-asking"));
+    assert!(shown(cx, &row) && shown(cx, &rule), "never asked now, and it says so in both");
+    click(cx, &format!("{row}-undo"));
+    assert!(shown(cx, &format!("{row}-stop-asking")) && !shown(cx, &rule));
+    // Its rule taken away below is the same as Undo.
+    click(cx, &format!("{row}-stop-asking"));
+    click(cx, &format!("{rule}-menu"));
+    click(cx, "menu-item-Remove");
+    assert!(shown(cx, &format!("{row}-stop-asking")));
+}
+
 /// A rule is added in its sheet, sent once it says which; its row changes it, and takes it away.
 #[gpui::test]
 fn a_rule_is_added_changed_and_removed(cx: &mut TestAppContext) {

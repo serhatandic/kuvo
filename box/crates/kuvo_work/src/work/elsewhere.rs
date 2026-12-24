@@ -90,6 +90,7 @@ impl RemoteWork for Elsewhere {
                     | Tool::StopWork
                     | Tool::Bots
                     | Tool::Computers
+                    | Tool::Settings
             ) {
                 return Ok(Admission::Reject(
                     "That isn't something another computer can do here.".into(),
@@ -99,8 +100,8 @@ impl RemoteWork for Elsewhere {
             let approvals = crate::approval::Approvals::new(&work.home, work.settings.is_mac());
             let open = matches!(
                 tool,
-                Tool::StartSession | Tool::ListModels | Tool::ListProjects | Tool::Bots | Tool::Computers
-            );
+                Tool::StartSession | Tool::ListModels | Tool::ListProjects | Tool::Bots | Tool::Computers | Tool::Settings
+            ) && !super::agent_tools::own_app(call.request.tool, &call.request.args);
             if open && !approvals.other_computers_allowed() {
                 let here = work.own_name();
                 return Ok(Admission::Reject(format!(
@@ -182,6 +183,14 @@ impl RemoteWork for Elsewhere {
                 Tool::Computers => match work.move_from_here(args, None).await {
                     Ok(done) => super::agent_tools::said(done.to_string()),
                     Err(refusal) => super::agent_tools::refused(super::agent_tools::words_of(refusal).await),
+                },
+                // (What asks the person there has their yes on a card on its own computer.)
+                Tool::Settings => match work.agent_settings.get() {
+                    Some(settings) => match settings.answer(args).await {
+                        Ok(done) => super::agent_tools::said(done.to_string()),
+                        Err(why) => super::agent_tools::refused(why),
+                    },
+                    None => return Err(not_now("Kuvo is still starting there.")),
                 },
                 Tool::ListProjects => work.list_projects_tool(&work.own_name()).await,
                 Tool::ListModels => work.list_models_tool(&work.own_name()).await,

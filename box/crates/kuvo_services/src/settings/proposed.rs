@@ -1,11 +1,11 @@
 //! A setting an agent asks to change, on the shared card (`crate::proposals`): what it was and
 //! would be, in the words its own page asks with, and carried out as the page's control does it
 //! once the person says yes, as their own request.
-use super::{by_agents::*, *};
+use super::{by_agents::*, from_others::There, *};
 use crate::proposals::{Answer, Change, Done, Draft, Later, ProposalKind, Proposals, Style, View};
 use kuvo_protocol::settings_pages::marks::Mark;
 
-const KIND: &str = "setting";
+pub(super) const KIND: &str = "setting";
 const GONE: &str = "That isn’t in Settings any more.";
 const SO_ALREADY: &str = "It’s already set that way.";
 
@@ -24,10 +24,7 @@ impl Wanted {
             key: self.key(),
             // (A new value's card names the setting beside what it was and would be: only where
             // it is stands above.)
-            title: self.asked.clone().unwrap_or_else(|| match (&self.action, self.title.rsplit_once(" › ")) {
-                (None, Some((place, _))) => place.to_owned(),
-                _ => self.title.trim_end_matches('…').to_owned(),
-            }),
+            title: self.card_title(),
             declined: format!("You left {} as it was.", self.title),
             declined_words: "Not changed".into(),
             quiet: false,
@@ -37,7 +34,14 @@ impl Wanted {
         }
     }
 
-    fn read(payload: &Value) -> Result<Self, String> {
+    pub(super) fn card_title(&self) -> String {
+        self.asked.clone().unwrap_or_else(|| match (&self.action, self.title.rsplit_once(" › ")) {
+            (None, Some((place, _))) => place.to_owned(),
+            _ => self.title.trim_end_matches('…').to_owned(),
+        })
+    }
+
+    pub(super) fn read(payload: &Value) -> Result<Self, String> {
         serde_json::from_value(payload.clone()).map_err(|_| GONE.to_owned())
     }
 }
@@ -56,10 +60,10 @@ impl AgentSettings {
     }
 
     /// None: the row, or its action, isn't there now.
-    async fn control(&self, ctx: &Context, wanted: &Wanted) -> Result<Option<Control>, String> {
+    async fn control(&self, ctx: &Context, wanted: &Wanted, other: bool) -> Result<Option<Control>, String> {
         let Ok(section) = Section::parse(&wanted.section) else { return Ok(None) };
         // (Never by this way either, whatever was kept.)
-        if let Mark::Never(why) = judged(section, &wanted.row, wanted.action.as_deref(), None) {
+        if let Mark::Never(why) = judged(Seen { section, other }, &wanted.row, wanted.action.as_deref(), None) {
             return Err(why.into());
         }
         let page = ctx.read(section).await;
@@ -80,11 +84,10 @@ impl AgentSettings {
         Ok(Some(Control { section, page, row, action }))
     }
 
-    async fn shown(&self, payload: &Value) -> Result<View, String> {
-        let wanted = Wanted::read(payload)?;
+    pub(super) async fn shown(&self, wanted: &Wanted, other: bool) -> Result<View, String> {
         let ctx = self.context(None)?;
         let here = pages::computer_title(&ctx).await;
-        let Some(Control { section, row, action, .. }) = self.control(&ctx, &wanted).await? else {
+        let Some(Control { section, row, action, .. }) = self.control(&ctx, wanted, other).await? else {
             let section = Section::parse(&wanted.section).ok();
             return Ok(View { stale: Some(section.map_or(GONE, gone).into()), ..View::default() });
         };
@@ -150,14 +153,14 @@ impl AgentSettings {
         Ok(view)
     }
 
-    async fn carried_out(&self, payload: &Value, answer: Answer) -> Result<Done, Refusal> {
+    /// `person`: their own request, where they said yes on this computer.
+    pub(super) async fn carried_out(&self, wanted: &Wanted, base: &str, person: Option<DispatchRequest>, other: bool) -> Result<Done, Refusal> {
         let unread = |why: String| refused(StatusCode::SERVICE_UNAVAILABLE, why);
-        let wanted = Wanted::read(payload).map_err(unread)?;
-        let ctx = self.context(Some(answer.request)).map_err(unread)?;
-        let Some(Control { section, page, row, action }) = self.control(&ctx, &wanted).await.map_err(unread)? else {
+        let ctx = self.context(person).map_err(unread)?;
+        let Some(Control { section, page, row, action }) = self.control(&ctx, wanted, other).await.map_err(unread)? else {
             return Err(refused(StatusCode::CONFLICT, GONE));
         };
-        let mut body = json!({"was": answer.base, "confirmed": true});
+        let mut body = json!({"was": base, "confirmed": true});
         match &action {
             None => body["value"] = wanted.value.clone(),
             Some(action) => if let Some(fields) = action["form"]["fields"].as_array() {
@@ -213,10 +216,25 @@ fn style(field: &Value, values: [&Value; 2]) -> Style {
 
 impl ProposalKind for AgentSettings {
     fn view<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<View, String>> {
-        Box::pin(self.shown(payload))
+        Box::pin(async move {
+            match There::of(payload) {
+                Some(there) => self.shown_there(there?),
+                None => self.shown(&Wanted::read(payload)?, false).await,
+            }
+        })
     }
 
     fn apply<'a>(&'a self, payload: &'a Value, answer: Answer) -> Later<'a, Result<Done, Refusal>> {
-        Box::pin(self.carried_out(payload, answer))
+        Box::pin(async move {
+            let unread = |why: String| refused(StatusCode::SERVICE_UNAVAILABLE, why);
+            match There::of(payload) {
+                Some(there) => self.carried_out_there(there.map_err(unread)?, answer).await,
+                None => self.carried_out(&Wanted::read(payload).map_err(unread)?, &answer.base, Some(answer.request), false).await,
+            }
+        })
+    }
+
+    fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
+        Box::pin(self.taken_back(payload))
     }
 }

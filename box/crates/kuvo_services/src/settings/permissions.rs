@@ -1,10 +1,13 @@
 //! Permissions across all of a person's computers: how new sessions start (kept with each
 //! computer's approvals, one choice for all and one's own), and your own rules (`permissions` in
 //! its settings), both the setup's choices (`setup_choices`).
+use std::collections::BTreeMap;
+
 use kuvo_agents::accounts::AgentKind;
-use kuvo_protocol::settings_pages::permissions::{self as page, Agent, Computer, Rules};
+use kuvo_protocol::settings_pages::every_account::Standing;
+use kuvo_protocol::settings_pages::permissions::{self as page, Agent, Asked, Computer, Counts, Now, Rules, Week};
 use kuvo_setup::choices;
-use kuvo_store::new_sessions;
+use kuvo_store::{asked, new_sessions};
 
 use super::pages::{computer_title, damaged, said, settings_damaged};
 use super::*;
@@ -32,13 +35,75 @@ async fn start(ctx: &Context) -> Option<new_sessions::Start> {
     read.inspect_err(|error| eprintln!("Kuvo could not read how sessions start: {error}")).ok()
 }
 
+/// What agents asked here this week, and whether something was stopped here a moment ago.
+struct AskedHere {
+    asked: io::Result<Vec<asked::Asked>>,
+    stopped: Vec<(String, String, i64)>,
+}
+
+async fn asked_here(ctx: &Context) -> AskedHere {
+    let home = ctx.settings.home.clone();
+    let now = ctx.settings.peers.now();
+    let read = tokio::task::spawn_blocking(move || Ok((asked::counted(&home, today(now))?, asked::just_stopped(&home, now)?))).await.map_err(io::Error::other).flatten();
+    match read {
+        Ok((asked, stopped)) => AskedHere { asked: Ok(asked), stopped },
+        Err(error) => {
+            eprintln!("Kuvo could not read what agents asked: {error}");
+            AskedHere { asked: Err(error), stopped: Vec::new() }
+        }
+    }
+}
+
+fn today(now: i64) -> jiff::civil::Date {
+    jiff::Timestamp::from_millisecond(now).unwrap_or_default().to_zoned(jiff::tz::TimeZone::system()).date()
+}
+
+/// How an agent names what a rule for `resource` is for.
+fn name<'a>(action: &str, resource: &'a str) -> std::borrow::Cow<'a, str> {
+    match action {
+        "shell" => resource.strip_suffix(" *").unwrap_or(resource).into(),
+        "external_directory" => format!("{resource}/*").into(),
+        _ => resource.into(),
+    }
+}
+
+/// What every computer counted (`told`), together: how often in the week up to `today`, where, and
+/// what your own `rules` come to for it.
+fn together<'a>(told: impl Iterator<Item = &'a asked::Asked>, today: jiff::civil::Date, rules: &[Value], stopped: &[(String, String, i64)], person: Option<&std::path::Path>) -> Vec<Asked> {
+    let mut all: BTreeMap<(&str, &str), BTreeMap<Option<&str>, u64>> = BTreeMap::new();
+    for each in told {
+        *all.entry((each.action.as_str(), each.resource.as_str())).or_default().entry(each.project.as_deref()).or_default() += each.times(today);
+    }
+    for (action, resource, _) in stopped {
+        all.entry((action.as_str(), resource.as_str())).or_default();
+    }
+    let rules: Vec<(&str, &str, &str)> = rules.iter().filter_map(|rule| Some((rule["action"].as_str()?, rule["resource"].as_str()?, rule["effect"].as_str()?))).collect();
+    all.into_iter().map(|((action, resource), places)| {
+        let mut projects: Vec<(&str, u64)> = places.iter().filter_map(|(project, times)| Some(((*project)?, *times))).filter(|(_, times)| *times > 0).collect();
+        projects.sort_by_key(|(_, times)| std::cmp::Reverse(*times));
+        let effect = kuvo_store::agent_rules::says(rules.iter().copied(), person, action, &name(action, resource));
+        Asked {
+            action: action.to_owned(),
+            resource: resource.to_owned(),
+            times: places.values().sum(),
+            projects: projects.into_iter().map(|(project, _)| project.to_owned()).collect(),
+            elsewhere: places.get(&None).is_some_and(|times| *times > 0),
+            now: match effect.as_deref() {
+                None => Now::Still,
+                Some(effect) => stopped.iter().find(|(each, of, _)| effect == "allow" && each == action && of == resource).map_or(Now::Settled, |(.., until)| Now::Stopped { until: *until }),
+            },
+        }
+    }).collect()
+}
+
 pub async fn read(ctx: &Context) -> Value {
     let peers = &ctx.settings.peers;
-    let (title, catalog, config, kept) = tokio::join!(
+    let (title, catalog, config, kept, asked_here) = tokio::join!(
         computer_title(ctx),
         model_settings::catalog(ctx),
         ctx.ask(Method::GET, "kuvo/config", None),
         start(ctx),
+        asked_here(ctx),
     );
     // (Nothing chosen here holds until that file can be read: one card says so, for all of it.)
     if config.is_err() && let Some(card) = settings_damaged(ctx).await {
@@ -96,11 +161,29 @@ pub async fn read(ctx: &Context) -> Value {
         Err(why) => Rules::Unread(why),
     };
     let agents = agents.as_deref();
+    let asked_there = view.asked(now);
+    let zone = jiff::tz::TimeZone::system();
+    let was: Vec<Option<String>> = asked_there.iter().map(|each| each.origin.standing.last_seen().map(|at| everywhere::when(at, now, &zone).0)).collect();
+    let mut counts = vec![Counts { id: "here", name: &title, standing: Standing::Answers, known: true, unread: asked_here.asked.is_err() }];
+    counts.extend(asked_there.iter().zip(&was).map(|(each, was)| Counts {
+        id: &each.origin.computer.id,
+        name: &each.origin.computer.name,
+        standing: every_account::standing_of(&each.origin.standing, each.older, each.week.is_none(), was.as_deref()),
+        known: each.week.is_some(),
+        unread: each.week.as_ref().is_some_and(|week| week.unread),
+    }));
+    let told = asked_here.asked.iter().flatten().chain(asked_there.iter().filter_map(|each| each.week.as_deref()).flat_map(|week| &week.asked));
+    let own = match rules {
+        Rules::Are(rules) => rules,
+        Rules::Unread(_) => &[],
+    };
+    let asked = together(told, today(now), own, &asked_here.stopped, kuvo_os::platform::person_home().as_deref());
+    let week = Week { asked: &asked, computers: &counts };
     let Some(mode) = &mode else {
         let card = damaged(ctx, &ctx.settings.home.join(new_sessions::APPROVALS), page::damaged).await;
-        return stamped(page::page(computers, Err(card), rules, agents));
+        return stamped(page::page(computers, Err(card), rules, agents, &week));
     };
-    stamped(page::page(computers, Ok(mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST)), rules, agents))
+    stamped(page::page(computers, Ok(mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST)), rules, agents, &week))
 }
 
 fn unsaved(error: impl std::fmt::Display) -> Refusal {
@@ -190,6 +273,19 @@ pub async fn act(ctx: &Context, row: &Value, action: &Value, values: &Value) -> 
                 .map_err(|words| Refusal::json(StatusCode::BAD_REQUEST, json!({ "message": words, "fields": [{ "id": field, "words": words, "tone": "warning" }] })))?;
             change_rule(ctx, does, &resource, Some(effect), None).await
         }
+        (Some(id), Some(does @ (page::STOP | page::UNDO))) => {
+            let (what, resource) = page::asked_of(id).ok_or_else(no_action)?;
+            let stops = does == page::STOP;
+            // (A folder's rule is for what's in it, as one typed is.)
+            change_rule(ctx, &what, &resource, stops.then_some("allow"), None).await?;
+            let (home, at) = (ctx.settings.home.clone(), stops.then(|| ctx.settings.peers.now()));
+            let noted = tokio::task::spawn_blocking(move || asked::note_stopped(&home, &what, &resource, at)).await.map_err(io::Error::other).flatten();
+            // (Only the way back beside it is lost: the rule itself is kept, and is in the list below.)
+            if let Err(error) = noted {
+                eprintln!("Kuvo could not note what isn't asked any more: {error}");
+            }
+            Ok(())
+        }
         _ => Err(no_action()),
     }
 }
@@ -209,5 +305,39 @@ mod tests {
         let here = [json!({ "service": "claude", "side": "agents", "state": "signedIn" }), json!({ "service": "codex", "side": "agents", "state": "notInstalled" })];
         let there = [json!({ "service": "cursor", "side": "agents", "state": "signedOut" })];
         assert_eq!(set_up(&[Some(&here[..]), Some(&there[..]), None]), [AgentKind::Claude, AgentKind::Cursor]);
+    }
+
+    fn counted(action: &str, resource: &str, project: Option<&str>, day: &str, times: u64) -> asked::Asked {
+        asked::Asked { action: action.into(), resource: resource.into(), project: project.map(str::to_owned), days: [(day.to_owned(), times)].into() }
+    }
+
+    #[test]
+    fn what_every_computer_counted_is_one_week_and_a_rule_of_yours_settles_it() {
+        let today = jiff::civil::date(2026, 12, 24);
+        let here = [
+            counted("shell", "npm test *", Some("web-shop"), "2026-12-24", 3),
+            counted("shell", "git push *", Some("web-shop"), "2026-12-24", 9),
+            counted("shell", "npm test *", Some("old-shop"), "2026-12-17", 40),
+            counted("external_directory", "~/Documents", None, "2026-12-24", 2),
+            counted("external_directory", "/srv/data", None, "2026-12-24", 2),
+            counted("webfetch", "docs.rs", None, "2026-12-24", 2),
+            counted("edit", "*", None, "2026-12-24", 2),
+        ];
+        let there = [counted("shell", "npm test *", Some("newsletter"), "2026-12-20", 5), counted("shell", "npm test *", None, "2026-12-20", 1)];
+        let rules = [
+            json!({ "action": "shell", "resource": "git *", "effect": "ask" }),
+            json!({ "action": "external_directory", "resource": "/Users/sam/Documents", "effect": "allow" }),
+            json!({ "action": "webfetch", "resource": "docs.rs", "effect": "allow" }),
+            json!({ "action": "edit", "resource": "*.lock", "effect": "deny" }),
+        ];
+        let stopped = [("webfetch".to_owned(), "docs.rs".to_owned(), 7)];
+        let all = together(here.iter().chain(&there), today, &rules, &stopped, Some(std::path::Path::new("/Users/sam")));
+        let of = |resource: &str| all.iter().find(|each| each.resource == resource).unwrap();
+        let tests = of("npm test *");
+        assert_eq!((tests.times, &tests.projects[..], tests.elsewhere), (9, &["newsletter".to_owned(), "web-shop".to_owned()][..], true), "eight days ago isn't this week");
+        let now = ["npm test *", "git push *", "~/Documents", "/srv/data", "docs.rs", "*"].map(|resource| of(resource).now);
+        assert_eq!(now, [Now::Still, Now::Settled, Now::Settled, Now::Still, Now::Stopped { until: 7 }, Now::Still]);
+        let undone = together(here.iter(), today, &[], &stopped, None);
+        assert_eq!(undone.iter().find(|each| each.resource == "docs.rs").unwrap().now, Now::Still, "its rule was taken away below");
     }
 }

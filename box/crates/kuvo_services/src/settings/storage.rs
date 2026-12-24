@@ -352,13 +352,15 @@ async fn put_away(ctx: &Context, at: &Value, values: &Value) -> Result<(), Refus
     } else {
         None
     };
+    let listed: BTreeSet<PathBuf> = at["value"].as_array().into_iter().flatten().filter_map(|id| id.as_str().and_then(storage::tree_path).map(PathBuf::from)).collect();
     let worktrees = &ctx.settings.worktrees;
     let (seen, _) = worktrees.seen(&crate::git::worktrees::auto::merged(&ctx.settings.sessions.catalog())).await.map_err(|error| refused(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
     let asked = seen
         .into_iter()
         .filter(|tree| match &picked {
             Some(picked) => picked.contains(&tree.root) && matches!(tree.stands, Stands::Done | Stands::Lately),
-            None => tree.stands == Stands::Done,
+            // (Those its row stood for: one done with since isn't what was asked about.)
+            None => tree.stands == Stands::Done && listed.contains(&tree.root),
         })
         // (One picked goes whenever it was used: only being in use keeps it.)
         .map(|tree| (tree.root, if picked.is_some() { None } else { tree.unused }))

@@ -682,6 +682,10 @@ fn not_done(name: &str, input: &Value, title: Option<&str>) -> String {
 
 /// What a tool that asks you and goes on is called once it asked, as it says so itself.
 fn asked_words(name: &str, state: &Value) -> Option<String> {
+    // (Most settings are changed at once.)
+    if state["status"] == "completed" && own(name, "settings_change") && printed(state).contains(crate::bot_turns::ON_A_CARD) {
+        return Some("Asked for a change in Settings".to_owned());
+    }
     if state["status"] != "completed" || !printed(state).starts_with("Asked the user") {
         return None;
     }
@@ -1316,10 +1320,12 @@ mod send_result_tests {
                 step("call_3", "kuvo_use_limit_reset", "Asked the user to use one of Codex's resets."),
                 step("call_4", "kuvo_vault_run", "Asked the user, who hasn't answered yet: nothing was done."),
                 step("call_5", "kuvo_browser_sign_in", "Asked the user, who hasn't answered yet: nothing was done."),
+                step("call_6", "mcp__kuvo__settings_change", &format!("Keep awake is for the user to decide: asked them, {}. Nothing is changed yet.", crate::bot_turns::ON_A_CARD)),
+                step("call_7", "mcp__kuvo__settings_change", "Keep awake: it was off, and is now on."),
             ]
         })]).await;
         let titles: Vec<_> = rows[0]["content"].as_array().unwrap().iter().map(|step| step["title"].as_str().unwrap()).collect();
-        assert_eq!(titles, ["Asked to make the project Tidepool", "Made the project Tidepool", "Asked to use a limit reset", "Asked to run a command with vault values", "Asked to sign in"]);
+        assert_eq!(titles, ["Asked to make the project Tidepool", "Made the project Tidepool", "Asked to use a limit reset", "Asked to run a command with vault values", "Asked to sign in", "Asked for a change in Settings", "Changed Kuvo's settings"]);
     }
 
     #[tokio::test]

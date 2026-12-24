@@ -18,6 +18,7 @@
 //!
 //! How to add a page: `docs/your-settings-pages.md`.
 
+pub mod agents;
 pub mod editors;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -55,6 +56,16 @@ pub enum Theme {
 }
 
 impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Theme::System => "Follow System",
+            Theme::Light => "Light",
+            Theme::Dark => "Dark",
+        }
+    }
+
     /// The pick that keeps the app in `appearance`, light or dark.
     fn of(appearance: kuvo_ui::Appearance) -> Theme {
         match appearance {

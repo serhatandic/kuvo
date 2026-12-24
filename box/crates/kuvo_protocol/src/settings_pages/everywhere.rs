@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::storage::apart;
+use super::{every_account::Standing, in_words, storage::apart};
 
 /// Adds to `row` that `who` (a computer) changed it `when` ("just now", "at 21:40"), and that it was
 /// `was` in words, where that's short enough to say; `undo` is that value, to choose it again.
@@ -194,6 +194,65 @@ pub(super) fn and(names: &[&str]) -> String {
         Some((last, [])) => (*last).to_owned(),
         Some((last, others)) => format!("{} and {last}", others.join(", ")),
     }
+}
+
+/// A plain line on a page, under its rows.
+pub(super) fn line(id: String, words: String) -> Value {
+    json!({ "id": id, "title": words, "kind": "status", "value": { "layout": "said" } })
+}
+
+/// What one of your computers has told of what a page shows of all of them.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Telling<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub standing: Standing<'a>,
+    pub known: bool,
+}
+
+/// What a page says of it, for one computer and for several.
+pub(super) struct NotTold {
+    pub unknown: [&'static str; 2],
+    /// Before "here once it updates".
+    pub shows: [&'static str; 2],
+}
+
+/// A line for the computers being asked, for those that don't answer and for those too old to tell.
+pub(super) fn not_told(computers: &[Telling], words: &NotTold) -> Vec<Value> {
+    let names = |of: &[&Telling]| and(&of.iter().map(|computer| in_words(computer.name)).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
+    let several = |of: &[&Telling]| usize::from(of.len() != 1);
+    let standing = |is: Standing| computers.iter().filter(|computer| computer.standing == is).collect::<Vec<_>>();
+    let mut lines = Vec::new();
+    let checking = standing(Standing::Checking);
+    if !checking.is_empty() {
+        let mut row = line("checking".into(), format!("Checking {}…", names(&checking)));
+        row["value"]["busy"] = true.into();
+        lines.push(row);
+    }
+    // (Computers silent since the same moment share a line.)
+    let mut away: Vec<(Option<&str>, bool, Vec<&Telling>)> = Vec::new();
+    for computer in computers {
+        let Standing::Away(was) = computer.standing else { continue };
+        match away.iter_mut().find(|(at, known, _)| *at == was && *known == computer.known) {
+            Some((_, _, together)) => together.push(computer),
+            None => away.push((was, computer.known, vec![computer])),
+        }
+    }
+    for (was, known, together) in away {
+        let verb = ["isn’t", "aren’t"][several(&together)];
+        let rest = match (known, was) {
+            (true, Some(was)) => format!("This is how it was {was}."),
+            (true, None) => "This is how it was before.".into(),
+            (false, _) => words.unknown[several(&together)].into(),
+        };
+        lines.push(line(format!("away-{}", together[0].id), format!("{} {verb} answering. {rest}", names(&together))));
+    }
+    let older = standing(Standing::Older);
+    if !older.is_empty() {
+        let updates = ["it updates", "they update"][several(&older)];
+        lines.push(line("older".into(), format!("{} {} here once {updates}.", names(&older), words.shows[several(&older)])));
+    }
+    lines
 }
 
 /// Computers whose Kuvo is too old to take the choices: they keep `theirs` ("choices").
