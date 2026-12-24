@@ -10,7 +10,7 @@ How to read the "Rule" column:
 - **Folder**: no marker of its own. Only the folder layout version (below) covers it. Readers pick known fields and ignore the rest.
 - **External**: another program owns the bytes (engine, provider, Chromium, OpenSSH, the OS). Kuvo does not version them.
 
-What a later Kuvo tells (an answer to an app, a line of a followed list, what another computer tells of itself) is read by `kuvo_protocol::later`: fields this version doesn't know are dropped, and a value it can't read goes with the nearest thing that can do without it, so one row never takes its list along. It's logged once per kind, by its place and never by what it said. Requests and mail that asks for something are taken whole or refused.
+What a later Kuvo tells (an answer to an app, a line of a followed list, what another computer tells of itself) is read by `kuvo_protocol::later`: fields this version doesn't know are dropped, and a value it can't read goes with the nearest thing that can do without it, so one row never takes its list along. It's logged once per kind, by its place and never by what it said. A request that says something unknown is refused. Mail between computers that asks for something in a form this version can't read isn't acted on, and that's logged too: its sender keeps it until it's answered or no longer wanted, so it's read once this computer is updated. A view of another computer's group chats isn't kept: it's asked for anew.
 
 ## Stored formats
 

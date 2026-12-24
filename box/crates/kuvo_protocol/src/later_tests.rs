@@ -215,6 +215,29 @@ fn group_chat_mail_is_read_from_later_only_where_it_tells() {
     assert!(mail(json!({"kind": "client", "command": stop})).is_err());
 }
 
+/// What can't be taken whole isn't taken, and that's said once: by its kind, never by its words.
+#[test]
+fn group_chat_mail_this_version_cant_read_is_noted_once() {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    crate::later::log_to(|line| SAID.lock().unwrap().push(line.into()));
+    let read = |body: Value| crate::later::mail::<GroupChatMail>("group chat mail", json!({"kuvo": 1, "delivery": "d_a", "body": body}));
+    let stop = |more: Value| {
+        let mut body = json!({"operation": "op_a", "groupChat": {"host": "key_a", "id": "group_chat_a"}});
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"kind": "client", "command": {"action": "stop", "body": body}})
+    };
+    assert!(read(stop(json!({}))).is_some());
+    for _ in 0..2 {
+        assert!(read(stop(json!({LATER: "my words"}))).is_none());
+        assert!(read(json!({"kind": "vote", "words": "my words"})).is_none());
+        assert!(read(json!({"kind": "my words"})).is_none());
+    }
+    let mut said: Vec<_> = SAID.lock().unwrap().iter().filter(|line| line.contains("group chat mail")).cloned().collect();
+    said.sort();
+    let line = |kind: &str| format!("Left out what this version of Kuvo can't read: group chat mail ({kind}): all of it, in a form it doesn't know");
+    assert_eq!(said, [line("client"), line("of no kind"), line("vote")]);
+}
+
 #[test]
 fn a_request_with_something_from_later_is_refused() {
     for route in ROUTES {

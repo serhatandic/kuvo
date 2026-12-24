@@ -760,6 +760,45 @@ async fn a_busy_remote_member_receives_one_prompt_until_it_reaches_the_conversat
     .unwrap();
 }
 
+/// What a newer computer asks for in a way this one can't read isn't answered, so it's kept there and
+/// sent again. Once this one can read it, the same delivery is done as if it came for the first time.
+#[tokio::test]
+async fn mail_this_version_cant_read_is_taken_once_it_can() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (a, b, relay) = pair(true).await;
+        let mut replies = group_chat_frames(&b.resident);
+        let host = a.group_chats.here();
+        let create = json!({"operation":"create","host":host,"leader":"bot_ivy"});
+        let group_chat = b.route("kuvo/group_chats", Some(create), 200).await["groupChat"].clone();
+        assert_eq!(replies.recv().await.unwrap()["body"]["kind"], "clientReceipt");
+        let members = b.resident.reader().view().roster.members.clone();
+        let to = members.iter().find(|m| encode(&m.key) == host).and_then(|m| m.host()).unwrap();
+        let relay_handle = b.resident.relay_handle().unwrap();
+        let send = async |delivery: &str, body: Value| {
+            let mail = json!({"at": NOW, "groupChats": {"kuvo": 1, "delivery": delivery, "body": body}});
+            relay_handle.sender.mail(to.clone(), kuvo_wire::mail::Envelope(mail.as_object().unwrap().clone())).await.unwrap();
+        };
+        let said = json!({"operation":"first","groupChat":group_chat,"text":"Which index?"});
+        let mut later = said.clone();
+        later["tone"] = "calm".into();
+        let client = |body: &Value| json!({"kind": "client", "command": {"action": "send", "body": body}});
+        send("first", client(&later)).await;
+        // (Answered after it on the same stream: by then the one before was read.)
+        send("barrier", json!({"kind": "client", "command": {"action": "send", "body":
+            {"operation":"barrier","groupChat":{"host":host,"id":"group_chat_missing"},"text":"There?"}}})).await;
+        assert_eq!(replies.recv().await.unwrap()["delivery"], "reply_barrier");
+        let id: GroupChatId = serde_json::from_value(group_chat["id"].clone()).unwrap();
+        assert!(a.script.store.load(&id).unwrap().messages.is_empty());
+        send("first", client(&said)).await;
+        let reply = replies.recv().await.unwrap();
+        assert_eq!((&reply["delivery"], &reply["body"]["receipt"]["status"]), (&json!("reply_first"), &json!("accepted")));
+        assert_eq!(a.script.store.load(&id).unwrap().messages.len(), 1);
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn an_unconfirmed_final_reply_survives_restart_and_backs_off() {
     tokio::time::timeout(Duration::from_secs(75), async {
