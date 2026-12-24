@@ -8,7 +8,7 @@
 //! - SF Pro (the system font) in regular and medium only;
 //! - four sizes of type: 12, 13, 14 and 24 px, all scaled together by the text size picked
 //!   ([`TextSize`]);
-//! - three levels of text: #1D1D21, #5A5A62 and #6E6E77 in Kuvo Light and #EDEDF0, #A8A8B0 and
+//! - three levels of text: #1F1D1B, #5B5855 and #6F6C69 in Kuvo Light and #EDEDF0, #A8A8B0 and
 //!   #7A7A83 in Kuvo Dark; contrast is measured with APCA, and text on varying backgrounds
 //!   (highlighted or selected rows, the terminal, code highlights) is nudged at draw time with
 //!   [`ensure_minimum_contrast`];

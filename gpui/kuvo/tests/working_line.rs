@@ -41,6 +41,8 @@ fn open(cx: &mut TestAppContext) -> (Chat, &mut VisualTestContext) {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
         workspace.open_read_at_once(SESSION, window, cx);
+        // (The conversation alone: the faces in the column move by themselves.)
+        workspace.toggle_sidebar(window, cx);
     });
     cx.run_until_parked();
     let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());

@@ -170,6 +170,7 @@ pub struct Button {
     said: bool,
     /// A press leaves the keyboard where it was (see `keeps_focus`).
     keeps_focus: bool,
+    tab_stop: bool,
     shrinks: bool,
     label_max_w: Option<Pixels>,
     /// What tests find its label and detail by, where they read the words (`model-chip-name-…`).
@@ -215,6 +216,7 @@ impl Button {
             regular: false,
             said: false,
             keeps_focus: false,
+            tab_stop: true,
             shrinks: false,
             label_max_w: None,
             label_selector: None,
@@ -462,6 +464,12 @@ impl Button {
         self
     }
 
+    /// Whether Tab stops at it (it does): not at one that shows only on the row you're on.
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
+        self
+    }
+
     /// A press leaves the keyboard where it was: a tool over something being written (a
     /// picture's actions in a description) that mustn't take the typing away. Tab still reaches it.
     pub fn keeps_focus(mut self) -> Self {
@@ -584,7 +592,7 @@ impl RenderOnce for Button {
         let accent = c.accent;
         let gap = c.surface;
         let on_fill = matches!(self.style, ButtonStyle::Primary | ButtonStyle::Accent | ButtonStyle::Destructive).then_some(look.text);
-        // A ghost button's icons are drawn as the rail's and the rows' are: the icon grey at rest,
+        // A ghost button's icons are drawn as the rows' are: the icon grey at rest,
         // a step up when it's on (its wash says so), never the text's near-black.
         let icon_color = self.icon_color.unwrap_or(match self.style {
             ButtonStyle::Ghost if self.selected => c.icon_on,
@@ -690,6 +698,7 @@ impl RenderOnce for Button {
             button = button
                 .cursor_pointer()
                 .tab_index(0)
+                .tab_stop(self.tab_stop)
                 .hover(move |s| s.bg(hover_fill))
                 .active(move |s| s.bg(pressed_fill))
                 .focus_visible(move |s| focus_style(s, accent, ring, gap, filled, hover_fill));

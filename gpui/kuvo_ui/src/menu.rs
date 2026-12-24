@@ -543,7 +543,7 @@ impl Render for Menu {
                     let faint_color = on_row(c.text_faint, APCA_FAINT);
                     let check_color = on_row(c.accent, APCA_MARK);
                     let selector = format!("menu-item-{}", entry.label);
-                    let description_selector = format!("{selector}-description");
+                    let (description_selector, detail_selector) = (format!("{selector}-description"), format!("{selector}-detail"));
                     let (check_selector, mark_selector) = (format!("{selector}-check"), format!("{selector}-mark"));
                     div()
                         .debug_selector(move || selector)
@@ -595,7 +595,10 @@ impl Render for Menu {
                                 div().min_w_0().debug_selector(move || description_selector).text_color(description_color).child(words)
                             })))
                         // (A long detail gives way too, so neither pushes the other out of the menu.)
-                        .children(entry.detail.clone().map(|d| div().min_w_0().max_w(gpui::relative(0.6)).truncate().text_color(faint_color).child(d)))
+                        .children(entry.detail.clone().map(|d| {
+                                let selector = format!("{detail_selector}-{d}");
+                                div().debug_selector(move || selector).min_w_0().max_w(gpui::relative(0.6)).truncate().text_color(faint_color).child(d)
+                            }))
                         .children(entry.shortcut.clone().map(|k| {
                             div().flex_none().text_ui(TypeSize::Caption).text_color(faint_color).child(crate::button::keys_said(k))
                         }))
@@ -949,7 +952,14 @@ impl RenderOnce for PopoverMenu {
     }
 }
 
-/// An area that opens a menu where it's right-clicked.
+/// The menu key, or Shift+F10.
+pub fn asks_for_menu(event: &gpui::KeyDownEvent) -> bool {
+    let keys = &event.keystroke;
+    keys.key == "menu" || (keys.key == "f10" && keys.modifiers.shift)
+}
+
+/// An area that opens a menu where it's right-clicked, or under what it holds with the menu key (or
+/// Shift+F10) while the keyboard is on it.
 #[derive(IntoElement)]
 pub struct ContextMenuArea {
     id: ElementId,
@@ -957,10 +967,16 @@ pub struct ContextMenuArea {
     menu: MenuBuilder,
     handle: Option<PopoverMenuHandle>,
     fill: bool,
+    stretch: bool,
 }
 
 #[derive(Clone, Default)]
-struct ContextState(Rc<RefCell<Option<Point<Pixels>>>>, PopoverMenuHandle);
+struct ContextState {
+    at: Rc<Cell<Option<Point<Pixels>>>>,
+    /// Where what it holds was last drawn.
+    around: Rc<Cell<Option<Bounds<Pixels>>>>,
+    handle: PopoverMenuHandle,
+}
 
 impl ContextMenuArea {
     pub fn new(
@@ -968,7 +984,7 @@ impl ContextMenuArea {
         child: impl IntoElement,
         menu: impl Fn(&mut Window, &mut App) -> Entity<Menu> + 'static,
     ) -> Self {
-        Self { id: id.into(), child: child.into_any_element(), menu: Rc::new(menu), handle: None, fill: false }
+        Self { id: id.into(), child: child.into_any_element(), menu: Rc::new(menu), handle: None, fill: false, stretch: false }
     }
 
     pub fn with_handle(mut self, handle: PopoverMenuHandle) -> Self {
@@ -981,25 +997,50 @@ impl ContextMenuArea {
         self.fill = true;
         self
     }
+
+    /// What it holds can grow to its height (around a cell as tall as those beside it).
+    pub fn stretch(mut self) -> Self {
+        self.stretch = true;
+        self
+    }
 }
 
 impl RenderOnce for ContextMenuArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| ContextState::default()).read(cx).clone();
-        let handle = self.handle.unwrap_or_else(|| state.1.clone());
-        let builder = self.menu.clone();
-        let opener = (state.0.clone(), handle.clone());
-        let at = *state.0.borrow();
+        let handle = self.handle.unwrap_or_else(|| state.handle.clone());
         let open = handle.view();
+        let beside = |around: Bounds<Pixels>| around.origin + gpui::point(space::S6, around.size.height - space::S2);
+        // (One opened by a press, through its handle, hangs from what it's of.)
+        if open.is_none() {
+            state.at.set(None);
+        }
+        let at = state.at.get().or_else(|| state.around.get().map(beside));
+        let show = {
+            let builder = self.menu.clone();
+            let place = state.at.clone();
+            move |at: Point<Pixels>, window: &mut Window, cx: &mut App| {
+                place.set(Some(at));
+                let menu = builder(window, cx);
+                handle.open(menu, window, cx);
+                cx.stop_propagation();
+            }
+        };
+        let by_key = show.clone();
+        let (measured, around) = (state.around.clone(), state.around.clone());
         div()
+            .on_children_prepainted(move |children, _, _| measured.set(children.first().copied()))
             .id(self.id)
             .when(self.fill, |d| d.size_full())
+            .when(self.stretch, |d| d.flex().flex_col())
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 window.prevent_default();
-                *opener.0.borrow_mut() = Some(event.position);
-                let menu = builder(window, cx);
-                opener.1.open(menu, window, cx);
-                cx.stop_propagation();
+                show(event.position, window, cx);
+            })
+            .on_key_down(move |event, window, cx| {
+                if let Some(around) = around.get().filter(|_| asks_for_menu(event)) {
+                    by_key(beside(around), window, cx);
+                }
             })
             .child(self.child)
             .children(open.zip(at).map(|(menu, at)| Popover::at(("context-menu-motion", menu.entity_id().as_u64()), at, menu)))
@@ -1244,16 +1285,23 @@ impl RenderOnce for HoverPopover {
     }
 }
 
-/// A tooltip: a short label (and an optional shortcut) in a small capsule, shown after the
-/// pointer rests.
+/// A tooltip: a short label (and an optional shortcut, or a few more words under it) in a small
+/// capsule, shown after the pointer rests.
 pub struct Tooltip {
     text: SharedString,
     shortcut: Option<SharedString>,
+    detail: Option<SharedString>,
 }
 
 impl Tooltip {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), shortcut: None }
+        Self { text: text.into(), shortcut: None, detail: None }
+    }
+
+    /// What else there is to say, under the label, on up to three lines.
+    pub fn detail(mut self, words: impl Into<SharedString>) -> Self {
+        self.detail = Some(words.into()).filter(|words: &SharedString| !words.is_empty());
+        self
     }
 
     pub fn shortcut(mut self, keys: impl Into<SharedString>) -> Self {
@@ -1268,7 +1316,10 @@ impl Tooltip {
 
 impl Render for Tooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        tooltip_frame(self.text.clone(), self.shortcut.clone(), cx)
+        match self.detail.clone() {
+            Some(detail) => tooltip_with_detail(self.text.clone(), detail, cx).into_any_element(),
+            None => tooltip_frame(self.text.clone(), self.shortcut.clone(), cx).into_any_element(),
+        }
     }
 }
 
@@ -1294,5 +1345,27 @@ pub fn tooltip_frame(text: SharedString, shortcut: Option<SharedString>, cx: &Ap
             // (Keys in its words as this system writes them: "⌘⌫" is "Ctrl+Backspace" off a Mac.)
             .child(crate::button::keys_said(text))
             .children(shortcut.map(crate::keys::KeyCap::new)),
+    )
+}
+
+/// How a tooltip with more to say than its label looks ([`Tooltip::detail`]).
+pub fn tooltip_with_detail(text: SharedString, detail: SharedString, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let c = &theme.colors;
+    let (selector, more) = (text.clone(), detail.clone());
+    div().debug_selector(move || format!("tooltip-{selector}")).pl(px(4.)).pt(px(6.)).child(
+        div()
+            .debug_selector(move || format!("tooltip-detail-{more}"))
+            .max_w(px(260.))
+            .px(px(10.))
+            .py(space::S1_5)
+            .rounded(radius::NAV)
+            .bg(c.elevated)
+            .border_1()
+            .border_color(c.border)
+            .shadow(theme.elevated_shadow())
+            .text_ui(TypeSize::Caption)
+            .child(div().semibold().text_color(c.text).child(text))
+            .child(div().line_clamp(3).text_color(c.text_muted).child(detail)),
     )
 }

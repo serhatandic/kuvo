@@ -3,7 +3,7 @@
 //! and a machine; a long list; a computer's page and what it says; Add a Computer. Clicks go
 //! through the window as AppKit hands them on.
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::computers::{ComputersView, Shown};
 use kuvo::stand_in::areas::BackupSample;
@@ -25,9 +25,11 @@ fn open(cx: &mut TestAppContext, stand_in: impl Transport + 'static) -> (Entity<
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1200.), px(2000.)));
-    workspace.update_in(cx, |workspace, _, cx| {
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
+        // (As the app opens it: the keyboard is in the window.)
+        window.focus(&workspace.focus_handle(cx), cx);
     });
     cx.run_until_parked();
     // (Your computers are in Settings: this one's Overview.)
@@ -577,8 +579,8 @@ fn a_computer_gone_from_the_list_says_so(cx: &mut TestAppContext) {
     click(cx, "settings-computer-key_devbox");
     stand_in.computers_alone();
     // Read again as Settings opens (where the list isn't followed).
-    click(cx, "rail-sessions");
-    click(cx, "rail-settings");
+    cx.dispatch_action(kuvo::area::ShowSessions);
+    click(cx, "column-settings");
     assert!(shown(cx, "computer-missing"));
     assert_eq!(said(&page, cx, "computer-missing").map(|(words, _)| words).as_deref(), Some("This computer isn’t among yours any more."));
     drop(workspace);
@@ -907,8 +909,8 @@ fn a_computers_settings_open_from_its_page_and_are_read_from_its_own_box(cx: &mu
     wait_for_tab(cx, |cx| shown(cx, "row-folder-staging"));
     assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Projects"));
     // The Settings button, from elsewhere, opens Settings as it was left.
-    click(cx, "rail-sessions");
-    click(cx, "rail-settings");
+    cx.dispatch_action(kuvo::area::ShowSessions);
+    click(cx, "column-settings");
     assert!(shown(cx, "row-folder-staging"), "devbox's Projects, as it was left");
 }
 

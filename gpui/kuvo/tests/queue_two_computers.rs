@@ -36,7 +36,7 @@ enum Seen {
 /// What's shown; it panics on anything drawn as known that isn't (none, an empty list, a loading
 /// line said twice or asking to try again).
 fn seen(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, item: &str) -> Seen {
-    for wrong in ["queue-empty", "queue-all-open-0", "queue-starting"] {
+    for wrong in ["queue-empty", "queue-chip-open-count-0", "queue-starting"] {
         assert!(!shown(cx, wrong), "{wrong} drawn");
     }
     if shown(cx, "queue-failed") {

@@ -578,7 +578,7 @@ impl Render for ImageViewer {
         // Top floating pills: the picture's name centred over it, as Preview and Photos title it,
         // and its actions at the right. The side columns grow alike, so the name stays centred;
         // the left one never narrower than the window's own buttons (in full screen there are none).
-        let lights = if window.is_fullscreen() { space::S5 } else { px(crate::title_bar::LIGHTS) };
+        let lights = crate::title_bar::lights(window);
         let top_bar = div()
             .flex_none()
             .w_full()
@@ -872,6 +872,7 @@ impl Render for ImageViewer {
             .gap(space::S3)
             .children(filmstrip);
 
+        let keys = kuvo_ui::tab_order::layer("picture-viewer-keys", true, window, cx);
         let overlay = div()
             .id("picture-viewer-layer")
             .debug_selector(|| "picture-viewer".into())
@@ -920,7 +921,7 @@ impl Render for ImageViewer {
             .child(stage_canvas)
             .child(bottom_dock);
 
-        deferred(anchored().position(point(px(0.), px(0.))).child(overlay))
+        deferred(anchored().position(point(px(0.), px(0.))).child(div().track_focus(&keys).child(overlay)))
             .with_priority(10)
             .into_any_element()
     }

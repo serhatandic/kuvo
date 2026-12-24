@@ -1409,6 +1409,10 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
             },
             Location {
                 restore: Some(Restore::MachineLocal),
+                ..Location::bytes("home/box/marketplace/off-here-v1/")
+            },
+            Location {
+                restore: Some(Restore::MachineLocal),
                 ..Location::bytes("home/box/marketplace/refusals-v1/")
             },
             Location {

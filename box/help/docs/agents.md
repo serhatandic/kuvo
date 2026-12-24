@@ -24,11 +24,11 @@ Each computer has its own sign-ins, all on this one page. With several computers
 
 Every session picks its agent and model in the message field's model menu (⇧⌘M). To set what new sessions start with, open **Settings › Sessions**: it counts on all your computers.
 
-<!-- picture: the rail's usage circles with one card open -->
+<!-- picture: the usage circles at the foot of the sidebar with one card open -->
 
 ## Usage circles
 
-At the foot of the rail, each account you're signed in to has a circle that fills as you use your plan's limits. An agent signed in with two accounts shows one circle, for the account closest to its limit.
+At the foot of the sidebar, each account you're signed in to has a circle that fills as you use your plan's limits. An agent signed in with two accounts shows one circle, for the account closest to its limit. When there are more than fit, **+** with a number opens the rest.
 
 Rest the pointer on a circle to see how much of each limit is left and when it resets. If your plan has a reset to spend, choose **Use a Reset**.
 

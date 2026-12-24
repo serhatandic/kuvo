@@ -1,9 +1,9 @@
 //! The Library as someone uses it, against the stand-in box (nothing real is reached): opened from
-//! the rail on what every computer handed over, narrowed by a bot or a kind through the box's own
+//! the ⋯ menu on what every computer handed over, narrowed by a bot or a kind through the box's own
 //! filters (the box decides; the window draws), named in the title bar by what's picked, and an item
 //! removed from it through its menu, the box told. Clicks go through the window as AppKit hands them on.
 
-use gpui::{Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
@@ -16,7 +16,7 @@ fn open(cx: &mut TestAppContext, empty: bool) -> (StandIn, Entity<Workspace>, &m
     open_with(cx, |stand_in| stand_in.library_sample(empty))
 }
 
-/// The Library opened from the rail on what `sample` gave the stand-in box.
+/// The Library opened from the ⋯ menu on what `sample` gave the stand-in box.
 fn open_with(cx: &mut TestAppContext, sample: impl FnOnce(&StandIn)) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
@@ -34,8 +34,10 @@ fn open_with(cx: &mut TestAppContext, sample: impl FnOnce(&StandIn)) -> (StandIn
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
     });
+    // (As the app opens it: the keyboard is in the window.)
+    workspace.update_in(cx, |workspace, window, cx| window.focus(&workspace.focus_handle(cx), cx));
     cx.run_until_parked();
-    click(cx, "rail-library");
+    cx.dispatch_action(kuvo::area::ShowLibrary);
     (stand_in, workspace, cx)
 }
 
@@ -73,22 +75,24 @@ fn asked(stand_in: &StandIn) -> Vec<String> {
 }
 
 #[gpui::test]
-fn the_library_opens_from_the_rail_on_what_every_computer_handed_over(cx: &mut TestAppContext) {
+fn the_library_opens_from_the_menu_on_what_every_computer_handed_over(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, false);
     assert_eq!(title(&workspace, cx), (Some("Library".into()), None));
     assert_eq!(asked(&stand_in), vec![String::new()]);
-    // The newest first, this Mac's and the Mac Studio's alike; the sidebar by source.
+    // The newest first, this Mac's and the Mac Studio's alike; whose, in the menu beside the search.
     assert!(shown(cx, "library-item-lib_01"));
     assert!(shown(cx, "library-item-lib_02"));
-    for source in ["library-source-all", "library-source-bot_foreman", "library-source-bot_builder", "library-source-yours"] {
-        assert!(shown(cx, source), "{source}");
+    click(cx, "library-source");
+    for source in ["From everyone", "Your sessions", "Foreman", "Builder"] {
+        assert!(shown(cx, &format!("menu-item-{source}")), "{source}");
     }
 }
 
 #[gpui::test]
 fn a_bot_or_a_kind_narrows_it_by_the_boxs_own_filter(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, false);
-    click(cx, "library-source-bot_foreman");
+    click(cx, "library-source");
+    click(cx, "menu-item-Foreman");
     assert_eq!(title(&workspace, cx), (Some("Foreman".into()), Some("Library".into())));
     assert_eq!(asked(&stand_in).last().map(String::as_str), Some("source=bot_foreman"));
     assert!(shown(cx, "library-item-lib_04"));
@@ -99,7 +103,8 @@ fn a_bot_or_a_kind_narrows_it_by_the_boxs_own_filter(cx: &mut TestAppContext) {
     assert!(shown(cx, "library-item-lib_19"));
     assert!(!shown(cx, "library-item-lib_04"));
 
-    click(cx, "library-source-yours");
+    click(cx, "library-source");
+    click(cx, "menu-item-Your sessions");
     assert_eq!(title(&workspace, cx), (Some("Your sessions".into()), Some("Library".into())));
     assert!(shown(cx, "library-item-lib_06"));
 }
@@ -120,7 +125,7 @@ fn remove_from_library_takes_it_out_and_tells_the_box(cx: &mut TestAppContext) {
 fn with_nothing_handed_over_it_says_what_will_be_there(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, true);
     assert!(shown(cx, "library-empty"));
-    assert!(shown(cx, "library-source-all"));
+    assert!(shown(cx, "library-source"));
 }
 
 #[gpui::test]
@@ -168,9 +173,12 @@ fn where_the_computers_kuvo_has_no_library_none_of_it_shows(cx: &mut TestAppCont
         window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx);
     });
     cx.run_until_parked();
-    // No rail button, no View › Library, and ⌃7 does nothing: nothing to explain or update.
-    assert!(shown(cx, "rail-queue"));
-    assert!(!shown(cx, "rail-library"));
+    // Not in the ⋯ menu, no View › Library, and ⌃7 does nothing: nothing to explain or update.
+    assert!(shown(cx, "column-queue"));
+    click(cx, "column-more");
+    assert!(shown(cx, "menu-item-Insights") && !shown(cx, "menu-item-Library"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     assert!(!view_items(cx).contains(&"Library".to_owned()));
     cx.simulate_keystrokes("ctrl-7");
     cx.run_until_parked();
@@ -240,8 +248,9 @@ fn show_in_conversation_brings_its_message_into_view_reading_back_to_it(cx: &mut
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.update(|window, _| window.activate_window());
     cx.simulate_resize(size(px(1240.), px(900.)));
+    workspace.update_in(cx, |workspace, window, cx| window.focus(&workspace.focus_handle(cx), cx));
     cx.run_until_parked();
-    click(cx, "rail-library");
+    cx.dispatch_action(kuvo::area::ShowLibrary);
     until(cx, &workspace, |cx| shown(cx, "library-item-lib_06"));
     right_click(cx, "library-item-lib_06");
     click(cx, "menu-item-Show in conversation");

@@ -199,7 +199,34 @@ pub struct BotsSaid {
     pub held_unsaid: bool,
     /// The setup's main bot, Chief, where the box names one (`bots.primary`).
     pub primary: Option<Primary>,
+    /// What's pinned on top of the sidebar (`bots.pins`); none: it couldn't be read, or an older box.
+    pub pins: Option<Pins>,
+    /// Every bot by id, in the order to list them in, the same on every computer (`bots.pins`).
+    pub order: Vec<String>,
 }
+
+/// The bots and group chats pinned on top of the sidebar, the same on all your computers.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct Pins {
+    /// Their ids. One that isn't in the lists yet is of a computer that hasn't said its bots.
+    pub order: Vec<String>,
+    /// How many can be pinned.
+    pub most: usize,
+    /// The main computer, while something pinned here hasn't got there.
+    #[serde(default, deserialize_with = "lenient")]
+    pub waiting: Option<PinsWait>,
+}
+
+/// The computer the others hear what's pinned from, away or (`updates`) on an earlier Kuvo.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PinsWait {
+    pub computer: String,
+    #[serde(default)]
+    pub updates: bool,
+}
+
+/// Pins for bots and group chats, and one order for every computer.
+pub const PINS: &str = "bots.pins";
 
 /// The setup's main bot, Chief (`primaryBot`), and what to draw around its conversation.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -307,6 +334,7 @@ impl BotsSaid {
             self.held = before.held.clone();
             self.refused = before.refused.clone();
             self.elsewhere = before.elsewhere.clone();
+            self.order = before.order.clone();
             // (A Chief on another computer is named only with the bots there.)
             if self.primary.is_none() {
                 self.primary = before.primary.clone();
@@ -745,7 +773,8 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(des
 
 /// What a `kuvo/bots` answer says. `held` and `refused` left out: not known now, not none.
 fn said(answer: &Value) -> BotsSaid {
-    BotsSaid { pending_computers: read_all(answer.get("pendingComputers")), bots: read_all(answer.get("bots")), elsewhere: read_all(answer.get("elsewhere")), held: read_all(answer.get("held")), refused: read_all(answer.get("refused")), held_unsaid: answer.get("held").is_none(), primary: primary(answer) }
+    BotsSaid { pending_computers: read_all(answer.get("pendingComputers")), bots: read_all(answer.get("bots")), elsewhere: read_all(answer.get("elsewhere")), held: read_all(answer.get("held")), refused: read_all(answer.get("refused")), held_unsaid: answer.get("held").is_none(), primary: primary(answer),
+        pins: answer.get("pins").and_then(|pins| serde_json::from_value(pins.clone()).ok()), order: read_all(answer.get("order")) }
 }
 
 /// Chief, as `kuvo/bots` names it.
@@ -776,6 +805,15 @@ impl BoxClient {
             return Err(Error::BadAnswer("The box didn’t list its bots.".into()));
         }
         Ok(said(&answer))
+    }
+
+    /// Pins a bot or a group chat, or moves its pin: in front of `before`, or last.
+    pub fn pin(&self, id: &str, before: Option<&str>) -> Result<Pins> {
+        self.value(&Request::put(format!("kuvo/pins/{}", crate::paths::segment(id)), json!({ "before": before })))
+    }
+
+    pub fn unpin(&self, id: &str) -> Result<Pins> {
+        self.value(&Request::delete(format!("kuvo/pins/{}", crate::paths::segment(id))))
     }
 
     /// Who a bot described in New Bot goes to; none from a box from before.
@@ -995,8 +1033,9 @@ mod tests {
         assert!(!before.held_unsaid && before.held.len() == 1);
         let unsaid = said(&json!({ "bots": [] })).keeping(Some(&before));
         assert_eq!(unsaid.held, before.held, "left out: what was last heard stays");
-        let there = said(&json!({ "bots": [], "held": [], "refused": [], "elsewhere": [{ "id": "bot_scout", "name": "Scout", "box": "k", "computer": "studio-mini" }] }));
-        assert_eq!(said(&json!({ "bots": [] })).keeping(Some(&there)).elsewhere, there.elsewhere, "and the bots elsewhere with it");
+        let there = said(&json!({ "bots": [], "held": [], "refused": [], "elsewhere": [{ "id": "bot_scout", "name": "Scout", "box": "k", "computer": "studio-mini" }], "order": ["bot_scout"] }));
+        let kept = said(&json!({ "bots": [] })).keeping(Some(&there));
+        assert_eq!((kept.elsewhere, kept.order), (there.elsewhere.clone(), there.order.clone()), "and the bots elsewhere with it, in their order");
         let none = said(&json!({ "bots": [], "held": [], "refused": [] })).keeping(Some(&before));
         assert!(none.held.is_empty(), "said, and empty: it went through");
     }

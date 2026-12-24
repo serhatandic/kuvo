@@ -139,7 +139,7 @@ pub struct Counts {
     /// those out).
     #[serde(default)]
     pub selected_statuses: Option<HashMap<String, usize>>,
-    /// The rail's count: the Needs you items that changed since the Work Queue was last opened on
+    /// The sidebar's count: the Needs you items that changed since the Work Queue was last opened on
     /// that computer, as the box keeps it (#5622).
     #[serde(default)]
     pub badge: Option<usize>,
@@ -151,12 +151,15 @@ pub struct Counts {
 pub struct Who {
     pub user: bool,
     pub name: Option<String>,
+    /// The session it was (a bot's own conversation, for a bot).
+    pub session: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Who {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Who, D::Error> {
         let value = Value::deserialize(deserializer)?;
-        Ok(Who { user: value.get("user").and_then(Value::as_bool).unwrap_or(false), name: value.get("name").and_then(Value::as_str).map(str::to_owned).filter(|name| !name.trim().is_empty()) })
+        let words = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned).filter(|words| !words.trim().is_empty());
+        Ok(Who { user: value.get("user").and_then(Value::as_bool).unwrap_or(false), name: words("name"), session: words("session") })
     }
 }
 
@@ -678,14 +681,6 @@ fn item_route(item: &str) -> String {
 }
 
 impl BoxClient {
-    /// Tells this computer's box whether the app shows the Work Queue (`PATCH
-    /// kuvo/work-queue/preferences`), so its agents, even with no app connected, use it only when
-    /// asked while it is hidden.
-    pub fn tell_work_queue_shown(&self, visible: bool) -> Result<()> {
-        let request = Request { method: "PATCH".into(), path: "kuvo/work-queue/preferences".into(), headers: Vec::new(), body: Some(json!({ "visible": visible })) };
-        self.done(&request)
-    }
-
     pub fn work_queue_preferences(&self) -> Result<QueuePreferences> {
         self.get("kuvo/work-queue/preferences")
     }
@@ -702,7 +697,7 @@ impl BoxClient {
         self.queue_view(&Narrow::default().route())
     }
 
-    /// The Work Queue opened on this computer: its rail's count starts again from now
+    /// The Work Queue opened on this computer: its count starts again from now
     /// (`work-queue.badge`).
     pub fn work_queue_seen(&self) -> Result<()> {
         self.done(&Request::post("kuvo/work-queue/seen", json!({})))

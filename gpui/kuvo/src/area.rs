@@ -1,7 +1,6 @@
-//! The rail's areas: the big switches (Sessions, Bots, Work Queue, Library, Marketplace, Insights,
-//! Settings), each with
-//! its own sidebar beside the rail and its own main view. ⌃1 to ⌃5 switch between them (⌘1 to ⌘8
-//! are the tabs' keys, as on the Mac).
+//! The window's areas (Sessions, Bots, Work Queue, Library, Marketplace, Insights, Settings), each
+//! with its own main view beside the one sidebar. ⌃1 to ⌃5 switch between them (⌘1 to ⌘9 open
+//! what's pinned).
 
 use gpui::{App, KeyBinding, actions};
 use kuvo_ui::IconName;
@@ -15,6 +14,11 @@ pub struct UsageFilter {
     pub account: Option<String>,
     pub provider: String,
 }
+
+/// Opens the pinned bot or group chat in this place, from 0.
+#[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
+#[action(namespace = area, no_json)]
+pub struct OpenPin(pub usize);
 
 /// Opens what a card names ("service:linear"), from wherever the card is.
 #[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
@@ -64,19 +68,6 @@ impl Area {
         }
     }
 
-    /// Its icon when it's the area open: filled in.
-    pub(crate) fn icon_filled(self) -> IconName {
-        match self {
-            Area::Sessions => IconName::MessageFilled,
-            Area::Bots => IconName::BotsFilled,
-            Area::Queue => IconName::QueueFilled,
-            Area::Settings => IconName::SettingsFilled,
-            Area::Insights => IconName::ChartFilled,
-            Area::Library => IconName::LibraryFilled,
-            Area::Marketplace => IconName::GridFilled,
-        }
-    }
-
     /// Its key, as its tooltip shows it.
     pub fn keys(self) -> &'static str {
         match self {
@@ -89,9 +80,6 @@ impl Area {
             Area::Marketplace => "⌃8",
         }
     }
-
-    /// The areas the rail may hide, in its order (Settings always shows: it's where they come back).
-    pub const HIDEABLE: [Area; 6] = [Area::Bots, Area::Sessions, Area::Queue, Area::Library, Area::Marketplace, Area::Insights];
 
     /// What its sidebar's search says before anything's typed.
     pub fn slug(self) -> &'static str {
@@ -130,4 +118,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-[", Back, workspace),
         KeyBinding::new("cmd-]", Forward, workspace),
     ]);
+    // What's pinned, by its place. (Off a Mac, Ctrl with a digit opens an area.)
+    #[cfg(target_os = "macos")]
+    let places = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"];
+    #[cfg(not(target_os = "macos"))]
+    let places = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9"];
+    cx.bind_keys(places.into_iter().enumerate().map(|(at, keys)| KeyBinding::new(keys, OpenPin(at), workspace)));
+    // (A shell's own there: Alt with a digit repeats what comes next, or switches a program's windows.)
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys(places.map(|keys| KeyBinding::new(keys, gpui::NoAction, Some("Terminal"))));
 }

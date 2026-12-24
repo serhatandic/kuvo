@@ -733,10 +733,4 @@ impl Workspace {
         }
         self.show_area(Area::Settings, window, cx);
     }
-
-    /// The setup's account, as the box holds it.
-    /// Your computers, as the box last listed them.
-    pub(crate) fn computers_read(&self) -> &Reading<Vec<Computer>> {
-        &self.computers
-    }
 }

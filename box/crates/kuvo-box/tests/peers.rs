@@ -4881,55 +4881,6 @@ async fn remove_project_keeps_files_unless_its_source_is_explicitly_confirmed() 
     resident.kill().await.unwrap();
 }
 
-// The app's per-computer preference changes what the running box offers agents,
-// without removing their tools. A restart preserves the choice.
-#[tokio::test]
-async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
-    let scratch = tempfile::tempdir().unwrap();
-    let home = scratch.path().join("home");
-    let (mut box_process, record) = start(&home).await;
-    let preference = "kuvo/work-queue/preferences";
-    let tools = "kuvo/work-queue/tools";
-    assert_eq!(
-        request(&record, "GET", preference, None, true).await,
-        (200, json!({"visible":true,"useWorkQueue":true}))
-    );
-    let (status, shown) = request(&record, "GET", tools, None, false).await;
-    assert_eq!(status, 200);
-    // What an agent is told of the Work Queue comes with each turn's instructions, so a
-    // running agent hears a change (kuvo_agents' inbox tests); the tools carry none.
-    assert_eq!(shown["instructions"], "");
-    let (status, info) = request(&record, "GET", "kuvo/info", None, true).await;
-    assert_eq!(status, 200);
-    assert!(info["features"].as_array().unwrap().contains(&json!("work-queue.preferences")));
-    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":"false"})), true).await.0, 400);
-    let hidden = json!({"visible":false,"useWorkQueue":true});
-    assert_eq!(
-        request(&record, "PATCH", preference, Some(json!({"visible":false})), true).await,
-        (200, hidden.clone())
-    );
-    let (status, offered) = request(&record, "GET", tools, None, false).await;
-    assert_eq!(status, 200);
-    assert_eq!(offered["instructions"], "");
-    assert_only_when_asked(&shown, &offered);
-    // An agent may read the tool catalog, but cannot change the app's preference.
-    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":true})), false).await.0, 403);
-    box_process.kill().await.unwrap();
-
-    let (_box_process, record) = start(&home).await;
-    assert_eq!(request(&record, "GET", preference, None, true).await, (200, hidden));
-    assert_eq!(request(&record, "GET", tools, None, false).await, (200, offered));
-    let second = scratch.path().join("second");
-    let (_other_box, other) = start(&second).await;
-    assert_eq!(request(&other, "GET", preference, None, true).await, (200, json!({"visible":true,"useWorkQueue":true})));
-
-    assert_eq!(
-        request(&record, "PATCH", preference, Some(json!({"visible":true})), true).await,
-        (200, json!({"visible":true,"useWorkQueue":true}))
-    );
-    assert_eq!(request(&record, "GET", tools, None, false).await, (200, shown));
-}
-
 /// The same tools, each but queue_use (which the user asks for) offered only when the user asks.
 fn assert_only_when_asked(shown: &Value, offered: &Value) {
     let (shown, offered) = (shown["tools"].as_array().unwrap(), offered["tools"].as_array().unwrap());
@@ -4946,37 +4897,49 @@ fn assert_only_when_asked(shown: &Value, offered: &Value) {
     }
 }
 
-// Turning off the setup-wide preference does not hide the queue, and survives restart.
+// The app's setup-wide switch changes what the running box offers agents, without removing their
+// tools. A restart preserves the choice.
 #[tokio::test]
-async fn disabled_work_queue_stops_encouraging_agents_without_hiding_the_queue() {
+async fn a_work_queue_turned_off_stops_encouraging_agents_to_use_it() {
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().join("home");
     let (mut process, record) = start(&home).await;
     let preference = "kuvo/work-queue/preferences";
     let tools = "kuvo/work-queue/tools";
+    assert_eq!(request(&record, "GET", preference, None, true).await, (200, json!({"useWorkQueue":true})));
     let (status, shown) = request(&record, "GET", tools, None, false).await;
     assert_eq!(status, 200);
-    assert_eq!(request(&record, "PATCH", preference, Some(json!({"useWorkQueue":false})), true).await,
-               (200, json!({"visible":true,"useWorkQueue":false})));
+    // What an agent is told of the Work Queue comes with each turn's instructions, so a
+    // running agent hears a change (kuvo_agents' inbox tests); the tools carry none.
+    assert_eq!(shown["instructions"], "");
+    let (status, info) = request(&record, "GET", "kuvo/info", None, true).await;
+    assert_eq!(status, 200);
+    assert!(info["features"].as_array().unwrap().contains(&json!("work-queue.preferences")));
+    assert_eq!(request(&record, "PATCH", preference, Some(json!({"useWorkQueue":"false"})), true).await.0, 400);
+    // An older app also says whether it shows the Work Queue: heard, and nothing changes.
+    let on = json!({"useWorkQueue":true});
+    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":false})), true).await, (200, on.clone()));
+    assert_eq!(request(&record, "GET", tools, None, false).await, (200, shown.clone()));
+    let off = json!({"useWorkQueue":false});
+    assert_eq!(request(&record, "PATCH", preference, Some(off.clone()), true).await, (200, off.clone()));
     let (status, offered) = request(&record, "GET", tools, None, false).await;
     assert_eq!(status, 200);
     assert_eq!(offered["instructions"], "");
     assert_only_when_asked(&shown, &offered);
+    // An agent may read the tool catalog, but cannot change the app's preference.
+    assert_eq!(request(&record, "PATCH", preference, Some(json!({"useWorkQueue":true})), false).await.0, 403);
     process.kill().await.unwrap();
     let (_process, record) = start(&home).await;
-    assert_eq!(request(&record, "GET", preference, None, true).await,
-               (200, json!({"visible":true,"useWorkQueue":false})));
+    assert_eq!(request(&record, "GET", preference, None, true).await, (200, off));
     assert_eq!(request(&record, "GET", tools, None, false).await, (200, offered));
-    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":false})), true).await,
-               (200, json!({"visible":false,"useWorkQueue":false})));
-    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":true})), true).await,
-               (200, json!({"visible":true,"useWorkQueue":false})));
+    assert_eq!(request(&record, "PATCH", preference, Some(on.clone()), true).await, (200, on));
+    assert_eq!(request(&record, "GET", tools, None, false).await, (200, shown));
 }
 
-// A second computer changes the setup-wide switch on the main, without changing
-// either computer's own visibility. Both read the same choice when it reaches them.
+// A second computer changes the setup-wide switch on the main. Both read the same choice when it
+// reaches them.
 #[tokio::test]
-async fn work_queue_use_is_shared_but_visibility_is_local() {
+async fn work_queue_use_is_shared() {
     time::timeout(Duration::from_secs(45), async {
         let scratch = tempfile::tempdir().unwrap();
         let a = scratch.path().join("main");
@@ -4995,18 +4958,15 @@ async fn work_queue_use_is_shared_but_visibility_is_local() {
             tokio::task::yield_now().await;
         }
         let preference = "kuvo/work-queue/preferences";
-        assert_eq!(request(&main, "PATCH", preference, Some(json!({"visible":false})), true).await,
-            (200, json!({"visible":false,"useWorkQueue":true})));
         assert_eq!(request(&member, "PATCH", preference, Some(json!({"useWorkQueue":false})), true).await,
-            (200, json!({"visible":true,"useWorkQueue":false})));
+            (200, json!({"useWorkQueue":false})));
         assert_eq!(request(&main, "GET", preference, None, true).await,
-            (200, json!({"visible":false,"useWorkQueue":false})));
+            (200, json!({"useWorkQueue":false})));
         assert_eq!(request(&main, "PATCH", preference, Some(json!({"useWorkQueue":true})), true).await,
-            (200, json!({"visible":false,"useWorkQueue":true})));
+            (200, json!({"useWorkQueue":true})));
         loop {
             let (status, preferences) = request(&member, "GET", preference, None, true).await;
             assert_eq!(status, 200);
-            assert_eq!(preferences["visible"], true);
             if preferences["useWorkQueue"] == true { break; }
             tokio::task::yield_now().await;
         }
@@ -5026,7 +4986,7 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
     let mut items = Vec::new();
     let cases = [
         ("todo", "todo"), ("backlog", "backlog"), ("waiting", "waiting"),
-        ("hidden", "todo"), ("disabled", "todo"), ("done", "done"),
+        ("disabled", "todo"), ("done", "done"),
         ("review", "in-review"), ("needs_you", "needs-you"), ("canceled", "canceled"),
         ("agent_moved", "todo"), ("opt_out", "todo"), ("shared", "todo"), ("manual_review", "todo"), ("legacy_review", "in-review"), ("trimmed_review", "in-review"), ("handed", "todo"),
         ("success", "todo"),
@@ -5084,10 +5044,8 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
         let route = format!("kuvo/agents/api/session/{session}");
         let item = format!("kuvo/work-queue/items/wqi_{i:020}");
         let preference = "kuvo/work-queue/preferences";
-        if name == "hidden" {
-            assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":false})), true).await.0, 200);
-        } else if name == "disabled" {
-            assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":true,"useWorkQueue":false})), true).await.0, 200);
+        if name == "disabled" {
+            assert_eq!(request(&record, "PATCH", preference, Some(json!({"useWorkQueue":false})), true).await.0, 200);
         } else if name == "done" {
             assert_eq!(request(&record, "PATCH", preference, Some(json!({"useWorkQueue":true})), true).await.0, 200);
         }
@@ -5251,7 +5209,7 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
     assert_eq!(reply["item"]["status"], "waiting");
     assert_eq!(reply["item"]["notes"], json!([]));
     for (i, (name, original)) in cases.iter().enumerate() {
-        if matches!(*name, "hidden" | "disabled" | "done" | "review" | "needs_you" | "canceled" | "opt_out" | "handed") {
+        if matches!(*name, "disabled" | "done" | "review" | "needs_you" | "canceled" | "opt_out" | "handed") {
             let path = format!("kuvo/work-queue/items/wqi_{i:020}");
             let (_, reply) = request(&record, "GET", &path, None, true).await;
             assert_eq!(reply["item"]["status"], *original, "{name}");

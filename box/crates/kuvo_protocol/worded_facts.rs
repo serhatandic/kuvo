@@ -1,7 +1,7 @@
 //! Optional, additive display fields: a box words the raw value at reply time.
 //! Older clients ignore the words, and newer clients may encounter older peers.
 
-use super::{Answers, Compound, Shape, reply_fields::{add, at}};
+use super::{Answers, Child, Compound, Shape, reply_fields::{add, at}};
 use std::error::Error;
 
 /// What a bot's row says and how it's marked (`src/bot_words.rs`). A mark's kind is open: a
@@ -149,7 +149,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                     )?;
                 }
             }
+            // (`created`, when a group was made, is what a client puts them in order by.)
             "GET kuvo/groups" | "GET kuvo/groups/events" => {
+                add(answer, &["groups", "*"], "created", r#""number""#)?;
                 time(answer, &["groups", "*", "last"], "timeWords", "timeShort")?;
                 add(answer, &["groups", "*", "last"], "line", r#""string""#)?;
                 time(
@@ -160,6 +162,11 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 )?;
             }
             "POST kuvo/groups" | "PATCH kuvo/groups/:id" => {
+                let Some(Shape::Compound(Compound::OneOf(kinds))) = at(answer, &["group"]) else {
+                    return Err("The exported group shape has changed".into());
+                };
+                let group = kinds.to_mut().iter_mut().filter_map(Child::owned_mut).find_map(|kind| at(kind, &["id"]).is_some().then_some(kind));
+                add(group.ok_or("The exported group shape has changed")?, &[], "created", r#""number""#)?;
                 time(answer, &["group", "last"], "timeWords", "timeShort")?;
                 add(answer, &["group", "last"], "line", r#""string""#)?;
                 time(answer, &["group", "meeting"], "nextWords", "nextShort")?;

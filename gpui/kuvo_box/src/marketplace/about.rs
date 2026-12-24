@@ -25,6 +25,9 @@ pub struct About {
     /// Someone has to sign in, and what that means for the agents.
     #[serde(default)]
     pub needs: Option<String>,
+    /// It's off everywhere, and what's kept meanwhile.
+    #[serde(default)]
+    pub off: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]

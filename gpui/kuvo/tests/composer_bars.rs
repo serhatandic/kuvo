@@ -421,7 +421,7 @@ fn a_bots_conversation_shows_its_sessions_and_wake_schedule(cx: &mut TestAppCont
         "id": "build", "due": NOW / 1000. + 180., "summary": "Review the build", "cancelKey": "build"
     })], vec![]);
     let (workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-sessions") && shown(cx, "activity-wake-ups") && shown(cx, "activity-wake-ups-words-in 3m, Review the build"));
@@ -442,7 +442,7 @@ fn a_bots_dot_is_its_own_work_not_the_sessions_it_started(cx: &mut TestAppContex
     let work = |session: &str, title: &str| json!({ "session": session, "title": title, "folder": WEBSITE, "startedBy": "bot_mira", "depth": 1, "state": "working", "started": NOW - 60_000. });
     stand_in.set_bot_work("bot_mira", vec![work("ses_signup", "Fix the sign-up form"), work("ses_cms", "Move the blog to the new CMS")]);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     assert!(!shown(cx, "conversation-activity-running"), "its sessions at work aren't its own work");
     click(cx, "conversation-activity-button");
@@ -502,7 +502,7 @@ fn a_bots_sessions_show_their_agents_marks_and_stop_all_under_the_pointer(cx: &m
         ],
     );
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
 
@@ -543,7 +543,7 @@ fn a_bots_sessions_show_their_agents_marks_and_stop_all_under_the_pointer(cx: &m
 fn stop_all_leaves_the_stopped_sessions_in_place_and_openable(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
     let row = bounds(cx, "activity-session-ses_signup").expect("one at work");
@@ -774,7 +774,7 @@ fn the_pictures_and_files_lists_hold_their_own_and_a_picture_opens_the_viewer(cx
 fn the_activity_panel_has_no_last_known_activity_line(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
     assert!(!shown(cx, "activity-last-known"), "live");
@@ -798,7 +798,7 @@ fn cancelling_a_wake_up_asks_in_its_own_row(cx: &mut TestAppContext) {
         vec![json!({ "letters": "ci", "next": NOW / 1000. + 180., "every": "5m", "summary": "Check CI status" })],
     );
     let (_, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
     click(cx, "activity-wake-ups");
@@ -829,7 +829,7 @@ fn a_wake_up_that_couldnt_be_cancelled_stays_and_says_why(cx: &mut TestAppContex
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_wakes("bot_mira", vec![json!({ "id": "wk_1", "due": NOW / 1000. + 600., "summary": "Send morning briefing", "cancelKey": "wk_1" })], vec![]);
     let (_, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
     click(cx, "activity-wake-ups");
@@ -1084,7 +1084,7 @@ fn the_sessions_line_and_rows_say_first_what_needs_you(cx: &mut TestAppContext) 
         work("ses_stop", "Say when the bot is busy", "stopped"),
     ]);
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-sessions-words-1 waiting on you, 1 failed, 3 at work") && shown(cx, "activity-sessions-count-7"));
@@ -1523,7 +1523,7 @@ fn the_sessions_list_searches_and_shows_older(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW);
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-sessions-words-4 at work") && shown(cx, "activity-sessions-count-64"));
@@ -1546,7 +1546,7 @@ fn thousands<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn) -> &'a mut Visu
     kuvo::stand_in::activity_cases::set(stand_in, "thousands", NOW);
     let (_, cx) = open(cx, stand_in.clone());
     cx.simulate_resize(size(px(1280.), px(700.)));
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-sessions-count-2138") && shown(cx, "activity-subagents-count-1289"));
@@ -1606,7 +1606,7 @@ fn searching_sessions_finds_those_not_read_yet(cx: &mut TestAppContext) {
     kuvo::stand_in::activity_cases::set(&stand_in, "at-rest", NOW);
     stand_in.set_bot_work("bot_mira", work);
     let (_, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
     click(cx, "activity-sessions");
@@ -1626,7 +1626,7 @@ fn a_computer_behind_says_its_number_is_at_least_that(cx: &mut TestAppContext) {
     stand_in.set_lacks(&[kuvo_box::background::PAGES]);
     kuvo::stand_in::activity_cases::set(&stand_in, "thousands", NOW);
     let (_, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-sessions-count-64+") && shown(cx, "activity-subagents-count-102+"));
@@ -1643,7 +1643,7 @@ fn the_pictures_list_shows_twelve_then_older(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW);
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
     click(cx, "activity-pictures");
@@ -1667,6 +1667,8 @@ fn the_sessions_line_is_drawn_as_the_box_words_it(cx: &mut TestAppContext) {
     assert!(shown(cx, "activity-sessions-words-Two need a look, five busy") && shown(cx, "activity-sessions-count-12"), "as sent");
     cx.simulate_resize(size(px(720.), px(900.)));
     cx.run_until_parked();
+    // (The column is beside it.)
+    click(cx, "toggle-sidebar");
     assert!(shown(cx, "activity-sessions-words-Two, five busy"), "its shorter words in a narrow card");
 }
 
@@ -1677,13 +1679,15 @@ fn a_narrow_activity_card_keeps_the_waiting_count_and_the_chat_readable(cx: &mut
     let stand_in = StandIn::at(Replies::Never, NOW);
     kuvo::stand_in::activity_many::bot(&stand_in, "bot_mira", "ses_mira", NOW);
     let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-sessions-words-72 waiting on you, 22 failed, 144 at work"), "what waits on you first");
 
     cx.simulate_resize(size(px(720.), px(900.)));
     cx.run_until_parked();
+    // (The column is beside it.)
+    click(cx, "toggle-sidebar");
     let content = bounds(cx, "workspace-content").expect("the chat");
     assert!(content.size.width >= px(359.), "the chat keeps its narrowest: {content:?}");
     let card = bounds(cx, "conversation-activity-popover").expect("the card");
@@ -1707,7 +1711,7 @@ fn activity_acknowledged_failures_stay_in_history_without_a_red_count(cx: &mut T
             {"session":"ses_dark", "title":"Dark mode", "state":"failed", "folder":WEBSITE, "depth":1, "startedBy":"bot_mira", "tokens":12, "started":NOW - 1000., "acknowledged":acknowledged}
         ]}), &[]);
         let (_, cx) = open(cx, stand);
-        click(cx, "rail-bots");
+        cx.dispatch_action(kuvo::area::ShowBots);
         click(cx, "bot-bot_mira");
         click(cx, "conversation-activity-button");
         assert_eq!(shown(cx, "activity-sessions-words-1 failed"), !acknowledged);

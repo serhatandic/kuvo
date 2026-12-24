@@ -1,4 +1,4 @@
-//! What the stand-in box says of the rail's areas, in a box's own shapes (PROTOCOL.md): your
+//! What the stand-in box says of the app's areas, in a box's own shapes (PROTOCOL.md): your
 //! computers; the accounts' limits, each row with its rings and every window its level; and how
 //! many things wait on you. As a box does, it counts, levels and picks the rings itself: the app
 //! draws what it says.
@@ -93,6 +93,8 @@ pub struct Areas {
     pub old_app: bool,
     /// It isn't a Mac's own box, which Kuvo Helper runs and draws in the menu bar (`kuvo/box/at-work`'s `applies`).
     pub no_menu_bar: bool,
+    /// How many of the Work Queue's items need you (`kuvo/waiting`).
+    pub queue_needs: usize,
     /// The machines whose Kuvo it brings up to date (`computers.update`), by key: how that stands
     /// (`waiting`, `updating`, `failed`), whether it has waited long, and how many sessions are at
     /// work there (Update Now asks first while any are).
@@ -241,7 +243,7 @@ pub enum UsageSample {
     Landing,
     /// The same, Max's 5-hour used up until it resets at 15:11.
     LandingOut,
-    /// The box's cards and rail (#952): Claude's two accounts behind one ring (Max active, $20 used up), Codex with two resets, and 20 Antigravity accounts behind one ring.
+    /// The box's cards and rings (#952): Claude's two accounts behind one ring (Max active, $20 used up), Codex with two resets, and 20 Antigravity accounts behind one ring.
     Cards,
     /// The same with four Antigravity accounts, Claude before its first reading, and Codex with no reset.
     CardsFew,
@@ -401,8 +403,8 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
             Some(sample) => json!({ "enabled": true, "destinationKind": "computer", "destinationAvailable": true, "attention": sample == BackupSample::Failed, "row": backup_row(sample) }),
             None => return None,
         },
-        "kuvo/waiting" => json!({ "sessions": needing, "bots": bots_asking, "queue": 0 }),
-        "kuvo/box/at-work" => json!({ "applies": !areas.no_menu_bar, "working": 0, "sessions": [], "asking": [], "waiting": { "sessions": needing, "bots": bots_asking, "queue": 0 }, "background": 0, "busy": false, "rings": [] }),
+        "kuvo/waiting" => json!({ "sessions": needing, "bots": bots_asking, "queue": areas.queue_needs }),
+        "kuvo/box/at-work" => json!({ "applies": !areas.no_menu_bar, "working": 0, "sessions": [], "asking": [], "waiting": { "sessions": needing, "bots": bots_asking, "queue": areas.queue_needs }, "background": 0, "busy": false, "rings": [] }),
         _ => return None,
     };
     Some((200, answer))
@@ -1236,7 +1238,7 @@ fn say_moments(drawn: &mut Value, time: &str, changes_at: f64) {
     }
 }
 
-/// What the box says of accounts with their cards and the rail's rings (#952, PROTOCOL.md "Cards
+/// What the box says of accounts with their cards and rings (#952, PROTOCOL.md "Cards
 /// and the rail"), worded as the box words them, for the samples that show them.
 /// When each card's newest numbers were read, as the box says it beside its ↻ (`updated`), old
 /// or not (an old line says so itself), and a shared ring's, the newest of its accounts.

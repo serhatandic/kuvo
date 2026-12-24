@@ -845,6 +845,8 @@ impl NativeTools for NoTools {
 struct Connected {
     servers: Mutex<std::collections::HashMap<PathBuf, ComputerServer>>,
     blocked: AtomicBool,
+    /// What to say of the one the person turned off.
+    off: Mutex<Option<String>>,
 }
 
 impl Connected {
@@ -863,6 +865,9 @@ impl ServerHost for Connected {
     fn integrations<'a>(&'a self, directory: &'a Path) -> BoxFuture<'a, ComputerServers> {
         let servers = self.servers.lock().unwrap().get(directory).cloned().into_iter().collect();
         async { ComputerServers { servers, key: String::new() } }.boxed()
+    }
+    fn integration_off<'a>(&'a self, _: &'a Path, name: &'a str) -> BoxFuture<'a, Option<String>> {
+        async move { self.off.lock().unwrap().clone().filter(|_| name == "marketplace-notes") }.boxed()
     }
     fn integration_allowed<'a>(&'a self, _: &'a Path, _: &'a str, _: &'a str) -> BoxFuture<'a, bool> {
         async { !self.blocked.load(Ordering::SeqCst) }.boxed()
@@ -938,6 +943,28 @@ impl Agent {
 const SOON: Duration = Duration::from_secs(10);
 /// Long enough for several more tries at the tests' pace.
 const QUIET: Duration = Duration::from_millis(400);
+
+// A running agent that calls an integration as the person turns it off is told that, by the tool it
+// had and by the generic one; anything else that isn't there says it as before.
+#[tokio::test]
+async fn a_call_to_an_integration_turned_off_says_so() {
+    let (notes, _) = integration(|_| true).await;
+    let host = Arc::new(Connected::default());
+    let relay = integrations_relay(&host, Duration::from_millis(100));
+    host.connect("ses_one", &notes);
+    let one = Agent::start(&relay, "ses_one").await;
+    let its_own = json!({"name":"integration_notes__look","arguments":{}});
+    let generic = |integration: &str| json!({"name":"integration_call","arguments":{"integration":integration,"tool":"look","arguments":{}}});
+    assert_eq!(one.ask("tools/call", its_own.clone()).await["content"][0]["text"], "looked");
+    host.disconnect("ses_one");
+    let words = "Notes is turned off on this computer. The user can turn it on in Marketplace.";
+    *host.off.lock().unwrap() = Some(words.into());
+    for call in [its_own, generic("notes")] {
+        assert_eq!(one.ask("tools/call", call).await, json!({"isError":true,"content":[{"type":"text","text":words}]}));
+    }
+    assert!(one.ask("tools/call", generic("other")).await["content"][0]["text"].as_str().unwrap().contains("isn't connected"));
+    relay.shutdown().await;
+}
 
 // An integration that can't list its tools for a moment comes back to the conversations that
 // missed it, once each, with nothing else changing.

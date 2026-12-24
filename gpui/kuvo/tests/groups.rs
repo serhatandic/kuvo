@@ -5,7 +5,7 @@
 //! not in its words), and Delete asked first. Clicks and keys go through the window as AppKit hands
 //! them on.
 
-use gpui::{Bounds, ClipboardItem, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, ClipboardItem, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::groups::chat::{Author, GroupChatView};
 use kuvo::groups::GroupsView;
@@ -27,9 +27,11 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1280.), px(1400.)));
-    workspace.update_in(cx, |workspace, _, cx| {
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
+        // (As the app opens it: the keyboard is in the window.)
+        window.focus(&workspace.focus_handle(cx), cx);
     });
     cx.run_until_parked();
     (workspace, cx)
@@ -56,7 +58,7 @@ fn groups(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<G
 /// Bots, with group chat `id`'s row picked: its conversation.
 fn chat(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, id: &str) -> Entity<GroupChatView> {
     if workspace.read_with(cx, |workspace, _| workspace.area()) != Area::Bots {
-        click(cx, "rail-bots");
+        cx.dispatch_action(kuvo::area::ShowBots);
     }
     click(cx, &format!("group-{id}"));
     groups(workspace, cx).read_with(cx, |groups, _| groups.chat(id).cloned()).expect("its conversation")
@@ -79,7 +81,7 @@ fn typed(chat: &Entity<GroupChatView>, cx: &mut VisualTestContext) -> String {
 fn a_chat_shows_who_wrote_each_message_and_whos_talking_now(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     // The sidebar: each chat with when it last spoke (the box's seconds), one with something unread.
     assert!(shown(cx, "group-grp_launch-at-work"), "a bot is talking");
     assert!(shown(cx, "group-grp_launch-when-12m"));
@@ -367,7 +369,7 @@ fn a_bot_speaking_in_a_chat_has_its_own_conversations_line(cx: &mut TestAppConte
 fn old_creation_key_cannot_start_a_chat_without_a_leader(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert!(!shown(cx, "new-group"));
     let bots = workspace.read_with(cx, |workspace, _| workspace.area_view(Area::Bots).cloned()).expect("Bots");
     bots.update(cx, |bots, cx| bots.select(Some("new-group".into()), cx));
@@ -396,7 +398,7 @@ fn editing_a_large_group_scrolls_to_the_last_bot_and_its_save_button(cx: &mut Te
     stand_in.add_bot("bot_vps", "VPS Manager", json!({ "color": "graphite", "shape": "capsule", "face": "calm" }));
     let (workspace, cx) = open(cx, stand_in.clone());
     cx.simulate_resize(size(px(1280.), px(720.)));
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     let bots = workspace.read_with(cx, |workspace, _| workspace.area_view(Area::Bots).cloned()).expect("Bots");
     bots.update(cx, |bots, cx| bots.select(Some("edit-group:grp_launch".into()), cx));
     cx.run_until_parked();
@@ -438,12 +440,8 @@ fn editing_a_chat_sends_only_what_changed_and_delete_is_asked_first(cx: &mut Tes
 
     // Delete: asked first, then gone, and the chat below it in the sidebar picked (or the one
     // above where it was the last; #5335).
-    let listed: Vec<String> = workspace.read_with(cx, |workspace, cx| match workspace.area_view(Area::Bots).unwrap().read(cx).bots() {
-        kuvo::areas::Reading::Ready(bots) => bots.groups.iter().map(|group| group.id.clone()).collect(),
-        _ => Vec::new(),
-    });
-    let at = listed.iter().position(|id| id == "grp_launch").expect("listed");
-    let next = listed.get(at + 1).or_else(|| at.checked_sub(1).and_then(|above| listed.get(above))).cloned().expect("another chat");
+    let next = "grp_planning";
+    assert!(bounds(cx, "group-grp_launch").unwrap().bottom() <= bounds(cx, "group-grp_planning").unwrap().top());
     click(cx, "group-edit");
     click(cx, "group-delete");
     assert!(shown(cx, "group-delete-ask"));
@@ -479,13 +477,13 @@ fn a_chat_off_screen_isnt_marked_read(cx: &mut TestAppContext) {
     let chat = chat(&workspace, cx, "grp_launch");
     assert_eq!(stand_in.seen_at("POST", "kuvo/groups/grp_launch/viewed").len(), 1);
     // Away in Sessions, a reply comes: it waits unread for you.
-    click(cx, "rail-sessions");
+    cx.dispatch_action(kuvo::area::ShowSessions);
     stand_in.group_says("grp_launch", "bot_docs", "The notes are drafted.");
     chat.update(cx, |chat, cx| chat.take(kuvo_box::follow::Followed::Now(BoxClient::new(stand_in.clone()).group_chat("grp_launch").unwrap()), cx));
     cx.run_until_parked();
     assert_eq!(stand_in.seen_at("POST", "kuvo/groups/grp_launch/viewed").len(), 1, "not read while you're elsewhere");
     // Back in Bots, it's read.
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(stand_in.seen_at("POST", "kuvo/groups/grp_launch/viewed").len(), 2);
 }
 
@@ -495,8 +493,8 @@ fn chats_that_cant_be_read_just_now_stay_as_they_were(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, stand_in.clone());
     let chat = chat(&workspace, cx, "grp_launch");
     stand_in.groups_readable(false);
-    click(cx, "rail-sessions");
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowSessions);
+    cx.dispatch_action(kuvo::area::ShowBots);
     // The list as it was, and the chat's bots still its own (not "Left the chat").
     assert!(shown(cx, "group-grp_launch") && !shown(cx, "groups-none"));
     assert!(matches!(chat.read_with(cx, |chat, _| chat.author("bot_mira")), Author::Member { .. }));
@@ -521,8 +519,8 @@ fn a_chat_deleted_elsewhere_says_its_gone(cx: &mut TestAppContext) {
     chat(&workspace, cx, "grp_design");
     // The phone deletes it; the list is read again.
     BoxClient::new(stand_in.clone()).delete_group("grp_design").unwrap();
-    click(cx, "rail-sessions");
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowSessions);
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert!(shown(cx, "group-gone"));
     assert!(!shown(cx, "group-grp_design"));
 }
@@ -546,7 +544,7 @@ fn a_chat_listed_again_opens_its_conversation_and_a_failed_first_read_isnt_gone(
     // The chats can't be read as Bots first opens: a chat picked isn't said to be gone.
     stand_in.groups_readable(false);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert!(shown(cx, "groups-failed"));
     let view = groups(&workspace, cx);
     let area = workspace.read_with(cx, |workspace, _| workspace.area_view(Area::Bots).cloned().unwrap());
@@ -575,7 +573,7 @@ fn a_chats_row_is_a_bots_row_with_its_first_two_faces(cx: &mut TestAppContext) {
     stand_in.set_group_members("grp_planning", &five);
     stand_in.set_group_members("grp_design", &["bot_inbox"]);
     let (_workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     let bot = bounds(cx, "bot-bot_mira").expect("a bot's row");
     let face = bounds(cx, "bot-bot_mira-avatar").expect("its face");
     for (group, members, faces) in [
@@ -600,7 +598,7 @@ fn a_chat_has_the_bots_marks_wide_and_compact(cx: &mut TestAppContext) {
     // (Launch crew has a bot talking, with something new in it: at work comes first, as on a bot.)
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     let quiet = |cx: &mut VisualTestContext| (bounds(cx, "group-grp_planning"), bounds(cx, "group-grp_planning-faces"), bounds(cx, "group-grp_design"));
     let before = quiet(cx);
     let at_rest = ["needs-you", "unread", "at-work"].map(|mark| shown(cx, &format!("group-grp_design-{mark}")));
@@ -609,8 +607,8 @@ fn a_chat_has_the_bots_marks_wide_and_compact(cx: &mut TestAppContext) {
     stand_in.group_asking("grp_design", true);
     stand_in.group_says("grp_planning", "bot_release", "The **week** is planned.");
     // (The list is read again as its area opens.)
-    click(cx, "rail-sessions");
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowSessions);
+    cx.dispatch_action(kuvo::area::ShowBots);
     let marks = ["group-grp_launch-at-work", "group-grp_design-needs-you", "group-grp_planning-unread"];
     for mark in marks {
         assert!(shown(cx, mark), "{mark}, wide");
@@ -620,26 +618,28 @@ fn a_chat_has_the_bots_marks_wide_and_compact(cx: &mut TestAppContext) {
     let end = bounds(cx, marks[0]).unwrap().right();
     assert!(marks.iter().all(|mark| bounds(cx, mark).unwrap().right() == end), "the marks line up");
 
-    // Compact: the same marks under the faces, in a bot's place.
+    // Compact: the same marks at the faces' corner, in a bot's place.
     cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SidebarWidth(kuvo::sidebar::COMPACT_WIDTH), cx));
     cx.run_until_parked();
     assert!(!shown(cx, "group-grp_launch-when-12m"), "compact has no words");
     for mark in marks {
         assert!(shown(cx, mark), "{mark}, compact");
     }
-    let (bot, chat) = (bounds(cx, "bot-avatar-bot:bot_mira").unwrap(), bounds(cx, "group-grp_launch").unwrap());
+    let (bot, chat) = (bounds(cx, "bot-avatar-bot:bot_mira").unwrap(), bounds(cx, "bot-avatar-group:grp_launch").unwrap());
     assert_eq!((chat.left(), chat.size), (bot.left(), bot.size), "the same tile");
     let faces = bounds(cx, "group-grp_launch-faces").unwrap();
-    assert!(bounds(cx, marks[0]).unwrap().top() >= faces.bottom(), "never over a face");
+    let mark = bounds(cx, marks[0]).unwrap();
+    assert!(mark.center().x > faces.center().x && mark.center().y > faces.center().y, "at the faces' lower right corner");
+    assert!(mark.right() <= chat.right() && mark.bottom() <= chat.bottom(), "and inside the tile");
 }
 
-/// Deleting the last group chat in the sidebar picks the one above it; with none left, none is
-/// picked (#5335).
+/// Deleting the last group chat in the sidebar picks the row above it: another chat, and with none
+/// left the last bot (#5335).
 #[gpui::test]
-fn deleting_the_last_chat_picks_the_one_above_and_none_left_picks_none(cx: &mut TestAppContext) {
+fn deleting_the_last_chat_picks_the_row_above_a_bot_once_none_is_left(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     let listed = |cx: &mut VisualTestContext| -> Vec<String> {
         workspace.read_with(cx, |workspace, cx| match workspace.area_view(Area::Bots).unwrap().read(cx).bots() {
             kuvo::areas::Reading::Ready(bots) => bots.groups.iter().map(|group| group.id.clone()).collect(),
@@ -655,9 +655,10 @@ fn deleting_the_last_chat_picks_the_one_above_and_none_left_picks_none(cx: &mut 
         click(cx, "group-delete");
         click(cx, "group-delete-confirm");
         assert!(!shown(cx, &format!("group-{last}")), "{last} gone");
-        let above = chats.len().checked_sub(2).map(|at| format!("group:{}", chats[at]));
+        let above = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).listed_keys(cx).last().cloned());
         assert_eq!(selected(cx), above, "after {last}");
         chats = listed(cx);
     }
+    assert!(selected(cx).is_some_and(|key| !key.starts_with("group")), "the last bot is picked");
     assert!(!shown(cx, "group-chat"), "no chat's page left");
 }

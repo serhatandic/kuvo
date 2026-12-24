@@ -4,7 +4,7 @@ description: What's in Settings, and Kuvo's keyboard shortcuts.
 updated: 2026-12-24
 ---
 
-Open **Settings** with ⌘, or the button at the foot of the rail. Its sidebar lists this app's own settings first, then your computers by name. The search finds settings in both.
+Open **Settings** with ⌘, or the button at the foot of the sidebar. The sidebar then lists this app's own settings first, then your computers by name. The search finds settings in both.
 
 <!-- picture: Settings, with Permissions open -->
 
@@ -12,7 +12,7 @@ Open **Settings** with ⌘, or the button at the foot of the rail. Its sidebar l
 
 This app's own, on this computer, with what's the same on all your computers:
 
-- **Kuvo Account**, **General** (light or dark, themes and text size, what the sidebar shows, which key sends, the time zone bots’ schedules go by, the search engine of Kuvo’s browser, and whether you share anonymous usage) and **Notifications** (what you’re told about, and with a sound or not).
+- **Kuvo Account**, **General** (light or dark, themes and text size, which key sends, the time zone bots’ schedules go by, the search engine of Kuvo’s browser, and whether you share anonymous usage) and **Notifications** (what you’re told about, and with a sound or not).
 - **Updates**: which computers have the newest Kuvo, and how new versions of Kuvo and of your coding agents are installed on all of them.
 - **Accounts**: your sign-ins to the coding agents and their providers, each listed once. It says where one is missing or signed out.
 - **Sessions**: one text of instructions for every coding agent, the model new sessions start with, how hard it thinks, how branch names start, the model subagents use, suggestions for what to write next, whether bots are suggested, when old sessions are archived, and your own subagents.
@@ -59,11 +59,11 @@ If the other computer is off, the agent tells you, and nothing is changed later 
 | Return | Send, or steer while the agent works |
 | ⌘Return | Queue for after this run |
 | ⇧⌘M | Choose a model |
+| ⌘K | Search everything |
 | ⌘B | Show or hide the sidebar |
 | ⌥⌘0 | Show or hide the side panel |
 | ⌥⌘I | Show Changes |
 | ⌥⌘F | Show Files |
-| ⇧⌘F | Search the sidebar |
 | ⌘R | Rename a session |
 | ⌘⌫ | Archive a session |
 | ⇧⌘⌫ | Delete a session |

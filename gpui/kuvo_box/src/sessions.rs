@@ -57,6 +57,9 @@ pub struct Facts {
     /// What its box calls it, with or without a title of its own.
     #[serde(default, rename = "displayTitle", skip_serializing_if = "Option::is_none")]
     pub display_title: Option<String>,
+    /// The coding agent it runs on, by its id (`claude-code`); none where its box doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     #[serde(default)]
     pub created: f64,
     /// When it last changed (ms): the lists' order.
@@ -347,9 +350,24 @@ pub struct Project {
     /// What "Show more" adds next; none once all show.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub more: Option<ShowMore>,
+    /// Its sessions that bots started, where the list keeps them apart ([`BY_BOTS`]).
+    #[serde(default, rename = "byBots", skip_serializing_if = "Option::is_none")]
+    pub by_bots: Option<ByBots>,
     /// Another of your computers' project, as the setup's list says (none: this computer's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<OnComputer>,
+}
+
+/// The sessions bots started in a project or in Chats, all of them and not only those a page shows:
+/// how many, how many of them are at work, and how many have a reply you haven't read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ByBots {
+    #[serde(default, deserialize_with = "count")]
+    pub total: usize,
+    #[serde(default, deserialize_with = "count")]
+    pub working: usize,
+    #[serde(default, deserialize_with = "count")]
+    pub unread: usize,
 }
 
 /// What "Show more" under a project's list adds next: `count` more, asked for with `cursor`.
@@ -371,6 +389,9 @@ pub struct CutList {
     pub updated: Option<f64>,
     #[serde(default)]
     pub more: Option<ShowMore>,
+    /// Its sessions that bots started, where the list keeps them apart ([`BY_BOTS`]).
+    #[serde(default, rename = "byBots")]
+    pub by_bots: Option<ByBots>,
 }
 
 /// A list as far as a cursor shows it (`kuvo/sessions/page`): its sessions in the box's
@@ -392,6 +413,13 @@ pub const LIST_PAGES: &str = "sessions.list.pages";
 /// Project `project`'s list as far as `cursor` (its `more`'s) shows it.
 pub fn page_route(project: &str, cursor: &str) -> String {
     format!("kuvo/sessions/page?project={}&cursor={}", crate::paths::query_value(project), crate::paths::query_value(cursor))
+}
+
+/// The sessions bots started in `project` (or Chats), as far as `cursor` shows them: the first page
+/// without one.
+pub fn by_bots_route(project: &str, cursor: Option<&str>) -> String {
+    let cursor = cursor.map(|cursor| format!("&cursor={}", crate::paths::query_value(cursor))).unwrap_or_default();
+    format!("kuvo/sessions/page?project={}&bots=only{cursor}", crate::paths::query_value(project))
 }
 
 /// A count as the box says it; one a newer box says in a way this can't read is none, not the
@@ -471,6 +499,9 @@ pub struct UnreadTarget {
     pub root: String,
     pub project: Option<String>,
     pub unread: f64,
+    /// A bot started it, where the list keeps those apart ([`BY_BOTS`]).
+    #[serde(default, rename = "byBot")]
+    pub by_bot: bool,
 }
 
 pub const LIST_START: &str = "sessions.list.start";
@@ -493,6 +524,23 @@ pub const MERGED_SESSIONS_CHANGES: &str = "line.merged-sessions.changes";
 
 /// The merged list, each line after the first with only the sessions changed.
 pub const MERGED_SESSIONS_CHANGES_ROUTE: &str = "kuvo/setup/sessions/list/events?started=under&changes=rows";
+
+/// Whether the merged list can keep the sessions bots started apart from yours: left out of the
+/// projects' lists and Chats, and counted there (`byBots`).
+pub const BY_BOTS: &str = "sessions.by-bots";
+
+/// The merged list read once, as [`merged_changes_route`] follows it.
+#[cfg(feature = "stand-in")]
+pub(crate) fn merged_route(by_bots: bool) -> String {
+    if by_bots { format!("{MERGED_SESSIONS_ROUTE}&bots=apart") } else { MERGED_SESSIONS_ROUTE.to_owned() }
+}
+
+/// The merged list a client follows, with the bots' sessions apart where its box can say them so.
+pub fn merged_changes_route(by_bots: bool) -> String {
+    // COMPAT(2027-06-24): a box before `sessions.by-bots` lists them among yours. Goes when every
+    // supported box has it.
+    if by_bots { format!("{MERGED_SESSIONS_CHANGES_ROUTE}&bots=apart") } else { MERGED_SESSIONS_CHANGES_ROUTE.to_owned() }
+}
 
 fn start_project<'de, D: serde::Deserializer<'de>>(decoder: D) -> std::result::Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(decoder).map(Some)
@@ -616,18 +664,20 @@ impl Listing {
         &self.unread_sessions
     }
 
-    pub fn has_unread_sessions(&self) -> bool {
-        !self.unread_sessions.is_empty()
-    }
-
     pub fn session_unread(&self, id: &str) -> bool {
         self.unread_sessions.iter().any(|target| target.session == id)
+    }
+
+    /// The unread targets among your own sessions: those of the ones bots started are the bots' to
+    /// say, where the list keeps them apart.
+    pub fn unread_yours(&self) -> impl Iterator<Item = &UnreadTarget> {
+        self.unread_sessions.iter().filter(|target| !target.by_bot)
     }
 
     /// The unread target ids under a project (or Chats, with no project key), for folded rows
     /// and the Show more row to draw against the current visible root ids.
     pub fn unread_under<'a>(&'a self, project: Option<&'a str>) -> impl Iterator<Item = &'a UnreadTarget> {
-        self.unread_sessions.iter().filter(move |target| target.project.as_deref() == project)
+        self.unread_yours().filter(move |target| target.project.as_deref() == project)
     }
 
     /// COMPAT(2027-03-11): none from an older box, whose chats [`Listing::sidebar`] puts in order.
@@ -639,6 +689,14 @@ impl Listing {
     /// Project `key` as the box lists it.
     pub fn project(&self, key: &str) -> Option<&Project> {
         self.projects.get(key)
+    }
+
+    /// What bots started in `project` (none: Chats) and its list leaves out.
+    pub fn by_bots(&self, project: Option<&str>) -> Option<ByBots> {
+        match project {
+            Some(key) => self.project(key)?.by_bots,
+            None => self.chats()?.by_bots,
+        }
     }
 
     /// The computer session `id` is on, where it's another of yours.

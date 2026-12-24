@@ -59,16 +59,16 @@ struct Palette {
     }
 
     var elevated: Color { dark ? hex(0x26262B) : hex(0xFFFFFF) }
-    var border: Color { dark ? hex(0x2B2B30) : hex(0xE6E6EA) }
-    var edge: Color { dark ? hex(0x3A3A41) : hex(0xD5D5DB) }
-    var text: Color { dark ? hex(0xEDEDF0) : hex(0x1D1D21) }
-    var muted: Color { dark ? hex(0xA8A8B0) : hex(0x5A5A62) }
-    var faint: Color { dark ? hex(0x7A7A83) : hex(0x7E7E87) }
-    var icon: Color { dark ? hex(0x8F8F98) : hex(0x74747C) }
-    var hover: Color { dark ? hex(0xFFFFFF, 0x0A / 255) : hex(0x16161D, 0x08 / 255) }
+    var border: Color { dark ? hex(0x2B2B30) : hex(0xEBE9E7) }
+    var edge: Color { dark ? hex(0x3A3A41) : hex(0xD8D5D2) }
+    var text: Color { dark ? hex(0xEDEDF0) : hex(0x1F1D1B) }
+    var muted: Color { dark ? hex(0xA8A8B0) : hex(0x5B5855) }
+    var faint: Color { dark ? hex(0x7A7A83) : hex(0x6F6C69) }
+    var icon: Color { dark ? hex(0x8F8F98) : hex(0x75726F) }
+    var hover: Color { dark ? hex(0xFFFFFF, 0x0A / 255) : hex(0x1F1A16, 0x06 / 255) }
     var success: Color { dark ? hex(0x49A876) : hex(0x23884F) }
-    var warning: Color { dark ? hex(0xDFA244) : hex(0xB7780B) }
-    var warningText: Color { dark ? hex(0xE8B562) : hex(0x8C5800) }
+    var warning: Color { dark ? hex(0xDFA244) : hex(0xD98A00) }
+    var warningText: Color { dark ? hex(0xE8B562) : hex(0xA05E00) }
     var danger: Color { dark ? hex(0xEE6E71) : hex(0xCC3137) }
 
     /// A ring's arc fill, by the box card's tone (green / amber / red, as the Ledger's `tone_color`).
@@ -640,7 +640,7 @@ private struct RingTile: View {
     }
 }
 
-/// The rail's double rings: short window outside, long inside, each filled with what's left and
+/// An account's double rings: short window outside, long inside, each filled with what's left and
 /// coloured by the box card's tone. Never renders an empty ring with no numbers.
 private struct RingsView: View {
     let service: String

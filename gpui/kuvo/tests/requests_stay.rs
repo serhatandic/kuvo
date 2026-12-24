@@ -195,7 +195,7 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
 
 fn chat(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, id: &str) -> Entity<GroupChatView> {
     if workspace.read_with(cx, |workspace, _| workspace.area()) != Area::Bots {
-        click(cx, "rail-bots");
+        cx.dispatch_action(kuvo::area::ShowBots);
     }
     click(cx, &format!("group-{id}"));
     let groups = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).and_then(|view| view.read(cx).groups().cloned()).expect("Bots"));

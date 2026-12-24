@@ -35,7 +35,8 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
-    cx.simulate_resize(size(px(1200.), px(800.)));
+    // (Tall enough for the column to show every bot and session.)
+    cx.simulate_resize(size(px(1200.), px(1600.)));
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
@@ -1930,79 +1931,48 @@ fn another_agents_message_is_a_card_from_it_that_opens_whole_and_to_its_conversa
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_sub".to_owned()));
 }
 
-fn type_in(field: &Entity<kuvo_ui::TextField>, text: &str, cx: &mut VisualTestContext) {
-    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
-    cx.simulate_input(text);
-    cx.run_until_parked();
-}
-
-#[gpui::test]
-fn the_sidebar_search_finds_sessions_by_name_and_by_what_was_said(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    let search = workspace.read_with(cx, |workspace, _| workspace.search().clone());
-
-    // By name as you type: only the sessions whose titles have it.
-    type_in(&search, "fo", cx);
-    assert!(bounds(cx, "session-found-ses_signup").is_some(), "“Fix the sign-up form…”");
-    assert!(bounds(cx, "session-project-ses_dark").is_none(), "the rest of the list goes");
-    assert!(bounds(cx, "header-In Conversations").is_none(), "two characters: names only");
-
-    // From three, what was said too: the box searches conversations, less those found by name.
-    search.update(cx, |field, cx| field.set_text("", cx));
-    type_in(&search, "redis", cx);
-    assert!(bounds(cx, "found-ses_limits").is_some(), "the rate limits conversation mentions Redis");
-    assert!(bounds(cx, "session-found-ses_signup").is_none());
-    assert!(bounds(cx, "header-In Conversations").is_some());
-
-    // Nothing anywhere: said so.
-    search.update(cx, |field, cx| field.set_text("", cx));
-    type_in(&search, "zzzz", cx);
-    assert!(workspace.read_with(cx, |workspace, cx| kuvo::sidebar::lines(workspace, cx).contains(&kuvo::sidebar::Line::Quiet("Nothing matches.".into()))));
-
-    // Escape clears it, and the list is back.
-    cx.simulate_keystrokes("escape");
-    assert!(bounds(cx, "session-project-ses_dark").is_some());
-}
-
 #[gpui::test]
 fn the_keyboard_walks_the_sidebar_and_opens_what_its_on(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    workspace.update_in(cx, |workspace, window, cx| workspace.focus_search(window, cx));
+    let to_the_sessions = |cx: &mut VisualTestContext| cx.update(|window, cx| {
+        let list = workspace.read(cx).list_focus().clone();
+        window.focus(&list, cx);
+    });
+    let walked = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, _| workspace.walked().map(str::to_owned));
+    let opened = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned));
+    to_the_sessions(cx);
 
-    // ↓ from the search steps into the list: what needs you first, then the first project, then its
-    // first session.
+    // ↓ steps along the sessions: what needs you first, then the first project, then its first session.
     cx.simulate_keystrokes("down");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.walked().map(str::to_owned)), Some("needs:ses_limits".into()));
+    assert_eq!(walked(cx), Some("needs:ses_limits".into()));
     cx.simulate_keystrokes("down down");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.walked().map(str::to_owned)), Some(format!("project:{}", "/Users/sam/Projects/website")));
+    assert_eq!(walked(cx), Some("project:/Users/sam/Projects/website".into()));
     // (Its sessions as its box orders them: ses_signup at work and ses_cms waiting on you first.)
     cx.simulate_keystrokes("down down down");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.walked().map(str::to_owned)), Some("session-project:ses_dark".into()));
+    assert_eq!(walked(cx), Some("session-project:ses_dark".into()));
 
     // Return opens it, and the keyboard goes to its composer.
     cx.simulate_keystrokes("enter");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_dark".into()));
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.walked().map(str::to_owned)), None);
+    assert_eq!((opened(cx), walked(cx)), (Some("ses_dark".into()), None));
+    cx.simulate_input("ok");
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().clone());
+    assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "ok");
 
-    // Return on a project folds it; ↑ from the first row goes back to the search.
-    workspace.update_in(cx, |workspace, window, cx| workspace.focus_search(window, cx));
+    // Return on a project folds it. ↑ from the first row goes to the last of the bots and group chats
+    // over them, and ↓ from there back to the sessions.
+    to_the_sessions(cx);
     cx.simulate_keystrokes("down down down enter");
     assert!(workspace.read_with(cx, |workspace, _| workspace.is_collapsed("/Users/sam/Projects/website")));
     assert!(bounds(cx, "session-project-ses_signup").is_none());
     cx.simulate_keystrokes("up up up");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.walked().map(str::to_owned)), None);
-    let search = workspace.read_with(cx, |workspace, _| workspace.search().clone());
-    assert!(cx.update(|window, cx| search.focus_handle(cx).is_focused(window)));
-
-    // Return in an empty search opens nothing (nor folds anything).
+    assert_eq!(walked(cx), None);
+    cx.simulate_keystrokes("down");
+    assert_eq!(walked(cx), Some("needs:ses_limits".into()));
+    cx.simulate_keystrokes("up");
     cx.simulate_keystrokes("enter");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_dark".into()));
-    assert!(workspace.read_with(cx, |workspace, _| workspace.is_collapsed("/Users/sam/Projects/website")));
-
-    // From the search, Return opens the first that's found.
-    cx.simulate_input("lifetimes");
-    cx.simulate_keystrokes("enter");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_lifetimes".into()));
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), kuvo::area::Area::Bots, "Return opens the one it's on");
 }
 
 #[gpui::test]
@@ -2886,11 +2856,9 @@ fn pictures_shown_after_a_command_open_in_the_viewer(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, stand_in.clone());
     cx.simulate_resize(size(px(1200.), px(2400.)));
     // In a bot's own conversation, as the user saw it (Kuvo Foreman's).
-    for selector in ["rail-bots", "bot-bot_mira"] {
-        let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector}"));
-        cx.simulate_click(at.center(), Modifiers::default());
-        cx.run_until_parked();
-    }
+    let at = bounds(cx, "bot-bot_mira").expect("Mira's row");
+    cx.simulate_click(at.center(), Modifiers::default());
+    cx.run_until_parked();
     let view = workspace.read_with(cx, |workspace, _| workspace.bot_chat().expect("Mira's conversation").1.clone());
     let tile = bounds(cx, "picture-msg_d:2-shown").expect("the second picture is drawn in the strip");
     cx.simulate_click(tile.center(), Modifiers::default());
@@ -3582,6 +3550,7 @@ fn one_question_can_fold_without_answering_and_reopen_for_number_keys(cx: &mut T
 fn a_long_card_scrolls_to_the_question_its_keys_come_to(cx: &mut TestAppContext) {
     let stand_in = three_questions();
     let (workspace, cx) = open(cx, stand_in);
+    cx.simulate_resize(size(px(1200.), px(700.)));
     open_asking(&workspace, "ses_cms", cx);
     let shown = |cx: &mut VisualTestContext| {
         let (body, last) = (bounds(cx, "ask-body").unwrap(), bounds(cx, "ask-2-option-0").unwrap());

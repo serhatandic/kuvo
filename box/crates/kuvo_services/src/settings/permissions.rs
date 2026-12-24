@@ -98,9 +98,9 @@ fn together<'a>(told: impl Iterator<Item = &'a asked::Asked>, today: jiff::civil
 
 pub async fn read(ctx: &Context) -> Value {
     let peers = &ctx.settings.peers;
-    let (title, catalog, config, kept, asked_here) = tokio::join!(
+    let (title, own_accounts, config, kept, asked_here) = tokio::join!(
         computer_title(ctx),
-        model_settings::catalog(ctx),
+        model_settings::coding_agents(ctx),
         ctx.ask(Method::GET, "kuvo/config", None),
         start(ctx),
         asked_here(ctx),
@@ -109,7 +109,7 @@ pub async fn read(ctx: &Context) -> Value {
     if config.is_err() && let Some(card) = settings_damaged(ctx).await {
         return stamped(kuvo_protocol::settings_pages::page(page::SECTION, page::TITLE, vec![card]));
     }
-    let own_accounts = catalog.as_ref().ok().and_then(|catalog| catalog["agents"].as_array().cloned());
+    let own_accounts = own_accounts.ok();
     let (view, now) = (peers.view(), peers.now());
     let told = view.accounts(now);
     let accepted = ctx.settings.setup.choices();

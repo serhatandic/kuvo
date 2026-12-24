@@ -13,9 +13,9 @@ use super::Appearance;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Palette {
     // Surfaces, from the window back to things lifted over it.
-    /// The window behind everything: the rail and the title bar sit straight on it.
+    /// The window behind everything: the title bar sits straight on it.
     pub background: Hsla,
-    /// The areas' sidebars and the Settings pages, a step off `background`.
+    /// The sidebar and the Settings pages, a step off `background`.
     pub sidebar: Hsla,
     /// Main content.
     pub surface: Hsla,
@@ -153,53 +153,54 @@ pub fn default_for(appearance: Appearance) -> &'static BuiltIn {
     BUILT_IN.iter().find(|theme| theme.appearance == appearance).expect("a built-in theme for each appearance")
 }
 
-/// Kuvo Light: faintly cool greys, the calm blue accent, and one amber.
+/// Kuvo Light: greys with a breath of warmth (far less than Paper's), a soft off-white page the
+/// sidebar sits close to, pure white only for what lifts off it, the calm blue accent, and one amber.
 pub(crate) fn kuvo_light() -> Palette {
     Palette {
-        background: hex(0xF1F1F3),
-        sidebar: hex(0xF8F8F9),
-        surface: hex(0xFFFFFF),
+        background: hex(0xF5F4F2),
+        sidebar: hex(0xFAF9F8),
+        surface: hex(0xFDFCFB),
         card: hex(0xFFFFFF),
         elevated: hex(0xFFFFFF),
-        sunken: hex(0xF5F5F7),
-        element: hexa(0x16161D0B),
+        sunken: hex(0xF6F5F4),
+        element: hexa(0x1F1A160B),
         element_raised: hex(0xFFFFFF),
-        border: hex(0xE6E6EA),
-        border_strong: hex(0xD5D5DB),
-        text: hex(0x1D1D21),
-        text_muted: hex(0x5A5A62),
-        text_faint: hex(0x6E6E77),
+        border: hex(0xEBE9E7),
+        border_strong: hex(0xD8D5D2),
+        text: hex(0x1F1D1B),
+        text_muted: hex(0x5B5855),
+        text_faint: hex(0x6F6C69),
         text_on_primary: hex(0xFFFFFF),
         text_on_accent: hex(0xFFFFFF),
-        icon: hex(0x74747C),
-        icon_on: hex(0x45454C),
-        hover: hexa(0x16161D08),
-        selected: hexa(0x16161D11),
-        pressed: hexa(0x16161D1C),
-        primary: hex(0x1D1D21),
+        icon: hex(0x75726F),
+        icon_on: hex(0x464341),
+        hover: hexa(0x1F1A1606),
+        selected: hexa(0x1F1A160F),
+        pressed: hexa(0x1F1A1619),
+        primary: hex(0x1F1D1B),
         accent: hex(0x3A64D8),
         accent_text: hex(0x2F59C9),
         focus_ring: hexa(0x3A64D859),
         selection: hexa(0x3A64D82E),
         success: hex(0x23884F),
-        warning: hex(0xB7780B),
-        warning_text: hex(0x8C5800),
+        warning: hex(0xD98A00),
+        warning_text: hex(0xA05E00),
         danger: hex(0xCC3137),
         danger_fill: hex(0xCC3137),
         diff_added: hex(0x1E7444),
         diff_removed: hex(0xB3282E),
         scrim: hexa(0x0000001F),
         syntax: Syntax {
-            plain: hex(0x1D1D21),
-            comment: hex(0x7E7E87),
+            plain: hex(0x1F1D1B),
+            comment: hex(0x7F7C79),
             keyword: hex(0xA33A72),
             string: hex(0x2C7A4E),
             number: hex(0xAC5A16),
             function: hex(0x3157B0),
             type_name: hex(0x7247AA),
             property: hex(0x3B6A88),
-            punctuation: hex(0x74747C),
-            line_number: hex(0xA0A0A8),
+            punctuation: hex(0x75726F),
+            line_number: hex(0xA29F9C),
         },
     }
 }

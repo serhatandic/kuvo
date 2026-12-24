@@ -33,7 +33,7 @@ function hands(d) {
 /** Studio with the chat, and Lab in its setup; `older`: Lab runs that box. */
 async function two(t, { older } = {}) {
   const d = await desk(t, offline);
-  const lab = await d.computer("Lab", older ? boxBinary(older) : undefined, () => offline);
+  const lab = await d.computer("Lab", undefined, () => offline);
   write(path.join(lab.home, "box/opencode.json"), "{}");
   const setup = (await d.call("GET", "kuvo/setup")).json;
   const invite = await d.call("POST", "kuvo/computers/add/code", {}, app);
@@ -43,7 +43,8 @@ async function two(t, { older } = {}) {
   assert.equal(joined.code, 0, joined.log);
   const far = {
     async start() {
-      far.resident = lab.start();
+      // (A released program asks the real service about a setup code: this version joined for it.)
+      far.resident = lab.start(older ? boxBinary(older) : undefined);
       far.record = await far.resident.ready();
       far.ask = lab.connect(far.record);
     },
@@ -183,12 +184,12 @@ test("an agent changes how the app looks and sounds, each with its line, and Und
   assert.match(ok(await read({ find: "text size" })), /page app: General › Text size/);
 
   // Several in one request: a line each, together.
-  const asks = [["text-size", "larger"], ["sound", false], ["shows-library", false]];
+  const asks = [["text-size", "larger"], ["sound", false], ["notify-bots", false]];
   const calls = [];
   for (const [row, value] of asks) calls.push(["settings_change", { page: "app", row, value, was: await was({ page: "app", row }) }]);
   (await d.agent(calls)).forEach(ok);
   assert.deepEqual((await lines()).map(line => [line.title, line.words, line.undo]), [
-    ["General › Text size", "Changed to Larger on Studio", "Undo"], ["Notifications › Play a sound", "Turned off on Studio", "Undo"], ["General › Sidebar shows › Library", "Turned off on Studio", "Undo"],
+    ["General › Text size", "Changed to Larger on Studio", "Undo"], ["Notifications › Play a sound", "Turned off on Studio", "Undo"], ["Notifications › A bot or group chat writes", "Turned off on Studio", "Undo"],
   ]);
   assert.deepEqual(asks.map(([row]) => window.row(row).value), asks.map(([, value]) => value));
 

@@ -100,7 +100,7 @@ impl Chat {
         let data = cx.new(|_| Projection::new(client.clone(), group_chat, live, true));
         let composer = cx.new(|cx| Composer::new(client.clone(), Target::GroupChat { id }, live, cx));
         composer.update(cx, |composer, cx| composer.set_docked(true, cx));
-        let search = cx.new(|cx| TextField::new(cx).placeholder("Find a member…").tab_stop());
+        let search = cx.new(|cx| TextField::new(cx).bare().placeholder("Find a member…"));
         let subscriptions = vec![
             cx.observe(&data, |v: &mut Self, _, cx| v.changed(cx)),
             cx.observe(&asks, |_, _, cx| cx.notify()),
@@ -151,6 +151,9 @@ impl Chat {
     }
     pub fn title(&self, cx: &App) -> Option<String> {
         Some(self.data.read(cx).detail.as_ref()?.summary.name.clone())
+    }
+    pub(super) fn members_open(&self) -> bool {
+        self.roster
     }
     pub fn keep(&self, cx: &App) -> bool {
         !self.message(cx).is_empty() || self.composer.read(cx).replying_to().is_some() || self.sending.is_some() || self.stopping.is_some() || self.moving.is_some() || self.error.is_some()

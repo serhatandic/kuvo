@@ -3,7 +3,7 @@
 //! its card, to fix by hand or to finish the sentence. Nothing is sent before the person does.
 //! A box without it offers neither.
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::stand_in::marketplace::Sample;
 use kuvo::stand_in::{Replies, StandIn};
@@ -29,9 +29,11 @@ fn open<'a>(cx: &'a mut TestAppContext, lacks: &[&str]) -> (StandIn, Entity<Work
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.update(|window, _| window.activate_window());
     cx.simulate_resize(size(px(1320.), px(1600.)));
-    workspace.update_in(cx, |workspace, _, cx| {
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
+        // (As the app opens it: the keyboard is in the window.)
+        window.focus(&workspace.focus_handle(cx), cx);
     });
     cx.run_until_parked();
     (stand_in, workspace, cx)
@@ -66,7 +68,7 @@ fn chat(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (String, S
 #[gpui::test]
 fn new_skill_opens_a_new_session_with_the_request_begun(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, &[]);
-    click(cx, "rail-marketplace");
+    cx.dispatch_action(kuvo::area::ShowMarketplace);
     click(cx, "market-add");
     click(cx, "menu-item-New Skill");
     assert_eq!(begun(&stand_in), vec![json!({})]);
@@ -80,7 +82,7 @@ fn new_skill_opens_a_new_session_with_the_request_begun(cx: &mut TestAppContext)
 #[gpui::test]
 fn change_opens_a_chat_with_the_skill_on_its_card(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, &[]);
-    click(cx, "rail-marketplace");
+    cx.dispatch_action(kuvo::area::ShowMarketplace);
     click(cx, "market-item-release");
     click(cx, "market-page-change");
     assert_eq!(begun(&stand_in), vec![json!({ "skill": "release" })]);
@@ -91,14 +93,14 @@ fn change_opens_a_chat_with_the_skill_on_its_card(cx: &mut TestAppContext) {
     assert_eq!(chat(&workspace, cx).1, "Change the skill release so that it asks first");
     assert!(stand_in.seen_at("POST", &format!("kuvo/sessions/{session}/messages")).is_empty(), "nothing is sent");
     // Back in Marketplace, the skill is still open there.
-    click(cx, "rail-marketplace");
+    cx.dispatch_action(kuvo::area::ShowMarketplace);
     assert!(shown(cx, "market-page-change"));
 }
 
 #[gpui::test]
 fn someone_elses_skill_is_changed_from_more(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, &[]);
-    click(cx, "rail-marketplace");
+    cx.dispatch_action(kuvo::area::ShowMarketplace);
     click(cx, "market-item-pr-checklist");
     assert!(!shown(cx, "market-page-change"));
     click(cx, "market-page-more");
@@ -115,7 +117,7 @@ fn someone_elses_skill_is_changed_from_more(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_chat_that_cant_begin_says_why_where_it_was_asked_for(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, &[]);
-    click(cx, "rail-marketplace");
+    cx.dispatch_action(kuvo::area::ShowMarketplace);
     click(cx, "market-item-release");
     BoxClient::new(stand_in.clone()).remove_skill("release", None).unwrap();
     click(cx, "market-page-change");
@@ -126,7 +128,7 @@ fn a_chat_that_cant_begin_says_why_where_it_was_asked_for(cx: &mut TestAppContex
 #[gpui::test]
 fn a_box_without_the_chat_offers_neither(cx: &mut TestAppContext) {
     let (stand_in, _, cx) = open(cx, &[kuvo_box::marketplace::SKILL_CHAT]);
-    click(cx, "rail-marketplace");
+    cx.dispatch_action(kuvo::area::ShowMarketplace);
     click(cx, "market-add");
     assert!(shown(cx, "menu-item-Folder or ZIP…") && !shown(cx, "menu-item-New Skill"));
     cx.simulate_keystrokes("escape");

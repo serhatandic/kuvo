@@ -1,7 +1,7 @@
-//! The rail's Work Queue count (#5622): the Needs you items here that changed since the Work Queue
-//! was last opened on this computer. When it was opened is kept here, as the newest of those items'
-//! own stamps then (the queue's clock, not a client's), so every client of this computer draws the
-//! same count.
+//! The Work Queue's count in the sidebar (#5622): the Needs you items here that changed since it was
+//! last opened on this computer. When it was opened is kept here, as the newest of those items' own
+//! stamps then (the queue's clock, not a client's), so every client of this computer draws the same
+//! count.
 
 use super::store::{self, Error, Item, Store};
 use kuvo_store::format::{Fields, ObjectFormat};

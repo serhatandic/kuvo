@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { standInCodex } from "./codex.mjs";
+import { opencodePid, standInOpenCode } from "./opencode-model.mjs";
 import { registry } from "./stand-ins/npm-registry.mjs";
 
 const app = { "x-kuvo-from": "app" };
@@ -153,6 +154,8 @@ test("how new versions are installed is chosen once for three computers, and an 
   const { computer, leases } = await bench(t, { agents: true });
   const [a, b, c] = [await computer("Studio", undefined, codex("chatgpt")), await computer("Lab", undefined, codex("chatgpt")), await computer("Attic", undefined, codex("chatgpt", "0.2.0"))];
   for (const each of [a, b, c]) {
+    if (process.platform !== "win32") standInOpenCode(each, `
+  res.writeHead(200, { "content-type": "application/json" }).end('{"data":[]}');`);
     each.env.KUVO_TEST_NPM_REGISTRY = npm.url;
     // (Each looks for new versions a while after its start: here, at once.)
     each.env.KUVO_TEST_FIRST_AGENT_CHECK_MS = "0";
@@ -171,6 +174,7 @@ test("how new versions are installed is chosen once for three computers, and an 
   await presses(studio, "updates", behind, "update");
   await gone(studio, "updates", "agent-codex", "Codex never updated on both.");
   assert.deepEqual([a, b, c].map(each => heard(each, "update")), [1, 1, 0]);
+  assert.deepEqual([a, b, c].map(each => opencodePid(each.home)), [undefined, undefined, undefined], "Updating another agent started OpenCode");
 
   // Chosen on Lab, it counts on all, and each says who changed it. Attic has it once it's back.
   await attic.process.stop();

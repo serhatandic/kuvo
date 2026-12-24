@@ -306,9 +306,6 @@ fn the_arrow_opens_the_other_party_session_group_or_started_session(cx: &mut Tes
             (workspace.area(), workspace.area_view(Area::Bots).and_then(|view| view.read(cx).selected().map(str::to_owned)))
         });
         assert_eq!((area, picked.as_deref()), (Area::Bots, Some("group:grp_launch")), "{letter}");
-        let rail = bounds(cx, "rail-sessions").expect("the rail");
-        cx.simulate_click(rail.center(), Modifiers::default());
-        cx.run_until_parked();
     }
     // A wake-up has nothing to open.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_dark", window, cx));

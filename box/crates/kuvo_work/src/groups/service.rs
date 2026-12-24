@@ -374,13 +374,16 @@ impl Groups {
         let bots = self.members();
         let asking = self.asking();
         let chats = self.0.chats.read().await;
-        json!({"groups":chats.values().filter_map(|chat| {
+        let mut groups = chats.values().filter_map(|chat| {
             let snapshot=chat.snapshot();
             let mut listed=view::listed(&snapshot.kept,&bots,&snapshot.state)?;
             // (Waiting on you while the bell has one of its bots' asks in its turns, as the bell says it.)
             if asking.contains(&snapshot.kept.record.group.id) { listed["asking"]=json!(true); }
             Some(listed)
-        }).collect::<Vec<_>>()})
+        }).collect::<Vec<_>>();
+        // (By name, which nothing said in one changes. A client draws them newest first, by `created`.)
+        groups.sort_by_cached_key(|group| (group["name"].as_str().unwrap_or_default().to_lowercase(), group["id"].as_str().unwrap_or_default().to_owned()));
+        json!({"groups":groups})
     }
 
     /// The groups the bell has an ask of now, on any computer: asked in a turn the group began.

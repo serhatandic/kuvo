@@ -29,7 +29,6 @@ const ROWS: &[(&str, &str, &str)] = &[
     ("theme-light", "General › Theme when light", "themes appearance look colours colors"),
     ("theme-dark", "General › Theme when dark", "themes appearance look colours colors"),
     ("text-size", "General › Text size", "font bigger smaller larger zoom appearance"),
-    ("shows-*", "General › Sidebar shows", "hide show areas bots sessions work queue library marketplace insights"),
     ("send-with", "General › Send with", "return enter key keyboard send a message new line"),
     ("editor", "General › Open code and text in", "editor files"),
     (TRAY, "General › Show in the menu bar, taskbar or top bar", "tray icon"),
@@ -38,7 +37,7 @@ const ROWS: &[(&str, &str, &str)] = &[
 ];
 /// What's on the same pages and only the person changes.
 const PERSONS: &str = "Only the person changes what's shared about how Kuvo is used, whether their system lets Kuvo notify them, and their Kuvo Account: Settings in the app.";
-const LINE: &str = "how the app itself looks, sounds and notifies on the computer the person is at: light or dark, themes, text size, what the sidebar shows, the key that sends";
+const LINE: &str = "how the app itself looks, sounds and notifies on the computer the person is at: light or dark, themes, text size, the key that sends";
 
 fn known(row: &str) -> bool {
     ROWS.iter().any(|(id, ..)| id.strip_suffix('*').map_or(*id == row, |start| row.starts_with(start)))
@@ -424,7 +423,7 @@ mod tests {
     #[test]
     fn what_this_kuvo_does_not_know_is_not_said() {
         assert!(find_row(&page("light", "dusk"), "share-usage").is_none());
-        assert!(!known("share-usage") && known("shows-queue") && known("notify-bots"));
+        assert!(!known("share-usage") && known("notify-bots"));
     }
 
     #[test]

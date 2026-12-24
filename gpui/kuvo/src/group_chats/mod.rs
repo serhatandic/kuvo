@@ -83,14 +83,19 @@ impl GroupChats {
     pub fn title(&self, cx: &App) -> Option<String> {
         self.active.as_ref()?.read(cx).title(cx)
     }
-    pub(crate) fn title_members(view: &Entity<Self>, area: &Entity<crate::areas::AreaView>, cx: &mut App) -> Option<AnyElement> {
+    /// The members' button for the title bar, with as many faces as there's room for and then with
+    /// fewer, and whether the members are open under it.
+    pub(crate) fn title_members(view: &Entity<Self>, area: &Entity<crate::areas::AreaView>, cx: &mut App) -> Option<(Vec<AnyElement>, bool)> {
         use crate::groups::avatars;
         let chat = view.read(cx).active.clone()?;
         let detail = chat.read(cx).data.read(cx).detail.as_ref()?;
         let Reading::Ready(bots) = area.read(cx).bots() else { return None };
-        let places = avatars::participants(&detail.summary, bots);
-        let faces = avatars::faces("members", places, cx.theme().colors.sidebar, cx);
-        Some(chat.update(cx, |v, cx| v.members(faces, cx)))
+        let ways = avatars::participants(&detail.summary, bots);
+        let buttons = ways.into_iter().map(|places| {
+            let faces = avatars::faces("members", places, cx.theme().colors.surface, cx);
+            chat.update(cx, |v, cx| v.members(faces, cx))
+        }).collect();
+        Some((buttons, chat.read(cx).members_open()))
     }
     pub fn on_screen(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.on_screen == on {
@@ -272,7 +277,7 @@ fn bot_look(p: &Person) -> Option<kuvo_box::areas::Look> {
 fn face(p: &Person, size: Pixels, cx: &App) -> AnyElement {
     match &p.member {
         Member::Bot(id) => bot_face(&id.bot, bot_look(p), size),
-        Member::Session(s) => crate::groups::avatars::session_face(&s.session, p.provider.as_deref(), size, false, None, cx),
+        Member::Session(s) => crate::groups::avatars::session_face(&s.session, p.provider.as_deref(), size, "session", cx),
     }
 }
 fn bot_face(bot: &str, look: Option<kuvo_box::areas::Look>, size: Pixels) -> AnyElement {

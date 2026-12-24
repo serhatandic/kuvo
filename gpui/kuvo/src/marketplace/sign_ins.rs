@@ -45,8 +45,25 @@ pub(super) struct Checklist {
     pub begin: Begin,
     /// Signed in, and being read again: what it was waiting for goes when the answer is there.
     pub finishing: bool,
+    /// Being turned off or on: where, and which.
+    pub switching: Option<Switching>,
+    /// The computer that couldn't be, and the box's words for why.
+    pub switch_failed: Option<(String, String)>,
     /// The row it was opened for (#5638) is still to be scrolled into view, as it's first drawn.
     pub reveal: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Switching {
+    /// The computer whose row shows it (none: the page's top does).
+    pub at: Option<String>,
+    pub on: bool,
+}
+
+impl Switching {
+    pub(super) fn words(&self) -> &'static str {
+        if self.on { "Turning on…" } else { "Turning off…" }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -469,14 +486,18 @@ impl MarketplaceView {
     }
 
     /// Only the sheet's integration (what a poll needs: the list is read as the run ends).
-    fn reread_details(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reread_details(&mut self, cx: &mut Context<Self>) {
         let Some(Sheet::App(sheet)) = &self.sheet else { return };
+        let turned = self.turned;
         let (client, id, focus) = (self.client.clone(), sheet.id.clone(), sheet.focus.clone());
         let (wanted, on) = (id.clone(), focus.clone());
         let read = cx.background_executor().spawn(async move { client.marketplace_app_on(&wanted, on.as_deref()) });
         cx.spawn(async move |this, cx| {
             let read = read.await;
             this.update(cx, |this, cx| {
+                if this.turned != turned && this.still_on(&id, focus.as_deref()) {
+                    return this.reread_details(cx);
+                }
                 if this.still_on(&id, focus.as_deref())
                     && let Some(Sheet::App(sheet)) = &mut this.sheet
                 {
@@ -497,8 +518,79 @@ impl MarketplaceView {
         .detach();
     }
 
+    /// Turns the open integration off or on, on `computer` (none: the one that answers). Where
+    /// there are several, that one's row says what's under way; else the page's top does.
+    pub(super) fn turn(&mut self, computer: Option<String>, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.sheet_item().filter(|item| item.sign_ins.len() > 1).and_then(|item| item.sign_ins.iter().find(|row| row.here)).map(|row| row.computer.clone());
+        let at = computer.clone().or(here);
+        let Some(Sheet::App(sheet)) = &mut self.sheet else { return };
+        if sheet.checklist.switching.is_some() {
+            return;
+        }
+        sheet.checklist.switching = Some(Switching { at: at.clone(), on });
+        sheet.checklist.switch_failed = None;
+        sheet.checklist.just_added = false;
+        let (id, focus) = (sheet.id.clone(), sheet.focus.clone());
+        let asked = id.clone();
+        let was = window.focused(cx);
+        self.run(
+            move |client| client.turn_marketplace_app(&id, on, computer.as_deref()),
+            move |this, done, window, cx| {
+                this.turned += 1;
+                let still = this.still_on(&asked, focus.as_deref());
+                if still && let Some(state) = this.checklist_mut() {
+                    state.switching = None;
+                }
+                match done {
+                    Ok(turned) => {
+                        if still {
+                            this.leave_fields(&was, window, cx);
+                        }
+                        this.take_turned(&asked, turned, cx);
+                    }
+                    Err(_) if !still => {}
+                    Err(error) => {
+                        let said = kuvo_box::accounts::said(&error);
+                        match (at, this.checklist_mut()) {
+                            (Some(at), Some(state)) => state.switch_failed = Some((at, said)),
+                            _ => this.sheet_problem = Some(said),
+                        }
+                        // (It may have been done all the same: the page shows how it is.)
+                        this.reread_details(cx);
+                    }
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// An integration turned off or on: its row and, where it's open, its page, as they are now.
+    pub(super) fn take_turned(&mut self, id: &str, turned: Turned, cx: &mut Context<Self>) {
+        match (turned.row, &mut self.market) {
+            (Some(row), Reading::Ready(market)) if market.page.is_some() => market.page.as_mut().expect("checked above").put(row),
+            _ => self.read_now(cx),
+        }
+        let Some(Sheet::App(sheet)) = self.sheet.as_mut().filter(|sheet| matches!(sheet, Sheet::App(sheet) if sheet.id == id)) else { return };
+        let Some(mut details) = turned.app else { return self.reread_details(cx) };
+        // (Opened for one computer's sign-in: that row stays marked.)
+        if let Some(on) = &sheet.focus {
+            details.item.pick = None;
+            for row in &mut details.item.sign_ins {
+                row.focus = row.computer == *on;
+                row.pick = None;
+            }
+        }
+        let again = details.read_again_in;
+        sheet.details = Reading::Ready(details);
+        self.read_app_again(again, cx);
+    }
+
     /// What a row's action does: a token form opens under it; the others go to the box.
     pub(super) fn row_action(&mut self, row: &SignInRow, action: &MarketAction, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(action.id.as_str(), "turn-off" | "turn-on") {
+            return self.turn(Some(row.computer.clone()), action.id == "turn-on", window, cx);
+        }
         if let Some(form) = action.form.clone() {
             let field = form.fields.first().map(|field| {
                 let mut field = field.clone();
@@ -1080,6 +1172,31 @@ impl MarketplaceView {
 
     // ---- A computer's row ----
 
+    /// What else there is to do for one computer.
+    pub(super) fn row_menu(&self, row: &SignInRow, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) -> Entity<Menu> + use<> {
+        let (view, row) = (cx.entity().downgrade(), row.clone());
+        move |_, cx| {
+            let (view, row) = (view.clone(), row.clone());
+            cx.new(|cx| {
+                let mut menu = Menu::new(cx).width(px(200.));
+                for action in row.actions.iter().cloned() {
+                    let (view, row) = (view.clone(), row.clone());
+                    let mut entry = MenuEntry::new(action.title.clone()).disabled(!action.enabled);
+                    if action.destructive() || action.id == "sign-out" {
+                        entry = entry.destructive();
+                    }
+                    if let Some(why) = action.why.clone() {
+                        entry = entry.description(why);
+                    }
+                    menu = menu.entry(entry.on_select(move |window, cx| {
+                        view.update(cx, |this, cx| this.row_action(&row, &action, window, cx)).ok();
+                    }));
+                }
+                menu
+            })
+        }
+    }
+
     /// One computer's row: its name, the box's words for where its sign-in stands, and what the box
     /// lets you do there.
     pub(super) fn computer_row(&mut self, row: &SignInRow, last: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1094,6 +1211,10 @@ impl MarketplaceView {
         // (A token being saved on this computer now, and what it said of the last save.)
         let saving = state.saving.as_ref().is_some_and(|saving| saving.contains(&row.computer));
         let saved = state.saved.get(&row.computer).cloned();
+        let switching = state.switching.clone();
+        let turning = switching.clone().filter(|switching| switching.at.as_deref() == Some(row.computer.as_str()));
+        // (Away since: its row says that itself.)
+        let unturned = state.switch_failed.clone().filter(|(at, _)| *at == row.computer && turning.is_none() && row.state != "away").map(|(_, words)| words);
         let failed = saved.clone().filter(|saved| saved.state == "failed");
         // (A walk or a save under way or just over: each computer signed in says so with a tick, in place.)
         let walked = running || state.done.is_some() || saved.is_some();
@@ -1116,7 +1237,17 @@ impl MarketplaceView {
         // (A computer that can't be picked now and isn't in: its name greyed with its checkbox.)
         let greyed = tick.is_some_and(|tick| !tick.enabled && !tick.ticked);
         let key = row.computer.clone();
-        let words = if saving {
+        let words = if let Some(turning) = &turning {
+            let key = key.clone();
+            div()
+                .debug_selector(move || format!("market-turning-{key}"))
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .child(kuvo_ui::small::spinner(SharedString::from(format!("market-turning-spinner-{}", row.computer)), IconSize::Indicator, c.accent))
+                .child(div().text_ui(TypeSize::Caption).text_color(c.text).child(turning.words()))
+                .into_any_element()
+        } else if saving {
             div()
                 .flex()
                 .items_center()
@@ -1179,6 +1310,7 @@ impl MarketplaceView {
             let buttons: Vec<AnyElement> = row
                 .actions
                 .iter()
+                .filter(|action| action.id != "turn-off")
                 .map(|action| {
                     let (row, action) = (row.clone(), action.clone());
                     let mut button = Button::new(SharedString::from(format!("market-signin-{}-{}", row.computer, action.id)), action.title.clone()).size(ButtonSize::Small).disabled(!action.enabled || busy);
@@ -1197,28 +1329,9 @@ impl MarketplaceView {
             if actions.is_empty() || running || page_open {
                 None
             } else {
-                let trigger = Button::icon_only(SharedString::from(format!("market-signin-more-{key}")), IconName::More, "More").ghost().size(ButtonSize::Small).into_any_element();
-                let (view, row) = (cx.entity().downgrade(), row.clone());
-                Some(
-                    PopoverMenu::new(SharedString::from(format!("market-signin-menu-{key}")), trigger, move |_, cx| {
-                        let (view, row) = (view.clone(), row.clone());
-                        cx.new(|cx| {
-                            let mut menu = Menu::new(cx).width(px(200.));
-                            for action in row.actions.iter().cloned() {
-                                let (view, row) = (view.clone(), row.clone());
-                                let mut entry = MenuEntry::new(action.title.clone()).disabled(!action.enabled);
-                                if action.destructive() || action.id == "sign-out" {
-                                    entry = entry.destructive();
-                                }
-                                menu = menu.entry(entry.on_select(move |window, cx| {
-                                    view.update(cx, |this, cx| this.row_action(&row, &action, window, cx)).ok();
-                                }));
-                            }
-                            menu
-                        })
-                    })
-                    .into_any_element(),
-                )
+                let trigger = Button::icon_only(SharedString::from(format!("market-signin-more-{key}")), IconName::More, "More").ghost().size(ButtonSize::Small).disabled(switching.is_some()).into_any_element();
+                let build = self.row_menu(row, cx);
+                Some(PopoverMenu::new(SharedString::from(format!("market-signin-menu-{key}")), trigger, build).with_handle(self.menus.entry(key.clone()).or_default().clone()).into_any_element())
             }
         } else if token.is_some() {
             // (Its field below has the button.)
@@ -1270,6 +1383,10 @@ impl MarketplaceView {
                 .flex_col()
                 .gap(px(1.))
                 .child(words)
+                .children(unturned.map(|why| {
+                    let key = row.computer.clone();
+                    div().debug_selector(move || format!("market-turn-failed-{key}")).text_ui(TypeSize::Caption).text_color(c.danger).child(why)
+                }))
                 .children(failed.as_ref().filter(|_| row.state != "signed-in").and_then(|failed| nonempty(&failed.line)).or_else(|| nonempty(&row.line)).map(|line| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line)))
                 .into_any_element(),
         };

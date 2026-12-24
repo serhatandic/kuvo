@@ -43,8 +43,8 @@ pub fn state_of(now: &BotNow) -> State {
     }
 }
 
-/// The status mark shared by the full Bots sidebar (trailing column) and its compact avatar strip
-/// (dedicated gutter under the face). Nothing is ever drawn over a bot's face.
+/// The status mark of the Bots list: at a row's end, and at the corner of a pinned face or one in the
+/// narrow sidebar.
 ///
 /// Which mark, and its words, are the box's (`mark` in `kuvo/bots`). One from before it said them
 /// is marked by the same rule from the row's facts; Offline here is the app's own to say.
@@ -78,6 +78,11 @@ impl SidebarMark {
         mark.cloned().or_else(|| row.mark()).filter(|mark| mark.kind != MarkKind::Other).map(Self)
     }
 
+    /// It can't be heard now.
+    pub(crate) fn is_offline(&self) -> bool {
+        self.0.kind == MarkKind::Offline
+    }
+
     pub(crate) fn tooltip(&self, name: &str) -> String {
         format!("{name} · {}", self.words())
     }
@@ -105,7 +110,7 @@ impl SidebarMark {
 
     pub(crate) fn detail_color(&self, colors: &Colors) -> Hsla {
         match self.0.kind {
-            MarkKind::Blocked | MarkKind::ChangeRefused => colors.warning,
+            MarkKind::Blocked | MarkKind::ChangeRefused => colors.warning_text,
             // (Its dot is amber; its words stand out in the text's own colour.)
             MarkKind::NeedsYou => colors.text,
             MarkKind::Offline => colors.text_faint,
@@ -124,6 +129,15 @@ impl SidebarMark {
             .tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx))
             .child(self.trailing_mark(colors, row_bg, cx));
         crate::shot_points::capture(format!("bot-{id}-mark"), div().flex_none().child(mark)).into_any_element()
+    }
+
+    /// At a face's lower right corner, pinned or in the narrow sidebar: the same mark, without the
+    /// time a wake says in a row (its tooltip has it).
+    pub(crate) fn corner(&self, behind: Option<Hsla>, colors: &Colors, cx: &App) -> AnyElement {
+        match self.0.kind {
+            MarkKind::Wake => Self(Mark { short: None, ..self.0.clone() }).trailing_mark(colors, behind, cx),
+            _ => self.trailing_mark(colors, behind, cx),
+        }
     }
 
     fn trailing_mark(&self, colors: &Colors, row_bg: Option<Hsla>, cx: &App) -> AnyElement {
@@ -214,71 +228,6 @@ impl SidebarMark {
                 .justify_center()
                 .w(px(16.))
                 .child(Icon::new(IconName::Warning).size(IconSize::Nav).color(on_row(colors.warning, APCA_MARK)))
-                .into_any_element(),
-            // (Never kept: `said` leaves out a mark this app doesn't know.)
-            MarkKind::Other => div().into_any_element(),
-        }
-    }
-
-    /// Small status mark in the dedicated gutter strictly below the face in the compact strip.
-    pub(crate) fn gutter(&self, colors: &Colors, cx: &App) -> AnyElement {
-        match self.0.kind {
-            MarkKind::NeedsYou => div()
-                .debug_selector(|| "bot-avatar-needs-you".into())
-                .flex_none()
-                .child(Dot::NeedsYou.small(cx))
-                .into_any_element(),
-            MarkKind::Unread => div()
-                .debug_selector(|| "bot-avatar-unread".into())
-                .flex_none()
-                .child(Dot::New.small(cx))
-                .into_any_element(),
-            MarkKind::AtWork => div()
-                .debug_selector(|| "bot-avatar-at-work".into())
-                .flex_none()
-                .child(Dot::AtWork.small(cx))
-                .into_any_element(),
-            MarkKind::Wake => div()
-                .debug_selector(|| "bot-avatar-wake".into())
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(IconName::Clock).size(IconSize::Indicator).color(colors.icon))
-                .into_any_element(),
-            MarkKind::Blocked => div()
-                .debug_selector(|| "bot-avatar-blocked".into())
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(IconName::Warning).size(IconSize::Indicator).color(colors.warning))
-                .into_any_element(),
-            MarkKind::Waits => div()
-                .debug_selector(|| "bot-avatar-waits".into())
-                .flex_none()
-                .child(StatusDot::new(colors.text_faint).size(DotSize::Small).hollow())
-                .into_any_element(),
-            MarkKind::Offline => div()
-                .debug_selector(|| "bot-avatar-offline".into())
-                .flex_none()
-                .child(StatusDot::new(colors.text_faint).size(DotSize::Small).hollow())
-                .into_any_element(),
-            MarkKind::ChangeWaiting => div()
-                .debug_selector(|| "bot-avatar-change-waiting".into())
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(IconName::Clock).size(IconSize::Indicator).color(colors.icon))
-                .into_any_element(),
-            MarkKind::ChangeRefused => div()
-                .debug_selector(|| "bot-avatar-change-refused".into())
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(IconName::Warning).size(IconSize::Indicator).color(colors.warning))
                 .into_any_element(),
             // (Never kept: `said` leaves out a mark this app doesn't know.)
             MarkKind::Other => div().into_any_element(),
@@ -589,11 +538,12 @@ pub(crate) fn wakes(row: Stateful<Div>, id: &str, focus: Option<FocusHandle>) ->
     )
 }
 
-/// The keyboard focus of the row `key`, the same each time it's drawn.
-pub(crate) fn focus_of(key: &str, cx: &mut App) -> FocusHandle {
+/// The keyboard focus of the row `key`, the same each time it's drawn. (Tab stops at its list, and
+/// arrows walk it.)
+pub fn focus_of(key: &str, cx: &mut App) -> FocusHandle {
     let faces = faces(cx);
     let mut faces = faces.borrow_mut();
-    faces.focus.entry(key.to_owned()).or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0)).clone()
+    faces.focus.entry(key.to_owned()).or_insert_with(|| cx.focus_handle()).clone()
 }
 
 /// A bot's face, live, `size` points square: the creature of the bot `id` (or of any key a picker

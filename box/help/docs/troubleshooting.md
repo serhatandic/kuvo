@@ -42,4 +42,4 @@ Ask any agent to send a bug report with the logs. It writes what happened, and a
 
 ## Still stuck
 
-Click **Help** at the foot of the rail, then **Send Feedback**. Or write to [hello@kuvo.run](mailto:hello@kuvo.run).
+Click **⋯** at the foot of the sidebar, then **Help** and **Send Feedback**. Or write to [hello@kuvo.run](mailto:hello@kuvo.run).

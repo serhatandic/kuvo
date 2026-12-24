@@ -1,37 +1,57 @@
-//! Searching and walking the sidebar, the rail and its areas, and where the window was.
+//! Walking the column with the keyboard, the places it opens, and where the window was.
 
 use super::*;
 
+/// Where the keyboard is in the column.
+enum Walking {
+    /// On a bot or group chat, by its row's key.
+    Bot(String),
+    /// Among the sessions under them.
+    Sessions,
+    /// On a page of sessions.
+    Page(SessionsPage),
+}
+
+/// How far an arrow goes.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Way {
+    Down,
+    Up,
+    Left,
+    Right,
+}
+
+/// How many pinned faces stand beside each other.
+const ACROSS: usize = 3;
+
+/// The row an arrow goes to from the bot `key`: the pinned faces stand three across (`narrow`: one
+/// under the other, as the rest). None past the last one.
+fn bot_beside(pinned: &[String], rest: &[String], key: &str, way: Way, narrow: bool) -> Option<String> {
+    let all = || pinned.iter().chain(rest);
+    let at = all().position(|each| each == key)?;
+    let to = if at < pinned.len() && !narrow {
+        let last = pinned.len() - 1;
+        match way {
+            Way::Down if at / ACROSS < last / ACROSS => (at + ACROSS).min(last),
+            Way::Down => pinned.len(),
+            Way::Up => at.checked_sub(ACROSS).unwrap_or(at),
+            Way::Left => at.saturating_sub(1),
+            Way::Right => (at + 1).min(last),
+        }
+    } else {
+        match way {
+            Way::Down => at + 1,
+            Way::Up => at.saturating_sub(1),
+            Way::Left | Way::Right => at,
+        }
+    };
+    all().nth(to).cloned()
+}
+
 impl Workspace {
-    // MARK: Search and walking the sidebar
+    // MARK: Walking the column
 
-    pub fn search(&self) -> &Entity<TextField> {
-        &self.search
-    }
-
-    /// Whether nothing's typed in the search (cheaply, as the sidebar's rows ask while drawn).
-    pub fn search_is_empty(&self) -> bool {
-        self.finds_for.is_empty()
-    }
-
-    pub fn search_text(&self, cx: &App) -> String {
-        self.search.read(cx).text().to_owned()
-    }
-
-    /// What the box found in conversations for the search as it is now.
-    pub fn finds(&self) -> &[Found] {
-        &self.finds
-    }
-
-    pub fn is_finding(&self) -> bool {
-        self.finding
-    }
-
-    pub fn find_failed(&self) -> Option<&str> {
-        self.find_failed.as_deref()
-    }
-
-    /// Where the keyboard is in the sidebar's list: a line's key.
+    /// Where the keyboard is among the sessions, or on a page of them: a line's key.
     pub fn walked(&self) -> Option<&str> {
         self.walked.as_deref()
     }
@@ -44,160 +64,249 @@ impl Workspace {
         &self.list_scroll
     }
 
-    pub(crate) fn needs_scroll(&self) -> &ScrollHandle {
-        &self.needs_scroll
+    /// Brings one of the column's sessions into view. (The bots over them are the scroll's first child.)
+    pub(super) fn show_line(&self, ix: usize) {
+        self.list_scroll.scroll_to_item(ix + 1);
     }
 
-    /// The search changed: names match at once; conversations once typing pauses, from three
-    /// characters (the box searches them).
-    pub(super) fn search_changed(&mut self, cx: &mut Context<Self>) {
-        self.walked = None;
-        let query = self.search_text(cx).trim().to_owned();
-        if query == self.finds_for {
-            self.prune_session_popover(cx);
-            cx.notify();
-            return;
-        }
-        self.finds.clear();
-        self.find_failed = None;
-        self.finds_for = query.clone();
-        self.found_afresh();
-        self.find_task = None;
-        self.finding = query.chars().count() >= SEARCHED_FROM;
-        if self.finding {
-            self.find_task = self.search_conversations(query, Self::found, cx);
-        }
-        self.prune_session_popover(cx);
-        cx.notify();
+    /// A session opened while Sessions shows it: marked in the column.
+    pub fn opened_here(&self) -> Option<&str> {
+        self.opened().filter(|_| self.area == Area::Sessions)
     }
 
-    pub(super) fn search_conversations(
-        &mut self,
-        query: String,
-        done: fn(&mut Self, &str, kuvo_box::Result<Vec<Found>>, &mut Context<Self>),
-        cx: &mut Context<Self>,
-    ) -> Option<Task<()>> {
-        let client = self.client.clone();
-        if self.live {
-            Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(SEARCH_PAUSE).await;
-                let asked = query.clone();
-                let found = cx.background_executor().spawn(async move { client.search(&asked, SEARCH_MOST) }).await;
-                this.update(cx, |this, cx| done(this, &query, found, cx)).ok();
+    /// The keys that walk a list of sessions: the column's, and a page's.
+    pub(super) fn walks<E: InteractiveElement>(list: E, cx: &mut Context<Self>) -> E {
+        // (A press goes where it's pressed: the keyboard isn't on the row it was on. What takes its
+        // own press, a row's fold arrow say, leaves it there.)
+        list.on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.walked.take().is_some() {
+                    cx.notify();
+                }
             }))
-        } else {
-            // Tests and shots receive the stand-in's answer immediately.
-            let found = client.search(&query, SEARCH_MOST);
-            done(self, &query, found, cx);
-            None
+            // (The keyboard is on the list, not on its row, which would hear this itself.)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if kuvo_ui::menu::asks_for_menu(event)
+                    && let Some(line) = this.walked_here(window, cx)
+                    && let Some(menu) = sidebar::menu_by_key(this, &line, window, cx)
+                {
+                    this.session_menu.row_menu_handle(&line.key()).open(menu, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &sidebar::WalkNext, window, cx| this.walk_way(Way::Down, window, cx)))
+            .on_action(cx.listener(|this, _: &sidebar::WalkPrevious, window, cx| this.walk_way(Way::Up, window, cx)))
+            .on_action(cx.listener(|this, _: &sidebar::WalkUnfold, window, cx| this.walk_way(Way::Right, window, cx)))
+            .on_action(cx.listener(|this, _: &sidebar::WalkFold, window, cx| this.walk_way(Way::Left, window, cx)))
+            .on_action(cx.listener(|this, _: &sidebar::WalkOpen, window, cx| {
+                // (A bot's row, or a button on the row the arrows are on, is pressed by it itself.)
+                let on_list = this.list_focus.is_focused(window) || this.page_focus.is_focused(window);
+                if !on_list || !this.open_walked(window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &sidebar::WalkLeave, window, cx| this.leave_walk(window, cx)))
+    }
+
+    fn walking(&self, window: &Window, cx: &mut Context<Self>) -> Walking {
+        if let Some(page) = self.sessions_page().filter(|page| self.shows_page(page) && self.page_focus.is_focused(window)) {
+            return Walking::Page(page.clone());
+        }
+        let (pinned, rest) = self.walked_bots(cx);
+        match pinned.into_iter().chain(rest).find(|key| crate::bot_face::focus_of(key, cx).is_focused(window)) {
+            Some(key) => Walking::Bot(key),
+            None => Walking::Sessions,
         }
     }
 
-    /// What the box found for `query`, unless the search has changed since.
-    fn found(&mut self, query: &str, found: kuvo_box::Result<Vec<Found>>, cx: &mut Context<Self>) {
-        if query != self.finds_for {
-            return;
-        }
-        self.finding = false;
-        match found {
-            Ok(finds) => self.finds = finds,
-            Err(error) => self.find_failed = Some(error.to_string()),
-        }
-        self.prune_session_popover(cx);
-        cx.notify();
+    /// The bots and group chats in the column: those pinned, then the rest.
+    fn walked_bots(&self, cx: &App) -> (Vec<String>, Vec<String>) {
+        self.area_view(Area::Bots).filter(|_| !self.settings_in_column()).map(|view| view.read(cx).walked_keys(cx)).unwrap_or_default()
     }
 
-    pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.update(cx, |field, cx| field.set_text("", cx));
+    fn walk_to_first_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (pinned, rest) = self.walked_bots(cx);
+        if let Some(first) = pinned.first().or(rest.first()) {
+            self.walk_to_bot(first, window, cx);
+        }
+    }
+
+    /// The keyboard on a bot's row, in view.
+    fn walk_to_bot(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.walked = None;
-        self.prune_session_popover(cx);
-        window.focus(&self.search.focus_handle(cx), cx);
+        window.focus(&crate::bot_face::focus_of(key, cx), cx);
+        if let Some(row) = self.area_view(Area::Bots).and_then(|view| view.read(cx).row_bounds(key)) {
+            let (list, mut offset) = (self.list_scroll.bounds(), self.list_scroll.offset());
+            if row.top() < list.top() {
+                offset.y += list.top() - row.top();
+            } else if row.bottom() > list.bottom() {
+                offset.y -= row.bottom() - list.bottom();
+            }
+            self.list_scroll.set_offset(offset);
+        }
         cx.notify();
     }
 
-    /// Puts the keyboard in the sidebar's search.
-    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.sidebar_available(cx) {
-            return;
+    /// An arrow: from bot to bot, on to the sessions under them, and along a page of sessions.
+    pub(crate) fn walk_way(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        let page = match self.walking(window, cx) {
+            Walking::Bot(key) => {
+                let (pinned, rest) = self.walked_bots(cx);
+                match bot_beside(&pinned, &rest, &key, way, self.layout.compact) {
+                    Some(to) => self.walk_to_bot(&to, window, cx),
+                    None => {
+                        self.walked = None;
+                        self.walk_lines(1, None, window, cx);
+                    }
+                }
+                return;
+            }
+            // (The strip lists only bots.)
+            Walking::Sessions if self.layout.compact => return self.walk_to_first_bot(window, cx),
+            Walking::Sessions => None,
+            Walking::Page(page) => Some(page),
+        };
+        match way {
+            Way::Down => self.walk_lines(1, page, window, cx),
+            Way::Up => self.walk_lines(-1, page, window, cx),
+            Way::Right => self.unfold_walked(cx),
+            Way::Left => self.fold_walked(cx),
         }
-        self.bring_out_sidebar(window);
-        if self.compact_sidebar_visible(window.viewport_size().width, cx) && self.open_quick_search(window, cx).is_some() {
-            self.keep_place(cx);
-            return;
-        }
-        if self.area != Area::Sessions {
-            self.show_area(Area::Sessions, window, cx);
-        }
-        self.keep_place(cx);
-        self.walked = None;
-        window.focus(&self.search.focus_handle(cx), cx);
-        cx.notify();
     }
 
-    /// Steps the keyboard through the sidebar's list, `by` one down or up. Up from its first row
-    /// goes back to the search.
+    /// Along the column's sessions, `by` rows down (or up).
     pub fn walk(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let lines = sidebar::lines(self, cx);
-        let walkable: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| line.walkable()).map(|(ix, _)| ix).collect();
-        if walkable.is_empty() {
+        self.walk_lines(by, None, window, cx);
+    }
+
+    fn walk_lines(&mut self, by: isize, page: Option<SessionsPage>, window: &mut Window, cx: &mut Context<Self>) {
+        // (Dragged narrow, or with Settings in its place, there are none.)
+        if page.is_none() && (self.layout.compact || self.settings_in_column()) {
             return;
         }
+        let lines = page.as_ref().map_or_else(|| sidebar::lines(self), |page| sidebar::page_lines(self, page));
+        let walkable: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| line.walkable()).map(|(ix, _)| ix).collect();
         let at = self.walked.as_ref().and_then(|key| walkable.iter().position(|ix| &lines[*ix].key() == key));
         let next = match (at, by > 0) {
-            (None, true) => Some(0),
-            (None, false) => Some(walkable.len() - 1),
-            (Some(at), true) => Some((at + 1).min(walkable.len() - 1)),
-            (Some(0), false) => None,
-            (Some(at), false) => Some(at - 1),
-        };
-        match next {
-            Some(next) => {
-                let ix = walkable[next];
-                self.walked = Some(lines[ix].key());
-                // (What's pinned on top scrolls apart from the list under it.)
-                match ix.checked_sub(sidebar::pinned(&lines)) {
-                    Some(ix) => self.list_scroll.scroll_to_item(ix),
-                    None => self.needs_scroll.scroll_to_item(ix),
+            (None, true) => 0,
+            (None, false) => walkable.len().saturating_sub(1),
+            (Some(at), true) => (at + 1).min(walkable.len() - 1),
+            // (Up from the first: back to the bots.)
+            (Some(0), false) if page.is_none() => {
+                let (pinned, rest) = self.walked_bots(cx);
+                if let Some(last) = rest.last().or(pinned.last()) {
+                    self.walk_to_bot(last, window, cx);
                 }
-                window.focus(&self.list_focus, cx);
+                return;
+            }
+            (Some(at), false) => at.saturating_sub(1),
+        };
+        let Some(ix) = walkable.get(next).copied() else { return };
+        self.walked = Some(lines[ix].key());
+        match page {
+            Some(_) => {
+                self.page_scroll.scroll_to_item(ix + 1);
+                window.focus(&self.page_focus, cx);
             }
             None => {
-                self.walked = None;
-                window.focus(&self.search.focus_handle(cx), cx);
+                self.show_line(ix);
+                window.focus(&self.list_focus, cx);
             }
         }
         cx.notify();
     }
 
-    /// Return: opens the session under the keyboard (from the search, the first one found), folds
-    /// a project, or shows more of one.
-    pub fn open_walked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let lines = sidebar::lines(self, cx);
-        let line = match &self.walked {
-            Some(key) => lines.iter().find(|line| &line.key() == key),
-            // From the search: the first found, once something's searched for.
-            None if !self.search_text(cx).trim().is_empty() => lines.iter().find(|line| line.walkable()),
-            None => None,
-        };
-        match line.cloned() {
-            Some(Line::Project(directory)) => {
-                self.walked = Some(Line::Project(directory.clone()).key());
-                self.toggle_project(&directory, cx);
+    /// Whether the row the arrows are on is marked in the list `focus`: while the keyboard is there,
+    /// or in what opened at that row.
+    pub(super) fn marks_walked(&self, focus: &gpui::FocusHandle, window: &Window, cx: &App) -> bool {
+        focus.contains_focused(window, cx) || self.session_menu.active_popover.as_ref().is_some_and(|popover| matches!(popover.anchor(), PopoverAnchor::Row(key) if self.walked.as_ref() == Some(key)))
+    }
+
+    /// The session the arrows are on, while the keyboard is there: its row, and it.
+    pub(super) fn walked_session(&self, window: &Window, cx: &mut Context<Self>) -> Option<(String, String)> {
+        let line = self.walked_here(window, cx)?;
+        Some((line.key(), line.session()?.to_owned()))
+    }
+
+    /// The row the arrows are on, while the keyboard is there.
+    fn walked_here(&self, window: &Window, cx: &mut Context<Self>) -> Option<Line> {
+        let on_page = self.page_focus.contains_focused(window, cx);
+        if !on_page && (!self.list_focus.contains_focused(window, cx) || matches!(self.walking(window, cx), Walking::Bot(_))) {
+            return None;
+        }
+        let key = self.walked.as_ref()?;
+        self.walked_lines().into_iter().find(|line| &line.key() == key)
+    }
+
+    /// Tab in the column's list: from the bots to the sessions under them, then on to what's below
+    /// the list; Shift-Tab the other way.
+    pub(super) fn tab_in_column(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = event.keystroke.modifiers;
+        if event.keystroke.key != "tab" || keys.platform || keys.alt || keys.control || keys.function {
+            return;
+        }
+        let on_bot = matches!(self.walking(window, cx), Walking::Bot(_));
+        if !on_bot && (!keys.shift || !self.list_focus.is_focused(window)) {
+            return;
+        }
+        if on_bot != keys.shift {
+            self.walked = None;
+            let from = window.focused(cx);
+            if on_bot {
+                self.walk_lines(1, None, window, cx);
+            } else if let (pinned, rest) = self.walked_bots(cx) && let Some(last) = rest.last().or(pinned.last()) {
+                self.walk_to_bot(last, window, cx);
             }
-            // (Chats fold as a project does, from their header.)
-            Some(Line::Header("Chats")) => self.toggle_project(sidebar::CHATS, cx),
-            Some(Line::More(key) | Line::Fewer(key)) if key == sidebar::NEEDS => self.toggle_all_needs(cx),
-            Some(Line::More(directory)) if self.project_list(&directory).is_some() => self.show_more(&directory, cx),
-            Some(Line::More(directory)) => self.toggle_all(&directory, cx),
-            Some(Line::Fewer(directory)) => self.show_fewer(&directory, cx),
-            Some(Line::Archived) => self.open_archived(true, window, cx),
-            Some(Line::MoreArchived { key, .. }) => self.show_more_archived(&key, cx),
-            Some(Line::AllSubs(id)) => {
+            if window.focused(cx) != from {
+                return cx.stop_propagation();
+            }
+        }
+        // (On from the list itself: its rows aren't stops of their own.)
+        window.focus(&self.list_focus, cx);
+        if keys.shift { window.focus_prev(cx) } else { window.focus_next(cx) }
+        cx.stop_propagation();
+    }
+
+    /// Tab reached the column's list, or a page of sessions: the keyboard is on its first row.
+    pub(super) fn walk_from_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.last_input_was_keyboard() && self.walked.is_none() {
+            let page = match self.walking(window, cx) {
+                Walking::Page(page) => Some(page),
+                _ if self.walked_bots(cx) != Default::default() => return self.walk_to_first_bot(window, cx),
+                _ => None,
+            };
+            self.walk_lines(1, page, window, cx);
+        }
+    }
+
+    /// The lines the keyboard walks now.
+    pub(super) fn walked_lines(&self) -> Vec<Line> {
+        let key = self.walked.as_deref();
+        let on = |lines: &Vec<Line>| lines.iter().any(|line| Some(line.key().as_str()) == key);
+        self.sessions_page().map(|page| sidebar::page_lines(self, page)).filter(on).unwrap_or_else(|| sidebar::lines(self))
+    }
+
+    /// Return: opens the session or page under the keyboard, folds a project, or shows more of one.
+    /// Whether the keyboard was on a line.
+    pub fn open_walked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let lines = self.walked_lines();
+        let Some(line) = self.walked.as_ref().and_then(|key| lines.into_iter().find(|line| &line.key() == key)) else { return false };
+        match line {
+            Line::Project(directory) => self.toggle_project(&directory, cx),
+            Line::Chats => self.toggle_project(sidebar::CHATS, cx),
+            Line::NewSession => self.new_session(None, window, cx),
+            Line::More(key) | Line::Fewer(key) if key == sidebar::NEEDS => self.toggle_all_needs(cx),
+            Line::More(directory) if self.project_list(&directory).is_some() => self.show_more(&directory, cx),
+            Line::More(directory) => self.toggle_all(&directory, cx),
+            Line::Fewer(directory) => self.show_fewer(&directory, cx),
+            Line::ByBots(project) => self.open_sessions_page(SessionsPage::BotsOf(project), window, cx),
+            Line::Archived => self.open_sessions_page(SessionsPage::Archived, window, cx),
+            Line::MoreArchived { key, .. } => self.show_more_archived(&key, cx),
+            Line::AllSubs(id) => {
                 // (The keyboard goes on from the first one it adds, where this row was.)
-                self.walked = self.listing.sub_sessions(&id).get(sidebar::SHOWN).map(|sub| Line::Session { id: sub.clone(), section: "sub", nested: true }.key());
+                self.walked = self.listing.sub_sessions(&id).get(sidebar::SHOWN).map(|sub| Line::Session { id: sub.clone(), section: "sub" }.key());
                 self.show_all_subs(&id, cx);
             }
-            Some(Line::Session { id, .. }) | Some(Line::Found { id, .. }) | Some(Line::Needs { id, .. }) => {
+            Line::Session { id, .. } | Line::Needs { id, .. } => {
                 self.walked = None;
                 self.open_session(&id, window, cx);
                 // (One already open: the keyboard goes back to it all the same.)
@@ -205,67 +314,66 @@ impl Workspace {
                     window.focus(&view.focus_handle(cx), cx);
                 }
             }
-            _ => {}
+            Line::Empty(_) | Line::PageFailed { .. } | Line::ArchivedGroup { .. } => {}
         }
         cx.notify();
+        true
     }
 
     /// →: shows what's folded under the row the keyboard is on (a session's sub-sessions, a
     /// project's sessions, Chats).
-    pub fn unfold_walked(&mut self, cx: &mut Context<Self>) {
-        match self.walked_line(cx) {
-            Some((Line::Session { id, section: "project" | "chat", .. }, _)) if !self.is_unfolded(&id) && !self.listing.sub_sessions(&id).is_empty() => self.toggle_subs(&id, cx),
+    fn unfold_walked(&mut self, cx: &mut Context<Self>) {
+        match self.walked_line() {
+            Some((Line::Session { id, section: "project" | "chat" }, _)) if !self.is_unfolded(&id) && !self.listing.sub_sessions(&id).is_empty() => self.toggle_subs(&id, cx),
             Some((Line::Project(directory), _)) if self.is_collapsed(&directory) => self.toggle_project(&directory, cx),
-            Some((Line::Header("Chats"), _)) if self.is_collapsed(sidebar::CHATS) => self.toggle_project(sidebar::CHATS, cx),
+            Some((Line::Chats, _)) if self.is_collapsed(sidebar::CHATS) => self.toggle_project(sidebar::CHATS, cx),
             _ => {}
         }
     }
 
     /// ←: folds what → shows; on a sub-session, goes up to its session.
-    pub fn fold_walked(&mut self, cx: &mut Context<Self>) {
-        match self.walked_line(cx) {
-            Some((Line::Session { id, section: "project" | "chat", .. }, _)) if self.is_unfolded(&id) => self.toggle_subs(&id, cx),
+    fn fold_walked(&mut self, cx: &mut Context<Self>) {
+        match self.walked_line() {
+            Some((Line::Session { id, section: "project" | "chat" }, _)) if self.is_unfolded(&id) => self.toggle_subs(&id, cx),
             Some((Line::Session { section: "sub", .. }, Some((ix, lead)))) => {
                 self.walked = Some(lead.key());
-                self.list_scroll.scroll_to_item(ix);
+                self.show_line(ix);
                 cx.notify();
             }
             Some((Line::AllSubs(id), _)) => self.toggle_subs(&id, cx),
             Some((Line::Project(directory), _)) if !self.is_collapsed(&directory) => self.toggle_project(&directory, cx),
-            Some((Line::Header("Chats"), _)) if !self.is_collapsed(sidebar::CHATS) => self.toggle_project(sidebar::CHATS, cx),
+            Some((Line::Chats, _)) if !self.is_collapsed(sidebar::CHATS) => self.toggle_project(sidebar::CHATS, cx),
             _ => {}
         }
     }
 
     /// The row the keyboard is on, with the session it's under (a sub-session's) and where that
-    /// one is in the scrolled list.
-    fn walked_line(&self, cx: &App) -> Option<(Line, Option<(usize, Line)>)> {
+    /// one is in the list.
+    fn walked_line(&self) -> Option<(Line, Option<(usize, Line)>)> {
         let key = self.walked.as_ref()?;
-        let lines = sidebar::lines(self, cx);
+        let lines = self.walked_lines();
         let at = lines.iter().position(|line| &line.key() == key)?;
-        let lead = sidebar::lead_line(&lines, at).map(|ix| (ix.saturating_sub(sidebar::pinned(&lines)), lines[ix].clone()));
+        let lead = sidebar::lead_line(&lines, at).map(|ix| (ix, lines[ix].clone()));
         Some((lines[at].clone(), lead))
     }
 
-    /// Escape: out of the list, to the search; in the search, its words cleared, or (with none) back
-    /// to the conversation or the landing view. Out of what's archived first, back to the sessions.
+    /// Escape: from the column to what's open; from a page of sessions, back to where you were.
+    /// What's dragged is let go of first.
     pub fn leave_walk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.archived_filter() && self.search_is_empty() {
-            self.leave_archived(true, window, cx);
-        } else if self.walked.take().is_some() {
-            window.focus(&self.search.focus_handle(cx), cx);
-        } else if !self.search_text(cx).is_empty() {
-            self.search.update(cx, |field, cx| field.set_text("", cx));
+        if cx.stop_active_drag(window) {
+            return;
+        }
+        let on_page = matches!(self.walking(window, cx), Walking::Page(_));
+        self.walked = None;
+        if on_page {
+            self.go_back(window, cx);
         } else {
-            match self.conversation() {
-                Some(view) => window.focus(&view.focus_handle(cx), cx),
-                None => window.focus(&self.landing.focus_handle(cx), cx),
-            }
+            window.focus(&self.main_focus(cx), cx);
         }
         cx.notify();
     }
 
-    // MARK: The rail and its areas
+    // MARK: The places the column opens
 
     pub fn area(&self) -> Area {
         self.area
@@ -338,12 +446,12 @@ impl Workspace {
         &self.computers
     }
 
-    /// An area's sidebar view (none for Sessions, which the workspace draws itself).
+    /// What an area keeps (none for Sessions, which the workspace draws itself).
     pub fn area_view(&self, area: Area) -> Option<&Entity<AreaView>> {
         self.areas.iter().find(|(of, _)| *of == area).map(|(_, view)| view)
     }
 
-    /// Whether the area's sidebar shows now: in a wide window unless folded by its button, in a
+    /// Whether the sidebar shows now: in a wide window unless folded by its button, in a
     /// narrow one only once brought out.
     pub fn sidebar_shown(&self) -> bool {
         if self.narrow { self.shown_narrow } else { !self.folded }
@@ -377,7 +485,7 @@ impl Workspace {
     }
 
     fn take_queue_badge(&mut self, said: kuvo_box::work_queue::QueueSaid, cx: &mut Context<Self>) {
-        // The box's count, from the rail's own reads alone: a list read from before the box was told
+        // The box's count, from the reads made for it alone: a list read from before the box was told
         // the Work Queue was opened would bring back what it no longer counts.
         if self.queue_seen_telling == 0 {
             self.queue_badge_said = said.counts.badge;
@@ -450,7 +558,7 @@ impl Workspace {
         }
     }
 
-    /// The rail's button: the Marketplace as it was left, or its home from one of its pages.
+    /// Its place in ⋯: the Marketplace as it was left, or its home from one of its pages.
     pub(super) fn press_marketplace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.area == Area::Marketplace {
             self.marketplace.update(cx, |view, cx| view.go_to(None, window, cx));
@@ -458,21 +566,26 @@ impl Workspace {
         self.show_area(Area::Marketplace, window, cx);
     }
 
-    /// A page hidden by navigation won't see the keyboard leave its editor.
-    pub(super) fn switch_area(&mut self, area: Area, cx: &mut Context<Self>) {
+    /// Every way to another place comes through here. (A page hidden by navigation won't see the
+    /// keyboard leave its editor.)
+    pub(super) fn switch_area(&mut self, area: Area, window: &Window, cx: &mut Context<Self>) {
         if self.area == Area::Queue && area != Area::Queue
             && let Some(page) = self.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned())
         {
             page.update(cx, |page, cx| page.leave_writing(cx));
         }
         self.area = area;
+        self.walked = None;
+        self.sidebar_for_area(window);
+        // (Settings takes the rings' place, so none hears the pointer leave it.)
+        if area == Area::Settings {
+            self.rings.update(cx, |rings, cx| rings.gone(cx));
+        }
     }
 
     pub fn show_area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
-        self.session_with_bot_strip = false;
         if area == Area::Queue { self.queue_opened(cx); }
-        self.switch_area(area, cx);
-        self.sidebar_for_area(window);
+        self.switch_area(area, window, cx);
         if area == Area::Insights || area == Area::Library {
             self.record(Nav::Area(area, None), cx);
         }
@@ -488,13 +601,14 @@ impl Workspace {
         }
         match area {
             Area::Sessions => {
-                let nav = self.opened().map_or(Nav::Landing, |session| Nav::Session(session.to_owned()));
+                let nav = match &self.open {
+                    Open::Landing => Nav::Landing,
+                    Open::List(page) => Nav::List(page.clone()),
+                    Open::Conversation { session, .. } => Nav::Session(session.clone()),
+                };
                 self.record(nav, cx);
                 self.tell_read(cx);
-                match self.conversation() {
-                    Some(view) => window.focus(&view.focus_handle(cx), cx),
-                    None => window.focus(&self.landing.focus_handle(cx), cx),
-                }
+                window.focus(&self.main_focus(cx), cx);
             }
             _ => {
                 if let Some(view) = self.area_view(area).cloned() {
@@ -526,7 +640,7 @@ impl Workspace {
                 }
             }
         }
-        self.prune_session_popover(cx);
+        self.prune_session_popover();
         self.show_composer_on_screen(cx);
         if area == Area::Settings {
             self.note_settings_place(cx);
@@ -534,139 +648,90 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows the area's sidebar: unfolded in a wide window, brought out in a narrow one (where it
-    /// folds again once the window changes width class).
-    fn bring_out_sidebar(&mut self, window: &Window) {
+    /// The column as another place opens: it stays as you left it. (A window too narrow to keep it
+    /// brings it out for Settings, whose pages are listed there, and only while you're in it.)
+    fn sidebar_for_area(&mut self, window: &Window) {
         self.narrow = self.narrow_at(window.viewport_size().width);
-        if self.narrow {
+        if !self.narrow {
+            return;
+        }
+        if self.settings_in_column() {
+            self.out_for_settings |= !self.shown_narrow;
             self.shown_narrow = true;
-        } else {
-            self.folded = false;
+        } else if std::mem::take(&mut self.out_for_settings) {
+            self.shown_narrow = false;
         }
     }
 
-    /// The sidebar as another area opens: a wide window's stays as you left it (folded or not,
-    /// one state for every area), a narrow one's comes out with the area's list, as it starts
-    /// folded there.
-    pub(super) fn sidebar_for_area(&mut self, window: &Window) {
-        self.narrow = self.narrow_at(window.viewport_size().width);
-        if self.narrow {
-            self.shown_narrow = true;
+    /// Whether the keyboard is somewhere in the column.
+    pub(super) fn column_focused(&self, window: &Window, cx: &App) -> bool {
+        self.column_focus.contains_focused(window, cx)
+    }
+
+    /// Whether Settings' own list is in the column now, in place of the bots and sessions.
+    pub(crate) fn settings_in_column(&self) -> bool {
+        self.area == Area::Settings
+    }
+
+    /// Settings' "← Settings", over its list: back to where you were before it.
+    pub fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.history[..self.at.min(self.history.len())].iter().rposition(|step| !matches!(step.nav, Nav::Area(Area::Settings, _)) && !self.place_gone(&step.nav, cx));
+        match before {
+            Some(at) => self.go(at, window, cx),
+            None => self.show_area(Area::Sessions, window, cx),
         }
     }
 
-    /// The areas the rail may show, in its order: the Library and Marketplace only where this
-    /// computer's Kuvo has them.
-    pub fn rail_areas(&self) -> Vec<Area> {
-        let gate = self.client.drawn_gate();
-        Area::HIDEABLE.into_iter().filter(|area| match area {
-            Area::Library => gate.has("library"),
-            Area::Marketplace => gate.has("marketplace"),
-            _ => true,
-        }).collect()
-    }
-
-    /// Shows an area in the rail, or hides it (kept in your settings on this device). Hiding the
-    /// one open moves to the first that shows.
-    pub fn show_in_sidebar(&mut self, area: Area, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        crate::yours::change(crate::yours::Change::ShowInSidebar(area.slug().to_owned(), on), cx);
-        if !on && self.area == area {
-            let appearance = crate::yours::now(cx).appearance;
-            let next = self.rail_areas().into_iter().find(|each| appearance.shows_area(each.slug())).unwrap_or(Area::Settings);
-            if next == Area::Settings {
-                self.open_settings(window, cx);
-            } else {
-                self.show_area(next, window, cx);
+    /// A press on one of the column's places: opens it as it was left; open already, back to its first page.
+    pub fn open_place_of_column(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+        if self.area != area {
+            return self.show_area(area, window, cx);
+        }
+        match area {
+            Area::Marketplace => self.press_marketplace(window, cx),
+            Area::Queue => {
+                self.queue_opened(cx);
+                if let Some(queue) = self.area_view(Area::Queue).cloned() {
+                    queue.update(cx, |queue, cx| queue.select(None, cx));
+                    self.area_picked(&queue, window, cx);
+                }
             }
+            _ => {}
         }
-        cx.notify();
     }
 
-    /// A press on an area's rail button: the area open folds its sidebar away (or brings it back);
-    /// another opens. (Marketplace has no sidebar: it goes back to its first page.)
-    pub fn rail_pressed(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
-        if self.area == Area::Insights && area == Area::Insights { return; }
-        if area == Area::Settings && self.area != Area::Settings {
-            self.open_settings(window, cx);
-            return;
-        }
-        // When the Sessions rail is pressed again with unread work but none of its rows show a
-        // new-reply mark (folded, paged out, or filtered), use the first target named by the box.
-        // (Coming back from another area, Sessions shows the conversation that was open.)
-        if area == Area::Sessions && self.area == Area::Sessions && self.waiting().sessions == 0 && self.open_hidden_unread(window, cx) {
-            return;
-        }
-        if area != self.area {
-            if area == Area::Bots {
-                return self.show_bots(window, cx);
-            }
-            self.show_area(area, window, cx);
-            return;
-        }
-        if area == Area::Marketplace {
-            return self.press_marketplace(window, cx);
-        }
-        if area == Area::Queue { self.queue_opened(cx); }
-        self.toggle_sidebar(window, cx);
-    }
-
-    /// The first new reply that no row on screen marks: its project is folded, it's past the rows
-    /// shown, or the list is away. What the Sessions icon's blue dot stands for while Sessions is
-    /// open, and what a press on it opens.
-    pub(crate) fn hidden_unread(&self, cx: &App) -> Option<kuvo_box::sessions::UnreadTarget> {
-        let first = self.listing.unread_sessions().iter().find(|target| self.opened() != Some(target.session.as_str()))?;
-        let marked = self.area == Area::Sessions && self.sidebar_shown() && sidebar::lines(self, cx).iter().any(|line| match line {
-            sidebar::Line::Session { id, .. } => self.listing.session_unread(id)
-                && self.opened() != Some(id.as_str())
-                && !self.is_unsent(id)
-                && self.listing.facts(id).is_some_and(|facts| !facts.is_at_work() && facts.asked.is_none()),
-            _ => false,
-        });
-        (!marked).then(|| first.clone())
-    }
-
-    fn open_hidden_unread(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(first) = self.hidden_unread(cx) else { return false };
-        if self.area != Area::Sessions {
-            self.show_area(Area::Sessions, window, cx);
-        }
-        self.bring_out_sidebar(window);
-        if let Some(project) = first.project.as_deref() {
-            if self.is_collapsed(project) {
-                self.toggle_project(project, cx);
-            }
-        } else if self.is_collapsed(sidebar::CHATS) {
-            self.toggle_project(sidebar::CHATS, cx);
-        }
-        self.open_session(&first.session, window, cx);
-        true
-    }
-
-    /// Folds the open area's sidebar away, or brings it back (its rail button pressed again, or
-    /// View › Show Sidebar).
+    /// Folds the column away, or brings it back (its button in the title bar, or View › Show Sidebar).
     pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // (The window as it is now, should it have changed since it was last drawn.)
         self.narrow = self.narrow_at(window.viewport_size().width);
         if self.narrow {
             self.shown_narrow = !self.shown_narrow;
+            self.out_for_settings = false;
         } else {
             self.folded = !self.folded;
             self.keep_place(cx);
         }
-        self.prune_session_popover(cx);
+        self.prune_session_popover();
         if !self.sidebar_shown() {
+            self.rings.update(cx, |rings, cx| rings.gone(cx));
             self.end_sidebar_resize(cx);
         }
-        // Folded with the keyboard in it (its search, its list): the keyboard goes to the main view.
-        if !self.sidebar_shown() && (self.search.focus_handle(cx).is_focused(window) || self.list_focus.is_focused(window)) {
+        // Folded with the keyboard in it: the keyboard goes to the main view.
+        if !self.sidebar_shown() && self.column_focused(window, cx) {
             self.walked = None;
-            match self.conversation() {
-                Some(view) if self.area == Area::Sessions => window.focus(&view.focus_handle(cx), cx),
-                None if self.area == Area::Sessions => window.focus(&self.landing.focus_handle(cx), cx),
-                _ => window.focus(&self.focus, cx),
-            }
+            window.focus(&self.main_focus(cx), cx);
         }
         cx.notify();
+    }
+
+    /// The main view's keyboard focus.
+    pub(super) fn main_focus(&self, cx: &App) -> FocusHandle {
+        match self.conversation() {
+            Some(view) if self.area == Area::Sessions => view.focus_handle(cx),
+            None if self.area == Area::Sessions && self.sessions_page().is_some() => self.page_focus.clone(),
+            None if self.area == Area::Sessions => self.landing.focus_handle(cx),
+            _ => self.focus.clone(),
+        }
     }
 
     /// Settings, on a place there (its key; a section's name alone is the computer shown's).
@@ -706,8 +771,9 @@ impl Workspace {
 
     pub(super) fn area_picked(&mut self, view: &Entity<AreaView>, window: &mut Window, cx: &mut Context<Self>) {
         let (area, picked) = view.read_with(cx, |view, _| (view.area(), view.selected().map(str::to_owned)));
-        if area == Area::Bots && self.area == Area::Sessions && self.session_with_bot_strip {
-            self.area = Area::Bots;
+        // (The bots are in the column whatever is open.)
+        if area == Area::Bots {
+            self.switch_area(Area::Bots, window, cx);
         }
         if area == Area::Bots {
             self.restoring.bot = None;
@@ -857,7 +923,7 @@ impl Workspace {
     fn show_area_as_kept(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         let (folded, shown_narrow) = (self.folded, self.shown_narrow);
         self.show_area(area, window, cx);
-        (self.folded, self.shown_narrow) = (folded, shown_narrow);
+        (self.folded, self.shown_narrow) = (folded, shown_narrow || self.out_for_settings);
     }
 
     /// The session list is read (or can't be): last time's conversation opens again where it's
@@ -876,7 +942,7 @@ impl Workspace {
         }
         // Behind another area, or with the keyboard somewhere of yours meanwhile (a search), it
         // opens without taking the keyboard or the window from you.
-        let (area, folded, shown_narrow) = (self.area, self.folded, self.shown_narrow);
+        let (area, folded, shown_narrow, out_for_settings) = (self.area, self.folded, self.shown_narrow, self.out_for_settings);
         let yours = window.focused(cx).filter(|focused| *focused != self.focus && *focused != self.landing.focus_handle(cx));
         let history = (area != Area::Sessions).then(|| (self.history.clone(), self.at));
         self.restoring_now = true;
@@ -892,7 +958,7 @@ impl Workspace {
                 None => window.focus(&self.focus, cx),
             }
         }
-        (self.folded, self.shown_narrow) = (folded, shown_narrow);
+        (self.folded, self.shown_narrow, self.out_for_settings) = (folded, shown_narrow, out_for_settings);
         if let Some(yours) = yours {
             window.focus(&yours, cx);
         }
@@ -1026,7 +1092,7 @@ impl Workspace {
     pub(super) fn record(&mut self, nav: Nav, cx: &mut Context<Self>) {
         self.opening_session = None;
         // A move of yours in Sessions: the conversation it was to open again goes unopened.
-        if !self.restoring_now && matches!(nav, Nav::Session(_) | Nav::Landing) {
+        if !self.restoring_now && matches!(nav, Nav::Session(_) | Nav::List(_) | Nav::Landing) {
             self.restoring.session = None;
         }
         let this = cx.entity().downgrade();
@@ -1055,7 +1121,7 @@ impl Workspace {
         match nav {
             Nav::Session(session) => self.conversation().filter(|_| self.opened() == Some(session.as_str())),
             Nav::BotChat { bot } => self.bot_chat.as_ref().filter(|chat| chat.bot == *bot).map(|chat| &chat.view),
-            Nav::Landing | Nav::Area(..) => None,
+            Nav::Landing | Nav::List(_) | Nav::Area(..) => None,
         }
     }
 
@@ -1102,6 +1168,17 @@ impl Workspace {
         }
     }
 
+    /// Whether there's no going back to `nav`: a session deleted, or no longer shown, as an archived
+    /// one; a bot's conversation or page, with its bot.
+    fn place_gone(&self, nav: &Nav, cx: &App) -> bool {
+        match nav {
+            Nav::Session(session) => self.listing.is_read() && kuvo_box::sessions::place(self.listing.facts(session)).is_none() && !self.started.contains_key(session),
+            Nav::BotChat { bot } => self.bot_gone(bot, cx),
+            Nav::Area(Area::Bots, Some(key)) => key.strip_prefix("bot:").or_else(|| key.strip_prefix("elsewhere:")).is_some_and(|bot| self.bot_gone(bot, cx)),
+            _ => false,
+        }
+    }
+
     /// Goes to the place noted at `at` without noting it again. A session gone from the list
     /// since is passed over, as a way back to nothing.
     fn go(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1110,24 +1187,19 @@ impl Workspace {
         let forward = at > self.at;
         self.note_reading(cx);
         let here = self.history[self.at].nav.clone();
-        // (Gone: deleted, or no longer shown, as an archived one.)
-        // (A bot's conversation goes with its bot, and its page too.)
-        let gone = |nav: &Nav, this: &Self| match nav {
-            Nav::Session(session) => this.listing.is_read() && kuvo_box::sessions::place(this.listing.facts(session)).is_none() && !this.started.contains_key(session),
-            Nav::BotChat { bot } => this.bot_gone(bot, cx),
-            Nav::Area(Area::Bots, Some(key)) => key.strip_prefix("bot:").or_else(|| key.strip_prefix("elsewhere:")).is_some_and(|bot| this.bot_gone(bot, cx)),
-            _ => false,
-        };
         let mut kept: Vec<Step> = Vec::with_capacity(self.history.len());
         let mut target = None;
         let mut current = 0;
         for (ix, step) in self.history.iter().enumerate() {
-            if ix != self.at && gone(&step.nav, self) {
+            if ix != self.at && self.place_gone(&step.nav, cx) {
                 continue;
             }
             if kept.last().is_some_and(|last| last.nav == step.nav) {
                 if ix == self.at {
                     current = kept.len() - 1;
+                }
+                if ix == at {
+                    target = Some(kept.len() - 1);
                 }
                 continue;
             }
@@ -1157,6 +1229,7 @@ impl Workspace {
         match &nav {
             Nav::Landing => self.new_session(None, window, cx),
             Nav::Session(session) => self.open_session(session, window, cx),
+            Nav::List(page) => self.open_sessions_page(page.clone(), window, cx),
             Nav::Area(area, picked) => {
                 if *area == Area::Bots {
                     self.in_bot_chat = false;

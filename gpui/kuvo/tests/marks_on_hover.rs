@@ -1,4 +1,4 @@
-//! Icon-only marks say what they mean on hover, against the stand-in box: the rail's dots, a bot
+//! Icon-only marks say what they mean on hover, against the stand-in box: the sidebar's dots, a bot
 //! row's status mark, a computer's dot (in Computers and in Settings) and a colour swatch. The
 //! words are the box's where it says them (a computer's standing), else the app's own for the mark.
 
@@ -56,17 +56,13 @@ fn says(cx: &mut VisualTestContext, mark: &str, words: &str) -> bool {
 }
 
 /// A bot that asks you something, one at work and the computers the box lists: each mark says
-/// what it means, and a dot on the rail says it beside the area's name.
+/// what it means.
 #[gpui::test]
 fn a_rows_marks_say_what_they_mean_on_hover(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_now("bot_inbox", json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. }));
     stand_in.set_bot_now("bot_mira", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. }));
-    // (On the rail from elsewhere: the list you're in says it on its rows.)
     let (_workspace, cx) = open(cx, stand_in, Area::Sessions);
-    assert!(says(cx, "rail-bots-dot-needs-you", "Bots · Waiting on you"));
-    click(cx, "rail-bots");
-    assert!(bounds(cx, "rail-bots-dot-needs-you").is_none());
     for (mark, words) in [
         ("bot-avatar-needs-you", "Waiting on you"),
         ("bot-avatar-at-work", "At work"),
@@ -75,7 +71,7 @@ fn a_rows_marks_say_what_they_mean_on_hover(cx: &mut TestAppContext) {
     }
 
     // A computer's mark in Settings is said in words beside it, and only where it isn't fine.
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     assert!(bounds(cx, "settings-computer-key_studio-standing").is_some() && bounds(cx, "settings-computer-key_studio-dot").is_some());
     assert!(bounds(cx, "settings-computer-here-dot").is_none());
 }
@@ -84,7 +80,8 @@ fn a_rows_marks_say_what_they_mean_on_hover(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_colour_swatch_says_its_name_on_hover(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW), Area::Queue);
-    click(cx, "new-label");
+    click(cx, "queue-more");
+    click(cx, "menu-item-New Label…");
     assert!(says(cx, "color-violet", "Violet"));
     assert!(says(cx, "color-mint", "Mint"));
 }

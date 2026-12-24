@@ -20,6 +20,8 @@ pub(super) enum Dot {
     Problem,
     /// Removed from that computer only: nothing to sign in there.
     Removed,
+    /// Turned off there: nothing to sign in either, whatever its sign-in is.
+    Off,
     /// That computer hasn't said yet.
     Checking,
 }
@@ -28,6 +30,9 @@ impl Dot {
     fn of(connection: &fleet::Connection) -> Self {
         if connection.removed {
             return Dot::Removed;
+        }
+        if connection.off {
+            return Dot::Off;
         }
         match connection.state {
             ConnectionState::Connected => Dot::SignedIn,
@@ -45,7 +50,7 @@ impl Dot {
             Dot::SignedIn => "signed-in",
             Dot::NotYet | Dot::SigningIn => "not-yet",
             Dot::Refused => "refused",
-            Dot::Away | Dot::Removed | Dot::Checking => "away",
+            Dot::Away | Dot::Removed | Dot::Off | Dot::Checking => "away",
             Dot::Problem => "problem",
         }
     }
@@ -81,14 +86,19 @@ pub(super) enum Auth {
     SignIn,
     Token,
     Key,
+    /// Nothing: it's for everyone.
+    Open,
 }
 
 /// The row's summary (`signedIn`), its status, and the sheet's words for picking computers
 /// (`pick`), from the computers in their order (this computer first). A computer the integration
-/// was removed from isn't counted: nothing's missing there.
+/// was removed from, or is off on, isn't counted: nothing's missing there.
 pub(super) fn summary(all: &[Seat], auth: Auth) -> (Value, Value, Option<Value>) {
     let key = auth == Auth::Key;
-    let seats: Vec<&Seat> = all.iter().filter(|seat| seat.dot != Dot::Removed).collect();
+    let seats: Vec<&Seat> = all.iter().filter(|seat| !matches!(seat.dot, Dot::Removed | Dot::Off)).collect();
+    if seats.is_empty() && all.iter().any(|seat| seat.dot == Dot::Off) {
+        return (json!({"count":0,"of":0,"words":"Off"}), json!({"words":"Off","tone":"quiet"}), None);
+    }
     let of = seats.len();
     let count = seats.iter().filter(|seat| seat.dot == Dot::SignedIn).count();
     let words = match (key, of, count) {
@@ -119,6 +129,7 @@ pub(super) fn summary(all: &[Seat], auth: Auth) -> (Value, Value, Option<Value>)
                     Dot::Refused => "Refused",
                     Dot::Away => "Away",
                     Dot::Removed => "Removed there",
+                    Dot::Off => "Off",
                     Dot::Checking => "Checking…",
                     Dot::Problem => seat.words,
                 };
@@ -186,9 +197,9 @@ fn tick(seat: &Seat) -> Value {
 impl MarketplaceService {
     /// `focus`: the sheet opened for one computer's sign-in (its row in the Vault, #5638): that
     /// row says so (`focus`), and nothing is picked or walked, so each row offers its own actions.
-    pub(super) async fn checklist_card(&self, app: &InstalledApp, card: &mut Value, focus: Option<&str>) {
+    pub(super) async fn checklist_card(&self, app: &InstalledApp, card: &mut Value, focus: Option<&str>, just: Option<&(String, fleet::Connection)>) {
         if app.auth == "open" { return; }
-        let rows = self.connections_within(app, Some(super::PAGE_WAIT)).await;
+        let rows = self.connections_within(app, Some(super::PAGE_WAIT), just).await;
         let roster = self.peers.computers(&self.computer_name);
         let auth = if app.vault_header.is_some() { Auth::Key } else if app.auth == "token" { Auth::Token } else { Auth::SignIn };
         let mut sign_ins: Vec<Value> = rows.iter().map(|row| sign_in_row(row, roster.iter().find(|c| c.key == row.key), auth)).collect();
@@ -206,6 +217,7 @@ impl MarketplaceService {
                 }
             }
         }
+        self.offer_switches(&rows, &roster, &mut sign_ins);
         let seats: Vec<Seat> = rows.iter().zip(&sign_ins).map(|(row, value)| Seat {
             key: &row.key,
             name: &row.name,
@@ -214,7 +226,13 @@ impl MarketplaceService {
             can_start: value["actions"].as_array().is_some_and(|actions| actions.iter().any(|action|
                 matches!(action["id"].as_str(), Some("sign-in" | "try-again")) && action["enabled"] != false)),
         }).collect();
-        let (signed, status, mut pick) = summary(&seats, auth);
+        let (mut signed, status, mut pick) = summary(&seats, auth);
+        switch::note_off(card, &rows);
+        if card["off"]["everywhere"] == false {
+            // (The rows' own line: those that aren't counted are named.)
+            let off = str_at(&card["off"], "words");
+            signed["words"] = json!(format!("{}. {off}", str_at(&signed, "words")));
+        }
         let focused = focus.and_then(|key| rows.iter().position(|row| row.key == key));
         if focused.is_some() { pick = None; }
         if pick.is_some() {
@@ -327,11 +345,30 @@ fn token_shape(token: &str) -> bool {
     (4..=8192).contains(&token.len()) && token.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
-fn sign_in_row(row: &ComputerConnection, computer: Option<&MarketplaceComputer>, auth: Auth) -> Value {
+pub(super) fn sign_in_row(row: &ComputerConnection, computer: Option<&MarketplaceComputer>, auth: Auth) -> Value {
     let here = computer.is_some_and(|c| c.here);
+    if row.connection.off {
+        // (Off is all it is till it's on again. What's to be done then is said beside it.)
+        let mut value = json!({"computer":row.key,"name":row.name,"here":here,"state":"off","words":"Off","actions":[]});
+        if auth != Auth::Key && matches!(row.connection.state, ConnectionState::NotSignedIn | ConnectionState::Refused) {
+            value["line"] = json!("You sign in again once it’s on.");
+        } else if row.connection.state == ConnectionState::Connected && let Some(at) = row.connection.signed_in_at {
+            value["at"] = json!(at);
+        }
+        return value;
+    }
     let key = auth == Auth::Key;
     let token = auth == Auth::Token;
-    let (state, words, mut line, mut actions) = if key {
+    let (state, words, mut line, mut actions) = if auth == Auth::Open {
+        match row.connection.state {
+            ConnectionState::Connected => ("signed-in", "On", None, vec![]),
+            ConnectionState::NotSignedIn => ("not-signed-in", "Removed", None, vec![]),
+            ConnectionState::Away => ("away", "Away", None, vec![]),
+            ConnectionState::Checking => ("checking", "Checking…", None, vec![]),
+            ConnectionState::WaitingForIntegration => ("waiting-for-integration", "Waiting for integration", Some("The integration hasn’t reached it yet."), vec![]),
+            _ => ("cant-keep", "Can’t tell yet", Some("It can say once Kuvo updates there by itself."), vec![]),
+        }
+    } else if key {
         match row.connection.state {
             ConnectionState::Connected => ("signed-in", "Connected", None, vec![]),
             ConnectionState::NotSignedIn => ("not-signed-in", "Not connected", None, vec![]),

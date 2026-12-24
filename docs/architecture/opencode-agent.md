@@ -4,7 +4,9 @@ OpenCode is a coding agent next to Claude Code, Codex, Grok Build and Antigravit
 box is built around. This page says how the box ([rust-box.md](rust-box.md)) runs it and what a change must keep true.
 
 **Rule: nothing starts OpenCode unless an OpenCode conversation or an OpenCode sign-in needs it.**
-Opening the app, a model picker, usage or agent-update progress never starts it. A model picker
+Opening the app, a model picker, usage or agent-update progress never starts it. In Settings only
+Accounts lists OpenCode's providers; a page that just names the coding agents reads those alone
+(`model_settings::coding_agents`). A model picker
 never starts a coding agent just to list models: Codex and OpenCode answer from their kept list or
 cache unless one already runs, and Kuvo never deletes Codex's own model cache.
 

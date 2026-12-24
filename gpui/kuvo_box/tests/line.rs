@@ -334,6 +334,28 @@ fn the_merged_list_from_a_box_before_row_changes_is_taken_whole_on_every_line() 
     box_.drop_stream();
 }
 
+/// When each group chat was made is asked for only of a box that can say: one from before refuses to
+/// be asked, and an app from before a list that says it.
+#[test]
+fn when_group_chats_were_made_is_asked_only_of_a_box_that_can_say() {
+    for (features, asked) in [(json!(["group_chats", "group_chats.created"]), "?created=1"), (json!(["group_chats"]), "")] {
+        let box_ = StandIn::default();
+        box_.state().session_info = Some((200, json!({ "kind": "mac", "name": "Mac mini", "features": features })));
+        let feed = BoxClient::new(box_.clone()).follow_group_chats();
+        let route = format!("kuvo/group_chats/stream{asked}");
+        for _ in 0..500 {
+            if box_.state().names.contains_key(&route) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let names = box_.state().names.clone();
+        assert!(names.contains_key(&route) && names.keys().filter(|name| name.starts_with("kuvo/group_chats")).count() == 1, "{names:?}");
+        drop(feed);
+        box_.drop_stream();
+    }
+}
+
 fn at_once() -> Timing {
     Timing { retry_after: Duration::ZERO, most: Duration::ZERO, ..Timing::default() }
 }

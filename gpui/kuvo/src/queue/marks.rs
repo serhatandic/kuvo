@@ -1,11 +1,11 @@
 //! The Work Queue's small marks, the same wherever one shows (a row, a chip, a menu, the sidebar):
-//! a status, a priority, a label's dot and chip, who an item is for. Each is drawn from what the
+//! a status, a priority, a label's dot and chip, who an item is for, who wrote a note. Each is drawn from what the
 //! box names (a status's or a priority's id, a label's colour, a bot's look); one this doesn't know
 //! gets a plain mark, never none.
 
-use gpui::{AnyElement, App, IntoElement, ParentElement, Pixels, Styled, div, px};
+use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, div, px};
 use kuvo_box::areas::Look;
-use kuvo_ui::{ActiveTheme, Icon, IconName, theme::radius};
+use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, theme::radius};
 
 use crate::dots::Dot;
 use crate::areas::{bot_face, look_tint};
@@ -61,19 +61,13 @@ pub(crate) fn label_dot(color: &str) -> AnyElement {
     kuvo_ui::StatusDot::new(look_tint(color)).size(kuvo_ui::DotSize::Large).into_any_element()
 }
 
-/// No label's: the dot's ring, empty, as faint as the other marks of what isn't set.
-pub(crate) fn no_label_dot(cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    kuvo_ui::StatusDot::new(c.text_muted).size(kuvo_ui::DotSize::Large).hollow().into_any_element()
-}
-
 /// A label as an item wears it: its dot and its name.
 pub(crate) fn label_chip(name: &str, color: &str) -> AnyElement {
     kuvo_ui::Chip::new(gpui::SharedString::from(format!("label-{name}")), name.to_owned()).pill().quiet().max_w(px(140.)).leading(label_dot(color)).into_any_element()
 }
 
 /// The mark Kuvo has for a coding agent, by the id the box names it by (`claude-code`, `codex-cli`,
-/// `cursor`): the one the rail draws for its account.
+/// `cursor`): the one its account's ring has.
 fn agent_mark(id: &str) -> Option<(kuvo_ui::icon::Mark, String)> {
     let service = id.split('-').next().unwrap_or(id);
     [id, service].into_iter().find_map(|service| kuvo_ui::icon::Mark::of_service(service).map(|mark| (mark, service.to_owned())))
@@ -87,4 +81,30 @@ pub(crate) fn who_mark(look: Option<&Look>, id: &str, name: &str, size: Pixels) 
         (None, Some(drawn)) => kuvo_ui::AvatarFrame::new(size).selector(format!("agent-mark-{}", drawn.1)).child(drawn.0.in_tile(size)).into_any_element(),
         (None, None) => kuvo_ui::Avatar::new(name.to_owned()).size(size).edge().into_any_element(),
     }
+}
+
+/// Whose a session is, as the app's own lists say.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SessionOf {
+    /// A bot's own conversation; its look, where a list has one.
+    Bot { id: String, look: Option<Look> },
+    /// Any other, and the coding agent it runs on, where its computer says.
+    Agent(Option<String>),
+}
+
+/// Who a session is, beside its name: a bot's face, at rest whatever the bot does now; a coding
+/// agent's logo alone, as large; a speech bubble where which agent isn't known. One in no list (a
+/// deleted bot, someone from outside) gets its initial, as an item for a bot with no look does.
+/// Tests find it by `at` and whose it is ("item-note-1-by-bot_mira").
+pub(crate) fn session_of_mark(at: &str, of: Option<&SessionOf>, name: &str, size: Pixels, cx: &App) -> AnyElement {
+    let (whose, mark) = match of {
+        Some(SessionOf::Bot { id, look: Some(look) }) => (id.clone(), crate::bot_face::still_bot_face(id, look, size)),
+        Some(SessionOf::Agent(agent)) => match agent.as_deref().filter(|agent| crate::work_bars::session_mark(agent).is_some()) {
+            Some(agent) => (agent.to_owned(), crate::groups::avatars::session_face(at, Some(agent), size, "session", cx)),
+            None => ("session".to_owned(), Icon::new(IconName::Message).size(IconSize::Medium).color(cx.theme().colors.icon).into_any_element()),
+        },
+        Some(SessionOf::Bot { look: None, .. }) | None => ("name".to_owned(), kuvo_ui::Avatar::new(name.to_owned()).size(size).edge().into_any_element()),
+    };
+    let selector = format!("{at}-by-{whose}");
+    div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().size(size).child(mark).into_any_element()
 }

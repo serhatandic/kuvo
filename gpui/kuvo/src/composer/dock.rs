@@ -69,7 +69,7 @@ pub fn tab(composer: &Entity<super::Composer>, cards: &[Entity<crate::ask_card::
         return;
     }
     if event.keystroke.modifiers.shift || !gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window) {
-        crate::settings::form::tab_moves_focus(event, window, cx);
+        kuvo_ui::tab_order::moves_focus(event, window, cx);
     }
 }
 

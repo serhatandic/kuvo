@@ -114,11 +114,6 @@ pub struct Appearance {
     pub dark_theme: Option<String>,
     #[serde(rename = "textSize", deserialize_with = "or_default")]
     pub text_size: TextSize,
-    /// The rail's areas hidden from it, by their slug (`queue`, `library`…); the rest show.
-    /// (Written even when none is hidden: a page's fields are only ever added to the file, so one
-    /// left out would keep what was hidden before.)
-    #[serde(rename = "hiddenAreas", deserialize_with = "or_default")]
-    pub hidden_areas: Vec<String>,
 }
 
 /// A field read on its own: one this app can't read (a newer app's choice) is its default, and
@@ -128,11 +123,6 @@ fn or_default<'de, D: serde::Deserializer<'de>, T: DeserializeOwned + Default>(d
 }
 
 impl Appearance {
-    /// Whether the rail shows the area `slug` names.
-    pub fn shows_area(&self, slug: &str) -> bool {
-        !self.hidden_areas.iter().any(|hidden| hidden == slug)
-    }
-
     /// Whether the app's colours follow the system's light or dark.
     pub fn follows_system(&self) -> bool {
         matches!(self.theme, None | Some(Theme::System))
@@ -290,7 +280,7 @@ pub struct Panel {
 
 /// Where the window was, kept as you go (so a quit, a closed window or a crash leaves it), to
 /// open there again: the computer it showed, and on each computer the area in front, what was
-/// open in each area and whether the area's sidebar was folded away. Nothing here is a
+/// open in each area and whether the sidebar was folded away. Nothing here is a
 /// computer's: it's only where this device's window was. Kept quietly ([`keep`]): what follows
 /// your settings doesn't hear it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -395,8 +385,6 @@ pub enum Change {
     SidebarWidth(f32),
     Sound(bool),
     ShareAnonymousUsage(bool),
-    /// An area of the rail shown or hidden, by its slug.
-    ShowInSidebar(String, bool),
     SendWith(SendWith),
     Notify(kuvo_box::notices::NoticeKind, bool),
     QuitNoteSeen,
@@ -442,13 +430,6 @@ impl Change {
             Change::SidebarWidth(width) => yours.sidebar_width = Some(width),
             Change::Sound(on) => yours.notifications.sound = on,
             Change::ShareAnonymousUsage(on) => yours.privacy.share_anonymous_usage = on,
-            Change::ShowInSidebar(slug, on) => {
-                let hidden = &mut yours.appearance.hidden_areas;
-                hidden.retain(|each| *each != slug);
-                if !on {
-                    hidden.push(slug);
-                }
-            }
             Change::SendWith(key) => yours.general.send_with = key,
             Change::Notify(kind, on) => {
                 use kuvo_box::notices::NoticeKind;
@@ -836,8 +817,7 @@ mod tests {
         store.change(Change::TextSize(TextSize::Large));
         store.change(Change::Theme(Theme::Light));
         let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        // (The rail's hidden areas are always written, none hidden here: see `hidden_areas`.)
-        assert_eq!(file["appearance"], serde_json::json!({"theme": "light", "textSize": "large", "hiddenAreas": []}));
+        assert_eq!(file["appearance"], serde_json::json!({"theme": "light", "textSize": "large"}));
         store.change(Change::Theme(Theme::System));
         let again = Store::read(Some(path.clone())).now().appearance.clone();
         assert!(again.follows_system() && again.text_size == TextSize::Large);

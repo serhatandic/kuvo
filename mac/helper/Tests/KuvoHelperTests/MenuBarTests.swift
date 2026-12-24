@@ -578,11 +578,11 @@ private struct PopoverShotFrame: View {
     }
 
     var body: some View {
-        let backdrop = dark ? hex(0x0F0F11) : hex(0xF1F1F3)
-        let bar = dark ? hex(0x1A1A1D) : hex(0xE4E4E8)
-        let border = dark ? hex(0x2B2B30) : hex(0xE6E6EA)
-        let text = dark ? hex(0xEDEDF0) : hex(0x1D1D21)
-        let selected = dark ? hex(0xFFFFFF, 0x14 / 255) : hex(0x16161D, 0x11 / 255)
+        let backdrop = dark ? hex(0x0F0F11) : hex(0xF5F4F2)
+        let bar = dark ? hex(0x1A1A1D) : hex(0xE9E7E4)
+        let border = dark ? hex(0x2B2B30) : hex(0xEBE9E7)
+        let text = dark ? hex(0xEDEDF0) : hex(0x1F1D1B)
+        let selected = dark ? hex(0xFFFFFF, 0x14 / 255) : hex(0x1F1A16, 0x0F / 255)
 
         VStack(alignment: .trailing, spacing: 0) {
             HStack(spacing: 0) {

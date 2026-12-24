@@ -4,11 +4,11 @@
 //! checklist right under it; before any coding agent is signed
 //! in, the sign-in has the composer's place; once one is, starters; each step's mark follows what
 //! the box says (to do, under way, done), "Ready to go" once the steps the setup needs are done;
-//! × puts it away for good (told once); it's pinned first in Bots as Main; the rail and ⇧⌘C open
+//! × puts it away for good (told once); it's pinned first in Bots as Main; ⌃1 and ⇧⌘C open
 //! it; its title is just its name. Everything drawn is the box's (`primaryBot`, `primaryGuide`):
 //! the stand-in says it as a box does. Clicks and keys go through the window.
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::stand_in::first_run::Scenario;
 use kuvo::stand_in::{Replies, StandIn};
@@ -29,9 +29,11 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1280.), px(1200.)));
-    workspace.update_in(cx, |workspace, _, cx| {
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
+        // (As the app opens it: the keyboard is in the window.)
+        window.focus(&workspace.focus_handle(cx), cx);
     });
     cx.run_until_parked();
     (workspace, cx)
@@ -103,9 +105,10 @@ fn the_first_run_lands_in_chiefs_conversation_without_a_folder_step(cx: &mut Tes
     assert!(words.bottom() <= checklist.top(), "the checklist sits under the greeting");
     assert!(shown(cx, "chief-starters") && shown(cx, "composer-card"));
     assert!(!shown(cx, "chief-sign-in"));
-    // Its title is just its name: what it's for is on its page.
+    // Its title is just its name, and where it runs, with more than one computer: what it's for is
+    // on its page.
     let title = workspace.read_with(cx, |workspace, cx| workspace.title(cx));
-    assert_eq!(title, (Some("Chief".into()), None));
+    assert_eq!(title, (Some("Chief".into()), Some("This Mac".into())));
 }
 
 #[gpui::test]
@@ -116,14 +119,14 @@ fn skipping_sign_in_opens_chief_without_a_project(cx: &mut TestAppContext) {
     click(cx, "first-run-next");
     assert!(stand_in.welcomed());
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
-    assert!(shown(cx, "chief-sign-in") && shown(cx, "rail-settings"));
+    assert!(shown(cx, "chief-sign-in") && shown(cx, "column-settings"));
     assert!(stand_in.seen_at("POST", "kuvo/sessions").is_empty());
 }
 
 #[gpui::test]
 fn chief_lines_up_like_any_bot_conversation(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, with_chief(true));
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
     assert!(!shown(cx, "chief-greeting-head"));
     let chief = bounds(cx, "words-msg_chief").expect("Chief's greeting words");
@@ -146,7 +149,7 @@ fn before_any_agent_is_signed_in_chief_offers_sign_in_instead_of_a_composer(cx: 
     cx.executor().allow_parking();
     let stand_in = with_chief(false);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-sessions");
+    cx.dispatch_action(kuvo::area::ShowSessions);
     cx.simulate_keystrokes("cmd-shift-c");
     cx.run_until_parked();
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
@@ -188,7 +191,7 @@ fn before_any_agent_is_signed_in_chief_offers_sign_in_instead_of_a_composer(cx: 
 fn each_steps_mark_follows_what_the_box_says(cx: &mut TestAppContext) {
     let stand_in = with_chief(false);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
     assert!(shown(cx, "chief-checklist-title-Get started with Kuvo"));
     assert_eq!(marks(cx), ["toDo"; 4]);
@@ -236,7 +239,7 @@ fn each_steps_mark_follows_what_the_box_says(cx: &mut TestAppContext) {
 fn dismiss_puts_the_checklist_away_at_once_and_for_good(cx: &mut TestAppContext) {
     let stand_in = with_chief(true);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
     let dismiss = bounds(cx, "chief-checklist-dismiss").expect("×");
     // One click, no question; a second click where it was does nothing more.
@@ -250,8 +253,8 @@ fn dismiss_puts_the_checklist_away_at_once_and_for_good(cx: &mut TestAppContext)
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_chief"), vec![json!({ "onboardingDismissed": true })]);
     assert_eq!(stand_in.chief().map(|chief| (chief.dismissed, chief.dismissals)), Some((true, 1)));
     // Gone for good: back in Chief after elsewhere, read again, it isn't there.
-    click(cx, "rail-sessions");
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowSessions);
+    cx.dispatch_action(kuvo::area::ShowBots);
     read_bots(&workspace, cx);
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
     assert!(!shown(cx, "chief-checklist") && !shown(cx, "chief-checklist-complete"));
@@ -259,32 +262,31 @@ fn dismiss_puts_the_checklist_away_at_once_and_for_good(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn chief_is_pinned_first_in_bots_as_main(cx: &mut TestAppContext) {
+fn chief_is_pinned_on_top_of_bots(cx: &mut TestAppContext) {
     let stand_in = with_chief(true);
-    // (Nothing done yet to say under it: "Main" alone.)
     stand_in.set_bot_now("bot_chief", json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW }));
     let (_workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
-    let chief = bounds(cx, "bot-bot_chief").expect("Chief's row");
+    cx.dispatch_action(kuvo::area::ShowBots);
+    let chief = bounds(cx, "pin-bot_chief").expect("Chief's face");
     let first_other = bounds(cx, "bot-bot_mira").expect("Mira's row");
     assert!(chief.bottom() <= first_other.top(), "Chief, then the rest");
-    assert!(shown(cx, "bot-line-bot_chief-Main"), "a quiet \"Main\" under its name");
+    assert!(!shown(cx, "bot-bot_chief"), "listed once");
 }
 
 #[gpui::test]
-fn the_bots_rail_and_the_shortcut_open_chief_unless_another_bot_was_last_open(cx: &mut TestAppContext) {
+fn control_1_and_the_shortcut_open_chief_unless_another_bot_was_last_open(cx: &mut TestAppContext) {
     let stand_in = with_chief(true);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
     // Another bot open last: that's where Bots comes back to.
     click(cx, "bot-bot_mira");
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_mira"));
-    click(cx, "rail-sessions");
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowSessions);
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_mira"));
     // ⇧⌘C goes to Chief from anywhere.
-    click(cx, "rail-sessions");
+    cx.dispatch_action(kuvo::area::ShowSessions);
     cx.simulate_keystrokes("cmd-shift-c");
     cx.run_until_parked();
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
@@ -300,7 +302,7 @@ fn a_box_from_before_the_guide_shows_chief_as_any_bot(cx: &mut TestAppContext) {
     let stand_in = with_chief(false);
     stand_in.set_chief(|chief| chief.older = true);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-bots");
+    cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
     assert!(shown(cx, "composer-card"));
     for part in ["chief-sign-in", "chief-starters", "chief-checklist", "chief-checklist-complete"] {

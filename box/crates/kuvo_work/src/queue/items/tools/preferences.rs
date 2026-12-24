@@ -1,5 +1,5 @@
-//! The local app mirrors its Work Queue visibility here and can change the
-//! setup-wide switch through the main computer. Agents can't change either.
+//! Whether sessions work from the Work Queue: the local app changes the setup-wide
+//! switch through the main computer. Agents can't.
 
 use super::*;
 use kuvo_protocol::routes::{
@@ -10,7 +10,6 @@ use kuvo_store::queue_preferences;
 async fn saved(home: PathBuf) -> Result<Value, Refusal> {
     tokio::task::spawn_blocking(move || {
         Ok(json!({
-            "visible":queue_preferences::read(&home).map_err(internal)?,
             "useWorkQueue":queue_preferences::read_use_work_queue(&home).map_err(internal)?
         }))
     })
@@ -31,13 +30,6 @@ pub(super) fn register(registry: &mut Registry, home: &Path, setup: SetupHandle)
         async move {
             if let Some(enabled) = call.body.use_work_queue {
                 setup.change_queue_use(enabled).await?;
-            }
-            if let Some(visible) = call.body.visible {
-                let home = home.clone();
-                tokio::task::spawn_blocking(move || queue_preferences::write(&home, visible))
-                    .await
-                    .map_err(internal)?
-                    .map_err(internal)?;
             }
             typed(saved(home).await?)
         }

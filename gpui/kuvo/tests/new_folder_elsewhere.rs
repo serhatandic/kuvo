@@ -92,7 +92,8 @@ fn create_project_on_b_makes_a_new_folder_there_and_the_project_in_it(cx: &mut T
     let name = two.app().computers().expect("your computers").into_iter().find(|computer| computer.key == two.b.key).expect("B among them").name;
     let (workspace, cx) = window(cx, two.app());
     until(cx, "B to run on", |cx| workspace.read_with(cx, |workspace, _| workspace.runs_on().iter().any(|row| row.computer.id == two.b.key && !row.away)));
-    click(cx, "add-project");
+    click(cx, "new-menu");
+    click(cx, "menu-item-Open a Folder…");
     click(cx, "create-project-computer");
     click(cx, &format!("menu-item-{name}"));
     click(cx, "create-project-add");

@@ -33,20 +33,6 @@ const READING_WIDTH: gpui::Pixels = px(640.);
 /// How far a field's frame reaches past its words, so that they stay where they were read.
 const FRAME: gpui::Pixels = px(13.);
 const ELSEWHERE_AVATAR_SIZE: f32 = 96.;
-fn focus_by_tab(event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
-    let modifiers = event.keystroke.modifiers;
-    if event.keystroke.key != "tab" || modifiers.platform || modifiers.alt || modifiers.control || modifiers.function {
-        return false;
-    }
-    if modifiers.shift {
-        window.focus_prev(cx);
-    } else {
-        window.focus_next(cx);
-    }
-    window.prevent_default();
-    cx.stop_propagation();
-    true
-}
 
 /// The tab line's height, wherever it is.
 pub(super) fn tab_line() -> gpui::Pixels {
@@ -153,7 +139,7 @@ impl BotsView {
             }))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let focused = this.focused_profile_field(window, cx);
-                if focus_by_tab(event, window, cx) {
+                if kuvo_ui::tab_order::moves_focus(event, window, cx) {
                     // Focus listeners run on paint, so record a Tab even between two frames.
                     if let Some(field) = focused && focused != this.focused_profile_field(window, cx) {
                         this.queue_profile(&[field], false, cx);
@@ -479,14 +465,9 @@ impl BotsView {
             .debug_selector(|| "bot-sheet".into())
             .occlude()
             .track_focus(&self.sheet_focus)
-            .when(matches!(sheet, Sheet::Personality(_)), |d| d.tab_group().capture_key_down(cx.listener(|this, event, window, cx| {
-                let focus = window.focused(cx);
-                if focus_by_tab(event, window, cx) && !this.sheet_focus.contains_focused(window, cx)
-                    && let Some(focus) = focus
-                {
-                    window.focus(&focus, cx);
-                }
-            })))
+            .when(matches!(sheet, Sheet::Personality(_)), |d| d.tab_group().capture_key_down(|event, window, cx| {
+                kuvo_ui::tab_order::moves_focus(event, window, cx);
+            }))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
                 "escape" => this.close_editor(cx),
                 "enter" if enter_saves && this.sheet_focus.is_focused(window) => this.save_editor(cx),

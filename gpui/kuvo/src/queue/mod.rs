@@ -69,11 +69,11 @@ pub enum Scope {
     NoLabel,
 }
 
-/// The sidebar's row of the items without a label.
+/// The list of the items without a label, by its key.
 pub const NO_LABEL_KEY: &str = "no-label";
 
 impl Scope {
-    /// The sidebar's row for it.
+    /// Its key, as [`QueueEvent::Select`] names it.
     pub fn key(&self) -> Option<String> {
         match self {
             Scope::All => None,
@@ -125,7 +125,7 @@ impl Filter {
 pub enum QueueEvent {
     /// Open one of the sessions working on an item.
     Session(String),
-    /// Pick this row in the sidebar (none: the whole queue).
+    /// Show this list or item (none: the whole queue).
     Select(Option<String>),
     /// The queue changed: the box's view is to be read again.
     Changed,
@@ -145,7 +145,9 @@ pub enum Act {
     FoldSubItems(String),
     AddFilter(Filter),
     RemoveFilter(usize),
-    /// Takes off the statuses picked and the filters (the search stays).
+    /// Lists the items wearing one label, or none (the whole queue: any).
+    List(Scope),
+    /// Takes off the statuses picked, the filters and the label (the search stays).
     ClearFilters,
     ClearSearch,
     /// A status chip turned on or off; with none on, the list shows what's open (the Open chip).
@@ -257,6 +259,15 @@ impl<'a> Nests<'a> {
     }
 }
 
+/// What the app's own lists say of whom an item names (the workspace's, handed in): nothing is asked
+/// of a computer for a face.
+pub(crate) struct Known {
+    /// Whose a session is (none: in none of the lists).
+    pub session: std::rc::Rc<dyn Fn(&str, &App) -> Option<marks::SessionOf>>,
+    /// A bot's look, by its id, on whichever computer it lives.
+    pub look: std::rc::Rc<dyn Fn(&str, &App) -> Option<kuvo_box::areas::Look>>,
+}
+
 /// The Work Queue area's main view.
 pub struct QueueView {
     client: BoxClient,
@@ -349,8 +360,10 @@ pub struct QueueView {
     picker_field: Entity<TextField>,
     picker_focus: FocusHandle,
     picker_scroll: ScrollHandle,
-    /// The window's size, as last drawn: a narrow one shows less on a row.
+    /// The window's size, as last drawn.
     viewport: Size<Pixels>,
+    /// How wide the page is beside the window's column: a narrow one shows less on a row.
+    room: Option<Pixels>,
     /// How wide the widest number in the list is drawn: its column, so each number sits right by
     /// its status (as last drawn).
     number_width: f32,
@@ -360,6 +373,7 @@ pub struct QueueView {
     wants_focus: Option<FocusHandle>,
     sheet_focus: FocusHandle,
     this_box: String,
+    known: Option<Known>,
     /// The clock an open item's next read is timed by (tests); the app's own otherwise. Ages are
     /// drawn in the box's words, never counted from it.
     now: Option<f64>,
@@ -484,12 +498,14 @@ impl QueueView {
             picker_focus: cx.focus_handle(),
             picker_scroll: ScrollHandle::new(),
             viewport: Size::default(),
+            room: None,
             number_width: 0.,
             #[cfg(feature = "shots")]
             hovered_for_shot: None,
             wants_focus: None,
             sheet_focus: cx.focus_handle(),
             this_box: crate::launch::HERE.into(),
+            known: None,
             now: None,
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(600.)),
@@ -501,6 +517,19 @@ impl QueueView {
         let sized = kuvo_ui::theme::remeasure_on_text_size(&view.list, cx);
         view._subscriptions.push(sized);
         view
+    }
+
+    pub(crate) fn set_known(&mut self, known: Known) {
+        self.known = Some(known);
+    }
+
+    fn session_of(&self, session: &str, cx: &App) -> Option<marks::SessionOf> {
+        self.known.as_ref().and_then(|known| (known.session)(session, cx))
+    }
+
+    /// The look of a bot the box asked gave none for: one on another of your computers.
+    fn bot_look(&self, id: &str, cx: &App) -> Option<kuvo_box::areas::Look> {
+        self.known.as_ref().and_then(|known| (known.look)(id, cx))
     }
 
     pub fn shown(&self) -> &Shown {
@@ -751,7 +780,7 @@ impl QueueView {
         );
     }
 
-    /// Shows what the sidebar's row `key` names (none: the whole queue).
+    /// Shows what `key` names (none: the whole queue).
     pub fn show(&mut self, key: Option<&str>, cx: &mut Context<Self>) {
         let shown = match key.map(|key| key.split_once(':').unwrap_or((key, ""))) {
             Some(("item", id)) => Shown::Item(id.to_owned()),
@@ -1249,7 +1278,11 @@ impl QueueView {
                     self.search(cx);
                 }
             }
+            Act::List(scope) => cx.emit(QueueEvent::Select(scope.key())),
             Act::ClearFilters => {
+                if self.shown != Shown::List(Scope::All) && matches!(self.shown, Shown::List(_)) {
+                    cx.emit(QueueEvent::Select(None));
+                }
                 self.filters.clear();
                 self.statuses.clear();
                 self.list.scroll_to(gpui::ListOffset::default());

@@ -49,6 +49,8 @@ mod checklist;
 pub(super) mod keys;
 #[path = "custom.rs"]
 pub(super) mod custom;
+#[path = "switch.rs"]
+pub(super) mod switch;
 #[path = "fleet.rs"]
 pub(super) mod fleet;
 #[path = "duplicates.rs"]
@@ -99,6 +101,8 @@ pub struct MarketplaceComputer {
     pub supports_app_snapshot: bool,
     /// It takes an integration's token from another computer over the vault lane (#5571).
     pub supports_token_copy: bool,
+    /// A service is turned off and on for it from another computer, and it says what's off there.
+    pub supports_switch: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -141,7 +145,7 @@ pub struct StandalonePeers;
 
 impl MarketplacePeers for StandalonePeers {
     fn computers(&self, here_name: &str) -> Vec<MarketplaceComputer> {
-        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, present: true, supports_skill_removal: true, supports_integrations: true, supports_vault_key: true, supports_fleet: true, supports_remote_sign_in: true, supports_app_snapshot: true, supports_token_copy: true }]
+        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, present: true, supports_skill_removal: true, supports_integrations: true, supports_vault_key: true, supports_fleet: true, supports_remote_sign_in: true, supports_app_snapshot: true, supports_token_copy: true, supports_switch: true }]
     }
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>> { HashMap::new() }
     fn forward<'a>(&'a self, _: &'a str, _: PeerAct) -> PeerActFuture<'a> {
@@ -191,6 +195,8 @@ pub struct MarketplaceService {
     /// Where the daily check tells about new skill updates, once the box is wired.
     skill_updates_teller: std::sync::OnceLock<SkillUpdatesTeller>,
     fleet_flows: fleet::FleetFlows,
+    last_said: switch::LastSaid,
+    turns: switch::Turns,
     /// This computer's bots, for Add Agent: given once its box has them.
     agent_bots: std::sync::OnceLock<Arc<dyn AgentBots>>,
     /// The open proposals, read again as the skills they're about change.
@@ -216,7 +222,7 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), same_at: Default::default(), skill_updates_teller: std::sync::OnceLock::new(), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), proposals: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), same_at: Default::default(), skill_updates_teller: std::sync::OnceLock::new(), fleet_flows: Default::default(), last_said: Default::default(), turns: Default::default(), agent_bots: std::sync::OnceLock::new(), proposals: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
             list: Default::default(), waits: super::waits::Waits::new(home),
         }
     }
@@ -505,6 +511,7 @@ impl MarketplaceService {
         let logo = self.logo_route(app);
         let status = match (installed, conn) {
             (true, _) if self.installations.removed_here(app) => Some(json!({"words":"Removed from this computer","tone":"quiet"})),
+            (true, Some("off")) => Some(json!({ "words": "Off", "tone": "quiet" })),
             (true, Some("ready")) => Some(json!({ "words": if app.auth == "open" { "Added" } else { "Connected" }, "tone": "good" })),
             (true, Some("unavailable")) if app.vault_header.is_some() => Some(json!({"words":"Waiting for the key","tone":"quiet"})),
             (true, Some("locked")) => Some(json!({ "words": "Vault locked", "tone": "warning" })),
@@ -513,7 +520,7 @@ impl MarketplaceService {
         };
         let actions = if installed {
             let mut list = Vec::new();
-            if app.auth != "open" && app.vault_header.is_none() {
+            if app.auth != "open" && app.vault_header.is_none() && conn != Some("off") {
                 list.push(json!({ "id": "connect", "title": if conn == Some("ready") { "Reconnect" } else { "Sign In" }, "enabled": conn != Some("locked") }));
                 if conn == Some("ready") { list.push(json!({ "id": "disconnect", "title": "Disconnect on This Computer" })); }
             }
@@ -548,6 +555,7 @@ impl MarketplaceService {
             if app.auth == "open" && self.installations.removed_here(app) {
                 checklist_actions.push(json!({"id":"add","title":"Add on This Computer"}));
             }
+            checklist_actions.extend(self.switch_from_menu(conn));
             m.insert("checklistActions".into(), json!(checklist_actions));
         }
         if let Some(l) = logo { m.insert("logo".into(), json!(l)); }
@@ -659,13 +667,15 @@ impl MarketplaceService {
             let installed = state.apps.iter().any(|x| x.id == app.id);
             async move {
                 let mut card = self.app_card(&app, installed, false).await;
-                if installed { self.checklist_card(&app, &mut card, None).await; }
+                if installed { self.checklist_card(&app, &mut card, None, None).await; }
                 // (Not in this computer's list, which isn't confirmed: it may be added elsewhere.)
                 else if !known { card["actions"] = json!([]); }
                 card
             }
         })).buffered(4).collect().await;
-        apps.extend(self.integration_cards().await);
+        let (servers, off_elsewhere) = self.each_computers_own().await;
+        self.open_off(&state.apps, &off_elsewhere, &mut apps);
+        apps.extend(servers);
         // (Another computer that hasn't said yet how its sign-in stands, or is still receiving the
         // integration: read again for it.)
         let late = apps.iter().any(checklist::settling);
@@ -1116,10 +1126,21 @@ impl MarketplaceService {
             return self.local_duplicates(&act.body, act.item == "replace-endpoint");
         }
         if act.method == "GET" && act.item == "local-integrations" {
-            return (200, json!({ "items": self.local_integration_cards().await }));
+            let mut own = json!({ "items": self.local_integration_cards().await });
+            // (Those signed in to say it with their sign-in.)
+            let off: Vec<String> = self.read_state().map(|state| state.apps).unwrap_or_default().into_iter()
+                .filter(|app| app.auth == "open" && self.installations.off_here(app)).map(|app| app.id).collect();
+            if !off.is_empty() { own["off"] = json!(off); }
+            return (200, own);
         }
         if act.method == "POST" && matches!(act.item.as_str(), "check-local" | "add-local" | "remove-local" | "turn-off-local" | "turn-on-local") {
-            return self.local_action(&act.item, &act.body);
+            let (status, mut value) = self.local_action(&act.item, &act.body);
+            if status == 200 && custom::turns(&act.item) {
+                let server = str_at(&value, "server").to_owned();
+                value["card"] = self.server_card(&server).await;
+                self.server_switched(&server, value["card"].clone());
+            }
+            return (status, value);
         }
         if act.method == "POST" && matches!(act.item.as_str(), "save-app" | "replace-app" | "rename-app" | "save-skill" | "edit-skill" | "adopt-skill" | "remove-app" | "remove-skill" | "remove-skill-everywhere" | "restore-skill" | "agent-skills") {
             if self.installations.setup_state().is_none_or(|s| !s.main_here) { return no(409, "Marketplace changes are waiting for the main computer."); }
@@ -2014,15 +2035,11 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                         None => no(404, "This integration is no longer installed. Refresh Marketplace."),
                     });
                 };
-                let mut card = s.app_card(&a, inst.is_some(), true).await;
-                if inst.is_some() {
-                    s.checklist_card(&a, &mut card, query.get("computer").map(String::as_str)).await;
-                    // (A computer being checked, or still receiving the integration: read again for it.)
-                    if checklist::settling(&card) { card["readAgainIn"] = json!(1000); }
-                }
+                if inst.is_some() { return reply((200, s.installed_card(&a, query.get("computer").map(String::as_str), None).await)); }
+                let mut card = s.app_card(&a, false, true).await;
                 // (Not in a list that isn't confirmed: it may be added elsewhere, so it's said and
                 // adding waits for the main.)
-                else if let Some(status) = list.not_known() {
+                if let Some(status) = list.not_known() {
                     card["status"] = status;
                     for action in card["actions"].as_array_mut().into_iter().flatten() { action["enabled"] = json!(false); }
                     card["readAgainIn"] = json!(list.read_again_in());
@@ -2115,6 +2132,24 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_in_again::Spec, app, |s, app, _q, b| s.checklist_sign_in(&app, &b).await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_try_again::Spec, app, |s, app, _q, b| s.checklist_sign_in(&app, &b).await);
     reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_out::Spec, app, |s, app, _q, b| s.sign_out_on(&app, str_at(&b, "computer")).await);
+    let s = svc.clone();
+    routes.register::<get_kuvo_marketplace_turned_events::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let told = s.clone().follow_turned();
+        async move {
+            Ok(RouteReply::ndjson::<200>(told.take_until(call.cancel.cancelled_owned())
+                .map(|line| serde_json::from_value(line).map_err(std::io::Error::other).and_then(kuvo_server::JsonLine::new))))
+        }
+    });
+    let s = svc.clone();
+    routes.register::<post_kuvo_marketplace_apps_id_turn_off::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let (s, id, body) = (s.clone(), call.param("id").map(str::to_owned), parse_body(&call.request.body));
+        async move { reply(s.turn_named(id.as_deref(), &body, false).await) }
+    });
+    let s = svc.clone();
+    routes.register::<post_kuvo_marketplace_apps_id_turn_on::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let (s, id, body) = (s.clone(), call.param("id").map(str::to_owned), parse_body(&call.request.body));
+        async move { reply(s.turn_named(id.as_deref(), &body, true).await) }
+    });
     reg!(routes, svc, post_kuvo_marketplace_apps_id_save_token::Spec, app, |s, app, _q, b| s.save_token(&app, &b).await);
     // COMPAT(2027-03-11): (Reminders are gone (#5571); an app from before may still dismiss one: there's nothing to.)
     // Goes when all supported peers, clients and rollback releases use the replacement.

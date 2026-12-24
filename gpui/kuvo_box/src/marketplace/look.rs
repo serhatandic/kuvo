@@ -114,6 +114,13 @@ impl Page {
     pub fn row(&self, id: &str) -> Option<&Row> {
         self.yours.iter().chain(&self.browse).flat_map(|section| &section.rows).find(|row| row.id == id)
     }
+
+    /// One row as it is now, in its place.
+    pub fn put(&mut self, row: Row) {
+        if let Some(had) = self.yours.iter_mut().flat_map(|section| &mut section.rows).find(|had| had.id == row.id) {
+            *had = row;
+        }
+    }
 }
 
 impl Row {

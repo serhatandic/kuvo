@@ -25,7 +25,7 @@ fn open<'a>(
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
-    cx.simulate_resize(size(px(1280.), px(900.)));
+    cx.simulate_resize(size(px(1280.), px(1600.)));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.read_at_once(cx);
         workspace.show_area(Area::Bots, window, cx);
@@ -53,13 +53,19 @@ fn right_click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.run_until_parked();
 }
 
+/// A bot's own menu, then its Move to….
+fn move_menu(cx: &mut VisualTestContext, selector: &'static str) {
+    right_click(cx, selector);
+    click(cx, "menu-item-Move to…");
+}
+
 #[gpui::test]
 fn bot_move_confirms_and_the_row_follows_the_receipt(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
     let (workspace, cx) = open(cx, &stand_in, Scenario::Ready);
     click(cx, "bot-bot_mira");
 
-    right_click(cx, "bot-bot_mira");
+    move_menu(cx, "bot-bot_mira");
     click(cx, "menu-item-MacBook Air");
     assert!(cx.debug_bounds("move-confirm").is_none());
     click(cx, "menu-item-Studio");
@@ -67,7 +73,7 @@ fn bot_move_confirms_and_the_row_follows_the_receipt(cx: &mut TestAppContext) {
     assert!(stand_in.seen_at("POST", "kuvo/moves").is_empty());
     click(cx, "move-cancel");
 
-    right_click(cx, "bot-bot_mira");
+    move_menu(cx, "bot-bot_mira");
     click(cx, "menu-item-Studio");
     click(cx, "move-go");
     let sent = stand_in.seen_at("POST", "kuvo/moves");
@@ -97,7 +103,7 @@ fn bot_move_confirms_and_the_row_follows_the_receipt(cx: &mut TestAppContext) {
 fn a_reason_every_computer_shares_is_said_once_over_them(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
     let (_, cx) = open(cx, &stand_in, Scenario::Busy);
-    right_click(cx, "bot-bot_mira");
+    move_menu(cx, "bot-bot_mira");
     let why = "menu-failed-Mira has a command running. Wait for it to finish, or stop it, then move Mira.";
     let header = cx.debug_bounds(why).expect("the reason, once");
     let first = cx.debug_bounds("menu-item-Studio").expect("each computer, still listed");
@@ -114,7 +120,7 @@ fn a_reason_every_computer_shares_is_said_once_over_them(cx: &mut TestAppContext
 fn the_move_menu_reads_its_computers_again_from_its_try_again(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
     let (_, cx) = open(cx, &stand_in, Scenario::PlacesFailOnce);
-    right_click(cx, "bot-bot_mira");
+    move_menu(cx, "bot-bot_mira");
     assert!(cx.debug_bounds("menu-failed-Couldn’t load your computers.").is_some(), "why there's nothing to pick");
     assert!(cx.debug_bounds("menu-item-Studio").is_none());
     click(cx, "menu-failed-Couldn’t load your computers.-retry");
@@ -128,7 +134,7 @@ fn the_move_menu_reads_its_computers_again_from_its_try_again(cx: &mut TestAppCo
 fn a_reason_one_computer_has_stays_under_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
     let (_, cx) = open(cx, &stand_in, Scenario::Ready);
-    right_click(cx, "bot-bot_mira");
+    move_menu(cx, "bot-bot_mira");
     let air = cx.debug_bounds("menu-item-MacBook Air").expect("MacBook Air");
     let why = cx.debug_bounds("menu-failed-MacBook Air isn’t connected. Connect to it, then try again.").expect("its own reason");
     assert!(why.top() >= air.bottom(), "under it");
@@ -142,7 +148,7 @@ fn bot_move_failure_can_retry_with_a_fresh_confirmation(cx: &mut TestAppContext)
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
     let (_, cx) = open(cx, &stand_in, Scenario::Failed);
 
-    right_click(cx, "bot-bot_mira");
+    move_menu(cx, "bot-bot_mira");
     click(cx, "menu-item-Studio");
     click(cx, "move-go");
     click(cx, "notifications");
@@ -232,7 +238,7 @@ fn bot_move_from_other_computers_uses_the_bots_source(cx: &mut TestAppContext) {
     let window = cx.add_window(move |window, cx| kuvo::Home::new(boxes, first, false, window, cx));
     let home = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
-    cx.simulate_resize(size(px(1280.), px(900.)));
+    cx.simulate_resize(size(px(1280.), px(1600.)));
     home.update_in(cx, |home, window, cx| {
         home.read_at_once(cx);
         home.workspace().clone().update(cx, |workspace, cx| {
@@ -290,7 +296,7 @@ fn bot_move_settings_row_is_below_the_header(cx: &mut TestAppContext) {
 fn bot_move_revoked_receipt_can_be_dismissed_without_a_failed_move(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
     let (_, cx) = open(cx, &stand_in, Scenario::ReceiptRevoked);
-    right_click(cx, "bot-bot_mira");
+    move_menu(cx, "bot-bot_mira");
     click(cx, "menu-item-Studio");
     click(cx, "move-go");
     click(cx, "notifications");
@@ -311,7 +317,7 @@ fn a_moves_news_goes_once_seen_and_a_failure_waits_in_the_notifications(cx: &mut
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
     let (_, cx) = open(cx, &stand_in, Scenario::Ready);
     assert!(cx.debug_bounds("notifications-dot").is_none(), "nothing waits yet");
-    right_click(cx, "bot-bot_mira");
+    move_menu(cx, "bot-bot_mira");
     click(cx, "menu-item-Studio");
     click(cx, "move-go");
     assert!(cx.debug_bounds("notifications-dot").is_some());
@@ -329,7 +335,7 @@ fn a_moves_news_goes_once_seen_and_a_failure_waits_in_the_notifications(cx: &mut
 fn a_failed_move_stays_in_the_notifications_after_theyre_seen(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
     let (_, cx) = open(cx, &stand_in, Scenario::Failed);
-    right_click(cx, "bot-bot_mira");
+    move_menu(cx, "bot-bot_mira");
     click(cx, "menu-item-Studio");
     click(cx, "move-go");
     click(cx, "notifications");

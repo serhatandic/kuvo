@@ -8,11 +8,11 @@ use kuvo_ui::{
 
 use crate::{Gallery, page as frame, section};
 
-/// The navigation and toolbar icons the reviews compared: the rail's areas and the title bar's.
+/// The navigation and toolbar icons the reviews compared: the areas and the title bar’s.
 const NAVIGATION: [IconName; 5] = [IconName::Bot, IconName::Message, IconName::Queue, IconName::ArrowLeft, IconName::Plus];
 
 /// The sizes they're drawn at, and where.
-const SIZES: [(IconSize, &str); 4] = [(IconSize::Rail, "22 · rail"), (IconSize::Large, "18 · title bar"), (IconSize::Medium, "16 · toolbars"), (IconSize::Nav, "14 · rows")];
+const SIZES: [(IconSize, &str); 4] = [(IconSize::XLarge, "22 · alone"), (IconSize::Large, "18 · title bar"), (IconSize::Medium, "16 · toolbars"), (IconSize::Nav, "14 · rows")];
 
 pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
     frame(
@@ -57,7 +57,7 @@ fn weights(cx: &App) -> impl IntoElement {
         .child(line("Now: 1.4 px at each", true))
 }
 
-/// Each size in its frame: the rail's tile (at rest and open), the title bar's button, a toolbar's
+/// Each size in its frame: a mark alone (at rest and picked), the title bar's button, a toolbar's
 /// and a row's.
 fn in_place(cx: &App) -> impl IntoElement {
     let c = &cx.theme().colors;
@@ -86,8 +86,8 @@ fn in_place(cx: &App) -> impl IntoElement {
         .flex()
         .items_end()
         .gap(space::S4)
-        .child(frame("Rail 22 in 36", 36., IconSize::Rail, IconName::Message, false))
-        .child(frame("Rail, open", 36., IconSize::Rail, IconName::Bot, true))
+        .child(frame("Alone 22 in 36", 36., IconSize::XLarge, IconName::Message, false))
+        .child(frame("Alone, picked", 36., IconSize::XLarge, IconName::Bot, true))
         .child(frame("Title bar 18 in 32", 32., IconSize::Large, IconName::ArrowLeft, false))
         .child(frame("Toolbar 16 in 24", 24., IconSize::Medium, IconName::Plus, false))
         .child(frame("Row 14", 20., IconSize::Nav, IconName::Folder, false))

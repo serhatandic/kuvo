@@ -252,9 +252,9 @@ impl Navigation {
         // take the label from the same button or tab declaration, not a second spelling.
         for (old, file, id) in [
             ("Add a Computer…", "settings/page.rs", "settings-add-machine"),
-            ("New Bot", "areas.rs", "new-bot"),
+            ("New", "new_menu.rs", "new-menu"),
+            ("More places", "workspace/column.rs", "column-more"),
             ("New Item", "queue/page.rs", "queue-new"),
-            ("Create Group Chat", "areas.rs", "new-group-chat"),
             ("Session actions", "title_bar.rs", "session-more"),
         ] {
             let parsed = parse(root, &format!("{APP}/{file}"));
@@ -295,6 +295,11 @@ impl Navigation {
             .clone()
     }
 
+    /// One of the places behind the sidebar's ⋯.
+    fn more_place(&self, area: &str) -> Vec<String> {
+        vec!["Sidebar".into(), self.parent_labels["More places"].clone(), self.area(area)]
+    }
+
     fn settings(&self, section: &str, yours: bool) -> Vec<String> {
         let mut path = vec!["Sidebar".into(), self.area("Settings")];
         if yours || self.shared.contains_key(section) {
@@ -308,15 +313,13 @@ impl Navigation {
             }
         } else if self.elsewhere.contains(section) {
             return if section == "archived" {
-                vec!["Sidebar".into(), self.area("Sessions")]
+                vec!["Sidebar".into(), "Archived".into()]
             } else if matches!(section, "activity" | "conversations") {
                 vec!["Conversation".into(), "Activity".into()]
             } else {
-                vec![
-                    "Sidebar".into(),
-                    self.area("Marketplace"),
-                    self.market["Yours"].clone(),
-                ]
+                let mut path = self.more_place("Marketplace");
+                path.push(self.market["Yours"].clone());
+                path
             };
         } else {
             path.push("{computer}".into());
@@ -336,7 +339,6 @@ impl Navigation {
         if source == SESSION_MENU {
             return vec![
                 "Sidebar".into(),
-                self.area("Sessions"),
                 "{session}".into(),
                 "Title bar".into(),
                 self.parent_labels["Session actions"].clone(),
@@ -356,11 +358,8 @@ impl Navigation {
             return path;
         }
         if source.starts_with("box/crates/kuvo_services/src/marketplace/") {
-            let mut path = vec![
-                "Sidebar".into(),
-                self.area("Marketplace"),
-                self.market["Yours"].clone(),
-            ];
+            let mut path = self.more_place("Marketplace");
+            path.push(self.market["Yours"].clone());
             if function == "app_card" {
                 path.push("{app}".into());
             }
@@ -406,7 +405,7 @@ impl Navigation {
         let file = source.strip_prefix(&format!("{APP}/")).unwrap_or(source);
         let sidebar = |name| vec!["Sidebar".into(), self.area(name)];
         let mut path = match file.split('/').next().unwrap_or("") {
-            "area.rs" | "rail.rs" => vec!["Sidebar".into()],
+            "area.rs" | "rings.rs" => vec!["Sidebar".into()],
             "app_menu.rs" => vec!["Menu bar".into()],
             "settings" => {
                 if let Some(section) = section {
@@ -433,26 +432,28 @@ impl Navigation {
             "computers.rs" | "computers_manage.rs" | "computers_joining.rs" | "computers_setup_code.rs" | "computers_rental.rs" | "fleet.rs" => {
                 sidebar("Settings")
             }
-            "bots" | "bot_face.rs" => sidebar("Bots"),
+            "new_menu.rs" => vec!["Sidebar".into(), self.parent_labels["New"].clone()],
+            // (New Bot opens from the sidebar's +, not from a bot's page.)
+            "bots" if file == "bots/new.rs" => vec!["Sidebar".into(), self.parent_labels["New"].clone()],
+            "bots" | "bot_face.rs" | "groups" | "group_chats" | "areas" => vec!["Sidebar".into()],
             "queue" => sidebar("Queue"),
-            "library.rs" => sidebar("Library"),
-            "marketplace.rs" | "marketplace" => sidebar("Marketplace"),
-            "insights.rs" => sidebar("Insights"),
-            "sidebar.rs" | "create_project.rs" | "remove_project.rs" => sidebar("Sessions"),
-            "groups" | "group_chats" => sidebar("Bots"),
+            "library.rs" => self.more_place("Library"),
+            "marketplace.rs" | "marketplace" => self.more_place("Marketplace"),
+            "insights.rs" => self.more_place("Insights"),
+            "sidebar.rs" | "remove_project.rs" => vec!["Sidebar".into()],
+            "create_project.rs" => vec!["Sidebar".into(), self.parent_labels["New"].clone()],
             "panel" | "terminal" | "browser_view" => vec!["Side panel".into()],
             "title_bar.rs" | "chrome.rs" => vec!["Title bar".into()],
             "first_run.rs" | "landing.rs" | "launch.rs" | "permissions" => vec!["Setup".into()],
-            "help.rs" => vec!["Sidebar".into(), "Help".into()],
+            "help.rs" => vec!["Sidebar".into(), self.parent_labels["More places"].clone(), "Help".into()],
             "session_menu.rs" => vec![
                 "Sidebar".into(),
-                self.area("Sessions"),
                 "{session}".into(),
                 "Title bar".into(),
                 self.parent_labels["Session actions"].clone(),
             ],
-            "areas.rs" if matches!(function, "bots_rows" | "group_chat_rows") => sidebar("Bots"),
-            "areas.rs" if function == "queue_rows" => sidebar("Queue"),
+            "workspace" if file == "workspace/column.rs" => vec!["Sidebar".into()],
+            "workspace" if file == "workspace/sessions_page.rs" => vec!["Sidebar".into(), "Archived".into()],
             "conversation.rs"
             | "conversation"
             | "composer"
@@ -468,8 +469,8 @@ impl Navigation {
             ("computers_manage.rs", "remove_sheet" | "remove_last_sheet" | "unlink_away_sheet") => &["{computer}", "Remove…"],
             ("computers_manage.rs", "head") => &["{computer}"],
             ("computers_setup_code.rs", _) => &["Add a Computer…"],
-            ("sidebar.rs", "project_menu") => &["Projects", "{project}", "Project actions"],
-            ("sidebar.rs", "projects_menu") => &["Projects", "More actions"],
+            ("sidebar.rs", "project_menu") => &["{project}", "Project actions"],
+            ("sidebar.rs", "all_menu") => &["Chats", "Chats actions"],
             ("bots/new.rs", _) => &["New Bot"],
             ("bots/page.rs", "empty") => &[],
             ("bots/page.rs", _) => &["{bot}"],

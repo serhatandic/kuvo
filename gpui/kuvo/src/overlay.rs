@@ -10,7 +10,7 @@
 
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, MouseButton,
-    ParentElement as _, Pixels, Position, Stateful, Style, Styled as _, Window, deferred, div, point, px,
+    ParentElement as _, Pixels, Position, RenderOnce, Stateful, Style, Styled as _, Window, deferred, div, point, px,
 };
 use kuvo_ui::ActiveTheme as _;
 
@@ -50,14 +50,29 @@ pub fn closing<T: 'static>(cx: &Context<T>, close: impl Fn(&mut T, &mut Window, 
 /// `backdrop` over the whole window, from wherever it's made. They all draw at one priority, so
 /// one made later in the window (the window's own over a page's, the Quit note over the window)
 /// draws over one made earlier, and a popover opened from one (drawn after them, at 1) over it.
-pub(crate) fn over_window(backdrop: impl IntoElement) -> AnyElement {
-    deferred(WindowSized { child: backdrop.into_any_element() }).into_any_element()
+///
+/// Tab stays in it (`kuvo_ui::tab_order`), under `id`.
+pub(crate) fn over_window(id: &'static str, backdrop: impl IntoElement) -> AnyElement {
+    OverWindow { id, backdrop: backdrop.into_any_element() }.into_any_element()
+}
+
+#[derive(IntoElement)]
+struct OverWindow {
+    id: &'static str,
+    backdrop: AnyElement,
+}
+
+impl RenderOnce for OverWindow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let keys = kuvo_ui::tab_order::layer(self.id, true, window, cx);
+        deferred(WindowSized { child: div().size_full().track_focus(&keys).child(self.backdrop).into_any_element() })
+    }
 }
 
 /// A sheet's backdrop with its card (which takes its own presses) centred, over the whole window;
 /// a press outside the card runs `dismiss`.
 pub fn sheet(id: &'static str, card: impl IntoElement, dismiss: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
-    over_window(backdrop(id, dismiss, cx).flex().items_center().justify_center().p(kuvo_ui::theme::space::S6).child(card))
+    over_window(id, backdrop(id, dismiss, cx).flex().items_center().justify_center().p(kuvo_ui::theme::space::S6).child(card))
 }
 
 /// The strip over the title bar: it moves the window (its own presses, never the backdrop's).

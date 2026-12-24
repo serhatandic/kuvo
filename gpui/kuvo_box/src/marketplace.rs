@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Result;
+use crate::line::{Said, Watch};
 use crate::areas::{Look, lenient};
 use crate::bots::Made;
 use crate::models::Offered;
@@ -30,6 +31,10 @@ pub const REMOTE_SIGN_IN: &str = "marketplace.remote-sign-in";
 
 /// Sign in on all computers in turn (`apps/:id/sign-in-all`).
 pub const SIGN_IN_ALL: &str = "marketplace.sign-in-all";
+
+/// An integration is turned off and on for one computer (`apps/:id/turn-off`, `turn-on`), and an
+/// open page follows every such change made here (`turned/events`).
+pub const TURN_OFF: &str = "marketplace.turn-off";
 
 /// A skill is written and changed in a chat, on the card agents propose on (`skill-chat`).
 pub const SKILL_CHAT: &str = "marketplace.skills.chat";
@@ -506,6 +511,45 @@ pub struct MarketItem {
     /// The sheet's words for picking computers, where something's missing (#5571).
     #[serde(default)]
     pub pick: Option<Pick>,
+    /// Where it's turned off.
+    #[serde(default)]
+    pub off: Option<Off>,
+}
+
+/// Where an integration is off, in the box's words ("Off on hetzner"), and whether that's every
+/// computer it could be on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Off {
+    pub words: String,
+    #[serde(default)]
+    pub everywhere: bool,
+}
+
+/// An integration turned off or on: its page and its row as they are then (a box that can't say
+/// leaves them out: read again).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Turned {
+    #[serde(default)]
+    pub app: Option<AppDetails>,
+    #[serde(default)]
+    pub row: Option<look::Row>,
+}
+
+/// A page hears what's turned off or on for as long as this is kept.
+pub struct FollowsTurned(#[allow(dead_code)] Watch);
+
+/// What an open page is told as something is turned off or on: how often that was, by the box (`n`),
+/// and right after it, which (`id`) and how it is then. Only `n` as it's opened: a page that knew
+/// another missed something and reads again, unless the box started since and nothing was (0).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Told {
+    pub n: u64,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub app: Option<AppDetails>,
+    #[serde(default)]
+    pub row: Option<look::Row>,
 }
 
 impl MarketItem {
@@ -541,6 +585,12 @@ pub struct MarketAction {
     pub scopes: Vec<Choice>,
     #[serde(default, rename = "defaultScope")]
     pub default_scope: Option<String>,
+    /// The computer it's for, where that has to be said.
+    #[serde(default)]
+    pub on: Option<String>,
+    /// Why it can't be done now.
+    #[serde(default)]
+    pub why: Option<String>,
 }
 
 impl MarketAction {
@@ -1167,6 +1217,24 @@ impl BoxClient {
             body["token"] = json!(token);
         }
         self.value(&Request::post(format!("{ROOT}/apps/{}/{}", segment(id), segment(action)), body))
+    }
+
+    /// What's turned off or on by this box or on it, as it happens: `hears` each time, in order.
+    pub fn follow_turned(&self, hears: impl Fn(Told) + Send + Sync + 'static) -> FollowsTurned {
+        FollowsTurned(self.line().watch("kuvo/marketplace/turned/events".into(), move |said| {
+            if let Said::Data(said) = said
+                && let Ok(told) = Told::deserialize(said)
+            {
+                hears(told);
+            }
+        }))
+    }
+
+    /// Turns an integration off or on for one computer (none: the one that answers). Its sign-in
+    /// there stays.
+    pub fn turn_marketplace_app(&self, id: &str, on: bool, computer: Option<&str>) -> Result<Turned> {
+        let body = computer.map_or_else(|| json!({}), |computer| json!({ "computer": computer }));
+        self.value(&if on { Request::post(format!("{ROOT}/apps/{}/turn-on", segment(id)), body) } else { Request::post(format!("{ROOT}/apps/{}/turn-off", segment(id)), body) })
     }
 
     /// A token pasted once, saved on each of `computers` (#5571); each computer's outcome.

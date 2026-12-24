@@ -10,21 +10,6 @@ impl Workspace {
         self.help.as_ref()
     }
 
-    pub fn help_menu(&self) -> &PopoverMenuHandle {
-        &self.help_menu
-    }
-
-    /// The rail's Help: opens its menu, or closes it.
-    pub fn toggle_help_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.help_menu.is_open() {
-            self.help_menu.close(window, cx);
-        } else {
-            let menu = crate::help::menu(self.help.as_ref(), cx.entity().downgrade(), cx);
-            self.help_menu.open(menu, window, cx);
-        }
-        cx.notify();
-    }
-
     /// Asks the box what Help shows, once it's reached; What's New comes up by itself where the
     /// box says it's due (once after an update). A box that can't say yet (or has no Help, an
     /// older one) leaves the menu its own items until it's reached again.

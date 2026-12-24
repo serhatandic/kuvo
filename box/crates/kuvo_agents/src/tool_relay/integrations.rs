@@ -270,9 +270,20 @@ impl ToolRelay {
                             .unwrap_or_else(|| error("The integration couldn't answer. Check its connection in Marketplace."))
                     }
                 }
-                None => error(
-                    "That integration isn't connected on this computer or isn't available to this conversation. Check Marketplace.",
-                ),
+                None => {
+                    let wanted = if name == CALL {
+                        args["integration"].as_str()
+                    } else {
+                        name.strip_prefix(PREFIX).and_then(|rest| rest.split_once("__")).map(|(id, _)| id)
+                    };
+                    let off = match wanted {
+                        Some(id) => self.0.host.integration_off(&directory, &format!("marketplace-{id}")).await,
+                        None => None,
+                    };
+                    error(off.as_deref().unwrap_or(
+                        "That integration isn't connected on this computer or isn't available to this conversation. Check Marketplace.",
+                    ))
+                }
             }
         };
         Some(result)

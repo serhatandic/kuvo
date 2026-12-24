@@ -175,11 +175,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .child(
-                div().flex_none().px(space::S3).pt(space::S3).pb(space::S3).flex().flex_col().gap(space::S2)
-                    .child(div().debug_selector(|| "settings-yours-title".into()).pl(space::S1).h(px(36.)).flex().items_center().text_role(TextRole::PaneTitle).text_color(c.text).child("Settings"))
-                    .child(
-                        div().mx(space::S1).child(kuvo_ui::SearchField::new("settings-search", &self.search).filled()),
-                    ),
+                div().flex_none().px(space::S4).pt(space::S2).pb(space::S3).child(kuvo_ui::SearchField::new("settings-search", &self.search).filled()),
             )
             .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
             .children(problem)
@@ -1161,7 +1157,7 @@ fn initial(name: &str) -> AnyElement {
     kuvo_ui::AvatarFrame::new(kuvo_ui::AvatarSize::Large).child(kuvo_ui::Avatar::initial(name)).into_any_element()
 }
 
-/// Windows of use, as the rail's hover card shows them: each one's name, share and meter, and
+/// Windows of use, as a ring's card shows them: each one's name, share and meter, and
 /// when it starts over.
 fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
@@ -1172,9 +1168,9 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
         .gap(space::S3)
         .children(meters.iter().enumerate().map(|(ix, meter)| {
             let selector = format!("{key}-window-{ix}");
-            // Its colour is the box's level, as the rail's rings.
-            let color = crate::rail::level_color(meter.level, cx);
-            let words = crate::rail::level_words_color(meter.level, cx);
+            // Its colour is the box's level, as the rings'.
+            let color = crate::rings::level_color(meter.level, cx);
+            let words = crate::rings::level_words_color(meter.level, cx);
             let calm = matches!(meter.level, Level::Calm | Level::Unknown);
             // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // (The box's words; an older box's time, by the same countdown rule.)

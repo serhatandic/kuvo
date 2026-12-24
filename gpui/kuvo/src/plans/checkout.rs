@@ -39,12 +39,12 @@ pub(super) fn handoff(title: &'static str, detail: impl Into<SharedString>, stat
     let transfer = div()
         .flex().justify_center().items_center().gap(space::S2)
         .child(AvatarFrame::new(space::S10).edge().selector("checkout-browser")
-            .child(Icon::new(IconName::Globe).size(IconSize::Rail).color(c.text)))
+            .child(Icon::new(IconName::Globe).size(IconSize::XLarge).color(c.text)))
         .child(line())
         .child(status)
         .child(line())
         .child(AvatarFrame::new(space::S10).edge().selector("checkout-kuvo")
-            .child(img(kuvo_mark(theme.appearance)).size(IconSize::Rail.pixels())));
+            .child(img(kuvo_mark(theme.appearance)).size(IconSize::XLarge.pixels())));
     let heading = div()
         .flex().flex_col().gap(space::S1).text_center().pb(space::S2)
         .child(div().debug_selector(move || format!("plans-paying-{title}")).text_role(TextRole::PaneTitle).child(title))

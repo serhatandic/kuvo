@@ -6,22 +6,30 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- **⌘K** (Ctrl+K on Windows and Linux) opens one search for everything, from anywhere: bots, group chats, sessions, archived ones too, Work Queue items by their words or their number, and places, also inside Settings. With nothing typed it shows what waits on you on any of your computers, and where you were last. A computer that isn’t answering is named at the bottom.
+- In Marketplace, turn a connected service off and on for one computer from its **⋯** menu. It stays signed in, and the list says it’s off and where. An agent asked to turn one off keeps it signed in too.
+- **⌘K** (Ctrl+K on Windows and Linux) opens one search for everything, from anywhere: bots, group chats, sessions, archived ones too, Work Queue items by their words or their number, and places, also inside Settings. With nothing typed it shows what waits on you on any of your computers, and where you were last. A computer that isn’t answering is named at the bottom. It replaces ⇧⌘F, which searched the sidebar.
+- Pin the bots and group chats you use most: right-click one and choose **Pin**, or drag it to the top. Up to nine stand there as big faces, the same on all your computers, and ⌘1 to ⌘9 open them (Alt+1 to Alt+9 on Windows and Linux).
+- One sidebar for everything: your bots and group chats, your sessions under them, and the Work Queue and your plans’ usage at its foot. Library, Marketplace, Insights and Help are behind **⋯** there. Drag it narrow and it shows only faces, or hide it with ⌘B: a dot on its button says when something waits for you. Tab and the arrow keys take you through it. Everything has its place there, so **Show in Sidebar** is gone from Settings.
+- Sessions your bots start no longer fill your list. One line under each project says how many there are and opens them all, and one that needs you still stands at the top.
+- In the Work Queue, labels are in the **Filter** menu, and you change them from the **⋯** menu.
+- The Bots list has no headings any more and nothing in it moves while bots work. Your bots come first, then your group chats, the newest on top. Each bot names its computer once your bots live on more than one, and a face says who it is, where it runs and what it said last when you point at it.
+- **+** in the sidebar makes everything new: a session, a bot, a group chat, or a project from a folder.
 - Settings › Permissions is one page for all your computers. Choose how new sessions start, Full Access too, and let one computer be different.
 - In Settings › Permissions you can name a command, a file or a website and say never ask, always ask or never allow. It holds in every session, in Full Access too, and the row names the agents it can’t hold for.
 - **Asked Most This Week** in Settings › Permissions shows what your agents asked you about most, on all your computers. **Stop Asking** ends it for every session, with **Undo** beside it. The counts stay on your computers.
 - **Never ask** for a command in Settings › Permissions also holds where an agent runs it from another folder or together with other commands you never want to be asked about, as in `cd site && npm test`.
 - A rule for a file or folder now holds whether an agent asks for it by its full path or by its path in the project, and with OpenCode for what it reads too.
 - Settings › Sessions has what every session goes by, on all your computers: one text of instructions for every coding agent, what new sessions start with, and what happens while you work. Your subagents are a page behind it.
+- What you choose for all your computers no longer comes undone when another computer changes something at the same moment, or when Kuvo stops halfway.
 - What you type in Settings and couldn’t be saved stays in its field, also when you leave the page and come back.
 - **Archive sessions nobody used** is one choice: never, or after 7, 14, 30 or 90 days, and sooner once their pull request is merged.
-- Archived sessions can be found again, whether you archived them or Kuvo did. The sidebar’s search finds them by name and by what was said in them, below the others and marked Archived, and **Archived** at the end of the sessions list opens them all. Writing in an archived session brings it back by itself, and archiving one offers **Undo**.
-- Ask an agent in any chat to change how the app looks, sounds and notifies: light or dark, themes, text size, what the sidebar shows, the key that sends. It's done at once where you are, with a line in the chat and **Undo**.
+- Archived sessions can be found again, whether you archived them or Kuvo did. The search finds them by name and by what was said in them, marked Archived, and **Archived** at the end of the sessions list opens them all. Writing in an archived session brings it back by itself, and archiving one offers **Undo**.
+- Ask an agent in any chat to change how the app looks, sounds and notifies: light or dark, themes, text size, the key that sends. It's done at once where you are, with a line in the chat and **Undo**.
 - Agents can change the settings of your other computers too, and tidy up there: “Delete the old downloads on Lab”. Deleting still asks you first, on a card in the chat you're in.
 - When an agent changes several things after one request, their lines stand together in the chat.
 - Whether agents use the Work Queue is now in the Work Queue’s own ⋯ menu.
 - If the file with a computer’s settings is damaged, Settings says so once, in plain words, and opens the file for you.
-- Settings › General is one short page. Light or dark, themes, text size and what the sidebar shows are there now, with your time zone, the browser’s search engine and anonymous usage. Appearance, Keyboard and Privacy are no longer pages of their own.
+- Settings › General is one short page. Light or dark, themes and text size are there now, with your time zone, the browser’s search engine and anonymous usage. Appearance, Keyboard and Privacy are no longer pages of their own.
 - Settings › Kuvo Account says in one card what you pay for, what it costs and when it renews, and what to do when a payment didn’t go through. Signing out asks first.
 - Add a Computer shows its code at once and renews it while the page is open. Type it on the other computer, compare one number and press Allow. When the computer has joined, its page opens. Adding one over SSH from Settings is gone: on a server, run the command shown beside the code.
 - A computer with a code of its own on screen can join your other computers without waiting for that code to run out.
@@ -188,7 +196,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A signed-in account with a plan has its usage circle in place from the start. It’s empty until its first reading, and the others no longer move when one arrives.
 - On Windows and Linux, Kuvo’s tray menu has **Quit Kuvo**. It closes the app and stops Kuvo on this computer until you open it again, and asks first if something would stop.
 
-- **Bring Your Bots Over** is under the **+** beside Bots, next to **New Bot**. Marketplace no longer has a page for bots, as there are no ready-made ones yet.
+- **Bring Your Bots Over…** is under the **+** at the top of the sidebar. Marketplace no longer has a page for bots, as there are no ready-made ones yet.
 - **Marketplace is one page with one field.** Paste whatever you have for a skill: a repository on GitHub, someone’s page there, a website that offers one, or a line that starts with `npx skills add`. Kuvo shows what it is and what’s inside before you add it. Where there are several, you tick the ones you want. It takes a service’s address or a command too, and words search what you have and what there is to add. A folder or a ZIP can be dropped on the page.
 - **Yours** has everything you added, and what needs you to sign in or has an update comes first. **Browse** has what you can still add.
 - When a skill’s folder is too large and its author offers a smaller ZIP, Kuvo takes the ZIP and says so.
@@ -1534,25 +1542,25 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Bots show "Waking up…" while a wake-up runs, "Hit a usage limit" or "Stopped on an error" when their last turn stopped, and that they're retrying when their model keeps failing; a conversation whose only work left is its subagent's no longer counts as working itself in Background work.
 ### Highlights
 
+#### Getting around
+
+- **One sidebar for everything**: Your bots, group chats, sessions and the Work Queue are in one list, which you can drag narrow or hide.
+- **Search everywhere**: Press ⌘K, or Ctrl+K on Windows and Linux, to find any chat, session, work item or place in Kuvo.
+- **Pin what you use most**: Up to nine bots and group chats stand at the top as big faces, the same on all your computers.
+
+#### Bots and group chats
+
+- **Calmer bot chats**: A bot writes when it has something to tell you, and the rest is one quiet line you can open.
+- **Group chats that finish the job**: The bot you ask brings others in, follows the work to the end and tells you the result.
+
 #### Your computers
 
 - **One window for all your computers**: Sessions, bots and projects from every computer show together, each row naming its computer.
 - **Updates move together**: Every computer gets ready, then all switch at once, and one that was off catches up by itself.
-- **Add a computer over SSH**: A Linux machine, an Intel Mac or a Windows PC joins from this one, even when it runs another system.
 
-#### Conversations
+#### Settings
 
-- **Messages while the agent works**: What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice.
-- **Pictures at their own shape**: Pictures shown in a conversation are drawn as large as it allows, with nothing around them.
-
-#### Work Queue
-
-- **Items like an issue tracker's**: Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments.
-
-#### Settings and agents
-
-- **One Settings sidebar**: Your topics first, then each of your computers by name, with instructions and defaults for every coding agent.
-- **Quieter marks**: A small blue dot for something new and an amber one for what waits on you, cleared as soon as you open it.
+- **Permissions in one place**: Say once what agents may do, must ask about or may never do, for every session on all your computers.
 
 ### All Changes
 
@@ -2210,6 +2218,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot can run sessions or ask another computer to start one using the destination’s models and project settings. Box-owned notifications report what is waiting for you.
 - Agents on Claude Code now read everything Kuvo tells them at the start. It had grown too long, so the end was cut off: never to ask for a password in the chat, and how to use the Vault.
 - Turning off **Share anonymous usage** now deletes what was waiting to be sent. Before, the last few minutes were still sent first. Only the fact that you turned it off is sent.
+- Kuvo Light is calmer: a soft off-white with a breath of warmth instead of white and blue-grey, a sidebar that sits closer to the page, a lighter selected row, and a clear amber for what waits on you.
+- In a narrow window the title at the top stays readable: what stands beside it, like “Group Chat”, a project’s name or some of a group chat’s faces, makes room before the title is cut. On Windows a group chat’s title could disappear altogether.
+- On a Work Queue item’s page, a note shows who wrote it: a bot’s face or a session’s agent logo stands before the name, and the sessions working on the item have theirs too. An item for a bot on another of your computers shows that bot’s face instead of a letter.
 
 ## 0.7.2
 

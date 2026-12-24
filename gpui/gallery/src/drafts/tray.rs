@@ -114,7 +114,7 @@ enum State {
 fn mark(state: State, windows: bool, cx: &App) -> Div {
     let theme = cx.theme();
     let c = &theme.colors;
-    let edge = if windows { IconSize::Medium } else { IconSize::Rail }.pixels();
+    let edge = if windows { IconSize::Medium } else { IconSize::XLarge }.pixels();
     let mut badge = div().absolute().right_0().flex();
     let dot = match state {
         State::Idle => None,

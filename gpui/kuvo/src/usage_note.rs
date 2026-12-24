@@ -146,7 +146,7 @@ impl OpenedArea {
 }
 
 /// The area shown by the first usable workspace frame: the Sessions landing view is `home`,
-/// an open conversation is `sessions`, and the other rail areas are named where the list has
+/// an open conversation is `sessions`, and the other areas are named where the list has
 /// words for them.
 pub(crate) fn opened_area(area: crate::area::Area, landing: bool, library: bool, marketplace: bool) -> OpenedArea {
     use crate::area::Area;

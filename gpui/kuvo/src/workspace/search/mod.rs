@@ -38,6 +38,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", Previous, field),
         KeyBinding::new("enter", Open, field),
         KeyBinding::new("escape", Close, field),
+        // (From a button Tab reached: Return is the button's.)
+        KeyBinding::new("down", Next, Some(CONTEXT)),
+        KeyBinding::new("up", Previous, Some(CONTEXT)),
+        KeyBinding::new("escape", Close, Some(CONTEXT)),
     ]);
 }
 
@@ -62,6 +66,8 @@ impl<T> Asked<T> {
 
 pub(super) struct Search {
     field: Entity<TextField>,
+    /// All of it: its field, and what Tab reaches in it.
+    focus: FocusHandle,
     before: Option<FocusHandle>,
     query: String,
     results: Results,
@@ -130,6 +136,7 @@ impl Workspace {
         window.focus(&field.focus_handle(cx), cx);
         self.quick_search = Some(Search {
             field: field.clone(),
+            focus: cx.focus_handle(),
             before,
             query: String::new(),
             results: Results::default(),
@@ -167,7 +174,7 @@ impl Workspace {
     /// and where the keyboard went elsewhere (another shortcut's place, a sheet): it stays there.
     pub(super) fn dismiss_hidden_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(search) = &self.quick_search else { return };
-        if window.focused(cx).is_some_and(|focused| focused != search.field.focus_handle(cx)) {
+        if window.focused(cx).is_some_and(|focused| focused != search.field.focus_handle(cx) && !search.focus.contains(&focused, window)) {
             self.quick_search = None;
             return;
         }
@@ -184,7 +191,9 @@ impl Workspace {
     fn close_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // (What it asked for and what it follows go with it.)
         if let Some(search) = self.quick_search.take() {
-            window.focus(search.before.as_ref().unwrap_or(&self.focus), cx);
+            // (What it was opened from can be gone, as the sidebar was folded meanwhile.)
+            let before = search.before.filter(|before| before.is_rendered(window));
+            window.focus(&before.unwrap_or_else(|| self.main_focus(cx)), cx);
             cx.notify();
         }
     }
@@ -536,7 +545,6 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let beside_bots = self.area == Area::Bots && self.compact_sidebar_visible(window.viewport_size().width, cx);
         self.close_quick_search(window, cx);
         match opens {
             Opens::InBots(key) => match (group_chats::reference(&key), key.strip_prefix("group:")) {
@@ -552,10 +560,7 @@ impl Workspace {
                     }
                 }
             },
-            Opens::Session(id) => {
-                self.session_with_bot_strip = beside_bots;
-                self.open_session_now(&id, window, cx);
-            }
+            Opens::Session(id) => self.open_session_now(&id, window, cx),
             Opens::Item(id) => self.open_queue_reference(&id, window, cx),
             Opens::Area(area) => self.show_area(area, window, cx),
             Opens::Setting(place) => self.show_setting(&place, window, cx),

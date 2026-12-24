@@ -875,13 +875,13 @@ impl BotsView {
     /// Fields for a note's words, with what was written of it before a restart.
     fn begin(key: &FileKey, words: NoteWords, revision: String, cx: &mut Context<Self>) -> MemoryDraft {
         let field = cx.new(|cx| {
-            let mut field = TextField::new(cx).in_frame().tab_stop().multi_line(4, 24).markdown_source().submits_on_enter(false);
+            let mut field = TextField::new(cx).in_frame().multi_line(4, 24).markdown_source().submits_on_enter(false);
             field.set_text_at_start(words.text, cx);
             field
         });
         let summary = words.summary.map(|text| {
             cx.new(|cx| {
-                let mut field = TextField::new(cx).in_frame().tab_stop().multi_line(1, 3);
+                let mut field = TextField::new(cx).in_frame().multi_line(1, 3);
                 field.set_text_at_start(text, cx);
                 field
             })

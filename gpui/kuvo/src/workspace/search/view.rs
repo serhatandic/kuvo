@@ -89,7 +89,8 @@ impl Workspace {
         }
         let close = crate::overlay::closing(cx, |this: &mut Self, window, cx| this.close_quick_search(window, cx));
         Some(crate::overlay::over_window(
-            crate::overlay::backdrop("search-overlay", close, cx).flex().justify_center().items_start().pt(TOP).child(picker),
+            "search",
+            crate::overlay::backdrop("search-overlay", close, cx).flex().justify_center().items_start().pt(TOP).child(div().track_focus(&search.focus).child(picker)),
         ))
     }
 

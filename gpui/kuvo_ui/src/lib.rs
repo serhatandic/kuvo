@@ -48,6 +48,7 @@ pub mod small;
 pub mod state;
 pub mod stepper;
 pub mod summary;
+pub mod tab_order;
 pub mod tabs;
 pub mod text_field;
 pub mod theme;

@@ -3588,6 +3588,12 @@ impl Render for Composer {
         div()
             .id("composer")
             .key_context(context.as_str())
+            // (Tab in the message being written is its own; Shift-Tab goes out of it, and Tab on from its buttons.)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" && !event.keystroke.modifiers.modified() && this.field.focus_handle(cx).is_focused(window) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &SendQueued, _, cx| {
                 // (Where ⌘Return is how you send, it sends as Return would.)
                 if crate::yours::now(cx).general.send_with == crate::yours::SendWith::CommandReturn { this.send(cx) } else { this.send_as(SendAs::Queue, cx) }

@@ -526,11 +526,12 @@ impl Act {
     }
 }
 
-/// The exact OAuth operations the immediate peer lane admits.
+/// The exact operations on an integration the immediate peer lane admits: its sign-in, and turning
+/// it off and on for that computer.
 pub fn marketplace_sign_in_item(item: &str) -> bool {
     item.strip_prefix("app-connection/").and_then(|s| s.split_once('/'))
         .is_some_and(|(action, id)| {
-            matches!(action, "remote-start" | "remote-finish" | "remote-status" | "remote-cancel" | "remote-connection" | "remote-sign-out")
+            matches!(action, "remote-start" | "remote-finish" | "remote-status" | "remote-cancel" | "remote-connection" | "remote-sign-out" | "remote-turn-off" | "remote-turn-on")
             && !id.is_empty() && id.len() <= 100
             && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         })

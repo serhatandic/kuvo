@@ -126,6 +126,45 @@ fn the_arrows_and_command_numbers_pick_from_the_list_shown_and_escape_closes(cx:
     assert_eq!(picked(&stand_in).len(), 2, "closing picks nothing");
 }
 
+/// By the keyboard alone: Tab reaches the star of the row highlighted, and Return stars it rather
+/// than picking the row.
+#[gpui::test]
+fn return_on_a_star_stars_it_and_picks_nothing(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, cx) = conversation(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_keystrokes("cmd-shift-m");
+    cx.simulate_input("gpt-6");
+    cx.run_until_parked();
+    for _ in 0..30 {
+        cx.simulate_keystrokes("tab enter");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+        cx.run_until_parked();
+        assert!(picked(&stand_in).is_empty());
+        if !stand_in.starred().is_empty() {
+            return;
+        }
+    }
+    panic!("Tab never reached a star");
+}
+
+/// A star clicked leaves the keyboard in the search: the arrows and Return go on to pick a model.
+#[gpui::test]
+fn return_after_clicking_a_star_picks_the_row_highlighted(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, cx) = conversation(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    click(cx, "model-chip");
+    click(cx, "model-star-anthropic/claude-opus-5-5");
+    let starred = vec![("anthropic".to_owned(), "claude-opus-5-5".to_owned())];
+    assert_eq!(stand_in.starred(), starred);
+    cx.simulate_keystrokes("down enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert_eq!(picked(&stand_in), vec![json!({ "providerID": "anthropic", "id": "claude-sonnet-5-5" })]);
+    assert_eq!(stand_in.starred(), starred, "Return isn't the star's");
+}
+
 #[gpui::test]
 fn a_star_is_kept_by_the_box_and_starred_models_show_together(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1224,6 +1263,8 @@ fn asking_for_the_models_again_takes_no_room_and_nothing_new_goes_away_by_itself
     let (_, cx) = on_claude(cx, stand_in.clone());
     // (Once it has come up into its place.)
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     let (list, picker) = (bounds(cx, "model-list").unwrap(), bounds(cx, "model-picker").unwrap());
     assert!(shown(cx, "model-look-refresh") && !shown(cx, "model-look") && !shown(cx, "model-look-refresh-note"));

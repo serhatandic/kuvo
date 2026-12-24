@@ -567,6 +567,16 @@ impl Status {
 /// inherits another beta's changes, even when both have the same series notes.
 pub fn changes(release: &str) -> &'static [(&'static str, &'static str)] {
     match release {
+        "0.8.0-beta.103" => &[
+            (
+                "One sidebar for everything",
+                "Your bots, group chats and sessions are all in it.",
+            ),
+            (
+                "Search everywhere",
+                "Press ⌘K, or Ctrl+K, to find any chat or work item.",
+            ),
+        ],
         "0.8.0-beta.102" => &[
             (
                 "Calmer chats",

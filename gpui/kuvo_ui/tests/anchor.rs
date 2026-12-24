@@ -16,10 +16,10 @@ fn menu(cx: &mut gpui::App) -> Entity<Menu> {
 }
 
 /// A window of 800 × 600 with triggers where the app has them: a toolbar's buttons at the top, one
-/// at the end of the bar, a composer's control at the foot, a rail item at the left, and an area
+/// at the end of the bar, a composer's control at the foot, a face at the left, and an area
 /// to right-click.
 struct Host {
-    rail_open: bool,
+    face_open: bool,
     /// How far the first button has moved right from where it starts.
     moved: f32,
 }
@@ -45,10 +45,10 @@ impl Render for Host {
                     .absolute()
                     .left(px(10.))
                     .top(px(200.))
-                    .debug_selector(|| "rail-item".into())
+                    .debug_selector(|| "face".into())
                     .w(px(32.))
                     .h(px(32.))
-                    .when(self.rail_open, |d| d.child(Popover::new("rail-card", Placement::beside(), card))),
+                    .when(self.face_open, |d| d.child(Popover::new("face-card", Placement::beside(), card))),
             )
     }
 }
@@ -58,7 +58,7 @@ fn host(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
         Theme::init(Appearance::Light, cx);
         kuvo_ui::bind_keys(cx);
     });
-    let (host, cx) = cx.add_window_view(|_, _| Host { rail_open: false, moved: 0. });
+    let (host, cx) = cx.add_window_view(|_, _| Host { face_open: false, moved: 0. });
     cx.simulate_resize(size(px(800.), px(600.)));
     cx.run_until_parked();
     (host, cx)
@@ -132,14 +132,14 @@ fn near_the_foot_a_menu_below_flips_up(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_rail_items_card_opens_to_its_right_top_aligned(cx: &mut TestAppContext) {
+fn a_card_beside_a_face_opens_to_its_right_top_aligned(cx: &mut TestAppContext) {
     let (host, cx) = host(cx);
     host.update(cx, |host, cx| {
-        host.rail_open = true;
+        host.face_open = true;
         cx.notify();
     });
     settle(cx);
-    let (item, card) = (bounds(cx, "rail-item"), bounds(cx, "card"));
+    let (item, card) = (bounds(cx, "face"), bounds(cx, "card"));
     assert_eq!(card.left(), item.right() + GAP, "to its right: {card:?} from {item:?}");
     assert_eq!(card.top(), item.top(), "top-aligned");
 }

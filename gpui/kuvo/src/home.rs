@@ -561,7 +561,7 @@ impl Home {
                 Some(Destination::Item(item)) => workspace.open_queue_reference(item, window, cx),
                 Some(Destination::Usage { row, computer, account }) => {
                     workspace.close_notifications(cx);
-                    let fallback = crate::rail::Accounts { computer: self.slot(computer), account: account.to_owned() };
+                    let fallback = crate::rings::Accounts { computer: self.slot(computer), account: account.to_owned() };
                     workspace.rings().clone().update(cx, |rings, cx| rings.open_usage(row, fallback, cx));
                 }
                 Some(Destination::Import) => {

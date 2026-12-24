@@ -208,7 +208,8 @@ fn open(cx: &mut TestAppContext, host: impl Transport + 'static, appearance: App
         w.read_at_once(cx);
     });
     cx.run_until_parked();
-    click(cx, "rail-bots");
+    workspace.update_in(cx, |w, window, cx| w.show_area(crate::area::Area::Bots, window, cx));
+    cx.run_until_parked();
     (workspace, cx)
 }
 fn click(cx: &mut VisualTestContext, id: &'static str) {
@@ -222,7 +223,8 @@ fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) 
     let host = Host::new();
     let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
     assert!(cx.debug_bounds("new-group").is_none());
-    click(cx, "new-group-chat");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Group Chat");
     assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).0.unwrap().to_string()), "Create Group Chat");
     click(cx, "group-chat-leader-0");
     click(cx, "group-chat-create");
@@ -237,7 +239,8 @@ fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("enter");
     assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
     cx.simulate_input("What works offline?");
-    click(cx, "new-group-chat");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Group Chat");
     click(cx, "group-group_chat_search");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -526,7 +529,8 @@ fn old_computer_keeps_existing_group_chats_without_offering_creation(cx: &mut Te
     assert!(cx.debug_bounds("new-group").is_none());
     click(cx, "group-grp_launch");
     assert!(cx.debug_bounds("group-chat").is_some());
-    assert!(cx.debug_bounds("new-group-chat").is_none());
+    click(cx, "new-menu");
+    assert!(cx.debug_bounds("menu-item-New Bot").is_some() && cx.debug_bounds("menu-item-New Group Chat").is_none());
     assert!(host.seen_at("GET", "kuvo/group_chats").is_empty());
 }
 
@@ -535,8 +539,7 @@ fn the_sidebar_says_nothing_of_computers_asleep_offline_or_outdated(cx: &mut Tes
     let host = Host::new();
     let first = |host: &Host, cx: &mut TestAppContext| {
         let (_, cx) = open(cx, host.clone(), Appearance::Light);
-        let (header, chat) = (cx.debug_bounds("header-groups").unwrap(), cx.debug_bounds("group-group_chat_search").unwrap());
-        (header, chat, cx.debug_bounds("group-grp_launch").unwrap())
+        (cx.debug_bounds("group-group_chat_search").unwrap(), cx.debug_bounds("group-grp_launch").unwrap())
     };
     let alone = first(&host, cx);
     {
@@ -555,11 +558,41 @@ fn the_sidebar_says_nothing_of_computers_asleep_offline_or_outdated(cx: &mut Tes
         chat["freshness"] = "stale".into();
         chat["notice"] = "Asleep on Sandbox".into();
     }
-    assert_eq!(first(&host, cx), alone, "the chats come right under their heading");
+    assert_eq!(first(&host, cx), alone, "the chats stay where they were");
+}
+
+/// Both kinds in one order, the one made last on top. A chat whose computer doesn't say when it was
+/// made comes after them, by name.
+#[gpui::test]
+fn the_group_chat_made_last_is_on_top_whichever_kind_it_is(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let day = 86_400_000.;
+    {
+        // (The older ones: Design review 3 days ago, Launch crew 9, Weekly planning 30.)
+        let mut state = host.state.lock().unwrap();
+        let rows = state.directory["list"]["groupChats"].as_array_mut().unwrap();
+        let row = rows.pop().unwrap();
+        for (id, name, made) in [("old_b", "beta", None), ("old_a", "Alpha", None), ("b", "At once", Some(5.)), ("a", "Zebra", Some(5.)), ("new", "Yesterday", Some(1.))] {
+            let mut row = row.clone();
+            row["groupChat"]["id"] = format!("group_chat_{id}").into();
+            row["name"] = name.into();
+            // (What was said last moves nothing: here it's the other way round.)
+            row["activityAt"] = json!((NOW - 100. * day + made.unwrap_or_default() * day) as u64);
+            if let Some(made) = made {
+                row["createdAt"] = json!((NOW - made * day) as u64);
+            }
+            rows.push(row);
+        }
+    }
+    let (workspace, cx) = open(cx, host, Appearance::Light);
+    let keys = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).listed_keys(cx));
+    let names: Vec<_> = keys.iter().filter(|key| key.starts_with("group")).map(|key| ["new", "grp_design", "chat_a", "chat_b", "grp_launch", "grp_planning", "old_a", "old_b"].into_iter().find(|id| key.contains(id)).unwrap_or(key)).collect();
+    assert_eq!(names, ["new", "grp_design", "chat_a", "chat_b", "grp_launch", "grp_planning", "old_a", "old_b"]);
+    assert!(keys[..keys.len() - 8].iter().all(|key| !key.starts_with("group")), "after the bots");
 }
 
 #[gpui::test]
-fn with_no_group_chats_the_heading_stays_only_for_its_add_button(cx: &mut TestAppContext) {
+fn a_group_chat_is_offered_only_where_one_can_be_kept(cx: &mut TestAppContext) {
     for offers in [true, false] {
         let host = Host::new();
         {
@@ -571,8 +604,8 @@ fn with_no_group_chats_the_heading_stays_only_for_its_add_button(cx: &mut TestAp
             host.base.set_lacks(&["group_chats"]);
         }
         let (_, cx) = open(cx, host, Appearance::Light);
-        assert_eq!(cx.debug_bounds("header-groups").is_some(), offers);
-        assert_eq!(cx.debug_bounds("new-group-chat").is_some(), offers);
+        click(cx, "new-menu");
+        assert_eq!(cx.debug_bounds("menu-item-New Group Chat").is_some(), offers);
     }
 }
 
@@ -586,7 +619,8 @@ fn stale_snapshot_keeps_the_last_messages_and_draft_without_claiming_a_live_floo
     cx.run_until_parked();
     assert!(cx.debug_bounds("group-chat-message-2").is_some());
     cx.simulate_input("What about tags?");
-    click(cx, "new-group-chat");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Group Chat");
     {
         let mut state = host.state.lock().unwrap();
         let detail = &mut state.detail;
@@ -603,7 +637,8 @@ fn stale_snapshot_keeps_the_last_messages_and_draft_without_claiming_a_live_floo
     click(cx, "composer-stop");
     assert_eq!(host.writes("kuvo/group_chats/group_chat_search/send").len(), 1);
     assert!(host.writes("kuvo/group_chats/group_chat_search/stop").is_empty());
-    click(cx, "new-group-chat");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Group Chat");
     {
         let mut state = host.state.lock().unwrap();
         state.detail = fixture();
@@ -628,7 +663,8 @@ fn an_older_candidate_is_visible_but_cannot_lead(cx: &mut TestAppContext) {
         candidates["candidates"][0]["canLead"] = false.into();
     }
     let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
-    click(cx, "new-group-chat");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Group Chat");
     assert!(cx.debug_bounds("computer-0").is_some());
     click(cx, "group-chat-leader-0");
     click(cx, "group-chat-create");
@@ -648,6 +684,35 @@ fn a_session_speaks_with_its_provider_badge(cx: &mut TestAppContext) {
     assert_eq!(status.left(), message.left());
     assert!(cx.debug_bounds("working-after").is_some(), "its own line: what it did, and how long it has been thinking");
     assert!(status.top() >= cx.debug_bounds("group-chat-message-3").unwrap().bottom());
+}
+
+/// A chat's row shows its bots, wherever they come among its members; the title bar everyone, with
+/// a session's logo as large as a face and clear of what's beside it.
+#[gpui::test]
+fn a_row_shows_its_bots_and_the_title_bar_everyone(cx: &mut TestAppContext) {
+    let host = StandIn::at(Replies::Never, NOW);
+    let session = |id: &str| json!({ "session": id });
+    host.list_group_chats(&[("late", "Late", json!({ "otherMembers": [session("ses_a"), session("ses_b"), session("ses_c"), { "bot": "bot_docs" }] }))]);
+    host.group_chat_has(&[("bot_docs", "Docs"), ("bot_inbox", "Inbox")], &[]);
+    let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    let mut at = |id: &str| cx.debug_bounds(Box::leak(id.to_owned().into_boxed_str()));
+    let (first, second) = (at("group-late-face-bot_mira").unwrap(), at("group-late-face-bot_docs").expect("the bot after its sessions"));
+    assert!(first.left() < second.left() && second.left() < first.right());
+    assert!(at("group-late-face-ses_a").is_none());
+    click(cx, "group-group_chat_search");
+    let mut at = |id: &str| cx.debug_bounds(Box::leak(format!("group-members-{id}").into_boxed_str()));
+    let (mira, docs) = (at("face-bot_mira").unwrap(), at("face-bot_docs").unwrap());
+    assert!(docs.left() < mira.right(), "bots overlap");
+
+    let host = StandIn::at(Replies::Never, NOW);
+    host.group_chat_has(&[], &[("Neon", Some("codex")), ("Argon", None), ("Xenon", Some("grok-cli"))]);
+    let (_workspace, cx) = open(cx, host, Appearance::Light);
+    click(cx, "group-group_chat_search");
+    let mut at = |id: &str| cx.debug_bounds(Box::leak(format!("group-members-{id}").into_boxed_str()));
+    let (mira, neon, more) = (at("face-bot_mira").unwrap(), at("face-ses_neon").unwrap(), at("more-2").expect("its other sessions are counted"));
+    assert_eq!(neon.size, mira.size);
+    assert!(mira.right() < neon.left() && neon.right() < more.left(), "{mira:?} {neon:?} {more:?}");
+    assert_eq!(at("faces").unwrap().right(), more.right());
 }
 
 /// Its time counts from when its line came, however often the group chat is drawn since.
@@ -694,23 +759,18 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
         state.directory["list"]["groupChats"][0] = d["summary"].clone();
     }
     let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
-    let create = cx.debug_bounds("new-group-chat").expect("group chats header");
     let legacy = cx.debug_bounds("group-grp_launch").expect("existing group chat");
     let group_chat = cx.debug_bounds("group-group_chat_search").expect("leader chat");
     assert_eq!(group_chat.origin.x, legacy.origin.x);
     assert_eq!(group_chat.size.height, legacy.size.height);
-    let first = cx.debug_bounds("group-group_chat_search-face-bot_mira").unwrap();
-    let second = cx.debug_bounds("group-group_chat_search-face-ses_neon").unwrap();
-    assert!(first.origin.x < second.origin.x && second.origin.x < first.right());
-    assert_eq!(cx.debug_bounds("group-stack-ses_neon-codex").expect("session provider in sidebar").size, first.size);
+    assert!(cx.debug_bounds("group-group_chat_search-face-bot_mira").is_some());
+    assert!(cx.debug_bounds("group-group_chat_search-face-ses_neon").is_none(), "its row shows its bots only");
     assert_eq!(
         cx.debug_bounds("group-group_chat_search-faces").unwrap().size,
         cx.debug_bounds("group-grp_launch-faces").unwrap().size
     );
-    assert!(
-        group_chat.origin.y > create.origin.y && legacy.origin.y > group_chat.origin.y,
-        "{create:?} {group_chat:?} {legacy:?}"
-    );
+    // (Its computer doesn't say when it was made: after those that do.)
+    assert!(group_chat.origin.y > legacy.origin.y, "{group_chat:?} {legacy:?}");
     click(cx, "group-grp_launch");
     assert!(cx.debug_bounds("group-chat").is_some());
     click(cx, "group-group_chat_search");

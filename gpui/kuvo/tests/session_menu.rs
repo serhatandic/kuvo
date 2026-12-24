@@ -29,7 +29,8 @@ fn open_with_client(cx: &mut TestAppContext, client: BoxClient) -> (Entity<Works
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
-    cx.simulate_resize(size(px(1200.), px(800.)));
+    // (Tall enough for the bots and every session under them.)
+    cx.simulate_resize(size(px(1200.), px(1500.)));
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
@@ -148,7 +149,7 @@ fn row_hover_buttons_only_appear_under_pointer_and_pin_archive_work(cx: &mut Tes
 }
 
 #[gpui::test]
-fn the_archived_list_its_search_and_engine_archived_sessions_follow_the_boxs_actions(cx: &mut TestAppContext) {
+fn the_archived_page_the_search_and_engine_archived_sessions_follow_the_boxs_actions(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let client = workspace.read_with(cx, |workspace, _| workspace.client().clone());
@@ -158,29 +159,23 @@ fn the_archived_list_its_search_and_engine_archived_sessions_follow_the_boxs_act
     cx.run_until_parked();
 
     // The search finds archived sessions by name and by what was said in them.
-    click(cx, "sidebar-search");
+    click(cx, "open-search");
     cx.simulate_input("risotto");
     cx.run_until_parked();
-    assert!(bounds(cx, "found-ses_recipes").is_some() && bounds(cx, "found-archived-ses_recipes").is_some());
-    click(cx, "sidebar-search-clear");
-    click(cx, "sidebar-search");
+    assert!(bounds(cx, "search-said/ses_recipes").is_some());
+    cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("Dark mode");
     cx.run_until_parked();
-    assert!(bounds(cx, "session-found-ses_dark").is_some());
-    click(cx, "sidebar-search-clear");
+    assert!(bounds(cx, "search-sessions/ses_dark").is_some());
+    cx.simulate_keystrokes("escape");
 
-    // The list's last line opens them, with a search of their own.
-    workspace.update_in(cx, |workspace, window, cx| workspace.open_archived(false, window, cx));
-    cx.run_until_parked();
-    assert!(bounds(cx, "showing-archived").is_some());
-    assert_eq!(
-        workspace.read_with(cx, |workspace, cx| workspace.search().read(cx).placeholder_text().to_owned()),
-        "Search archived"
-    );
+    // The column's last line opens a page of them.
+    click(cx, "open-archived");
+    assert!(bounds(cx, "sessions-page").is_some());
     assert!(bounds(cx, "archived-project-Website").is_some());
     assert!(bounds(cx, "session-archived-project-ses_dark").is_some());
     assert!(bounds(cx, "session-archived-chat-ses_recipes").is_some());
-    assert!(bounds(cx, "session-project-ses_signup").is_none(), "active sessions hidden when Archived is on");
+    assert!(bounds(cx, "session-archived-project-ses_signup").is_none(), "only archived ones on it");
 
     // Hovering an archived row shows Unarchive and Delete… buttons driven by the box's actions.
     let archived_dark = bounds(cx, "session-archived-project-ses_dark").expect("archived ses_dark");
@@ -189,18 +184,6 @@ fn the_archived_list_its_search_and_engine_archived_sessions_follow_the_boxs_act
     assert!(bounds(cx, "unarchive-session-archived-project:ses_dark").is_some());
     assert!(bounds(cx, "delete-session-archived-project:ses_dark").is_some());
     assert!(bounds(cx, "pin-session-archived-project:ses_dark").is_none());
-
-    // Archived search includes archived named/conversation hits and excludes active sessions (MUST 1).
-    click(cx, "sidebar-search");
-    cx.simulate_input("risotto");
-    cx.run_until_parked();
-    assert!(bounds(cx, "found-ses_recipes").is_some(), "archived conversation hit shows when Archived is on");
-    click(cx, "sidebar-search-clear");
-    click(cx, "sidebar-search");
-    cx.simulate_input("Sign-up");
-    cx.run_until_parked();
-    assert!(bounds(cx, "session-found-ses_signup").is_none(), "active session hidden by Archived search filter");
-    click(cx, "sidebar-search-clear");
 
     // Engine-archived session omits Unarchive on hover (only Delete… from box actions), while direct unarchive 409 shows banner.
     let actions = client.session_actions("ses_recipes").unwrap();
@@ -218,9 +201,9 @@ fn the_archived_list_its_search_and_engine_archived_sessions_follow_the_boxs_act
     click(cx, "dismiss-session-error");
     assert!(bounds(cx, "session-action-error").is_none());
 
-    // Back shows the sessions again.
-    click(cx, "showing-archived-back");
-    assert!(bounds(cx, "showing-archived").is_none());
+    // Back leaves the page.
+    click(cx, "back");
+    assert!(bounds(cx, "sessions-page").is_none());
     assert!(bounds(cx, "session-project-ses_signup").is_some());
 }
 
@@ -569,14 +552,14 @@ fn keyboard_shortcuts_respect_textfield_walked_rows_and_popover_cleanup(cx: &mut
     assert!(bounds(cx, "confirm-delete-popover").is_none());
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/archive").is_empty());
 
-    // Focus the sidebar search field: ⌘R and ⇧⌘⌫ are ignored there too.
-    click(cx, "sidebar-search");
+    // In the search: ⌘R and ⇧⌘⌫ are ignored there too.
+    click(cx, "open-search");
     cx.simulate_input("test");
     cx.simulate_keystrokes("cmd-r cmd-shift-backspace");
     cx.run_until_parked();
     assert!(bounds(cx, "rename-popover").is_none());
     assert!(bounds(cx, "confirm-delete-popover").is_none());
-    click(cx, "sidebar-search-clear");
+    cx.simulate_keystrokes("escape");
 
     // Walk to ses_recipes while ses_dark is open in the background, then archive it via ⌘⌫:
     // archive_session clears walked & hovered_row, and while sidebar list focus stays with nothing walked,
@@ -584,7 +567,7 @@ fn keyboard_shortcuts_respect_textfield_walked_rows_and_popover_cleanup(cx: &mut
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_read_at_once("ses_dark", window, cx);
         workspace.set_hovered_row(Some("session-chat:ses_recipes".into()), cx);
-        workspace.focus_search(window, cx);
+        window.focus(workspace.list_focus(), cx);
     });
     cx.run_until_parked();
     // Walk: 1(needs:limits), 2(needs:cms), 3(proj:website), 4..7(website sessions), 8(proj:api),
@@ -623,7 +606,7 @@ fn keyboard_shortcuts_respect_textfield_walked_rows_and_popover_cleanup(cx: &mut
     let website_dir = format!("{}/Projects/website", kuvo::stand_in::HOME);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_read_at_once("ses_signup", window, cx);
-        workspace.focus_search(window, cx);
+        window.focus(workspace.list_focus(), cx);
     });
     cx.run_until_parked();
     // (Needs You's two, the project, ses_signup at work and ses_cms waiting on you, then ses_dark.)
@@ -692,18 +675,17 @@ fn active_popover_clears_when_anchor_leaves(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    // 4. search_changed clears Row popover whose row left the filtered lines.
+    // 4. Hiding the column clears the popover of a row in it.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.start_rename("ses_dark", PopoverAnchor::Row("session-project:ses_dark".into()), window, cx);
     });
     cx.run_until_parked();
     assert!(bounds(cx, "rename-popover").is_some());
-    workspace.update_in(cx, |workspace, _, cx| {
-        workspace.search().clone().update(cx, |field, cx| field.set_text("Sign-up", cx));
-    });
+    workspace.update_in(cx, |workspace, window, cx| workspace.toggle_sidebar(window, cx));
     cx.run_until_parked();
     assert!(workspace.read_with(cx, |w, _| w.session_menu().active_popover.is_none()));
-    click(cx, "sidebar-search-clear");
+    workspace.update_in(cx, |workspace, window, cx| workspace.toggle_sidebar(window, cx));
+    cx.run_until_parked();
 
     // 5. toggle_all clears Row popover when collapsing "Show more" hides its row.
     // Create enough extra sessions in Website so there are > SHOWN sessions.
@@ -749,7 +731,8 @@ fn create_project_takes_a_name_and_several_folders_on_this_computer(cx: &mut Tes
     let (workspace, cx) = open(cx, stand_in.clone());
     assert!(bounds(cx, "project-Garden").is_none());
 
-    click(cx, "add-project");
+    click(cx, "new-menu");
+    click(cx, "menu-item-Open a Folder…");
     assert!(bounds(cx, "create-project").is_some(), "its sheet opens");
     let sheet = workspace.read_with(cx, |workspace, _| workspace.create_project().cloned()).expect("the sheet");
     assert!(!sheet.read_with(cx, |sheet, cx| sheet.ready(cx)), "nothing to create yet");
@@ -782,7 +765,8 @@ fn create_project_on_another_computer_lists_its_folders_and_makes_it_there(cx: &
     stand_in.share_setup_lists();
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "add-project");
+    click(cx, "new-menu");
+    click(cx, "menu-item-Open a Folder…");
     click(cx, "create-project-computer");
     click(cx, "menu-item-devbox");
     let sheet = workspace.read_with(cx, |workspace, _| workspace.create_project().cloned()).expect("the sheet");
@@ -821,7 +805,8 @@ fn create_project_makes_a_new_folder_on_the_computer_picked_and_adds_it(cx: &mut
     stand_in.share_setup_lists();
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "add-project");
+    click(cx, "new-menu");
+    click(cx, "menu-item-Open a Folder…");
     click(cx, "create-project-computer");
     click(cx, "menu-item-devbox");
     click(cx, "create-project-add");
@@ -1093,7 +1078,7 @@ fn peer_session_delete_must_not_appear_under_another_title(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn peer_session_hover_archive_then_delete_from_archived_search(cx: &mut TestAppContext) {
+fn peer_session_hover_archive_then_delete_from_the_archived_page(cx: &mut TestAppContext) {
     let here = StandIn::at(Replies::Never, NOW);
     here.share_setup_lists();
     let (workspace, cx) = open(cx, here);
@@ -1104,15 +1089,11 @@ fn peer_session_hover_archive_then_delete_from_archived_search(cx: &mut TestAppC
     cx.run_until_parked();
     click(cx, "archive-session-project:ses_invoices");
     assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").unwrap().is_archived()));
-    workspace.update_in(cx, |w, window, cx| w.open_archived(false, window, cx));
-    cx.run_until_parked();
-    click(cx, "sidebar-search");
-    cx.simulate_input("invoices");
-    cx.run_until_parked();
-    let archived = bounds(cx, "session-found-ses_invoices").unwrap();
+    click(cx, "open-archived");
+    let archived = bounds(cx, "session-archived-project-ses_invoices").unwrap();
     cx.simulate_mouse_move(archived.center(), None, Modifiers::default());
     cx.run_until_parked();
-    click(cx, "delete-session-found:ses_invoices");
+    click(cx, "delete-session-archived-project:ses_invoices");
     assert!(workspace.read_with(cx, |w, _| w.listing().facts("ses_invoices").is_some()));
     click(cx, "delete-go");
     workspace.read_with(cx, |w, _| {

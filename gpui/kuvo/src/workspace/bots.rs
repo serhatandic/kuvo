@@ -17,8 +17,7 @@ impl Workspace {
         if !self.restoring_now {
             self.restoring.bot = None;
         }
-        self.switch_area(Area::Bots, cx);
-        self.sidebar_for_area(window);
+        self.switch_area(Area::Bots, window, cx);
         let row = if self.elsewhere_bot(bot, cx).is_some() { format!("elsewhere:{bot}") } else { format!("bot:{bot}") };
         if let Some(view) = self.area_view(Area::Bots).cloned() {
             view.update(cx, |view, cx| view.select(Some(row), cx));
@@ -193,6 +192,11 @@ impl Workspace {
         })
     }
 
+    /// A bot's look, as the Bots list has it, on whichever computer it lives.
+    pub(super) fn bot_look(&self, bot: &str, cx: &App) -> Option<kuvo_box::areas::Look> {
+        self.bot_named_and_look(bot, cx)?.look
+    }
+
     /// The inline Add Key sheet over bot chat, while open.
     pub fn add_key_sheet(&self) -> Option<&Entity<crate::bot_import::AddKeySheet>> {
         self.add_key.as_ref().map(|(sheet, _)| sheet)
@@ -298,12 +302,11 @@ impl Workspace {
         }
     }
 
-    /// Opens Chief's conversation (the Bots rail's own, and ⇧⌘C); false where the box names none
+    /// Opens Chief's conversation (Bots' own, and ⇧⌘C); false where the box names none
     /// (yet), or it has no conversation to open.
     pub fn open_chief(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(primary) = self.primary_bot(cx) else { return false };
         let Some(session) = self.bot_session(&primary.bot, cx) else { return false };
-        self.session_with_bot_strip = false;
         self.open_bot_chat(&primary.bot, &session, None, window, cx);
         true
     }
@@ -399,7 +402,7 @@ impl Workspace {
         }));
     }
 
-    /// The Bots rail and ⌃1: Bots opens on Chief's conversation, unless you were last at another
+    /// ⌃1: Bots opens on Chief's conversation, unless you were last at another
     /// of its places (a bot, a group chat, New Bot), which opens again. (Back, Forward and a move
     /// go to Bots as they say, never to Chief.)
     pub fn show_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -542,7 +545,7 @@ impl Workspace {
     /// A bot's conversation in Bots, under the title bar, which says whose it is (as Sessions has
     /// it: one header).
     pub(super) fn bot_chat_view(&self, chat: &Entity<ConversationView>) -> AnyElement {
-        div().debug_selector(|| "bot-chat".into()).size_full().flex().flex_col().child(div().flex_1().min_h_0().child(chat.clone().cached(gpui::StyleRefinement::default().size_full()))).into_any_element()
+        div().debug_selector(|| "bot-chat".into()).size_full().flex().flex_col().child(div().flex_1().min_h_0().child(super::render::kept_view(chat))).into_any_element()
     }
 
     /// Bring Your Bots Over on the computer `computer` names (none: the window's): a page in Bots
@@ -676,5 +679,40 @@ impl Workspace {
             view.update(cx, |view, cx| view.select(Some(key), cx));
         }
         self.show_area(Area::Bots, window, cx);
+    }
+
+    /// "Bot Settings" or "Group Chat Settings" in its row's menu.
+    pub(super) fn open_bot_settings(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.area_view(Area::Bots).cloned() else { return };
+        if let Some(group) = key.strip_prefix("group:") {
+            self.in_bot_chat = false;
+            view.update(cx, |view, cx| view.select(Some(format!("edit-group:{group}")), cx));
+            return self.show_area(Area::Bots, window, cx);
+        }
+        let Some((_, bot)) = key.split_once(':') else { return };
+        self.show_bot_page(bot, window, cx);
+        if let Some(page) = view.read(cx).page().cloned() {
+            page.update(cx, |page, cx| page.show_settings(cx));
+        }
+    }
+
+    /// The + menu's New Bot and New Group Chat.
+    pub(super) fn open_in_bots(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.area_view(Area::Bots).cloned() else { return };
+        // (Not `show_area`: what was open there last isn't on the way, for Back either.)
+        if self.area() != Area::Bots {
+            self.switch_area(Area::Bots, window, cx);
+            window.focus(&self.focus, cx);
+            view.update(cx, |view, cx| view.shown(cx));
+        }
+        view.update(cx, |view, cx| view.pick(key.to_owned(), cx));
+    }
+
+    /// The pinned bot or group chat in place `at` from the start.
+    pub(super) fn open_pin(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.area_view(Area::Bots).cloned() else { return };
+        if let Some(key) = view.read(cx).pinned_key(at, cx) {
+            self.open_in_bots(&key, window, cx);
+        }
     }
 }

@@ -1,6 +1,6 @@
-//! Kuvo, the desktop client of a Kuvo box, drawn with GPUI: a window with a rail of areas (Sessions,
-//! Bots, Work Queue, Computers, Settings), each area's sidebar beside it, the box's sessions, a
-//! conversation followed live, and the composer. It decides nothing the box decides: it
+//! Kuvo, the desktop client of a Kuvo box, drawn with GPUI: a window with one sidebar
+//! (bots, group chats, sessions, the Work Queue), a conversation followed live or an area's page
+//! beside it, and the composer. It decides nothing the box decides: it
 //! reads the box's facts through `kuvo_box`, changes them through its routes, and draws.
 //!
 //! `main.rs` opens it; `bin/shots.rs` renders its screens offscreen; `stand_in` (the `stand-in`
@@ -48,6 +48,7 @@ mod live;
 pub mod library;
 pub mod marketplace;
 mod new_folder;
+pub mod new_menu;
 pub mod notifications;
 pub mod overlay;
 pub mod panel;
@@ -67,7 +68,7 @@ pub mod remove_kuvo;
 pub mod reopen;
 pub mod restart;
 pub mod remove_project;
-pub mod rail;
+pub mod rings;
 pub mod session_card;
 pub mod session_menu;
 pub mod shortcuts_sheet;
@@ -114,13 +115,14 @@ pub fn bind_keys(cx: &mut App) {
     workspace::search::bind_keys(cx);
     session_menu::bind_keys(cx);
     area::bind_keys(cx);
+    areas::pins::bind_keys(cx);
     panel::changes::bind_keys(cx);
     terminal::bind_keys(cx);
     app_menu::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-n", NewSession, Some("Workspace")),
         KeyBinding::new("cmd-o", OpenFolder, Some("Workspace")),
-        // The open area's sidebar folded away or brought back; keep ⌘0 as an alias.
+        // The sidebar hidden or brought back; keep ⌘0 as an alias.
         KeyBinding::new("cmd-b", ToggleSidebar, Some("Workspace")),
         KeyBinding::new("cmd-0", ToggleSidebar, Some("Workspace")),
         // As the Mac app's: Show Panel, Show Changes, Show Files.

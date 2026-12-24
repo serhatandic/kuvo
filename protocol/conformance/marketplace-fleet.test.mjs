@@ -1,10 +1,11 @@
 // Three real residents, setup-wide integration metadata and machine-local legacy entries.
 // The relay and engine are stand-ins; no provider credentials or external services.
 import assert from "node:assert/strict";
+import { isDeepStrictEqual as isDeep } from "node:util";
 import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
-import { boxBinary, until, write, readJSON } from "./adapter.mjs";
+import { boxBinary, openLine, until, write, readJSON } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 test("an integration reaches every computer, away computers are offered again, and old URLs are spotted", {
@@ -20,7 +21,10 @@ test("an integration reaches every computer, away computers are offered again, a
   const app = { "x-kuvo-from": "app" };
   // The fixture homes must have settings owned by the resident, just as real installed boxes do.
   write(path.join(a.home, "box/opencode.json"), "{}");
-  const primary = a.connect(await a.start().ready());
+  // (A debug build says what it sends to the other computers.)
+  const counted = { KUVO_TEST_RELAY_TRAFFIC: "1" };
+  const studio = a.start(undefined, counted), reached = await studio.ready();
+  const primary = a.connect(reached);
   const setup = (await primary("GET", "kuvo/setup")).json;
   const join = async box => {
     const invite = await primary("POST", "kuvo/computers/add/code", {}, app);
@@ -28,7 +32,7 @@ test("an integration reaches every computer, away computers are offered again, a
     await until(() => leases.leaseFor(setup.setup), "Main never got a lease.");
     const joined = await box.join(invite.json.code);
     assert.equal(joined.code, 0, joined.log);
-    const proc = box.start();
+    const proc = box.start(undefined, counted);
     return { proc, call: box.connect(await proc.ready()) };
   };
   write(path.join(b.home, "box/opencode.json"), JSON.stringify({ mcp: { servers: {
@@ -108,7 +112,43 @@ test("an integration reaches every computer, away computers are offered again, a
   ]);
   const deskSignIn = checkedDetail.json.signIns.find(r => r.name === "Desk");
   assert.equal(typeof deskSignIn.at, "number");
-  assert.deepEqual(deskSignIn.actions.map(a => a.id), ["sign-out", "sign-in-again"]);
+  assert.deepEqual(deskSignIn.actions.map(a => a.id), ["turn-off", "sign-out", "sign-in-again"]);
+  // A page open at Desk's row, on Studio, follows what's turned off and on. That's Studio's to say:
+  // turned off here, it's told at once, and no computer sends another anything about it. Turned off
+  // on Desk, Desk is asked once and answers once.
+  const procs = [studio, desk.proc, lab.proc];
+  // What computers send each other anyway, every few seconds.
+  const beats = /^(activity|agents|agentsAt|archiveCopy|archiveAt|docs|limits|noticeCopy|noticeMarks|other|seat\.insights|setupLists\w*)$/;
+  const sent = async change => {
+    const before = procs.map(proc => proc.log().length);
+    await change();
+    // (What it set off would have gone by now.)
+    await delay(1000);
+    return procs.flatMap((proc, i) => [...proc.log().slice(before[i]).matchAll(/relay-frame (\S+) (\d+)/g)]
+      .filter(([, kind]) => !beats.test(kind)).map(([, , bytes]) => [["Studio", "Desk", "Lab"][i], Number(bytes)]));
+  };
+  // (The Work Queue's own beat goes the same way as these: a few tries, and one without it.)
+  const sends = async (from, change) => {
+    let frames;
+    for (let i = 0; i < 6; i++) {
+      frames = await sent(() => change(i % 2 ? "turn-on" : "turn-off"));
+      if (i % 2 === 0 && isDeep(frames.map(([name]) => name), from)) { await change("turn-on"); return frames; }
+    }
+    assert.fail(`${JSON.stringify(frames)} instead of one each from ${JSON.stringify(from)}`);
+  };
+  const open = await openLine(reached, "", "kuvo/marketplace/turned/events", app, 60000);
+  const told = open.frames();
+  let n = (await told.next()).value.n;
+  const turn = (body, name) => async which => {
+    const r = await primary("POST", `${tokenApp}/${which}`, body, app);
+    assert.equal(r.status, 200, r.text);
+    const line = (await told.next()).value;
+    assert.deepEqual([line.n, line.id, line.app.signIns.find(r => r.name === name).state === "off"], [++n, "token-example", which === "turn-off"]);
+  };
+  await sends([], turn({}, "Studio"));
+  const asked = await sends(["Studio", "Desk"], turn({ computer: deskKey }, "Desk"));
+  t.diagnostic(`turned off on Desk: ${asked.map(([name, bytes]) => `${name} sent ${bytes} bytes`).join(", ")}`);
+  open.close();
   await lab.proc.stop();
   await until(async () => row("Lab")(await primary("GET", connections, undefined, app))?.state === "away", "Lab stayed available.", 90000);
   const away = await primary("GET", connections, undefined, app);

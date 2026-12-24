@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder as _, px, relative,
 };
@@ -45,6 +45,7 @@ pub struct NavRow {
     selected: bool,
     /// Where the keyboard is, walking the list: its ring and a wash.
     cursor: bool,
+    walked: bool,
     disabled: bool,
     muted: bool,
     indent: usize,
@@ -57,8 +58,10 @@ pub struct NavRow {
     hovered: bool,
     inert: bool,
     tight_end: bool,
-    popover: bool,
     fold: Option<Fold>,
+    said: Option<SharedString>,
+    unfolded: Option<bool>,
+    strong: bool,
 }
 
 /// The arrow that folds what's under a row, in its leading mark's place ([`NavRow::fold`]).
@@ -80,6 +83,7 @@ impl NavRow {
             hover_trailing: None,
             selected: false,
             cursor: false,
+            walked: false,
             disabled: false,
             muted: false,
             indent: 0,
@@ -91,8 +95,10 @@ impl NavRow {
             hovered: false,
             inert: false,
             tight_end: false,
-            popover: false,
             fold: None,
+            said: None,
+            unfolded: None,
+            strong: false,
         }
     }
 
@@ -103,6 +109,25 @@ impl NavRow {
     /// mark rests.
     pub fn fold(mut self, open: bool, label: impl Into<SharedString>, tooltip: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.fold = Some(Fold { open, label: label.into(), tooltip: tooltip.into(), on_click: Rc::new(on_click) });
+        self
+    }
+
+    /// What a screen reader says after the row's label: what its marks, its time or its second line
+    /// say to the eye ("Waiting on you, 5m").
+    pub fn said(mut self, said: impl Into<SharedString>) -> Self {
+        self.said = Some(said.into()).filter(|said: &SharedString| !said.is_empty());
+        self
+    }
+
+    /// The row folds what's under it: whether that shows now, for a screen reader.
+    pub fn unfolded(mut self, unfolded: bool) -> Self {
+        self.unfolded = Some(unfolded);
+        self
+    }
+
+    /// The label a step heavier: what the rows under it belong to (a folder).
+    pub fn strong(mut self) -> Self {
+        self.strong = true;
         self
     }
 
@@ -135,12 +160,6 @@ impl NavRow {
     /// Less room after its end, for buttons that bring their own (a row's hover actions).
     pub fn tight_end(mut self, tight: bool) -> Self {
         self.tight_end = tight;
-        self
-    }
-
-    /// Align the leading mark with headings inside a popover.
-    pub fn in_popover(mut self) -> Self {
-        self.popover = true;
         self
     }
 
@@ -181,7 +200,8 @@ impl NavRow {
         self
     }
 
-    /// Nests the row under the one above it, one step per level.
+    /// Nests the row under the one above it: its mark begins under that one's label, and each level
+    /// further in goes one step on. Its wash stays as wide as the list.
     pub fn indent(mut self, level: usize) -> Self {
         self.indent = level;
         self
@@ -197,9 +217,11 @@ impl NavRow {
         self
     }
 
-    /// Marks it as where the keyboard is in its list (arrows walk it, Return opens it).
+    /// A row of a list that arrows walk (Return opens it), and whether the keyboard is on it now:
+    /// the list has the keyboard, so Tab passes its rows, and a screen reader says the one it's on.
     pub fn cursor(mut self, cursor: bool) -> Self {
         self.cursor = cursor;
+        self.walked = true;
         self
     }
 
@@ -208,6 +230,14 @@ impl NavRow {
     pub fn surface(mut self, bg: Hsla) -> Self {
         self.surface = Some(bg);
         self
+    }
+}
+
+/// How far in a row nested `level` deep begins.
+fn nested_by(level: usize) -> Pixels {
+    match level {
+        0 => px(0.),
+        level => IconSize::Nav.pixels() + space::S2 + space::S4 * (level - 1) as f32,
     }
 }
 
@@ -258,12 +288,20 @@ impl RenderOnce for NavRow {
         );
         let group: SharedString = format!("row-{:?}", self.id).into();
 
-        let side = if self.popover { crate::popover::bordered_row_side() } else { space::S2 };
-        let mark = self.popover.then(|| format!("{}-mark", self.id));
+        let side = space::S2;
         let fold_id = SharedString::from(format!("{}-fold", self.id));
+        let said: SharedString = match &self.said {
+            Some(said) => format!("{}, {said}", self.label).into(),
+            None => self.label.clone(),
+        };
         let mut row = div()
             .id(self.id)
             .group(group.clone())
+            .role(gpui::Role::Button)
+            .aria_label(said)
+            .aria_selected(self.selected)
+            .when_some(self.unfolded, |r, unfolded| r.aria_expanded(unfolded))
+            .when(self.cursor, |r| r.aria_active_descendant())
             .w_full()
             .min_w_0()
             .overflow_hidden()
@@ -272,12 +310,13 @@ impl RenderOnce for NavRow {
             .gap(space::S2)
             .when(self.detail.is_none(), |r| r.h(NAV_ROW_HEIGHT))
             .when(self.detail.is_some(), |r| r.items_start().py(space::S1_5))
-            .pl(side + space::S4 * self.indent as f32)
+            .pl(side + nested_by(self.indent))
             .pr(if self.tight_end { space::S1 } else { side })
             .rounded(radius::NAV)
             .border_1()
             .border_color(gpui::transparent_black())
             .text_role(TextRole::RowLabel)
+            .when(self.strong, |r| r.medium())
             .text_color(text)
             .when(lift_hover, |r| r.group_hover(group.clone(), move |s| s.text_color(hover_text)))
             .when(self.selected, |r| r.bg(selected_bg));
@@ -301,7 +340,7 @@ impl RenderOnce for NavRow {
         if !self.disabled {
             row = row
                 .cursor_pointer()
-                .tab_index(0)
+                .when(!self.walked, |row| row.tab_index(0))
                 .when_selected_or(self.selected, selected_bg, hover)
                 .when(!self.selected, |row| row.active(move |s| s.bg(pressed)))
                 .focus_visible(move |s| s.border_color(accent).bg(hover));
@@ -317,6 +356,7 @@ impl RenderOnce for NavRow {
             let button = Button::mark_only(fold_id, Disclosure::new(fold.open).color(icon_color), fold.tooltip)
                 .size(ButtonSize::Small)
                 .accessible_name(fold.label)
+                .tab_stop(!self.walked || self.cursor)
                 .keeps_focus()
                 .on_click(move |event, window, cx| press(event, window, cx));
             // (Centred over the mark's place, wider than it: the label stays where it is. Its
@@ -358,7 +398,7 @@ impl RenderOnce for NavRow {
                     .min_w(px(24.))
                     .h_full()
                     .children(rest.map(|rest| {
-                        div().flex().items_center().group_hover(group.clone(), |s| s.opacity(0.)).child(rest)
+                        div().flex().items_center().when(self.cursor, |d| d.opacity(0.)).group_hover(group.clone(), |s| s.opacity(0.)).child(rest)
                     }))
                     .child(
                         div()
@@ -368,7 +408,7 @@ impl RenderOnce for NavRow {
                             .right(px(-4.))
                             .flex()
                             .items_center()
-                            .opacity(0.)
+                            .opacity(if self.cursor { 1. } else { 0. })
                             .group_hover(group.clone(), |s| s.opacity(1.))
                             .child(action),
                     ),
@@ -379,7 +419,6 @@ impl RenderOnce for NavRow {
         let two_lines = self.detail.is_some();
         let leading = leading.map(|l| {
             div().flex().flex_none().justify_center().items_center().min_w(IconSize::Nav.pixels())
-                .when_some(mark, |d, id| d.debug_selector(move || id))
                 .when(two_lines, |d| d.pt(px(5.))).child(l)
         });
         let words = match self.detail {
@@ -406,25 +445,151 @@ impl RenderOnce for NavRow {
 }
 
 /// A bot or a group chat in the sidebar: its face (or its members'), then its [`bot_lines`]. The
-/// one row both have, so a list of them reads as one.
-pub fn bot_row(selector: String, face: AnyElement, lines: Div, selected: bool, cx: &App) -> Stateful<Div> {
+/// one row both have, so a list of them reads as one. `said` is what a screen reader says of it.
+pub fn bot_row(selector: String, face: AnyElement, lines: Div, selected: bool, focus: &FocusHandle, said: String, cx: &App) -> Stateful<Div> {
     let c = &cx.theme().colors;
-    let (hover, fill) = (c.hover, c.selected);
-    div()
-        .id(SharedString::from(selector.clone()))
-        .debug_selector(move || selector)
-        .flex()
-        .items_center()
+    pressed_with_a_face(selector, selected, focus, said, cx)
         .gap(space::S2)
         .px(space::S2)
         .py(space::S2)
         .mb(space::S0_5)
         .rounded(radius::NAV)
+        .active({
+            let pressed = c.pressed;
+            move |row| row.bg(pressed)
+        })
+        .child(face)
+        .child(lines)
+}
+
+/// What a row, a pinned face and a face in the narrow sidebar share: one press area, reached and
+/// pressed with the keyboard too, and named for a screen reader.
+fn pressed_with_a_face(selector: String, selected: bool, focus: &FocusHandle, said: String, cx: &App) -> Stateful<Div> {
+    let c = &cx.theme().colors;
+    let (hover, fill, ring) = (c.hover, c.selected, c.focus_ring);
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .role(gpui::Role::Button)
+        .aria_label(said)
+        .aria_selected(selected)
+        .track_focus(focus)
+        .flex()
+        .items_center()
         .cursor_pointer()
         .when(selected, |row| row.bg(fill))
         .hover(move |row| row.bg(if selected { fill } else { hover }))
-        .child(face)
-        .child(lines)
+        .focus_visible(move |row| row.shadow(crate::button::focus_ring(ring)))
+}
+
+/// A pinned face, before its name ([`PinnedFace`]).
+pub const PINNED_FACE: Pixels = px(52.);
+/// A face in the narrow sidebar ([`narrow_face`]).
+pub const NARROW_FACE: Pixels = px(32.);
+const PINNED_HEIGHT: Pixels = px(96.);
+/// The disc a face's mark sits in, cut out of its lower right corner.
+const MARK_DISC: Pixels = px(18.);
+
+/// A face with its mark at the lower right, on a disc of what's behind the face, so it's cut out of
+/// it rather than laid over it.
+fn marked_face(face: AnyElement, mark: Option<AnyElement>, behind: Hsla) -> Div {
+    div().relative().flex_none().child(face).children(mark.map(|mark| {
+        div()
+            .absolute()
+            .right(px(-3.))
+            .bottom(px(-3.))
+            .size(MARK_DISC)
+            .rounded(radius::PILL)
+            .bg(behind)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(mark)
+    }))
+}
+
+/// A bot or a group chat pinned on top of the sidebar: its face with its mark, and its name under
+/// it on up to two lines. Three stand side by side ([`pinned_faces`]), every one the same height.
+pub struct PinnedFace {
+    pub selector: String,
+    /// Drawn at [`PINNED_FACE`].
+    pub face: AnyElement,
+    pub mark: Option<AnyElement>,
+    pub name: String,
+    /// Its computer, where another pinned one has the same name.
+    pub beside: Option<String>,
+    pub selected: bool,
+    /// It can't be heard now: its name steps back.
+    pub quiet: bool,
+    /// What a screen reader says of it.
+    pub said: String,
+}
+
+impl PinnedFace {
+    pub fn draw(self, focus: &FocusHandle, cx: &App) -> Stateful<Div> {
+        let c = &cx.theme().colors;
+        let behind = if self.selected { c.sidebar.blend(c.selected) } else { c.sidebar };
+        let color = |color: Hsla| ensure_minimum_contrast(color, behind, APCA_MUTED);
+        let name = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .text_center()
+            .text_role(TextRole::RowDetail)
+            .child(div().w_full().line_clamp(if self.beside.is_some() { 1 } else { 2 }).text_ellipsis().text_color(if self.quiet { color(c.text_muted) } else { c.text }).child(self.name))
+            .children(self.beside.map(|computer| div().debug_selector({ let said = format!("{}-beside-{computer}", self.selector); move || said }).w_full().truncate().text_size(crate::theme::scaled(px(11.))).text_color(color(c.text_muted)).child(computer)));
+        let pressed = c.pressed;
+        pressed_with_a_face(self.selector, self.selected, focus, self.said, cx)
+            .flex_col()
+            .flex_grow(1.)
+            .min_w_0()
+            .min_h(PINNED_HEIGHT)
+            .gap(space::S1_5)
+            .px(space::S0_5)
+            .pt(px(10.))
+            .pb(space::S2)
+            .rounded(radius::POPOVER)
+            .active(move |cell| cell.bg(pressed))
+            .child(marked_face(self.face, self.mark, behind))
+            .child(name)
+    }
+}
+
+/// The pinned faces, three across however many there are.
+pub fn pinned_faces() -> Div {
+    div().w_full().grid().grid_cols(3).gap(space::S0_5).mb(space::S1_5)
+}
+
+/// Where what's being dragged gets pinned, in a face's place.
+pub fn pin_place(words: impl Into<SharedString>, cx: &App) -> Div {
+    let c = &cx.theme().colors;
+    div()
+        .min_h(PINNED_HEIGHT)
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(space::S1)
+        .rounded(radius::POPOVER)
+        .border_1()
+        .border_dashed()
+        .border_color(c.border_strong)
+        .text_center()
+        .text_role(TextRole::RowDetail)
+        .text_color(c.text_muted)
+        .child(words.into())
+}
+
+/// A bot or a group chat in the narrow sidebar: its face, drawn at [`NARROW_FACE`], and its mark.
+pub fn narrow_face(selector: String, face: AnyElement, mark: Option<AnyElement>, selected: bool, focus: &FocusHandle, said: String, cx: &App) -> Stateful<Div> {
+    let c = &cx.theme().colors;
+    let behind = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
+    pressed_with_a_face(selector, selected, focus, said, cx)
+        .flex_none()
+        .justify_center()
+        .w(px(48.))
+        .h(px(46.))
+        .rounded(radius::POPOVER)
+        .child(marked_face(face, mark, behind))
 }
 
 /// The two lines beside a face. Keep room for both the name and what's beside it (a bot's

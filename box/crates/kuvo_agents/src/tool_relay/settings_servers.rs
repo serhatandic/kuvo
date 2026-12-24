@@ -140,6 +140,14 @@ impl ServerHost for SettingsServers {
         }.boxed()
     }
 
+    fn integration_off<'a>(&'a self, directory: &'a Path, name: &'a str) -> BoxFuture<'a, Option<String>> {
+        async move {
+            let kept = marketplace_apps(directory).is_none_or(|apps| apps.iter().any(|app| name.strip_prefix(MARKETPLACE_PREFIX) == Some(app)));
+            let index = tokio::fs::read(self.home.join("box/marketplace/mcp-tools-v1.json")).await.ok().filter(|_| kept)?;
+            serde_json::from_slice::<Value>(&index).ok()?[name]["off"].as_str().map(str::to_owned)
+        }.boxed()
+    }
+
     fn integration_allowed<'a>(&'a self, directory: &'a Path, server: &'a str, tool: &'a str) -> BoxFuture<'a, bool> {
         async move {
             use crate::permissions::{ConfigLocation, Effect, read_blocks, read_mcp_rules, strictest};
@@ -383,5 +391,30 @@ mod tests {
             assert_eq!(substitute(&text, folder.path()).ok() != Some(text), expected, "filled in: {value}");
             assert_eq!(refers(&value), expected, "asked: {value}");
         }
+    }
+
+    /// One the person turned off is given to no agent, and says why to one that still asks.
+    #[tokio::test]
+    async fn a_marketplace_service_turned_off_is_left_out_and_says_why() {
+        struct Engine;
+        impl EngineApi for Engine {
+            fn call<'a>(&'a self, _: Method, _: &'a str, _: Option<Value>, _: Duration) -> BoxFuture<'a, Result<Value, String>> {
+                async { Err("Not started.".into()) }.boxed()
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box/marketplace")).unwrap();
+        std::fs::write(home.path().join("box/marketplace/mcp-tools-v1.json"), json!({
+            "marketplace-notes": {"disabled": true, "off": "Notes is off."},
+            "marketplace-other": {"type": "remote", "url": "http://127.0.0.1:1/other"}
+        }).to_string()).unwrap();
+        let servers = SettingsServers::new(home.path().to_owned(), Arc::new(Engine));
+        assert_eq!(servers.integrations(home.path()).await.key, "marketplace-other");
+        assert_eq!(servers.integration_off(home.path(), "marketplace-notes").await.as_deref(), Some("Notes is off."));
+        assert_eq!(servers.integration_off(home.path(), "marketplace-other").await, None);
+        // A conversation that was never given it isn't told about it.
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join(MARKETPLACE_SCOPE), json!({"request":"r","agent":"a","version":"1","skills":[],"apps":["other"]}).to_string()).unwrap();
+        assert_eq!(servers.integration_off(folder.path(), "marketplace-notes").await, None);
     }
 }

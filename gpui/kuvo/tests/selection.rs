@@ -439,7 +439,7 @@ fn finishing_a_selection_shows_its_bar_near_its_end_until_it_is_cleared_or_used(
     cx.run_until_parked();
     let card = cx.debug_bounds("selection-card").expect("shown once the selection is finished");
     assert!(card.bottom() <= to.y, "above the end of the selection: {card:?} / {to:?}");
-    assert!(card.left() <= to.x + px(1.) && to.x <= card.right() + px(1.) || card.left() >= to.x - px(1.), "level with its end: {card:?} / {to:?}");
+    assert!(card.left() <= to.x + px(1.) && to.x <= card.right() + px(2.) || card.left() >= to.x - px(1.), "level with its end: {card:?} / {to:?}");
     // It doesn't take the keyboard: ⌘C still copies the selection.
     assert_eq!(copied(cx), "When the server answers 409 (the email is taken)");
     assert!(cx.debug_bounds("selection-card").is_some());

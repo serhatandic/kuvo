@@ -36,7 +36,7 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, Entit
         workspace.read_at_once(cx);
     });
     cx.run_until_parked();
-    click(cx, "rail-settings");
+    click(cx, "column-settings");
     let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned())).expect("Computers' page");
     (workspace, page, cx)
 }

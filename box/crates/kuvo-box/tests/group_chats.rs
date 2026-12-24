@@ -22,12 +22,17 @@ use kuvo_work::group_chats::{service::GroupChats, store::Store, *};
 use relay::{TestRelay, public};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::{mpsc, watch};
 
 const NOW: i64 = 1_800_000_000_000;
+/// How many of the features of Group chats today's Kuvo has, and one from before it said when a chat
+/// was made (`connect_as`).
+const NEWEST: usize = 4;
+const BEFORE_CREATED: usize = 3;
 const STUDIO: [u8; 32] = [11; 32];
 const ATLAS: [u8; 32] = [12; 32];
 
@@ -40,8 +45,12 @@ struct Side {
 }
 impl Side {
     async fn start(key: [u8; 32], other: [u8; 32], enabled: bool) -> (Self, TestRelay) {
+        Self::start_as(key, other, enabled, NEWEST).await
+    }
+
+    async fn start_as(key: [u8; 32], other: [u8; 32], enabled: bool, served: usize) -> (Self, TestRelay) {
         let home = tempfile::tempdir().unwrap();
-        let (resident, wire) = connect(home.path(), key, other, enabled, Arc::new(|| NOW)).await;
+        let (resident, wire) = connect_as(home.path(), key, other, enabled, served, Arc::new(|| NOW)).await;
         let mut local = Local {
             list: Some(Default::default()),
             bots: Some(Default::default()),
@@ -164,7 +173,7 @@ async fn request(
         .dispatch(request, Default::default())
         .await;
     let actual = reply.status.as_u16();
-    let bytes = if path == "kuvo/group_chats/stream" || path.contains("/events?") {
+    let bytes = if path.starts_with("kuvo/group_chats/stream") || path.contains("/events?") {
         let mut stream = reply.body;
         stream.frame().await.unwrap().unwrap().into_data().unwrap()
     } else {
@@ -184,7 +193,7 @@ async fn connect(
     enabled: bool,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 ) -> (ResidentPeers, TestRelay) {
-    connect_as(home, key, other, enabled, 3, clock).await
+    connect_as(home, key, other, enabled, NEWEST, clock).await
 }
 
 /// `served`: how many of the features of Group chats it has. An older Kuvo has the first ones alone.
@@ -228,7 +237,7 @@ async fn connect_as(
         None,
         clock,
         None,
-        if enabled { &[kuvo_peers::project_link::FEATURE, FEATURE, WISHES_FEATURE, FILES_FEATURE][..=served] } else { &[] },
+        if enabled { &[kuvo_peers::project_link::FEATURE, FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE][..=served] } else { &[] },
         false,
         false,
     )
@@ -250,7 +259,7 @@ struct Script {
     /// Prompts it still waits to see in a conversation.
     waiting: watch::Sender<usize>,
     limit: watch::Sender<Option<Limit>>,
-    saved: Mutex<Option<watch::Sender<Arc<GroupChat>>>>,
+    saved: Mutex<HashMap<GroupChatId, watch::Sender<Arc<GroupChat>>>>,
     store: Arc<Store>,
     dispatch: Mutex<Option<Arc<dyn Dispatch>>>,
     prompts: mpsc::UnboundedSender<(Grant, ReadPage)>,
@@ -265,11 +274,9 @@ impl Script {
 
     fn publish(&self, group_chat: GroupChat) {
         let mut saved = self.saved.lock().unwrap();
-        if let Some(tx) = saved.as_ref() {
-            tx.send_replace(Arc::new(group_chat));
-        } else {
-            *saved = Some(watch::channel(Arc::new(group_chat)).0)
-        }
+        let id = group_chat.group_chat.id.clone();
+        let group_chat = Arc::new(group_chat);
+        saved.entry(id).or_insert_with(|| watch::channel(group_chat.clone()).0).send_replace(group_chat);
     }
 }
 struct OtherEffects;
@@ -317,7 +324,7 @@ impl GroupChatActor for Script {
         self.saved
             .lock()
             .unwrap()
-            .as_ref()
+            .get(&r.id)
             .filter(|s| s.borrow().group_chat == *r)
             .map(|s| s.subscribe())
             .ok_or(GroupChatError::Missing)
@@ -881,6 +888,92 @@ async fn the_remote_directory_batches_visible_changes_and_skips_internal_saves()
 }
 
 #[tokio::test]
+async fn the_group_chats_of_every_computer_are_in_one_order_that_nothing_said_changes() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (a, b, relay) = pair(true).await;
+        b.holds(RecordScope::Bot, "bot_onyx").await;
+        let mut group_chats = vec![];
+        for (side, name, leader) in [(&a, "Release", "bot_ivy"), (&b, "launch", "bot_onyx"), (&a, "Design", "bot_ivy")] {
+            let receipt = side.route("kuvo/group_chats", Some(json!({"operation":name,"host":side.group_chats.here(),"leader":leader})), 200).await;
+            let r: GroupChatRef = serde_json::from_value(receipt["groupChat"].clone()).unwrap();
+            let mut group_chat = side.script.store.load(&r.id).unwrap();
+            group_chat.revision += 1;
+            group_chat.name = name.into();
+            side.script.commit(&group_chat).unwrap();
+            group_chats.push((side, group_chat));
+        }
+        let names = |list: &GroupChatList| list.group_chats.iter().map(|row| row.name.clone()).collect::<Vec<_>>();
+        let mut lists = [a.group_chats.list().await.unwrap(), b.group_chats.list().await.unwrap()];
+        for list in &mut lists {
+            let said = list.wait_for(|list| ["Design", "launch", "Release"].iter().all(|name| list.group_chats.iter().any(|row| row.name == *name))).await.unwrap().clone();
+            assert_eq!(names(&said), ["Design", "launch", "Release"]);
+        }
+        // Each speaks, one after another: every one of them would be the latest once.
+        for (nth, (side, group_chat)) in group_chats.iter_mut().enumerate() {
+            post(group_chat, None, format!("Said {nth}"));
+            group_chat.messages.last_mut().unwrap().at += 1000 * (nth as u64 + 1);
+            side.script.commit(group_chat).unwrap();
+            for list in &mut lists {
+                let said = list.wait_for(|list| list.group_chats.iter().any(|row| row.activity == format!("You: Said {nth}"))).await.unwrap().clone();
+                assert_eq!(names(&said), ["Design", "launch", "Release"], "after {nth}");
+            }
+        }
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
+/// When a chat was made goes with its row, and only to a computer that reads it: one from before
+/// refuses a list with a word it doesn't know.
+#[tokio::test]
+async fn when_a_chat_was_made_goes_only_to_a_computer_that_reads_it() {
+    for served in [NEWEST, BEFORE_CREATED] {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (a, one) = Side::start(STUDIO, ATLAS, true).await;
+            let (b, two) = Side::start_as(ATLAS, STUDIO, true, served).await;
+            let relay = forward(one, two);
+            tokio::join!(a.ready(), b.ready());
+            let mut frames = group_chat_frames(&b.resident);
+            let receipt = a.route("kuvo/group_chats", Some(json!({"operation":"new","host":a.group_chats.here(),"leader":"bot_ivy"})), 200).await;
+            let id = receipt["groupChat"]["id"].as_str().unwrap().to_owned();
+            let made = |list: &GroupChatList| list.group_chats.iter().find(|row| row.group_chat.id == id).map(|row| row.created_at.as_ref().and_then(|at| at.as_u64()));
+            let expected = (served == NEWEST).then_some(NOW as u64);
+            let mut there = b.group_chats.list().await.unwrap();
+            let said = there.wait_for(|list| made(list).is_some()).await.unwrap().clone();
+            assert_eq!(made(&said), Some(expected));
+            assert_eq!(made(&a.group_chats.list().await.unwrap().borrow()), Some(Some(NOW as u64)), "its own computer always knows");
+            // An app from before refuses a list that says it, on either computer: only one that asks gets it.
+            for list in ["kuvo/group_chats", "kuvo/group_chats/stream"] {
+                let plain = a.route(list, None, 200).await;
+                assert!(plain["groupChats"][0].get("createdAt").is_none() && plain["groupChats"][0]["groupChat"]["id"] == id, "{plain}");
+                assert_eq!(a.route(&format!("{list}?created=1"), None, 200).await["groupChats"][0]["createdAt"], NOW);
+            }
+            // Its page never says it.
+            let r: GroupChatRef = serde_json::from_value(receipt["groupChat"].clone()).unwrap();
+            assert_eq!(b.group_chats.detail(r, 0).await.unwrap().borrow().summary.created_at, None);
+            let mut rows = 0;
+            while let Ok(mail) = frames.try_recv() {
+                if mail["body"]["kind"] == "detail" {
+                    assert!(mail["body"]["detail"]["summary"].get("createdAt").is_none());
+                }
+                for row in mail["body"]["list"]["groupChats"].as_array().into_iter().flatten() {
+                    rows += 1;
+                    assert_eq!(row.get("createdAt").and_then(Value::as_u64), expected);
+                    let mut without = row.clone();
+                    without.as_object_mut().unwrap().remove("createdAt");
+                    assert_eq!(row.to_string().len() - without.to_string().len(), if expected.is_some() { 26 } else { 0 });
+                }
+            }
+            assert_eq!(rows, 1, "sent once");
+            relay.abort();
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn the_remote_directory_limits_resting_group_chats_and_serves_the_rest_on_request() {
     tokio::time::timeout(Duration::from_secs(15), async {
         let (a, b, relay) = pair(true).await;
@@ -1117,7 +1210,7 @@ async fn a_turn_ends_even_when_its_member_moved_to_another_computer_meanwhile() 
         let (a, b, relay) = pair(true).await;
         let (studio, atlas) = (a.group_chats.here(), b.group_chats.here());
         let ivy = a.asks(MemberId::Bot("bot_ivy".into()), studio.clone()).await;
-        *a.script.saved.lock().unwrap() = None;
+        a.script.saved.lock().unwrap().clear();
         let neon = a.asks(MemberId::Session("ses_neon".into()), atlas.clone()).await;
         let still = async |grant: &Grant| a.script.store.load(&grant.key.group_chat.id).unwrap().grant.is_some();
         a.holds(RecordScope::Session, "ses_neon").await;
@@ -1140,7 +1233,7 @@ async fn a_turn_ends_even_when_its_member_moved_to_another_computer_meanwhile() 
         // Studio's own bot left during its turn, and Studio started again since.
         assert!(still(&ivy).await);
         let snapshot = Arc::new(a.script.store.load(&ivy.key.group_chat.id).unwrap());
-        *a.script.saved.lock().unwrap() = None;
+        a.script.saved.lock().unwrap().clear();
         a.script.publish((*snapshot).clone());
         let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
         let begun = Delivery { id: "turn".into(), effect: Effect::Prompt(ivy.clone()), status: DeliveryStatus::Accepted, reason: None };

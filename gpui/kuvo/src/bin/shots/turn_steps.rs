@@ -1,6 +1,6 @@
 //! A turn's steps, opened right above its line (`steps-<state>`, and `-narrow`): closed, open, a
 //! step opened, at work, very many, one, only thinking, its start on its way, unreadable or on a
-//! computer that's offline, and reached by the keyboard.
+//! computer that's offline, reached by the keyboard, and with a service that's turned off.
 
 use gpui::{Context, Entity, Focusable as _, Window};
 use kuvo::Workspace;
@@ -45,12 +45,23 @@ fn did() -> Vec<Value> {
     ]
 }
 
+/// A service turned off on this computer, as the agent that called it is told (`off_answer` in the box).
+fn off() -> Vec<Value> {
+    let told = "Linear is turned off on this computer. The user can turn it on in Marketplace.";
+    vec![
+        json!({ "type": "tool", "id": "s1", "name": "kuvo_integration_mcp-linear-app__list_issues", "state": { "status": "error", "input": { "assignee": "me" }, "error": { "type": "tool", "message": told }, "content": [words(told)] },
+            "failure": { "line": "Used Linear · failed", "reason": "failed", "error": told } }),
+        words("I can’t look up your issues: Linear is turned off on this computer. You can turn it on in Marketplace, then ask me again."),
+    ]
+}
+
 fn conversation(slug: &str, now: f64) -> Conversation {
     let thinking = json!({ "type": "reasoning", "text": "The page has its own greys. The theme has the same ones by name, so moving them over keeps light as it is and gives dark for free.", "time": { "created": now - 80_000., "completed": now - 79_000. } });
     let working = slug == "working";
     let mut content = match slug {
         "one" => vec![read("s1", "src/settings/Theme.tsx"), words("The settings page follows the theme now. All 42 tests pass.")],
         "thought" => vec![thinking, words("The settings page follows the theme now. All 42 tests pass.")],
+        "service-off" => off(),
         "working" => did().into_iter().take(11).collect(),
         "many" => did().into_iter().chain((0..47).map(|n| ran(&format!("m{n}"), ["npm run lint", "npm test -- settings Theme", "git diff --stat", "npx tsc --noEmit"][n % 4]))).chain([words(REPLY)]).collect(),
         "loading" | "failed" | "away" => did().into_iter().skip(7).chain([words(REPLY)]).collect(),
@@ -67,7 +78,7 @@ fn conversation(slug: &str, now: f64) -> Conversation {
     }
     let mut messages = Vec::new();
     if !cut {
-        messages.push(json!({ "type": "user", "id": "asked", "time": { "created": now - 95_000. }, "text": "Move the settings page onto the dark mode colours." }));
+        messages.push(json!({ "type": "user", "id": "asked", "time": { "created": now - 95_000. }, "text": if slug == "service-off" { "Which issues are assigned to me in Linear?" } else { "Move the settings page onto the dark mode colours." } }));
     }
     messages.push(answer);
     if !working {
@@ -124,6 +135,7 @@ pub fn press(slug: &str, nth: usize, workspace: &mut Workspace, cx: &mut Context
             });
             view.toggle(Fold::Turn(turn.expect("a turn with steps")), cx);
         }),
+        ("service-off", 1) => view.update(cx, |view, cx| view.toggle(Fold::Step("turn".into(), 0), cx)),
         ("step", 1) => view.update(cx, |view, cx| view.toggle(Fold::Step("turn".into(), 8), cx)),
         ("failed", 1) => view.update(cx, |view, cx| view.take(ConversationUpdate::EarlierFailed(kuvo_box::Error::Unreachable("Office PC didn’t answer.".into())), cx)),
         // (Its words come once it has lasted.)

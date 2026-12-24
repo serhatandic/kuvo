@@ -4,9 +4,9 @@
 //! go missing at run time. GPUI draws an SVG as a mask, so an icon takes the colour it's given.
 //!
 //! An SVG's stroke grows with the size it's drawn at, so the files' one stroke would make a 22 px
-//! rail icon half as heavy again as a 14 px one in a row. Each size is served its own copy with the
+//! icon half as heavy again as a 14 px one in a row. Each size is served its own copy with the
 //! stroke set so it lands at [`STROKE_PX`] on screen (`icons/<size>/<name>.svg`): every icon in
-//! the rail, the title bar, toolbars and rows has the same line.
+//! the title bar, toolbars and rows has the same line.
 
 use std::borrow::Cow;
 
@@ -26,8 +26,8 @@ pub enum IconSize {
     Medium,
     /// 18 px: the title bar's icon buttons.
     Large,
-    /// 22 px: the left rail's areas and its bottom buttons.
-    Rail,
+    /// 22 px: a mark that stands alone (a checkout's, a new tab's).
+    XLarge,
     /// 20 px: cards and empty states.
     Card,
 }
@@ -45,7 +45,7 @@ impl IconSize {
             Self::Nav => px(14.),
             Self::Medium => px(16.),
             Self::Large => px(18.),
-            Self::Rail => px(22.),
+            Self::XLarge => px(22.),
             Self::Card => px(20.),
         }
     }
@@ -62,7 +62,7 @@ impl IconSize {
         self.stroke_px() * 16. / f32::from(self.pixels())
     }
 
-    const ALL: [IconSize; 7] = [Self::Indicator, Self::XSmall, Self::Nav, Self::Medium, Self::Large, Self::Rail, Self::Card];
+    const ALL: [IconSize; 7] = [Self::Indicator, Self::XSmall, Self::Nav, Self::Medium, Self::Large, Self::XLarge, Self::Card];
 }
 
 macro_rules! icons {
@@ -95,7 +95,7 @@ macro_rules! icons {
                     IconSize::Nav => match self { $(IconName::$variant => concat!("icons/14/", $file, ".svg"),)* },
                     IconSize::Medium => match self { $(IconName::$variant => concat!("icons/16/", $file, ".svg"),)* },
                     IconSize::Large => match self { $(IconName::$variant => concat!("icons/18/", $file, ".svg"),)* },
-                    IconSize::Rail => match self { $(IconName::$variant => concat!("icons/22/", $file, ".svg"),)* },
+                    IconSize::XLarge => match self { $(IconName::$variant => concat!("icons/22/", $file, ".svg"),)* },
                     IconSize::Card => match self { $(IconName::$variant => concat!("icons/20/", $file, ".svg"),)* },
                 }
             }
@@ -121,10 +121,8 @@ icons! {
     Bolt => "bolt",
     Bot => "bot",
     Bots => "bots",
-    BotsFilled => "bots-filled",
     Branch => "branch",
     Chart => "chart",
-    ChartFilled => "chart-filled",
     ChangesRequested => "changes-requested",
     Check => "check",
     ChecksFailed => "checks-failed",
@@ -141,7 +139,6 @@ icons! {
     CollapseEditor => "collapse-editor",
     ExpandEditor => "expand-editor",
     Computer => "computer",
-    ComputerFilled => "computer-filled",
     Copy => "copy",
     Download => "download",
     Drive => "drive",
@@ -153,19 +150,16 @@ icons! {
     FolderOpen => "folder-open",
     Globe => "globe",
     Grid => "grid",
-    GridFilled => "grid-filled",
     Hand => "hand",
     Image => "image",
     Info => "info",
     Key => "key",
     Library => "library",
-    LibraryFilled => "library-filled",
     Link => "link",
     List => "list",
     Lock => "lock",
     Merge => "merge",
     Message => "message",
-    MessageFilled => "message-filled",
     Mic => "mic",
     Minus => "minus",
     Moon => "moon",
@@ -181,7 +175,6 @@ icons! {
     PullRequestDraft => "pull-request-draft",
     Question => "question",
     Queue => "queue",
-    QueueFilled => "queue-filled",
     QueuedMessage => "queued-message",
     Refresh => "refresh",
     Quote => "quote",
@@ -190,7 +183,6 @@ icons! {
     Send => "send",
     Server => "server",
     Settings => "settings",
-    SettingsFilled => "settings-filled",
     Shield => "shield",
     Sidebar => "sidebar",
     SidebarLeft => "sidebar",
@@ -331,7 +323,7 @@ pub fn mark_path(service: &str) -> Option<&'static str> {
 /// ([`STROKE_PX`]).
 pub const STROKE: &str = "1.2";
 
-/// The width every icon's lines are drawn at on screen, at 14 px and up: one weight for the rail,
+/// The width every icon's lines are drawn at on screen, at 14 px and up: one weight for
 /// the title bar, toolbars and rows, as SF Symbols keep one weight across sizes.
 pub const STROKE_PX: f32 = 1.4;
 
@@ -440,7 +432,7 @@ pub const MARK_IN_TILE: f32 = 0.63;
 /// `tests/marks.rs`): a square whose size is the size the mark is drawn at, with the artwork
 /// centred in it, its box never larger than the square and its optical size (a round mark looks
 /// bigger than a square one of the same width) the same for every logo. So a mark's `size` is
-/// like an icon's: [`IconSize`]'s for a bare mark in a row or a rail, or
+/// like an icon's: [`IconSize`]'s for a bare mark in a row, or
 /// [`Mark::in_tile`] for one inside a round or square tile.
 #[derive(IntoElement)]
 pub struct Mark {
@@ -589,7 +581,7 @@ mod tests {
         }
     }
 
-    /// Every icon, at every size, is drawn with the same line on screen: a 22 px rail icon's stroke
+    /// Every icon, at every size, is drawn with the same line on screen: a 22 px icon's stroke
     /// is as wide as a 14 px row icon's (the reviews' "one weight").
     #[test]
     fn every_size_draws_one_line_weight() {

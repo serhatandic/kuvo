@@ -290,7 +290,7 @@ fn work_that_needs_nobody_is_one_line_and_opens_where_it_is(cx: &mut TestAppCont
     assert!(shown(cx, "quiet-end1") && !shown(cx, "entry-wake1") && !shown(cx, "entry-note1#1"));
     assert_eq!(faces(&view, cx), ["answer#1"], "a line has no face");
     let line = at(cx, "quiet-end1");
-    assert_eq!(line.left() + px(6.), at(cx, "entry-answer#1").left() + px(24.) + kuvo_ui::bot_message_inset(), "in line with its words");
+    assert_eq!(line.left() + px(6.), at(cx, "words-answer").left(), "in line with its words");
     let before = line.top();
     click(cx, "quiet-end1");
     assert!(shown(cx, "entry-wake1") && shown(cx, "entry-note1#1"), "the whole turn");
