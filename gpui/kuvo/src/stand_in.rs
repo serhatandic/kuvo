@@ -337,7 +337,6 @@ struct State {
     /// More of them in the list: each a summary.
     group_chat_rows: Vec<Value>,
     /// What a member did for one of its messages, newest first; none: it isn't found.
-    group_steps: Option<Vec<Value>>,
     group_followers: HashMap<u64, (String, Sender<String>)>,
     /// Those following the chats' list (`kuvo/groups/events`).
     groups_followers: HashMap<u64, Sender<String>>,
@@ -2434,11 +2433,6 @@ impl StandIn {
         }
         detail["summary"]["state"] = "resting".into();
         detail["status"] = "".into();
-    }
-
-    /// What its members did for each of their messages, newest first.
-    pub fn set_group_steps(&self, steps: Option<Vec<Value>>) {
-        self.state().group_steps = steps;
     }
 
     /// The same chat with files of yours, from this computer and from another, and one a member
@@ -5422,7 +5416,7 @@ impl StandIn {
             let mut all = state.bots.conversation_work(session, now).unwrap_or_default().1;
             let find = query(path, "find").map(decoded).unwrap_or_default();
             all.retain(|row| row["title"].as_str().unwrap_or_default().to_lowercase().contains(&find));
-            let (finished, more) = work_bars::page(&all, "started", query(path, "before").map(decoded).as_deref(), kuvo_box::background::FINISHED_FIRST);
+            let (finished, more) = work_bars::page(&all, "ended", query(path, "before").map(decoded).as_deref(), kuvo_box::background::FINISHED_FIRST);
             return answer(200, json!({ "finished": finished, "more": more }));
         }
         let bars = {
@@ -5490,10 +5484,6 @@ impl StandIn {
                     { "group": "Work Queue", "title": "Items like an issue tracker's", "body": "Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments." },
                 ] },
             })),
-            ("GET", ["kuvo", "sessions", _, "group-steps"] | ["kuvo", "peer-session", _, _, "group-steps"]) => match &state.group_steps {
-                Some(steps) => answer(200, json!({ "data": steps })),
-                None => answer(404, json!({ "message": "Its steps aren’t there any more." })),
-            },
             ("GET", ["kuvo", "group_chats"]) if state.search.chats_fail => answer(503, json!({ "message": "The group chats couldn’t be read." })),
             ("GET", ["kuvo", "group_chats"]) if let Some(chat) = &state.live_group_chat => {
                 let mut rows = [&[chat["summary"].clone()], state.group_chat_rows.as_slice()].concat();

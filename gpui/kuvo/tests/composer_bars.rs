@@ -1528,9 +1528,12 @@ fn the_sessions_list_searches_and_shows_older(cx: &mut TestAppContext) {
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-sessions-words-4 at work") && shown(cx, "activity-sessions-count-64"));
     click(cx, "activity-sessions");
-    assert!(shown(cx, "activity-shown-8 of 60 finished") && shown(cx, "activity-session-ses_case_done7-value-2d") && !shown(cx, "activity-session-ses_case_done8"));
-    click(cx, "activity-show-older");
-    assert!(shown(cx, "activity-shown-28 of 60 finished") && shown(cx, "activity-session-ses_case_done27"));
+    assert!(shown(cx, "activity-group-working") && !shown(cx, "activity-group-asking") && !shown(cx, "activity-group-since"));
+    assert!(shown(cx, "activity-shown-Earlier sessions") && !shown(cx, "activity-session-ses_case_done0"), "those from before you last looked wait to be asked for");
+    click_scrolled(cx, "activity-show-older");
+    assert!(shown(cx, "activity-shown-8 of 60") && shown(cx, "activity-session-ses_case_done7-value-2d") && !shown(cx, "activity-session-ses_case_done8"));
+    click_scrolled(cx, "activity-show-older");
+    assert!(shown(cx, "activity-shown-28 of 60") && shown(cx, "activity-session-ses_case_done27"));
     click(cx, "activity-search");
     cx.simulate_input("cart");
     cx.run_until_parked();
@@ -1564,9 +1567,9 @@ fn older_reads(stand_in: &StandIn) -> Vec<kuvo::stand_in::Seen> {
 fn older_sessions_come_as_the_list_is_scrolled_to_its_end(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let cx = thousands(cx, &stand_in);
-    assert!(shown(cx, "activity-shown-8 of 2134 finished"));
-    click(cx, "activity-show-older");
-    assert!(shown(cx, "activity-shown-28 of 2134 finished") && older_reads(&stand_in).is_empty(), "those its box listed");
+    click_scrolled(cx, "activity-show-older");
+    assert!(shown(cx, "activity-shown-8 of 2134"));
+    assert!(older_reads(&stand_in).is_empty(), "those its box listed");
     for _ in 0..300 {
         wheel_moves(cx, "activity-search");
         if shown(cx, "activity-session-ses_case_done2133") {
@@ -1584,6 +1587,7 @@ fn older_sessions_that_cant_be_read_say_so_and_are_tried_again(cx: &mut TestAppC
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.older_rows_fail(true);
     let cx = thousands(cx, &stand_in);
+    click_scrolled(cx, "activity-show-older");
     for _ in 0..6 {
         wheel_moves(cx, "activity-search");
     }
@@ -1592,7 +1596,7 @@ fn older_sessions_that_cant_be_read_say_so_and_are_tried_again(cx: &mut TestAppC
     wheel_moves(cx, "activity-search");
     assert_eq!((failed, older_reads(&stand_in).len()), (1, 1), "scrolling doesn't ask again by itself");
     stand_in.older_rows_fail(false);
-    click(cx, "activity-show-older");
+    click_scrolled(cx, "activity-show-older");
     assert!(shown(cx, "activity-session-ses_case_done60"));
 }
 
@@ -1619,6 +1623,38 @@ fn searching_sessions_finds_those_not_read_yet(cx: &mut TestAppContext) {
     assert!(shown(cx, "activity-sessions-none"));
 }
 
+/// Coming back after a while: what needs you, what failed (however long ago), what ended since you
+/// last looked and what's at work, each by itself; of many that ended the first few, then all.
+#[gpui::test]
+fn the_sessions_list_says_whats_new_since_you_last_looked(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let work = (0..300).map(|ix| {
+        let (state, group) = match ix { 250 => ("failed", "failed"), 0..200 => ("finished", "new"), _ => ("finished", "earlier") };
+        json!({ "session": format!("ses_w{ix:03}"), "title": format!("Work {ix}"), "state": state, "acknowledged": state != "failed", "group": group,
+            "folder": "/Users/sam/Projects/shop", "startedBy": "bot_mira", "depth": 1, "tokens": 0, "started": NOW - 60_000. * (ix + 400) as f64, "ended": NOW - 60_000. * (ix + 1) as f64 })
+    }).collect();
+    kuvo::stand_in::activity_cases::set(&stand_in, "waiting", NOW);
+    stand_in.set_bot_work("bot_mira", work);
+    let (_, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(1200.)));
+    cx.dispatch_action(kuvo::area::ShowBots);
+    click(cx, "bot-bot_mira");
+    click(cx, "conversation-activity-button");
+    click(cx, "activity-sessions");
+    let tops: Vec<_> = ["asking", "failed", "since", "working"].iter().map(|group| bounds(cx, &format!("activity-group-{group}")).expect("its group").top()).collect();
+    assert!(tops.is_sorted(), "{tops:?}");
+    assert!(shown(cx, "activity-session-ses_w250") && shown(cx, "activity-session-ses_w007") && !shown(cx, "activity-session-ses_w008"));
+    assert!(shown(cx, "activity-shown-Earlier sessions") && !shown(cx, "activity-group-earlier") && older_reads(&stand_in).is_empty());
+
+    // Read on until the first of them: those that ended since aren't shown for that.
+    click(cx, "activity-show-older");
+    assert!(shown(cx, "activity-group-earlier") && shown(cx, "activity-session-ses_w200") && shown(cx, "activity-shown-8 of 99"));
+    assert!(shown(cx, "activity-since-more") && !shown(cx, "activity-session-ses_w008"));
+    let read = older_reads(&stand_in).len();
+    click(cx, "activity-since-more");
+    assert!(!shown(cx, "activity-since-more") && shown(cx, "activity-session-ses_w008") && older_reads(&stand_in).len() == read);
+}
+
 /// A computer behind says of its latest alone: never a number as if they were all.
 #[gpui::test]
 fn a_computer_behind_says_its_number_is_at_least_that(cx: &mut TestAppContext) {
@@ -1631,6 +1667,7 @@ fn a_computer_behind_says_its_number_is_at_least_that(cx: &mut TestAppContext) {
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-sessions-count-64+") && shown(cx, "activity-subagents-count-102+"));
     click(cx, "activity-sessions");
+    click_scrolled(cx, "activity-show-older");
     for _ in 0..6 {
         wheel_moves(cx, "activity-search");
     }

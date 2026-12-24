@@ -16,6 +16,14 @@ use crate::error::{Error, Refusal, Result};
 use crate::transport::{Request, Response};
 use crate::typed::ModelRef;
 
+/// A look at a bot's chat: how long ago you `arrived` at it (ms) and left it here before that, where
+/// its box wasn't told.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Visit {
+    pub arrived: Option<u64>,
+    pub left: Option<u64>,
+}
+
 /// A change or a delete a box holds for the computer a bot lives on (`bots.held`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Held {
@@ -703,9 +711,30 @@ pub struct WorkSession {
     pub ended: Option<f64>,
     #[serde(default, rename = "endedShort")]
     pub ended_short: Option<String>,
+    /// Which of its bot's lists it's in once it ended (none from an older box).
+    #[serde(default, deserialize_with = "lenient")]
+    pub group: Option<EndedGroup>,
+}
+
+/// How an ended session stands to the last time you looked at its bot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EndedGroup {
+    /// It failed, and you haven't looked since.
+    Failed,
+    /// It ended since.
+    New,
+    Earlier,
 }
 
 impl WorkSession {
+    /// Its list. COMPAT(2027-03-25): an older box says none: those it says you haven't seen fail
+    /// stand out, and what ended since you looked isn't known. Goes with the app's other old-box
+    /// fallbacks.
+    pub fn group(&self) -> EndedGroup {
+        self.group.unwrap_or(if self.failed_unseen() { EndedGroup::Failed } else { EndedGroup::Earlier })
+    }
+
     /// It failed, and nobody has opened it since.
     pub fn failed_unseen(&self) -> bool {
         self.state == WorkState::Failed && !self.acknowledged
@@ -929,8 +958,13 @@ impl BoxClient {
 
     /// You've seen what a bot did (its conversation shown): the box reads its sessions that ended
     /// since you last did, so it's no longer done or blocked on any client (`bots.state`).
-    pub fn bot_seen(&self, bot: &str) -> Result<()> {
-        let response = self.send(&Request::post(format!("kuvo/bots/{}/seen", crate::paths::segment(bot)), serde_json::json!({})))?;
+    pub fn bot_seen(&self, bot: &str, visit: Visit) -> Result<()> {
+        let visit = match visit {
+            Visit { arrived: None, .. } => String::new(),
+            Visit { arrived: Some(came), left: None } => format!("?visit={came}"),
+            Visit { arrived: Some(came), left: Some(left) } => format!("?visit={came}&left={left}"),
+        };
+        let response = self.send(&Request::post(format!("kuvo/bots/{}/seen{visit}", crate::paths::segment(bot)), serde_json::json!({})))?;
         if !response.is_success() {
             return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
         }

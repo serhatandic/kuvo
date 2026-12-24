@@ -1,8 +1,7 @@
 //! Shared treatment of stored and streaming conversation summaries.
 
 pub(crate) mod activity;
-mod bot_turns;
-pub(crate) mod group_steps;
+pub(crate) mod bot_turns;
 pub(crate) mod live_words;
 mod moments;
 mod reasoning;
@@ -108,7 +107,7 @@ impl crate::Engine {
         let mut page = self.page_of(session, rows).await;
         turn_words::fill(&mut page);
         self.limit_words(session, &mut page).await;
-        self.bot_turns(session, &mut page).await;
+        self.bot_turns(session, &mut page, "data").await;
         step_groups::rows_of(page)
     }
 

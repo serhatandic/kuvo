@@ -509,7 +509,7 @@ impl BotEngine {
         };
         if self.engine.agent_models.as_ref().is_some_and(|models| models.has_plan_caps()) {
             let Ok(message) = crate::send::new_id(&self.engine) else { return false; };
-            let meta = serde_json::json!({"kuvo":{"note":{"from":"Kuvo","line":description}}});
+            let meta = serde_json::json!({"kuvo":{"note":{"from":"Kuvo","line":description},"answersYou":true}});
             let prompt = crate::AgentLinePrompt {
                 id: message, text: text.to_owned(), files: vec![], queue: true, send_now: false,
                 metadata: meta.as_object().cloned(),

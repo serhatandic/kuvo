@@ -262,9 +262,6 @@ pub struct ConversationView {
     /// The bot whose conversation it is, by its look (none: a session's, drawn as its model's
     /// provider), and its computer's name: what its working line is drawn as and names.
     bot: Option<Whose>,
-    /// The rows drawn last that lead a bot's message (they stand closer to what follows), and those
-    /// folded away in its quiet work, by key.
-    spaced: HashMap<String, (bool, bool)>,
     computer_name: Option<String>,
     /// While its computer can't be heard as a turn runs: the wait before its line says so, then
     /// that it does.
@@ -458,7 +455,6 @@ impl ConversationView {
             now: None,
             edit_computer: computer.map(str::to_owned),
             bot: None,
-            spaced: HashMap::new(),
             computer_name: None,
             unheard: None,
             checking: false,
@@ -1907,7 +1903,7 @@ impl ConversationView {
                 }
                 self.running = running;
                 self.note_unheard(cx);
-                let (rows, revisions) = entries::entries(conversation);
+                let (rows, revisions) = if self.bot.is_some() { entries::bot_entries(conversation) } else { entries::entries(conversation) };
                 let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
                 self.show(rows, revisions);
                 self.failed_integrations.clear();
@@ -2044,11 +2040,6 @@ impl ConversationView {
             }
             return;
         };
-        // (In quiet work that's closed: opened for a message asked for, else its line.)
-        let around = entries::quiet_around(&self.entries, ix);
-        let away = entries::folded_away(&self.entries, &self.open);
-        if self.reveal_reads_back { self.open.extend(around); }
-        let ix = if self.reveal_reads_back { ix } else { (0..=ix).rev().find(|&ix| !away[ix]).unwrap_or(ix) };
         self.list.reveal_at(ix);
     }
 
@@ -2067,9 +2058,8 @@ impl ConversationView {
             }
         }
         // Its line goes with nothing in its place (a turn that took no step): its room closes.
-        // (So does a bot's, whose steps have no line.)
         let went = matches!(self.entries.last(), Some(Entry::Working(_)))
-            && (matches!(new.last(), Some(Entry::Words { .. } | Entry::Sent { .. })) || self.bot.is_some() && matches!(new.last(), Some(Entry::Count(_))));
+            && (matches!(new.last(), Some(Entry::Words { .. } | Entry::Sent { .. })) || self.bot.is_some());
         self.settling = went.then_some(None);
         let old = std::mem::replace(&mut self.entries, new);
         let old_revisions = std::mem::replace(&mut self.revisions, revisions);
@@ -2593,25 +2583,6 @@ impl ConversationView {
         // What was pressed stays where it is: a turn's steps open above its line, anything else
         // under itself (and goes up just as far as that needs to show).
         let line = self.entries.iter().position(|entry| entry.line().is_some() && entry.holds(&fold));
-        // (Quiet work opens to its rows, right under its line.)
-        if let Fold::Quiet(_) | Fold::Updates(_) = &fold {
-            let Some(ix) = self.entries.iter().position(|entry| match (entry, &fold) {
-                (Entry::Quiet { turn, .. }, Fold::Quiet(opened)) => turn == opened,
-                (Entry::Updates { turns, .. }, Fold::Updates(opened)) => turns.contains(opened),
-                _ => false,
-            }) else { return };
-            let (Entry::Quiet { rows, .. } | Entry::Updates { rows, .. }) = &self.entries[ix] else { return };
-            self.list.open_messages(ix, rows + 1);
-            if self.entries[ix].quiet_open(&self.open) {
-                let entry = &self.entries[ix];
-                self.open.retain(|fold| !matches!(fold, Fold::Quiet(_) | Fold::Updates(_)) || !entry.holds(fold));
-            } else {
-                self.open.insert(fold);
-            }
-            self.list.changed(ix);
-            cx.notify();
-            return;
-        }
         match (&fold, line) {
             (Fold::Turn(_) | Fold::Earlier(_), Some(line)) => self.list.hold(line),
             (Fold::Step(step, n) | Fold::Thinking(step, n) | Fold::Whole(step, n, _), _) if !self.open.contains(&fold) => self.list.open_under(format!("{step}:{n}")),
@@ -3034,7 +3005,7 @@ impl ConversationView {
             content @ Content::Tool { integration: Some(id), .. } if entries::step_failed(content) => sign_ins.is_some_and(|line| line(id, &format!("{}:{n}", step.id), cx).is_some()),
             _ => false,
         };
-        Some(entries::bot_rows(&self.entries, &self.open, |ix| match &self.entries[ix] {
+        Some(entries::bot_rows(&self.entries, |ix| match &self.entries[ix] {
             Entry::Proposed { record, .. } => !open_again.contains(&record.id),
             entry @ Entry::Steps { items, .. } => {
                 self.row_shown_files.get(entry.key()).is_some_and(|(_, files)| !files.is_empty())
@@ -3045,23 +3016,10 @@ impl ConversationView {
         }, |id| self.queued().iter().any(|item| item.id == id && item.shown_in.as_deref() == Some("conversation"))))
     }
 
-    /// The selectable text of `entry`, as it's drawn. (A bot's line while it works opens nothing,
-    /// and what's folded away isn't.)
+    /// The selectable text of `entry`, as it's drawn. (A bot's line while it works opens nothing.)
     fn units_of(&self, entry: &Entry, open: &HashSet<Fold>, items: Option<&crate::queue::chat_references::Items>) -> Vec<selection::Unit> {
-        if self.bot.is_some() && matches!(entry, Entry::Working(_)) || self.spaced.get(entry.key()).is_some_and(|(_, away)| *away) { return Vec::new(); }
+        if self.bot.is_some() && matches!(entry, Entry::Working(_)) { return Vec::new(); }
         entries::units(entry, open, items)
-    }
-
-    /// The rows that came to lead a bot's message or are folded away, or no longer, measured again.
-    fn space_rows(&mut self, rows: Option<&Vec<BotRow>>, away: &[bool]) {
-        let stands = |ix: usize| (rows.is_some_and(|rows| rows[ix].leads), away[ix]);
-        let now = || self.entries.iter().enumerate().map(|(ix, entry)| (entry.key(), stands(ix))).filter(|(_, stands)| *stands != (false, false));
-        if now().count() == self.spaced.len() && now().all(|(key, stands)| self.spaced.get(key) == Some(&stands)) { return; }
-        let spaced: HashMap<String, (bool, bool)> = now().map(|(key, stands)| (key.to_owned(), stands)).collect();
-        for (ix, _) in self.entries.iter().enumerate().filter(|(_, entry)| spaced.get(entry.key()) != self.spaced.get(entry.key())) {
-            self.list.list_state().remeasure_items(ix..ix + 1);
-        }
-        self.spaced = spaced;
     }
 
     /// How much of the room its working line left is still open.
@@ -3129,8 +3087,6 @@ impl Render for ConversationView {
             let ends = Rc::new(entries::reply_ends(&self.entries));
             let sign_ins = self.sign_ins(window, cx);
             let bot_rows = self.bot_rows(sign_ins.as_ref(), cx).map(Rc::new);
-            let away = entries::folded_away(&self.entries, &self.open);
-            self.space_rows(bot_rows.as_deref(), &away);
             let end_of = {
                 let bot_rows = bot_rows.clone();
                 move |ix: usize| match &bot_rows {
@@ -3143,7 +3099,7 @@ impl Render for ConversationView {
             let list = chat_list(&self.list, move |ix, _window, cx| {
                 let cx: &App = cx;
                 let this = list_view.read(cx);
-                let Some(entry) = this.entries.get(ix).filter(|_| !away.get(ix).is_some_and(|away| *away)) else { return div().into_any_element() };
+                let Some(entry) = this.entries.get(ix) else { return div().into_any_element() };
                 let own = match entry {
                     Entry::TurnEnd { id, line, detail, actions, .. } if !actions.is_empty() => {
                         let went_back = this.went_back.as_ref().filter(|(end, _)| end == id).map(|(_, went)| went);
@@ -3289,15 +3245,10 @@ impl Render for ConversationView {
                 // Edit, on one of yours its box says can be sent again in its place.
                 let editable = matches!(entry, Entry::Message(message) if matches!(&**message, Message::User(user) if user.can_edit));
                 // (One of yours with only files has its row too: its time and Edit.)
-                let of = match bot.filter(|_| ends_reply) {
-                    Some(row) => row.words.and_then(|words| this.entries.get(words)).unwrap_or(entry),
-                    None => entry,
-                };
-                let said = entries::copyable(of).filter(|_| matches!(entry, Entry::Message(_)) || ends_reply).map(|(_, time)| (Some(time), true));
-                let said = said.or_else(|| entries::files_only(entry).map(|time| (Some(time), false)));
-                // (A bot's turn that wrote nothing still has its steps to open.)
-                let actions = said.or_else(|| (bot.is_some() && ends_reply).then_some((None, false))).map(|(time, words)| {
-                    let key = of.key().to_owned();
+                let said = entries::copyable(entry).filter(|_| matches!(entry, Entry::Message(_)) || ends_reply).map(|(_, time)| (time, true));
+                let said = said.or_else(|| entries::files_only(entry).map(|time| (time, false)));
+                let actions = said.map(|(time, words)| {
+                    let key = entry.key().to_owned();
                     let (copier, quoter, editor) = (list_view.clone(), list_view.clone(), list_view.clone());
                     let (copy_key, quote_key, edit_key) = (key.clone(), key.clone(), key.clone());
                     entries::Actions {
@@ -3316,7 +3267,7 @@ impl Render for ConversationView {
                 let greeting = this.chief.as_ref().filter(|_| ix == 0).and_then(|chief| Some((chief, entries::agent_words(entry, &this.selection, &looks)?)));
                 let row = match greeting {
                     Some((chief, words)) => {
-                        let actions = actions.map(|actions| (entries::actions_row(entry.key(), false, &actions, Vec::new(), cx), actions.shown));
+                        let actions = actions.map(|actions| (entries::actions_row(entry.key(), false, &actions, cx), actions.shown));
                         let greeting = crate::chief::greeting(chief, words, cx);
                         match bot {
                             Some(row) => entries::frame_for_bot(ix, entry.key(), greeting, actions, row, &around.worker, &looks),

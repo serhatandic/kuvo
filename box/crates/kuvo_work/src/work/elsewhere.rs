@@ -269,9 +269,10 @@ impl Work {
                 .map_err(|error| not_now(error.to_string()))?,
             text: text.to_owned(),
             // (Marked as the box's, as a letter with such an answer is: it's never the user's word.)
-            metadata: Some(json!({ "kuvo": { "note": {
-                "from": "Your other computers", "line": text.chars().take(300).collect::<String>(),
-            } } })),
+            metadata: Some(json!({ "kuvo": {
+                "note": { "from": "Your other computers", "line": text.chars().take(300).collect::<String>() },
+                "answersYou": self.answers(session, &text.lines().map(str::to_owned).collect::<Vec<_>>()).await,
+            } })),
             from: "Your other computers",
             words: text,
             steer: false,

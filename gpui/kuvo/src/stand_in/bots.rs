@@ -561,10 +561,17 @@ impl Bots {
         let bot = self.bots.iter().find(|bot| bot["session"] == json!(session))?["id"].as_str()?.to_owned();
         let (sessions, activity) = self.work(&bot, now);
         // (Each as `kuvo/work?bot=` lists it, but for the account the box names there alone.)
-        let fields = ["session", "title", "folder", "project", "provider", "startedBy", "depth", "model", "mode", "state", "started", "ended", "acknowledged", "tokens", "cost"];
+        let fields = ["session", "title", "folder", "project", "provider", "startedBy", "depth", "model", "mode", "state", "started", "ended", "acknowledged", "tokens", "cost", "group"];
         let finished = sessions.into_iter().filter(|row| row["session"] != json!(session)
             && matches!(row["state"].as_str(), Some("finished" | "failed" | "stopped")))
             .map(|row| Value::Object(fields.into_iter().filter_map(|key| row.get(key).map(|value| (key.to_owned(), value.clone()))).collect()))
+            // (Which list it's in, where a test leaves it out: you looked since, but at one that failed.)
+            .map(|mut row| {
+                if row["group"].is_null() {
+                    row["group"] = json!(if row["state"] == "failed" && row["acknowledged"] != true { "failed" } else { "earlier" });
+                }
+                row
+            })
             .collect();
         Some((activity["sessions"].as_array().cloned().unwrap_or_default(), finished))
     }

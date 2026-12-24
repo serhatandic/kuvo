@@ -11,9 +11,9 @@ pub const BOT: (&str, &str) = ("bot_mira", "ses_mira");
 pub const SESSION: &str = "ses_signup";
 
 /// Every case, by name.
-pub const CASES: [&str; 17] = [
+pub const CASES: [&str; 19] = [
     "busy", "one-command", "new", "at-rest", "waiting", "failed", "three", "forty", "long-titles", "two-pictures", "thirty-pictures", "away",
-    "near-limit", "wakes-late", "narrow", "thousands", "when-back",
+    "near-limit", "wakes-late", "narrow", "thousands", "when-back", "morning", "morning-many",
 ];
 
 /// Whether `case` is a bot's conversation.
@@ -124,6 +124,7 @@ pub fn set(stand_in: &StandIn, case: &str, now: f64) {
         "waiting" => rows.push(session(8, "Invoices: one total in every currency", "asking", now - 4. * MINUTE, "claude-code")),
         "three" => finished = 4,
         "thousands" => finished = 2_134,
+        "morning-many" => finished = 260,
         "long-titles" => {
             rows = vec![
                 session(0, "Checkout on small screens: keep the total and the pay button in view while the keyboard is open", "working", now - 12. * MINUTE, "claude-code"),
@@ -156,6 +157,22 @@ pub fn set(stand_in: &StandIn, case: &str, now: f64) {
             "session": "ses_case_failed", "title": "Search: match singular and plural", "state": "failed", "folder": "/Users/sam/Projects/shop", "startedBy": bot, "depth": 1, "acknowledged": false,
             "provider": "codex-cli", "started": now - 45. * MINUTE, "tokens": 0, "ended": now - 20. * MINUTE,
         }));
+    }
+    // Back in the morning: some of it needs you, some failed, some ended since you last looked.
+    if case.starts_with("morning") {
+        rows = vec![session(0, "Invoices: one total in every currency", "asking", now - 4. * MINUTE, "claude-code")];
+        rows.extend((1..4).map(|ix| { let (title, since, provider) = AT_WORK[ix]; session(ix, title, "working", now - since * MINUTE, provider) }));
+        let since = if case == "morning" { 5 } else { 200 };
+        for (ix, row) in work.iter_mut().enumerate().take(since.min(finished)) {
+            row["group"] = json!("new");
+            let ended = now - (ix as f64 * if since == 5 { 70. } else { 2.5 } + 6.) * MINUTE;
+            (row["ended"], row["started"]) = (json!(ended), json!(ended - HOUR));
+            if ix == 3 { row["state"] = json!("stopped"); }
+        }
+        for (ix, (title, minutes)) in [("Tests: the slow ones on Windows", 48.), ("Mirror: copy the pictures to Oslo", 312.)].into_iter().enumerate() {
+            work.push(json!({ "session": format!("ses_case_failed{ix}"), "title": title, "state": "failed", "folder": "/Users/sam/Projects/shop", "startedBy": bot, "depth": 1, "acknowledged": false,
+                "provider": "codex-cli", "started": now - (minutes + 30.) * MINUTE, "tokens": 0, "ended": now - minutes * MINUTE }));
+        }
     }
     activity["asking"] = json!(rows.iter().filter(|row| row["state"] == "asking").count());
     activity["working"] = json!(rows.iter().filter(|row| row["state"] == "working").count());

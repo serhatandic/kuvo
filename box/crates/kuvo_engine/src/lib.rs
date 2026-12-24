@@ -95,7 +95,7 @@ pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, CapInForce, CatalogRead, EarlyVersion, ModelAccount, PlanAccount, PlanCap,
     PlanMeter, PlanReading,
 };
-pub use conversation::group_steps::GroupPost;
+pub use conversation::bot_turns::LiveTurn;
 pub use conversation::activity::{ActivityChanges, GroupActivity, EVENT as ACTIVITY_CHANGED};
 pub use agent_sessions::{
     AgentAsk, AgentCall, AgentDecided, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,

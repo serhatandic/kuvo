@@ -491,36 +491,6 @@ fn its_line_in_a_members_own_chat_opens_it_even_on_a_narrow_screen(cx: &mut Test
     assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
 }
 
-/// What a member did for a message opens from that message's row, read from its own conversation.
-#[gpui::test]
-fn the_steps_behind_a_message_open_from_its_row(cx: &mut TestAppContext) {
-    let host = StandIn::at(Replies::Never, NOW);
-    host.live_group_chat();
-    let (_, cx) = open(cx, host.clone(), Appearance::Light);
-    click(cx, "group-group_chat_search");
-    assert!(cx.debug_bounds("steps-group-chat-message-1").is_none() && cx.debug_bounds("steps-group-chat-message-3").is_some(), "a member's, not yours");
-
-    // It couldn't be read, and then it can.
-    click(cx, "steps-group-chat-message-3");
-    assert!(cx.debug_bounds("failed-group-chat-message-3").is_some());
-    let ran = |id: &str| json!({ "type": "tool", "id": id, "name": "shell", "state": { "status": "completed", "input": { "command": "make" }, "content": [{ "type": "text", "text": "ok" }] } });
-    host.set_group_steps(Some(vec![json!({ "type": "assistant", "id": "did", "time": { "created": NOW - 1_000., "completed": NOW }, "agent": "build", "finish": "stop",
-        "content": [ran("a"), { "type": "text", "text": "I asked Neon." }, ran("b")] })]));
-    for _ in 0..2 { click(cx, "steps-group-chat-message-3"); }
-    assert!(cx.debug_bounds("failed-group-chat-message-3").is_none());
-    let (first, last) = (cx.debug_bounds("tool-did:0").unwrap(), cx.debug_bounds("tool-did:2").unwrap());
-    let words = cx.debug_bounds("group-chat-message-3").unwrap();
-    assert!(first.top() > words.top() && last.bottom() < words.bottom() + px(1.) && first.top() < last.top(), "under its words: {words:?} {first:?} {last:?}");
-    assert!(cx.debug_bounds("entry-did").is_none());
-
-    // A turn that did nothing says so.
-    host.set_group_steps(Some(vec![]));
-    for _ in 0..2 { click(cx, "steps-group-chat-message-3"); }
-    assert!(cx.debug_bounds("group-chat-no-steps").is_some() && cx.debug_bounds("tool-did:0").is_none());
-    click(cx, "steps-group-chat-message-3");
-    assert!(cx.debug_bounds("group-chat-no-steps").is_none());
-}
-
 #[gpui::test]
 fn old_computer_keeps_existing_group_chats_without_offering_creation(cx: &mut TestAppContext) {
     let host = StandIn::at(Replies::Never, NOW);

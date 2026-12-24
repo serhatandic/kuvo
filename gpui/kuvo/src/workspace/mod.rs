@@ -699,6 +699,9 @@ impl Workspace {
         }));
         // The app brought forward or its window focused: the box is asked for a read of the limits.
         area_subscriptions.push(cx.observe_window_activation(window, |this: &mut Workspace, window, cx| {
+            if let Some(bots) = this.area_view(Area::Bots).cloned() {
+                bots.update(cx, |bots, cx| bots.set_window_away(!window.is_window_active(), cx));
+            }
             if window.is_window_active() {
                 this.rings.update(cx, |rings, cx| rings.attend(cx));
                 // Coming back from System Settings, the Mac may now allow a permission.

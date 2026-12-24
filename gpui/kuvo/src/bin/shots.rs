@@ -1455,8 +1455,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "group-chat-offline", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-limit", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-working-pointed", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
-    Screen { slug: "group-chat-steps-pointed", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
-    Screen { slug: "group-chat-steps", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-leaders", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-stale", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-leaders-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
@@ -2279,6 +2277,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity-list-sessions", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
     Screen { slug: "activity-older-card", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_activity) },
     Screen { slug: "activity-older-list", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-morning", width: 1440., height: 760., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-morning-many", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-morning-narrow", width: 720., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
     Screen { slug: "activity-older-loading", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_older_end) },
     Screen { slug: "activity-older-failed", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_older_end) },
     Screen { slug: "activity-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_older_end) },
@@ -2661,9 +2662,6 @@ fn presses(slug: &str) -> &'static [&'static str] {
 fn bots_page(workspace: &Workspace, cx: &gpui::App) -> gpui::Entity<BotsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).page().cloned()).expect("Bots")
 }
-/// The group chats' view.
-/// Where the way to what a member did is, under its last message.
-const STEPS_AT: gpui::Point<gpui::Pixels> = gpui::point(px(437.), px(748.));
 
 fn groups_view(workspace: &Workspace, cx: &Context<Workspace>) -> gpui::Entity<GroupsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).groups().cloned()).expect("Bots")
@@ -7086,13 +7084,6 @@ fn main() -> anyhow::Result<()> {
                 stand_in.put_file("/Users/sam/Projects/website/shots/pricing-hero.png", encode_png(pricing_hero_image()));
                 stand_in.files_group_chat();
             },
-            "group-chat-steps" | "group-chat-steps-pointed" => {
-                stand_in.live_group_chat();
-                let ran = |id: &str, name: &str, input: serde_json::Value| serde_json::json!({ "type": "tool", "id": id, "name": name, "state": { "status": "completed", "input": input, "content": [{ "type": "text", "text": "ok" }] } });
-                stand_in.set_group_steps(Some(vec![serde_json::json!({ "type": "assistant", "id": "msg_did", "time": { "created": NOW - 60_000., "completed": NOW - 50_000. }, "agent": "build", "finish": "stop", "content": [
-                    ran("t1", "read", serde_json::json!({ "filePath": "/Users/sam/Projects/website/src/search.rs" })), ran("t2", "read", serde_json::json!({ "filePath": "/Users/sam/Projects/website/notes/offline.md" })), ran("t3", "shell", serde_json::json!({ "command": "rg save_tags src" })),
-                ] })]));
-            },
             "group-chat-waits" | "group-chat-waits-narrow" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Task),
             "group-chat-offline" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Computer),
             "group-chat-limit" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Limit),
@@ -8356,6 +8347,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": NOW - 120_000. }));
             },
             _ if screen.slug.starts_with("activity-case-") => kuvo::stand_in::activity_cases::set(&stand_in, &screen.slug["activity-case-".len()..], NOW),
+            _ if screen.slug.starts_with("activity-morning") => kuvo::stand_in::activity_cases::set(&stand_in, if screen.slug.ends_with("many") { "morning-many" } else { "morning" }, NOW),
             _ if screen.slug.starts_with("activity-older-") || screen.slug.starts_with("subagents-older-") => {
                 SHOT.with(|shot| shot.set(screen.slug));
                 kuvo::stand_in::activity_cases::set(&stand_in, "thousands", NOW);
@@ -9635,12 +9627,12 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 cx.run_until_parked();
             }
-            if matches!(screen.slug, "group-chat-working-pointed" | "group-chat-leaders" | "group-chat-steps" | "group-chat-steps-pointed") {
+            if matches!(screen.slug, "group-chat-working-pointed" | "group-chat-leaders") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
-                let position = if screen.slug.starts_with("group-chat-steps") { STEPS_AT } else { gpui::point(px(1050.), px(770.)) };
+                let position = gpui::point(px(1050.), px(770.));
                 cx.update_window(any, |_, window, cx| {
                     mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
-                    if matches!(screen.slug, "group-chat-leaders" | "group-chat-steps") {
+                    if screen.slug == "group-chat-leaders" {
                         mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                         mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
                     }

@@ -51,9 +51,6 @@ pub(super) struct Row {
     result: Option<String>,
 }
 impl Row {
-    pub(super) fn key(&self) -> &str {
-        &self.key
-    }
     fn units(&self) -> Vec<Unit> {
         match (&self.drawn, &self.message) {
             (Some(drawn), _) => entries::message_units(drawn, &HashSet::new(), None),
@@ -141,20 +138,6 @@ fn result_words(d: &GroupChatDetail, result: &GroupChatResult) -> (Vec<String>, 
 }
 
 impl Chat {
-    /// Who posted `row`, and as what; none for a line about the chat, one of yours, or where the
-    /// member has no conversation to read.
-    pub(super) fn poster(&self, row: &Row, d: &GroupChatDetail) -> Option<(Person, Post)> {
-        let message = row.message.as_ref()?;
-        let (who, post) = match result_of(d, message) {
-            Some(result) if result.fallback => return None,
-            Some(result) => (bot(d, &result.leader)?, Post::Result(result.id.clone())),
-            None if matches!(message.kind, MessageKind::Speech | MessageKind::Question) => (person(d, message.author.as_ref()?)?, Post::Message(message.sequence.as_u64()?)),
-            None => return None,
-        };
-        conversation_of(who)?;
-        Some((who.clone(), post))
-    }
-
     pub(super) fn sync_rows(&mut self, cx: &App) {
         let data = self.data.read(cx);
         let Some(d) = &data.detail else { return };
@@ -316,7 +299,6 @@ impl Chat {
         } else {
             return div().into_any_element();
         };
-        let body = if self.poster(row, d).is_some() { self.with_steps(&row.key, body, view, cx) } else { body };
         let selector = row.key.clone();
         entries::frame(i, &row.key, div().debug_selector(move || selector).child(body).into_any_element(), row.key == STATUS)
     }
@@ -414,14 +396,11 @@ impl Chat {
             cx,
         )
     }
-    fn units_of(&self, row: &Row) -> Vec<Unit> {
-        row.units().into_iter().chain(self.steps.units(&row.key)).collect()
-    }
     fn selected_text(&self) -> String {
-        self.selection.text(&self.rows, |r| &r.key, |r| self.units_of(r), false)
+        self.selection.text(&self.rows, |r| &r.key, Row::units, false)
     }
     fn clipboard_text(&self) -> String {
-        self.selection.clipboard_text(&self.rows, |r| &r.key, |r| self.units_of(r))
+        self.selection.clipboard_text(&self.rows, |r| &r.key, Row::units)
     }
     /// Whether it's read yet, so there's a composer to answer a quote in.
     fn quotes(&self, cx: &App) -> bool {
@@ -435,7 +414,7 @@ impl Chat {
     pub(super) fn selection_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let quote: Option<OnBar<Self>> = self.quotes(cx).then(|| Rc::new(Self::quote_selection) as OnBar<Self>);
         let markdown: OnBar<Self> = Rc::new(|this, _, cx| {
-            selection::copy_to_clipboard(this.selection.text(&this.rows, |r| &r.key, |r| this.units_of(r), true), cx);
+            selection::copy_to_clipboard(this.selection.text(&this.rows, |r| &r.key, Row::units, true), cx);
             this.selection.put_card_away();
             cx.notify();
         });

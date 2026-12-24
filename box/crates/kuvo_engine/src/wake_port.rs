@@ -260,6 +260,9 @@ impl WakeEngine {
 
     async fn deliver_wake(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>, routine: bool, deferred: bool) -> Result<Delivered, Unreachable> {
         let mut metadata = json!({ "kuvo": { "wake": { "occurrence": occurrence } } });
+        if kuvo_store::bot_words::for_itself(note) {
+            metadata["kuvo"]["wake"]["for"] = json!("bot");
+        }
         if routine {
             metadata["kuvo"]["routineAt"] = json!(routine_at());
         }

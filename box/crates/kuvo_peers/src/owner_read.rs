@@ -580,6 +580,10 @@ impl Service {
                 if matches!(data.kind, DataKind::SessionFiles) {
                     value = json!(files.iter().map(|(file, _)| file).collect::<Vec<_>>());
                 }
+                // (A bot's shows there as its chat does here.)
+                if !inventory && matches!(data.kind, DataKind::Conversations) {
+                    self.engine.bot_turns(id, &mut value, "messages").await;
+                }
                 let available = files
                     .into_iter()
                     .filter_map(|(name, have)| have.then_some(name))

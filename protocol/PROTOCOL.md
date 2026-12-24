@@ -669,9 +669,7 @@ agent's `settings_read` and `settings_change` of the page `app`.
   (`question` or `permission`, `data.requestSession` the chat’s ID, no `session`), which leaves
   every bell with the ask. In a member’s own conversation, the message that gives it a turn there
   carries `metadata.kuvo.groupTurn` (`groupChat`, `name`, `kind`), also said on the first row of a
-  bot’s page that starts within that turn. `GET kuvo/sessions/:id/group-steps?groupChat=<id>` with
-  `sequence=<n>` or `result=<id>` reads what the member did in the turn that posted it, on the
-  computer of its conversation (`kuvo/peer-session/<computer>/<session>/group-steps` from another).
+  bot’s page that starts within that turn.
   With `group_chats.files`, `send` takes `files` (`[{uri, name?}]`, each a `file://` address on the
   serving computer or a `data:` one). That computer keeps a copy of each for every member to open. A
   message with one that can’t be read, or over 50 MB each or 100 MB together, is refused by name and
@@ -1027,14 +1025,20 @@ what was read (one too long to follow, and every cut group from an older box).
 where a box sends none (an older one) or says `partial`, the steps between two blocks of agent
 words form one group, and a group of two or more tool steps folds to a counted line.
 
-In a bot's own chat the box decides once what each turn is (#6628), and a client draws it. A quiet
-turn's end has `metadata.kuvo.quiet: {line}`: the turn is that one line, and opens to all of it.
-`metadata.kuvo.folded` on a step names the parts of its `content` whose words go with the turn's
-steps instead of standing in the chat; live, `session.text.started` carries the ones that now do as
-`data.folded` (`{message: parts}`). A bot begins its last message with `[note]` for quiet work; the
-box takes the mark off every page, event and list, half written too, so a client never sees it. A
-turn is a message all the same where the person wrote in it, it asks something, shows a file or
-failed. An older box sends the mark as it's written, and none of these.
+In a bot's own chat the box decides once what each turn is (#6628), for its pages, its notices, its
+list and its state, and a client draws what it's sent. What the person asked for shows. Of a turn
+they didn't start, only what is for them is on a page: words the bot marked for them, a question, a
+card with what it says of it, a picture or a file, a changed job, a failure with its reason, and the
+last message where they wait for it (a wake-up set for them, an answer that comes late, work it
+started). The rest isn't sent: a row with nothing for them is left out, and a part of one that isn't
+for them is blank, so the others keep their places. A page reads on until it's full, and `cursor`
+goes by the rows read. Live, such a turn's own message events aren't sent; `session.message.updated`
+says there's something to read, and `session.execution.*` and the working line go on as in any turn.
+A bot begins what is for the person with `[for you]` (`[note]`, from before, is for quiet work); the
+box takes the marks off every page, event and list, half written too, so a client never sees one.
+`metadata.kuvo.folded` on a step names the parts of its `content` whose words a later message
+replaces, and which don't show; live, `session.text.started` carries the ones that now do as
+`data.folded` (`{message: parts}`). An older box sends every turn whole.
 
 A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
 {id, name}}`, naming the session it made and the computer it was started on (id is its computer
@@ -1318,7 +1322,12 @@ to (`work.finished.pages`: `kuvo/work/background/<session>/finished`, `kuvo/work
   the bot's `state`. Vectors: `box/test/fixtures/bot-states.json`. `longWork` beside `done`: the
   bot's own work it ended took ten minutes or more, as this box saw it.
 - A bot shows offline while its computer's `reach` is `away`: that's the client's to show. Seen
-  (`POST kuvo/bots/<id>/seen`) clears `done` and `blocked` on every client.
+  (`POST kuvo/bots/<id>/seen`) clears `done` and `blocked` on every client. With `?visit=<ms>`, how
+  long ago you came to it, its Activity lists as new what ended since you were last there, on any
+  computer (told twice, a visit counts once); `&left=<ms>` says how long ago you left it on this one,
+  where that wasn't told. A client sends it
+  as you come to the chat and as something new shows while you watch, never while its window is in
+  the background, and nothing as you leave: that goes with the next one.
 
 ### Models
 
@@ -1586,7 +1595,7 @@ handshake; older receivers ignore it.
   news.
 - What counts as news (`box/crates/kuvo_work/src/notices`): a reply to you; any question, permission or
   failure; and what a bot says by itself (a wake-up, a watch, another agent's message), unless it is
-  quiet work (`metadata.kuvo.quiet`), up to 3 an hour and 12 a day. A plain conversation's wake-ups,
+  nothing for you (“In a bot's own chat”), up to 3 an hour and 12 a day. A plain conversation's wake-ups,
   watches and replies to another agent never count, though they still leave it unread.
 - Words: one short sentence, never a command line, a path or code. Bodies are cut at a word to 100
   characters; titles and box-worded lines to 60.

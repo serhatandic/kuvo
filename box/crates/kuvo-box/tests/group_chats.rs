@@ -186,16 +186,6 @@ async fn request(
     serde_json::from_slice(&bytes).unwrap()
 }
 
-async fn connect(
-    home: &std::path::Path,
-    key: [u8; 32],
-    other: [u8; 32],
-    enabled: bool,
-    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
-) -> (ResidentPeers, TestRelay) {
-    connect_as(home, key, other, enabled, NEWEST, clock).await
-}
-
 /// `served`: how many of the features of Group chats it has. An older Kuvo has the first ones alone.
 async fn connect_as(
     home: &std::path::Path,

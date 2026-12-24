@@ -46,7 +46,6 @@ pub(super) struct Chat {
     pub(super) list: ChatListState,
     pub(super) selection: SelectionState,
     pub(super) rows: Vec<Row>,
-    pub(super) steps: super::steps::Steps,
     pub(super) transcript: FocusHandle,
     /// Quote over a selection, and its reply box.
     pub(super) quoting: crate::quote_reply::Quoting,
@@ -141,7 +140,6 @@ impl Chat {
             last_status: None,
             last_result: None,
             rows: vec![],
-            steps: Default::default(),
             selection: SelectionState::new(),
             list: ChatListState::new(0, cx),
             transcript: cx.focus_handle().tab_stop(true),

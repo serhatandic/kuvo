@@ -5,7 +5,8 @@
 //! until it's there, so none is lost to the box starting again; `run/work/told.json` says up to
 //! where in each session's conversation its starter was told, so what came after is what's news. Each changes its bot's work, for clients to read again.
 
-pub mod background;
+pub mod answers;
+mod background;
 mod catchup;
 mod due;
 mod held;
@@ -518,6 +519,9 @@ impl Watcher {
                 // finished together.
                 if lines.iter().all(|line| line.starts_with("[Session finished]")) {
                     metadata["kuvo"]["routineAt"] = json!(now());
+                }
+                if self.work().answers(starter, &lines).await {
+                    metadata["kuvo"]["answersYou"] = json!(true);
                 }
                 let message = BoxMessage {
                     id: id.clone(),
