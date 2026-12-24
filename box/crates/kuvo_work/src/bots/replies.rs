@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use kuvo_engine::{BotEngine, SessionCatalog, bot_turns::{self, Says}};
+use kuvo_engine::{BotEngine, SessionCatalog};
+use kuvo_store::bot_turns::{self, Says};
 use serde_json::Value;
 
 use super::Bots;
@@ -141,7 +142,7 @@ struct Read {
 }
 
 // Read newest first, one local page at a time, back to the last turn that is a message
-// (`kuvo_engine::bot_turns`), or to where the last read began: quiet work, a group chat's turn and
+// (`kuvo_store::bot_turns`), or to where the last read began: quiet work, a group chat's turn and
 // a partial answer are none. A long turn can span many pages.
 async fn read(engine: &BotEngine, session: &str, known: Option<String>) -> Option<Read> {
     const PAGE: u32 = 32;

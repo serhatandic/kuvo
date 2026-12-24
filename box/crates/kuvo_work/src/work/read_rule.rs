@@ -2,11 +2,12 @@
 //! client marks them new. This covers a bot's own conversation (its wake-ups, its letters, its
 //! work coming back). Work another agent started is quiet as the session list publishes it, so
 //! it needs no reading here. A turn that is a message to you, as its page and its notification have
-//! it (`kuvo_engine::bot_turns`), leaves it unread, and so does what it still asks you.
+//! it (`kuvo_store::bot_turns`), leaves it unread, and so does what it still asks you.
 
 use serde_json::Value;
 
-use kuvo_engine::{BotEngine, bot_turns::{self, Says}};
+use kuvo_engine::BotEngine;
+use kuvo_store::bot_turns::{self, Says};
 
 use crate::notices::news::{hidden_run, is_bot};
 use crate::work::watch::turns;

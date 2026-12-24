@@ -536,8 +536,15 @@ mod tests {
 
 // Reuse the engine's page wording in the stand-in without linking the resident and its runtime.
 #[cfg(feature = "stand-in")]
-mod tool_words {
+mod own_tools {
     pub use crate::own_tools::is as own;
+}
+#[cfg(feature = "stand-in")]
+#[path = "../../../box/crates/kuvo_store/src/shown.rs"]
+mod shown;
+#[cfg(feature = "stand-in")]
+mod tool_words {
+    pub use super::{own_tools::own, shown::{blank, shown_in_flow}};
 }
 #[cfg(feature = "stand-in")]
 #[allow(dead_code)]

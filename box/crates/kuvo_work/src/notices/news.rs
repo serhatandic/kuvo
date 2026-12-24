@@ -3,7 +3,8 @@
 
 use std::{path::Path, sync::LazyLock};
 
-use kuvo_engine::{BotEngine, bot_turns::{self, Says}};
+use kuvo_engine::BotEngine;
+use kuvo_store::bot_turns::{self, Says};
 use kuvo_store::message_origin::persons_word;
 use kuvo_services::{
     git::ProjectNames,
@@ -302,7 +303,7 @@ fn another_agents_reply(session: &Value, rows: &[Value]) -> Option<bool> {
 }
 
 /// NOTIFY_RULE: whether a reply is news for you, in a conversation of yours (`another_agents_reply`
-/// for one an agent started, `kuvo_engine::bot_turns` for a bot's). A reply to you is; one to
+/// for one an agent started, `kuvo_store::bot_turns` for a bot's). A reply to you is; one to
 /// another agent, or of the session's own accord, isn't. What it left running or started coming
 /// back is, and so is a turn whose start is out of reach.
 fn answers_you(began: Began) -> bool {

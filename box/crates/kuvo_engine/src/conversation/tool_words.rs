@@ -5,26 +5,13 @@ mod notes;
 
 use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
 
+use kuvo_store::own_tools::bare_tool;
+pub(super) use kuvo_store::{own_tools::own, shown::{blank, shown_in_flow}};
 use regex::{Regex, RegexSet};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::{Engine, SendOutcome, SendResult};
-
-/// Whether a step is Kuvo's own `tool`: by the server's name, its old one, or the old one as
-/// some agents spelled it.
-pub(super) fn own(name: &str, tool: &str) -> bool {
-    kuvo_store::own_tools::is(name, tool)
-        || ["kuvo_browser_", "mcp__kuvo_browser__"].iter().any(|old| name.strip_prefix(old) == Some(tool))
-}
-
-/// The tool a step runs, by its bare name: Kuvo's own without its server, and the one
-/// `call_tool` runs once its input names it.
-pub(super) fn bare_tool(name: &str, input: &Value) -> String {
-    let called = kuvo_store::own_tools::called(name, input).map(|(name, _)| name);
-    let name = called.as_deref().unwrap_or(name);
-    kuvo_store::own_tools::tool(name).unwrap_or(name).to_ascii_lowercase()
-}
 
 /// The words of a tool the catalogue knows ("Took a screenshot", "Taking a screenshot"): `name` as its
 /// step has it, `bare` without its server.
@@ -683,7 +670,7 @@ fn not_done(name: &str, input: &Value, title: Option<&str>) -> String {
 /// What a tool that asks you and goes on is called once it asked, as it says so itself.
 fn asked_words(name: &str, state: &Value) -> Option<String> {
     // (Most settings are changed at once.)
-    if state["status"] == "completed" && own(name, "settings_change") && printed(state).contains(crate::bot_turns::ON_A_CARD) {
+    if state["status"] == "completed" && own(name, "settings_change") && printed(state).contains(kuvo_store::bot_turns::ON_A_CARD) {
         return Some("Asked for a change in Settings".to_owned());
     }
     if state["status"] != "completed" || !printed(state).starts_with("Asked the user") {
@@ -1320,7 +1307,7 @@ mod send_result_tests {
                 step("call_3", "kuvo_use_limit_reset", "Asked the user to use one of Codex's resets."),
                 step("call_4", "kuvo_vault_run", "Asked the user, who hasn't answered yet: nothing was done."),
                 step("call_5", "kuvo_browser_sign_in", "Asked the user, who hasn't answered yet: nothing was done."),
-                step("call_6", "mcp__kuvo__settings_change", &format!("Keep awake is for the user to decide: asked them, {}. Nothing is changed yet.", crate::bot_turns::ON_A_CARD)),
+                step("call_6", "mcp__kuvo__settings_change", &format!("Keep awake is for the user to decide: asked them, {}. Nothing is changed yet.", kuvo_store::bot_turns::ON_A_CARD)),
                 step("call_7", "mcp__kuvo__settings_change", "Keep awake: it was off, and is now on."),
             ]
         })]).await;

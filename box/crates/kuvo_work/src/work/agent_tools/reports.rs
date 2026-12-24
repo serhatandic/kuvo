@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use http::StatusCode;
-use kuvo_engine::{bot_turns::ON_A_CARD, logs};
+use kuvo_engine::logs;
+use kuvo_store::bot_turns::ON_A_CARD;
 use kuvo_protocol::feedback::{Draft as Feedback, Environment, Outcome, State, mailbox};
 use kuvo_server::Refusal;
 use kuvo_services::proposals::{Answer, Asker, Change, Done, Draft, Later, ProposalKind, Style, View, refused_text};
