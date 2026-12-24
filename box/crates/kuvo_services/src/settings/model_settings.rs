@@ -5,6 +5,7 @@ use super::pages::{computer_title, in_words, said, unread_from};
 use super::*;
 use kuvo_agents::suggestions::Standing;
 use kuvo_setup::auto_archive;
+use serde_json::Map;
 
 fn card(id: &str, title: &str, rows: Vec<Value>) -> Value {
     let mut result = group(id, rows);
@@ -153,18 +154,15 @@ pub async fn change_model(ctx: &Context, at: &Value, value: &Value) -> Result<()
     Ok(())
 }
 
-/// When sessions nobody used are archived, for every computer: both its parts, each kept by itself.
+/// When sessions nobody used are archived, for every computer: both its parts, or neither.
 pub async fn change_archive(ctx: &Context, value: &Value) -> Result<(), Refusal> {
     let picked = value.as_str().and_then(models::Archive::picked).ok_or_else(|| bad("That isn't one of its choices."))?;
     let answer = ctx.ask(Method::GET, USAGE, None).await?;
     let data = answer.get("data").unwrap_or(&answer);
-    for (part, value) in [(auto_archive::DAYS, json!(picked.days)), (auto_archive::MERGED, json!(picked.merged))] {
-        if data["settings"][part] != value {
-            let kept = keep_usage(ctx, part, value, &data["versions"][part]).await?;
-            if kept["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|each| each == part)) {
-                return Err(stale(self::models(ctx).await));
-            }
-        }
+    let mut parts = Map::from_iter([(auto_archive::DAYS.to_owned(), json!(picked.days)), (auto_archive::MERGED.to_owned(), json!(picked.merged))]);
+    parts.retain(|part, value| data["settings"][&*part] != *value);
+    if !parts.is_empty() && !keep_usage(ctx, parts, &data["versions"]).await? {
+        return Err(stale(self::models(ctx).await));
     }
     Ok(())
 }
@@ -213,10 +211,7 @@ pub async fn usage(ctx: &Context) -> Value {
     };
     let data = answer.get("data").unwrap_or(&answer);
     let notifications = notifications(data).unwrap_or_default();
-    // (An agent's change is sent to the main computer: `change_usage`.)
-    let can = if !ctx.for_agent && ctx.settings.setup.usage_setup().is_some_and(|setup| !setup.primary) {
-        json!({"why":"Change your setup’s usage settings on its main computer."})
-    } else { json!(true) };
+    let can = json!(true);
     let rows = NOTICES.iter().map(|(id,title,line)| {
         match notifications[*id].as_bool() {
             Some(on) => json!({"id":id,"title":title,"line":line,"kind":"switch","value":on,"can":can,"based":data["versions"]["notifications"]}),
@@ -294,13 +289,10 @@ pub async fn usage(ctx: &Context) -> Value {
     );
     result
 }
-/// Keeps one of the usage settings (`part`), whole. On a computer that isn't its setup's main one
-/// an agent's change goes to the main computer, which keeps it for them all.
-async fn keep_usage(ctx: &Context, part: &str, value: Value, based: &Value) -> Result<Value, Refusal> {
-    if ctx.for_agent && ctx.settings.setup.usage_setup().is_some_and(|setup| !setup.primary) {
-        return ctx.settings.usage.save_part(part, value, based).await;
-    }
-    ctx.ask(Method::PUT, USAGE, Some(json!({part:value,"based":{part:based}}))).await
+/// Keeps these usage settings, each whole and all or none, with the setup's main computer. False:
+/// one was changed since `based` was read, so nothing was kept.
+async fn keep_usage(ctx: &Context, parts: Map<String, Value>, based: &Value) -> Result<bool, Refusal> {
+    Ok(ctx.settings.usage.save_parts(parts, based, ctx.for_agent).await?.is_some())
 }
 
 pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
@@ -326,8 +318,7 @@ pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<()
             "weekly" => threshold.weekly = percent,
             _ => return Err(no_action()),
         }
-        let answer = keep_usage(ctx, "pauseCaps", json!(caps), &at["based"]).await?;
-        if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|part|part == "pauseCaps")) {
+        if !keep_usage(ctx, Map::from_iter([("pauseCaps".to_owned(), json!(caps))]), &json!({"pauseCaps": at["based"]})).await? {
             return Err(stale(usage(ctx).await));
         }
         return Ok(());
@@ -347,11 +338,7 @@ pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<()
         return Err(stale(usage(ctx).await));
     }
     notifications[id] = value.clone();
-    let answer = keep_usage(ctx, "notifications", notifications, &at["based"]).await?;
-    if answer["data"]["stale"]
-        .as_array()
-        .is_some_and(|parts| parts.iter().any(|part| part == "notifications"))
-    {
+    if !keep_usage(ctx, Map::from_iter([("notifications".to_owned(), notifications)]), &json!({"notifications": at["based"]})).await? {
         return Err(stale(usage(ctx).await));
     }
     Ok(())

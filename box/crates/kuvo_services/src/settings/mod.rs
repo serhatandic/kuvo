@@ -324,8 +324,8 @@ struct Context {
     refresh: bool,
     vault_action: Option<vault::Needs>,
     whole_tab: bool,
-    /// Asked by an agent's tool (`by_agents.rs`): a search leaves the Vault out, and this setup's
-    /// usage settings are sent to its main computer from any of its computers.
+    /// Asked by an agent's tool (`by_agents.rs`): a search leaves the Vault out, and a change to
+    /// usage settings the main computer doesn't answer for is still made once it has it.
     for_agent: bool,
     /// The request a person said yes to a card with: the change is made as theirs (`asker`).
     person: Option<DispatchRequest>,

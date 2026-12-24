@@ -3325,6 +3325,11 @@ impl StandIn {
         state.settings.no_suggestions = true;
     }
 
+    /// A change of when sessions are archived is refused with these words (or taken, again).
+    pub fn refuse_archive(&self, why: Option<&str>) {
+        self.state().settings.archive_refused = why.map(str::to_owned);
+    }
+
     /// When sessions are archived can't be read (or can, again).
     pub fn set_archive_unread(&self, unread: bool) {
         self.state().settings.archive_unread = unread;

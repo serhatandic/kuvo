@@ -618,7 +618,7 @@ fn a_row_changed_since_it_was_read_is_turned_down_and_the_page_shows_what_it_is_
     // Another app turned it off meanwhile.
     stand_in.set_added_row("worktrees", "fetches", json!(false));
     click(cx, "row-fetches-switch");
-    assert!(shown(cx, "settings-problem"));
+    assert!(shown(cx, "row-fetches-problem") && !shown(cx, "settings-problem"));
     assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some("It changed since you read it."));
     // The page is the box's now: the next flip is from its revision, and turns it on.
     click(cx, "row-fetches-switch");
@@ -626,11 +626,11 @@ fn a_row_changed_since_it_was_read_is_turned_down_and_the_page_shows_what_it_is_
     assert_eq!(sent.len(), 2);
     assert_eq!((sent[0]["value"].clone(), sent[1]["value"].clone()), (json!(false), json!(true)));
     assert_ne!(sent[0]["was"], sent[1]["was"]);
-    assert!(!shown(cx, "settings-problem"));
+    assert!(!shown(cx, "row-fetches-problem"));
     // A change to one row never turns down another's.
     stand_in.set_added_row("worktrees", "fetches", json!(false));
     click(cx, "row-starts-from-segment-1");
-    assert!(!shown(cx, "settings-problem"));
+    assert!(view.read_with(cx, |view, _| view.problem().is_none()));
 }
 
 /// A row of every kind a box may describe, drawn and changed with nothing known of what it is.
@@ -3803,6 +3803,31 @@ fn archiving_and_suggesting_bots_are_chosen_on_sessions(cx: &mut TestAppContext)
     section(&workspace, cx, "permissions");
     section(&workspace, cx, "models");
     assert!(shown(cx, "row-archive") && !shown(cx, "row-archive-menu"));
+}
+
+/// A change the box refuses is said under its own row, with what's saved shown again: over nothing,
+/// and gone with the next press.
+#[gpui::test]
+fn a_refused_change_is_said_under_its_own_row(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let why = "Can’t reach studio-mini, so this wasn’t changed. Try again when studio-mini is on.";
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "models");
+    stand_in.refuse_archive(Some(why));
+    let next = bounds(cx, "row-subagents").unwrap();
+    click(cx, "row-archive-menu");
+    click(cx, "menu-item-After 30 days");
+    assert_eq!(view.read_with(cx, |view, _| (view.problem().map(str::to_owned), view.row_shown("row-archive"))), (Some(why.to_owned()), Some("Never".into())));
+    assert!(!shown(cx, "settings-problem"), "nothing lies over the page");
+    let (row, said) = (bounds(cx, "row-archive").unwrap(), bounds(cx, "row-archive-problem").expect("said on its row"));
+    assert!(row.contains(&said.origin) && said.bottom() <= row.bottom(), "{said:?} in {row:?}");
+    let after = bounds(cx, "row-subagents").unwrap();
+    assert!(after.top() >= row.bottom() && after.top() > next.top(), "the row below makes room: {after:?} under {row:?}");
+    stand_in.refuse_archive(None);
+    click(cx, "row-archive-menu");
+    click(cx, "menu-item-After 30 days");
+    assert!(!shown(cx, "row-archive-problem"));
+    assert_eq!(view.read_with(cx, |view, _| (view.problem().map(str::to_owned), view.row_shown("row-archive"))), (None, Some("After 30 days".into())));
 }
 
 /// Suggest what to write next: Off until a model is picked, which its computer is told; signed out, the

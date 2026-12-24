@@ -2220,6 +2220,16 @@ A row's `latest.hash` is null until recording finishes. Its ID, version and byte
 and the events stream sends the rows again with their hashes.
 
 
+### Usage settings from any computer
+
+PUT `kuvo/agents/api/kuvo/usage/settings` works on every computer. One that isn't the setup's main
+one sends the units it's given to it as one edit (`scopedOfflineEdit`, whose `fields` are all kept or none)
+and answers once the receipt (`offlineEditReceipt`) and the main computer's copy are back. If that computer
+is away or doesn't answer in 8 s, the edit is taken back and the PUT is refused (`503`), its message
+naming the computer; one whose Kuvo doesn't know the unit gives `409`. A unit changed meanwhile is in
+`stale`, and then none of them is kept. An agent's change (`settings_change`) isn't taken back: it's
+made once the main computer has it.
+
 ### User-set usage caps (`usage.pause-caps`)
 
 Usage settings' versioned `pauseCaps` unit has `default`, `accounts` (keys from Usage's row IDs),
