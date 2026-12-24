@@ -91,6 +91,8 @@ Run again where Kuvo is set up (`kuvo-install again`), it puts Kuvo's files righ
 
 Quit Kuvo in the tray is [Windows' own](windows-app.md#quitting). The shell keeper does it (`kuvo-start pause`), and Kuvo starts again when the app is opened or the computer restarts. WSL and a rented computer are started and stopped from outside, so they have none.
 
+Nothing starts the shell keeper again if it ends before the next restart. The open app then offers Start Kuvo, and opening the app starts it too: the installer's `new` runs `kuvo-start box`, as cron does at a restart ([the same rules](windows-app.md#quitting)).
+
 ## Switching versions
 
 As on Windows, an update needs no script: the computer's updater makes the app's new version ready, switches to it, and goes back if it doesn't open ([how](updates-unstoppable.md#the-installed-app)). On Linux:

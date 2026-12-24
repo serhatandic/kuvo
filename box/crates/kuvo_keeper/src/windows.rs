@@ -164,10 +164,7 @@ impl StartupTask {
             if Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Windows Task Scheduler took too long to answer",
-                ));
+                return Err(io::Error::other("Windows Task Scheduler took too long to answer"));
             }
             std::thread::sleep(Duration::from_millis(20));
         };
@@ -204,7 +201,7 @@ impl StartupTask {
                 let current: Option<kuvo_server::ServeRecord> =
                     crate::read_record(&run.join("serve.json"))?;
                 if let Some(record) = current
-                    && ProcessIdentity::read(record.pid)?.is_some()
+                    && matches!(ProcessIdentity::read(record.pid), Ok(Some(_)))
                     && readiness::probe(&client, &run, record.pid).await?.is_some()
                 {
                     return Ok(());

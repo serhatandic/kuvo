@@ -350,7 +350,7 @@ fn slept(awake_ms: i64, passed: Duration) -> bool {
 }
 
 /// Whether a box that starts now could write its files.
-pub(crate) fn takes_files(run: &Path) -> io::Result<()> {
+pub fn takes_files(run: &Path) -> io::Result<()> {
     let draft = run.join("keeper-room");
     let written = files::write_atomic(&draft, &vec![b' '; ROOM]);
     let gone = files::remove_file_synced(&draft);

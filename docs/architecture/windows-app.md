@@ -78,6 +78,8 @@ The tray's menu ends with Quit Kuvo, on Linux too (`box_at_work/tray.rs`). It as
 
 It's over when the app is opened (its installer's `status` says `new` for a computer that was quit, and `new` starts what's there), and at the next sign-in. Windows runs one task for a sign-in and for each minute after it, so there the mark names the sign-in it was made in. On Linux cron's `@reboot` starts it.
 
+Where Kuvo stopped without being quit and its sign-in task doesn't bring it back within the minute (it's gone, turned off, or its start failed), `status` says `new` too, and the open app offers Start Kuvo. `new` makes the task again where it's gone, turns it on and runs it, as the person's own task needs no administrator. A start that fails leaves the task and everything else as they are. Two that ask at once take turns by `updates/.install-media.lock`, so one starts.
+
 A tray icon that's hidden in Settings has no Quit Kuvo. Kuvo in WSL is a computer of its own, which this doesn't stop.
 
 ## Removing

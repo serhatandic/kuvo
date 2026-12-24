@@ -3822,6 +3822,83 @@ test("signed Linux installer makes a fresh machine and keeps unrelated reboot jo
   }
 });
 
+test("a Linux computer whose Kuvo stopped is started again by the installer, and never twice", { timeout: 240000 }, async t => {
+  const binary = boxBinary();
+  if (process.platform !== "linux") return t.skip("Uses the native Linux installer.");
+  const { env, home, install, begin, stop } = await freshLinuxInstaller(t, binary);
+  const run = name => path.join(home, "run", name);
+  const last = ran => JSON.parse(ran.stdout.trim().split("\n").at(-1));
+  const status = () => { const ran = install("status"); assert.equal(ran.status, 0, ran.stdout + ran.stderr); return last(ran); };
+  const answers = async pid => {
+    const reply = await request(readJSON(run("serve.json")), "GET", "kuvo/info");
+    assert.equal(reply.status, 200, reply.text);
+    if (pid) assert.notEqual(readJSON(run("serve.json")).pid, pid);
+  };
+  const lives = pid => { try { process.kill(pid, 0); return !/^\d+ \(.*\) Z/.test(fs.readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; } };
+  // Every resident of this home, however it was started.
+  const residents = () => fs.readdirSync("/proc").filter(pid => {
+    try { return /^\d+$/.test(pid) && lives(+pid) && fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").startsWith(path.join(home, "bin/kuvo-box") + "\0serve"); } catch { return false; }
+  });
+  const kill = async pid => { process.kill(pid, "SIGKILL"); await until(() => !lives(pid), "it should have ended"); };
+  // The keeper and the resident both gone, as after a crash: nothing brings them back.
+  const crash = async () => {
+    const pid = readJSON(run("serve.json")).pid;
+    await kill(+fs.readFileSync(run("box.pid"), "utf8"));
+    await kill(pid);
+    return pid;
+  };
+  try {
+    assert.equal(install("new").status, 0);
+    const identity = fs.readFileSync(path.join(home, "machine-id"), "utf8");
+    assert.equal(status().verb, null, "one that runs is only attached to");
+
+    let before = await crash();
+    let said = status();
+    assert.deepEqual([said.verdict, said.verb, said.switching], ["machine", "new", undefined]);
+    // Pressed in two windows at once: one starts it, and the other waits or finds it there.
+    const children = [begin("new", "pipe"), begin("new", "pipe")];
+    const replies = await Promise.all(children.map(async child => {
+      let output = "";
+      child.child.stdout.setEncoding("utf8");
+      child.child.stdout.on("data", text => { output += text; });
+      await child.exited;
+      return JSON.parse(output.trim().split("\n").at(-1));
+    }));
+    assert.equal(replies.filter(reply => reply.result === "done" && reply.started).length, 1, JSON.stringify(replies));
+    assert.ok(replies.every(reply => ["done", "waits", "nothing"].includes(reply.result)), JSON.stringify(replies));
+    await answers(before);
+    assert.equal(residents().length, 1);
+    assert.equal(status().verb, null);
+
+    // Its keeper is there and only the resident went: the keeper's own start is waited for.
+    before = readJSON(run("serve.json")).pid;
+    const keeper = fs.readFileSync(run("box.pid"), "utf8");
+    await kill(before);
+    assert.equal(last(install("new")).result, "done");
+    await answers(before);
+    assert.equal(fs.readFileSync(run("box.pid"), "utf8"), keeper);
+    assert.equal(residents().length, 1);
+
+    // One that can't run says so, and starts once it can.
+    before = await crash();
+    const starter = path.join(home, "bin/kuvo-start");
+    const saved = fs.readFileSync(starter);
+    fs.writeFileSync(starter, "#!/bin/sh\nexit 1\n");
+    assert.deepEqual(last(install("new")), { result: "failed", verdict: "machine", message: "Part of Kuvo couldn’t be run on this computer." });
+    fs.writeFileSync(starter, saved);
+    assert.equal(last(install("new")).result, "done");
+    await answers(before);
+    assert.equal(residents().length, 1);
+
+    // The same computer all along, with nothing set aside.
+    assert.equal(fs.readFileSync(path.join(home, "machine-id"), "utf8"), identity);
+    assert.equal(fs.existsSync(path.join(home, "trash")), false);
+    assert.deepEqual(fs.readdirSync(env.TMPDIR), []);
+  } finally {
+    stop();
+  }
+});
+
 test("signed Windows installer makes a fresh computer that starts at sign-in", { timeout: 240000 }, async t => {
   const binary = boxBinary();
   if (process.platform !== "win32") return t.skip("Uses the native Windows installer.");
@@ -3890,6 +3967,23 @@ test("signed Windows installer makes a fresh computer that starts at sign-in", {
     });
     assert.equal(readJSON(path.join(home, "run/serve.json")).pid, resident.pid);
     assert.equal(fs.existsSync(path.join(home, "updates/install")), false);
+    // Its keeper and resident gone, its task turned off: the app's Start Kuvo brings it back.
+    const task = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      `$all = Get-ScheduledTask -TaskPath '\\' | Where-Object { $_.Actions.Execute -eq '${path.join(home, "bin/Kuvo.exe")}' }; if (@($all).Count -ne 1) { exit 3 }; $all | Disable-ScheduledTask | Out-Null; $all | Stop-ScheduledTask`],
+      { encoding: "utf8", timeout: 60000 });
+    assert.equal(task.status, 0, task.stdout + task.stderr);
+    for (const pid of [Number(fs.readFileSync(path.join(home, "run/box.pid"), "utf8")), resident.pid]) {
+      try { process.kill(pid); } catch {}
+      await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, "it should have ended");
+    }
+    const stopped = answer(install("status"), 0);
+    assert.deepEqual([stopped.verdict, stopped.verb], ["machine", "new"]);
+    const started = answer(install("new"), 0);
+    assert.deepEqual([started.result, started.started], ["done", true]);
+    const next = readJSON(path.join(home, "run/serve.json"));
+    assert.notEqual(next.pid, resident.pid);
+    assert.equal((await request(next, "GET", "kuvo/info")).status, 200);
+    assert.equal(answer(install("status"), 0).verb, null);
   } finally {
     const box = path.join(home, "bin/kuvo-box.exe");
     if (fs.existsSync(box)) {

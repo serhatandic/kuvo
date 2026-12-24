@@ -383,6 +383,12 @@ impl Launch {
                 let (first, then) = if self.again { (Duration::ZERO, STARTS_WITHIN) } else { (HERE_WITHIN, HERE_WITHIN) };
                 self.await_box(first, then, window, cx);
             }
+            // (Ended for the next one, which its keeper starts in a moment.)
+            End::Attach if self.again && outcome.verdict.as_deref() == Some("machine") => {
+                self.stage = Stage::Starting;
+                cx.notify();
+                self.await_box(STARTS_WITHIN, Duration::ZERO, window, cx);
+            }
             // What's here is left as it is, and the box says so in words (a Mac with two setups):
             // said once its Kuvo answers, before the app opens.
             End::Attach => {
@@ -498,6 +504,8 @@ impl Launch {
                 if !here && waited >= within && let Some(recovery) = installer.take() {
                     let ran = cx.background_spawn(async move { recovery.run(Verb::New, &mut |_| {}) }).await;
                     refused = match ran {
+                        // (That it's set up here already says nothing of why it doesn't answer.)
+                        Ran::Answered { answer, .. } if answer.result.as_deref() == Some("refused") && answer.verdict.as_deref() == Some("machine") => None,
                         Ran::Answered { exit, answer } if exit != 0 => answer.message,
                         _ => None,
                     };

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window};
 use kuvo_box::BoxClient;
-use kuvo_box::install::{Download, Installer, Ran, Verb};
+use kuvo_box::install::{Answer, Download, Installer, Ran, Verb};
 
 use crate::launch::{Answers, HERE_IN_WORDS, Launch, Opens, STARTS_WITHIN, Stage};
 
@@ -353,17 +353,22 @@ impl ThisKuvo {
     }
 }
 
-/// Whether the box's own setup is here and nothing is bringing it back: not while a release is being
-/// put in place or tried, nor while it's set up, moved or removed. An installer that can't say
-/// doesn't settle it.
+/// What the installer says of the Kuvo that's set up here. None while a release is being put in place
+/// or tried, or it's set up, moved or removed. An installer that can't say doesn't settle it.
+fn settled(installer: &Installer) -> Option<Answer> {
+    match installer.run(Verb::Status, &mut |_| {}) {
+        Ran::Answered { answer, .. } if matches!(answer.verdict.as_deref(), Some("ours" | "machine")) && !answer.switching => Some(answer),
+        _ => None,
+    }
+}
+
+/// Whether nothing is bringing it back. (Where Kuvo Helper doesn't keep it, the installer names how
+/// it's started once it's down.)
 fn stays_down(installer: &Installer) -> bool {
-    matches!(installer.run(Verb::Status, &mut |_| {}), Ran::Answered { answer, .. } if answer.verdict.as_deref() == Some("ours") && !answer.switching)
+    settled(installer).is_some_and(|answer| answer.verdict.as_deref() == Some("ours") || answer.verb.as_deref() == Some(Verb::New.word()))
 }
 
 /// How one that gives no answer stands: silent, or at its data. None where something is bringing it back.
 fn found_silent(installer: &Installer) -> Option<Stands> {
-    match installer.run(Verb::Status, &mut |_| {}) {
-        Ran::Answered { answer, .. } if answer.verdict.as_deref() == Some("ours") && !answer.switching => Some(if answer.moving { Stands::Moving } else { Stands::Silent }),
-        _ => None,
-    }
+    settled(installer).map(|answer| if answer.moving { Stands::Moving } else { Stands::Silent })
 }

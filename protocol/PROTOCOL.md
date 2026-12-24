@@ -1695,6 +1695,9 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
   computer holds and puts a box there. It decides nothing itself. `status` says `"switching": true`
   while a release is put in place or tried: a box that's down then comes back by itself. It
   says `"moving": true` while the box that runs brings data over to its version and may not answer.
+  On Linux and Windows `status` names `new` for a box that's set up and doesn't run (quit, or stopped
+  by anything else), unless something is bringing it back. `new` then starts it as it starts with the
+  computer, with what it has: `failed` with a `message` to show, or `waits` while another starts it.
   `restart` ends a box that runs but doesn't answer (one that answers is left alone: `"result":
   "nothing"`, with `"moving": true` where it's bringing data over), and what keeps it starts it again;
   where the next one couldn't write its files it's left too (`"result": "failed"`, with a `message`). Windows has no shell for it: the
