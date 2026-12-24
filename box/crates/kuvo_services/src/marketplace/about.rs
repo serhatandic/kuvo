@@ -136,6 +136,9 @@ pub(super) fn integration(card: &Value) -> Value {
     if let Some(computer) = computer { facts.push(fact("Runs on", computer, Some("Only agents on that computer can use it."))); }
     let mut about = json!({ "title": card["title"], "line": line, "icon": if command { "terminal" } else { "globe" }, "facts": facts });
     if let Some(logo) = opt(card, "logo") { about["picture"] = json!(logo); }
+    if had && card["off"]["everywhere"] == true {
+        about["off"] = json!(off(card));
+    }
     // (Someone's needed: said once over the rows, with what it means for the agents.)
     let signed = &card["signedIn"];
     if had && signed["count"] == 0 && signed["action"].is_object() {
@@ -147,6 +150,18 @@ pub(super) fn integration(card: &Value) -> Value {
         });
     }
     about
+}
+
+/// What it means that it's off everywhere it was, and what's kept meanwhile.
+fn off(card: &Value) -> String {
+    let rows = card["signIns"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let place = if rows.len() > 1 { "Off on all your computers" } else { "Off" };
+    // (Its sign-in only where it's known: a locked vault, say, doesn't tell.)
+    let signs_in = matches!(opt(card, "auth"), Some("oauth" | "token")) && !rows.is_empty();
+    let then = if signs_in && rows.iter().all(|row| row["at"].is_number()) { " It stays signed in." }
+        else if signs_in && rows.len() == 1 && rows[0]["line"].is_string() { " You sign in again then." }
+        else { "" };
+    format!("{place}. No agent uses it until you turn it on.{then}")
 }
 
 #[cfg(test)]

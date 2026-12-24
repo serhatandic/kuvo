@@ -376,6 +376,7 @@ impl Connections {
 
     pub async fn connection_state(&self, app: &InstalledApp) -> &'static str {
         if self.installations.removed_here(app) { return "sign-in"; }
+        if self.installations.off_here(app) { return "off"; }
         if app.auth == "open" { return "ready"; }
         match self.connection_details(app).await.state {
             ConnectionState::Connected => "ready",
@@ -385,17 +386,23 @@ impl Connections {
         }
     }
 
+    /// How it's signed in to here, whether or not agents here use it now.
     pub(super) async fn connection_details(&self, app: &InstalledApp) -> Connection {
         if self.installations.removed_here(app) {
-            return Connection { state: ConnectionState::NotSignedIn, signed_in_at: None, problem: Some("Removed from this computer.".into()), removed: true };
+            return Connection { problem: Some("Removed from this computer.".into()), removed: true, ..Connection::of(ConnectionState::NotSignedIn) };
         }
+        let sign_in = if app.auth == "open" { Connection::of(ConnectionState::Connected) } else { self.sign_in_details(app).await };
+        Connection { off: self.installations.off_here(app), ..sign_in }
+    }
+
+    async fn sign_in_details(&self, app: &InstalledApp) -> Connection {
         let app = app.clone();
         self.vault.with_vault(move |v| {
             let app = &app;
             if !v.made() && app.vault_header.is_none() {
-                return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None, problem: None, removed: false });
+                return Ok(Connection::of(ConnectionState::NotSignedIn));
             }
-            if v.locked() { return Ok(Connection { state: ConnectionState::Locked, signed_in_at: None, problem: None, removed: false }); }
+            if v.locked() { return Ok(Connection::of(ConnectionState::Locked)); }
             if let Some(key) = &app.vault_header {
                 let item = if v.made() { v.item(&key.item)? } else { None };
                 let ready = item.as_ref().is_some_and(|i| i.integration_approvals.contains(&super::routes::keys::approval(app))
@@ -405,15 +412,15 @@ impl Connections {
                 return Ok(Connection {
                     state: if ready { ConnectionState::Connected } else { ConnectionState::Unavailable },
                     signed_in_at: item.map(|i| i.changed),
-                    problem: (!ready).then(|| "Waiting for the current API key on this computer.".into()), removed:false
+                    problem: (!ready).then(|| "Waiting for the current API key on this computer.".into()), removed: false, off: false,
                 });
             }
             let Some(item) = v.named(&credentials_name(app))? else {
-                return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None, problem: None, removed: false });
+                return Ok(Connection::of(ConnectionState::NotSignedIn));
             };
             let values = v.values(&item.id)?;
             if !matches_installation(app, &values) {
-                return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None, problem: None, removed: false });
+                return Ok(Connection::of(ConnectionState::NotSignedIn));
             }
             let usable = if app.auth == "token" { values.get("token").is_some_and(|t| !t.expose().is_empty()) }
                 else {
@@ -424,10 +431,10 @@ impl Connections {
                 };
             let state = if values.contains_key("refused") || !usable { ConnectionState::Refused } else { ConnectionState::Connected };
             let signed_in_at = values.get("signed_in_at").and_then(|s| s.expose().parse().ok()).or(Some(item.created));
-            Ok(Connection { state, signed_in_at, problem: (state == ConnectionState::Refused).then(|| "The service refused this sign-in.".into()), removed: false })
+            Ok(Connection { state, signed_in_at, problem: (state == ConnectionState::Refused).then(|| "The service refused this sign-in.".into()), removed: false, off: false })
         }).await.unwrap_or_else(|error| Connection {
             state: if error.status == 423 { ConnectionState::Locked } else { ConnectionState::Unavailable },
-            signed_in_at: None, problem: Some(error.message.into_owned()), removed: false,
+            signed_in_at: None, problem: Some(error.message.into_owned()), removed: false, off: false,
         })
     }
 
@@ -664,7 +671,26 @@ impl Connections {
         if !self.installations.manifest().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
             return Err(ConnectionError::new(409, "The integration changed. Read it again."));
         }
-        self.installations.set_removed_here(app, false).map_err(|e| ConnectionError::new(503, e))?;
+        self.installations.use_here(app).map_err(|e| ConnectionError::new(503, e))?;
+        Ok(self.project_apps(None).await)
+    }
+
+    /// No agent on this computer uses it from here on. Its sign-in stays, so turning it on again
+    /// asks for nothing; what's under way with it finishes.
+    pub async fn turn_off_here(&self, app: &InstalledApp) -> Result<Vec<String>, ConnectionError> {
+        {
+            let _gate = self.gate.lock().await;
+            if !self.installations.manifest().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
+                return Err(ConnectionError::new(409, "The integration changed. Read it again."));
+            }
+            // (A sign-in turns it on: one still open in a browser doesn't undo this.)
+            let mut flows = self.flows.lock().map_err(|_| ConnectionError::new(500, "The sign-in state couldn’t be read."))?;
+            if flows.values().any(|f| same_installation(&f.app, app) && f.finishing) {
+                return Err(ConnectionError::new(409, "This sign-in is finishing. Try again in a moment."));
+            }
+            self.installations.set_off_here(app, true).map_err(|e| ConnectionError::new(503, e))?;
+            flows.retain(|_, f| !same_installation(&f.app, app));
+        }
         Ok(self.project_apps(None).await)
     }
 
@@ -691,7 +717,7 @@ impl Connections {
                     if v.locked() { return Err(crate::vault::Error::refused(423, "Unlock this computer’s vault to remove the integration.")); }
                     if let Some(item) = v.named(&credentials_name(app))? { v.remove(&item.id)?; }
                 }
-                installations.set_removed_here(app, true)
+                installations.set_removed_here(app, true).and_then(|()| installations.set_off_here(app, false))
                     .map_err(|e| crate::vault::Error::refused(503, e))?;
                 Ok(())
             }).await.map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))?;
@@ -1203,7 +1229,7 @@ impl Connections {
         let (installations, app_, name_) = (self.installations.clone(), app.clone(), name.clone());
         let vals = self.vault.with_vault(move |v| {
             let (app, name) = (&app_, &name_);
-            if installations.removed_here(app) || v.paused_for(None, None)?.is_some() || !installations.manifest().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) { return Err(crate::vault::Error::refused(403, "Connect this app in Marketplace.")); }
+            if installations.unused_here(app) || v.paused_for(None, None)?.is_some() || !installations.manifest().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) { return Err(crate::vault::Error::refused(403, "Connect this app in Marketplace.")); }
             let item = v.named(&name)?.ok_or_else(|| crate::vault::Error::refused(403, "Connect this app in Marketplace."))?;
             let values = v.values(&item.id)?;
             if !matches_installation(app, &values) {
@@ -1261,6 +1287,11 @@ impl Connections {
         if let Some(rel) = self.relay.lock().ok().and_then(|g| g.clone()) {
             for app in apps {
                 if self.installations.removed_here(app) { continue; }
+                if self.installations.off_here(app) {
+                    // (No agent is given it; one that still asks for it is told why.)
+                    wanted.insert(server_name(&app.id), json!({ "disabled": true, "off": turned_off(app) }));
+                    continue;
+                }
                 let connection = if app.auth != "open" { Some(self.connection_details(app).await) } else { None };
                 if connection.as_ref().is_none_or(|c| c.state == ConnectionState::Connected) {
                     let signed_in_at = connection.and_then(|c| c.signed_in_at);
@@ -1293,7 +1324,7 @@ impl Connections {
         let current = self.installations.manifest().ok();
         let mut connected_oauth: Vec<_> = Vec::new();
         for app in apps {
-            if app.auth == "oauth" && app.headers.is_empty() && wanted.contains_key(&server_name(&app.id))
+            if app.auth == "oauth" && app.headers.is_empty() && wanted.get(&server_name(&app.id)).is_some_and(|given| given["disabled"] != true)
                 && current.as_ref().is_some_and(|s| s.apps.iter().any(|a| a == app))
                 && self.connection_details(app).await.state == ConnectionState::Connected
             { connected_oauth.push(app); }
@@ -1459,17 +1490,20 @@ impl Connections {
             if let Some(v) = req.headers().get(n) { fwd.insert(n, v.clone()); }
         }
         let Ok(body) = Limited::new(req.into_body(), MAX_RELAY_BODY).collect().await.map(|c| c.to_bytes()) else { return empty_status(StatusCode::PAYLOAD_TOO_LARGE); };
+        // (A session that was given it before, or asks just as it's turned off.)
+        if self.installations.off_here(&app) { return off_answer(&app, &method, &body); }
+        let off_meanwhile = |otherwise: Response<RelayBody>| if self.installations.off_here(&app) { off_answer(&app, &method, &body) } else { otherwise };
         let mut guard = None;
         let token = if app.vault_header.is_some() {
             let current = app.clone();
             let store = self.installations.clone();
             let secret = self.vault.with_vault(move |v| {
-                if store.removed_here(&current) || !store.read().is_ok_and(|s| s.apps.contains(&current)) {
+                if store.unused_here(&current) || !store.read().is_ok_and(|s| s.apps.contains(&current)) {
                     return Err(crate::vault::Error::refused(409,"The integration changed."));
                 }
                 super::routes::keys::read(v,&current,None)
             }).await;
-            let Ok((secret,at)) = secret else { return empty_status(StatusCode::FORBIDDEN); };
+            let Ok((secret,at)) = secret else { return off_meanwhile(empty_status(StatusCode::FORBIDDEN)); };
             if Some(at) != signed_in_at { return empty_status(StatusCode::FORBIDDEN); }
             let Some((name,value)) = credential_header(&app,secret.expose()) else { return empty_status(StatusCode::FORBIDDEN); };
             fwd.insert(name,value);
@@ -1484,7 +1518,7 @@ impl Connections {
                 let _ = self.project_apps(None).await;
                 return plain(StatusCode::FORBIDDEN, "Connect this app in Marketplace.");
             }
-            let Ok(token) = self.access(&app, signed_in_at).await else { return plain(StatusCode::FORBIDDEN, "Connect this app in Marketplace or unlock this computer’s vault."); };
+            let Ok(token) = self.access(&app, signed_in_at).await else { return off_meanwhile(plain(StatusCode::FORBIDDEN, "Connect this app in Marketplace or unlock this computer’s vault.")); };
             if let Ok(v) = HeaderValue::from_str(&format!("Bearer {token}")) { fwd.insert("authorization", v); }
             Some(token)
         };
@@ -1528,6 +1562,24 @@ fn plain(status: StatusCode, text: &'static str) -> Response<RelayBody> {
     r.headers_mut().insert("content-type", HeaderValue::from_static("text/plain; charset=utf-8"));
     r
 }
+/// What an agent that asks for a service that's off is told.
+fn turned_off(app: &InstalledApp) -> String {
+    format!("{} is turned off on this computer. The user can turn it on in Marketplace.", app.title)
+}
+
+/// The answer to one: it starts and has no tools, and a call says why, so it's never taken for a
+/// connection that broke.
+fn off_answer(app: &InstalledApp, method: &Method, body: &[u8]) -> Response<RelayBody> {
+    if method == Method::DELETE { return empty_status(StatusCode::OK); }
+    if method != Method::POST { return empty_status(StatusCode::METHOD_NOT_ALLOWED); }
+    let Ok(sent) = serde_json::from_slice::<Value>(body) else { return empty_status(StatusCode::BAD_REQUEST); };
+    let mut said: Vec<Value> = kuvo_agents::tool_relay::answers_saying(&sent, &turned_off(app), false).into_iter().flatten().collect();
+    if said.is_empty() { return empty_status(StatusCode::ACCEPTED); }
+    let answer = if sent.is_array() { Value::Array(said) } else { said.swap_remove(0) };
+    let mut reply = Response::new(Full::new(Bytes::from(answer.to_string())).map_err(|never| match never {}).boxed_unsync());
+    reply.headers_mut().insert("content-type", HeaderValue::from_static("application/json"));
+    reply
+}
 fn empty_status(status: StatusCode) -> Response<RelayBody> { let mut r = Response::new(Full::new(Bytes::new()).map_err(|never| match never {}).boxed_unsync()); *r.status_mut() = status; r }
 fn forget_refusal_at(path: &Path) -> Result<(), ConnectionError> {
     kuvo_store::files::remove_file_synced(path).map(|_| ())
@@ -1569,8 +1621,10 @@ fn keep_in_vault(
         if !matches { return Err(crate::vault::Error::refused(403, "The app connection changed. Try again.")); }
     }
     if let Some(before) = before { given.get_mut("values").unwrap()["refused"] = Value::Null; v.change(&before.id, given, now)?; } else { v.add(given, now)?; }
-    if expected_oauth.is_none() && installations.removed_here(app) {
-        installations.set_removed_here(app, false).map_err(|e| crate::vault::Error::refused(503, e))?;
+    // (Signed in to, it's wanted here again. A refresh leaves it as it is: turned off meanwhile, it
+    // stays off, and the new grant is kept, as the old one is spent.)
+    if expected_oauth.is_none() && installations.unused_here(app) {
+        installations.use_here(app).map_err(|e| crate::vault::Error::refused(503, e))?;
     }
     Ok(())
 }

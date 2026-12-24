@@ -251,32 +251,45 @@ impl Market {
         json!({ "added": added, "failed": failed, "problems": [] })
     }
 
+    /// An integration's row from its card.
+    fn integration_row(&self, item: &Value) -> Value {
+        let action = |item: &Value, id: &str| item["actions"].as_array().into_iter().flatten().find(|action| action["id"] == id && action["enabled"] != json!(false)).cloned();
+        let mut row = json!({ "id": item["id"], "kind": "integration", "title": item["title"], "line": item["summary"], "icon": if item["transport"] == "local" { "terminal" } else { "globe" } });
+        if item["logo"].is_string() { row["picture"] = item["logo"].clone(); }
+        if item["installed"] != json!(true) {
+            if let Some(mut add) = action(item, "add") {
+                if add["title"] == "Install" { add["title"] = json!("Add"); }
+                row["action"] = add;
+            }
+            return row;
+        }
+        let (address, computer) = (text(item, "address"), text(item, "computerName"));
+        if item["transport"] == "local" { row["line"] = json!(format!("A command on {computer}")); } else if !address.is_empty() { row["line"] = json!(address.trim_start_matches("https://")); }
+        // (Where it's off is said first.)
+        if let Some(off) = item["off"]["words"].as_str() { row["state"] = json!(off); }
+        let (tone, words, signed) = (text(&item["status"], "tone"), text(&item["status"], "words"), &item["signedIn"]);
+        if signed["action"].is_object() || (!signed.is_object() && (tone == "warning" || item["connection"] == json!("sign-in"))) {
+            row["needs"] = json!(true);
+            row["line"] = json!(if signed["count"].as_u64().unwrap_or(0) > 0 { words } else { "Needs you to sign in".to_owned() });
+            row["action"] = json!({ "id": "sign-in", "title": "Sign In" });
+        } else if item["off"].is_null() && !words.is_empty() {
+            row["state"] = json!(if tone == "good" && item["transport"] != "local" { "Connected".to_owned() } else { words });
+        }
+        row
+    }
+
+    /// One integration's row by itself, as the list has it.
+    pub(super) fn row(&self, card: &Value) -> Value {
+        let mut row = self.integration_row(card);
+        find(&mut row, card);
+        row
+    }
+
     /// The page's rows from its areas, as the box says them.
     pub(super) fn drawn_page(&self, answer: &Value) -> Value {
         let items = |area: &str| answer["areas"].as_array().into_iter().flatten().find(|each| each["id"] == area).and_then(|each| each["items"].as_array().cloned()).unwrap_or_default();
         let action = |item: &Value, id: &str| item["actions"].as_array().into_iter().flatten().find(|action| action["id"] == id && action["enabled"] != json!(false)).cloned();
-        let integration = |item: &Value| {
-            let mut row = json!({ "id": item["id"], "kind": "integration", "title": item["title"], "line": item["summary"], "icon": if item["transport"] == "local" { "terminal" } else { "globe" } });
-            if item["logo"].is_string() { row["picture"] = item["logo"].clone(); }
-            if item["installed"] != json!(true) {
-                if let Some(mut add) = action(item, "add") {
-                    if add["title"] == "Install" { add["title"] = json!("Add"); }
-                    row["action"] = add;
-                }
-                return row;
-            }
-            let (address, computer) = (text(item, "address"), text(item, "computerName"));
-            if item["transport"] == "local" { row["line"] = json!(format!("A command on {computer}")); } else if !address.is_empty() { row["line"] = json!(address.trim_start_matches("https://")); }
-            let (tone, words, signed) = (text(&item["status"], "tone"), text(&item["status"], "words"), &item["signedIn"]);
-            if signed["action"].is_object() || (!signed.is_object() && (tone == "warning" || item["connection"] == json!("sign-in"))) {
-                row["needs"] = json!(true);
-                row["line"] = json!(if signed["count"].as_u64().unwrap_or(0) > 0 { words } else { "Needs you to sign in".to_owned() });
-                row["action"] = json!({ "id": "sign-in", "title": "Sign In" });
-            } else if !words.is_empty() {
-                row["state"] = json!(if tone == "good" && item["transport"] != "local" { "Connected".to_owned() } else { words });
-            }
-            row
-        };
+        let integration = |item: &Value| self.integration_row(item);
         let skill = |item: &Value| {
             let origin = text(item, "origin");
             let owner = item["source"]["repository"].as_str().and_then(|repository| repository.split('/').next()).map(str::to_owned);
@@ -300,7 +313,7 @@ impl Market {
         let section = |id: &str, title: &str, line: &str, items: &[Value], had: bool, row: &dyn Fn(&Value) -> Value| {
             let mut rows: Vec<Value> = items.iter().filter(|item| (item["installed"] == json!(true)) == had).map(|item| {
                 let mut row = row(item);
-                row["find"] = json!(format!("{}\n{}\n{}\n{}\n{}", text(&row, "title"), text(&row, "by"), text(&row, "line"), text(item, "id"), text(item, "summary")).to_lowercase());
+                find(&mut row, item);
                 row
             }).collect();
             rows.sort_by_key(|row| (row["needs"] != json!(true) && row["action"]["id"] != "update", text(row, "title").to_lowercase()));
@@ -329,6 +342,11 @@ impl Market {
         }
         page
     }
+}
+
+/// What typed words are looked for in.
+fn find(row: &mut Value, item: &Value) {
+    row["find"] = json!(format!("{}\n{}\n{}\n{}\n{}", text(row, "title"), text(row, "by"), text(row, "line"), text(item, "id"), text(item, "summary")).to_lowercase());
 }
 
 /// A folder's name as a title.

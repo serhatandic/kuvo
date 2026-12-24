@@ -27,6 +27,10 @@ impl MarketplaceView {
             "app-needs" | "app-refused" => self.open_app("linear", window, cx),
             "app-command" => self.open_app("local:mini-key:postgres", window, cx),
             state if state.starts_with("app") => self.open_app("notion", window, cx),
+            "turn-list" | "turn-one-list" => self.show_half(Half::Yours, cx),
+            "turn-public" => self.open_app("cloudflare-docs", window, cx),
+            "turn-command-off" => self.open_app("local:mini-key:postgres", window, cx),
+            state if state.starts_with("turn") => self.open_app("notion", window, cx),
             state if state.starts_with("import") => self.open_import(window, cx),
             "change" => self.open_skill("release", window, cx),
             "change-theirs" => self.open_skill("pr-checklist", window, cx),
@@ -79,6 +83,13 @@ impl MarketplaceView {
                     sheet.details = Reading::NotYet;
                 }
             }
+            "turn-menu" | "turn-one-menu" | "turn-one-off-menu" | "turn-two-off-menu" => self.sample_menu(None, window, cx),
+            "turn-row-menu" | "turn-older" => self.sample_menu(Some("hetzner-key"), window, cx),
+            "turn-turning" => self.sample_turning(Some("hetzner-key"), false),
+            "turn-one-turning" => self.sample_turning(None, false),
+            "turn-one-turning-on" => self.sample_turning(None, true),
+            "turn-failed" => self.turn(Some("hetzner-key".into()), false, window, cx),
+            "turn-one-failed" => self.turn(None, false, window, cx),
             "import-loading" => self.sample_import(None, cx),
             "import-chosen" | "import-added" | "import-partly" => self.sample_import(Some(slug.contains("chosen")), cx),
             "new-skill" => self.skill_chat(None, window, cx),
@@ -89,5 +100,28 @@ impl MarketplaceView {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// The page's own menu open, or a computer's.
+    fn sample_menu(&mut self, computer: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.sheet_item().cloned() else { return };
+        let menu = match computer {
+            Some(computer) => {
+                let Some(row) = item.sign_ins.iter().find(|row| row.computer == computer) else { return };
+                self.row_menu(row, cx)(window, cx)
+            }
+            None => {
+                let Some(build) = self.page_menu(&item, cx) else { return };
+                build(window, cx)
+            }
+        };
+        self.menus.entry(computer.unwrap_or(integration::PAGE_MENU).to_owned()).or_default().clone().open(menu, window, cx);
+    }
+
+    fn sample_turning(&mut self, computer: Option<&str>, on: bool) {
+        self.working = true;
+        if let Some(Sheet::App(sheet)) = &mut self.sheet {
+            sheet.checklist.switching = Some(sign_ins::Switching { at: computer.map(str::to_owned), on });
+        }
     }
 }

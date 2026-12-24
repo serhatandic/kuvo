@@ -10,6 +10,9 @@ use super::home::{MarketEvent, added, group, row_shape};
 use super::pages::notice;
 use super::*;
 
+/// The page's own menu, among those open on it.
+pub(super) const PAGE_MENU: &str = "page";
+
 /// How the integration stands, for the top of its page.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stands {
@@ -19,6 +22,8 @@ enum Stands {
     Needs,
     /// Agents can reach it.
     On,
+    /// Turned off, everywhere it could be on.
+    Off,
     /// Here, and the box says how it is (checked now, a computer it waits for).
     Told,
 }
@@ -27,11 +32,14 @@ fn stands(item: &MarketItem) -> Stands {
     if !(item.installed || item.added || item.is_local()) {
         return Stands::Offered;
     }
+    if item.off.as_ref().is_some_and(|off| off.everywhere) {
+        return Stands::Off;
+    }
     let ready = matches!(item.connection.as_deref(), Some("ready" | "running"));
     match &item.signed_in {
         Some(signed) if signed.count > 0 => Stands::On,
         Some(signed) if signed.action.is_some() => Stands::Needs,
-        None if ready => Stands::On,
+        None if ready || item.sign_ins.iter().any(|row| row.state == "signed-in") => Stands::On,
         None if item.connection.as_deref() == Some("sign-in") => Stands::Needs,
         _ => Stands::Told,
     }
@@ -87,7 +95,10 @@ impl MarketplaceView {
         // One thing at a time over the facts: what's under way, how it ended, else what it needs.
         match self.sign_in_step(cx) {
             Some(step) => parts.push(step),
-            None => parts.extend(about.needs.clone().map(|needs| notice("market-page-needs", Tone::Warning, needs).into_any_element())),
+            None => {
+                parts.extend(about.off.clone().map(|off| notice("market-page-off", Tone::Info, off).into_any_element()));
+                parts.extend(about.needs.clone().map(|needs| notice("market-page-needs", Tone::Warning, needs).into_any_element()));
+            }
         }
         if details.item.sign_ins.is_empty() {
             parts.extend(self.connect_form(&details, cx));
@@ -141,12 +152,26 @@ impl MarketplaceView {
                     );
                 }
             }
-            Stands::Needs | Stands::Told | Stands::On => {
-                if stands == Stands::On {
+            Stands::Needs | Stands::Told | Stands::On | Stands::Off => {
+                let turning = sheet.checklist.switching.clone().filter(|switching| switching.at.is_none());
+                if let Some(turning) = turning.as_ref().filter(|turning| !turning.on) {
+                    out.push(
+                        div()
+                            .debug_selector(|| "market-page-turning".into())
+                            .flex()
+                            .items_center()
+                            .gap(space::S1_5)
+                            .child(kuvo_ui::small::spinner("market-page-turning-spinner", IconSize::Indicator, c.text_muted))
+                            .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(turning.words()))
+                            .into_any_element(),
+                    );
+                } else if let Some(off) = &item.off {
+                    out.push(div().debug_selector(|| "market-page-stands".into()).text_ui(TypeSize::Small).text_color(c.text_faint).child(off.words.clone()).into_any_element());
+                } else if stands == Stands::On {
                     if just_added {
                         out.push(added("market-page-just-added".into(), "Connected".into(), cx));
                     } else {
-                        let words = item.status.as_ref().map(|status| status.words.clone()).filter(|_| item.sign_ins.is_empty()).unwrap_or_else(|| if item.is_local() { "Running".into() } else { "Connected".into() });
+                        let words = item.status.as_ref().map(|status| status.words.clone()).filter(|_| item.signed_in.is_none()).unwrap_or_else(|| if item.is_local() { "Running".into() } else { "Connected".into() });
                         out.push(div().debug_selector(|| "market-page-stands".into()).text_ui(TypeSize::Small).text_color(c.text_faint).child(words).into_any_element());
                     }
                 }
@@ -160,9 +185,14 @@ impl MarketplaceView {
                 } else if let Some(action) = connect.filter(|_| stands == Stands::Needs && !form && !token && !asked) {
                     out.push(Button::new("market-page-sign-in", "Sign In").primary().in_place().loading(self.working).disabled(!action.enabled).on_click(cx.listener(move |this, _, window, cx| this.app_action(&action.id, window, cx))).into_any_element());
                 }
-                if stands == Stands::On {
+                // (With several computers each row has its own.)
+                if stands == Stands::Off && !several && item.checklist_action("turn-on").is_some() {
+                    out.push(Button::new("market-page-turn-on", "Turn On").primary().in_place().loading(turning.is_some()).disabled(self.working).on_click(cx.listener(|this, _, window, cx| this.turn(None, true, window, cx))).into_any_element());
+                }
+                // (Trying it starts a chat here: not where it's off here.)
+                if stands == Stands::On && item.connection.as_deref() != Some("off") {
                     let draft = try_words(&item.title, false);
-                    out.push(Button::new("market-page-try", "Try It").when(just_added, Button::primary).on_click(cx.listener(move |_, _, _, cx| cx.emit(MarketEvent::Draft(draft.clone())))).into_any_element());
+                    out.push(Button::new("market-page-try", "Try It").when(just_added, Button::primary).disabled(turning.is_some()).on_click(cx.listener(move |_, _, _, cx| cx.emit(MarketEvent::Draft(draft.clone())))).into_any_element());
                 }
             }
         }
@@ -170,17 +200,26 @@ impl MarketplaceView {
         out
     }
 
-    fn integration_more(&self, item: &MarketItem, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn integration_more(&mut self, item: &MarketItem, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let build = self.page_menu(item, cx)?;
+        let busy = self.checklist_state().is_some_and(|state| state.switching.is_some());
+        let trigger = Button::icon_only("market-page-more-open", IconName::More, "More actions").ghost().quiet().icon_size(IconSize::Nav).disabled(busy);
+        let menu = PopoverMenu::button("market-page-more", trigger, build).with_handle(self.menus.entry(PAGE_MENU.into()).or_default().clone());
+        Some(div().debug_selector(|| "market-page-more".into()).flex_none().child(menu.align_right()).into_any_element())
+    }
+
+    /// What's under More: turning it off or on, its name, signing out, removing it.
+    pub(super) fn page_menu(&self, item: &MarketItem, cx: &mut Context<Self>) -> Option<impl Fn(&mut Window, &mut App) -> Entity<Menu> + use<>> {
         let rename = item.checklist_action("rename").is_some();
         let scoped = item.checklist_action("remove").cloned();
         let plain = item.actions.iter().find(|action| action.id == "remove").cloned().filter(|_| scoped.is_none());
         let sign_out = item.actions.iter().find(|action| action.id == "disconnect").cloned().filter(|_| item.sign_ins.is_empty());
-        if !rename && scoped.is_none() && plain.is_none() && sign_out.is_none() {
+        let turn = item.checklist_action("turn-off").or_else(|| item.checklist_action("turn-on")).cloned();
+        if turn.is_none() && !rename && scoped.is_none() && plain.is_none() && sign_out.is_none() {
             return None;
         }
         let view = cx.entity().downgrade();
-        let trigger = Button::icon_only("market-page-more-open", IconName::More, "More actions").ghost().quiet().icon_size(IconSize::Nav);
-        let menu = PopoverMenu::button("market-page-more", trigger, move |_, cx| {
+        Some(move |_: &mut Window, cx: &mut App| {
             let entry = |label: &'static str, icon: IconName, does: Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
                 let view = view.clone();
                 MenuEntry::new(label).icon(icon).on_select(move |window, cx| {
@@ -188,6 +227,14 @@ impl MarketplaceView {
                 })
             };
             let mut quiet = Vec::new();
+            if let Some(action) = turn.clone() {
+                let on = action.id == "turn-on";
+                let mut turn = entry(if on { "Turn On" } else { "Turn Off" }, if on { IconName::Bolt } else { IconName::Stop }, Rc::new(move |this, window, cx| this.turn(None, on, window, cx)));
+                if let Some(computer) = action.on {
+                    turn = turn.detail(computer);
+                }
+                quiet.push(turn);
+            }
             if rename {
                 quiet.push(entry("Rename", IconName::Pencil, Rc::new(|this, window, cx| this.start_rename(window, cx))));
             }
@@ -208,8 +255,7 @@ impl MarketplaceView {
                     None => menu,
                 }
             })
-        });
-        Some(div().debug_selector(|| "market-page-more".into()).flex_none().child(menu.align_right()).into_any_element())
+        })
     }
 
     /// The name, while it's being changed.
@@ -354,7 +400,7 @@ impl MarketplaceView {
     /// computer the top of the page says all of it, till something's under way there.
     fn computers_signed_in(&mut self, item: &MarketItem, cx: &mut Context<Self>) -> Option<AnyElement> {
         let rows: Vec<SignInRow> = item.sign_ins.clone();
-        let quiet = rows.len() == 1 && rows.iter().all(|row| matches!(row.state.as_str(), "not-signed-in"));
+        let quiet = rows.len() == 1 && rows.iter().all(|row| matches!(row.state.as_str(), "not-signed-in" | "off"));
         let under_way = self.checklist_state().is_some_and(|state| state.signing_on.is_some() || state.token.is_some());
         if rows.is_empty() || (quiet && !under_way && item.pick.as_ref().is_none_or(|pick| pick.field.is_none())) {
             return None;
@@ -413,5 +459,8 @@ mod tests {
         assert!(stands(&checking) == Stands::Told);
         let some = item(serde_json::json!({ "id": "a", "title": "A", "summary": "", "installed": true, "signedIn": { "count": 1, "of": 3, "action": { "id": "sign-in-all", "title": "Sign In" } } }));
         assert!(stands(&some) == Stands::On, "agents on one computer reach it already");
+        let off = |off: serde_json::Value, connection: &str| item(serde_json::json!({ "id": "a", "title": "A", "summary": "", "installed": true, "connection": connection, "off": off, "signIns": [{ "computer": "here", "name": "Studio", "state": "off" }, { "computer": "mini", "name": "mini", "state": "signed-in" }] }));
+        assert!(stands(&off(serde_json::json!({ "words": "Off on Studio" }), "off")) == Stands::On, "another computer's agents still reach it");
+        assert!(stands(&off(serde_json::json!({ "words": "Off", "everywhere": true }), "off")) == Stands::Off);
     }
 }

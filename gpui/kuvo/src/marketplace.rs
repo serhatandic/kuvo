@@ -17,11 +17,11 @@ use gpui::{
 };
 use kuvo_box::BoxClient;
 use kuvo_box::marketplace::{
-    AddIntegration, AppDetails, Connected, FormField, Market, MarketAction, MarketArea,
-    MarketComputer, MarketForm, MarketItem, MarketQuery, SignIn, SkillChat, SkillDetails, SkillFile, SkillPreview,
+    AddIntegration, AppDetails, Connected, FollowsTurned, FormField, Market, MarketAction, MarketArea,
+    MarketComputer, MarketForm, MarketItem, MarketQuery, SignIn, SkillChat, SkillDetails, SkillFile, SkillPreview, TURN_OFF, Told, Turned,
 };
 use kuvo_ui::output::{DiffView, parse_patch};
-use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
+use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, PopoverMenuHandle, Tooltip};
 use kuvo_ui::small::Switch;
 use kuvo_ui::text_field::{PastEdge, TextField, TextFieldEvent};
 use kuvo_ui::theme::{radius, space};
@@ -249,6 +249,13 @@ pub struct MarketplaceView {
     /// computers (#994); and the one Try Again is reaching again.
     stale: HashMap<String, crate::stale::Line>,
     stale_retrying: Option<String>,
+    /// How often something was turned off or on here: a read from before that is out of date.
+    turned: usize,
+    /// How often the box says that was, by anyone, and its follow (from the first list on).
+    told: Option<u64>,
+    follows: Option<(FollowsTurned, Task<()>)>,
+    /// The open page's menus, by whose they are (its own, a computer's row).
+    menus: HashMap<String, PopoverMenuHandle>,
 }
 
 impl MarketplaceView {
@@ -294,6 +301,10 @@ impl MarketplaceView {
             restoring: None,
             stale: HashMap::new(),
             stale_retrying: None,
+            turned: 0,
+            told: None,
+            follows: None,
+            menus: HashMap::new(),
             sheet_scroll: gpui::ScrollHandle::new(),
         }
     }
@@ -310,6 +321,10 @@ impl MarketplaceView {
         self.visible = visible;
         if visible {
             self.read_now(cx);
+            // (Another computer may have changed what the open page says.)
+            if self.sheet_item().is_some() && !self.working {
+                self.reread_details(cx);
+            }
         } else {
             // (What was just added is where it belongs when the page is opened again.)
             self.home.settle();
@@ -430,6 +445,7 @@ impl MarketplaceView {
     /// until it answers.
     fn read_now(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
+        let turned = self.turned;
         #[cfg(feature = "stand-in")]
         let held = self.held_read.take();
         #[cfg(not(feature = "stand-in"))]
@@ -442,7 +458,7 @@ impl MarketplaceView {
             if let Some(held) = held {
                 let _ = held.recv().await;
             }
-            this.update(cx, |this, cx| this.take(result, cx)).ok();
+            this.update(cx, |this, cx| if this.turned == turned { this.take(result, cx) } else { this.read_now(cx) }).ok();
         }));
     }
 
@@ -454,7 +470,45 @@ impl MarketplaceView {
         release
     }
 
+    /// Follows what's turned off or on by an agent here or in another window: an open page says it
+    /// at once, and nothing is asked of another computer for it.
+    fn follow_turned(&mut self, cx: &mut Context<Self>) {
+        if !self.live || self.follows.is_some() || !self.client.advertises(TURN_OFF) {
+            return;
+        }
+        let (tell, heard) = async_channel::unbounded();
+        let follow = self.client.follow_turned(move |told| drop(tell.try_send(told)));
+        let task = cx.spawn(async move |this, cx| {
+            while let Ok(told) = heard.recv().await {
+                if this.update(cx, |this, cx| this.take_told(told, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.follows = Some((follow, task));
+    }
+
+    fn take_told(&mut self, told: Told, cx: &mut Context<Self>) {
+        let before = self.told.replace(told.n);
+        // (Nothing missed: it's only opened, or its box started again and nothing was turned since.)
+        if before.is_none_or(|before| before == told.n) || told.n == 0 {
+            return;
+        }
+        self.turned += 1;
+        match told.id.filter(|_| before == told.n.checked_sub(1)) {
+            Some(id) => self.take_turned(&id, Turned { app: told.app, row: told.row }, cx),
+            // (Hidden, it's read as it's shown.)
+            None if self.visible => {
+                self.read_now(cx);
+                self.reread_details(cx);
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
     fn take(&mut self, result: kuvo_box::Result<Market>, cx: &mut Context<Self>) {
+        self.follow_turned(cx);
         match result {
             Ok(mut market) => {
                 self.reachability = Reachability::Reached;
@@ -1065,13 +1119,14 @@ impl MarketplaceView {
         self.sheet_again = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             let (wanted, on) = (id.clone(), focus.clone());
+            let Ok(turned) = this.read_with(cx, |this, _| this.turned) else { return };
             let read = cx.background_executor().spawn(async move { client.marketplace_app_on(&wanted, on.as_deref()) }).await;
             this.update(cx, |this, cx| {
                 if !this.still_on(&id, focus.as_deref()) {
                     return;
                 }
                 // (What it said stays while it can't say more; it's asked again.)
-                let Ok(details) = read else { return this.read_app_again(Some(ms), cx) };
+                let Some(details) = read.ok().filter(|_| this.turned == turned) else { return this.read_app_again(Some(ms), cx) };
                 let again = details.read_again_in;
                 let fresh = details.form.as_ref().map(|form| this.fields_of(form, cx)).unwrap_or_default();
                 if let Some(Sheet::App(sheet)) = &mut this.sheet {

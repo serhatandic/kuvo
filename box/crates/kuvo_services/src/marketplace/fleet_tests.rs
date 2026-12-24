@@ -47,6 +47,12 @@ struct Network {
     app_write_reply: Mutex<Option<(u16, Value)>>,
     /// The computers a token was sent to, in order.
     tokens_sent: Mutex<Vec<String>>,
+    /// Everything a computer was asked by another: which, what, and how long the question and its answer were.
+    asked: Mutex<Vec<(String, String, usize)>>,
+    /// Each computer has no others.
+    alone: AtomicBool,
+    /// Lab is on a Kuvo from before a service was turned off from another computer.
+    cant_switch_lab: AtomicBool,
 }
 struct Peer {
     key: String,
@@ -56,6 +62,7 @@ impl MarketplacePeers for Peer {
     fn computers(&self, _: &str) -> Vec<MarketplaceComputer> {
         ["Studio", "Desk", "Lab"]
             .into_iter()
+            .filter(|name| *name == self.key || !self.network.alone.load(Ordering::SeqCst))
             .map(|name| MarketplaceComputer {
                 key: self.network.keys.lock().unwrap().get(name).cloned().unwrap_or_else(|| name.into()),
                 name: name.into(),
@@ -70,6 +77,7 @@ impl MarketplacePeers for Peer {
                 supports_remote_sign_in: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
                 supports_app_snapshot: name != "Lab" || !self.network.legacy_lab.load(Ordering::SeqCst),
                 supports_token_copy: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
+                supports_switch: name != "Lab" || !(self.network.cant_keep_lab.load(Ordering::SeqCst) || self.network.cant_switch_lab.load(Ordering::SeqCst)),
             })
             .collect()
     }
@@ -101,12 +109,21 @@ impl MarketplacePeers for Peer {
             .find_map(|(name, known)| (key == known).then(|| name.clone()))
             .unwrap_or_else(|| key.into());
         let peer = self.network.computers.lock().unwrap().get(&name).and_then(Weak::upgrade);
+        let (asked, question) = (act.item.clone(), act.item.len() + act.body.to_string().len());
         Box::pin(async move {
             match peer {
-                Some(peer) if kuvo_peers::memory_read::marketplace_sign_in_item(&act.item) => peer.marketplace_memory_sign_in(act).await,
+                Some(peer) if kuvo_peers::memory_read::marketplace_sign_in_item(&act.item) => {
+                    let answer = peer.marketplace_memory_sign_in(act).await;
+                    self.network.asked.lock().unwrap().push((name, asked, question + answer.1.to_string().len()));
+                    answer
+                }
                 Some(peer) => {
                     let measuring = self.network.measure.lock().unwrap().is_some();
-                    if !measuring { return peer.marketplace_for_peer(act).await; }
+                    if !measuring {
+                        let answer = peer.marketplace_for_peer(act).await;
+                        self.network.asked.lock().unwrap().push((name, asked, question + answer.1.to_string().len()));
+                        return answer;
+                    }
                     let request = json!({"act":{"id":"fixture","area":"marketplace","item":act.item,"method":act.method,"body":act.body}});
                     let answer = peer.marketplace_for_peer(act).await;
                     let reply = json!({"acted":{"id":"fixture","status":answer.0,"value":answer.1}});
@@ -167,6 +184,11 @@ struct Provider {
     calls: Mutex<Vec<(String, String, String)>>,
     cloudflare_recording: bool,
     failed_connections: AtomicUsize,
+    /// A new sign-in's token is due for a refresh at once.
+    short_lived: AtomicBool,
+    /// A refresh was asked for, and may be answered.
+    refresh_asked: tokio::sync::Notify,
+    refresh_go: tokio::sync::Notify,
     never_connects: AtomicBool,
     initializers: AtomicUsize,
     accept: Mutex<AcceptedKey>,
@@ -406,6 +428,13 @@ impl Provider {
                 let form: HashMap<String, String> =
                     form_urlencoded::parse(&bytes).into_owned().collect();
                 assert_eq!(form["resource"], format!("{}/mcp",self.origin));
+                if form["grant_type"] == "refresh_token" {
+                    self.refresh_asked.notify_one();
+                    self.refresh_go.notified().await;
+                    let token = random_uuid_v4();
+                    self.issued.lock().unwrap().push(token.clone());
+                    return reply(200, json!({"access_token":token,"refresh_token":random_uuid_v4(),"expires_in":3600}));
+                }
                 let code = self.codes.lock().unwrap().remove(&form["code"]);
                 if code
                     != Some((
@@ -419,7 +448,7 @@ impl Provider {
                 self.issued.lock().unwrap().push(token.clone());
                 reply(
                     200,
-                    json!({"access_token":token,"refresh_token":random_uuid_v4(),"expires_in":3600}),
+                    json!({"access_token":token,"refresh_token":random_uuid_v4(),"expires_in":if self.short_lived.load(Ordering::SeqCst) { 1 } else { 3600 }}),
                 )
             }
             _ => reply(404, json!({})),
@@ -455,6 +484,9 @@ async fn provider_with_recording(cloudflare_recording: bool) -> (Arc<Provider>, 
         calls: Default::default(),
         cloudflare_recording,
         failed_connections: AtomicUsize::new(0),
+        short_lived: Default::default(),
+        refresh_asked: Default::default(),
+        refresh_go: Default::default(),
         never_connects: AtomicBool::new(false),
         initializers: AtomicUsize::new(0),
         accept: Mutex::new(AcceptedKey::Bearer),
@@ -668,6 +700,9 @@ async fn marketplace_add_reaches_cloudflare_sign_in_after_a_failed_connection() 
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (provider, client, server) = provider_with_recording(true).await;
     let (a, _, relay) = computer(root.path(), "Studio", network, client, None).await;
@@ -699,6 +734,9 @@ async fn marketplace_add_still_reports_a_server_that_never_connects() {
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (provider, client, server) = provider().await;
     provider.never_connects.store(true, Ordering::SeqCst);
@@ -725,6 +763,9 @@ async fn marketplace_custom_add_does_not_sign_in_on_the_coordinator_when_another
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (provider, client, server) = provider().await;
     let (a, a_vault, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -780,6 +821,9 @@ async fn sign_in_on_a_computer_whose_box_has_no_safe_store_keeps_the_grant_in_a_
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (provider, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -838,6 +882,9 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (provider, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -1299,7 +1346,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     assert_eq!(rows[2]["actions"], json!([{"id":"sign-in","title":"Sign In"}]));
     assert!(!for_lab["checklistActions"].as_array().unwrap().iter().any(|action| action["id"] == "sign-in-all"), "{for_lab}");
     let (_, for_studio) = ask(&a, http::Method::GET, "example?computer=Studio", None).await;
-    assert_eq!(for_studio["signIns"][0]["actions"], json!([{"id":"sign-out","title":"Sign Out"},{"id":"sign-in-again","title":"Sign In Again"}]));
+    assert_eq!(for_studio["signIns"][0]["actions"], json!([{"id":"turn-off","title":"Turn Off"},{"id":"sign-out","title":"Sign Out"},{"id":"sign-in-again","title":"Sign In Again"}]));
     assert_eq!(for_studio["signIns"][0]["focus"], true);
     assert_eq!(apps["filters"][1], json!({"id":"not-signed-in","title":"Not Signed In","count":1}));
     let (_, missing) = a.catalog_view(&HashMap::from([("missing".to_owned(), "true".to_owned())])).await;
@@ -1435,6 +1482,9 @@ async fn marketplace_removal_and_same_name_readd_while_a_computer_is_away() {
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (_, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -1544,6 +1594,9 @@ async fn paired_setups(root: &Path) -> (kuvo_setup::SetupRuntime, kuvo_setup::Se
         keys: Mutex::new(HashMap::from([("Studio".into(), primary_key), ("Desk".into(), member_key)])),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     (main, member, network)
 }
@@ -1687,6 +1740,9 @@ async fn marketplace_missing_setup_does_not_fall_back_to_old_local_installations
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (_, client, server) = provider().await;
     let (svc, _, relay) = computer(root.path(), "Studio", network, client, Some(setup.handle())).await;
@@ -1718,6 +1774,9 @@ async fn marketplace_names_custom_servers_and_removes_an_integration_only_here()
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (provider, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -1786,6 +1845,9 @@ async fn a_held_vault_wait_does_not_stall_an_unrelated_request() {
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (svc, vault, relay) = computer(root.path(), "Studio", network, reqwest::Client::new(), None).await;
     let app = InstalledApp {
@@ -1862,6 +1924,9 @@ async fn a_token_pasted_once_is_kept_on_each_computer_picked() {
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (provider, client, server) = provider().await;
     let (a, a_vault, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -1954,6 +2019,9 @@ async fn a_token_saved_through_integrations_is_listed_where_each_computer_keeps_
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (provider, client, server) = provider().await;
     let (a, a_vault, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -2044,6 +2112,9 @@ async fn a_token_only_lands_where_its_integration_is_and_older_computers_say_why
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (provider, client, server) = provider().await;
     let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
@@ -2104,6 +2175,9 @@ async fn a_computer_whose_own_check_fails_is_the_only_row_that_does() {
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (provider, client, server) = provider().await;
     // (Lab's own way to the service leads nowhere: through a proxy on a port nothing listens on.)
@@ -2167,6 +2241,9 @@ mod older_skills {
             keys: Default::default(),
             app_write_reply: Default::default(),
             tokens_sent: Default::default(),
+            asked: Default::default(),
+            alone: Default::default(),
+            cant_switch_lab: Default::default(),
         })
     }
 
@@ -3384,6 +3461,9 @@ async fn marketplace_vault_header() {
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (provider, client, server) = provider().await;
     let (a, vault, a_relay) =
@@ -3445,7 +3525,7 @@ async fn marketplace_vault_header() {
     let desk = waiting_rows.iter().find(|row| row["name"] == "Desk").unwrap();
     assert_eq!((desk["state"].as_str(), desk["words"].as_str()), (Some("waiting-for-integration"), Some("Waiting for integration")));
     let studio = waiting_rows.iter().find(|row| row["name"] == "Studio").unwrap();
-    assert_eq!((studio["state"].as_str(), studio["words"].as_str(), studio["actions"].as_array().map(Vec::len)), (Some("signed-in"), Some("Connected"), Some(0)));
+    assert_eq!((studio["state"].as_str(), studio["words"].as_str(), studio["actions"][0]["id"].as_str()), (Some("signed-in"), Some("Connected"), Some("turn-off")));
     assert_eq!(waiting["signedIn"]["words"], "Connected on 1 of 3 computers");
     assert!(waiting.get("pick").is_none() && waiting["signedIn"].get("action").is_none(), "{waiting}");
     let shown = shown_words(&waiting).to_lowercase();
@@ -3504,7 +3584,7 @@ async fn marketplace_vault_header() {
     let (_, connected) = ask(&a, http::Method::GET, "stats", None).await;
     assert!(connected.get("readAgainIn").is_none(), "{connected}");
     let desk = connected["signIns"].as_array().unwrap().iter().find(|row| row["name"] == "Desk").unwrap();
-    assert_eq!((desk["state"].as_str(), desk["words"].as_str(), desk["actions"].as_array().map(Vec::len)), (Some("signed-in"), Some("Connected"), Some(0)));
+    assert_eq!((desk["state"].as_str(), desk["words"].as_str(), desk["actions"][0]["id"].as_str()), (Some("signed-in"), Some("Connected"), Some("turn-off")));
     assert_eq!(connected["signedIn"]["words"], "Connected on 2 of 3 computers");
     assert!(connected.get("pick").is_none() && connected["signedIn"].get("action").is_none(), "{connected}");
     let shown = shown_words(&connected).to_lowercase();
@@ -4092,6 +4172,9 @@ async fn a_tools_projection_that_waited_for_the_lock_uses_the_installed_apps_at_
         keys: Default::default(),
         app_write_reply: Default::default(),
         tokens_sent: Default::default(),
+        asked: Default::default(),
+        alone: Default::default(),
+        cant_switch_lab: Default::default(),
     });
     let (svc, _, relay) = computer(root.path(), "Studio", network, reqwest::Client::new(), None).await;
     let app = |id: &str, title: &str| InstalledApp {
@@ -4328,3 +4411,6 @@ fn the_skill_takeover_wait_keeps_the_list_unconfirmed_and_refreshing() {
     assert_eq!(skills["actions"][0]["enabled"], false);
     assert!(skills["filters"][0].get("count").is_none());
 }
+
+#[path = "switch_tests.rs"]
+mod switch_tests;

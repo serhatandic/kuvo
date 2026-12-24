@@ -9,7 +9,8 @@ conversation's authenticated loopback HTTP connection.
 ## Contract
 
 - Marketplace's private connected-app index (`box/marketplace/mcp-tools-v1.json`) contains only
-  the local proxy addresses and their internal keys. No provider token, OAuth client secret or
+  the local proxy addresses and their internal keys; one turned off here has neither, only the words
+  (`off`) for an agent that still asks for it. No provider token, OAuth client secret or
   remote header is projected to agent config or environment. The resident's Marketplace
   connection service owns OAuth, refresh and requests to the provider; it rechecks the
   installation and local credential on every request. Open apps use this same path.

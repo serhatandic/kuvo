@@ -91,7 +91,15 @@ fn string_map(body: &Value, name: &str) -> Option<BTreeMap<String, String>> {
     serde_json::from_value(body[name].clone()).ok()
 }
 
+/// Turning a server off or on: its answer carries the server's card as it is then.
+pub(super) fn turns(action: &str) -> bool { matches!(action, "turn-off-local" | "turn-on-local") }
+
 impl MarketplaceService {
+    /// A server of this computer's own settings, as its row and page show it.
+    pub(super) async fn server_card(&self, server: &str) -> Value {
+        self.local_integration_cards().await.into_iter().find(|card| card["server"] == server).unwrap_or_default()
+    }
+
     pub(super) async fn custom(&self, request: &kuvo_server::DispatchRequest, body: &Value) -> (u16, Value) {
         let new_flow = body.get("input").is_some();
         let input = str_at(body, "input").trim();
@@ -414,6 +422,11 @@ impl MarketplaceService {
                 .await
         };
         if status == 200 {
+            if comp.here && turns(action) { value["card"] = self.server_card(str_at(&value, "server")).await; }
+            let server = value["server"].as_str().map(str::to_owned);
+            if let Some(server) = server.filter(|_| value["card"].is_object()) {
+                crate::marketplace::integrations::identify(&mut value["card"], &comp, &server);
+            }
             value["computer"] = json!(comp.key);
             value["computerName"] = json!(comp.name);
             if let Some(server) = value["server"].as_str() {
@@ -444,7 +457,7 @@ impl MarketplaceService {
         if !self.config.owns_settings() {
             return no(409, "This computer’s settings aren't available.");
         }
-        if let "turn-off-local" | "turn-on-local" = action {
+        if turns(action) {
             return self.turn_local(str_at(body, "server"), action == "turn-on-local");
         }
         let settings = match self.config.read_settings() {

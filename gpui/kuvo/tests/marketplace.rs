@@ -603,6 +603,12 @@ fn open_integration(cx: &mut Cx, id: &str) {
     assert!(shown(cx, "market-app-page"));
 }
 
+/// Its page, wherever its row stands in the list by now.
+fn open_page(workspace: &Entity<Workspace>, cx: &mut Cx, id: &str) {
+    workspace.update_in(cx, |workspace, window, cx| workspace.marketplace().update(cx, |view, cx| view.open_integration(id, None, window, cx)));
+    cx.run_until_parked();
+}
+
 /// Time passes while a sign-in is followed (its status is asked every second and a half).
 fn follow(cx: &mut Cx) {
     cx.executor().advance_clock(std::time::Duration::from_millis(1600));
@@ -641,12 +647,11 @@ fn a_computer_that_is_signed_in_offers_signing_in_again_or_out(cx: &mut TestAppC
     let (stand_in, workspace, cx) = open_fleet(cx, Layout::Two);
     open_integration(cx, "notion");
     let said = words(&workspace, cx);
-    assert_eq!(row(&said, "here-key").actions, ["Sign Out", "Sign In Again"]);
+    assert_eq!(row(&said, "here-key").actions, ["Turn Off", "Sign Out", "Sign In Again"]);
     assert_eq!(said.signed_in.as_deref(), Some("Signed in on 1 of 2 computers"));
     // Sign Out sends only that computer.
     click(cx, "market-signin-more-here-key");
-    cx.simulate_keystrokes("down enter");
-    cx.run_until_parked();
+    click(cx, "menu-item-Sign Out");
     assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/notion/sign-out"), vec![json!({ "computer": "here-key" })]);
     assert_eq!(row(&words(&workspace, cx), "here-key").words, "Not signed in");
 }
@@ -961,7 +966,8 @@ fn a_key_integrations_sheet_says_the_key_reaches_each_computer_and_a_late_comput
     assert_eq!((said.name.as_str(), said.signed_in.as_deref()), ("stats.example.com", Some("Connected on 3 of 4 computers")));
     assert_eq!(row(&said, "mini-key").words, "Waiting for integration");
     assert_eq!(row(&said, "here-key").words, "Connected");
-    assert!(said.rows.iter().all(|row| row.actions.is_empty()));
+    // (The key is one for all of them: a computer has only being off to itself.)
+    assert!(said.rows.iter().all(|row| row.actions == if row.words == "Connected" { vec!["Turn Off".to_owned()] } else { vec![] }), "{:?}", said.rows.iter().map(|row| &row.actions).collect::<Vec<_>>());
     assert!(said.sign_in_all.is_none());
     let shown_text = sheet_text(&workspace, cx).to_lowercase();
     assert!(!shown_text.contains("sign") && !shown_text.contains("browser"), "{shown_text}");
@@ -1236,7 +1242,7 @@ fn an_integration_that_asks_for_no_sign_in_is_added_at_once(cx: &mut TestAppCont
     browse(cx);
     click(cx, "market-add-huggingface");
     assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/apps/huggingface/add").len(), 1);
-    assert!(shown(cx, "market-page-just-added") && shown(cx, "market-page-try") && !shown(cx, "market-signins"));
+    assert!(shown(cx, "market-page-just-added") && shown(cx, "market-page-try"));
     assert!(cx.opened_url().is_none());
 }
 
@@ -1247,8 +1253,7 @@ fn while_a_page_is_open_another_sign_in_waits(cx: &mut TestAppContext) {
     open_integration(cx, "notion");
     // (This computer signed in again, from its row's menu.)
     click(cx, "market-signin-more-here-key");
-    cx.simulate_keystrokes("down down enter");
-    cx.run_until_parked();
+    click(cx, "menu-item-Sign In Again");
     assert_eq!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/notion/sign-in-again"), vec![json!({ "computer": "here-key" })]);
     assert!(shown(cx, "market-signin-cancel-here-key"));
     // (Sign In on the computers ticked is off; nothing more is sent.)
@@ -1257,6 +1262,213 @@ fn while_a_page_is_open_another_sign_in_waits(cx: &mut TestAppContext) {
     click(cx, "market-signin-cancel-here-key");
     assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/apps/notion/cancel").len(), 1);
     assert!(!shown(cx, "market-signin-page"));
+}
+
+// Turned off and on for one computer: it stays signed in, and its row says it's off, and where.
+
+/// What was sent to turn `id` off or on, each with its body.
+fn turns(stand_in: &StandIn, id: &str) -> Vec<(&'static str, Value)> {
+    ["turn-off", "turn-on"].into_iter().flat_map(|does| bodies(stand_in, "POST", &format!("kuvo/marketplace/apps/{id}/{does}")).into_iter().map(move |body| (does, body))).collect()
+}
+
+/// How often the page or the list was asked for.
+fn reads(stand_in: &StandIn, id: &str) -> usize {
+    stand_in.seen_at("GET", "kuvo/marketplace").len() + stand_in.seen_at("GET", &format!("kuvo/marketplace/apps/{id}")).len()
+}
+
+/// With one computer nobody is asked which, and its page says it all: Turn Off under More, and
+/// Turn On where Try It was.
+#[gpui::test]
+fn one_computer_turns_a_service_off_and_on_with_nothing_to_pick(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::One);
+    open_integration(cx, "notion");
+    let before = reads(&stand_in, "notion");
+    let answer = hold_read(&workspace, cx);
+    more(cx, "Turn Off");
+    assert_eq!(turns(&stand_in, "notion"), [("turn-off", json!({}))]);
+    assert!(shown(cx, "market-page-turning"), "it says so at once");
+    answer(cx);
+    assert!(!shown(cx, "market-page-turning") && !shown(cx, "market-page-try") && !shown(cx, "market-signins"));
+    assert!(shown(cx, "market-page-turn-on") && shown(cx, "market-page-off") && shown(cx, "market-page-stands"));
+    assert_eq!(reads(&stand_in, "notion"), before, "the answer has the page and its row: nothing is read again");
+    leave(cx);
+    assert_eq!(words_of(&workspace, cx, "notion").2.as_deref(), Some("Off"), "one computer isn't named");
+    click(cx, "market-item-notion");
+    click(cx, "market-page-turn-on");
+    assert_eq!(turns(&stand_in, "notion").last(), Some(&("turn-on", json!({}))));
+    assert!(shown(cx, "market-page-try") && !shown(cx, "market-page-off"));
+    assert_eq!(row(&words(&workspace, cx), "here-key").words, "Signed in", "no sign-in was asked for");
+    // (Escape still leaves the page, though the button pressed is gone.)
+    leave(cx);
+    assert_eq!(words_of(&workspace, cx, "notion").2.as_deref(), Some("Connected"));
+}
+
+/// With several, each computer's own row has it: off under its More, on again right there.
+#[gpui::test]
+fn one_of_several_computers_is_turned_off_from_its_row_and_said_by_name(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Three);
+    for computer in ["mini-key", "hetzner-key"] { stand_in.marketplace_sign_in_done("notion", computer); }
+    open_integration(cx, "notion");
+    let answer = hold_read(&workspace, cx);
+    click(cx, "market-signin-more-hetzner-key");
+    click(cx, "menu-item-Turn Off");
+    assert!(shown(cx, "market-turning-hetzner-key") && !shown(cx, "market-turning-here-key") && !shown(cx, "market-page-turning"));
+    answer(cx);
+    assert_eq!(turns(&stand_in, "notion"), [("turn-off", json!({ "computer": "hetzner-key" }))]);
+    let said = words(&workspace, cx);
+    assert_eq!((row(&said, "hetzner-key").words.as_str(), row(&said, "hetzner-key").actions), ("Off", vec!["Turn On".to_owned()]));
+    assert_eq!(said.signed_in.as_deref(), Some("Signed in. Off on hetzner"));
+    assert!(shown(cx, "market-page-try") && !shown(cx, "market-page-off") && !shown(cx, "market-page-turn-on"), "agents here still use it");
+    leave(cx);
+    assert_eq!(words_of(&workspace, cx, "notion").2.as_deref(), Some("Off on hetzner"));
+    // The page's own menu is this computer's, and names it.
+    open_page(&workspace, cx, "notion");
+    more(cx, "Turn Off");
+    assert_eq!(turns(&stand_in, "notion").iter().filter(|(does, body)| *does == "turn-off" && *body == json!({})).count(), 1);
+    assert_eq!(row(&words(&workspace, cx), "here-key").words, "Off");
+    assert!(!shown(cx, "market-page-try"), "a chat here couldn't use it");
+    click(cx, "market-signin-hetzner-key");
+    assert_eq!(turns(&stand_in, "notion").last(), Some(&("turn-on", json!({ "computer": "hetzner-key" }))));
+    leave(cx);
+    assert_eq!(words_of(&workspace, cx, "notion").2.as_deref(), Some("Off on This Mac"));
+    // Off on every one of them, it's off.
+    for computer in ["mini-key", "hetzner-key"] { stand_in.marketplace_turn("notion", computer, false); }
+    open_page(&workspace, cx, "notion");
+    assert!(shown(cx, "market-page-off") && !shown(cx, "market-page-turn-on"), "each row turns its own on");
+}
+
+/// A computer that doesn't answer: its row says why, and shows how it really is.
+#[gpui::test]
+fn a_computer_that_doesnt_answer_says_so_on_its_row(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Three);
+    for computer in ["mini-key", "hetzner-key"] { stand_in.marketplace_sign_in_done("notion", computer); }
+    open_integration(cx, "notion");
+    stand_in.marketplace_turn_fails(true);
+    click(cx, "market-signin-more-hetzner-key");
+    click(cx, "menu-item-Turn Off");
+    assert!(shown(cx, "market-turn-failed-hetzner-key") && !shown(cx, "market-page-problem"));
+    assert_eq!(row(&words(&workspace, cx), "hetzner-key").words, "Signed in");
+    stand_in.marketplace_turn_fails(false);
+    click(cx, "market-signin-more-hetzner-key");
+    click(cx, "menu-item-Turn Off");
+    assert!(!shown(cx, "market-turn-failed-hetzner-key"));
+    assert_eq!(row(&words(&workspace, cx), "hetzner-key").words, "Off");
+}
+
+/// Turned off on another computer: the open page says so as it's come back to.
+#[gpui::test]
+fn a_service_turned_off_elsewhere_shows_as_the_page_is_come_back_to(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Two);
+    open_integration(cx, "notion");
+    assert!(shown(cx, "market-page-try"));
+    cx.dispatch_action(kuvo::area::ShowSessions);
+    cx.run_until_parked();
+    stand_in.marketplace_turn("notion", "here-key", false);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Marketplace, window, cx));
+    cx.run_until_parked();
+    assert_eq!(row(&words(&workspace, cx), "here-key").words, "Off");
+    assert!(!shown(cx, "market-page-try"));
+}
+
+/// Turned off here by an agent's card or in another window, while the page is open: every window
+/// says it at once, from what the box says as it happens. Nothing is read again for it, so nothing
+/// goes to another computer.
+#[gpui::test]
+fn a_service_turned_off_by_an_agent_here_shows_at_once_on_every_open_page(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.marketplace_sample(Sample::InUse);
+    stand_in.marketplace_fleet(Layout::Two);
+    let mut windows = Vec::new();
+    for _ in 0..2 {
+        let client = BoxClient::new(stand_in.clone());
+        let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+        let workspace = window.root(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(size(px(1320.), px(1600.)));
+        workspace.update_in(&mut cx, |workspace, window, cx| workspace.show_area(Area::Marketplace, window, cx));
+        windows.push((workspace, cx));
+    }
+    let said = |windows: &mut Vec<(Entity<Workspace>, VisualTestContext)>, what: &str, says: &dyn Fn(&Entity<Workspace>, &mut VisualTestContext) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        for (workspace, cx) in windows {
+            loop {
+                cx.run_until_parked();
+                if says(workspace, cx) { break; }
+                assert!(std::time::Instant::now() < deadline, "waited for {what}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    };
+    said(&mut windows, "the list", &|_, cx| shown(cx, "market-item-notion"));
+    // The one window is open at the other computer's row: it still follows this one, which tells it.
+    click(&mut windows[0].1, "market-item-notion");
+    let (workspace, other) = &mut windows[1];
+    workspace.update_in(other, |workspace, window, cx| workspace.marketplace().update(cx, |view, cx| view.open_integration("notion", Some("mini-key"), window, cx)));
+    said(&mut windows, "its page", &|_, cx| shown(cx, "market-page-try"));
+    let following = stand_in.seen_at("GET", "kuvo/marketplace/turned/events").len();
+    assert_eq!(following, 2, "each window follows it, once");
+    let before = reads(&stand_in, "notion");
+    let peers = || stand_in.seen().iter().filter(|seen| seen.path.contains("mini-key")).count();
+    let elsewhere = peers();
+    stand_in.marketplace_turn_here("notion", "here-key", false);
+    said(&mut windows, "Off", &|workspace, cx| words_of(workspace, cx, "notion").2.as_deref() == Some("Off on This Mac") && row(&words(workspace, cx), "here-key").words == "Off");
+    for (_, cx) in &mut windows { assert!(!shown(cx, "market-page-try"), "a chat here couldn't use it"); }
+    // Turned on in the one window, the other says it too.
+    click(&mut windows[0].1, "market-signin-here-key");
+    said(&mut windows, "On", &|workspace, cx| words_of(workspace, cx, "notion").2.as_deref() != Some("Off on This Mac") && row(&words(workspace, cx), "here-key").words == "Signed in");
+    assert_eq!(reads(&stand_in, "notion"), before, "nothing was read again");
+    assert_eq!(peers(), elsewhere, "and nothing went to the other computer");
+}
+
+/// A read from before something was turned off doesn't bring back how it was.
+#[gpui::test]
+fn a_late_read_never_undoes_what_was_just_turned_off(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open_fleet(cx, Layout::Two);
+    open_integration(cx, "notion");
+    let market = workspace.read_with(cx, |workspace, _| workspace.marketplace().clone());
+    // (The list, asked for before, answers after.)
+    let old = hold_read(&workspace, cx);
+    market.update(cx, |market, cx| market.read_again(cx));
+    cx.run_until_parked();
+    more(cx, "Turn Off");
+    old(cx);
+    leave(cx);
+    assert_eq!(words_of(&workspace, cx, "notion").2.as_deref(), Some("Off on This Mac"));
+}
+
+/// A service nobody signs in to, and a server in one computer's own settings, go off the same way.
+#[gpui::test]
+fn a_public_service_and_a_command_are_turned_off_too(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::Two);
+    open_integration(cx, "cloudflare-docs");
+    assert_eq!(row(&words(&workspace, cx), "mini-key").words, "On");
+    click(cx, "market-signin-more-mini-key");
+    click(cx, "menu-item-Turn Off");
+    assert_eq!(turns(&stand_in, "cloudflare-docs"), [("turn-off", json!({ "computer": "mini-key" }))]);
+    leave(cx);
+    assert_eq!(words_of(&workspace, cx, "cloudflare-docs").2.as_deref(), Some("Off on Studio Mini"));
+    open_page(&workspace, cx, "local:mini-key:postgres");
+    more(cx, "Turn Off");
+    assert!(shown(cx, "market-page-turn-on") && shown(cx, "market-page-off") && !shown(cx, "market-page-try"));
+    leave(cx);
+    assert_eq!(words_of(&workspace, cx, "local:mini-key:postgres").2.as_deref(), Some("Off"));
+}
+
+/// An older computer can't be turned off from here yet: the menu says why, and sends nothing.
+#[gpui::test]
+fn a_computer_on_an_older_kuvo_says_why_it_cant_be_turned_off_yet(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open_fleet(cx, Layout::Two);
+    stand_in.marketplace_sign_in_done("notion", "mini-key");
+    stand_in.marketplace_cant_switch("mini-key");
+    open_integration(cx, "notion");
+    click(cx, "market-signin-more-mini-key");
+    click(cx, "menu-item-Turn Off");
+    assert!(turns(&stand_in, "notion").is_empty());
 }
 
 // Whether the box's list is confirmed with the main computer (#5737): what's added shows as added

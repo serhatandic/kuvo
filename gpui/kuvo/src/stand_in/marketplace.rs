@@ -59,6 +59,11 @@ pub struct Market {
     pub key_refused: bool,
     /// Add Integration saves the integration but cannot turn it on for this computer.
     pub enable_fails: bool,
+    /// A computer doesn't answer as something is turned off or on there.
+    pub turn_fails: bool,
+    /// How often something was turned off or on here, and those following it.
+    pub turns: u64,
+    pub turn_followers: HashMap<u64, std::sync::mpsc::Sender<String>>,
     /// Whether its list is confirmed with the main computer (`listState`: `confirmed`, `checking`,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// `unanswered`), as the box says it; none as an older box, which doesn't say.
@@ -102,6 +107,9 @@ impl Default for Market {
             add_words: None,
             key_refused: false,
             enable_fails: false,
+            turn_fails: false,
+            turns: 0,
+            turn_followers: HashMap::new(),
             list_state: None,
             fleet: None,
             updates: HashMap::new(),
@@ -277,14 +285,20 @@ impl Market {
     /// A local integration's row, as the box lists every computer's.
     fn local_card(&self, local: &Value, here: &str) -> Value {
         let (computer, server) = (local["computer"].as_str().unwrap_or_default(), local["server"].as_str().unwrap_or_default());
-        json!({
+        let off = local["connection"] == json!("off");
+        let mut card = json!({
             "id": format!("local:{computer}:{server}"), "title": server, "category": "", "summary": "",
             "kind": "local", "transport": local["transport"], "origin": "custom", "installed": true, "added": true,
             "connection": local["connection"], "status": { "words": local["words"], "tone": local["tone"] },
             "actions": [{ "id": "remove", "title": "Remove", "style": "destructive", "confirm": {
                 "title": format!("Remove {server}?"), "body": format!("Agents on {} can’t reach it any more.", self.computer_name(computer, here).unwrap_or_default()), "button": "Remove" } }],
             "server": server, "computer": computer, "computerName": self.computer_name(computer, here).unwrap_or_default(),
-        })
+            "checklistActions": [if off { json!({ "id": "turn-on", "title": "Turn On" }) } else { json!({ "id": "turn-off", "title": "Turn Off" }) }],
+        });
+        if off {
+            card["off"] = json!({ "words": "Off", "everywhere": true });
+        }
+        card
     }
 
     /// One field, as the box reads it: a link (`://`) is for every computer; anything else is a
@@ -426,10 +440,11 @@ impl Market {
     fn app_card(&self, app: &Value, installed: bool, connected: bool, details: bool) -> Value {
         let open = app["auth"] == json!("open");
         let vault = app["auth"] == json!("vault");
-        let ready = installed && (connected || open || vault);
+        let off = installed && self.off_here(app["id"].as_str().unwrap_or_default());
+        let ready = installed && (connected || open || vault) && !off;
         let mut card = json!({
             "id": app["id"], "title": app["title"], "category": app["category"], "summary": app["summary"], "origin": app["origin"],
-            "installed": installed, "connection": if !installed { Value::Null } else if ready { json!("ready") } else { json!("sign-in") },
+            "installed": installed, "connection": if !installed { Value::Null } else if off { json!("off") } else if ready { json!("ready") } else { json!("sign-in") },
         });
         card["kind"] = json!("web");
         card["added"] = json!(installed);
@@ -445,12 +460,14 @@ impl Market {
         } else if let Some(route) = app["logoRoute"].as_str() {
             card["logo"] = json!(route);
         }
-        if ready {
+        if off {
+            card["status"] = json!({ "words": "Off", "tone": "quiet" });
+        } else if ready {
             card["status"] = json!({ "words": if open { "Added" } else { "Connected" }, "tone": "good" });
         }
         card["actions"] = if installed {
             let mut actions = Vec::new();
-            if !open && !vault {
+            if !open && !vault && !off {
                 actions.push(json!({ "id": "connect", "title": if ready { "Reconnect" } else { "Sign In" } }));
                 if ready {
                     actions.push(json!({ "id": "disconnect", "title": "Disconnect on This Computer" }));
@@ -1017,6 +1034,10 @@ impl Market {
             }
             ("POST", ["apps", id, action]) if self.fleet_on() && matches!(*action, "sign-in" | "sign-in-again" | "try-again" | "sign-out" | "sign-in-all" | "rename" | "remove" | "finish" | "cancel" | "save-token") => {
                 let (status, value) = self.fleet_post(id, action, body);
+                json_answer(status, value)
+            }
+            ("POST", ["apps", id, turn @ ("turn-off" | "turn-on")]) => {
+                let (status, value) = self.turned(id, *turn == "turn-on", body, name);
                 json_answer(status, value)
             }
             ("POST", ["reminders", "later"]) if self.fleet_on() => {

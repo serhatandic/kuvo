@@ -64,7 +64,7 @@ Applies to installed web integrations whose `auth` is `oauth` or `token`.
 For installed, sign-in-requiring web integrations, `GET kuvo/marketplace` and `.../apps/:id` carry
 `signIns` rows (computer, name, `here`, state, words, actions) and a `signedIn: {count, of, words}`
 summary counting confirmed sign-ins over every computer. Row states: signed-in, not-signed-in,
-signing-in, refused, away, cant-keep, waiting-for-integration, waiting-for-key, vault-locked.
+signing-in, refused, away, cant-keep, waiting-for-integration, waiting-for-key, vault-locked, off.
 Integration-wide actions are `checklistActions`; a row's action may carry a token form or be
 disabled with an explanation. While any row is `checking`, `waiting-for-integration` or
 `waiting-for-key`, the card carries `readAgainIn` (ms) and the client reads it again until that
@@ -85,6 +85,40 @@ browser sign-ins.
   row, `pick:{ticked, enabled}`: missing computers that can be signed in from here are ticked;
   signed-in ones are ticked and fixed; the rest unticked and fixed. The walk's answer carries the
   `step`, `next` and `done` words and a `doneTone`. The client draws these words; it doesn't invent its own.
+
+## Off on one computer (`marketplace.turn-off`)
+
+`POST .../turn-off` and `.../turn-on` with `{computer}` (none: the computer that answers) say whether
+agents on that computer use the integration. It is one way (`switch.rs`), for the page and for
+`service_change`, so the two always agree.
+
+- Off, the sign-in stays in that computer's vault, and turning it on asks for nothing. The choice is
+  a marker of that computer's own (`off-here-v1`), apart from a removal's: older versions clean up
+  the sign-in of what's removed. Signing in there turns it on; a refresh of the grant doesn't.
+- Agents lose its tools with their next list, in a running session too. One that still calls it, or
+  calls as it's turned off, is answered in words, as a tool's error: it's turned off on this computer,
+  and the user can turn it on in Marketplace (`off` in `mcp-tools-v1.json`, and the relay's own
+  answer). A call under way finishes.
+- Being off comes before every other state: such a computer isn't counted, isn't missing and is
+  asked nothing. A sign-in that ended meanwhile is said beside it, and asked for once it's on.
+- Each connected row carries `turn-off` and each off one `turn-on`, with two or more computers. The
+  card's own `checklistActions` carry this computer's (`on`: its name, where there are others). A
+  computer whose Kuvo is older has it disabled, with `why`. The card's `off` says where
+  (`words`: "Off on hetzner") and whether that's `everywhere`; a computer that hasn't said isn't
+  counted as off.
+- An integration without a sign-in has rows too, on its page, with two or more computers. In the list
+  the others name what's off there in the answer they already give (`local-integrations`).
+- Only the computer it's for is told: one request and its answer, on the immediate peer lane. The
+  answer to the client is the integration's page (`app`) and row (`row`) with the other computers as
+  they last said, so nobody is asked again. A server in one computer's own settings goes through
+  `turn-off-local` and `turn-on-local`, whose answer carries its `card`.
+- An open page follows `GET kuvo/marketplace/turned/events` on the line: every change made by this
+  computer or on it, from the page, an agent's card, another window or another computer, with the
+  page and row as the answer has them. The app follows this computer's alone, whichever computer the
+  page is opened for, and nothing is asked of another computer for a line. What's changed between two
+  others shows when the page is next shown.
+- Asked twice it's the same. A computer that's away or doesn't answer changes nothing in the client
+  but what it says of it; the page is then read again, as the change may have been made.
 
 ## A token pasted once (`marketplace.token-copies`)
 
@@ -168,7 +202,9 @@ page's own code, and are judged by the box in every permission mode:
 - **Signing in and keys** never pass through the conversation. The card leads to Marketplace (`goes`)
   and ends by itself once the service works on the computer whose agent asked
   (`ProposalKind::settled`, looked at whenever Marketplace changes).
-- **Turning off** is done at once, with Undo. Where it would delete this computer's sign-in, it asks.
+- **Turning off** asks where the service has a sign-in of its own, as another session may be using it;
+  it stays signed in. Others go off at once, with Undo. A shared integration goes off on the computer
+  whose agent was asked.
 - **Turning on and removing** ask.
 - A computer that's off holds its card (`holds`) until it's back. One whose Kuvo is older than
   `turn-off-local` says it needs a newer version.

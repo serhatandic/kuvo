@@ -58,6 +58,24 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "feature":"marketplace.remote-sign-in","body":body,"answers":{"200":answer}
         }))?);
     }
+    // A service turned off or on for one computer (`computer`, its key; none: the one that answers),
+    // which stays signed in to it. Answers the integration's page (`app`) and row (`row`) as they
+    // are then; neither, where that computer doesn't say: read again.
+    for action in ["turn-off", "turn-on"] {
+        answers.routes.push(serde_json::from_value(json!({
+            "route":format!("POST kuvo/marketplace/apps/:id/{action}"),"feature":"marketplace.turn-off",
+            "body":{"object":{"computer?":"string"}},
+            "answers":{"200":{"object":{"app?":{"map":"any"},"row?":{"map":"any"}}}}
+        }))?);
+    }
+    // Followed by an open Marketplace page: `n` counts what was turned off or on since the box that
+    // answers started, by it or on it. The first line has only that; each one after says which
+    // (`id`), with its page and row as they are then. Where `n` skips, or they're left out, the page
+    // is read again. Nothing is asked of another computer for a line.
+    answers.routes.push(serde_json::from_value(json!({
+        "route":"GET kuvo/marketplace/turned/events","feature":"marketplace.turn-off",
+        "answers":{"200":{"object":{"n":"number","id?":"string","app?":{"map":"any"},"row?":{"map":"any"}}}}
+    }))?);
     // A token pasted once, checked with the service, then saved on each computer picked
     // (#5571): `check: true` only checks it (`checked`); else each computer's outcome. A token
     // the service refuses answers 422, one that can't be checked 502, with its words.

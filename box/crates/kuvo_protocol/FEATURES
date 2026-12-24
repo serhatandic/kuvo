@@ -194,6 +194,7 @@ marketplace.skills.import
 marketplace.skills.remove
 marketplace.token-copies
 marketplace.tokens
+marketplace.turn-off
 marketplace.vault-key
 messages.compaction-words
 messages.send
