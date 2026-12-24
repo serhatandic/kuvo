@@ -152,3 +152,70 @@ fn quiet_row(row: Stateful<Div>, said: SharedString, click: OnClick, cx: &App) -
         .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| click(window, cx))
 }
+
+/// How what an agent changed can be taken back, at the end of its line.
+#[derive(Clone)]
+pub enum WayBack {
+    /// It can't, or not any more.
+    None,
+    Undo { on: OnClick, pressed: bool },
+    Undone,
+}
+
+/// What an agent changed at once, in one line: what, in a few words how, and its way back. Pressed, it
+/// opens.
+#[derive(IntoElement)]
+pub struct ChangedLine {
+    id: ElementId,
+    what: SharedString,
+    says: Option<SharedString>,
+    back: WayBack,
+    failed: Option<SharedString>,
+    on_click: OnClick,
+    hovered: bool,
+}
+
+impl ChangedLine {
+    pub fn new(id: impl Into<ElementId>, what: impl Into<SharedString>, says: Option<SharedString>, back: WayBack, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self { id: id.into(), what: what.into(), says, back, failed: None, on_click: std::rc::Rc::new(on_click), hovered: false }
+    }
+
+    /// Why it couldn't be taken back.
+    pub fn failed(mut self, why: Option<SharedString>) -> Self {
+        self.failed = why;
+        self
+    }
+
+    /// As under the pointer, for a picture of it.
+    pub fn hovered(mut self, hovered: bool) -> Self {
+        self.hovered = hovered;
+        self
+    }
+}
+
+impl RenderOnce for ChangedLine {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = &cx.theme().colors;
+        let selector = self.id.to_string();
+        let undo_id = format!("{selector}-undo");
+        let dot = || div().flex_none().text_color(c.text_faint).child("·");
+        let said = match &self.says { Some(says) => format!("{}, {says}", self.what), None => self.what.to_string() };
+        let row = quiet_row(div().id(self.id).debug_selector(move || selector), said.into(), self.on_click, cx);
+        let end = match self.back {
+            WayBack::None => None,
+            WayBack::Undone => Some(div().flex_none().text_color(c.text_faint).child("Undone").into_any_element()),
+            WayBack::Undo { on, pressed } => {
+                let placed = undo_id.clone();
+                Some(div().flex_none().debug_selector(move || placed).child(
+                    crate::Button::new(SharedString::from(undo_id), "Undo").ghost().size(crate::ButtonSize::Small).loading(pressed)
+                        .on_click(move |_, window, cx| { cx.stop_propagation(); on(window, cx) })).into_any_element())
+            }
+        };
+        let row = row.when(self.hovered, |d| d.bg(c.hover))
+            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(self.what))
+            .children(self.says.map(|says| div().min_w_0().flex().gap(space::S2).child(dot()).child(div().min_w_0().truncate().child(says))))
+            .children(end.map(|end| div().flex_none().flex().items_center().gap(space::S2).child(dot()).child(end)));
+        div().min_w_0().flex().flex_col().child(div().flex().min_w_0().child(row))
+            .children(self.failed.map(|why| div().text_ui(TypeSize::Small).text_color(c.danger).child(why)))
+    }
+}

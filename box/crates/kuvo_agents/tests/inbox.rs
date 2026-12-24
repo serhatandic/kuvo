@@ -3497,10 +3497,21 @@ async fn routine_news_due_together_goes_in_one_turn_and_user_messages_do_not_wai
 
 #[tokio::test]
 async fn known_watch_results_wait_without_a_turn_and_accompany_the_next_message() {
+    waits_for_the_next_message(json!({"wake":{"occurrence":"watch:known"}})).await;
+}
+
+#[tokio::test]
+async fn what_goes_with_the_next_message_starts_no_turn() {
+    waits_for_the_next_message(json!({"withNext":true,"wake":{"occurrence":"undone:prp_a"}})).await;
+}
+
+async fn waits_for_the_next_message(mut kuvo: Value) {
     let mut case = Case::new().await;
     let session = case.create("ses_known_watch");
     let mut input = Input::new("msg_known_watch".into(), "Known watch result\nDon't use the Work Queue for this session.".into(), vec![], Delivery::Queue);
-    input.metadata = json!({"kuvo":{"routineAt":kuvo_store::now_ms_u64(),"routineDeferred":true,"wake":{"occurrence":"watch:known"}}}).as_object().cloned();
+    kuvo["routineAt"] = 1.into();
+    kuvo["routineDeferred"] = true.into();
+    input.metadata = json!({ "kuvo": kuvo }).as_object().cloned();
     case.runs.prompt(session.clone(), input.clone(), None).await.unwrap();
     assert!(case.runs().is_empty());
     assert_eq!(case.inbox(&session).await.len(), 1);

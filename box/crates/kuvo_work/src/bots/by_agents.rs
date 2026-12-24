@@ -315,6 +315,15 @@ impl Bots {
             // set_job supplies both fields, including the explicit empty pair for clearing.
             // change_locked checks them with the same rules as Edit Bot.
             patch.insert("job".into(), job.clone());
+        } else if let Some(passage) = args.get("passage").and_then(Value::as_str).filter(|passage| !passage.trim().is_empty()) {
+            if args.contains_key("job") {
+                return no(400, "Give either a passage and its replacement, or the whole job.");
+            }
+            let Some(replacement) = args.get("replacement").and_then(Value::as_str) else {
+                return no(400, "Give the replacement too: what stands there instead, or empty words to take the passage out.");
+            };
+            let job = with_passage(&super::job::job_of(&before.here, false), passage, replacement, text(args, "summary"))?;
+            patch.insert("job".into(), json!({ "line": job.line, "details": job.details }));
         } else if let Some(job) = text(args, "job") {
             let job = job_from(job)?;
             patch.insert("job".into(), json!({ "line": job.line, "details": job.details }));
@@ -331,7 +340,7 @@ impl Bots {
         }
         let paused = args.get("paused").and_then(Value::as_bool);
         if patch.is_empty() && paused.is_none() {
-            return no(400, "Say what changes: name, job, personality, model, effort or paused.");
+            return no(400, "Say what changes: name, job (or a passage of it), personality, model, effort or paused.");
         }
         let mine: Vec<String> = patch.keys().map(|field| if field == "effort" { "model" } else { field.as_str() })
             .chain(paused.map(|_| "paused")).map(str::to_owned).collect();
@@ -416,6 +425,29 @@ impl Bots {
         self.change_and_pause(&state.here, patch, paused, None).await?;
         Ok(json!({ "name": self.state_of(&state.here.id)?.here.listed_name() }))
     }
+}
+
+/// `job` with the one place `passage` stands in it changed.
+fn with_passage(job: &Job, passage: &str, replacement: &str, line: Option<&str>) -> Result<Job, (u16, String)> {
+    let places = job.details.char_indices().filter(|(at, _)| job.details[*at..].starts_with(passage)).count();
+    if places != 1 {
+        return no(400, if places == 0 {
+            "Those words aren't in the job, so nothing changed. Read it with bot_read and give the passage exactly as it stands there.".to_owned()
+        } else {
+            format!("Those words are in the job {places} times, so nothing changed. Give a longer passage, one that's there once.")
+        });
+    }
+    let details = job.details.replacen(passage, replacement, 1);
+    if trimmed(&details).is_empty() {
+        return no(400, "That would leave no job. To clear it, use clear.");
+    }
+    // (Its line goes with its text where it only is the start of that.)
+    let line = match line {
+        Some(line) => line.to_owned(),
+        None if job_from(&job.details).is_ok_and(|derived| derived.line == job.line) => job_from(&details)?.line,
+        None => job.line.clone(),
+    };
+    Ok(Job { line, details })
 }
 
 /// The job as a bot keeps it: its line is the start of its text, never the agent's own summary.

@@ -322,7 +322,7 @@ impl WakeEngine {
 
     /// Leaves in the conversation that nobody answered what it asked, with the card as it was. No
     /// work depends on it, so its agent isn't woken.
-    pub async fn keep_unanswered(&self, left: LateAnswer<'_>) -> Result<(), Unreachable> {
+    pub async fn keep_unanswered(&self, left: &LateAnswer<'_>) -> Result<(), Unreachable> {
         // (Gone with everything in it: there's nowhere to say it.)
         let Some(source) = self.theirs(left.session).await? else { return Ok(()) };
         let _turn = self.engine.turn(left.session).await;
@@ -339,6 +339,25 @@ impl WakeEngine {
         source.keep_line(left.session, &left.message(), left.line.to_owned(), json!({ "kuvo": kuvo })).await
             .map(|_| ())
             .map_err(|error| Unreachable(error.to_string()))
+    }
+
+    /// Has the agent read what came of what it did with the next message it gets, whoever sends
+    /// that. It begins no turn of its own.
+    pub async fn tell_with_next(&self, answer: &LateAnswer<'_>) -> Result<Delivered, Unreachable> {
+        self.tell(answer.session, BoxMessage {
+            id: format!("{}next", answer.message()),
+            text: answer.told.to_owned(),
+            metadata: Some(json!({ "kuvo": {
+                "person": false,
+                "note": { "from": WAKE_FROM, "line": answer.line },
+                "routineAt": kuvo_store::now_ms_u64(), "routineDeferred": true, "withNext": true,
+                "wake": { "occurrence": format!("undone:{}", answer.ask) },
+            } })),
+            from: WAKE_FROM,
+            words: answer.line,
+            steer: false,
+            files: vec![],
+        }).await
     }
 
     /// Sends the box's own message to a conversation, waiting on the box (shown from `from`, in

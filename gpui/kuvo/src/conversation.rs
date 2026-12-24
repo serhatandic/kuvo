@@ -137,6 +137,17 @@ pub struct OpenMade(pub crate::proposal::Opens);
 
 impl gpui::EventEmitter<OpenMade> for ConversationView {}
 
+/// A change of a bot's job, as its conversation knows it.
+#[derive(Clone, PartialEq)]
+pub struct JobChange {
+    pub record: kuvo_box::asks::ProposalRecord,
+    pub can_undo: bool,
+    /// Why it can't be undone any more.
+    pub past: Option<String>,
+    pub pressed: bool,
+    pub failed: Option<String>,
+}
+
 pub struct ConversationView {
     session: String,
     /// Whether its box has answered yet.
@@ -294,6 +305,7 @@ pub struct ConversationView {
     /// Opens what an agent showed in the side panel (`show_in_panel`, #5162), and the calls
     /// already opened or passed over (none before the first read).
     show_in_panel: Option<Rc<dyn Fn(&kuvo_box::shown_files::PanelShow, &mut App)>>,
+    show_job: Option<Rc<dyn Fn(&str, &mut App)>>,
     /// Asks about what's selected in a new side chat (Ask in Side Chat), where the window offers it.
     ask_aside: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
     /// Quote over a selection, and its reply box.
@@ -446,6 +458,7 @@ impl ConversationView {
             preview_file: None,
             show_changes: None,
             show_in_panel: None,
+            show_job: None,
             ask_aside: None,
             quoting: Default::default(),
             panel_shows: None,
@@ -663,6 +676,39 @@ impl ConversationView {
     /// How Ask in Side Chat reaches the window's side panel.
     pub fn set_ask_aside(&mut self, ask: Rc<dyn Fn(String, &mut Window, &mut App)>) {
         self.ask_aside = Some(ask);
+    }
+
+    /// How a bot's changed job reaches the window's side panel.
+    pub fn set_show_job(&mut self, show: Rc<dyn Fn(&str, &mut App)>) {
+        self.show_job = Some(show);
+    }
+
+    /// The change of a bot's job said here as `id`, as it stands.
+    pub fn job_change(&self, id: &str) -> Option<JobChange> {
+        let record = self.entries.iter().find_map(|entry| match entry {
+            Entry::Changed { record, .. } if record.id == id && record.job().is_some() => Some((**record).clone()),
+            _ => None,
+        })?;
+        let undo = self.undos.get(id);
+        Some(JobChange {
+            can_undo: !record.undone && undo.is_some_and(|undo| undo.past.is_none()),
+            past: undo.and_then(|undo| undo.past.clone()),
+            pressed: self.reopening.as_deref() == Some(id),
+            failed: self.reopen_failed.get(id).cloned(),
+            record,
+        })
+    }
+
+    /// Opens it in the side panel.
+    pub fn open_job(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(show) = self.show_job.clone() else { return };
+        let id = id.to_owned();
+        // (The panel reads the change from here.)
+        cx.defer(move |cx| show(&id, cx));
+    }
+
+    pub fn undo_job_change(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.take_back(id, false, cx);
     }
 
     pub fn set_show_in_panel(&mut self, show: Rc<dyn Fn(&kuvo_box::shown_files::PanelShow, &mut App)>) {
@@ -3174,6 +3220,12 @@ impl Render for ConversationView {
                             move |what: &str, _: &mut Window, cx: &mut App| {
                                 let Some(made) = crate::proposal::opens(what) else { return };
                                 view.update(cx, |_, cx| cx.emit(OpenMade(made))).ok();
+                            }
+                        }),
+                        job: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, cx: &mut App| {
+                                view.update(cx, |this, cx| this.open_job(id, cx)).ok();
                             }
                         }),
                         change: Rc::new({

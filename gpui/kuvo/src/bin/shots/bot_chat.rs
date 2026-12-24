@@ -8,7 +8,7 @@ use gpui::{AnyWindowHandle, AppContext as _, Context, HeadlessAppContext, px, si
 use kuvo::Workspace;
 use kuvo::area::Area;
 use kuvo::entries::Entry;
-use kuvo::stand_in::{Replies, StandIn};
+use kuvo::stand_in::{Replies, StandIn, proposals::{JobLine, job_line, job_text}};
 use kuvo_box::{BoxClient, Conversation, ConversationUpdate, Where};
 use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
@@ -19,13 +19,68 @@ const LONG: &str = "Yes, and there are two ways to do it. I'd take the first.\n\
 const CODE: &str = "The page is refused because `lastReply` isn't in its list of allowed fields. This is the whole fix:\n\n```rust\nconst PAGE_FIELDS: &[&str] = &[\n    \"id\", \"name\", \"sessions\", \"commands\", \"queue\",\n    \"lastReply\", // beta.102 and newer send it with every bot page they answer\n];\n```\n\n| Computer | Version | Page loads | After the fix |\n| --- | --- | --- | --- |\n| Studio | beta.102 | No | Yes |\n| devbox | beta.102 | No | Yes |\n| Office PC | beta.101 | Yes | Yes |";
 
 /// Each state, and how wide its window is.
-const STATES: [(&str, f32); 29] = [
+const STATES: [(&str, f32); 35] = [
+    ("job", 1080.), ("job-panel", 1440.), ("job-undone", 1440.), ("job-since", 1440.), ("job-several", 1080.), ("job-narrow", 440.),
     ("empty", 1080.), ("working", 1080.), ("working-said", 1080.), ("working-quiet", 1080.), ("short", 1080.), ("pointed", 1080.), ("keyboard", 1080.), ("long", 1080.), ("code", 1080.),
     ("morning", 1080.), ("morning-narrow", 440.), ("asks", 1080.), ("late", 1080.), ("nothing-new", 1080.), ("unread", 1080.),
     ("turns", 1080.), ("error", 1080.), ("failed", 1080.), ("failed-step", 1080.), ("stopped", 1080.), ("card", 1080.), ("answered", 1080.),
     ("group-working", 1080.), ("groups", 1080.), ("groups-narrow", 440.), ("group-result", 1080.),
     ("narrow", 440.), ("code-narrow", 440.), ("session", 1080.),
 ];
+
+/// A bot's job, and what one request changed of it.
+const JOB: [JobLine; 13] = [
+    ("Lead the website to its 2.0: keep the Work Queue in order, hand the work out, and tell Sam when it’s ready. Bugs come first, then what was agreed for 2.0. Keep going while Sam is away.", "", "", ""), ("", "", "", ""),
+    ("The release: Sam tests each build and sends what they find. Finish what’s started rather than cut the list to be sooner.", "", "", ""), ("", "", "", ""),
+    ("Pace: at most ", "3 sessions", "1 session", " at once on the Claude plan, and beside that 3 on Copilot. Claude Opus 5.6 on "), ("", "", "", ""),
+    ("Whatever Sam asks for goes into the next release, unless they say otherwise. Work that needs Sam’s pick on drafts goes first, so they can pick in the evening and the build runs overnight.", "", "", ""), ("", "", "", ""),
+    ("Only on Sam’s word: a release, a new domain, deleting branches, and design decisions. Merges and fixes to what’s live are yours.", "", "", ""), ("", "", "", ""),
+    ("When something is being reworked, its older version isn’t fixed any more.", "", "", ""), ("", "", "", ""),
+    ("Every evening, say in a few lines what’s done, what’s next and what waits for Sam.", "", "", ""),
+];
+const ASKED: &str = "go easy on the claude plan now (1 slot). also switch worker sessions to medium thinking from now on.";
+
+/// The job as its step carries it, the second thing it changed on the same line as the first.
+fn job_changed(id: &str, says: Option<&str>) -> Value {
+    let mut line = job_line(id, ("bot_mira", "Mira"), "Job changed", says, at(8.), &JOB);
+    let runs = line["changes"][0]["marked"][4]["runs"].as_array_mut().expect("its runs");
+    runs.extend([json!({ "t": "-", "text": "high" }), json!({ "t": "+", "text": "medium" }), json!({ "t": " ", "text": " is the default for the work it hands out." })]);
+    line
+}
+
+/// That job, before the change or after it.
+fn job_now(before: bool) -> String {
+    let mut lines: Vec<String> = job_text(&JOB, before).lines().map(str::to_owned).collect();
+    lines[4].push_str(if before { "high is the default for the work it hands out." } else { "medium is the default for the work it hands out." });
+    lines.join("\n")
+}
+
+fn set_job(id: &str, says: Option<&str>) -> Value {
+    json!({ "type": "tool", "id": format!("t_{id}"), "name": "kuvo_set_job", "state": { "status": "completed", "input": {}, "content": [words("ok")] }, "changed": [job_changed(id, says)] })
+}
+
+fn job(state: &str) -> Vec<Value> {
+    let mut all = vec![
+        you("bc_w", 52., "did the usage card fix make it in?"),
+        bot("bc_z", 51., vec![words("It's on main. A reset that's being counted again now says **Checking how many resets are left**, instead of looking like zero.")]), over("bc_y", 50.),
+        you("bc_u", 8.5, ASKED),
+        bot("bc_a", 8., vec![set_job("prp_job", Some("1 session at a time on the Claude plan, workers on medium")),
+            words("From now on one session at a time runs on the Claude plan. Two are at work there: the usage card finishes first, and the drafts wait until it's through.")]),
+        over("bc_i", 7.7),
+    ];
+    if state == "job-several" {
+        all.extend([
+            you("bc_v", 6., "and write to me only when something needs me. no evening summary either"),
+            bot("bc_b", 5., vec![set_job("prp_later", Some("Writes only when something needs you")), set_job("prp_last", None), words("Both are in. You hear from me when something needs you.")]),
+            over("bc_j", 4.8),
+        ]);
+    }
+    if state == "job-undone" {
+        all.push(json!({ "type": "synthetic", "id": "bc_o", "time": { "created": at(2.) }, "text": "You undid the change to Mira’s job.", "metadata": { "kuvo": { "notice": true,
+            "proposal": { "id": "prp_job", "kind": "bot", "title": "Mira", "words": "Job is as it was", "undone": true, "open": "bot:bot_mira", "changes": [] } } } }));
+    }
+    all
+}
 
 fn at(minutes: f64) -> f64 {
     NOW - minutes * 60_000.
@@ -219,6 +274,7 @@ fn finished(state: &str) -> Vec<Value> {
             bot("bc_b", 8., vec![ran("t2", "kuvo sessions pause"), words("Paused. Everything goes on by itself at 21:50.")]),
             over("bc_i", 7.),
         ],
+        _ if state.starts_with("job") => job(state),
         _ => short(),
     }
 }
@@ -282,6 +338,10 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 let chats = group_chats();
                 stand_in.list_group_chats(&chats.iter().map(|(id, name, said)| (id.as_str(), *name, said.clone())).collect::<Vec<_>>());
             }
+            if state.starts_with("job") {
+                let job = match state { "job-undone" => job_now(true), "job-since" => job_now(false).replace("Every evening, say", "Every Friday, say"), _ => job_now(false) };
+                stand_in.write_job("ses_mira", "bot_mira", &job);
+            }
             let session = if state == "session" { "ses_dark" } else { "ses_mira" };
             let client = BoxClient::new(stand_in.clone());
             let window: AnyWindowHandle = cx.open_window(size(px(width), px(640.)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?.into();
@@ -308,6 +368,14 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
             })?;
             cx.update_window(window, |_, window, cx| view.update(cx, |view, cx: &mut Context<_>| {
                 view.take(ConversationUpdate::Conversation(conversation(state, session)), cx);
+                if state.starts_with("job") && state != "job-undone" {
+                    let undos = match state {
+                        "job-several" => json!([{ "id": "prp_job", "past": "Job was changed again since" }, { "id": "prp_later", "past": "Job was changed again since" }, { "id": "prp_last" }]),
+                        "job-since" => json!([{ "id": "prp_job", "past": "Job was changed again since" }]),
+                        _ => json!([{ "id": "prp_job" }]),
+                    };
+                    view.take_asks(serde_json::from_value(json!({ "asks": [], "undos": undos })).expect("asks"), cx);
+                }
                 if state == "card" {
                     view.take_asks(serde_json::from_value(json!({ "asks": [question()] })).expect("asks"), cx);
                 }
@@ -317,6 +385,9 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 let composer = view.composer().clone();
                 window.focus(&gpui::Focusable::focus_handle(composer.read(cx), cx), cx);
             }))?;
+            if matches!(state, "job-panel" | "job-undone" | "job-since") {
+                cx.update_window(window, |_, _, cx| view.update(cx, |view, cx| view.open_job("prp_job", cx)))?;
+            }
             cx.run_until_parked();
             for _ in 0..90 {
                 cx.advance_clock(Duration::from_micros(16_667));

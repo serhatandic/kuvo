@@ -228,6 +228,10 @@ impl Bots {
         }
     }
 
+    pub(super) fn set_job(&mut self, bot: &str, job: &str) {
+        if let Some(bot) = self.bots.iter_mut().find(|each| each["id"] == bot) { bot["jobDetails"] = json!(job); }
+    }
+
     /// Chief, made as a fresh setup makes it (its greeting there), first in its list.
     pub fn add_chief(&mut self, now: f64, signed_in: bool) {
         self.bots.retain(|bot| bot["id"] != json!("bot_chief"));

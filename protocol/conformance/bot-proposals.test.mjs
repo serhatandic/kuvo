@@ -108,7 +108,7 @@ async function desk(t, { ready = () => {} } = {}) {
     },
     answer: (card, body, headers = app) => call("POST", `${ASKS}/${card.id}`, body, headers, 45000),
     yes: card => d.answer(card, { answer: "once", version: card.proposal.version }),
-    record: words => until(async () => (await d.rows()).filter(row => row.type === "user").map(row => row.metadata?.kuvo?.proposal)
+    record: words => until(async () => (await d.rows()).map(row => row.metadata?.kuvo?.proposal)
       .filter(Boolean).findLast(kept => kept.words.startsWith(words)), `The conversation never kept "${words}".`, 30000),
     /** What the bot was sent to work on. */
     begun: bot => until(async () => {
@@ -590,6 +590,43 @@ test("a bot keeping or clearing its own job offers Undo in its conversation", { 
   await d.begun(bot);
   await until(async () => (await d.rows(bot.session)).at(-1)?.type === "idle", "First job did not end.", 30000);
   const asks = 'kuvo/sessions/' + bot.session + '/asks';
+  // One part of it, word for word but there; anything else is refused and changes nothing.
+  const details = "Read the board every morning.\nAt most three sessions at once.\nAt most three pages.";
+  assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { jobDetails: details }, app, 30000)).status, 200);
+  for (const [args, why] of [
+    [{ passage: "Four sessions", replacement: "one" }, /aren't in the job/],
+    [{ passage: "At most three", replacement: "At most one" }, /in the job 2 times/],
+    [{ passage: "three sessions" }, /replacement/],
+    [{ passage: "three sessions", replacement: "one session", summary: "Read", details: "All." }, /either a passage/],
+  ]) {
+    const [refused] = await d.agentIn(bot.session, ["set_job", args]);
+    assert.equal(refused.isError, true, refused.text);
+    assert.match(refused.text, why);
+    assert.equal((await d.bot(id)).jobDetails, details);
+  }
+  const [part] = await d.agentIn(bot.session, ["set_job", { passage: "three sessions", replacement: "one session", changed: "1 session at once." }]);
+  assert.equal(part.isError, false, part.text);
+  assert.equal((await d.bot(id)).jobDetails, details.replace("three sessions", "one session"));
+  const line = (await d.rows(bot.session)).flatMap(row => row.content ?? []).flatMap(step => step.changed ?? []).at(-1);
+  assert.deepEqual([line.words, line.line, line.undo], ["Job changed", "1 session at once", "Undo"]);
+  assert.deepEqual(by(line.changes, "job").marked, [
+    { kind: "same", text: "Read the board every morning." },
+    { kind: "changed", runs: [{ t: " ", text: "At most " }, { t: "-", text: "three sessions" }, { t: "+", text: "one session" }, { t: " ", text: " at once." }] },
+    { kind: "same", text: "At most three pages." },
+  ]);
+  // Undone: said in its chat, and its agent reads it with the next message, without a turn for it.
+  const turns = d.box.agents.prompts().length;
+  assert.equal((await d.call("POST", `${asks}/${line.id}`, { answer: "undo" }, app, 30000)).status, 200);
+  await until(async () => (await d.rows(bot.session)).some(row => row.metadata?.kuvo?.proposal?.id === line.id && row.metadata.kuvo.proposal.undone), "Its chat never said it was undone.", 30000);
+  assert.equal((await d.bot(id)).jobDetails, details);
+  await d.restart();
+  await d.agentIn(bot.session, ["bot_read", {}]);
+  const since = d.box.agents.prompts().slice(turns);
+  assert.equal(since.length, 1, `One turn, the person's: ${since.join("\n--\n")}`);
+  assert.match(since[0], /The user undid your change to your job \(1 session at once\)/);
+  assert.match(since[0], /^At most three sessions at once\.$/m, "the old job is in force");
+  assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { jobDetails: JOB }, app, 30000)).status, 200);
+
   for (const args of [{ summary: "Read", details: "Only read the board." }, { clear: true }]) {
     const [changed] = await d.agentIn(bot.session, ["set_job", args]);
     assert.equal(changed.isError, false, changed.text);
@@ -642,7 +679,7 @@ test("a bot is changed and paused at once, and the person can undo it until some
   const lines = await d.step();
   assert.deepEqual(lines.map(line => [line.kind, line.title, line.words, line.undo, line.open]), [
     ["bot", "Scout", "Now called Ranger", "Undo", `bot:${id}`],
-    ["bot", "Scout", "Job changed", "Undo", `bot:${id}`],
+    ["bot", "Scout", "Scout’s job changed", "Undo", `bot:${id}`],
     ["bot", "Scout", "Now has the personality Mentor", "Undo", `bot:${id}`],
     ["bot", "Scout", "Paused. It won’t start by itself.", "Resume", `bot:${id}`],
   ]);

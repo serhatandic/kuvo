@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
-    ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, EndKept, Icon, IconName, IconSize, Meter, PathLine, ScrollFade,
-    LineWords, MessageActions, MessageFace, PlaceLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, Worker, WorkingLine, bot_message_inset,
+    ActiveTheme, Avatar, AvatarFrame, AvatarSize, ChangedLine, Disclosure, DotSize, EndKept, Icon, IconName, IconSize, Meter, PathLine, ScrollFade,
+    LineWords, MessageActions, MessageFace, PlaceLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, WayBack, Worker, WorkingLine, bot_message_inset,
     bot::{Look, Manner, Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, check_mark, count_badge, spinner, words_action},
@@ -39,6 +39,7 @@ pub fn page(settings: &Settings, _window: &mut Window, cx: &mut Context<Gallery>
             section("The line of an agent at work", working(), cx),
             section("A bot’s message", bot_message(cx), cx),
             section("A bot’s part elsewhere", places(cx), cx),
+            section("What an agent changed", changed(), cx),
             section("Meters, chevrons and spinners", meters(cx), cx),
             section("Tabs, fades and path lines", tabs(cx), cx),
             section("The opens mark and breadcrumbs, a solid chip, key caps, and steps", opens(cx), cx),
@@ -258,6 +259,21 @@ fn places(cx: &App) -> AnyElement {
             .child(place("place-works", false, "The next beta", Some("Foreman is answering")))
             .child(place("place-asks", true, "Pricing", Some("Needs your answer")))
             .child(place("place-unknown", false, "Launch posts", None))
+        .into_any_element()
+}
+
+/// What an agent changed at once, by how it can be taken back.
+fn changed() -> AnyElement {
+    let undo = |pressed| WayBack::Undo { on: std::rc::Rc::new(|_, _| {}), pressed };
+    let line = |id: &'static str, says: Option<&'static str>, back| ChangedLine::new(id, "Job changed", says.map(Into::into), back, |_, _| {});
+    div().w(px(520.)).flex().flex_col().gap(space::S1)
+        .child(line("changed-undo", Some("1 session at once on the Claude plan"), undo(false)))
+        .child(line("changed-pointed", Some("1 session at once on the Claude plan"), undo(false)).hovered(true))
+        .child(line("changed-pressed", Some("1 session at once on the Claude plan"), undo(true)))
+        .child(line("changed-undone", Some("1 session at once on the Claude plan"), WayBack::Undone))
+        .child(line("changed-since", None, WayBack::None))
+        .child(line("changed-long", Some("Writes only when something needs you, never in the evening, and keeps the list in order"), undo(false)))
+        .child(line("changed-failed", None, undo(false)).failed(Some("Couldn’t undo it. Try again.".into())))
         .into_any_element()
 }
 

@@ -510,6 +510,20 @@ impl State {
         (200, json!({}))
     }
 
+    /// A bot's job taken back: its chat keeps that it was, and nobody is woken by it.
+    fn job_taken_back(&mut self, session: &str, ask: &str, bot: &str, was: &str) -> (u16, Value) {
+        self.bots.set_job(bot, was);
+        let id = self.id("msg");
+        self.messages.entry(session.to_owned()).or_default().push(json!({ "type": "synthetic", "id": id, "time": { "created": super::now_ms() }, "text": "You undid the change to Mira’s job.",
+            "metadata": { "kuvo": { "notice": true, "proposal": { "id": ask, "kind": "bot", "title": "Mira", "words": "Job is as it was", "undone": true, "open": format!("bot:{bot}"), "changes": [] } } } }));
+        // (What came before it stands as it stood then.)
+        for undo in self.undos.get_mut(session).into_iter().flatten() {
+            if self.jobs_before.contains_key(undo["id"].as_str().unwrap_or_default()) { undo.as_object_mut().expect("one").remove("past"); }
+        }
+        self.told(session, Followed::Asks);
+        (200, json!({}))
+    }
+
     /// An agent's change taken back: it's as it was, and its conversation says so.
     fn taken_back(&mut self, session: &str, ask: &str) -> (u16, Value) {
         let undos = self.undos.entry(session.to_owned()).or_default();
@@ -520,8 +534,11 @@ impl State {
             return (409, json!({ "message": "It was changed again since, so it can’t be undone here." }));
         }
         undos.remove(at);
+        if let Some((bot, was)) = self.jobs_before.remove(ask) {
+            return self.job_taken_back(session, ask, &bot, &was);
+        }
         let line = change_lines().into_iter().find(|line| line["id"] == ask).expect("its line");
-        let words = match ask { "prp_model" => "Uses Opus 5.6 again", "prp_job" => "Job is as it was", _ => "No longer paused" };
+        let words = match ask { "prp_model" => "Uses Opus 5.6 again", _ => "No longer paused" };
         let kept = json!({ "id": ask, "kind": "bot", "title": line["title"], "look": line["look"], "words": words, "undone": true, "open": line["open"], "changes": [] });
         let id = self.id("msg");
         let mut message = user(&id, super::now_ms(), "[The user answered]");
@@ -532,6 +549,31 @@ impl State {
     }
 }
 
+/// A change of a bot's job as its box marks it: a line as it is, or what of it went and what came.
+pub type JobLine = (&'static str, &'static str, &'static str, &'static str);
+
+/// A bot's changed job as its step carries it: what in a few words, and the job with that marked.
+pub fn job_line(id: &str, bot: (&str, &str), words: &str, says: Option<&str>, at: f64, lines: &[JobLine]) -> Value {
+    let marked: Vec<Value> = lines.iter().map(|(before, went, came, after)| if went.is_empty() && came.is_empty() { json!({ "kind": "same", "text": before }) } else {
+        let runs: Vec<Value> = [(" ", before), ("-", went), ("+", came), (" ", after)].iter().filter(|(_, text)| !text.is_empty()).map(|(mark, text)| json!({ "t": mark, "text": text })).collect();
+        json!({ "kind": "changed", "runs": runs })
+    }).collect();
+    let mut line = json!({ "id": id, "kind": "bot", "title": bot.1, "look": { "color": "sky", "shape": "round", "face": "calm" }, "words": words, "undo": "Undo", "at": at, "open": format!("bot:{}", bot.0),
+        "changes": [{ "key": "job", "title": "Job", "style": "diff", "patch": "", "marked": marked }] });
+    if let Some(says) = says { line["line"] = json!(says); }
+    line
+}
+
+/// The job before such a change (`before`), or after it.
+pub fn job_text(lines: &[JobLine], before: bool) -> String {
+    lines.iter().map(|(start, went, came, after)| format!("{start}{}{after}", if before { went } else { came })).collect::<Vec<_>>().join("\n")
+}
+
+const LINES: [JobLine; 2] = [
+    ("Go through the new messages every morning.", "", "", ""),
+    ("Sum up each one in a ", "paragraph", "line", "."),
+];
+
 /// What an agent changed at once about two bots, as its steps carry it.
 pub fn change_lines() -> Vec<Value> {
     let mira = json!({ "color": "sky", "shape": "round", "face": "calm" });
@@ -539,11 +581,9 @@ pub fn change_lines() -> Vec<Value> {
     let line = |id: &str, title: &str, look: &Value, words: &str, undo: &str, changes: Value| json!({
         "id": id, "kind": "bot", "title": title, "look": look, "words": words, "undo": undo, "open": format!("bot:bot_{}", title.to_lowercase()), "changes": changes,
     });
-    let patch = "@@ -1,2 +1,2 @@\n Go through the new messages every morning.\n-Sum up each one in a paragraph.\n+Sum up each one in a line.\n";
-    let job = changed("job", "Job", "Go through the new messages every morning.\nSum up each one in a paragraph.", "Go through the new messages every morning.\nSum up each one in a line.", patch);
     vec![
         line("prp_model", "Mira", &mira, "Now uses Sonnet 5.6", "Undo", json!([])),
-        line("prp_job", "Mira", &mira, "Job changed", "Undo", json!([job])),
+        job_line("prp_job", ("bot_mira", "Mira"), "Mira’s job changed", Some("A line for each message"), 0., &LINES),
         line("prp_pause", "Scout", &scout, "Paused. It won’t start by itself.", "Resume", json!([])),
     ]
 }
@@ -659,6 +699,8 @@ impl StandIn {
         let lines = change_lines();
         let step = |id: &str, lines: &[Value]| json!({ "type": "tool", "id": id, "name": "kuvo_bot_change", "state": { "status": "completed", "input": {}, "content": [] }, "changed": lines });
         let mut state = self.state();
+        state.jobs_before.insert("prp_job".into(), ("bot_mira".into(), job_text(&LINES, true)));
+        state.bots.set_job("bot_mira", &if past { "Something else.".to_owned() } else { job_text(&LINES, false) });
         state.undos.insert(session.to_owned(), lines.iter().map(|line| {
             let mut undo = json!({ "id": line["id"] });
             if past && line["id"] == "prp_job" { undo["past"] = json!("Job was changed again since"); }
@@ -673,6 +715,33 @@ impl StandIn {
             json!({ "type": "idle", "id": "msg_change_i", "time": { "created": now - 30_000. }, "outcome": "succeeded" }),
         ]);
         state.asks.remove(session);
+        state.told(session, Followed::Asks);
+    }
+
+    /// `bot` changed its own job, in a step after what's said in its chat: the change before it can't
+    /// be undone any more.
+    pub fn changed_job(&self, session: &str, bot: (&str, &str), id: &str, says: Option<&str>, lines: &[JobLine], at: f64) {
+        let mut state = self.state();
+        state.jobs_before.insert(id.to_owned(), (bot.0.to_owned(), job_text(lines, true)));
+        state.bots.set_job(bot.0, &job_text(lines, false));
+        let undos = state.undos.entry(session.to_owned()).or_default();
+        for undo in undos.iter_mut() { undo["past"] = json!("Job was changed again since"); }
+        undos.push(json!({ "id": id }));
+        state.messages.entry(session.to_owned()).or_default().extend([
+            json!({ "type": "assistant", "id": format!("msg_{id}_a"), "time": { "created": at, "completed": at + 1. }, "agent": "build", "finish": "stop", "content": [
+                { "type": "tool", "id": format!("call_{id}"), "name": "kuvo_set_job", "state": { "status": "completed", "input": {}, "content": [] }, "changed": [job_line(id, bot, "Job changed", says, at, lines)] },
+                { "type": "text", "text": "From now on I keep to that." },
+            ] }),
+            json!({ "type": "idle", "id": format!("msg_{id}_i"), "time": { "created": at + 2. }, "outcome": "succeeded" }),
+        ]);
+        state.told(session, Followed::Asks);
+    }
+
+    /// The person writes `bot`'s job themselves.
+    pub fn write_job(&self, session: &str, bot: &str, job: &str) {
+        let mut state = self.state();
+        state.bots.set_job(bot, job);
+        for undo in state.undos.get_mut(session).into_iter().flatten() { undo["past"] = json!("Job was changed again since"); }
         state.told(session, Followed::Asks);
     }
 

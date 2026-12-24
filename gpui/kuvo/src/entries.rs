@@ -492,7 +492,8 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
             && let Some(at) = rows.iter().position(|row| matches!(row, Entry::Changed { record, .. } if record.id == undone.id))
             && let Some(Entry::Changed { record, .. }) = rows.get_mut(at)
         {
-            **record = undone;
+            // (A job's line stays as it was, and says it's undone.)
+            if record.job().is_some() { record.undone = true; } else { **record = undone; }
             revisions[at] = revisions[at].max(revision);
             continue;
         }

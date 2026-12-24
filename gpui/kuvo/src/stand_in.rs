@@ -273,6 +273,8 @@ struct State {
     proposals_kept: HashMap<String, Value>,
     /// What agents did at once and can be taken back, by conversation (`undos` beside its asks).
     undos: HashMap<String, Vec<Value>>,
+    /// The bot and its job before each change of one, by the change.
+    jobs_before: HashMap<String, (String, String)>,
     proposal_refused: Option<(u16, String, Option<String>)>,
     /// Each conversation's queue, in the order the box shows it (`kuvo/sessions/<id>/queue`).
     queues: HashMap<String, Vec<Value>>,

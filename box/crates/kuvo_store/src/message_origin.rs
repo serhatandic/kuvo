@@ -89,10 +89,13 @@ pub fn groups_word(row: &serde_json::Value) -> bool {
     row["type"] == "user" && row["metadata"]["kuvo"]["groupChatGrant"].is_object()
 }
 
-/// A proven self-edit has no deadline. Older deferred watches did not
+/// None for what only goes with the next message (`withNext`). A proven self-edit has no deadline. Older deferred watches did not
 /// distinguish self-edits from a model verdict, so keep those quiet too.
 pub fn routine_deadline(kuvo: &Value) -> Option<u64> {
     let at = kuvo.get("routineAt")?.as_u64()?;
+    if kuvo["withNext"] == true {
+        return None;
+    }
     if kuvo["routineDeferred"] == true {
         if let Some(until) = kuvo["routineDeferredUntil"].as_u64() {
             return Some(until);

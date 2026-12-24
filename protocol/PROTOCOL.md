@@ -914,7 +914,9 @@ itself once it works. A client that doesn't know `goes` answers, and gets a 409 
 `fact`, one line `now` says whole, with what it's about for an icon (`time`, `model:<provider>`,
 `computer`, `project`, `personality`; a plain one for any other); `more`, shown once the person asks
 for details; `changed`, different from what the card said before: mark it until they've seen it; and
-`first`, how many of its lines to show, with all of them a press away. A `bot` proposal has the bot's
+`first`, how many of its lines to show, with all of them a press away. A bot's changed job also has
+`marked`, all of it line by line: `{kind, text}` with `same`, `added` or `removed`, or `{kind: "changed",
+runs: [{t, text}]}` with `t` a space, `+` or `-`. A `bot` proposal has the bot's
 `look` (`{color, shape, face}`). For a new one, `when` says when it works and each `wake:<n>` has in
 `now` what it's told then: show them all before Create. The bot it made (`open`: `bot:<id>`) says in
 `kuvo/bots` how its first work goes (`first: {state, words, result?}`, `state` being `working`, `done` or
@@ -941,8 +943,10 @@ can't be changed. The message that asked carries `metadata.kuvo.asked: [{line, a
 shows the message `answer`.
 
 What an agent may do at once (changing or pausing a bot: `bots.by-agents`) asks nothing. Its step
-carries `changed`, one `{id, kind, title, line?, look?, changes, words, open?, undo}` for each thing it
-changed: draw each as a line with its title and `words`, and its `changes` under it. The conversation's
+carries `changed`, one `{id, kind, title, line?, look?, changes, words, open?, undo, at}` for each thing it
+changed: draw each as a line with its title and `words`, and its `changes` under it. One with `marked` is
+one line, `words` and `line` (what changed, briefly), that opens the job with what changed marked, while the bot's
+`jobDetails` are still what it left. The conversation's
 asks say in `undos` (`{id, past?}`) which can still be taken back, for a month: only those offer `undo`,
 `{answer:"undo"}` on that `id` by the same route. With `past`, something changed it since: say that in place
 of `words`, without the button. A 409 says why it can't be undone and a 404 that it's undone or gone.
