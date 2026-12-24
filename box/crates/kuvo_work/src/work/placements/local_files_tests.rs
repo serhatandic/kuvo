@@ -36,6 +36,8 @@ impl Copied {
     async fn new(is_git: bool, files: &[(&str, &str)]) -> Self {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().canonicalize().unwrap();
+        // (Git on Windows takes no `\\?\` path to clone into.)
+        let root = kuvo_os::platform::windows_conventional_path(&root).unwrap_or(root);
         let (source, folder) = (root.join("source"), root.join("copy"));
         std::fs::create_dir_all(&source).unwrap();
         for (path, words) in files { write(&source, path, words); }
