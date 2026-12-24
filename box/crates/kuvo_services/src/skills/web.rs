@@ -34,6 +34,9 @@ fn public(ip: IpAddr) -> bool {
 
 /// Only a web address on the public internet, by its name.
 pub(crate) fn allowed(url: &Url) -> bool {
+    // (A fixture box's stand-in services, whose certificate it trusts: `Connections`.)
+    #[cfg(feature = "agent-runtime-fixture")]
+    if url.scheme() == "https" && url.host_str() == Some("localhost") && std::env::var("KUVO_TEST_MARKETPLACE_TLS").as_deref() == Ok("1") { return true; }
     url.scheme() == "https" && url.username().is_empty() && url.password().is_none() && url.port().is_none()
         && match url.host() {
             Some(Host::Domain(name)) => name.contains('.') && ![".local", ".localhost", ".internal", ".home.arpa", ".lan"].iter().any(|end| name.trim_end_matches('.').ends_with(end)),

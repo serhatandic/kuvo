@@ -858,7 +858,11 @@ words what stopped it and the card stays: what it's about changed (the card says
 the conversation carries the answered card as `metadata.kuvo.proposal` (`{id, kind, title, line?,
 changes, words, open?, again?}`): draw it where that message is. `again` offers to open it again with
 `{answer:"again"}`. While it `holds` there's no yes: say why (`holds`), and only not now is offered; the
-agent is reading what the person wrote, and may propose it again as the same card. A change may have
+agent is reading what the person wrote, and may propose it again as the same card. With `goes`,
+`accept` opens that place in the app and answers nothing: `service:<id>`, a service's page in
+Marketplace; `sign-in:<computer>:<id>`, the same at that computer's sign-in; `add-service:<address>`,
+what Marketplace says of an address. The person signs in or gives a key there, and the card ends by
+itself once it works. A client that doesn't know `goes` answers, and gets a 409 that says so. A change may have
 `fact`, one line `now` says whole, with what it's about for an icon (`time`, `model:<provider>`,
 `computer`, `project`, `personality`; a plain one for any other); `more`, shown once the person asks
 for details; `changed`, different from what the card said before: mark it until they've seen it; and

@@ -105,6 +105,9 @@ fn someone_elses_skill_is_changed_from_more(cx: &mut TestAppContext) {
     click(cx, "menu-item-Change…");
     assert_eq!(begun(&stand_in), vec![json!({ "skill": "pr-checklist" })]);
     assert_eq!(chat(&workspace, cx).1, "Change the skill pr-checklist so that ");
+    // (Its list hasn't said yet what it's called.)
+    let title = workspace.read_with(cx, |workspace, cx| workspace.title(cx).0);
+    assert_eq!(title.as_deref(), Some("Change PR checklist"));
     assert!(shown(cx, "proposal-instructions"));
 }
 

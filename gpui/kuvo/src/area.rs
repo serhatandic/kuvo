@@ -16,6 +16,13 @@ pub struct UsageFilter {
     pub provider: String,
 }
 
+/// Opens what a card names ("service:linear"), from wherever the card is.
+#[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
+#[action(namespace = area, no_json)]
+pub struct OpenPlace {
+    pub what: String,
+}
+
 /// Where Help goes: Kuvo Code's documentation.
 pub const HELP: &str = "https://www.kuvo.run/code/docs/";
 
