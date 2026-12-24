@@ -1371,6 +1371,7 @@ impl Stalls {
                         from: "Kuvo",
                         words: "Stopped a stuck command",
                         steer: true,
+                        files: vec![],
                     },
                 )
                 .await;

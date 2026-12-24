@@ -52,7 +52,6 @@ pub(super) struct Chat {
     pub(super) quoting: crate::quote_reply::Quoting,
     pub(super) composer: Entity<Composer>,
     pub(super) computer: Option<String>,
-    pub(super) files: HashMap<u64, Vec<kuvo_box::attachments::Said>>,
     search: Entity<TextField>,
     roster: bool,
     focus_next: bool,
@@ -68,7 +67,7 @@ pub(super) struct Chat {
     /// Your answers, until what the chat asks says so too.
     answering: Answering,
     retry: Option<ClientCommand>,
-    error: Option<String>,
+    pub(super) error: Option<String>,
     last_status: Option<String>,
     last_result: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -126,7 +125,6 @@ impl Chat {
             data,
             composer,
             computer: None,
-            files: HashMap::new(),
             search,
             roster: false,
             focus_next: false,
@@ -286,11 +284,20 @@ impl Chat {
         let (text, quotes) = (composer.text(cx), composer.quotes());
         if quotes.is_empty() { text } else { kuvo_box::quoting::message(&quotes, &text) }
     }
-    // Paths belong to this computer. Only the file name and location go into public history.
+    /// The files with what's typed, for a box that takes them. None: it's older.
+    fn files(&self, cx: &App) -> Option<Vec<SendFile>> {
+        let files = self.composer.read(cx).attached().iter().map(|path| {
+            let file = kuvo_box::parts::File::at(path);
+            SendFile { uri: file.uri, name: file.name }
+        });
+        self.client.advertises(FILES_FEATURE).then(|| files.collect())
+    }
+    /// An older box takes no files. It's told at least where each one is.
     fn message(&self, cx: &App) -> String {
         let composer = self.composer.read(cx);
         let mut text = self.words(cx);
-        for path in composer.attached() {
+        let attached = if self.files(cx).is_some() { &[][..] } else { composer.attached() };
+        for path in attached {
             if !text.is_empty() {
                 text.push('\n');
             }
@@ -304,7 +311,8 @@ impl Chat {
         let data = self.data.read(cx);
         let Some(d) = &data.detail else { return };
         let text = self.message(cx);
-        if !data.ready || !d.actions.send || text.trim().is_empty() || self.sending.is_some() || self.roster {
+        let files = self.files(cx).filter(|files| !files.is_empty());
+        if !data.ready || !d.actions.send || text.trim().is_empty() && files.is_none() || self.sending.is_some() || self.roster {
             return;
         }
         let mentions: Vec<_> = self
@@ -321,11 +329,13 @@ impl Chat {
             group_chat: data.group_chat.clone(),
             text,
             mentions: (!mentions.is_empty()).then_some(mentions),
+            files,
             pasted: Some(pasted.iter().map(|part| Pasted { start: part.start.into(), end: part.end.into() }).collect()),
         };
         if let Some(ClientCommand::Send(old)) = &self.retry
             && old.text == send.text
             && old.mentions == send.mentions
+            && old.files == send.files
         {
             send.operation = old.operation.clone();
         }
@@ -373,7 +383,18 @@ impl Chat {
         self.error = None;
         cx.notify();
         let client = self.client.clone();
-        let work = move || client.group_chat_command(&command).map_err(|e| (command, e));
+        // As that box takes them, read off the window's thread.
+        let files = self.composer.read(cx).read_files(client.here(), cx);
+        let work = move || {
+            let mut asked = command.clone();
+            if let ClientCommand::Send(SendMessage { files: Some(asked), .. }) = &mut asked {
+                match files() {
+                    Ok(files) => *asked = files.into_iter().map(|file| SendFile { uri: file.uri, name: file.name }).collect(),
+                    Err(why) => return Err((command, why)),
+                }
+            }
+            client.group_chat_command(&asked).map_err(|e| (command, e.to_string()))
+        };
         if self.live {
             cx.spawn(async move |this, cx| {
                 let answer = cx.background_executor().spawn(async move { work() }).await;
@@ -400,7 +421,7 @@ impl Chat {
         }
         None
     }
-    fn answer(&mut self, answer: Result<ClientReceipt, (ClientCommand, kuvo_box::Error)>, cx: &mut Context<Self>) {
+    fn answer(&mut self, answer: Result<ClientReceipt, (ClientCommand, String)>, cx: &mut Context<Self>) {
         match answer {
             Ok(receipt) => self.received(receipt, cx),
             Err((command, e)) => {
@@ -413,7 +434,7 @@ impl Chat {
                 };
                 if self.take(id).is_some() {
                     self.retry = Some(command);
-                    self.error = Some(e.to_string());
+                    self.error = Some(e);
                 }
             }
         }
@@ -429,30 +450,8 @@ impl Chat {
             self.error = Some(receipt.words.unwrap_or_else(|| "The request failed.".into()));
         } else if let ClientCommand::Send(sent) = command
             && self.message(cx) == sent.text
+            && self.files(cx).unwrap_or_default() == sent.files.unwrap_or_default()
         {
-            let attached = self.composer.read(cx).attached();
-            if !attached.is_empty()
-                && let Some(sequence) = receipt.sequence.as_ref().and_then(|n| n.as_u64())
-            {
-                let files = attached
-                    .iter()
-                    .map(|path| {
-                        let file = kuvo_box::parts::File::at(path);
-                        kuvo_box::attachments::Said {
-                            name: file.name.unwrap_or_default(),
-                            kind: Default::default(),
-                            kind_label: None,
-                            size: None,
-                            file: None,
-                            path: Some(path.to_string_lossy().into_owned()),
-                            uri: Some(Some(file.uri)),
-                            written: None,
-                        }
-                    })
-                    .collect();
-                self.files.insert(sequence, files);
-                self.sync_rows(cx);
-            }
             self.composer.update(cx, |c, cx| c.clear_sent(cx));
         }
         cx.notify();

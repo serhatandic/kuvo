@@ -229,6 +229,7 @@ impl Voices {
                     from: &told.from,
                     words,
                     steer: false,
+                    files: vec![],
                 },
             )
             .await

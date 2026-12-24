@@ -509,6 +509,7 @@ impl Watcher {
                     from: SESSION_NEWS_FROM,
                     words: &line,
                     steer: asks,
+                    files: vec![],
                 };
                 // Reserve the exact news id before delivery: it may be held, or
                 // its delivery acknowledgement lost. The queue retries this same id.

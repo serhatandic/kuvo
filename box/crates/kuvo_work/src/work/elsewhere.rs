@@ -275,6 +275,7 @@ impl Work {
             from: "Your other computers",
             words: text,
             steer: false,
+            files: vec![],
         };
         engine
             .tell(session, message)

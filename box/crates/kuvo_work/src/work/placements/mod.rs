@@ -1270,6 +1270,26 @@ impl Placements {
         Ok(part)
     }
 
+    /// Whether other computers can be asked yet.
+    pub(crate) fn linked(&self) -> bool { self.link.get().is_some() }
+
+    /// Pulls a file `from` shares (`Engine::share_attachment`) into `folder`, as a pack is: on from
+    /// what's there of it already, and only whole.
+    pub(crate) async fn bring_file(&self, from: &str, file: &pack::Built, folder: &Path) -> Result<PathBuf, NotBrought> {
+        let (Some(link), Some(key)) = (self.link.get(), decode_exact::<32>(from)) else { return Err(NotBrought::Away) };
+        link.wake_for(&key).await;
+        let mut pulled = self.pull_into(link, key, folder, file, |_, _| {}).await;
+        if matches!(pulled, Err(Pull::Gone)) {
+            // (It may have come damaged.)
+            pulled = self.pull_into(link, key, folder, file, |_, _| {}).await;
+        }
+        pulled.map_err(|why| match why {
+            Pull::Away => NotBrought::Away,
+            Pull::Gone => NotBrought::Gone,
+            Pull::Failed(_) => NotBrought::Failed,
+        })
+    }
+
     /// Copied from the computer it's on, with what's unsaved or unpushed there: all of it the
     /// first time, then only what's changed since it was last placed here.
     async fn copy_here(&self, placement: &Placement, cancel: Arc<AtomicBool>) {
@@ -1730,6 +1750,15 @@ enum Pull {
     Failed(String),
 }
 
+/// Why a file another of your computers shares isn't here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotBrought {
+    Away,
+    Gone,
+    TooBig,
+    Failed,
+}
+
 /// Sessions started here in another computer's project (`POST kuvo/sessions` with `project`
 /// `{from, source, remote?}`).
 impl kuvo_engine::ProjectPlaces for Placements {
@@ -1850,7 +1879,13 @@ impl kuvo_peers::project_link::Source for Given {
             tokio::task::spawn_blocking(move || {
                 // Each chunk is part of a transfer, even across gaps in peer mail.
                 let _permit = kuvo_os::rental::enter().map_err(|_| std::io::ErrorKind::WouldBlock)?;
-                pack::chunk(&home, &from, &pack, offset, len)
+                match pack::chunk(&home, &from, &pack, offset, len) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => match kuvo_engine::shared_attachment(&home, &pack) {
+                        Some(file) => pack::part_of(&file, offset, len),
+                        None => Err(error),
+                    },
+                    chunk => chunk,
+                }
             }).await.map_err(std::io::Error::other)?
         })
     }

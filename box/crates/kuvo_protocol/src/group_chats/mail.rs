@@ -19,6 +19,16 @@ pub struct ToolCall {
     pub tool: GroupChatTool,
 }
 
+/// How a member's computer got on with a file. No `why`: the member has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GotFile {
+    pub message: u64,
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WorkSource {
@@ -145,6 +155,9 @@ pub enum MailKind {
         command: ClientCommand,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         before: Vec<String>,
+        // What a message shares, kept on the serving computer. Only to a host with FILES_FEATURE.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<SharedFile>,
     },
     ClientReceipt {
         request: String,
@@ -197,6 +210,13 @@ pub enum MailKind {
         key: GrantKey,
         n: u64,
         limit: Option<Limit>,
+    },
+    // A member's computer couldn't bring files of a message, or could after all. It tells only
+    // what changed, to a host with FILES_FEATURE.
+    Files {
+        group_chat: GroupChatRef,
+        member: MemberId,
+        files: Vec<GotFile>,
     },
     // Host sends the immutable informational result to each member owner.
     Result {

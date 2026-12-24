@@ -659,6 +659,11 @@ agent's `settings_read` and `settings_change` of the page `app`.
   bot’s page that starts within that turn. `GET kuvo/sessions/:id/group-steps?groupChat=<id>` with
   `sequence=<n>` or `result=<id>` reads what the member did in the turn that posted it, on the
   computer of its conversation (`kuvo/peer-session/<computer>/<session>/group-steps` from another).
+  With `group_chats.files`, `send` takes `files` (`[{uri, name?}]`, each a `file://` address on the
+  serving computer or a `data:` one). That computer keeps a copy of each for every member to open. A
+  message with one that can’t be read, or over 50 MB each or 100 MB together, is refused by name and
+  not sent. A message’s `files` say each one’s name, size, kind and computer, with `path` and `uri`
+  where the serving computer has it. A member that can’t open one says so in a `notice`.
   `waiting` says who the chat waits for
   before anything goes on, since when and why (`sending`, `offline`, `queued`, `noReply`, or
   `limit` with `until`).

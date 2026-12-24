@@ -87,6 +87,8 @@ pub enum Command {
     Client {
         origin: String,
         command: ClientCommand,
+        /// What its message shares, kept already.
+        files: Vec<SharedFile>,
     },
     Tool(ToolCall),
     Admitted(AdmissionReceipt),
@@ -106,6 +108,11 @@ pub enum Command {
     Evidence {
         operation: Evidence,
         outcome: CheckOutcome,
+    },
+    /// How `member` got on with files of messages.
+    Files {
+        member: MemberId,
+        files: Vec<GotFile>,
     },
     Delivery(Delivery),
     Task(Task),
@@ -155,6 +162,7 @@ pub mod discussion;
 mod asks;
 pub use asks::{OpenAsk, OpenAsks};
 mod earlier;
+pub(crate) mod files;
 pub mod result;
 pub mod rules;
 pub mod runner;

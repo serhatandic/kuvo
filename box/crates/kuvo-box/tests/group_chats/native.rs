@@ -7,7 +7,7 @@ use kuvo_work::{
     bots::{Bots, Setting, setup::NoSetup},
     queue,
     wakes::Wakes,
-    work::{Work, WorkSettings},
+    work::{Work, WorkSettings, placements},
 };
 use serde_json::Map;
 use std::{
@@ -17,6 +17,9 @@ use std::{
 };
 use tokio::time::timeout;
 
+#[path = "files.rs"]
+mod files;
+
 const LEAD: &str = "ses_ivy";
 const BUILD: &str = "ses_builder";
 const NEON: &str = "ses_neon";
@@ -25,7 +28,7 @@ const EXPERT: &str = "ses_expert";
 const UNUSED: &str = "ses_unused";
 const LIMIT: Duration = Duration::from_secs(60);
 /// Where `pass` moves the clock, which counts for a test's own limit too.
-const LONG: Duration = Duration::from_secs(1200);
+const LONG: Duration = Duration::from_secs(3000);
 
 struct Agent {
     store: SessionStore,
@@ -65,6 +68,7 @@ impl Agent {
         id: &str,
         prompt: String,
         text: String,
+        files: Vec<Value>,
         mut metadata: Option<Map<String, Value>>,
     ) -> std::io::Result<()> {
         if self.unable.lock().unwrap().as_deref() == Some(id) {
@@ -73,7 +77,7 @@ impl Agent {
         // As a conversation's own line takes it.
         kuvo_store::message_origin::mark_unsaid(&mut metadata);
         let n = self.tick();
-        let row = json!({"type":"user","id":prompt,"text":text,"time":{"created":self.tick()},"metadata":metadata});
+        let row = json!({"type":"user","id":prompt,"text":text,"files":files,"time":{"created":self.tick()},"metadata":metadata});
         // The scripted agent starts a new turn after finishing the old
         // one, exactly as the native input queue does for a busy session.
         self.end(id);
@@ -149,13 +153,13 @@ impl AgentSessionSource for Agent {
     }
 
     fn prompt<'a>(&'a self, id: &'a str, p: kuvo_engine::AgentPrompt) -> AgentCall<'a, ()> {
-        Box::pin(self.deliver(id, p.id, p.text, p.metadata))
+        Box::pin(self.deliver(id, p.id, p.text, vec![], p.metadata))
     }
     fn line<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
         Box::pin(async { Ok(Some(vec![])) })
     }
     fn put_in_line<'a>(&'a self, id: &'a str, p: AgentLinePrompt) -> AgentCall<'a, ()> {
-        Box::pin(self.deliver(id, p.id, p.text, p.metadata))
+        Box::pin(self.deliver(id, p.id, p.text, p.files, p.metadata))
     }
     fn approve_command<'a>(
         &'a self,
@@ -322,7 +326,7 @@ impl Machine {
         studio: bool,
         network: bool,
     ) -> (Self, Option<TestRelay>) {
-        Self::boot_as(home, studio, network, 2).await
+        Self::boot_as(home, studio, network, 3).await
     }
     /// `served`: as `connect_as` has it.
     async fn boot_as(
@@ -372,7 +376,7 @@ impl Machine {
                     None,
                     time,
                     None,
-                    &[FEATURE, WISHES_FEATURE],
+                    &[FEATURE, WISHES_FEATURE, FILES_FEATURE],
                     false,
                     false,
                 )
@@ -432,6 +436,11 @@ impl Machine {
             Arc::new(NoSetup),
             bots,
         );
+        if let Some(relay) = peers.relay_handle() {
+            let source = Arc::new(placements::Given(work.placements.clone()));
+            let (link, _) = kuvo_peers::project_link::Link::start(peers.reader(), relay, source).unwrap();
+            work.placements.attach(link);
+        }
         let accepted = setup.handle();
         let owners = kuvo_peers::ownership::Handle::new(
             peers.reader(),
@@ -2006,7 +2015,8 @@ async fn work_whose_go_ahead_you_took_back_never_starts() {
 /// computer is awake for.
 async fn later(a: &Machine, minutes: u64) {
     a.clock.fetch_add(minutes * 60_000, Ordering::SeqCst);
-    for _ in 0..6 {
+    // (Up to a minute until it looks at the clock, two more until it's sure, and time to spare.)
+    for _ in 0..10 {
         tokio::time::sleep(Duration::from_millis(30)).await;
         pass(30).await;
     }

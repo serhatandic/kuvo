@@ -12,14 +12,14 @@ use serde::de::DeserializeOwned;
 
 pub use kuvo_protocol::bot_words::MarkKind;
 pub use kuvo_protocol::group_chats::{
-    Admission, Candidates, ClientCommand, ClientReceipt, DeliveryStatus, EndKind, FEATURE, MessageKind, GroupChatDetail, GroupChatList, GroupChatState, GroupChatSummary,
+    Admission, Candidates, ClientCommand, ClientReceipt, DeliveryStatus, EndKind, FEATURE, FILES_FEATURE, MessageKind, GroupChatDetail, GroupChatList, GroupChatState, GroupChatSummary,
 };
 pub use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsCandidatesStatus200CandidatesItemPerson as Person, GetKuvoGroupChatsCandidatesStatus200CandidatesItemPersonMember as Member,
-    GetKuvoGroupChatsIdStatus200MembersItem as Participant, GetKuvoGroupChatsIdStatus200PageMessagesItem as Message, GetKuvoGroupChatsIdStatus200Result as GroupChatResult,
+    GetKuvoGroupChatsIdStatus200MembersItem as Participant, GetKuvoGroupChatsIdStatus200PageMessagesItem as Message, GetKuvoGroupChatsIdStatus200PageMessagesItemFilesItem as SentFile, GetKuvoGroupChatsIdStatus200Result as GroupChatResult,
     GetKuvoGroupChatsIdStatus200Waiting as Waiting, GetKuvoGroupChatsIdStatus200WaitingWhy as Why, GetKuvoGroupChatsStatus200ComputersItem as Computer,
     GetKuvoGroupChatsStatus200ComputersItemFreshness as Freshness, GetKuvoGroupChatsStatus200GroupChatsItemGroupChat as Reference,
-    PostKuvoGroupChatsIdAnswerRequest as AnswerAsk, PostKuvoGroupChatsIdGoOnRequest as GoOn, PostKuvoGroupChatsIdLeadRequest as Lead, PostKuvoGroupChatsIdSendRequest as SendMessage, PostKuvoGroupChatsIdSendRequestPastedItem as Pasted, PostKuvoGroupChatsIdStopRequest as Stop,
+    PostKuvoGroupChatsIdAnswerRequest as AnswerAsk, PostKuvoGroupChatsIdGoOnRequest as GoOn, PostKuvoGroupChatsIdLeadRequest as Lead, PostKuvoGroupChatsIdSendRequest as SendMessage, PostKuvoGroupChatsIdSendRequestFilesItem as SendFile, PostKuvoGroupChatsIdSendRequestPastedItem as Pasted, PostKuvoGroupChatsIdStopRequest as Stop,
     PostKuvoGroupChatsIdViewedRequest as Viewed, PostKuvoGroupChatsRequest as Create,
 };
 

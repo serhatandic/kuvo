@@ -2365,6 +2365,13 @@ impl Composer {
         &self.attached
     }
 
+    /// The files with what's written as their box takes them, or why one can't go. Reads them, so
+    /// it's called off the window's thread.
+    pub(crate) fn read_files(&self, here: bool, cx: &App) -> impl FnOnce() -> Result<Vec<File>, String> + Send + 'static {
+        let (paths, names, pasted) = (self.attached.clone(), self.sent_names(&self.attached), crate::pasted::folder(cx));
+        move || message_files(&paths, &names, here, &pasted)
+    }
+
     /// Files and pictures to go with what's written (put back, restored). Folders aren't files to
     /// send; one already here isn't added twice. The pictures' names among them are in the words
     /// already.

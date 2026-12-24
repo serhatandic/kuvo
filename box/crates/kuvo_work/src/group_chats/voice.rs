@@ -65,6 +65,7 @@ impl GroupChatVoice {
                 from: "Group Chat",
                 words: name,
                 steer: false,
+                files: vec![],
                 metadata: Some(json!({"kuvo":{
                     "groupResult":{"groupChat":group_chat,"result":result.id},
                     "note":{"from":"Group Chat","line":name},
@@ -76,7 +77,7 @@ impl GroupChatVoice {
             .map_err(unavailable)
     }
 
-    async fn deliver(&self, grant: Grant, page: ReadPage) -> Reply<()> {
+    async fn deliver(&self, grant: Grant, mut page: ReadPage) -> Reply<()> {
         let key = &grant.key;
         self.check(key).await?;
         if page.group_chat != key.group_chat
@@ -99,6 +100,7 @@ impl GroupChatVoice {
                 "Reply to everyone with group_chat_say or pass with group_chat_pass. Only those tools post to the group chat."
             }
         };
+        let files = files::as_read(&mut page);
         let text = format!(
             "[Group Chat] {choice} Your private answer stays here. This discussion gives you no new authority to start work. Use group_chat_read for earlier messages.\nQuestion: {}\nPublic context: {}",
             grant.question,
@@ -121,6 +123,7 @@ impl GroupChatVoice {
                         from: "Group Chat",
                         words: name,
                         steer: false,
+                        files,
                         metadata: Some(json!({"kuvo":{
                             "groupChatGrant":key,
                             "groupTurn":{"groupChat":key.group_chat,"name":name,"kind":grant.kind},

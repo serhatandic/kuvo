@@ -33,6 +33,7 @@ impl GroupChat {
             at: self.updated_at,
             mentions: vec![],
             attachments: vec![],
+            files: vec![],
             reply_to: None,
             result_id: None,
             answers: None,
@@ -365,8 +366,8 @@ impl GroupChat {
         self.rest = Some(Rest { reason, at: self.updated_at, member });
     }
 
-    pub(super) fn send(&mut self, host: &dyn Host, text: String, mentions: Vec<MemberId>) -> Reply<u64> {
-        require(!text.trim().is_empty(), "Write a message first.")?;
+    pub(super) fn send(&mut self, host: &dyn Host, text: String, mentions: Vec<MemberId>, files: Vec<SharedFile>) -> Reply<u64> {
+        require(!text.trim().is_empty() || !files.is_empty(), "Write a message first.")?;
         let first = self.purpose.is_none();
         let mut targets = vec![];
         for id in mentions {
@@ -374,12 +375,13 @@ impl GroupChat {
                 targets.push(id)
             }
         }
-        let msg = self.post(MessageKind::User, None, text.clone());
+        let msg = self.post(MessageKind::User, None, text);
         msg.mentions = targets.clone();
-        let seq = msg.sequence;
+        msg.files = files;
+        let (seq, words) = (msg.sequence, files::said(msg));
         self.unheard = Some(seq);
         if first {
-            self.purpose = Some(text);
+            self.purpose = Some(words);
             self.leader_due = true;
             self.state = GroupChatState::Planning;
             // The leader plans anyway.
@@ -496,7 +498,7 @@ impl GroupChat {
             .find(|m| m.sequence == sequence)
             .map(|m| match &m.answers {
                 Some(question) => format!("The person’s answer to “{question}”: {}", m.text),
-                None => m.text.clone(),
+                None => files::said(m),
             })
             .unwrap_or_default()
     }
@@ -1159,6 +1161,7 @@ impl GroupChat {
         &mut self,
         host: &dyn Host,
         c: ClientCommand,
+        files: Vec<SharedFile>,
         operation: String,
     ) -> Reply<ClientReceipt> {
         let group_chat = Address {
@@ -1186,7 +1189,7 @@ impl GroupChat {
                     let pasted = pasted.iter().map(|part| Some((part.start.as_u64()? as usize, part.end.as_u64()? as usize)));
                     wishes::typed(&c.text, &pasted.collect::<Option<Vec<_>>>()?)
                 });
-                let sequence = self.send(host, c.text, c.mentions.iter().flatten().map(member_id).collect())?;
+                let sequence = self.send(host, c.text, c.mentions.iter().flatten().map(member_id).collect(), files)?;
                 self.wish(words.map(|words| Wish { from: WishFrom::Chat(sequence), words, bot: None, used: false }).into_iter().collect());
                 Some(sequence.into())
             }
@@ -1317,9 +1320,9 @@ impl GroupChat {
 
     pub(super) fn apply(&mut self, host: &dyn Host, c: Command) -> Reply<Outcome> {
         let outcome = match c {
-            Command::Client { command, .. } => {
+            Command::Client { command, files, .. } => {
                 let operation = client_operation(&command).to_owned();
-                Outcome::Receipt(Response::Client(self.client(host, command, operation)?))
+                Outcome::Receipt(Response::Client(self.client(host, command, files, operation)?))
             }
             Command::Tool(call) => {
                 let operation = call.operation.clone();
@@ -1349,6 +1352,7 @@ impl GroupChat {
                         }
                     }
                     Command::Evidence { operation, outcome } => self.evidence(&operation, outcome),
+                    Command::Files { member, files } => self.got_files(&member, files),
                     Command::Delivery(d) => self.delivery(d)?,
                     Command::Task(task) => work::report(self, task)?,
                     Command::Stuck { part, why, on_its_way } => self.stuck(&part, why, on_its_way),

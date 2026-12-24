@@ -63,12 +63,18 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
 
     // Host public log. The host stamps sequence, time, kind and attribution.
     // The author supplies public text, reply target and references. Only the
-    // user supplies mentions. `answers` is the question of a result a user's message answers. System rows describe confirmed transitions.
+    // user supplies mentions. `files` are what came with it (`group_chats.files`), each named by its
+    // SHA-256, with the computer that keeps it: its key from the host, its name for a client. The
+    // serving computer adds `path` and `uri` where that's itself. `answers` is the question of a result a user's message answers. System rows describe confirmed transitions.
     let message = json!({"object":{
         "sequence":"number","at":"number","timeWords":"string",
         "kind":choices(&["user","speech","question","pass","added","request","notice","result"]),
         "author?":member,"text":"string","replyTo?":"number","mentions?":{"list":member},
-        "attachments?":{"list":"string"},"resultId?":"string","answers?":"string"
+        "attachments?":{"list":"string"},"resultId?":"string","answers?":"string",
+        "files?":{"list":{"object":{
+            "id":"string","name":"string","size":"number","kind":"string","kindLabel":"string","computer":"string",
+            "path?":"string","uri?":"string"
+        }}}
     }});
     let page = json!({"object":{"after":"number","through":"number","more":"bool","messages":{"list":message}}});
 
@@ -181,7 +187,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
 
     // Clients mint operation IDs once, echo references, cursor and an ask's ID
     // from confirmed views and supply only picks and public text. An answer with
-    // `yes: false` skips the question, or leaves the work as proposed.
+    // `yes: false` skips the question, or leaves the work as proposed. A message's `files` go as a
+    // prompt's do (`file://` on the serving computer, or `data:`), to a box with `group_chats.files`.
     for (path, body) in [
         (
             "kuvo/group_chats",
@@ -190,7 +197,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         (
             "kuvo/group_chats/:id/send",
             json!({"operation":"string","groupChat":group_chat,"text":"string","mentions?":{"list":member},
-                "pasted?":{"list":{"object":{"start":"number","end":"number"}}}}),
+                "pasted?":{"list":{"object":{"start":"number","end":"number"}}},
+                "files?":{"list":{"object":{"uri":"string","name?":"string"}}}}),
         ),
         (
             "kuvo/group_chats/:id/stop",

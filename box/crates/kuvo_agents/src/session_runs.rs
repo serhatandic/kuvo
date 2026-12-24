@@ -3390,6 +3390,9 @@ impl Service {
             self.settings.home.join("agents"),
             self.settings.home.join("tmp"),
         ]);
+        // (What was attached for it is its to open: asked about only where its own rules say so.)
+        let attached = crate::permissions::external_directory_pattern(&self.settings.home.join("attachments").join(session));
+        policy.agent_rules.push(crate::permissions::Rule::new("external_directory", attached, crate::permissions::Effect::Allow));
         // (Its row as written: what's said delivered carries it.)
         let row = shown.as_ref().map_or(Value::Null, |shown| {
             let mut row = crate::turn_projection::user(shown);

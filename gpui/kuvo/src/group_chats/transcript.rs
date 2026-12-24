@@ -44,7 +44,7 @@ pub(super) struct Row {
     message: Option<Message>,
     /// What was written, as an ordinary conversation has it: your message, or an agent's words
     /// (the result's are one step). None for a line about the chat.
-    drawn: Option<Drawn>,
+    pub(super) drawn: Option<Drawn>,
     /// The result's parts after its summary, each under its title.
     facts: Vec<(&'static str, Vec<Piece>)>,
     /// The result this row shows.
@@ -81,6 +81,20 @@ fn said(key: &str, created: f64, words: Vec<String>) -> Drawn {
         error: None,
         metadata: None,
     })
+}
+
+/// A file you sent, as its tile. One that isn't on this computer has no address.
+fn tile(file: &SentFile) -> kuvo_box::attachments::Said {
+    kuvo_box::attachments::Said {
+        name: file.name.clone(),
+        kind: serde_json::from_value(file.kind.clone().into()).unwrap_or_default(),
+        kind_label: Some(file.kind_label.clone()),
+        size: file.size.as_u64(),
+        file: None,
+        path: file.path.clone(),
+        uri: Some(file.uri.clone()),
+        written: None,
+    }
 }
 
 fn result_of<'a>(d: &'a GroupChatDetail, m: &Message) -> Option<&'a GroupChatResult> {
@@ -165,7 +179,7 @@ impl Chat {
                         metadata: None,
                         read_parts: None,
                         can_edit: false,
-                        attachments: m.sequence.as_u64().and_then(|n| self.files.get(&n).cloned()),
+                        attachments: m.files.as_ref().map(|files| files.iter().map(tile).collect()),
                     })),
                     MessageKind::Speech | MessageKind::Question => Some(said(&key, created, vec![m.text.clone()])),
                     _ => None,

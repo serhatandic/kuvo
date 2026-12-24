@@ -34,6 +34,7 @@ pub fn open<'a>(
             engine,
             proposals: Default::default(),
             chats: Default::default(),
+            bringing: Default::default(),
         });
         let group_chats = Arc::new(GroupChats::build(
             peers.reader(),
@@ -61,11 +62,30 @@ pub(super) struct Native {
     engine: Engine,
     proposals: Mutex<Vec<Arc<Verified>>>,
     chats: std::sync::OnceLock<std::sync::Weak<service::Inner>>,
+    /// Folders a file is being brought to right now.
+    bringing: Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 }
 
 impl Native {
     pub(super) fn engine(&self) -> &Engine {
         &self.engine
+    }
+
+    /// One at a time brings a file to `folder`.
+    pub(super) fn bringing(&self, folder: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let mut folders = self.bringing.lock().unwrap();
+        folders.retain(|_, one| one.strong_count() > 0);
+        if let Some(one) = folders.get(folder).and_then(std::sync::Weak::upgrade) {
+            return one;
+        }
+        let one = Arc::default();
+        folders.insert(folder.to_owned(), Arc::downgrade(&one));
+        one
+    }
+
+    /// Where the file of that SHA-256 is that this computer shares.
+    pub(super) fn shared(&self, id: &str) -> Option<PathBuf> {
+        kuvo_engine::shared_attachment(&self.home, id)
     }
 
     pub(super) fn zone(&self) -> jiff::tz::TimeZone {
@@ -238,6 +258,7 @@ impl Native {
                     from: "Group Chat",
                     words: &part.assignment.task,
                     steer: false,
+                    files: vec![],
                     metadata: Some(json!({"kuvo":{"groupChatTask":part.task,"groupChatPart":part,"informationOnly":false}})),
                 },
             )

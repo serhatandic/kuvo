@@ -69,6 +69,7 @@ fn the_first_message_and_its_receipt_survive_an_interrupted_replacement() {
         reply_to: None,
         mentions: vec![],
         attachments: vec![],
+        files: vec![],
         result_id: None,
         answers: None,
         turn: None,
@@ -115,6 +116,28 @@ fn interrupted_publication() {
         std::process::exit(19);
     })
     .unwrap();
+}
+
+#[test]
+fn mail_about_files_is_kept_where_an_older_kuvo_doesnt_look() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path();
+    let store = Store::new(home);
+    store.save_journal(&journal()).unwrap();
+    let older = peer_file(home);
+    let mut about = journal();
+    about.mail = serde_json::from_value(serde_json::json!({"kuvo":1,"delivery":"files_1","body":{"kind":"files",
+        "groupChat":{"host":"keyA","id":"group_chat_wait"},"member":{"session":"ses_neon"},
+        "files":[{"message":1,"file":"ab","why":"Studio is off or offline"}]}})).unwrap();
+    store.save_journal(&about).unwrap();
+    assert_eq!(peer_file(home), older, "all an older Kuvo reads");
+    about.acknowledged = true;
+    store.save_journal(&about).unwrap();
+    let read = Store::new(home).journals().unwrap();
+    assert_eq!(read, [journal(), about.clone()]);
+    // The same delivery with something else in it is still refused, wherever it's kept.
+    about.mail.body = journal().mail.body;
+    assert!(matches!(store.save_journal(&about), Err(GroupChatError::Conflict)));
 }
 
 #[test]
