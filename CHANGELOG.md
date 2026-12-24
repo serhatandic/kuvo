@@ -1541,25 +1541,25 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Bots show "Waking up…" while a wake-up runs, "Hit a usage limit" or "Stopped on an error" when their last turn stopped, and that they're retrying when their model keeps failing; a conversation whose only work left is its subagent's no longer counts as working itself in Background work.
 ### Highlights
 
+#### Getting around
+
+- **One sidebar for everything**: Your bots, group chats, sessions and the Work Queue are in one list, which you can drag narrow or hide.
+- **Search everywhere**: Press ⌘K, or Ctrl+K on Windows and Linux, to find any chat, session, work item or place in Kuvo.
+- **Pin what you use most**: Up to nine bots and group chats stand at the top as big faces, the same on all your computers.
+
+#### Bots and group chats
+
+- **Calmer bot chats**: A bot writes when it has something to tell you, and the rest is one quiet line you can open.
+- **Group chats that finish the job**: The bot you ask brings others in, follows the work to the end and tells you the result.
+
 #### Your computers
 
 - **One window for all your computers**: Sessions, bots and projects from every computer show together, each row naming its computer.
 - **Updates move together**: Every computer gets ready, then all switch at once, and one that was off catches up by itself.
-- **Add a computer over SSH**: A Linux machine, an Intel Mac or a Windows PC joins from this one, even when it runs another system.
 
-#### Conversations
+#### Settings
 
-- **Messages while the agent works**: What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice.
-- **Pictures at their own shape**: Pictures shown in a conversation are drawn as large as it allows, with nothing around them.
-
-#### Work Queue
-
-- **Items like an issue tracker's**: Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments.
-
-#### Settings and agents
-
-- **One Settings sidebar**: Your topics first, then each of your computers by name, with instructions and defaults for every coding agent.
-- **Quieter marks**: A small blue dot for something new and an amber one for what waits on you, cleared as soon as you open it.
+- **Permissions in one place**: Say once what agents may do, must ask about or may never do, for every session on all your computers.
 
 ### All Changes
 
