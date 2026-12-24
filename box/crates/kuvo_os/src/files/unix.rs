@@ -217,6 +217,12 @@ pub fn publish_new_alone(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)
 }
 
+/// Whether the file at `path` can be moved or replaced now: a program that has it open never keeps
+/// it from that here.
+pub fn movable(path: &Path) -> io::Result<()> {
+    fs::symlink_metadata(path).map(|_| ())
+}
+
 pub fn remove_file(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }

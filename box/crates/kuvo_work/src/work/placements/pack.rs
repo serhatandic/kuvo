@@ -34,6 +34,8 @@ const SKIPPED: [&str; 16] = [
 ];
 /// What a working file is when it's gone (deleted from its commit).
 pub const DELETED: &str = "deleted";
+/// What a committed file is when it's been made a link: never packed.
+const LINK: &str = "link";
 /// The largest pack made.
 const MOST: u64 = 4 << 30;
 /// How long a pack is kept for the computer that asked for it.
@@ -57,6 +59,15 @@ pub struct Ask {
     /// The project itself was obtained directly from its remote.
     #[serde(default)]
     pub env_only: bool,
+}
+
+impl Ask {
+    /// What `placed` left here. A file that's gone isn't one this computer has.
+    pub fn after(placed: Option<&super::model::Placed>, env_only: bool) -> Self {
+        let Some(placed) = placed else { return Self::default() };
+        let files = placed.files.iter().filter(|(_, digest)| *digest != DELETED).map(|(path, digest)| (path.clone(), digest.clone())).collect();
+        Self { have: placed.head.clone(), files, env_only }
+    }
 }
 
 /// One working file in a pack: its digest ([`DELETED`] when it's gone), and whether its bytes
@@ -83,6 +94,10 @@ pub struct Manifest {
     pub branch: Option<String>,
     pub remote: Option<String>,
     pub bundle: bool,
+    /// Each [`DELETED`] file is one deleted there. Older computers say it too of a file they were
+    /// told of that's again as its commit has it.
+    #[serde(default)]
+    pub deletions: bool,
     pub files: BTreeMap<String, Entry>,
 }
 
@@ -144,15 +159,15 @@ pub(super) async fn git_long(folder: &Path, args: &[&str]) -> Result<String, Str
 /// repository), each with its digest, and those that are programs. `.env`-style files that git
 /// ignores aren't among them.
 pub async fn working(folder: &Path, is_git: bool) -> Result<(BTreeMap<String, String>, BTreeSet<String>), String> {
-    let mut paths = BTreeSet::new();
+    let (mut paths, mut changed) = (BTreeSet::new(), BTreeSet::new());
     if is_git {
         let head = git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await.filter(|head| !head.is_empty());
-        let changed = match head {
+        let said = match head {
             Some(_) => git(folder, &["diff", "--name-only", "-z", "--no-renames", "HEAD"], &[]).await,
             None => git(folder, &["ls-files", "-z", "--cached"], &[]).await,
         };
-        let changed = changed.ok_or("git couldn't say what changed")?;
-        paths.extend(split_z(&changed).map(str::to_owned));
+        changed.extend(split_z(&said.ok_or("git couldn't say what changed")?).map(str::to_owned));
+        paths.extend(changed.iter().cloned());
         let untracked = git(folder, &["ls-files", "-z", "--others", "--exclude-standard"], &[]).await.ok_or("git couldn't say what's new")?;
         // (A `.env`-style file goes only where the project says, git ignoring it or not.)
         paths.extend(split_z(&untracked).filter(|path| !path.split('/').any(skipped) && !source::env_like(path)).map(str::to_owned));
@@ -171,7 +186,8 @@ pub async fn working(folder: &Path, is_git: bool) -> Result<(BTreeMap<String, St
                     files.insert(path.clone(), digest_of(&at).map_err(|error| error.to_string())?);
                     if executable(&at) { exec.insert(path); }
                 }
-                // (A link or a folder git names: left out.)
+                Ok(meta) if meta.is_symlink() && changed.contains(&path) => { files.insert(path, LINK.to_owned()); }
+                // (Another link, or a folder git names: left out.)
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => { files.insert(path, DELETED.to_owned()); }
                 Err(error) => return Err(error.to_string()),
@@ -232,15 +248,13 @@ pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Resul
     let mut files = BTreeMap::new();
     if !ask.env_only {
         let (working, exec) = working(&folder, facts.git).await?;
-        for (path, digest) in working {
+        for (path, digest) in working.into_iter().filter(|(_, digest)| digest != LINK) {
             let sent = digest != DELETED && ask.files.get(&path) != Some(&digest);
             let entry = Entry { sent, exec: exec.contains(&path), env: false, digest };
             files.insert(path, entry);
         }
-        // What the other computer has that's no longer changed here: put back as its commit has it.
-        for path in ask.files.keys() {
-            files.entry(path.clone()).or_insert_with(|| Entry { digest: DELETED.into(), sent: false, exec: false, env: false });
-        }
+        // (What the other computer has that's no longer changed here is left out: it puts that
+        // back as its commit has it.)
     }
     if copy_env {
         for path in facts.env.into_iter().filter(|path| safe_path(path)) {
@@ -281,6 +295,7 @@ pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Resul
         branch: facts.branch.clone(),
         remote: facts.remote.clone(),
         bundle: bundled,
+        deletions: true,
         files,
     };
     let (making_, bundle_, folder_) = (making.clone(), bundle.clone(), folder.clone());
@@ -378,6 +393,175 @@ pub fn verified(pack: &Path, id: &str) -> io::Result<bool> {
 pub struct Applied {
     pub placed: super::model::Placed,
     pub env_copied: bool,
+}
+
+/// Why an update didn't go in.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotApplied {
+    /// These files here are the person's, and it would have replaced them. Nothing was changed.
+    InTheWay(Vec<String>),
+    /// Another program has these files open and keeps them from being replaced (Windows). Nothing
+    /// was changed.
+    Open(Vec<String>),
+    Failed(String),
+}
+
+impl From<String> for NotApplied {
+    fn from(why: String) -> Self { Self::Failed(why) }
+}
+
+impl From<&str> for NotApplied {
+    fn from(why: &str) -> Self { Self::Failed(why.into()) }
+}
+
+/// git writing the project's own files (`checkout`, `merge`): all of it, or nothing where a file
+/// there isn't as the commit has it. git looks before it writes, by its own rules for the disk (a
+/// folder where a file goes, names differing only in case), and names what's in the way.
+/// `args` say `--no-overwrite-ignore`: a file git ignores is a person's like any other.
+pub(super) async fn git_writing(folder: &Path, args: &[&str]) -> Result<(), NotApplied> {
+    let output = safe::run(folder, args, safe::Intent::Own, &[], GIT_FOR).await?;
+    if output.status.success() { return Ok(()); }
+    let said = String::from_utf8_lossy(&output.stderr);
+    // (It lists them one to a line after a tab, in every language.)
+    let named: Vec<String> = said.lines().filter_map(|line| line.strip_prefix('\t')).map(str::to_owned).collect();
+    if !named.is_empty() { return Err(NotApplied::InTheWay(named)); }
+    Err(NotApplied::Failed(said.trim().lines().last().unwrap_or("git failed").to_owned()))
+}
+
+/// Those of `paths`, in the way of commit `head`, that are the person's: neither as Kuvo put them
+/// here nor the same as the commit has them.
+pub(super) async fn persons(folder: &Path, head: &str, placed: Option<&super::model::Placed>, paths: &[String]) -> Vec<String> {
+    let mut theirs = Vec::new();
+    for path in paths {
+        let at = folder.join(path);
+        let digest = std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.is_file()).then(|| digest_of(&at).ok()).flatten();
+        let put = digest.is_some() && placed.is_some_and(|placed| {
+            placed.files.get(path) == digest.as_ref() || placed.env_files.get(path) == digest.as_ref()
+        });
+        if put { continue; }
+        let same = match digest {
+            Some(_) => {
+                let here = git(folder, &["hash-object", "--", path], &[]).await;
+                here.is_some() && here == git(folder, &["rev-parse", "--verify", "--quiet", &format!("{head}:{path}")], &[]).await
+            }
+            None => false,
+        };
+        if !same { theirs.push(path.clone()); }
+    }
+    theirs
+}
+
+/// Those of `paths`, and of the files commit `head` changes, that another program has open so that
+/// they can't be replaced. Only Windows lets one do that: git there would write the rest.
+pub(super) async fn open_files(folder: &Path, head: Option<&str>, paths: impl Iterator<Item = String>) -> Vec<String> {
+    if !cfg!(windows) { return Vec::new(); }
+    let mut paths: BTreeSet<String> = paths.collect();
+    if let Some(head) = head {
+        let changed = git(folder, &["diff", "--name-only", "-z", "--no-renames", "HEAD", head], &[]).await.unwrap_or_default();
+        paths.extend(split_z(&changed).map(str::to_owned));
+    }
+    paths.into_iter().filter(|path| {
+        kuvo_os::files::movable(&folder.join(path)).is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
+    }).collect()
+}
+
+/// Files Kuvo put here before, out of the way of an update. Each goes back where it was if the
+/// update doesn't go in, or, where Kuvo stopped midway, once it runs again ([`recover`]).
+struct Aside {
+    folder: PathBuf,
+    into: PathBuf,
+    moved: BTreeSet<String>,
+}
+
+/// An update that's being written, kept in the placement's staging folder until it's recorded.
+#[derive(Deserialize, Serialize)]
+struct Writing {
+    /// What was here before.
+    from: super::model::Placed,
+    head: Option<String>,
+    files: BTreeMap<String, String>,
+}
+
+fn aside_in(staging: &Path) -> PathBuf { staging.join("aside") }
+
+fn writing_in(staging: &Path) -> PathBuf { staging.join("writing.json") }
+
+/// Kuvo stopped while it wrote an update into `folder`: the files it had moved aside go back
+/// where there's nothing now. What's here of Kuvo's own by then, to go on from: none where no
+/// update was cut short, or the project has moved on since.
+pub(super) async fn recover(staging: &Path, folder: &Path, placed: &super::model::Placed) -> Option<super::model::Placed> {
+    let bytes = kuvo_store::files::read(&writing_in(staging)).ok().flatten()?;
+    let writing: Writing = serde_json::from_slice(&bytes).ok()?;
+    if writing.from != *placed { return None; }
+    let mut aside = Aside { folder: folder.to_owned(), into: aside_in(staging), moved: BTreeSet::new() };
+    tokio::task::spawn_blocking(move || {
+        let mut folders = vec![String::new()];
+        while let Some(within) = folders.pop() {
+            for entry in std::fs::read_dir(aside.into.join(&within)).into_iter().flatten().flatten() {
+                let path = format!("{within}{}", entry.file_name().to_string_lossy());
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) { folders.push(format!("{path}/")); } else { aside.moved.insert(path); }
+            }
+        }
+        aside.give_back();
+    }).await.ok()?;
+    let is_git = folder.join(".git").exists();
+    let head = if is_git { git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await } else { None };
+    if head != placed.head && head != writing.head { return None; }
+    let (mut files, _) = working(folder, is_git).await.ok()?;
+    let changes = |path: &String| placed.files.get(path) != writing.files.get(path);
+    files.retain(|path, digest| {
+        let put = placed.files.get(path) == Some(digest) || writing.files.get(path) == Some(digest);
+        // (A committed file goes just before the source's own takes its place.)
+        put || digest == DELETED && writing.files.contains_key(path) && changes(path)
+    });
+    // (One it had no reason to touch that's gone is the person's doing.)
+    for (path, digest) in placed.files.iter().filter(|(path, _)| !changes(path)) {
+        files.entry(path.clone()).or_insert_with(|| digest.clone());
+    }
+    Some(super::model::Placed { head, files, ..placed.clone() })
+}
+
+impl Aside {
+    /// Moves `path` out of the way. False, with the file where it was, if it isn't `digest`.
+    fn take(&mut self, path: &str, digest: Option<&String>) -> io::Result<bool> {
+        let (from, to) = (self.folder.join(path), self.into.join(path));
+        if let Some(parent) = to.parent() { std::fs::create_dir_all(parent)?; }
+        match std::fs::rename(&from, &to) {
+            Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+                std::fs::copy(&from, &to)?;
+                std::fs::remove_file(&from)?;
+            }
+            moved => moved?,
+        }
+        // (Looked at once it's out of reach: an edit saved just before the move is seen.)
+        self.moved.insert(path.to_owned());
+        if digest.is_some_and(|digest| digest_of(&to).ok().as_ref() != Some(digest)) {
+            self.moved.remove(path);
+            publish(&to, &from)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn give_back(&self) {
+        for path in &self.moved {
+            let to = self.folder.join(path);
+            if let Some(parent) = to.parent() { let _ = std::fs::create_dir_all(parent); }
+            let _ = publish(&self.into.join(path), &to);
+        }
+    }
+}
+
+/// Moves Kuvo's own file at `from` to `to`, only where there's nothing.
+fn publish(from: &Path, to: &Path) -> io::Result<()> {
+    match kuvo_os::files::publish_new_alone(from, to) {
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+            let mut out = File::create_new(to)?;
+            io::copy(&mut File::open(from)?, &mut out)?;
+            std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
+        }
+        done => done,
+    }
 }
 
 fn cancelled(cancel: &AtomicBool) -> bool {
@@ -496,19 +680,29 @@ fn put_env(folder: &Path, path: &str, from: &Path, previous: Option<&String>) ->
     Err(io::ErrorKind::InvalidInput.into())
 }
 
-fn put_file(from: &Path, to: &Path, exec: bool) -> io::Result<()> {
-    if let Some(parent) = to.parent() { std::fs::create_dir_all(parent)?; }
-    // (A file, not what a link there points to.)
-    if std::fs::symlink_metadata(to).is_ok_and(|meta| !meta.is_file()) { let _ = std::fs::remove_file(to); }
-    std::fs::copy(from, to)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(to, std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }))?;
+/// Puts Kuvo's own file at `from` in the project as `path`, only where there's nothing: a file, a
+/// link or a folder there stays, and a link is never written through. Whether it's there now (the
+/// same file counts).
+fn put_new(folder: &Path, path: &str, from: &Path, exec: bool) -> io::Result<bool> {
+    let mut to = folder.to_owned();
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        to.push(part);
+        if parts.peek().is_none() { break; }
+        match std::fs::create_dir(&to) {
+            Err(_) if std::fs::symlink_metadata(&to).is_ok() => {
+                if !std::fs::symlink_metadata(&to)?.is_dir() { return Ok(false); }
+            }
+            made => made?,
+        }
     }
-    #[cfg(not(unix))]
-    let _ = exec;
-    Ok(())
+    kuvo_os::files::set_permission_bits(from, if exec { 0o755 } else { 0o644 })?;
+    match publish(from, &to) {
+        Err(_) if std::fs::symlink_metadata(&to).is_ok() => {
+            Ok(std::fs::symlink_metadata(&to)?.is_file() && digest_of(&to)? == digest_of(from)?)
+        }
+        done => done.map(|()| true),
+    }
 }
 
 #[cfg(test)]
@@ -521,6 +715,8 @@ type Holds = std::sync::Mutex<BTreeMap<PathBuf, ApplyHold>>;
 pub(super) static APPLY_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
 #[cfg(test)]
 pub(super) static UNPACK_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
+#[cfg(test)]
+pub(super) static ASIDE_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
 #[cfg(test)]
 static FETCHED_HOLD: Holds = std::sync::Mutex::new(BTreeMap::new());
 
@@ -551,10 +747,11 @@ pub(super) async fn held(holds: &Holds, folder: &Path) {
 
 /// Unpacks `pack` into `folder` (made here, or placed before as `placed`): its commits, then its
 /// working files. `staging` is this placement's own folder to unpack in. None where `folder`
-/// changed here since it was placed (while the pack came, say): it's left as it is.
+/// changed here since it was placed (while the pack came, say): it's left as it is. So it is
+/// where a commit would replace a file of the person's ([`NotApplied::InTheWay`]).
 /// `cancel` stops it before the project itself is written; from then on `writing` is set and it
 /// goes on to the end.
-pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&super::model::Placed>, placement: Option<&super::model::Placement>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, String> {
+pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&super::model::Placed>, placement: Option<&super::model::Placement>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, NotApplied> {
     let staged_target = folder.starts_with(staging);
     if cancelled(&cancel) { return Err("The placement was cancelled.".into()); }
     // The placement keeps staging reserved until both blocking jobs finish.
@@ -562,14 +759,14 @@ pub async fn apply(pack: &Path, staging: &Path, folder: &Path, placed: Option<&s
     let scratch = tempfile::Builder::new().prefix("unpacked-").tempdir_in(staging)
         .map_err(|error| error.to_string())?;
     let unpacked = scratch.path().to_owned();
-    let result = apply_in(pack, unpacked, folder, staged_target, placed, placement, cancel, writing).await;
+    let result = apply_in(pack, staging, unpacked, folder, staged_target, placed, placement, cancel, writing).await;
     // The scratch directory can contain the whole project, even on failure.
     let _ = tokio::task::spawn_blocking(move || drop(scratch)).await;
     result
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn apply_in(pack: &Path, unpacked: PathBuf, folder: &Path, staged_target: bool, placed: Option<&super::model::Placed>, placement: Option<&super::model::Placement>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, String> {
+async fn apply_in(pack: &Path, staging: &Path, unpacked: PathBuf, folder: &Path, staged_target: bool, placed: Option<&super::model::Placed>, placement: Option<&super::model::Placement>, cancel: Arc<AtomicBool>, writing: Option<Arc<AtomicBool>>) -> Result<Option<Applied>, NotApplied> {
     let (pack_, unpacked_, unpack_cancel) = (pack.to_owned(), unpacked.clone(), cancel.clone());
     let mut manifest = tokio::task::spawn_blocking(move || unpack(&pack_, &unpacked_, unpack_cancel)).await
         .map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
@@ -604,32 +801,93 @@ async fn apply_in(pack: &Path, unpacked: PathBuf, folder: &Path, staged_target: 
     if cancelled(&cancel) {
         return Err("The placement was cancelled.".into());
     }
-    // (What's there already and goes on as it is, kept aside before git changes the folder.)
-    let keep = unpacked.join("keep");
-    for (path, entry) in manifest.files.iter().filter(|(_, entry)| !entry.sent && entry.digest != DELETED) {
-        if cancelled(&cancel) {
-            return Err("The placement was cancelled.".into());
-        }
-        put_file(&folder.join(path), &keep.join(path), entry.exec).map_err(|_| format!("{path} isn't here as it was: copy it again."))?;
+    let before = previous.cloned().unwrap_or_default();
+    if !manifest.deletions {
+        manifest.files.retain(|path, entry| entry.digest != DELETED || before.get(path).is_none_or(|digest| digest == DELETED));
+    }
+    // (Not sent for being here already: it has to be.)
+    if let Some((path, _)) = manifest.files.iter().find(|(path, entry)| !entry.sent && entry.digest != DELETED && before.get(*path) != Some(&entry.digest)) {
+        return Err(format!("{path} isn't here as it was: copy it again.").into());
     }
     // (Looked at again just before anything here is written: a session's edits since stay.)
     if let Some(placed) = placed && own_changes(folder, placed).await {
         return Ok(None);
     }
-    if cancelled(&cancel) { return Err(stopped().to_string()); }
+    if cancelled(&cancel) { return Err(stopped().to_string().into()); }
     if !staged_target && let Some(writing) = &writing {
         writing.store(true, Ordering::SeqCst);
         if cancelled(&cancel) {
             return Err("The placement was cancelled.".into());
         }
     }
+    // What the update changes that's here now, and whether it can.
+    let changes = manifest.files.iter()
+        .filter(|(path, entry)| before.get(*path).or_else(|| placed?.env_files.get(*path)) != Some(&entry.digest))
+        .map(|(path, _)| path)
+        .chain(before.keys().filter(|path| !manifest.files.contains_key(*path)))
+        .filter(|path| safe_path(path)).cloned();
+    let open = open_files(folder, manifest.head.as_deref().filter(|_| manifest.git && !first), changes).await;
+    if !open.is_empty() { return Err(NotApplied::Open(open)); }
+    let mut aside = Aside { folder: folder.to_owned(), into: aside_in(staging), moved: BTreeSet::new() };
+    let _ = std::fs::remove_dir_all(&aside.into);
+    if let Some(from) = placed.filter(|_| !staged_target && configuration.is_none()) {
+        let files = manifest.files.iter().filter(|(_, entry)| !entry.env).map(|(path, entry)| (path.clone(), entry.digest.clone())).collect();
+        let writing = Writing { from: from.clone(), head: manifest.head.clone(), files };
+        let bytes = serde_json::to_vec(&writing).map_err(|error| error.to_string())?;
+        kuvo_store::files::write_atomic(&writing_in(staging), &bytes).map_err(|error| error.to_string())?;
+    }
+    let wrote = write_in(&manifest, &unpacked, folder, first, staged_target, placed, &before, &mut aside, placement, &cancel).await;
+    if !matches!(wrote, Ok(Some(_))) {
+        let _ = tokio::task::spawn_blocking(move || aside.give_back()).await;
+    }
+    let Some(Wrote { gone, env_files, env_copied, kept }) = wrote? else { return Ok(None) };
+    Ok(Some(Applied {
+        placed: super::model::Placed {
+            head: manifest.head,
+            // (What was put back as its commit has it isn't a difference. What's gone is, while
+            // the commit still has it.)
+            files: match configuration {
+                Some(base) => base.files.clone(),
+                None => manifest.files.into_iter()
+                    .filter(|(path, entry)| !entry.env && !kept.contains(path) && (entry.digest != DELETED || gone.contains(path)))
+                    .map(|(path, entry)| (path, entry.digest)).collect(),
+            },
+            env_files,
+            kept,
+        },
+        env_copied,
+    }))
+}
+
+/// What [`write_in`] did.
+struct Wrote {
+    /// Files the commit has that are deleted here as they are on the source.
+    gone: BTreeSet<String>,
+    env_files: BTreeMap<String, String>,
+    env_copied: bool,
+    /// Files here that are the person's, where the source has its own.
+    kept: Vec<String>,
+}
+
+/// Writes the project itself, as `manifest` has it. What Kuvo put here before (`before`) moves
+/// aside where it changes, git takes the project to the commit, and the source's own files go in
+/// where there's nothing. None: a file changed here meanwhile.
+#[allow(clippy::too_many_arguments)]
+async fn write_in(manifest: &Manifest, unpacked: &Path, folder: &Path, first: bool, staged_target: bool, placed: Option<&super::model::Placed>, before: &BTreeMap<String, String>, aside: &mut Aside, placement: Option<&super::model::Placement>, cancel: &Arc<AtomicBool>) -> Result<Option<Wrote>, NotApplied> {
+    let said = |error: io::Error| NotApplied::Failed(error.to_string());
+    for (path, digest) in before.iter().filter(|(path, digest)| *digest != DELETED && safe_path(path)) {
+        if manifest.files.get(path).is_some_and(|entry| entry.digest == *digest) { continue; }
+        if !aside.take(path, Some(digest)).map_err(said)? { return Ok(None); }
+    }
+    #[cfg(test)]
+    held(&ASIDE_HOLD, folder).await;
     if manifest.git {
         let head = manifest.head.as_deref().ok_or("The copy has no commit.")?;
         if first {
             if !manifest.bundle { return Err("The copy has no commits.".into()); }
             let parent = folder.parent().ok_or("No folder for it.")?;
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            let into = folder.to_string_lossy().into_owned();
+            let (bundle, into) = (unpacked.join("bundle").to_string_lossy().into_owned(), folder.to_string_lossy().into_owned());
             git_long(parent, &["clone", "--quiet", "--no-checkout", &bundle, &into]).await?;
             match manifest.remote.as_deref().or_else(|| placement.and_then(|p| p.remote.as_deref())) {
                 Some(remote) => git_long(folder, &["remote", "set-url", "origin", remote]).await?,
@@ -638,72 +896,105 @@ async fn apply_in(pack: &Path, unpacked: PathBuf, folder: &Path, staged_target: 
         }
         let now = git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
         if first || now.as_deref() != Some(head) {
+            let mut args = vec!["checkout", "--quiet", "--no-overwrite-ignore"];
             match &manifest.branch {
-                Some(branch) => git_long(folder, &["checkout", "--quiet", "--force", "-B", branch, head]).await?,
-                None => git_long(folder, &["checkout", "--quiet", "--force", "--detach", head]).await?,
-            };
+                Some(branch) if !own_commits(folder, branch, head).await => args.extend(["-B", branch, head]),
+                _ => args.extend(["--detach", head]),
+            }
+            while let Err(refused) = git_writing(folder, &args).await {
+                let NotApplied::InTheWay(named) = refused else { return Err(refused) };
+                let theirs = persons(folder, head, placed, &named).await;
+                if !theirs.is_empty() { return Err(NotApplied::InTheWay(theirs)); }
+                for path in &named { aside.take(path, None).map_err(said)?; }
+            }
         }
     } else {
         std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     }
     #[cfg(test)]
     held(&APPLY_HOLD, folder).await;
-    if staged_target && cancelled(&cancel) { return Err(stopped().to_string()); }
-    // Put back as the commit has it (or take away) what's no longer changed there.
-    let mut back: BTreeSet<&str> = manifest.files.iter().filter(|(_, entry)| entry.digest == DELETED).map(|(path, _)| path.as_str()).collect();
-    for path in previous.into_iter().flat_map(BTreeMap::keys) {
-        if manifest.files.get(path).is_none_or(|entry| entry.digest == DELETED) { back.insert(path); }
+    if staged_target && cancelled(cancel) { return Err(stopped().to_string().into()); }
+    let (mut tracked, mut edited) = (BTreeSet::new(), BTreeSet::new());
+    if manifest.git {
+        let named = |said: Option<String>| said.map(|said| split_z(&said).map(str::to_owned).collect::<BTreeSet<_>>())
+            .ok_or("git couldn't say what's in the project");
+        tracked = named(git(folder, &["ls-files", "-z", "--cached"], &[]).await)?;
+        edited = named(git(folder, &["diff", "--name-only", "-z", "--no-renames", "HEAD"], &[]).await)?;
     }
-    for path in back.into_iter().filter(|path| safe_path(path)) {
-        let tracked = match manifest.head.as_deref().filter(|_| manifest.git) {
-            Some(head) => git(folder, &["cat-file", "-e", &format!("{head}:{path}")], &[]).await.is_some(),
-            None => false,
-        };
-        if tracked {
-            git_long(folder, &["checkout", "--quiet", manifest.head.as_deref().unwrap_or("HEAD"), "--", path]).await?;
-        } else {
-            let _ = std::fs::remove_file(folder.join(path));
+    // What's no longer changed there, as the commit has it. (Without `--force`, `checkout-index`
+    // writes only where there's nothing.)
+    for path in before.keys().filter(|path| !manifest.files.contains_key(*path) && tracked.contains(*path)) {
+        if std::fs::symlink_metadata(folder.join(path)).is_err() {
+            git_long(folder, &["checkout-index", "--quiet", "--index", "--", path]).await?;
         }
     }
-    let (folder_, keep_, unpacked_, files) = (folder.to_owned(), keep.clone(), unpacked.clone(), manifest.files.clone());
+    let (folder, unpacked, files, before, moved) = (folder.to_owned(), unpacked.to_owned(), manifest.files.clone(), before.clone(), aside.moved.clone());
+    let aside = aside.into.clone();
     let stage_cancel = staged_target.then(|| cancel.clone());
     let mut env_files = placed.map(|p| p.env_files.clone()).unwrap_or_default();
-    let (env_files, env_copied, env_kept) = tokio::task::spawn_blocking(move || -> io::Result<_> {
-        let (mut copied, mut kept) = (false, Vec::new());
-        for (path, entry) in files.iter().filter(|(_, entry)| entry.digest != DELETED) {
+    let wrote = tokio::task::spawn_blocking(move || -> io::Result<_> {
+        let (mut env_copied, mut kept, mut gone) = (false, Vec::new(), BTreeSet::new());
+        env_files.retain(|path, _| !tracked.contains(path));
+        for (path, entry) in &files {
             if stage_cancel.as_deref().is_some_and(cancelled) { return Err(stopped()); }
-            let from = if entry.sent { unpacked_.join("files").join(path) } else { keep_.join(path) };
-            let to = folder_.join(path);
+            let (from, to) = (unpacked.join("files").join(path), folder.join(path));
             if entry.env {
-                if let Some(digest) = put_env(&folder_, path, &from, env_files.get(path))? {
+                if let Some(digest) = put_env(&folder, path, &from, env_files.get(path))? {
                     env_files.insert(path.clone(), digest);
-                    copied = true;
+                    env_copied = true;
                 } else {
                     kept.push(path.clone());
                 }
-            } else {
-                env_files.remove(path);
-                put_file(&from, &to, entry.exec)?;
+                continue;
             }
+            // Here already, and it stayed.
+            if entry.digest != DELETED && before.get(path) == Some(&entry.digest) && !moved.contains(path) {
+                #[cfg(unix)]
+                if executable(&to) != entry.exec { kuvo_os::files::set_permission_bits(&to, if entry.exec { 0o755 } else { 0o644 })?; }
+                continue;
+            }
+            // The commit's own file makes way, unless it was edited since.
+            let there = tracked.contains(path) && std::fs::symlink_metadata(&to).is_ok();
+            if there && edited.contains(path) {
+                kept.push(path.clone());
+                continue;
+            }
+            if there { kuvo_os::files::remove_file(&to)?; }
+            if entry.digest == DELETED {
+                if tracked.contains(path) { gone.insert(path.clone()); }
+                continue;
+            }
+            env_files.remove(path);
+            let from = if entry.sent { from } else { aside.join(path) };
+            if !put_new(&folder, path, &from, entry.exec)? { kept.push(path.clone()); }
         }
-        Ok((env_files, copied, kept))
-    }).await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
-    Ok(Some(Applied {
-        placed: super::model::Placed {
-            head: manifest.head,
-            // The restore loop already put these paths back at HEAD or
-            // removed them. Recording those instructions as local differences
-            // would block every subsequent refresh, including configuration.
-            files: match configuration {
-                Some(base) => base.files.clone(),
-                None => manifest.files.into_iter().filter(|(_, entry)| !entry.env && entry.digest != DELETED)
-                    .map(|(path, entry)| (path, entry.digest)).collect(),
-            },
-            env_files,
-            kept_env: env_kept,
-        },
-        env_copied,
-    }))
+        Ok(Wrote { gone, env_files, env_copied, kept })
+    }).await.map_err(|error| error.to_string())?.map_err(said)?;
+    Ok(Some(wrote))
+}
+
+/// Whether this computer has a branch `branch` with commits that `head` hasn't, which moving it
+/// there would drop. (The one checked out is where the copy was put, or it has changes of its own.)
+async fn own_commits(folder: &Path, branch: &str, head: &str) -> bool {
+    let named = format!("refs/heads/{branch}");
+    git(folder, &["symbolic-ref", "--quiet", "HEAD"], &[]).await.as_deref() != Some(&named)
+        && git(folder, &["rev-parse", "--verify", "--quiet", &named], &[]).await.is_some()
+        && git(folder, &["merge-base", "--is-ancestor", &named, head], &[]).await.is_none()
+}
+
+/// Test-only: the pack `made` for `ask`, as a computer from before `deletions` made it: a file it
+/// was told of and hasn't changed any more is said to be gone, like one that was deleted.
+#[cfg(test)]
+pub(super) fn as_older(made: &Path, ask: &Ask) -> PathBuf {
+    let into = made.with_extension("unpacked");
+    let mut manifest = unpack(made, &into, Arc::default()).unwrap();
+    manifest.deletions = false;
+    for path in ask.files.keys() {
+        manifest.files.entry(path.clone()).or_insert_with(|| Entry { digest: DELETED.into(), sent: false, exec: false, env: false });
+    }
+    let older = made.with_extension("older");
+    write_pack(&older, &manifest, manifest.bundle.then(|| into.join("bundle")).as_deref(), &into.join("files")).unwrap();
+    older
 }
 
 #[cfg(test)]
@@ -825,7 +1116,7 @@ mod tests {
         std::fs::write(source.join("README"), "new").unwrap();
         let refresh = build_copy().await.unwrap();
         let result = apply(&pack_path(home, &refresh.id), &staging, &folder, Some(&placed), None, Arc::default(), None).await.unwrap().unwrap();
-        assert_eq!(result.placed.kept_env, [".env"]);
+        assert_eq!(result.placed.kept, [".env"]);
         assert_eq!(result.placed.env_files, placed.env_files);
         assert!(!result.placed.files.contains_key(".env"));
         assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), "local");
@@ -836,7 +1127,7 @@ mod tests {
         let mut legacy = result.placed;
         legacy.env_files.clear();
         let kept = apply(&pack_path(home, &refresh.id), &staging, &folder, Some(&legacy), None, Arc::default(), None).await.unwrap().unwrap();
-        assert_eq!(kept.placed.kept_env, [".env"]);
+        assert_eq!(kept.placed.kept, [".env"]);
         assert!(kept.placed.env_files.is_empty());
         assert_eq!(std::fs::read_to_string(folder.join(".env")).unwrap(), "local");
     }

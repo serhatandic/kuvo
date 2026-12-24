@@ -13,7 +13,8 @@ use windows_sys::Win32::{
         ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
     },
     Storage::FileSystem::{
-        DELETE, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         FileRenameInfoEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
         SetFileInformationByHandle,
     },
@@ -242,6 +243,19 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
             }
             result => result,
         }
+    })
+}
+
+/// Whether the file at `path` can be moved or replaced now: not while another program has it open
+/// without allowing that.
+pub fn movable(path: &Path) -> io::Result<()> {
+    retry(None, || {
+        OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .map(|_| ())
     })
 }
 

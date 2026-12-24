@@ -52,6 +52,16 @@ fn files(n: u64) -> String {
     if n == 1 { "1 file".to_owned() } else { format!("{n} files") }
 }
 
+/// Files by name: two at most, then how many more.
+fn named(paths: &[String]) -> String {
+    match paths {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [first, rest @ ..] => format!("{first} and {} more", rest.len()),
+    }
+}
+
 /// The box's own reason, as the end of a sentence: no full stop of its own.
 fn reason(message: Option<&str>) -> Option<String> {
     message.map(|message| message.trim().trim_end_matches('.').to_owned()).filter(|message| !message.is_empty())
@@ -93,21 +103,32 @@ pub fn shown(placement: &Placement, changes: Option<&Changes>, brought_current: 
         }
         State::Cancelled => line(Tone::Attention, format!("Stopped getting {name} ready on {here}."), "Stopped", true, Some(("retry", "Try Again"))),
         State::Ready => {
-            let kept = (placement.behind_reason.as_deref() == Some("local_env")).then(|| {
-                let Some(placed) = placement.placed.as_ref().filter(|p| !p.kept_env.is_empty()) else {
+            let kept_here = placement.placed.as_ref().filter(|p| !p.kept.is_empty());
+            let whole = matches!(placement.behind_reason.as_deref(), Some("local_files" | "open_files"));
+            let kept = (whole || placement.behind_reason.as_deref() == Some("local_env")).then(|| {
+                let Some(placed) = kept_here else {
                     return (format!("Local configuration files on {here} were kept."), ".env");
                 };
-                let words = placed.kept_env.iter().map(|path| {
+                if whole {
+                    let (listed, them) = (named(&placed.kept), if placed.kept.len() == 1 { "it" } else { "them" });
+                    let why = if placement.behind_reason.as_deref() == Some("open_files") {
+                        format!("another program has {listed} open. Close {them} on {here}, then try again.")
+                    } else {
+                        format!("the update from {from} would replace {listed}. Move or rename {them} on {here}, then try again.")
+                    };
+                    return (format!("{name} wasn’t updated on {here}: {why}"), "Not updated");
+                }
+                let words = placed.kept.iter().map(|path| {
                     if placed.env_files.contains_key(path) {
                         format!("{path} was changed on {here}, so it wasn't updated from {from}.")
                     } else {
                         format!("{path} on {here} differs from {from}, so it was kept.")
                     }
                 }).collect::<Vec<_>>().join(" ");
-                (words, placed.kept_env[0].as_str())
+                (words, placed.kept[0].as_str())
             });
             let Some(changes) = changes.copied().filter(|c| (c.files > 0 || c.commits > 0) && !brought_current) else {
-                return kept.map(|(words, short)| line(Tone::Quiet, words, short, false, None));
+                return kept.map(|(words, short)| line(Tone::Quiet, words, short, false, whole.then_some(("retry", "Try Again"))));
             };
             let mut words = if changes.files > 0 { format!("{here} changed {} in {name}", files(changes.files)) } else { format!("{here} has new commits in {name}") };
             if let Some((kept, _)) = kept { words.push_str(&format!(". {kept}")); }
@@ -123,12 +144,8 @@ pub fn env_shown(placement: &Placement, names: Names<'_>) -> Option<Shown> {
     if env.asked || matches!(placement.state, State::Ready | State::Failed | State::Cancelled) {
         return None;
     }
-    let listed = match env.found.as_slice() {
-        [] => return None,
-        [one] => one.clone(),
-        [first, second] => format!("{first} and {second}"),
-        [first, rest @ ..] => format!("{first} and {} more", rest.len()),
-    };
+    if env.found.is_empty() { return None; }
+    let listed = named(&env.found);
     let (stays, them) = if env.found.len() == 1 { ("stays", "it") } else { ("stay", "them") };
     let name = &placement.name;
     Some(line(
@@ -225,6 +242,23 @@ mod tests {
         assert!(shown(&copy, None, false, NAMES).unwrap().action.is_none());
         let changes = Changes { files: 1, commits: 0 };
         assert_eq!(shown(&copy, Some(&changes), false, NAMES).unwrap().action.unwrap().id, "bring_back");
+    }
+
+    #[test]
+    fn a_copy_that_couldnt_be_updated_names_the_files_and_offers_try_again() {
+        let mut copy = placement(State::Ready);
+        copy.placed = Some(crate::work::placements::model::Placed { kept: vec![".env".into()], ..Default::default() });
+        for (reason, words) in [
+            ("local_files", "website wasn’t updated on Mini: the update from This Mac would replace .env. Move or rename it on Mini, then try again."),
+            ("open_files", "website wasn’t updated on Mini: another program has .env open. Close it on Mini, then try again."),
+        ] {
+            copy.behind_reason = Some(reason.into());
+            let said = shown(&copy, None, false, NAMES).unwrap();
+            assert_eq!((said.words.as_str(), said.action.map(|a| a.id)), (words, Some("retry")));
+            let changes = Changes { files: 1, commits: 0 };
+            let said = shown(&copy, Some(&changes), false, NAMES).unwrap();
+            assert!(said.words.contains(words) && said.action.unwrap().id == "bring_back");
+        }
     }
 
     #[test]
