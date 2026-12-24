@@ -308,7 +308,7 @@ mod notice_and_peer_tests {
             passive_refresh: false,
             notice_setup: Some("set_fixture".into()),
             resets_used: Default::default(),
-            count_after: Default::default(),
+            count_within: Default::default(),
         };
         let admitted = Reading::from(&incoming.wire(), now, Some("set_fixture")).unwrap();
         book.take("a", "Peer", admitted, now);
@@ -1152,7 +1152,7 @@ mod notice_and_peer_tests {
             passive_refresh: false,
             notice_setup: None,
             resets_used: Default::default(),
-            count_after: Default::default(),
+            count_within: Default::default(),
         };
         let shared = Reading::from(&shared.wire(), at, None).unwrap();
         service.take_peer("peer", "Server", shared, at);
@@ -1234,7 +1234,7 @@ mod notice_and_peer_tests {
                 passive_refresh: false,
                 notice_setup: None,
                 resets_used: Default::default(),
-                count_after: Default::default(),
+                count_within: Default::default(),
             };
             service.take_peer(
                 key,
@@ -1409,7 +1409,7 @@ mod notice_and_peer_tests {
                 facts: crate::usage::plan_facts::Facts { go_api_key: key, checked: Some(at), ..Default::default() },
                 windows: self.windows(at, month, used), notices: vec![], notice_state: BTreeMap::new(), agents_reset: false,
             };
-            let mail = Reading { at, accounts: vec![account], ask: false, refresh: vec![], passive_refresh: false, notice_setup: None, resets_used: Default::default(), count_after: Default::default() };
+            let mail = Reading { at, accounts: vec![account], ask: false, refresh: vec![], passive_refresh: false, notice_setup: None, resets_used: Default::default(), count_within: Default::default() };
             self.service.take_peer(computer, computer, Reading::from(&mail.wire(), at, None).unwrap(), at);
         }
         /// Each row's computers, as the cards list them, and how many the menu bar and the Windows
@@ -1538,7 +1538,7 @@ mod notice_and_peer_tests {
         let send = |account, at| {
             let mail = Reading {
                 at, accounts: vec![account], ask: false, refresh: vec![], passive_refresh: false, notice_setup: None,
-                resets_used: Default::default(), count_after: Default::default(),
+                resets_used: Default::default(), count_within: Default::default(),
             };
             service.take_peer("peer", "mini", Reading::from(&mail.wire(), at, None).unwrap(), at);
         };
@@ -1622,7 +1622,7 @@ mod notice_and_peer_tests {
             passive_refresh: false,
             notice_setup: None,
             resets_used: Default::default(),
-            count_after: Default::default(),
+            count_within: Default::default(),
         };
         let shared = Reading::from(&shared.wire(), at, None).unwrap();
         service.take_peer("peer", "mini-local", shared, at);
@@ -2163,7 +2163,7 @@ mod notice_and_peer_tests {
             passive_refresh: false,
             notice_setup: None,
             resets_used: Default::default(),
-            count_after: Default::default(),
+            count_within: Default::default(),
         };
         let shared = Reading::from(&shared.wire(), at, None).unwrap();
         before.take_peer("peer", "Peer", shared, at);

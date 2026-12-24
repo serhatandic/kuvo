@@ -1,33 +1,32 @@
 //! The accepted limits projected for clients: rows, rings and their levels.
-use super::{counts::Count, *};
+use super::{counts::{Count, Signs, counts_resets}, *};
 
 /// A computer whose sign-in can read an account's resets, and what it last read.
 struct ResetHolder {
     place: Value,
-    extra: super::super::plan_facts::Extra,
-    left: u32,
-    read: u64,
-    until: u64,
-    usable: bool,
+    count: Count,
     agents: bool,
 }
 
 /// The account's resets as the newest count of any computer has them, never as the computer that
 /// read its limits does: that one may not be able to read them. A count from before a reset was
 /// used, or too old, is `old` and can't be used.
-fn put_resets(row: &mut Value, holders: &[ResetHolder], used: Option<u64>, allowed: bool, now: u64) {
-    let Some(newest) = holders.iter().max_by_key(|holder| holder.read) else {
+fn put_resets(row: &mut Value, holders: &[ResetHolder], signs: Option<&Signs>, allowed: bool, now: u64) {
+    let newest = holders.iter().max_by_key(|h| (h.count.holds(signs, now), h.count.read));
+    let Some(ResetHolder { count: newest, .. }) = newest else {
         return;
     };
     let mut extra = serde_json::to_value(&newest.extra).unwrap_or_default();
-    let holds = used.is_none_or(|used| newest.read >= used) && now < newest.until;
+    if let Some(extra) = extra.as_object_mut() {
+        extra.shift_remove("knew");
+    }
+    let holds = newest.holds(signs, now);
     if !holds {
         extra["old"] = json!(true);
     }
-    let holder = holders
-        .iter()
-        .filter(|holder| holder.usable)
-        .max_by_key(|holder| (holder.place["away"] != true, holder.place["here"] == true, holder.read));
+    let holder = holders.iter().filter(|holder| holder.count.usable()).max_by_key(|holder| {
+        (holder.place["away"] != true, holder.place["here"] == true, holder.count.read)
+    });
     extra["usable"] = json!(holds && newest.left > 0 && holder.is_some());
     if let Some(holder) = holder {
         let mut on = json!({"key":holder.place["key"],"name":holder.place["name"]});
@@ -80,7 +79,7 @@ impl Service {
             candidates: BTreeMap<String, Vec<Trail>>,
             order: Vec<String>,
             resets: Vec<ResetHolder>,
-            reset_used: Option<u64>,
+            signs: Option<Signs>,
             members: Vec<view::Member>,
             no_allowance: bool,
         }
@@ -192,23 +191,14 @@ impl Service {
                     candidates: BTreeMap::new(),
                     order: vec![],
                     resets: vec![],
-                    reset_used: None,
+                    signs: None,
                     members: vec![],
                     no_allowance: false,
                 });
                 groups.last_mut().expect("group")
             };
             if let Some(count) = Count::of(&account.service, &entry.facts) {
-                use super::super::plan_facts::Extra;
-                group.resets.push(ResetHolder {
-                    place: box_record.clone(),
-                    extra: count.extra.clone(),
-                    left: count.left,
-                    read: count.read,
-                    until: count.until(),
-                    usable: matches!(count.extra, Extra::Resets { usable: true, .. }),
-                    agents: agents_reset,
-                });
+                group.resets.push(ResetHolder { place: box_record.clone(), count, agents: agents_reset });
             }
             group.boxes.push(box_record);
             group.members.push(view::Member {
@@ -427,18 +417,22 @@ impl Service {
                 || had
                 || group.candidates.values().any(|c| c.len() > 1)
             {
-                let used = book.resets_used.get(&id).copied();
+                let explained = book.reset_known(&id, now, false);
+                let used = book.reset_known(&id, now, true);
                 let agreed = book.groups.entry(id.clone()).or_default();
                 let refilled = reconcile_after_reset(
-                    &group.entry.account.service, agreed, &mut group.candidates, now, used,
+                    &group.entry.account.service, agreed, &mut group.candidates, now, explained, used,
                 );
                 if group.entry.account.service == Provider::Codex {
                     recover_empty_codex_week(agreed, &group.members, now);
                 }
                 take_trails(&mut group.entry, &group.order, agreed);
-                reset_noticed |= refilled.is_some_and(|at| book.know_reset(&id, at));
+                if refilled && counts_resets(&group.entry.account) {
+                    book.notice_reset(&self.key, &id, false, now);
+                    reset_noticed = true;
+                }
             }
-            group.reset_used = book.resets_used.get(&id).copied();
+            group.signs = book.resets_used.get(&id).cloned();
         }
         if reset_noticed || before != serde_json::to_vec(&book.groups).ok() {
             self.save_peers(&book);
@@ -553,7 +547,7 @@ impl Service {
             }
             let row_allowed = allowed.get(row["id"].as_str().unwrap_or_default()) != Some(&false);
             if row["ended"] != true {
-                put_resets(&mut row, &group.resets, group.reset_used, row_allowed, now);
+                put_resets(&mut row, &group.resets, group.signs.as_ref(), row_allowed, now);
             }
             rows.push(row);
             let signed_out = group.members.iter()
@@ -830,18 +824,19 @@ pub(super) fn reconcile_account_trails(
     candidates: &mut BTreeMap<String, Vec<Trail>>,
     now: u64,
 ) {
-    reconcile_after_reset(provider, agreed, candidates, now, None);
+    reconcile_after_reset(provider, agreed, candidates, now, None, None);
 }
-/// The same, knowing by when a reset was `used`. Gives when a window was first read to have
-/// started over before its time, if one was.
+/// The same, knowing when a reset was last `used` for certain. Gives whether a window started over
+/// before its time without one known that `explained` it.
 fn reconcile_after_reset(
     provider: &Provider,
     agreed: &mut BTreeMap<String, Trail>,
     candidates: &mut BTreeMap<String, Vec<Trail>>,
     now: u64,
+    explained: Option<u64>,
     used: Option<u64>,
-) -> Option<u64> {
-    let mut refilled = None;
+) -> bool {
+    let mut refilled = false;
     agreed.retain(|id, _| candidates.contains_key(id));
     for (id, candidates) in candidates {
         candidates.sort_by_key(|t| t.current.read);
@@ -850,7 +845,7 @@ fn reconcile_after_reset(
                 let before = current.current.clone();
                 current.know_reset(used);
                 current.merge_for(provider, candidate, now);
-                refilled = refilled.max(before.refilled_early(&current.current, used));
+                refilled |= before.refilled_early(&current.current, explained);
             } else {
                 agreed.insert(id.clone(), candidate.clone());
             }

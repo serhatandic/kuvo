@@ -1,5 +1,5 @@
 //! Limits observed from the agents and their logs, and the notices they raise.
-use super::{counts::Count, *};
+use super::{counts::{Count, counts_resets, known_at, say_known}, *};
 use kuvo_setup::usage_notices::Delivery;
 
 /// A native quota log cannot identify its maker. Codex shadow homes share
@@ -379,13 +379,16 @@ impl Service {
                 window_order.push(id.clone());
             }
         }
+        let count_before = Count::of(&entry.account.service, &entry.facts);
+        let count = facts.as_ref().and_then(|facts| Count::of(&entry.account.service, facts));
         // Fewer resets left: one was used, which also explains a window starting over early.
-        let used_by = facts.as_ref().and_then(|facts| {
-            let count = Count::of(&entry.account.service, facts)?;
-            let before = Count::of(&entry.account.service, &entry.facts)?;
-            count.fell(&before).then_some(count.read)
-        });
+        let fell = count.as_ref().zip(count_before.as_ref()).is_some_and(|(n, old)| n.fell(old));
+        // An agent can give again what it was told before, with the time of then.
+        let counted = count.filter(|n| count_before.as_ref().is_none_or(|old| n.read > old.read));
         if let Some(mut facts) = facts {
+            if counted.is_none() && let Some(before) = &count_before {
+                before.stay(&mut facts);
+            }
             if !only_resets && facts.problem.is_none() {
                 entry.borrowed_until = None;
             }
@@ -554,9 +557,19 @@ impl Service {
         let mut facts = vec![];
         let row_id = entry.account.row(&self.key);
         let mut book = self.peer_book.lock().expect("peer limits");
-        let mut reset_noticed = used_by.is_some_and(|at| book.know_reset(&row_id, at));
-        let used = book.resets_used.get(&row_id).copied();
-        let mut refilled = None;
+        let resets = counts_resets(&entry.account);
+        // (One Kuvo itself used is known already.)
+        let fell = fell
+            && resets
+            && count_before.is_some_and(|before| {
+                book.reset_known(&row_id, now, true).is_none_or(|used| used <= before.read)
+            });
+        if fell {
+            book.notice_reset(&self.key, &row_id, true, now);
+        }
+        let explained = book.reset_known(&row_id, now, false);
+        let used = book.reset_known(&row_id, now, true);
+        let mut refilled = false;
         for window in windows {
             let toggles = self.settings.notification_milestones(
                 entry.account.service.name(),
@@ -584,7 +597,7 @@ impl Service {
                 let observed = trail.observe_for(
                     &entry.account.service, window.clone(), local_toggles.as_ref(), now,
                 );
-                refilled = refilled.max(before.refilled_early(&trail.current, used));
+                refilled |= before.refilled_early(&trail.current, explained);
                 if let Some(fired) = observed {
                     trail.codex_account_proven =
                         entry.account.service == Provider::Codex && heard && !require_current;
@@ -629,7 +642,7 @@ impl Service {
                 let observed = shared.observe_for(
                     &entry.account.service, window, toggles.as_ref(), now,
                 );
-                refilled = refilled.max(before.refilled_early(&shared.current, used));
+                refilled |= before.refilled_early(&shared.current, explained);
                 if let Some(fired) = observed {
                     for m in fired {
                         if let Some(local) = local.as_mut() {
@@ -661,7 +674,16 @@ impl Service {
                 entry.trails.insert(trail.current.id.clone(), trail);
             }
         }
-        reset_noticed |= refilled.is_some_and(|at| book.know_reset(&row_id, at));
+        let refilled = refilled && resets;
+        if refilled {
+            book.notice_reset(&self.key, &row_id, false, now);
+        }
+        let reset_noticed = fell || refilled;
+        if let Some(count) = counted {
+            // What this same answer showed of a used reset is in its count too.
+            let by = reset_noticed.then_some(self.key.as_str());
+            say_known(&mut entry.facts, known_at(book.resets_used.get(&row_id), count.read, by));
+        }
         // Keep the chosen forwarder pinned to the fact. A peer merely relaying it cannot
         // create another push or tell it again.
         for fact in &mut facts {

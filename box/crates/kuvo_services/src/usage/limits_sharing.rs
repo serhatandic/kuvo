@@ -79,8 +79,8 @@ impl Service {
             refresh: vec![],
             passive_refresh: false,
             notice_setup: scope,
-            resets_used: book.resets_used.clone(),
-            count_after: BTreeMap::new(),
+            resets_used: book.own_signs(&self.key, now),
+            count_within: BTreeMap::new(),
         }
     }
     pub fn peer_roster(&self, names: &BTreeMap<String, String>, scope: Option<&str>, now: u64) {
@@ -129,7 +129,7 @@ impl Service {
     }
     pub fn take_peer(&self, key: &str, name: &str, reading: Reading, now: u64) {
         let refresh = reading.refresh.clone();
-        self.take_count_asks(&reading.count_after);
+        let counts = reading.count_within.clone();
         let passive = reading.passive_refresh;
         {
             let has_notices = reading
@@ -150,6 +150,8 @@ impl Service {
             }
             self.save_peers(&book);
         }
+        self.take_count_asks(&counts, now);
+        self.read_counts_behind(now, if passive { &[] } else { &refresh });
         self.replay_notices(now);
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
         if !refresh.is_empty() {
@@ -160,7 +162,6 @@ impl Service {
                 let _ = self.local_refresh.send(refresh);
             }
         }
-        self.read_counts_behind(now);
     }
     pub fn remote_refreshes(&self) -> tokio::sync::broadcast::Receiver<bool> {
         self.remote_refresh.subscribe()

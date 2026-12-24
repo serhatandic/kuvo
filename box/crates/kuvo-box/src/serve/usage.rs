@@ -143,7 +143,7 @@ pub async fn refresh(
             let deferred = !explicit
                 && selected.is_none()
                 && service.defer_passive_provider(&provider.to_string(), started, IDLE_READ_MS);
-            let count_due = service.count_due(&provider.to_string(), started, resets.is_some());
+            let count_due = service.count_due(&provider.to_string(), started);
             if deferred && !count_due {
                 return false;
             }
@@ -159,22 +159,23 @@ pub async fn refresh(
                     && service.needs_native_refresh(&provider.to_string(), started);
             let mut failed = false;
             let mut refresh_models = changed;
-            if !deferred || resets.is_none() {
-                let known = service.count_known(&provider.to_string());
+            if read_now || resets.is_none() {
+                if read_now && resets.is_none() {
+                    service.count_tried(&provider.to_string(), started);
+                }
                 let answer = entry.agent.read_plan_limits(read_now).await;
-                let keep = Keep { service: &service, agents: &agents, entry, provider: &provider, started, known };
+                let keep = Keep { service: &service, agents: &agents, entry, provider: &provider, started };
                 failed |= keep.reading(answer, &mut refresh_models).await;
             }
             // Asked after the limits: what those show of a used reset is then in the count too.
             if let Some(resets) = resets
-                && service.count_due(&provider.to_string(), limits::now(), true)
+                && service.count_due(&provider.to_string(), limits::now())
             {
-                let known = service.count_known(&provider.to_string());
                 let started = limits::now();
                 // (Said before the answer: another round beside this one doesn't ask too.)
                 service.count_tried(&provider.to_string(), started);
                 let answer = resets.await;
-                let keep = Keep { service: &service, agents: &agents, entry, provider: &provider, started, known };
+                let keep = Keep { service: &service, agents: &agents, entry, provider: &provider, started };
                 failed |= keep.reading(answer, &mut refresh_models).await;
             }
             if refresh_models {
@@ -196,8 +197,6 @@ struct Keep<'a> {
     entry: &'a kuvo_agents::roster::Entry,
     provider: &'a Provider,
     started: u64,
-    /// What was known of its resets before it was asked.
-    known: u64,
 }
 impl Keep<'_> {
     /// Whether it failed.
@@ -206,10 +205,10 @@ impl Keep<'_> {
         answer: std::io::Result<Option<kuvo_agents::session::DirectPlanReading>>,
         refresh_models: &mut bool,
     ) -> bool {
-        let Self { service, agents, entry, provider, started, known } = self;
+        let Self { service, agents, entry, provider, started } = self;
         let mut failed = false;
         match answer {
-            Ok(Some(mut reading)) => {
+            Ok(Some(reading)) => {
                 let Some(sign_in) = entry.agent.plan_sign_in().await else {
                     return false;
                 };
@@ -224,14 +223,6 @@ impl Keep<'_> {
                     confirm(service, agents).await;
                 }
                 let at = limits::now();
-                // A count asked for in this round is as new as the limits read before it, unless a
-                // reset was used meanwhile. One the agent kept from an earlier ask keeps its time.
-                if let Some(resets) = reading.resets.as_mut().filter(|r| r.read >= started) {
-                    if service.count_known(&provider.to_string()) == known {
-                        resets.read = at.max(known);
-                    }
-                    service.count_tried(&provider.to_string(), started);
-                }
                 let facts = direct_facts(&reading, at, provider.kind);
                 let only_resets = reading.only_resets;
                 let windows = windows(reading.reading, at, Source::Usage);
@@ -346,6 +337,7 @@ fn direct_facts(
             refills: resets.refills.clone(),
             usable: resets.count > 0 && !resets.targets.is_empty(),
             read: Some(resets.read),
+            knew: Default::default(),
         });
     } else if let Some(message) = &direct.reset_unreadable {
         facts.extras.push(Extra::Unreadable {
@@ -421,6 +413,9 @@ pub(crate) async fn refresh_engine(
                 held.insert(account.provider);
             }
         }
+    }
+    if !held.contains("openai") && selected.as_deref().is_none_or(|id| id == "openai") {
+        service.count_tried("openai", at);
     }
     let Some(mut batch) = reader
         .read(credentials, at, &held, selected.as_deref())

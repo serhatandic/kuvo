@@ -63,9 +63,9 @@ const press = async (call, body) => {
  * One Claude account signed in on both computers, of which only `Holder` can read its resets, as
  * a Linux computer beside a Mac (whose sign-in is in the Keychain).
  */
-async function claudeAccount(t) {
+async function claudeAccount(t, left = 1) {
   const org = '00000000-0000-4000-8000-000000000001', at = Date.now();
-  const state = { left: 1, used: 0.88, counted: 0, spent: [] };
+  const state = { left, used: 0.88, counted: 0, spent: [] };
   const homes = [];
   // Claude Code reads the limits: its stand-in answers this file.
   const limits = used => {
@@ -101,10 +101,11 @@ async function claudeAccount(t) {
   limits(0.88);
   const there = holder.connect(await holder.start().ready());
   await press(there);
-  const { id } = await settles(there, undefined, { used: 0.88, left: 1, offered: true }, 'Holder read its account');
+  const { id } = await settles(there, undefined, { used: 0.88, left, offered: true }, 'Holder read its account');
   const here = await join('Holder', there, reader, leases);
   await press(here);
-  await settles(here, id, { used: 0.88, left: 1, offered: true, on: 'Holder' }, 'Reader shows the resets Holder counts');
+  await settles(here, id, { used: 0.88, left, offered: true, on: 'Holder' }, 'Reader shows the resets Holder counts');
+  await until(() => state.counted === 2, () => `Reader’s press reached Holder: ${state.counted}`);
   return { state, use, here, there, id, limits };
 }
 
@@ -121,25 +122,22 @@ test('a Claude reset used outside Kuvo is gone from both computers at the next r
   assert.equal(state.counted, counted + 1, 'the maker is asked for the count once');
 });
 
-test('a Claude reset used in Kuvo from the other computer leaves both right, and a second press uses nothing', { timeout: 120000 }, async t => {
-  const { state, here, there, id } = await claudeAccount(t);
+test('a Claude reset used in Kuvo from the other computer leaves both right, and pressing it again uses nothing', { timeout: 120000 }, async t => {
+  const { state, here, there, id } = await claudeAccount(t, 2);
   const counted = state.counted;
-  const offer = async () => (await here('POST', base + '/reset', { row: id })).json.data.confirm;
-  const first = await offer(), second = await offer();
-  assert.notEqual(first, second);
-  const done = await here('POST', base + '/reset', { row: id, confirm: first }, undefined, 65000);
+  const confirm = (await here('POST', base + '/reset', { row: id })).json.data.confirm;
+  const done = await here('POST', base + '/reset', { row: id, confirm }, undefined, 65000);
   assert.equal(done.json.data.outcome, 'reset', done.text);
-  assert.ok(!done.json.data.row.card.resets, 'the answer itself offers none from before');
-  await settles(here, id, { used: 0, left: 0, old: false, offered: false }, 'Reader shows the reset as used');
-  await settles(there, id, { used: 0, left: 0, old: false, offered: false }, 'Holder shows the reset as used');
+  const shown = done.json.data.row.extras.find(e => e.kind === 'resets');
+  assert.ok(shown.old || shown.count === 1, 'the answer itself offers none from before: ' + JSON.stringify(shown));
+  await settles(here, id, { used: 0, left: 1, old: false, offered: true }, 'Reader shows the one left');
+  await settles(there, id, { used: 0, left: 1, old: false, offered: true }, 'Holder shows the one left');
   assert.equal(state.counted, counted + 1, 'the maker is asked for the count once');
-  // The same press again, one made before the first was used, and a new one.
-  assert.equal((await here('POST', base + '/reset', { row: id, confirm: first })).json.data.outcome, 'reset');
-  assert.equal((await here('POST', base + '/reset', { row: id, confirm: second }, undefined, 65000)).json.data.outcome, 'no-reset');
-  assert.equal((await here('POST', base + '/reset', { row: id })).status, 409);
-  assert.equal((await there('POST', base + '/reset', { row: id })).status, 409);
-  assert.equal(state.spent.length, 1, 'one use reached the maker');
-  assert.equal(state.left, 0);
+  // The same press again, from either computer: one use reached the maker.
+  assert.equal((await here('POST', base + '/reset', { row: id, confirm })).json.data.outcome, 'reset');
+  await Promise.all([here('POST', base + '/reset', { row: id, confirm }), here('POST', base + '/reset', { row: id, confirm })]);
+  assert.equal(state.spent.length, 1);
+  assert.equal(state.left, 1);
 });
 
 test('a press on a count the maker no longer agrees with uses nothing and puts both computers right', { timeout: 120000 }, async t => {
@@ -152,6 +150,9 @@ test('a press on a count the maker no longer agrees with uses nothing and puts b
   await settles(here, id, { used: 0, left: 0, old: false, offered: false }, 'Reader shows the reset as used');
   await settles(there, id, { used: 0, left: 0, old: false, offered: false }, 'Holder shows the reset as used');
   assert.equal(state.left, 0);
+  assert.equal((await here('POST', base + '/reset', { row: id })).status, 409);
+  assert.equal((await there('POST', base + '/reset', { row: id })).status, 409);
+  assert.equal(state.spent.length, 1);
 });
 
 test('a ChatGPT reset used outside Kuvo and one used in it are right on a computer without the sign-in', { timeout: 120000 }, async t => {

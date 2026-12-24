@@ -1,7 +1,7 @@
 //! The limits portion of authenticated peer mail. Only account hashes and
 //! readings cross this edge; no provider credential, target ID or sign-in mark.
 use super::{
-    limits::{Account, Fact, Provider},
+    limits::{Account, Fact, Provider, Sign, Signs},
     plan_facts::{Balance, Extra, Facts, Problem, ProblemKind},
     readings::{NoticeState, Source, Trail, Window, equivalent_trail},
 };
@@ -73,22 +73,22 @@ pub struct Reading {
     pub passive_refresh: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_setup: Option<String>,
-    /// By when a reset of each account may have been used, as far as this computer knows.
+    /// The signs the sender noticed itself that a reset of an account may have been used, by
+    /// account row. Never what it heard from another: the times are its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub resets_used: BTreeMap<String, u64>,
-    /// Counts of resets the receiver is asked to read, each no older than this.
+    pub resets_used: BTreeMap<String, Sign>,
+    /// Counts of resets the receiver is asked for, each at most this many milliseconds old.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub count_after: BTreeMap<String, u64>,
+    pub count_within: BTreeMap<String, u64>,
 }
-/// Times by account row, in this computer's clock. A clock that runs a little ahead isn't
-/// corrected, so one can be just past now: what's read for it then is said to be from then too.
-fn row_times(value: &Value, offset: i128, now: u64) -> BTreeMap<String, u64> {
+/// What a peer says by account row or computer, within bounds.
+fn by_row<T: serde::de::DeserializeOwned>(value: &Value) -> BTreeMap<String, T> {
     value
         .as_object()
         .into_iter()
         .flatten()
         .filter(|(row, _)| !row.is_empty() && row.encode_utf16().count() <= 300)
-        .filter_map(|(row, at)| Some((row.clone(), clock(time(at)?, offset, now.saturating_add(SKEW)))))
+        .filter_map(|(row, said)| Some((row.clone(), serde_json::from_value(said.clone()).ok()?)))
         .take(MOST_ACCOUNTS)
         .collect()
 }
@@ -182,6 +182,8 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
                         Some(read) => e.insert("read".into(), json!(clock(read, offset, now))),
                         None => e.shift_remove("read"),
                     };
+                    let knew = by_row::<u64>(&e.get("knew").cloned().unwrap_or_default());
+                    e.insert("knew".into(), json!(knew));
                 }
                 e["usable"] = json!(e["usable"] == true);
                 if let Some(count) = e["count"].as_f64().filter(|n| n.is_finite() && *n >= 0.0) {
@@ -407,8 +409,8 @@ impl Reading {
                 .collect(),
             passive_refresh: value["passiveRefresh"] == true,
             notice_setup,
-            resets_used: row_times(&value["resetsUsed"], offset, now),
-            count_after: row_times(&value["countAfter"], offset, now),
+            resets_used: by_row(&value["resetsUsed"]),
+            count_within: by_row(&value["countWithin"]),
         })
     }
     pub fn wire(&self) -> Value {
@@ -478,10 +480,10 @@ pub struct Book {
     pub groups: BTreeMap<String, BTreeMap<String, Trail>>,
     #[serde(default)]
     pub scope: Option<String>,
-    /// By when a reset of each account may have been used, whichever computer noticed: a count
-    /// read before then says nothing now.
+    /// The signs that a reset of an account may have been used, by its row and the computer that
+    /// noticed: a count asked before says nothing now.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub resets_used: BTreeMap<String, u64>,
+    pub resets_used: BTreeMap<String, Signs>,
     #[serde(skip)]
     pub roster: BTreeMap<String, String>,
 }
@@ -640,12 +642,12 @@ impl Book {
             .collect::<BTreeSet<_>>();
         let mut trails = BTreeMap::new();
         let mut notices = vec![];
-        for (row, at) in &reading.resets_used {
-            self.know_reset(row, *at);
+        for (row, sign) in &reading.resets_used {
+            self.hear_reset(key, row, *sign, now);
         }
         for account in &mut reading.accounts {
             let row = account.row(key);
-            let used = self.resets_used.get(&row).copied();
+            let used = self.reset_known(&row, now, true);
             let mut trail = prior
                 .as_ref()
                 .and_then(|p| p.trails_for(key, account))

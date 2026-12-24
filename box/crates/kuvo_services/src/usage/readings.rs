@@ -98,17 +98,16 @@ impl Window {
     pub fn expired(&self, now: u64) -> bool {
         self.resets_at.is_some_and(|at| at <= now)
     }
-    /// When `next` shows this window starting over before its time, as a used reset does: by then
-    /// one was used, unless the one already known to be `used` explains it. A smaller step back
-    /// is a turn's own figure put right by the maker's.
-    pub(super) fn refilled_early(&self, next: &Self, used: Option<u64>) -> Option<u64> {
-        let early = used.is_none_or(|used| used <= self.read)
+    /// Whether `next` shows this window starting over before its time, as a used reset does, and
+    /// none known since (`used`) explains it. A smaller step back is a turn's own figure put
+    /// right by the maker's.
+    pub(super) fn refilled_early(&self, next: &Self, used: Option<u64>) -> bool {
+        used.is_none_or(|used| used <= self.read)
             && next.read > self.read
             && self.limit_key() == next.limit_key()
             && self.resets_at.is_some_and(|at| next.read < at)
             && next.used < self.used - DROP
-            && (next.used <= self.used / 2.0 || next.used < self.used - 0.1);
-        early.then_some(next.read)
+            && (next.used <= self.used / 2.0 || next.used < self.used - 0.1)
     }
     /// The OpenCode Go mapper alone drops the rolling reset when the maker
     /// explicitly reports an untouched five-hour session. This is an actual

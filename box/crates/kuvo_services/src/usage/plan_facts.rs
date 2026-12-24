@@ -64,6 +64,9 @@ pub enum Extra {
         /// limits beside it. Older computers don't say.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         read: Option<u64>,
+        /// The last sign of a used reset it was asked after, by the computer that noticed it.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        knew: BTreeMap<String, u64>,
     },
     Unreadable {
         id: String,

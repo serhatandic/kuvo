@@ -110,13 +110,18 @@ impl Resets {
         loop {
             let asked = now();
             let (sent, result) = self.remote_exchange(via, ask.clone()).await;
-            // (No answer may mean it was used: the count from before isn't offered again.)
+            // Its own holder says so as it's used. Without an answer it may have been, and the count
+            // from before isn't offered again.
             if sent
+                && !self.limits.reset_known_since(row, asked)
                 && result.as_ref().is_none_or(|answer| {
                     matches!(answer.outcome, Outcome::Reset | Outcome::NoReset) || answer.outcome.open()
                 })
             {
-                self.limits.reset_may_be_used(row, asked);
+                self.limits.reset_may_be_used(
+                    row,
+                    result.as_ref().is_some_and(|answer| answer.outcome == Outcome::Reset),
+                );
             }
             let Some(answer) = result else {
                 if later {

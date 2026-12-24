@@ -797,7 +797,10 @@ impl Resets {
         ) {
             // Whatever was counted before is no longer known to be left, also if the reading
             // below fails or takes longer than this answer waits.
-            self.limits.reset_may_be_used(&journal.spends[i].row, now());
+            self.limits.reset_may_be_used(
+                &journal.spends[i].row,
+                completion.outcome == Outcome::Reset,
+            );
             let (port, provider) = (self.port.clone(), account.provider.clone());
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(8),

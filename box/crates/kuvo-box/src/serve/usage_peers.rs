@@ -54,7 +54,7 @@ fn checks(snapshot: &Reading) -> Vec<Option<u64>> {
         .accounts
         .iter()
         .flat_map(|a| [a.facts.checked, a.facts.extras.iter().find_map(counted)])
-        .chain(snapshot.resets_used.values().copied().map(Some))
+        .chain(snapshot.resets_used.values().map(|sign| Some(sign.at)))
         .collect()
 }
 fn can_answer(last: Option<u64>, now: u64) -> bool {
@@ -193,7 +193,7 @@ pub async fn follow_limits(
                     if let Some(host)=view.roster.members.iter().find(|m|encode(&m.key)==id).and_then(|m|m.host()){
                         let mut snapshot=service.peer_snapshot(scope.clone(),now);
                         snapshot.refresh=refresh.remove(&id).unwrap_or_default();
-                        snapshot.count_after=counts.remove(&id).unwrap_or_default();
+                        snapshot.count_within=counts.remove(&id).unwrap_or_default();
                         snapshot.passive_refresh=!manual;
                         send(&relay,host,snapshot).await;
                     }

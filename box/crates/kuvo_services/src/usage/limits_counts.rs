@@ -1,6 +1,10 @@
 //! How many limit resets an account has left: whose count is the newest, whether it can still
 //! hold, and who reads it again. The computer that can read it is often not the one that read the
 //! limits beside it, so a count goes by its own time, never by theirs.
+//!
+//! What makes a count old is a sign that a reset was used: a limit that started over early, fewer
+//! resets left, a use in Kuvo. Each computer tells the others only the signs it noticed itself, and
+//! a count names those its computer knew of when it asked. No clock is compared with another's.
 use super::super::plan_facts::{Extra, Facts};
 use super::*;
 
@@ -11,36 +15,95 @@ const HOLDS: u64 = 2 * EVERY;
 /// A read that failed, or that didn't settle the count, waits this long for another.
 const RETRY: u64 = super::super::readings::REFRESH_INTERVAL_MS;
 
+/// That a reset of an account may have been used, as the computer that noticed tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sign {
+    /// When, by that computer's clock: it only tells its signs apart.
+    pub at: u64,
+    /// One was used for certain, not only a limit that started over early.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sure: bool,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Known {
+    #[serde(flatten)]
+    sign: Sign,
+    /// When this computer learned of it, by its own clock.
+    learned: u64,
+}
+impl Known {
+    /// (A count from before it has aged out by itself by then.)
+    fn matters(&self, now: u64) -> bool {
+        self.learned.saturating_add(HOLDS) > now
+    }
+}
+/// The last sign of each computer, by its key.
+pub type Signs = BTreeMap<String, Known>;
+
 /// The resets a sign-in's own maker answered, with when.
-pub(super) struct Count<'a> {
+#[derive(Clone)]
+pub(super) struct Count {
     pub left: u32,
     pub read: u64,
     expires: Option<u64>,
-    pub extra: &'a Extra,
+    /// The signs it was asked after. None from an older computer, which doesn't say.
+    knew: Option<BTreeMap<String, u64>>,
+    pub extra: Extra,
 }
-impl<'a> Count<'a> {
-    pub fn of(service: &Provider, facts: &'a Facts) -> Option<Self> {
+impl Count {
+    pub fn of(service: &Provider, facts: &Facts) -> Option<Self> {
         facts.extras.iter().find_map(|extra| {
-            let Extra::Resets { count, expiries, read, .. } = extra else {
+            let Extra::Resets { count, expiries, read, knew, .. } = extra else {
                 return None;
             };
             Some(Self {
                 left: *count,
                 // COMPAT(2027-03-24): an older computer doesn't say when it asked. Claude's count could
-                // be an hour older there than the reading it came with.
+                // be an hour older there than the reading it came with, so it's offered for less
+                // long until that computer is updated.
                 // Goes when all supported peers and kept readings name the time.
                 read: read.unwrap_or_else(|| {
                     let kept = if *service == Provider::Claude { EVERY } else { 0 };
                     facts.meter_read().unwrap_or(0).saturating_sub(kept)
                 }),
                 expires: expiries.first().copied(),
-                extra,
+                knew: read.map(|_| knew.clone()),
+                extra: extra.clone(),
             })
         })
+    }
+    pub fn usable(&self) -> bool {
+        matches!(self.extra, Extra::Resets { usable: true, .. })
     }
     /// Until when it can be offered, unless a reset is used before.
     pub fn until(&self) -> u64 {
         self.read.saturating_add(HOLDS).min(self.expires.unwrap_or(u64::MAX))
+    }
+    /// Whether nothing is known that would change it, however long ago it was read.
+    fn stands(&self, signs: Option<&Signs>, now: u64) -> bool {
+        self.expires.is_none_or(|at| at > now)
+            && signs.into_iter().flatten().filter(|(_, known)| known.matters(now)).all(
+                |(by, known)| match &self.knew {
+                    Some(knew) => knew.get(by).is_some_and(|at| *at >= known.sign.at),
+                    None => self.read >= known.learned,
+                },
+            )
+    }
+    pub fn holds(&self, signs: Option<&Signs>, now: u64) -> bool {
+        self.stands(signs, now) && now < self.until()
+    }
+    /// Puts this earlier count back into `facts`, which give it again or an even older one.
+    pub fn stay(&self, facts: &mut Facts) {
+        for extra in &mut facts.extras {
+            if let Extra::Resets { read, knew, .. } = extra {
+                if *read == Some(self.read) {
+                    // (The same, perhaps without one that expired since.)
+                    *knew = self.knew.clone().unwrap_or_default();
+                } else {
+                    *extra = self.extra.clone();
+                }
+            }
+        }
     }
     /// Whether this count, after `before`, says a reset was used rather than expired.
     pub fn fell(&self, before: &Self) -> bool {
@@ -50,23 +113,47 @@ impl<'a> Count<'a> {
     }
 }
 
+/// The signs this computer knew when it asked for a count at `asked`, and the last one of `by`.
+pub(super) fn known_at(signs: Option<&Signs>, asked: u64, by: Option<&str>) -> BTreeMap<String, u64> {
+    signs
+        .into_iter()
+        .flatten()
+        .filter(|(key, known)| known.learned <= asked || by == Some(key.as_str()))
+        .map(|(by, known)| (by.clone(), known.sign.at))
+        .collect()
+}
+/// Puts what a count was asked after beside it.
+pub(super) fn say_known(facts: &mut Facts, known: BTreeMap<String, u64>) {
+    for extra in &mut facts.extras {
+        if let Extra::Resets { knew, .. } = extra {
+            *knew = known;
+            return;
+        }
+    }
+}
+
 /// What this computer knows of reading counts again. In memory: a restart asks anew.
 #[derive(Default)]
 pub(super) struct Asked {
+    /// When a person last asked here for everything to be read.
+    pressed: u64,
     /// The oldest a row's count may be, by the last who asked for it.
     after: BTreeMap<String, u64>,
     /// When a sign-in's maker was last asked, by its provider and fingerprint.
     tried: BTreeMap<String, (String, u64)>,
 }
 
-fn counts_resets(account: &Account) -> bool {
-    account.service == Provider::Codex
-        || account.service == Provider::Claude && account.account.is_some()
+/// A maker that answers the resets apart from the limits, where only some sign-ins can be asked.
+fn apart(account: &Account) -> bool {
+    account.service == Provider::Claude && account.account.is_some()
+}
+pub(super) fn counts_resets(account: &Account) -> bool {
+    account.service == Provider::Codex || apart(account)
 }
 
 impl Service {
-    /// The newest count of `row` from any computer.
-    fn newest_count(&self, state: &Saved, book: &Book, row: &str) -> Option<u64> {
+    /// Every computer's count of `row`.
+    fn row_counts(&self, state: &Saved, book: &Book, row: &str) -> Vec<Count> {
         let here = state
             .entries
             .values()
@@ -78,38 +165,30 @@ impl Service {
             .filter(|(key, _)| book.roster.contains_key(*key))
             .flat_map(|(key, peer)| peer.accounts.iter().filter(move |a| a.row(key) == row))
             .filter_map(|account| Count::of(&account.service, &account.facts));
-        here.chain(elsewhere).map(|count| count.read).max()
+        here.chain(elsewhere).collect()
     }
 
-    /// A reset of `row` may have been used by `at`: no count from before can be offered.
-    pub fn reset_may_be_used(&self, row: &str, at: u64) {
+    /// A reset of `row` may have been used by now, or `sure`ly was: no count from before can be
+    /// offered.
+    pub(crate) fn reset_may_be_used(&self, row: &str, sure: bool) {
         {
             let mut book = self.peer_book.lock().expect("peer limits");
-            if !book.know_reset(row, at) {
-                return;
-            }
+            book.notice_reset(&self.key, row, sure, now());
             self.save_peers(&book);
         }
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    fn count_wanted(&self, book: &Book, row: &str) -> u64 {
-        let asked = self.counts.lock().expect("reset counts").after.get(row).copied();
-        asked.max(book.resets_used.get(row).copied()).unwrap_or(0)
+    /// Whether this computer learned since `at` that a reset of `row` may have been used.
+    pub(crate) fn reset_known_since(&self, row: &str, at: u64) -> bool {
+        self.peer_book
+            .lock()
+            .expect("peer limits")
+            .reset_known(row, now(), false)
+            .is_some_and(|learned| learned >= at)
     }
 
-    /// The least time to say for a count asked of `provider`'s maker from now on: it comes after
-    /// everything known here, also where that was noticed by a clock running ahead.
-    pub fn count_known(&self, provider: &str) -> u64 {
-        let state = self.state.lock().expect("limits lock");
-        let book = self.peer_book.lock().expect("peer limits");
-        state
-            .entries
-            .get(provider)
-            .map_or(0, |entry| self.count_wanted(&book, &entry.account.row(&self.key)))
-    }
-
-    /// `provider`'s maker was asked for its count.
+    /// `provider`'s maker is about to be asked for its count.
     pub fn count_tried(&self, provider: &str, at: u64) {
         let Some(sign_in) = self
             .state
@@ -129,35 +208,46 @@ impl Service {
     }
 
     /// Whether `provider`'s maker is to be asked for the resets left now that someone looks.
-    /// One computer's answer serves them all. `apart` is a maker that answers them on their own;
-    /// another's come with its limits, so none known there means it has none to tell.
-    pub fn count_due(&self, provider: &str, now: u64, apart: bool) -> bool {
-        self.due(provider, now, now.saturating_sub(EVERY), apart)
+    /// One computer's answer serves them all.
+    pub fn count_due(&self, provider: &str, now: u64) -> bool {
+        self.due(provider, now, true)
     }
 
-    /// The same, only for what was asked or a reset that was used, not for its age: this also
-    /// runs with no one looking.
-    fn count_behind(&self, provider: &str, now: u64) -> bool {
-        self.due(provider, now, 0, false)
-    }
-
-    fn due(&self, provider: &str, now: u64, no_older: u64, unknown: bool) -> bool {
+    /// With no one looking (not `watched`), only for what was asked or no longer stands, not for
+    /// its age.
+    fn due(&self, provider: &str, now: u64, watched: bool) -> bool {
         let state = self.state.lock().expect("limits lock");
         let Some(entry) = state.entries.get(provider).filter(|e| counts_resets(&e.account)) else {
             return false;
         };
+        let apart = apart(&entry.account);
+        // One that comes with the limits is asked as they are: none known here means it has none
+        // to tell, and a refused reading waits its time.
+        if !apart
+            && (Count::of(&entry.account.service, &entry.facts).is_none()
+                || entry.facts.problem.is_some() && entry.facts.next.is_some_and(|at| at > now))
+        {
+            return false;
+        }
         let book = self.peer_book.lock().expect("peer limits");
         let row = entry.account.row(&self.key);
-        let wanted = self.count_wanted(&book, &row);
-        let every = match self.newest_count(&state, &book, &row) {
-            Some(read) if read >= wanted.max(no_older) => return false,
-            Some(_) => RETRY,
-            None if unknown => EVERY,
-            None => return false,
+        let signs = book.resets_used.get(&row);
+        let counts = self.row_counts(&state, &book, &row);
+        let asked = self.counts.lock().expect("reset counts");
+        let after = asked.after.get(&row).copied().unwrap_or(0);
+        let no_older = after.max(if watched { now.saturating_sub(EVERY) } else { 0 });
+        let every = if counts.is_empty() {
+            if !apart || !watched {
+                return false;
+            }
+            EVERY
+        } else if counts.iter().any(|count| count.read >= no_older && count.stands(signs, now)) {
+            return false;
+        } else {
+            RETRY
         };
-        self.counts
-            .lock()
-            .expect("reset counts")
+        let wanted = after.max(book.reset_known(&row, now, false).unwrap_or(0));
+        asked
             .tried
             .get(provider)
             .filter(|(sign_in, _)| *sign_in == entry.account.sign_in)
@@ -168,17 +258,18 @@ impl Service {
     pub(super) fn ask_counts(&self, now: u64) {
         let state = self.state.lock().expect("limits lock");
         let mut counts = self.counts.lock().expect("reset counts");
+        counts.pressed = now;
         for entry in state.entries.values().filter(|e| counts_resets(&e.account)) {
             counts.after.insert(entry.account.row(&self.key), now);
         }
     }
 
-    /// The counts another computer asked for, each no older than the time beside it.
-    pub(super) fn take_count_asks(&self, asks: &BTreeMap<String, u64>) {
+    /// The counts someone wants, each at most this many milliseconds old.
+    pub(super) fn take_count_asks(&self, asks: &BTreeMap<String, u64>, now: u64) {
         let mut counts = self.counts.lock().expect("reset counts");
-        for (row, after) in asks {
+        for (row, within) in asks {
             let known = counts.after.entry(row.clone()).or_default();
-            *known = (*known).max(*after);
+            *known = (*known).max(now.saturating_sub(*within));
         }
         // (Asks for rows no one has here never pile up.)
         while counts.after.len() > 200 {
@@ -186,19 +277,21 @@ impl Service {
         }
     }
 
-    /// Reads again what this computer can read and now knows to be behind.
-    pub(super) fn read_counts_behind(&self, now: u64) {
+    /// Reads again what this computer can read and now knows to be behind, except the rows whose
+    /// limits are being read anyway.
+    pub(super) fn read_counts_behind(&self, now: u64, except: &[String]) {
         let here = {
             let state = self.state.lock().expect("limits lock");
             state
                 .entries
                 .iter()
                 .filter(|(_, entry)| Count::of(&entry.account.service, &entry.facts).is_some())
+                .filter(|(_, entry)| !except.contains(&entry.account.row(&self.key)))
                 .map(|(provider, _)| provider.clone())
                 .collect::<Vec<_>>()
         };
         for provider in here {
-            if self.count_behind(&provider, now) {
+            if self.due(&provider, now, false) {
                 let _ = self.count_reads.send(provider);
             }
         }
@@ -222,7 +315,8 @@ impl Service {
                     Err(RecvError::Closed) => return,
                 };
                 let guard = service.refreshing.clone().lock_owned().await;
-                if service.count_behind(&provider, now()) {
+                let at = now();
+                if service.due(&provider, at, false) {
                     read(Some(provider), false).await;
                 }
                 drop(guard);
@@ -231,8 +325,9 @@ impl Service {
         });
     }
 
-    /// The counts to ask of other computers: those this one can't read itself, once they're
-    /// behind or old, or on a person's refresh (`press`). Each of one computer that can.
+    /// The counts to ask of other computers, with how old each may be at most: those this one
+    /// can't read itself, once they no longer stand or are old, or on a person's refresh (`press`).
+    /// Each of one computer that can.
     pub fn peer_count_asks(&self, now: u64, press: bool) -> BTreeMap<String, BTreeMap<String, u64>> {
         let state = self.state.lock().expect("limits lock");
         let book = self.peer_book.lock().expect("peer limits");
@@ -256,18 +351,18 @@ impl Service {
                 }
             }
         }
+        let pressed = self.counts.lock().expect("reset counts").pressed;
+        let within = if press { now.saturating_sub(pressed).min(EVERY) } else { EVERY };
         let mut asks = BTreeMap::<String, BTreeMap<String, u64>>::new();
         for (row, (_, key)) in holders {
-            if own.contains(&row) {
-                continue;
-            }
-            let after = if press {
-                now
-            } else {
-                self.count_wanted(&book, &row).max(now.saturating_sub(EVERY))
+            let signs = book.resets_used.get(&row);
+            let fine = |count: &Count| {
+                count.read >= now.saturating_sub(EVERY) && count.stands(signs, now)
             };
-            if self.newest_count(&state, &book, &row).is_none_or(|read| read < after) {
-                asks.entry(key.to_owned()).or_default().insert(row, after);
+            if !own.contains(&row)
+                && (press || !self.row_counts(&state, &book, &row).iter().any(fine))
+            {
+                asks.entry(key.to_owned()).or_default().insert(row, within);
             }
         }
         asks
@@ -285,8 +380,8 @@ impl Service {
         }
         let mut changes = self.changes.subscribe();
         let at = now();
-        self.take_count_asks(&BTreeMap::from([(row.to_owned(), at.saturating_sub(EVERY))]));
-        self.read_counts_behind(at);
+        self.take_count_asks(&BTreeMap::from([(row.to_owned(), EVERY)]), at);
+        self.read_counts_behind(at, &[]);
         let _ = self.remote_refresh.send(false);
         tokio::time::timeout(std::time::Duration::from_secs(8), async {
             while old(self) {
@@ -302,15 +397,46 @@ impl Service {
 }
 
 impl Book {
-    /// Keeps that a reset of `row` may have been used by `at`. Whether that's news.
-    pub(crate) fn know_reset(&mut self, row: &str, at: u64) -> bool {
-        if self.resets_used.get(row).is_some_and(|known| *known >= at) {
-            return false;
+    /// This computer (`me`) noticed that a reset of `row` may have been used, or `sure`ly was.
+    pub(super) fn notice_reset(&mut self, me: &str, row: &str, sure: bool, now: u64) {
+        let last = self.resets_used.get(row).and_then(|signs| signs.get(me));
+        // (Later than its last one, also where the clock was set back.)
+        let at = last.map_or(now, |last| now.max(last.sign.at.saturating_add(1)));
+        self.keep_sign(me, row, Known { sign: Sign { at, sure }, learned: now });
+    }
+    /// The computer `key` noticed one. It says so in each of its mails.
+    pub(crate) fn hear_reset(&mut self, key: &str, row: &str, sign: Sign, now: u64) {
+        let last = self.resets_used.get(row).and_then(|signs| signs.get(key));
+        if last.is_none_or(|last| last.sign.at != sign.at) {
+            self.keep_sign(key, row, Known { sign, learned: now });
         }
-        // (A count from before has aged out by itself by then.)
-        self.resets_used.retain(|_, used| used.saturating_add(HOLDS) > at);
-        self.resets_used.insert(row.to_owned(), at);
-        true
+    }
+    fn keep_sign(&mut self, by: &str, row: &str, known: Known) {
+        // Kept for longer than it matters: its computer may still tell it for a while.
+        self.resets_used.retain(|_, signs| {
+            signs.retain(|_, old| old.learned.saturating_add(2 * HOLDS) > known.learned);
+            !signs.is_empty()
+        });
+        self.resets_used.entry(row.to_owned()).or_default().insert(by.to_owned(), known);
+    }
+    /// When this computer last learned that a reset of `row` may have been used, or only of those
+    /// that `sure`ly were.
+    pub(crate) fn reset_known(&self, row: &str, now: u64, sure: bool) -> Option<u64> {
+        self.resets_used
+            .get(row)?
+            .values()
+            .filter(|known| known.matters(now) && (known.sign.sure || !sure))
+            .map(|known| known.learned)
+            .max()
+    }
+    /// The signs this computer (`me`) noticed itself, to tell the others.
+    pub(super) fn own_signs(&self, me: &str, now: u64) -> BTreeMap<String, Sign> {
+        self.resets_used
+            .iter()
+            .filter_map(|(row, signs)| Some((row, signs.get(me)?)))
+            .filter(|(_, known)| known.matters(now))
+            .map(|(row, known)| (row.clone(), known.sign))
+            .collect()
     }
 }
 

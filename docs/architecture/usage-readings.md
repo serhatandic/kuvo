@@ -79,16 +79,23 @@ reading comes from see [agent accounts](agent-accounts.md).
   (`read`), and the computer that can make it is often not the one that read the limits beside it:
   on a Mac, Claude's sign-in is in the Keychain, so only a Linux or Windows computer counts its
   resets. The row shows the newest count of any computer, never one picked by who read the limits.
-  A window that starts over before its time, a count that went down without an expiry, and a use in
-  Kuvo each mean a reset may be used by then: `resets_used` keeps that time per account, travels
-  with the readings, and no count from before it is offered (`old` on the row's extra; the card has
-  no reset row and `usable` is false). It's then counted again at once by the computer whose count
-  was the newest, asked with `countAfter` in the peer mail. A press asks the same. Otherwise a count
-  is asked at most hourly, only while someone looks, by one computer for all, and isn't offered
-  once it's two hours old. Fresh limits of another computer never put off a count that's due. Claude
-  answers resets apart from the limits (`Agent::read_plan_resets`); Codex and ChatGPT give both in
-  one answer, which is also what backs a window starting over early. A provider that gets resets
-  gives its count's `read` time and has the rest.
+  - **Signs:** a window that starts over before its time, a count that went down without an expiry,
+    and a use in Kuvo each are a sign that a reset may be used (`resets_used`, by account and by the
+    computer that noticed). A computer mails only the signs it noticed itself, by its own clock,
+    never what it heard: converted times passed on would echo between clocks that differ. A count
+    names the signs its computer knew when it asked (`knew`), and is offered only when it knew all
+    of them. Otherwise it's `old` on the row's extra, `usable` is false and the card has no reset
+    row. Only a certain sign (`sure`: the count went down, or Kuvo used one) also lets a window that
+    started over early be believed without a second reading.
+  - **Reading it again:** the computer that can does so at once when a sign says so, when the first
+    reset expired, and on a press. Other computers ask the one whose count is the newest, with how
+    old the count may be (`countWithin`, a length, not a time). Otherwise it's asked at most hourly,
+    only while someone looks, by one computer for all, and isn't offered once it's two hours old. A
+    failed ask waits five minutes, or as long as the maker says. Fresh limits of another computer
+    never put off a count that's due.
+  - **Per provider:** Claude answers resets apart from the limits (`Agent::read_plan_resets`), Codex
+    and ChatGPT give both in one answer. A provider that gets resets gives its count's `read` (when
+    it was asked, not answered) and goes in `counts_resets`; the rest follows.
 - **Views:** account rows, card words, Ledger meters and menu rings are all assembled in the
   resident from the same accepted reading, freshness and error state; the app draws, it never
   reads or merges usage. Old fields stay for mixed versions.
