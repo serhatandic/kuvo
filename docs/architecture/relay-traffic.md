@@ -32,6 +32,16 @@ computer (one more, only while it asks that computer something).
 
 An open connection takes 9 KB of the relay's memory and 54 KB of nginx's.
 
+At a few hundred messages a second each costs about twice the first rows, as fewer are handled at
+once. A whole load of 4,000 idle computers, as percent of one core:
+
+| | Relay | nginx |
+|---|---:|---:|
+| All alone on their account | 6.1 | 5.9 |
+| All in pairs | 16.5 | 10.8 |
+
+The live relay may use one core and takes 24,000 connections: all in pairs would nearly fill it.
+
 ### Said by each computer in ten minutes, with nobody at work
 
 The main has 2,000 sessions, 270 worktrees and 1,500 Work Queue items, the other 400 sessions. A
