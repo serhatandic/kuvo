@@ -1699,6 +1699,10 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     assert!(picker.iter().any(|row| row.keys == Keys::Pair("↑".into(), "↓".into())
         && row.matches(&query("model_picker::Previous")) && row.matches(&query("model_picker::Next"))), "{picker:?}");
     assert!(picker.iter().all(|row| row.place.is_none()), "{picker:?}");
+    // What's pinned: one row for its nine keys, and those that move one only on a face.
+    let places = &groups[1].rows;
+    assert!(places.iter().any(|row| row.matches(&query("area::OpenPin")) && row.keys == Keys::Range("⌘1".into(), "⌘9".into())), "{places:?}");
+    assert!(places.iter().any(|row| row.matches(&query("pins::MoveEarlier")) && row.keys == Keys::One("⌥←".into()) && row.place.is_some()), "{places:?}");
     let writing = &groups[2].rows;
     assert!(writing.iter().any(|row| row.matches(&query("composer::ListPick"))
         && row.keys == Keys::Or(vec!["⇥".into(), "↩".into()]) && row.place.is_some()), "{writing:?}");

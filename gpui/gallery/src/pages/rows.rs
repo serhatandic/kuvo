@@ -15,6 +15,7 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
         "Sidebar rows wash under the pointer and fill when selected; badges, times and status sit at the end. Card lists divide rows with hairlines.",
         vec![
             section("A sidebar, and a card of accounts", body(cx), cx),
+            section("Pinned bots and group chats: three across, each with its mark, and where a dragged one goes", pinned(cx), cx),
             section("Headed cards, dividers and callouts", cards(cx), cx),
             section("Rows to read, on the page itself: hairlines and no card; one that’s open has what it opened under it", ruled(cx), cx),
             section("Settings on the page itself: a quiet label, and its value beside it", values(), cx),
@@ -262,6 +263,43 @@ fn sidebar(cx: &App) -> impl IntoElement {
         // A side panel's group, with how many are in it.
         .child(SectionHeader::new("done", "Done").count("2"))
         .child(NavRow::new("r-done", "Read the error codes").icon(IconName::Bot).trailing(time("3d", cx)))
+}
+
+/// Faces pinned on top of the sidebar, a row under them, and the same in the narrow sidebar.
+fn pinned(cx: &mut Context<Gallery>) -> gpui::Div {
+    use kuvo_ui::row::{NARROW_FACE, PINNED_FACE, PinnedFace, bot_lines, bot_row, narrow_face, pin_place, pinned_faces};
+    let c = cx.theme().colors.clone();
+    let face = |size| kuvo_ui::AvatarFrame::blank(size).into_any_element();
+    let focus: Vec<_> = (0..7).map(|_| cx.focus_handle()).collect();
+    let cell = |at: usize, name: &str, mark: Option<gpui::Hsla>, beside: Option<&str>, selected: bool, quiet: bool| PinnedFace {
+        selector: format!("pinned-{name}-{selected}"),
+        face: face(PINNED_FACE),
+        mark: mark.map(|color| status_dot(color).into_any_element()),
+        name: name.into(),
+        beside: beside.map(str::to_owned),
+        selected,
+        quiet,
+        said: name.into(),
+    }.draw(&focus[at], cx);
+    let line = div().truncate().text_role(kuvo_ui::TextRole::RowDetail).text_color(c.text_muted).child("The nightly build passed.").into_any_element();
+    div()
+        .flex()
+        .gap(space::S6)
+        .child(
+            div().w(px(280.)).flex_none().p(space::S2).rounded(radius::CARD).bg(c.sidebar).border_1().border_color(c.border)
+                .child(pinned_faces()
+                    .child(cell(0, "Chief", Some(c.success), None, false, false))
+                    .child(cell(1, "Mira", Some(c.warning), Some("Studio"), true, false))
+                    .child(cell(2, "Mira", None, Some("lab"), false, true))
+                    .child(cell(3, "Release notes and changelog", Some(c.accent), None, false, false))
+                    .child(pin_place("Drop to pin", cx)))
+                .child(bot_row("gallery-bot-row".into(), face(px(40.)), bot_lines("Wren".into(), Some(("gallery-bot-computer".into(), "lab")), line, None, false, cx), false, &focus[4], "Wren, lab".into(), cx)),
+        )
+        .child(
+            div().w(px(64.)).flex_none().py(space::S2).flex().flex_col().items_center().gap(space::S0_5).rounded(radius::CARD).bg(c.sidebar).border_1().border_color(c.border)
+                .child(narrow_face("gallery-narrow-1".into(), face(NARROW_FACE), Some(status_dot(c.success).into_any_element()), false, &focus[5], "Chief".into(), cx))
+                .child(narrow_face("gallery-narrow-2".into(), face(NARROW_FACE), None, true, &focus[6], "Mira".into(), cx)),
+        )
 }
 
 fn accounts(cx: &App) -> impl IntoElement {

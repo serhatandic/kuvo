@@ -628,7 +628,8 @@ fn release_follows_new_bot_destination(cx: &mut TestAppContext) {
     server.fleet_phase(3);
     let (_, cx) = open(cx, server);
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
+    click(cx, "menu-item-New Bot");
     assert!(shown(cx, "fleet-chip-check"));
     click(cx, "new-runs-on-menu");
     click(cx, "menu-item-devbox");

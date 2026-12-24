@@ -8,7 +8,7 @@ A bot is an agent with a name, a look and one job, like keeping a build green or
 
 ## Make a bot
 
-Click **+** beside **Bots** in the sidebar to open **New Bot**. In the field at the top, say what the bot should do, when to work and what to report, then click **Ask Chief**. Chief puts the bot on a card in its chat: read it, change what you like and click **Create**. It starts on its job right away. When Chief can't, the line under the field says why, and a session does it instead. You can also ask Chief, or any other agent, in a chat.
+Click **+** at the top of the sidebar, then **New Bot**. In the field at the top, say what the bot should do, when to work and what to report, then click **Ask Chief**. Chief puts the bot on a card in its chat: read it, change what you like and click **Create**. It starts on its job right away. When Chief can't, the line under the field says why, and a session does it instead. You can also ask Chief, or any other agent, in a chat.
 
 To fill it in yourself, enter a **Name** and describe the job under **What should it help with?**
 
@@ -23,6 +23,14 @@ When you ask an agent for something a bot could do by itself, a line under its a
 ## Change or delete a bot
 
 Ask Chief, or any other agent, for another name, job, personality or model, or to pause a bot. It's done at once, and a line in the chat says each change, with its own **Undo**. Deleting a bot always asks you first, on a card. You can change or delete a bot yourself on its page too. To pause one, ask an agent.
+
+## Pin a bot or a group chat
+
+Pinned bots and group chats stay on top of the sidebar as big faces, on all your computers. To pin one, right-click it and choose **Pin**, or drag it onto the faces. You can pin nine. To take a pin away, right-click the face and choose **Unpin**, or drag it down into the list.
+
+Drag a face to change its place. With the keyboard on a face, `⌥←` and `⌥→` move it (`Alt+←` and `Alt+→` on Windows and Linux). `⌘1` to `⌘9` open the pinned ones in order (`Alt+1` to `Alt+9` on Windows and Linux).
+
+The other bots and group chats are listed under the faces. Their order stays the same while they work.
 
 ## A bot's page
 
@@ -53,7 +61,7 @@ To give a bot a new task, select its name in **Bots** and send a message in its 
 
 A group chat brings a few bots together to talk something through. Sessions can take part too.
 
-1. In the sidebar, click **+** beside **Group Chats**.
+1. Click **+** at the top of the sidebar, then **New Group Chat**.
 2. Under **Leader**, choose the bot that leads. To choose who else takes part, click **Add Members**. The leader can also invite bots and sessions, or start new sessions, as needed.
 3. Click **Create Group Chat**, then write in the chat. Your first message starts the discussion.
 

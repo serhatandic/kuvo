@@ -20,9 +20,9 @@ use kuvo_ui::bot::State;
 use kuvo_box::work_queue::QueueSaid;
 use kuvo_box::bots::{BotsSaid, Elsewhere, Held, Refused};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, CouldntLoad, Empty, Icon, LoadingLabel, IconSize, StyledType, TextRole,
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Empty, Icon, LoadingLabel, StyledType, TextRole,
     row::{NavRow, SectionHeader, bot_lines, bot_row},
-    menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, Tooltip},
+    menu::{ContextMenuArea, Menu, MenuEntry, MenuItem, PopoverMenu, Tooltip},
     theme::{APCA_FAINT, APCA_MARK, APCA_MUTED, ensure_minimum_contrast, radius, space},
 };
 
@@ -38,6 +38,9 @@ use crate::queue::{Act as QueueAct, QueueEvent, QueueView};
 use crate::settings::{Opened, Pick, SettingsView};
 use crate::time;
 use kuvo_box::follow::Followed;
+
+mod bot_list;
+pub mod pins;
 
 
 /// How an area's list stands.
@@ -91,9 +94,24 @@ pub struct Bots {
     pub groups_failed: Option<String>,
     /// The setup's main bot, Chief, where the box names one.
     pub primary: Option<kuvo_box::bots::Primary>,
+    /// What's pinned on top; none: it couldn't be read, or an older box keeps none.
+    pub pins: Option<kuvo_box::bots::Pins>,
+    /// The bots by id, in the order to list them in.
+    pub order: Vec<String>,
 }
 
 impl Bots {
+    fn of(said: BotsSaid, groups: Vec<Group>, groups_failed: Option<String>) -> Bots {
+        let BotsSaid { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, pins, order } = said;
+        Bots { pending_computers, bots, elsewhere, held, refused, held_unsaid, groups, groups_failed, primary, pins, order }
+    }
+
+    /// The bots' part of it, as the box says it.
+    fn said(&self) -> BotsSaid {
+        let Bots { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, pins, order, .. } = self.clone();
+        BotsSaid { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, pins, order }
+    }
+
     /// Whether `id` is Chief's, the setup's main bot, as the box names it.
     pub fn is_chief(&self, id: &str) -> bool {
         self.primary.as_ref().is_some_and(|primary| primary.bot == id)
@@ -128,6 +146,8 @@ pub enum Go {
     BotItem(String),
     PairAgain,
     SearchBotsAndSessions,
+    /// The settings of a bot or a group chat of the list, by its row's key.
+    BotSettings(String),
     /// A bot's own conversation, with `draft` in its composer where the box gave one.
     BotChat { bot: String, session: String, draft: Option<String> },
     /// A file on a bot's computer, in the side panel of its own conversation.
@@ -243,6 +263,7 @@ pub struct AreaView {
     /// Where its list is scrolled (full, and the compact strip of faces): kept while the area is hidden.
     list_scroll: gpui::ScrollHandle,
     strip_scroll: gpui::ScrollHandle,
+    pins: pins::PinChanges,
 }
 
 struct FollowedDuringRead {
@@ -410,7 +431,7 @@ impl AreaView {
                 group_chats::Event::Item(id) => cx.emit(Go::BotItem(id.clone())),
             }));
         }
-        AreaView { group_chats, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
+        AreaView { group_chats, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new(), pins: Default::default() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -440,13 +461,6 @@ impl AreaView {
             groups.update(cx, |groups, cx| groups.set_moves(moves.clone(), cx));
         }
         self.moves = Some(moves);
-    }
-
-    fn move_menu(&self, key: &str, row: impl IntoElement, target: MoveTarget, source: Option<RemoteSource>) -> AnyElement {
-        let Some(moves) = self.moves.clone() else { return row.into_any_element() };
-        ContextMenuArea::new(SharedString::from(format!("move-menu-{key}")), row, move |window, cx| {
-            crate::moves::MovesView::menu_from(&moves, target.clone(), source.clone(), window, cx)
-        }).into_any_element()
     }
 
     /// The group chats' main view, in the Bots area.
@@ -482,7 +496,7 @@ impl AreaView {
                 let before = ready(&self.bots);
                 let groups = before.map(|bots| bots.groups.clone()).unwrap_or_default();
                 let groups_failed = before.and_then(|bots| bots.groups_failed.clone());
-                let bots = Bots { pending_computers: said.pending_computers, bots: said.bots, elsewhere: said.elsewhere, held: said.held, refused: said.refused, held_unsaid: said.held_unsaid, groups, groups_failed, primary: said.primary };
+                let bots = Bots::of(said, groups, groups_failed);
                 if self.has_fresh_bots() && matches!(&self.bots, Reading::Ready(before) if before == &bots) {
                     return;
                 }
@@ -856,16 +870,10 @@ impl AreaView {
                 if let Some(FollowedDuringRead { said, .. }) = followed {
                     self.reachability = Reachability::Reached;
                     let before = ready(&self.bots);
-                    let kept = before.map(|bots| BotsSaid { pending_computers: bots.pending_computers.clone(), bots: Vec::new(), elsewhere: bots.elsewhere.clone(), held: bots.held.clone(), refused: bots.refused.clone(), held_unsaid: false, primary: bots.primary.clone() });
-                    let said = said.keeping(kept.as_ref());
-                    self.bots = Reading::Ready(Bots {
-                        pending_computers: said.pending_computers,
-                        bots: said.bots, elsewhere: said.elsewhere, held: said.held, refused: said.refused,
-                        held_unsaid: said.held_unsaid,
-                        primary: said.primary,
-                        groups: before.map(|bots| bots.groups.clone()).unwrap_or_default(),
-                        groups_failed: before.and_then(|bots| bots.groups_failed.clone()),
-                    });
+                    let kept = before.map(|bots| BotsSaid { held_unsaid: false, ..bots.said() });
+                    let groups = before.map(|bots| bots.groups.clone()).unwrap_or_default();
+                    let groups_failed = before.and_then(|bots| bots.groups_failed.clone());
+                    self.bots = Reading::Ready(Bots::of(said.keeping(kept.as_ref()), groups, groups_failed));
                 }
                 let rehomed = match (self.selected.as_deref().and_then(|key| key.split_once(':')), &self.bots) {
                     (Some((kind, id)), Reading::Ready(bots)) => {
@@ -878,13 +886,14 @@ impl AreaView {
                     }
                     _ => None,
                 };
+                self.pins_heard();
                 self.refresh_sandbox_bots(cx);
                 self.tell_faces(cx);
                 // The same reading, handed to the page.
                 let said = match &self.bots {
                     Reading::NotYet => Reading::NotYet,
                     Reading::Failed(why) => Reading::Failed(why.clone()),
-                    Reading::Ready(bots) => Reading::Ready(BotsSaid { pending_computers: bots.pending_computers.clone(), bots: bots.bots.clone(), elsewhere: bots.elsewhere.clone(), held: bots.held.clone(), refused: bots.refused.clone(), held_unsaid: bots.held_unsaid, primary: bots.primary.clone() }),
+                    Reading::Ready(bots) => Reading::Ready(bots.said()),
                 };
                 if let Some(page) = &self.page {
                     page.update(cx, |page, cx| page.set_said(said, cx));
@@ -1000,16 +1009,10 @@ impl AreaView {
     }
 
     /// After the bot or group chat `key` names was deleted: the one below it in the sidebar's list
-    /// (bots, or group chats), or the one above where it was the last; with none left, nothing
+    /// as it's drawn, or the one above where it was the last; with none left, nothing
     /// picked, and the page's empty state.
     fn pick_after_delete(&mut self, key: &str, cx: &mut Context<Self>) {
-        let keys: Vec<String> = match &self.bots {
-            Reading::Ready(bots) if key.starts_with("group:") => bots.groups.iter().map(|group| format!("group:{}", group.id)).collect(),
-            Reading::Ready(bots) => bots.bots.iter().map(|bot| format!("bot:{}", bot.id))
-                .chain(bots.elsewhere.iter().map(|listed| format!("elsewhere:{}", There::of(listed).id)))
-                .collect(),
-            _ => Vec::new(),
-        };
+        let keys = self.listed_keys(cx);
         // (Already gone from the list, read again before the delete's answer: its first.)
         let next = match keys.iter().position(|each| each == key) {
             Some(at) => keys.get(at + 1).or_else(|| at.checked_sub(1).and_then(|above| keys.get(above))),
@@ -1108,7 +1111,7 @@ fn read(area: Area, client: &BoxClient) -> Read {
                 Ok(groups) => (groups, None),
                 Err(error) => (Vec::new(), Some(kuvo_box::accounts::said(&error))),
             };
-            Bots { pending_computers: said.pending_computers, bots: said.bots, elsewhere: said.elsewhere, held: said.held, refused: said.refused, held_unsaid: said.held_unsaid, groups, groups_failed, primary: said.primary }
+            Bots::of(said, groups, groups_failed)
         })),
         Area::Queue => Read::Queue(Box::new(client.work_queue_view())),
         _ => Read::Nothing,
@@ -1147,8 +1150,8 @@ impl Render for AreaView {
         }
         let compact = self.sidebar_mode != SidebarMode::Full;
         let rows = match self.area {
-            Area::Bots if compact => self.bot_avatars(cx),
-            Area::Bots => self.bots_rows(cx),
+            Area::Bots if compact => self.narrow_rows(cx),
+            Area::Bots => self.list_rows(cx),
             Area::Queue => self.queue_rows(cx),
             Area::Settings | Area::Insights | Area::Library | Area::Marketplace => Vec::new(),
             Area::Sessions => Vec::new(),
@@ -1169,13 +1172,8 @@ impl Render for AreaView {
                     .when(compact, |d| d.flex().flex_col().items_center().gap(space::S1))
                     .children(rows),
             )
+            .children(self.pins_toast())
     }
-}
-
-#[derive(Clone, Copy)]
-enum ChatRow<'a> {
-    Led(&'a kuvo_box::group_chats::GroupChatSummary),
-    Existing(&'a Group),
 }
 
 impl AreaView {
@@ -1194,419 +1192,11 @@ impl AreaView {
         self.selected.as_deref() == Some(key)
     }
 
-    fn bot_avatars(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
-        let search = Button::icon_only("bot-avatar-search", kuvo_ui::IconName::Search, "Search bots and sessions")
-            .icon_size(IconSize::Large)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Go::SearchBotsAndSessions)));
-        let mut rows = vec![search.into_any_element()];
-        let Some(bots) = ready(&self.bots) else { return rows };
-        for bot in bots.chief_first() {
-            let mark = SidebarMark::of(bot, self.has_fresh_bots());
-            let tooltip = if let Some(reply) = bot.last_reply.as_deref().filter(|_| self.has_fresh_bots()) {
-                format!("{} · {reply}", bot.name)
-            } else {
-                mark.as_ref().map_or_else(|| bot.name.clone(), |mark| mark.tooltip(&bot.name))
-            };
-            let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
-            let face = bot_face(&bot.id, &bot.look, COMPACT_FACE);
-            rows.push(self.avatar_row(format!("bot:{}", bot.id), &bot.id, tooltip, face, gutter, None, cx));
-        }
-        for listed in bots.elsewhere_chief_first() {
-            let there = There::of(listed);
-            let state = self.elsewhere_state(listed);
-            let face = there.look.as_ref().map_or_else(
-                || crate::bot_face::still_avatar(&there.id, &unknown_bot_look(), state, COMPACT_FACE),
-                |look| bot_face(&there.id, look, COMPACT_FACE),
-            );
-            let status = self.sandbox_bots.get(&listed.id);
-            let mark = SidebarMark::elsewhere(listed).filter(|_| status.is_none());
-            let tooltip = if let Some(status) = status {
-                format!("{} · {}", there.name, status.words)
-            } else if let Some(reply) = listed.last_reply.as_deref().filter(|_| self.has_fresh_bots()) {
-                format!("{} · {} · {reply}", there.name, there.computer)
-            } else if there.waiting && state == State::Offline {
-                format!("{} · Waiting for {}", there.name, there.computer)
-            } else if there.refused && state == State::Offline {
-                format!("{} · Change declined on {}", there.name, there.computer)
-            } else {
-                mark.as_ref().map_or_else(|| there.name.clone(), |mark| mark.tooltip(&there.name))
-            };
-            let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
-            rows.push(self.avatar_row(format!("elsewhere:{}", there.id), &there.id, tooltip, face, gutter, RemoteSource::of(listed), cx));
-        }
-        rows.extend(self.group_chat_rows(bots, true, cx));
-        rows
-    }
-
-    fn avatar_row(
-        &self,
-        key: String,
-        bot: &str,
-        tooltip: String,
-        face: AnyElement,
-        gutter: Option<AnyElement>,
-        source: Option<RemoteSource>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let focus = crate::bot_face::focus_of(&key, cx);
-        let c = &cx.theme().colors;
-        let selected = match &self.sidebar_mode {
-            SidebarMode::SessionAvatars(owner) => owner.as_deref() == Some(bot),
-            _ => self.is_selected(&key),
-        };
-        let fill = if selected { c.selected } else { c.hover };
-        let ring = c.focus_ring;
-        let selector = format!("bot-avatar-{key}");
-        let face_selector = format!("bot-avatar-face-{key}");
-        let selected_selector = format!("{selector}-selected");
-        let target = MoveTarget::new(MoveKind::Bot, bot);
-        let tooltip = self.moves.as_ref()
-            .and_then(|moves| moves.read(cx).row_status_words(&target))
-            .map_or(tooltip.clone(), |words| format!("{tooltip} · {words}"));
-        let row = div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .flex()
-            .flex_none()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(3.))
-            .w(px(48.))
-            .h(px(54.))
-            .rounded(radius::CARD)
-            .when(selected, |d| d.bg(fill))
-            .hover(move |d| d.bg(fill))
-            .focus_visible(move |d| d.shadow(kuvo_ui::button::focus_ring(ring)))
-            .cursor_pointer()
-            .track_focus(&focus)
-            .tab_index(0)
-            .tooltip(move |_, cx| Tooltip::new(tooltip.clone()).build(cx))
-            .on_click(self.row_click(key.clone(), cx))
-            .child(
-                div()
-                    .flex_none()
-                    .when(selected, |d| d.debug_selector(move || selected_selector))
-                    .child(div().flex_none().debug_selector(move || face_selector).child(face)),
-            )
-            .child(
-                div()
-                    .h(px(10.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .children(gutter),
-            );
-        let row = crate::bot_face::wakes(row, bot, Some(focus));
-        if source.is_some() || key.starts_with("bot:") {
-            self.move_menu(&key, row, target, source)
-        } else {
-            row.into_any_element()
-        }
-    }
-
     fn failed_list(&self, id: &'static str, title: &'static str, why: &str, cx: &Context<Self>) -> AnyElement {
         CouldntLoad::new(id, title).then(why.to_owned()).dense()
             .on_retry(cx.listener(|this, _, _, cx| this.read_list(cx)))
             .retrying(self.reading.is_some())
             .into_any_element()
-    }
-
-    fn group_chat_rows(&self, bots: &Bots, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        use kuvo_ui::IconName as I;
-        let mut rows = vec![];
-        let mut header = SectionHeader::new("groups", "Group Chats");
-        let enabled = self.client.advertises(kuvo_box::group_chats::FEATURE);
-        if enabled {
-            let mut create = Button::icon_only("new-group-chat", I::Plus, "Create Group Chat")
-                .tooltip("Create Group Chat").ghost()
-                .selected(self.is_selected(group_chats::NEW))
-                .disabled(!self.has_fresh_bots() || self.client.gate().is_held())
-                .on_click(self.row_click(group_chats::NEW.into(), cx));
-            if !compact {
-                create = create.size(ButtonSize::Small).icon_size(IconSize::Medium);
-            }
-            let action = div().debug_selector(|| "new-group-chat".into()).child(create);
-            if compact {
-                rows.push(action.into_any_element());
-            } else {
-                header = header.action(action);
-            }
-        }
-        let chats = self.group_chats.as_ref().filter(|_| enabled).map(|view| view.read(cx));
-        // (How another computer stands is said on its bots' rows and in Settings, not here.)
-        if !compact && let Some(group_chats) = chats {
-            if let Some(why) = &group_chats.problem {
-                rows.push(self.failed_list("group-chats-error", "Couldn’t refresh group chats.", why, cx));
-            } else if group_chats.list.is_none() {
-                rows.push(loading("group-chats-loading", "Loading group chats…"));
-            }
-        }
-        if !compact && bots.groups.is_empty() && let Some(why) = &bots.groups_failed {
-            rows.push(self.failed_list("groups-failed", "Group chats couldn’t be read.", why, cx));
-        }
-        // (Its own copy: drawing a row takes the app, to give it the keyboard's focus.)
-        let led = chats.and_then(|chats| chats.list.as_ref()).map(|list| list.group_chats.clone()).unwrap_or_default();
-        for chat in led.iter().map(ChatRow::Led).chain(bots.groups.iter().map(ChatRow::Existing)) {
-            rows.push(self.group_chat_row(chat, bots, compact, cx));
-        }
-        // With none, its heading stays for its + as Projects' and Chats' do; without a +, it goes
-        // as On Other Computers' does.
-        if !compact && (enabled || !rows.is_empty()) {
-            rows.insert(0, div().debug_selector(|| "header-groups".into()).child(header).into_any_element());
-        }
-        rows
-    }
-
-    /// A group chat, in the bots' row: its members' faces, its name with when it last spoke, what
-    /// was said last, and the same marks in the same place.
-    fn group_chat_row(&self, chat: ChatRow<'_>, bots: &Bots, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        use crate::groups::avatars;
-        let fresh = self.has_fresh_bots();
-        let (id, key, name, when, said, mark, target) = match chat {
-            ChatRow::Led(chat) => (
-                &chat.group_chat.id, group_chats::key(&chat.group_chat), &chat.name,
-                chat.time_words.clone(), chat.activity.clone(), chat.mark(), None,
-            ),
-            ChatRow::Existing(group) => (
-                &group.id, format!("group:{}", group.id), &group.name,
-                group.last.as_ref().and_then(|last| last.time_short.clone()).unwrap_or_default(),
-                // (Nothing said yet: what it's for.)
-                group.last.as_ref().and_then(|last| last.line.clone()).or_else(|| group.purpose.clone()).unwrap_or_default(),
-                group.mark(), Some(MoveTarget::new(MoveKind::Group, &group.id)),
-            ),
-        };
-        let selected = self.is_selected(&key) || (target.is_some() && self.is_selected(&format!("edit-group:{id}")));
-        let selector = format!("group-{id}");
-        let mark = SidebarMark::chat(mark, fresh);
-        let c = cx.theme().colors.clone();
-        let places = match chat {
-            ChatRow::Led(chat) => avatars::participants(chat, bots),
-            ChatRow::Existing(group) => avatars::places(&group.members, bots),
-        };
-        let row_bg = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
-        // (The compact strip has no names: a hover says the chat's, and what its mark means.)
-        let tooltip = match &mark {
-            Some(mark) => mark.tooltip(name),
-            None if compact && !said.is_empty() => format!("{name} · {said}"),
-            None => name.clone(),
-        };
-        if compact {
-            let face = avatars::pair(id, places, COMPACT_FACE, row_bg, cx);
-            let gutter = mark.as_ref().map(|mark| {
-                let on = format!("{selector}-{}", mark.slug());
-                div().debug_selector(move || on).child(mark.gutter(&c, cx)).into_any_element()
-            });
-            let row = self.avatar_row(key, id, tooltip, face, gutter, None, cx);
-            return div().debug_selector(move || selector).child(row).into_any_element();
-        }
-        let face = avatars::pair(id, places, px(BOT_FACE), row_bg, cx);
-        let avatar = div().id(SharedString::from(format!("{selector}-avatar"))).flex_none()
-            .tooltip(move |_, cx| Tooltip::new(tooltip.clone()).build(cx)).child(face).into_any_element();
-        let trailing = mark.as_ref().map(|mark| {
-            let on = format!("{selector}-{}", mark.slug());
-            div().debug_selector(move || on).child(mark.trailing(id, &c, selected.then_some(row_bg), cx)).into_any_element()
-        });
-        let moving = target.as_ref().and_then(|target| self.moves.as_ref()?.read(cx).row_status(target, cx));
-        let detail = moving.unwrap_or_else(|| {
-            // (What it says, for tests: "group-line-grp_launch-Mira: It passed.")
-            let on = format!("group-line-{id}-{said}");
-            // (While its box can't be heard: as last received, faint, as a bot's is.)
-            let (color, least) = match &mark {
-                _ if !fresh => (c.text_faint, APCA_FAINT),
-                Some(mark) => (mark.detail_color(&c), APCA_MUTED),
-                None => (c.text_muted, APCA_MUTED),
-            };
-            div().debug_selector(move || on).truncate().text_role(TextRole::RowDetail)
-                .text_color(ensure_minimum_contrast(color, row_bg, least)).child(said).into_any_element()
-        });
-        let lines = bot_lines(name.clone(), Some((format!("{selector}-when-{when}"), when.as_str())), detail, trailing, selected, cx);
-        let row = bot_row(selector, avatar, lines, selected, cx).on_click(self.row_click(key.clone(), cx));
-        match target {
-            Some(target) => self.move_menu(&key, row, target, None),
-            None => row.into_any_element(),
-        }
-    }
-
-    /// The + beside Bots: New Bot, and Bring Your Bots Over where this computer can. (Where it
-    /// can't there's one thing to do, so the press does it.)
-    fn new_bot_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let imports = self.client.imports_bots();
-        let on_page = self.is_selected("new") || self.is_selected(crate::workspace::IMPORT_PAGE);
-        // (Each label is written where it's used: Help reads them from here.)
-        let button = if imports {
-            Button::icon_only("new-bot", kuvo_ui::IconName::Plus, "Add a Bot").tooltip("Add a Bot")
-        } else {
-            Button::icon_only("new-bot", kuvo_ui::IconName::Plus, "New Bot").tooltip("New Bot")
-        };
-        let button = button.ghost().size(ButtonSize::Small).icon_size(kuvo_ui::IconSize::Medium).selected(on_page);
-        let held = self.client.gate().is_held();
-        if held || !imports {
-            return button.disabled(held).on_click(self.row_click("new".into(), cx)).into_any_element();
-        }
-        let view = cx.entity().downgrade();
-        let menu = PopoverMenu::button("new-bot-menu", button, move |_, cx| {
-            let (new, import) = (view.clone(), view.clone());
-            cx.new(|cx| {
-                Menu::new(cx)
-                    .entry(MenuEntry::new("New Bot").icon(kuvo_ui::IconName::Plus).on_select(move |_, cx| {
-                        new.update(cx, |this, cx| this.pick("new".into(), cx)).ok();
-                    }))
-                    .entry(MenuEntry::new("Bring Your Bots Over…").icon(kuvo_ui::IconName::Download).on_select(move |_, cx| {
-                        import.update(cx, |_, cx| cx.emit(Go::ImportBots(None))).ok();
-                    }))
-            })
-        });
-        crate::shot_points::capture("new-bot-menu".into(), div().child(menu)).into_any_element()
-    }
-
-    fn bots_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
-        // The area's name, with the ways to get a bot beside it.
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(px(32.))
-            .pl(space::S2)
-            .pr(space::S1)
-            .mb(space::S1)
-            .child(div().text_role(TextRole::PaneTitle).text_color(c.text).child("Bots"))
-            .child(self.new_bot_button(cx))
-            .into_any_element();
-        let bots = match &self.bots {
-            Reading::NotYet => return vec![header, loading("bots-loading", "Loading bots…")],
-            Reading::Failed(why) => return vec![header, self.failed_list("bots-failed", "Bots couldn’t be read.", why, cx)],
-            Reading::Ready(bots) => bots,
-        };
-        let mut rows = vec![header];
-        if bots.bots.is_empty() {
-            rows.push(Empty::new("bots-none", "No bots on this computer yet.").dense().into_any_element());
-        }
-        for bot in bots.chief_first() {
-            let main = bots.is_chief(&bot.id);
-            let key = format!("bot:{}", bot.id);
-            let selected = self.is_selected(&key);
-            let row_bg = selected.then(|| c.sidebar.blend(c.selected));
-            let fresh = self.has_fresh_bots();
-            let status = SidebarMark::of(bot, fresh);
-            let detail_color = status.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
-            let reply = bot.last_reply.as_deref().filter(|_| fresh);
-            let line = said_line(bot.line.as_ref(), bot.row(), fresh, self.now());
-            let detail = if let Some(line) = line.as_ref().filter(|line| line.waking && reply.is_none()) {
-                let muted = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
-                let dot = row_bg.map_or(c.accent, |bg| ensure_minimum_contrast(c.accent, bg, APCA_MARK));
-                div().flex().items_center().gap(space::S1).text_role(TextRole::RowDetail)
-                    .text_color(muted)
-                    .child(kuvo_ui::StatusDot::new(dot).size(kuvo_ui::DotSize::XSmall))
-                    .child(line.words.clone())
-            } else {
-                // What it's doing as the box last said, while the box can't be heard (restarting,
-                // reconnecting): kept, faint as last received, never swapped for its job and back.
-                let words = match (reply, line.map(|line| line.words)) {
-                    (Some(reply), _) => reply.to_owned(),
-                    // (Chief, your main bot: "Main" says what it is, its long job left to its page.)
-                    (_, line) if main => main_words(line.unwrap_or_default()),
-                    (_, Some(words)) => words,
-                    (_, None) => bot.job.clone(),
-                };
-                let detail_color = if fresh {
-                    row_bg.map_or(detail_color, |bg| ensure_minimum_contrast(detail_color, bg, APCA_MUTED))
-                } else {
-                    row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT))
-                };
-                // (What it says, for tests: "bot-line-bot_mira-2 at work".)
-                let said = format!("bot-line-{}-{words}", bot.id);
-                div().debug_selector(move || said).truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(words)
-            };
-            let selector = format!("bot-{}", bot.id);
-            let target = MoveTarget::new(MoveKind::Bot, &bot.id);
-            let move_status = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
-            let face = if move_status.is_some() {
-                crate::bot_face::still_bot_face(&bot.id, &bot.look, px(BOT_FACE))
-            } else {
-                bot_face(&bot.id, &bot.look, px(BOT_FACE))
-            };
-            let avatar = crate::bot_face::sidebar_avatar(&bot.id, &bot.name, face, status.as_ref());
-            let trailing = status.as_ref().map(|mark| mark.trailing(&bot.id, &c, row_bg, cx));
-            let computer = bot_location(bot.machine.as_deref(), main && reply.is_some());
-            let detail = move_status.unwrap_or_else(|| detail.into_any_element());
-            let beside = computer.as_deref().map(|name| (format!("bot-computer-{}-{name}", bot.id), name));
-            let lines = bot_lines(bot.name.clone(), beside, detail, trailing, selected, cx);
-            let row = bot_row(selector, avatar, lines, selected, cx).on_click(self.row_click(key.clone(), cx));
-            let row = crate::bot_face::wakes(row, &bot.id, None);
-            // (One whose making never finished only goes: it doesn't move.)
-            rows.push(if bot.unfinished { row.into_any_element() } else { self.move_menu(&key, row, target, None) });
-        }
-        // The bots that live on your other computers, as the box says each last told it.
-        if !bots.elsewhere.is_empty() {
-            rows.push(SectionHeader::new("elsewhere", "On Other Computers").into_any_element());
-            for listed in bots.elsewhere_chief_first() {
-                let there = There::of(listed);
-                let key = format!("elsewhere:{}", there.id);
-                let selected = self.is_selected(&key);
-                let selector = format!("elsewhere-{}", there.id);
-                // What waits for it or was refused; else what it's doing, as its computer last
-                // said, with where it lives after it ("1 at work · lab").
-                let status = self.sandbox_bots.get(&listed.id);
-                let reply = listed.last_reply.as_deref().filter(|_| self.has_fresh_bots() && status.is_none());
-                let mark = SidebarMark::elsewhere(listed).filter(|_| status.is_none());
-                let offline = mark.as_ref().filter(|_| listed.away && !there.waiting && !there.refused);
-                let location = (reply.is_some() || offline.is_some()).then_some(there.computer.as_str());
-                let computer = bot_location(location, location.is_some() && bots.is_chief(&there.id));
-                let (line, away) = if let Some(offline) = offline {
-                    (offline.words().to_owned(), self.away_words(listed).filter(|s| !s.is_empty()))
-                } else if let Some(reply) = reply {
-                    (reply.to_owned(), None)
-                } else if let Some(status) = status {
-                    (status.words.clone(), None)
-                } else {
-                    let line = said_line(listed.line.as_ref(), listed.row(), self.has_fresh_bots(), self.now()).map(|line| line.words).unwrap_or_default();
-                    let line = if bots.is_chief(&there.id) { main_words(line) } else { line };
-                    let away = self.away_words(listed).filter(|words| !words.is_empty() && !there.waiting && !there.refused);
-                    (line, away)
-                };
-                let target = MoveTarget::new(MoveKind::Bot, &there.id);
-                let move_status = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
-                let face = match &there.look {
-                    Some(look) if move_status.is_some() => crate::bot_face::still_bot_face(&there.id, look, px(BOT_FACE)),
-                    Some(look) => bot_face(&there.id, look, px(BOT_FACE)),
-                    None => kuvo_ui::AvatarFrame::blank(px(BOT_FACE)).into_any_element(),
-                };
-                let raw_detail_color = mark.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
-                let there_row_bg = selected.then(|| c.sidebar.blend(c.selected));
-                let detail_color = there_row_bg.map_or(raw_detail_color, |bg| ensure_minimum_contrast(raw_detail_color, bg, APCA_MUTED));
-                let tooltip = status.map(|status| format!("{} · {}", there.name, status.words));
-                let avatar = crate::bot_face::sidebar_avatar(&there.id, tooltip.as_deref().unwrap_or(&there.name), face, mark.as_ref());
-                let trailing = mark.as_ref().map(|mark| mark.trailing(&there.id, &c, there_row_bg, cx));
-                let detail = move_status.unwrap_or_else(|| {
-                    div().min_w_0().flex().items_center().gap(px(4.))
-                        .child({
-                            // (What it says, for tests: "bot-line-bot_wren-On lab".)
-                            let said = format!("bot-line-{}-{line}", there.id);
-                            div().debug_selector(move || said).min_w_0().truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(line)
-                        })
-                        .children(away.map(|words| {
-                            // (What it says, for tests: "seen 2h".)
-                            let said = format!("bot-said-{}-{words}", there.id);
-                            div().debug_selector(move || said).child(kuvo_ui::notice::on_name(words, cx))
-                        }))
-                        .into_any_element()
-                });
-                let beside = computer.as_deref().map(|name| (format!("bot-computer-{}-{name}", there.id), name));
-                let lines = bot_lines(there.name.clone(), beside, detail, trailing, selected, cx);
-                let row = bot_row(selector, avatar, lines, selected, cx).on_click(self.row_click(key.clone(), cx));
-                let row = crate::bot_face::wakes(row, &there.id, None);
-                let row = match RemoteSource::of(listed).filter(|_| !there.unfinished) {
-                    Some(source) => self.move_menu(&key, row, target, Some(source)),
-                    None => row.into_any_element(),
-                };
-                rows.push(row);
-            }
-        }
-        rows.extend(self.group_chat_rows(bots, false, cx));
-        rows
     }
 
     fn queue_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1744,27 +1334,12 @@ fn said_line(said: Option<&Line>, row: bot_words::Row<'_>, fresh: bool, at: f64)
     if last.waking { last.kept.map(|words| Line { words, ..Line::default() }) } else { Some(last) }
 }
 
-/// Keep Chief's role beside its computer when the reply fills the second line.
-fn bot_location(computer: Option<&str>, main: bool) -> Option<String> {
-    if main {
-        Some(main_words(computer.unwrap_or_default().to_owned()))
-    } else {
-        computer.map(str::to_owned)
-    }
-}
-
-/// Chief's row's line: "Main", before what it's doing where there's anything to say.
-fn main_words(words: String) -> String {
-    if words.is_empty() { "Main".to_owned() } else { format!("Main · {words}") }
-}
-
 /// How soon a Work Queue still starting is read again, and the longest it waits between reads.
 const QUEUE_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(2);
 const QUEUE_RETRY_MOST: std::time::Duration = std::time::Duration::from_secs(30);
 /// A bot's face in the Bots sidebar, in points: its rows are this plus even padding above and
 /// below. Other places keep their own sizes (the header's 22, a mention's 16).
 const BOT_FACE: f32 = 40.;
-const COMPACT_FACE: Pixels = px(36.);
 
 pub(crate) fn unknown_bot_look() -> Look {
     Look { color: "graphite".into(), shape: "round".into(), face: "calm".into() }

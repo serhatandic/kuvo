@@ -184,7 +184,9 @@ impl Workspace {
     fn close_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // (What it asked for and what it follows go with it.)
         if let Some(search) = self.quick_search.take() {
-            window.focus(search.before.as_ref().unwrap_or(&self.focus), cx);
+            // (What it was opened from can be gone, as the sidebar was folded meanwhile.)
+            let before = search.before.filter(|before| before.is_rendered(window));
+            window.focus(&before.unwrap_or_else(|| self.main_focus(cx)), cx);
             cx.notify();
         }
     }

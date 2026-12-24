@@ -651,8 +651,10 @@ agent's `settings_read` and `settings_change` of the page `app`.
 - **Rows** push sessions whose lead lives on the receiver; an empty `leads` clears them.
 - **Group chats** (`group_chats.v2`). Each remote host contributes all group chats that work or wait and up to
   32 at rest (`state: "resting"`) to the live list. For more of those, call
-  `GET kuvo/group_chats?host=<key>&before=<id>` with that host’s last resting group chat ID.
-  Continue with the last ID of each full page. The detail route still accepts
+  `GET kuvo/group_chats?host=<key>&before=<id>` with the ID of that host’s resting
+  group chat that spoke longest ago (`activityAt`; of those equally long ago, the last by ID). Continue with
+  the last ID of each full page. The list is in the order to draw it in, by name: nothing said in one moves
+  it, here and in `kuvo/bots`’ `groups`. The detail route still accepts
   any saved group chat link. Use the detail revision for actions.
   Every group chat takes messages, also at rest. `results` lists each result, oldest first, and
   `result` is the latest one. `rest` says why nothing goes on.

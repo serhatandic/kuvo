@@ -1345,13 +1345,13 @@ fn marketplace_has_no_bots_and_new_bot_says_when_its_suggestions_couldnt_be_read
     click(cx, "rail-marketplace");
     assert!(shown(cx, "market-group-kuvo-skills") && !shown(cx, "market-group-agents"));
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
     click(cx, "menu-item-New Bot");
     assert!(shown(cx, "new-create") && !shown(cx, "new-suggestions") && !shown(cx, "new-marketplace"));
     click(cx, "rail-sessions");
     stand_in.catalog_readable(false);
     click(cx, "rail-bots");
-    click(cx, "new-bot");
+    click(cx, "new-menu");
     click(cx, "menu-item-New Bot");
     assert!(shown(cx, "new-catalog-failed") && !shown(cx, "new-suggestions"));
     stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
@@ -1367,7 +1367,7 @@ fn new_bot_waits_for_the_first_catalog_answer_and_can_retry(cx: &mut TestAppCont
     let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).page().unwrap().clone());
     let held = page.update(cx, |page, _| page.hold_offers());
     stand_in.catalog_readable(false);
-    click(cx, "new-bot");
+    click(cx, "new-menu");
     click(cx, "menu-item-New Bot");
     assert!(shown(cx, "page-loading") && !shown(cx, "new-create"));
     drop(held);

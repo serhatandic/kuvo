@@ -259,16 +259,15 @@ fn dismiss_puts_the_checklist_away_at_once_and_for_good(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn chief_is_pinned_first_in_bots_as_main(cx: &mut TestAppContext) {
+fn chief_is_pinned_on_top_of_bots(cx: &mut TestAppContext) {
     let stand_in = with_chief(true);
-    // (Nothing done yet to say under it: "Main" alone.)
     stand_in.set_bot_now("bot_chief", json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW }));
     let (_workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    let chief = bounds(cx, "bot-bot_chief").expect("Chief's row");
+    let chief = bounds(cx, "pin-bot_chief").expect("Chief's face");
     let first_other = bounds(cx, "bot-bot_mira").expect("Mira's row");
     assert!(chief.bottom() <= first_other.top(), "Chief, then the rest");
-    assert!(shown(cx, "bot-line-bot_chief-Main"), "a quiet \"Main\" under its name");
+    assert!(!shown(cx, "bot-bot_chief"), "listed once");
 }
 
 #[gpui::test]

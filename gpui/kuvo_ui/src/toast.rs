@@ -56,7 +56,7 @@ impl RenderOnce for Toast {
             .pr(if self.action.is_some() { space::S1_5 } else { px(14.) })
             .text_ui(TypeSize::Small)
             .text_color(cx.theme().colors.text)
-            .child(div().min_w_0().truncate().child(self.words))
+            .child(div().debug_selector({ let words = self.words.clone(); move || format!("toast-{words}") }).min_w_0().line_clamp(3).text_ellipsis().child(self.words))
             .when_some(self.action, |d, action| d.child(div().flex_none().child(action.ghost().size(ButtonSize::Small))))
             .animate_in(Direction::FromBottom, true);
         deferred(div().absolute().bottom(space::S5).left_0().right_0().px(space::S6).flex().justify_center().child(card))

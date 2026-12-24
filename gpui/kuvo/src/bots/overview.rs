@@ -448,6 +448,10 @@ impl BotsView {
         self.pick_tab(tab, cx);
     }
 
+    pub(crate) fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.pick_tab(Tab::Settings, cx);
+    }
+
     pub(super) fn pick_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.queue_profile(&ProfileField::INLINE, false, cx);
         self.leave_note(cx);

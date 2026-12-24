@@ -50,9 +50,9 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 - Use `PopoverCard` or `Raised::popover_content` for plain content and forms. For a menu or card of rows use `Raised::popover_surface`. It leaves `popover::CARD_INSET` (4 px) around the rows. Give headings and row contents `popover::ROW_SIDE` (8 px) on each side so they line up with plain content at 12 px. Use `NavRow::in_popover` for a navigation row. Keep any gap to a hover trigger outside the surface.
 - `Popover`, `anchor::place`: where a popover opens beside its trigger. `anchor::most_height` is the tallest one can be and stay inside the window: cap one whose list scrolls at it.
-- `PopoverMenu`, `Menu`, `MenuEntry`: a menu from a button, or with `PopoverMenu::row` from a whole row of a card; `ContextMenuArea` from a right-click.
+- `PopoverMenu`, `Menu`, `MenuEntry`: a menu from a button, or with `PopoverMenu::row` from a whole row of a card; `ContextMenuArea` from a right-click, or the menu key on what has the keyboard.
 - `HoverCard`, `HoverPopover`: richer than a tooltip, after the pointer rests.
-- `Tooltip`: a short label after the pointer rests.
+- `Tooltip`: a short label after the pointer rests, with a shortcut, or (`detail`) a few more words under it where what's pointed at says neither (a pinned face).
 - `Modal`: a dialog's frame (title, body that scrolls, buttons). It takes its title as it's made, so a dialog is named while it's still reading and when it couldn't be read. Give it what it will hold and `.unread(LoadingLabel or CouldntLoad)` meanwhile: it has its height from the start. With buttons, its Cancel (Close, Done) is the one way to close it; only a dialog without any has an ×. Escape and a click outside are the asker's.
 - `Toast`: what was just done, over the foot of its view, with Undo. For what needs no asking first because it can be taken back; take it away after `TOAST_STAYS`. What went wrong is a `Notice` where it happened, never a toast.
 - `ConfirmDialog`: a question before something goes ahead; `InlineConfirm` asks it in place in a narrow panel.
@@ -76,7 +76,8 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `PlaceLine`: what a bot has a part in elsewhere (a group chat), in one line where that began: a mark, its name and what goes on there now (none while that isn't known), and an `OpensMark`. It's pressed anywhere and opens that place; its words change where it stands.
 - `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a line that opens a list above itself (`StepCount`), as `above()` (› folded, ⌃ open); a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects and sessions, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
-- `bot_row`: a bot or a group chat in the sidebar, a 40 px face (or two of its members') and its two lines. `bot_lines` lays those out: the name with a computer or a time beside it, and under them the subtitle with the status mark at its end.
+- `PinnedFace`, in `pinned_faces`: a bot or a group chat pinned on top of the sidebar, three across: a 52 px face with its mark cut out of its lower right corner, and its name on up to two lines. `pin_place` is where a dragged one gets pinned. `narrow_face`: the same in the narrow sidebar, 32 px, without a name.
+- `bot_row`: a bot or a group chat in the sidebar, reached with the keyboard too, a 40 px face (or two of its members') and its two lines. `bot_lines` lays those out: the name with a computer or a time beside it, and under them the subtitle with the status mark at its end.
 - `Avatar`, `AvatarFrame`: someone or something with no face of its own; the frame that holds a face (`AvatarFrame::tile` for one that holds an icon). Bot faces are in `bot`.
 - `Chip`: a short tag (filter, status, label, a file in the composer); `FilterChip` filters a list.
 - `QuoteChip`: what's quoted in a message being written, above its field.
