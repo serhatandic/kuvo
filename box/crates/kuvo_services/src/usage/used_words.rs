@@ -165,6 +165,10 @@ pub fn describe(summary: &Value, asked: &Asked, accounts: &[(String, Option<Valu
     for each in summary["behindComputers"].as_array().into_iter().flatten().filter(|each| !asked.session || ran.is_empty() || ran.contains(&&each["id"])) {
         let name = each["name"].as_str().unwrap_or("Another computer");
         let away = each["away"] == true;
+        if each["older"] == true {
+            behind.push(format!("{name} has an older version of Kuvo that doesn't send its usage: what ran there isn't in it."));
+            continue;
+        }
         behind.push(match each["at"].as_u64().and_then(|at| asked.moment(at)) {
             Some(at) if away => format!("{name} is out of reach: what ran there after {at} isn't in it."),
             Some(at) => format!("{name} last sent its usage at {at}: what ran there since isn't in it."),
@@ -175,7 +179,7 @@ pub fn describe(summary: &Value, asked: &Asked, accounts: &[(String, Option<Valu
     let behind = (!behind.is_empty()).then(|| behind.join(" "));
     match summary["state"].as_str() {
         Some("ready") => {}
-        Some("empty") => {
+        Some("empty") if summary["settling"] != true => {
             let mut said = format!("No usage{about} is counted {period}. A turn is counted a moment after it runs.");
             if let Some(behind) = behind { said.push_str(&format!(" {behind}")); }
             return said;
@@ -298,6 +302,8 @@ mod tests {
         let loading = describe(&json!({ "state": "loading", "totals": { "cost": 0, "tokens": 0 } }), &asked(7), &[], &|_| true);
         assert!(loading.contains("isn't known yet") && !loading.contains('0'), "{loading}");
         assert!(describe(&json!({ "state": "empty" }), &asked(7), &[], &|_| true).starts_with("No usage is counted in the last 7 days"));
+        assert!(describe(&json!({ "state": "empty", "settling": true }), &asked(7), &[], &|_| true).starts_with("Kuvo is still counting"));
+        assert!(describe(&json!({ "state": "empty", "behindComputers": [{ "id": "lab", "name": "Lab", "away": false, "older": true }] }), &asked(7), &[], &|_| true).contains("Lab has an older version of Kuvo"));
     }
 
     #[test]

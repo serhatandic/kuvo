@@ -18,7 +18,7 @@ use kuvo_services::usage::{
 use kuvo_setup::SetupHandle;
 use kuvo_wire::keys::{Host, encode};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 struct Sent {
@@ -177,6 +177,19 @@ pub(super) fn scope(view: &View, setup: &SetupHandle) -> Scope {
         .iter()
         .map(|m| (encode(&m.key), m.name.clone()))
         .collect::<BTreeMap<_, _>>();
+    let connected: BTreeSet<_> = view
+        .pending("usage.insights", |_| false)
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    let unsupported = view
+        .roster
+        .members
+        .iter()
+        .filter(|m| m.address.is_some() && !view.away(&m.key))
+        .map(|m| encode(&m.key))
+        .filter(|key| !connected.contains(key))
+        .collect();
     Scope {
         setup: scope_id.clone(),
         own: view.roster.here.as_ref().map(|key| encode(key)),
@@ -186,11 +199,8 @@ pub(super) fn scope(view: &View, setup: &SetupHandle) -> Scope {
             BTreeMap::new()
         },
         historical: setup.insight_origins(),
-        connected: view
-            .pending("usage.insights", |_| false)
-            .into_iter()
-            .map(|c| c.id)
-            .collect(),
+        connected,
+        unsupported,
     }
 }
 

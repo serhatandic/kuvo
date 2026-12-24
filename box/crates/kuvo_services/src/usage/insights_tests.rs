@@ -1146,10 +1146,49 @@ async fn one_of_several_accounts_is_counted_by_its_row_and_a_computer_out_of_rea
     assert_eq!(used(&[]).get("behindComputers"), None, "{}", used(&[]));
     // Out of reach again, it's named with the time all of it came.
     scope.connected.clear();
-    insights.peer_roster(scope).unwrap();
+    insights.peer_roster(scope.clone()).unwrap();
     let away = used(&[]);
     assert_eq!(away["behindComputers"][0]["away"], true);
     assert!(away["behindComputers"][0]["at"].as_i64().unwrap() >= now, "{away}");
+    // In reach with a version that doesn't send its usage: that's why, not its reach.
+    scope.unsupported.insert("mini".into());
+    insights.peer_roster(scope.clone()).unwrap();
+    let older = used(&[]);
+    assert_eq!((&older["behindComputers"][0]["away"], &older["behindComputers"][0]["older"]), (&json!(false), &json!(true)));
+    // It left and came back, and is still reading its own: not all of its usage is here.
+    let peers = std::mem::take(&mut scope.peers);
+    scope.unsupported.clear();
+    insights.peer_roster(scope.clone()).unwrap();
+    scope.peers = peers;
+    scope.connected.insert("mini".into());
+    insights.peer_roster(scope).unwrap();
+    let starting: crate::usage::insight_mail::Mail = serde_json::from_value(json!({
+        "action":"page","epoch":"e1","after":0,"next":0,"records":[],"more":false,"issues":[]
+    })).unwrap();
+    insights.take_page("mini", starting).unwrap();
+    assert!(insights.peer_whole.lock().unwrap().is_empty());
+}
+
+/// While agents work the index changes all the time: a kept count says when it was made, also when
+/// counting again gave the same.
+#[tokio::test]
+async fn a_kept_count_says_when_it_was_made() {
+    let home = tempfile::tempdir().unwrap();
+    let insights = Service::new(home.path().into(), "Fixture".into(), "".into(), "fixture");
+    insights.caught_up.store(true, std::sync::atomic::Ordering::Release);
+    insights.native_ready.store(true, std::sync::atomic::Ordering::Release);
+    insights.engine_ready.store(true, std::sync::atomic::Ordering::Release);
+    let params = BTreeMap::from([("period".to_owned(), "7".to_owned()), ("zone".into(), "UTC".into())]);
+    let mut asked = kuvo_store::now_ms();
+    for _ in 0..2 {
+        assert_ne!(insights.summary(params.clone()).unwrap()["data"]["settling"], true);
+        insights.changed_summary();
+        let kept = insights.summary_reply(params.clone()).unwrap();
+        assert_eq!(kept["data"]["settling"], true);
+        assert!(kept["data"]["madeAt"].as_i64().unwrap() >= asked, "{kept}");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        asked = kuvo_store::now_ms();
+    }
 }
 
 /// Two real indexes and the actual multipart mail codec. The clock stands in for

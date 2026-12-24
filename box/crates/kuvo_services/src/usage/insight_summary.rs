@@ -37,15 +37,19 @@ impl KeptSummaries {
         if answer["data"]["asOf"].is_null() {
             answer["data"]["asOf"] = json!(found.at);
         }
+        // (One that was still counting is no count to wait for.)
+        if answer["data"]["settling"] != true {
+            answer["data"]["madeAt"] = json!(found.at);
+        }
         answer["data"]["settling"] = json!(true);
         Some(answer)
     }
     fn keep(&mut self, key: String, now: i64, answer: &Value) -> bool {
-        if self
-            .0
-            .get(&key)
-            .is_some_and(|old| old.at > now || old.data == *answer)
+        if let Some(old) = self.0.get_mut(&key)
+            && (old.at > now || old.data == *answer)
         {
+            // (Counted again with the same result: as new as this count, but nothing to write.)
+            old.at = old.at.max(now);
             return false;
         }
         self.0.insert(

@@ -110,7 +110,7 @@ impl Service {
         self.index_changes.send_modify(|n| *n = n.wrapping_add(1));
         self.changed_summary();
     }
-    fn changed_summary(&self) {
+    pub(super) fn changed_summary(&self) {
         self.rail_update.notify_one();
         self.summary_revision
             .fetch_add(1, std::sync::atomic::Ordering::Release);
@@ -132,11 +132,13 @@ impl Service {
                 .lock()
                 .expect("peer usage observations")
                 .clear();
+            self.peer_whole.lock().expect("whole peer usage").clear();
         } else {
             self.peer_observations
                 .lock()
                 .expect("peer usage observations")
                 .retain(|sender, _| scope.peers.contains_key(sender));
+            self.peer_whole.lock().expect("whole peer usage").retain(|sender, _| scope.peers.contains_key(sender));
         }
         *old = scope;
         drop(old);
@@ -274,7 +276,8 @@ impl Service {
         Ok(pending)
     }
     /// The person's other computers whose latest usage may be missing though earlier usage came:
-    /// out of reach (`away`), or connected without all of it for an hour. `at`: when all of it last
+    /// out of reach (`away`), on a version that doesn't send it (`older`), or connected without all of
+    /// it for an hour. `at`: when all of it last
     /// came, unset where it hasn't since this process started.
     pub(super) fn behind_computers(&self, selected: Option<&str>, pending: &Value, now: i64) -> Vec<Value> {
         let scope = self.scope();
@@ -286,7 +289,11 @@ impl Service {
             if waited || connected && at.is_some_and(|at| at > now - 60 * 60 * 1000) {
                 return None;
             }
-            let mut row = json!({"id":id,"name":name,"away":!connected});
+            let older = scope.unsupported.contains(id);
+            let mut row = json!({"id":id,"name":name,"away":!connected && !older});
+            if older {
+                row["older"] = json!(true);
+            }
             if let Some(at) = at {
                 row["at"] = json!(at);
             }
@@ -535,7 +542,8 @@ impl Service {
         }
         let changed = tx.total_changes() != before;
         tx.commit()?;
-        if !more {
+        // (Without `scanned` it's still reading its own.)
+        if !more && scanned.is_some() {
             self.peer_whole.lock().expect("whole peer usage").insert(sender.to_owned(), now);
         }
         if let Some(observation) = observed {

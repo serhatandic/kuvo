@@ -31,10 +31,16 @@ impl Work {
             .append_pair("zone", zone)
             .extend_pairs(narrowed)
             .finish();
+        let asked = kuvo_store::now_ms_u64();
         let mut looks = 0;
         loop {
             let read = match self.own_route(Method::GET, format!("kuvo/agents/api/kuvo/insights/summary?{query}"), None, None).await {
-                Ok(mut read) => read["data"].take(),
+                Ok(mut read) => {
+                    let mut read = read["data"].take();
+                    // (While agents work there's always something newer: a count made since the question is enough.)
+                    if read["madeAt"].as_u64().is_some_and(|at| at >= asked) { read["settling"] = Value::Bool(false); }
+                    read
+                }
                 Err(refusal) => return Err(words_of(refusal).await),
             };
             looks += 1;
