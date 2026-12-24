@@ -2327,6 +2327,44 @@ impl StandIn {
         }).collect();
     }
 
+    /// Who is in its group chat beside Mira: bots, then sessions by their names, each with the agent
+    /// it runs on (none: its computer doesn't say). Each session has said something.
+    pub fn group_chat_has(&self, bots: &[(&str, &str)], sessions: &[(&str, Option<&str>)]) {
+        self.live_group_chat();
+        let mut state = self.state();
+        let Some(detail) = &mut state.live_group_chat else { return };
+        let session = |name: &str| json!({ "session": format!("ses_{}", name.to_lowercase()) });
+        let members = bots.iter().map(|(id, name)| (json!({ "bot": id }), *name, None)).chain(sessions.iter().map(|(name, agent)| (session(name), *name, *agent)));
+        let (mut others, mut agents) = (Vec::new(), serde_json::Map::new());
+        let member = detail["members"][1].clone();
+        detail["members"].as_array_mut().unwrap().truncate(1);
+        for (who, name, agent) in members {
+            let mut member = member.clone();
+            let person = member["person"].as_object_mut().unwrap();
+            person.insert("member".into(), who.clone());
+            person.insert("name".into(), name.into());
+            person.remove("provider");
+            if let Some(agent) = agent {
+                person.insert("provider".into(), agent.into());
+                agents.insert(who["session"].as_str().unwrap().into(), agent.into());
+            }
+            detail["members"].as_array_mut().unwrap().push(member);
+            others.push(who);
+        }
+        detail["summary"]["otherMembers"] = others.into();
+        detail["summary"]["sessionProviders"] = agents.into();
+        let said = sessions.iter().enumerate().map(|(ix, (name, _))| {
+            json!({ "sequence": ix + 1, "at": 124 + ix, "timeWords": "10:15", "kind": "speech", "author": session(name), "text": "Titles and tags are saved on this computer." })
+        });
+        detail["page"]["messages"] = said.collect::<Vec<_>>().into();
+        detail["page"]["through"] = sessions.len().into();
+        for field in ["speaker", "line"] {
+            detail.as_object_mut().unwrap().remove(field);
+        }
+        detail["summary"]["state"] = "resting".into();
+        detail["status"] = "".into();
+    }
+
     /// What its members did for each of their messages, newest first.
     pub fn set_group_steps(&self, steps: Option<Vec<Value>>) {
         self.state().group_steps = steps;

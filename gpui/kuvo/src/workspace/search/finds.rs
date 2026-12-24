@@ -295,7 +295,7 @@ impl Workspace {
         };
         let listed = self.area_view(Area::Bots).and_then(|view| view.read(cx).group_chats()).and_then(|chats| chats.read(cx).list.as_ref());
         let led = listed.into_iter().flat_map(|list| &list.group_chats).filter(|chat| waits(chat.mark()));
-        let led = led.map(|chat| hit(&chat.group_chat.id, group_chats::key(&chat.group_chat), &chat.name, avatars::participants(chat, bots)));
+        let led = led.map(|chat| hit(&chat.group_chat.id, group_chats::key(&chat.group_chat), &chat.name, avatars::bots_of(chat, bots)));
         let here = bots.groups.iter().filter(|group| waits(group.mark()));
         led.chain(here.map(|group| hit(&group.id, format!("group:{}", group.id), &group.name, avatars::places(&group.members, bots)))).collect()
     }

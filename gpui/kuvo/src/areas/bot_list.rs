@@ -316,7 +316,7 @@ impl AreaView {
     fn led_chat(&self, chat: &kuvo_box::group_chats::GroupChatSummary, bots: &Bots) -> Entry {
         let key = group_chats::key(&chat.group_chat);
         let id = chat.group_chat.id.clone();
-        self.chat_entry(id, key, chat.name.clone(), chat.time_words.clone(), chat.activity.clone(), chat.mark(), avatars::participants(chat, bots))
+        self.chat_entry(id, key, chat.name.clone(), chat.time_words.clone(), chat.activity.clone(), chat.mark(), avatars::bots_of(chat, bots))
     }
 
     fn group(&self, group: &Group, bots: &Bots) -> Entry {

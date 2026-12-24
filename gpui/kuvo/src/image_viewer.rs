@@ -578,7 +578,7 @@ impl Render for ImageViewer {
         // Top floating pills: the picture's name centred over it, as Preview and Photos title it,
         // and its actions at the right. The side columns grow alike, so the name stays centred;
         // the left one never narrower than the window's own buttons (in full screen there are none).
-        let lights = if window.is_fullscreen() { space::S5 } else { px(crate::title_bar::LIGHTS) };
+        let lights = crate::title_bar::lights(window);
         let top_bar = div()
             .flex_none()
             .w_full()

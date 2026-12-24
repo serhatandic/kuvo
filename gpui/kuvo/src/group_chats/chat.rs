@@ -100,7 +100,7 @@ impl Chat {
         let data = cx.new(|_| Projection::new(client.clone(), group_chat, live, true));
         let composer = cx.new(|cx| Composer::new(client.clone(), Target::GroupChat { id }, live, cx));
         composer.update(cx, |composer, cx| composer.set_docked(true, cx));
-        let search = cx.new(|cx| TextField::new(cx).placeholder("Find a member…"));
+        let search = cx.new(|cx| TextField::new(cx).bare().placeholder("Find a member…"));
         let subscriptions = vec![
             cx.observe(&data, |v: &mut Self, _, cx| v.changed(cx)),
             cx.observe(&asks, |_, _, cx| cx.notify()),

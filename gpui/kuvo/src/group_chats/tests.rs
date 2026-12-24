@@ -686,6 +686,35 @@ fn a_session_speaks_with_its_provider_badge(cx: &mut TestAppContext) {
     assert!(status.top() >= cx.debug_bounds("group-chat-message-3").unwrap().bottom());
 }
 
+/// A chat's row shows its bots, wherever they come among its members; the title bar everyone, with
+/// a session's logo as large as a face and clear of what's beside it.
+#[gpui::test]
+fn a_row_shows_its_bots_and_the_title_bar_everyone(cx: &mut TestAppContext) {
+    let host = StandIn::at(Replies::Never, NOW);
+    let session = |id: &str| json!({ "session": id });
+    host.list_group_chats(&[("late", "Late", json!({ "otherMembers": [session("ses_a"), session("ses_b"), session("ses_c"), { "bot": "bot_docs" }] }))]);
+    host.group_chat_has(&[("bot_docs", "Docs"), ("bot_inbox", "Inbox")], &[]);
+    let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    let mut at = |id: &str| cx.debug_bounds(Box::leak(id.to_owned().into_boxed_str()));
+    let (first, second) = (at("group-late-face-bot_mira").unwrap(), at("group-late-face-bot_docs").expect("the bot after its sessions"));
+    assert!(first.left() < second.left() && second.left() < first.right());
+    assert!(at("group-late-face-ses_a").is_none());
+    click(cx, "group-group_chat_search");
+    let mut at = |id: &str| cx.debug_bounds(Box::leak(format!("group-members-{id}").into_boxed_str()));
+    let (mira, docs) = (at("face-bot_mira").unwrap(), at("face-bot_docs").unwrap());
+    assert!(docs.left() < mira.right(), "bots overlap");
+
+    let host = StandIn::at(Replies::Never, NOW);
+    host.group_chat_has(&[], &[("Neon", Some("codex")), ("Argon", None), ("Xenon", Some("grok-cli"))]);
+    let (_workspace, cx) = open(cx, host, Appearance::Light);
+    click(cx, "group-group_chat_search");
+    let mut at = |id: &str| cx.debug_bounds(Box::leak(format!("group-members-{id}").into_boxed_str()));
+    let (mira, neon, more) = (at("face-bot_mira").unwrap(), at("face-ses_neon").unwrap(), at("more-2").expect("its other sessions are counted"));
+    assert_eq!(neon.size, mira.size);
+    assert!(mira.right() < neon.left() && neon.right() < more.left(), "{mira:?} {neon:?} {more:?}");
+    assert_eq!(at("faces").unwrap().right(), more.right());
+}
+
 /// Its time counts from when its line came, however often the group chat is drawn since.
 #[gpui::test]
 fn a_speakers_long_step_goes_on_counting(cx: &mut TestAppContext) {
@@ -734,10 +763,8 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
     let group_chat = cx.debug_bounds("group-group_chat_search").expect("leader chat");
     assert_eq!(group_chat.origin.x, legacy.origin.x);
     assert_eq!(group_chat.size.height, legacy.size.height);
-    let first = cx.debug_bounds("group-group_chat_search-face-bot_mira").unwrap();
-    let second = cx.debug_bounds("group-group_chat_search-face-ses_neon").unwrap();
-    assert!(first.origin.x < second.origin.x && second.origin.x < first.right());
-    assert_eq!(cx.debug_bounds("group-stack-ses_neon-codex").expect("session provider in sidebar").size, first.size);
+    assert!(cx.debug_bounds("group-group_chat_search-face-bot_mira").is_some());
+    assert!(cx.debug_bounds("group-group_chat_search-face-ses_neon").is_none(), "its row shows its bots only");
     assert_eq!(
         cx.debug_bounds("group-group_chat_search-faces").unwrap().size,
         cx.debug_bounds("group-grp_launch-faces").unwrap().size

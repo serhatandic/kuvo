@@ -89,7 +89,7 @@ impl GroupChats {
         let detail = chat.read(cx).data.read(cx).detail.as_ref()?;
         let Reading::Ready(bots) = area.read(cx).bots() else { return None };
         let places = avatars::participants(&detail.summary, bots);
-        let faces = avatars::faces("members", places, cx.theme().colors.sidebar, cx);
+        let faces = avatars::faces("members", places, cx.theme().colors.surface, cx);
         Some(chat.update(cx, |v, cx| v.members(faces, cx)))
     }
     pub fn on_screen(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -272,7 +272,7 @@ fn bot_look(p: &Person) -> Option<kuvo_box::areas::Look> {
 fn face(p: &Person, size: Pixels, cx: &App) -> AnyElement {
     match &p.member {
         Member::Bot(id) => bot_face(&id.bot, bot_look(p), size),
-        Member::Session(s) => crate::groups::avatars::session_face(&s.session, p.provider.as_deref(), size, false, None, cx),
+        Member::Session(s) => crate::groups::avatars::session_face(&s.session, p.provider.as_deref(), size, "session", cx),
     }
 }
 fn bot_face(bot: &str, look: Option<kuvo_box::areas::Look>, size: Pixels) -> AnyElement {
