@@ -45,6 +45,8 @@ use crate::new_folder::{MakesFolders, NewFolder};
 use crate::updates::Updates;
 
 pub use rows::{Act, At, Block, Control, Leading, Meter, Push, Row, Shared, Tone};
+#[cfg(test)]
+pub(crate) use rows::own_titles;
 pub use old_sign_ins::OldSignIns;
 use form::{FormEvent, FormSheet};
 use vault_sheets::{VaultSheet, VaultSheetEvent};

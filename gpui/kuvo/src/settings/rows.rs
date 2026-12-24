@@ -785,6 +785,19 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
     blocks
 }
 
+/// The titles on one of your own settings' pages, for tests of what else names them.
+#[cfg(test)]
+pub(crate) fn own_titles(section: &str, yours: &crate::yours::Yours) -> Vec<String> {
+    let facts = YoursFacts {
+        yours, plan_notices: &Default::default(), computers: &Reading::NotYet, tray: &Reading::NotYet, analytics: &Reading::NotYet,
+        busy: &[], editors: &[], problem: None, notifications_refused: None, updates: None,
+    };
+    self::yours(section, &facts).into_iter().filter_map(|block| match block {
+        Block::Group(_, _, rows) => Some(rows),
+        _ => None,
+    }).flatten().map(|row| row.title).collect()
+}
+
 // MARK: Updates
 
 /// The app itself, only where it isn't as its computers' updates would have it: a newer one that
@@ -845,10 +858,9 @@ fn general(facts: &YoursFacts) -> Vec<Block> {
     use crate::yours::{Change, SendWith, TextSize, Theme};
     let now = &facts.yours.appearance;
     let mode = now.theme.unwrap_or(Theme::System);
-    let modes = [(Theme::System, "Follow System"), (Theme::Light, "Light"), (Theme::Dark, "Dark")];
     let pick = |label: &str, change: Change, chosen: bool| (label.to_owned(), None, None, Some(Act::Yours(change)), chosen);
     let menu = |shown: &str, choices: Vec<(String, Option<String>, Option<String>, Option<Act>, bool)>| Control::Menu { lines: Vec::new(), shown: Some(shown.to_owned()), choices };
-    let look = Row::new("row-theme", "Light or dark", "", menu(modes.iter().find(|(each, _)| *each == mode).map_or("", |(_, label)| label), modes.iter().map(|(each, label)| pick(label, Change::Theme(*each), *each == mode)).collect()));
+    let look = Row::new("row-theme", "Light or dark", "", menu(mode.title(), Theme::ALL.iter().map(|each| pick(each.title(), Change::Theme(*each), *each == mode)).collect()));
     let themes = [kuvo_ui::Appearance::Light, kuvo_ui::Appearance::Dark].map(|appearance| {
         let picked = now.picks().theme_for(appearance);
         ThemePick {
