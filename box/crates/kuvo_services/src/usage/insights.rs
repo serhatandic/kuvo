@@ -211,6 +211,9 @@ pub struct Service {
     looks: tokio::sync::watch::Sender<Looks>,
     // Since when a computer's usage is awaited by who looks. Gone once all of it came.
     awaited: Arc<Mutex<BTreeMap<String, i64>>>,
+    // When this computer last started, connected or lost its connection: which others are there and
+    // what they have isn't known at once.
+    reach_from: Arc<std::sync::atomic::AtomicI64>,
     prices: Arc<Mutex<Option<PriceBook>>>,
     history: Option<HistoryContext>,
     directory: Option<kuvo_peers::setup_lists::Reader>,
@@ -269,6 +272,7 @@ impl Service {
             peer_whole: Arc::default(),
             looks: tokio::sync::watch::channel(Looks::default()).0,
             awaited: Arc::default(),
+            reach_from: Arc::default(),
             prices: Arc::default(),
             history: None,
             directory: None,

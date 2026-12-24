@@ -12,7 +12,19 @@ pub(super) fn notes(behind: &[Value], silent: &[Value], now: i64, zone: &TimeZon
     let name = |row: &Value| row["name"].as_str().unwrap_or("Another computer").to_owned();
     let (older, late): (Vec<&Value>, Vec<&Value>) = behind.iter().chain(silent).partition(|row| row["older"] == true);
     let mut notes = vec![];
-    if !late.is_empty() {
+    if late.iter().any(|row| row["cutOff"] == true) {
+        let whose = match late.as_slice() {
+            [one] => format!("{}’s", name(one)),
+            [one, two] => format!("{}’s and {}’s", name(one), name(two)),
+            _ => format!("{} computers’", late.len()),
+        };
+        let times: Option<Vec<i64>> = late.iter().map(|row| row["at"].as_i64()).collect();
+        notes.push(match times.and_then(|times| times.into_iter().min()) {
+            Some(at) if late.len() == 1 => format!("This computer can’t reach the others · {whose} usage is from {}, updated once it can", when(at, now, zone)),
+            Some(at) => format!("This computer can’t reach the others · {whose} oldest usage is from {}, updated once it can", when(at, now, zone)),
+            None => format!("This computer can’t reach the others · {whose} latest usage comes once it can"),
+        });
+    } else if !late.is_empty() {
         let one = late.len() == 1;
         let who = if late.len() <= NAMED {
             late.iter().map(|row| name(row)).collect::<Vec<_>>().join(" and ")
@@ -66,6 +78,11 @@ mod tests {
         // In reach, and says nothing.
         assert_eq!(said(json!([{"id":"lab","name":"Lab","away":false,"at":NOW - 14 * HOUR}]), json!([])),
             ["Lab isn’t answering · its usage is from yesterday at 19:00, updated once it’s back"]);
+        // Nothing is known of them while this computer is the one that's cut off.
+        let cut = |row: &Value| { let mut row = row.clone(); row["away"] = json!(false); row["cutOff"] = json!(true); row };
+        assert_eq!(said(json!([cut(&lab)]), json!([])), ["This computer can’t reach the others · Lab’s usage is from 06:00, updated once it can"]);
+        assert_eq!(said(json!([cut(&lab), cut(&mini)]), json!([])), ["This computer can’t reach the others · Lab’s and Mini’s oldest usage is from Dec 3, updated once it can"]);
+        assert_eq!(said(json!([cut(&lab)]), json!([{"id":"mini","name":"Mini"}])), ["This computer can’t reach the others · Lab’s and Mini’s latest usage comes once it can"]);
         // Never any of it yet, or not known since when.
         assert_eq!(said(json!([]), json!([{"id":"lab","name":"Lab"}])), ["Lab isn’t answering · its latest usage comes once it’s back"]);
         assert_eq!(said(json!([lab, {"id":"mini","name":"Mini","away":true}]), json!([])), ["Lab and Mini are offline · their latest usage comes once they’re back"]);

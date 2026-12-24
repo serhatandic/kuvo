@@ -220,9 +220,12 @@ pub(super) fn scope(view: &View, setup: &SetupHandle) -> Scope {
         on_demand: connected.iter().filter(|id| on_demand(view, id)).cloned().collect(),
         connected,
         unsupported,
+        cut_off: !view.relay_connected,
     }
 }
 
+/// COMPAT(2027-06-25): 0.8.0-beta.103 and earlier don't ask for usage and are sent each change.
+/// Goes when all supported peers and rollback releases name it.
 fn on_demand(view: &View, id: &str) -> bool {
     view.announcement(id).is_some_and(|peer| peer.supports(USAGE_ON_DEMAND))
 }
@@ -259,9 +262,13 @@ pub async fn follow(
     let mut next_push = 0;
     let mut repair = Repair::default();
     let mut force = false;
+    service.reach_changed(limits::now() as i64);
     loop {
         let view = directory.view();
         let now = limits::now() as i64;
+        if view.relay_connected != connected {
+            service.reach_changed(now);
+        }
         let scope = scope(&view, &setup);
         let scope_id = scope.setup.clone();
         let hosts = view

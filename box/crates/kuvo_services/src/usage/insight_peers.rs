@@ -329,6 +329,10 @@ impl Service {
         }
         self.looks.send_modify(|looks| looks.insights = now);
     }
+    /// This computer just started, connected or lost its connection.
+    pub fn reach_changed(&self, now: i64) {
+        self.reach_from.store(now, std::sync::atomic::Ordering::Relaxed);
+    }
     pub fn subscribe_looks(&self) -> tokio::sync::watch::Receiver<super::Looks> {
         self.looks.subscribe()
     }
@@ -339,12 +343,14 @@ impl Service {
     /// The person's other computers whose latest usage isn't here though earlier usage may be. First
     /// those it's coming from now. Then those it may stay missing from: out of reach (`away`), on a
     /// version that doesn't send it (`older`), or in reach and silent, or an hour without all of it
-    /// from one that sends each change. `at`: when all of it last came, unset where it never has.
+    /// from one that sends each change. Nobody's silence is told of a computer that's itself cut
+    /// off (`cutOff`), nor before the others had time to answer. `at`: when all of it last came, unset where it never has.
     pub(super) fn behind_computers(&self, selected: Option<&str>, pending: &Value, now: i64) -> (Vec<Value>, Vec<Value>) {
         let scope = self.scope();
         let whole = self.peer_whole.lock().expect("whole peer usage");
         let awaited = self.awaited.lock().expect("awaited peer usage");
         let (mut updating, mut behind) = (vec![], vec![]);
+        let too_soon = (0..ANSWERS).contains(&(now - self.reach_from.load(std::sync::atomic::Ordering::Relaxed)));
         for (id, name) in scope.peers.iter().filter(|(id, _)| selected.is_none_or(|key| key == *id)) {
             let at = whole.get(id).copied();
             let connected = scope.connected.contains(id);
@@ -365,17 +371,23 @@ impl Service {
             }
             let waited = pending.as_array().is_some_and(|pending| pending.iter().any(|each| each["id"] == **id));
             // (One that sends unasked is sending its first.)
-            if waited && !on_demand {
+            if waited && !on_demand && !scope.cut_off {
                 updating.push(row);
                 continue;
             }
-            if waited || connected && !on_demand && at.is_some_and(|at| at > now - 60 * 60 * 1000) {
+            if waited && !scope.cut_off || connected && !on_demand && at.is_some_and(|at| at > now - 60 * 60 * 1000) {
                 continue;
             }
             let older = scope.unsupported.contains(id);
-            row["away"] = json!(!connected && !older);
+            if !older && too_soon {
+                updating.push(row);
+                continue;
+            }
+            row["away"] = json!(!connected && !older && !scope.cut_off);
             if older {
                 row["older"] = json!(true);
+            } else if scope.cut_off {
+                row["cutOff"] = json!(true);
             }
             behind.push(row);
         }

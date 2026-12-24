@@ -280,6 +280,8 @@ pub struct Scope {
     pub unsupported: BTreeSet<String>,
     /// Those that send it only when asked, and so say nothing new until then.
     pub on_demand: BTreeSet<String>,
+    /// This computer reaches none of them now, so it can't say anything of theirs.
+    pub cut_off: bool,
 }
 impl Scope {
     pub fn eligible(&self) -> BTreeSet<String> {

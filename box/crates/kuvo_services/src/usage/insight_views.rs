@@ -122,8 +122,18 @@ impl Service {
         params
     }
 
+    /// An answer, with which computers it may lack the latest of.
     pub(super) fn view(&self, params: BTreeMap<String, String>, view: View) -> Result<Value> {
-        self.looked(kuvo_store::now_ms());
+        let now = kuvo_store::now_ms();
+        self.looked(now);
+        let computer = params.get("computer").cloned();
+        let mut answer = self.counted_view(params, view)?;
+        let (updating, behind) = self.behind_computers(computer.as_deref(), &answer["data"]["pendingComputers"], now);
+        super::summary::lists_late(&mut answer["data"], updating, behind);
+        Ok(answer)
+    }
+
+    fn counted_view(&self, params: BTreeMap<String, String>, view: View) -> Result<Value> {
         let params = self.account_slots(params);
         let now = super::super::limits::now() as i64;
         let period = params

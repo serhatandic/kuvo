@@ -1150,6 +1150,21 @@ async fn one_of_several_accounts_is_counted_by_its_row_and_a_computer_out_of_rea
     let away = used(&[]);
     assert_eq!(away["behindComputers"][0]["away"], true);
     assert!(away["behindComputers"][0]["at"].as_i64().unwrap() >= now, "{away}");
+    // This computer reaches nobody: that's no word on the other one. Nor is a moment after it starts.
+    scope.cut_off = true;
+    insights.peer_roster(scope.clone()).unwrap();
+    let cut = used(&[]);
+    assert_eq!((&cut["behindComputers"][0]["away"], &cut["behindComputers"][0]["cutOff"]), (&json!(false), &json!(true)));
+    assert!(cut["computerNotes"][0].as_str().unwrap().starts_with("This computer can’t reach the others"), "{cut}");
+    for page in [View::Overview, View::Sessions] {
+        assert_eq!(insights.view(BTreeMap::from([("period".into(), "7".into())]), page).unwrap()["data"]["behindComputers"], cut["behindComputers"]);
+    }
+    scope.cut_off = false;
+    insights.peer_roster(scope.clone()).unwrap();
+    insights.reach_changed(kuvo_store::now_ms());
+    let started = used(&[]);
+    assert_eq!((&started["updatingComputers"][0]["id"], started.get("behindComputers"), started.get("computerNotes")), (&json!("mini"), None, None), "{started}");
+    insights.reach_changed(0);
     // In reach with a version that doesn't send its usage: that's why, not its reach.
     scope.unsupported.insert("mini".into());
     insights.peer_roster(scope.clone()).unwrap();

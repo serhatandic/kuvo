@@ -176,6 +176,13 @@ pub fn describe(summary: &Value, asked: &Asked, accounts: &[(String, Option<Valu
             behind.push(format!("{name} has an older version of Kuvo that doesn't send its usage: what ran there isn't in it."));
             continue;
         }
+        if each["cutOff"] == true {
+            behind.push(match each["at"].as_u64().and_then(|at| asked.moment(at)) {
+                Some(at) => format!("This computer can't reach {name} now: what ran there after {at} isn't in it."),
+                None => format!("This computer can't reach {name} now: what ran there lately may not be in it."),
+            });
+            continue;
+        }
         behind.push(match each["at"].as_u64().and_then(|at| asked.moment(at)) {
             Some(at) if away => format!("{name} is out of reach: what ran there after {at} isn't in it."),
             Some(at) => format!("{name} last sent its usage at {at}: what ran there since isn't in it."),

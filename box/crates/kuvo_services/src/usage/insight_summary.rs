@@ -326,6 +326,16 @@ struct Query {
     revision: u64,
     fresh: bool,
 }
+/// Which computers an answer may lack the latest of, for whoever reads it to say so.
+pub(super) fn lists_late(data: &mut Value, updating: Vec<Value>, behind: Vec<Value>) {
+    if !updating.is_empty() {
+        data["updatingComputers"] = json!(updating);
+    }
+    if !behind.is_empty() {
+        data["behindComputers"] = json!(behind);
+    }
+}
+
 impl Service {
     fn summary_query(&self, params: BTreeMap<String, String>) -> Result<Query> {
         let now = super::super::limits::now() as i64;
@@ -417,7 +427,7 @@ impl Service {
         let (updating, behind) = self.behind_computers(computer.as_deref(), &answer["data"]["pendingComputers"], now);
         let listed = |rows: &[Value], id: &Value| rows.iter().any(|row| row["id"] == *id);
         let mut silent: Vec<Value> = answer["data"]["pendingComputers"].as_array().cloned().unwrap_or_default();
-        silent.retain(|row| !listed(&updating, &row["id"]));
+        silent.retain(|row| !listed(&updating, &row["id"]) && !listed(&behind, &row["id"]));
         // (Another computer has none of a session that ran here.)
         let ran: Vec<Value> = answer["data"]["lists"].as_array().into_iter().flatten().filter(|list| list["key"] == "computers")
             .flat_map(|list| list["rows"].as_array().cloned().unwrap_or_default()).collect();
@@ -426,12 +436,7 @@ impl Service {
         if !notes.is_empty() {
             answer["data"]["computerNotes"] = json!(notes);
         }
-        if !updating.is_empty() {
-            answer["data"]["updatingComputers"] = json!(updating);
-        }
-        if !behind.is_empty() {
-            answer["data"]["behindComputers"] = json!(behind);
-        }
+        lists_late(&mut answer["data"], updating, behind);
         Ok(answer)
     }
 
