@@ -1,4 +1,4 @@
-use super::{Allowance, ConfigLocation, Decision, Effect, Policy, Rule, check, read_blocks, shell};
+use super::{Allowance, ConfigLocation, Decision, Effect, Policy, Rule, check, read_blocks, shell, turn};
 use crate::session::PermissionAsk;
 use std::{fs, path::PathBuf};
 
@@ -339,4 +339,14 @@ fn a_rule_saved_for_kuvos_tools_by_their_old_name_still_holds_for_them() {
     assert_eq!(check(&policy, &ask("kuvo-browser_browser_upload", "*"), false, |_| false), Some(Decision::Deny));
     assert_eq!(check(&policy, &ask("kuvo_watch_for_change", "*"), false, |_| false), Some(Decision::Ask));
     assert_eq!(check(&policy, &ask("other_browser_upload", "*"), false, |_| false), None);
+}
+
+#[test]
+fn a_skill_denied_for_every_project_and_allowed_in_this_one_is_not_off() {
+    let rule = |name: &str, effect| Rule::new("skill", name, effect);
+    let mut policy = Policy::new("/work".into(), Some(vec![rule("notes", Effect::Deny), rule("deploy", Effect::Deny), rule("notes", Effect::Allow)]));
+    policy.session_rules = vec![rule("review", Effect::Deny), rule("*", Effect::Allow), rule("draft", Effect::Deny)];
+    let held = turn::held(&policy).into_iter().map(|rule| (rule.resource, rule.effect)).collect::<Vec<_>>();
+    let is = |name: &str, effect| (name.to_owned(), effect);
+    assert_eq!(held, [is("notes", Effect::Ask), is("deploy", Effect::Deny), is("review", Effect::Ask), is("draft", Effect::Deny)]);
 }

@@ -1,7 +1,7 @@
 //! Apply a fresh view of Blocks to a submitted agent ask.
 
 use super::{
-    Allowance, ConfigLocation, Decision as Verdict, Effect, Policy, Rule, check, read_blocks,
+    Allowance, ConfigLocation, Decision as Verdict, Effect, Policy, Rule, check, read_blocks, strictest,
 };
 use crate::{
     runtime::AdapterCall,
@@ -156,6 +156,25 @@ impl TurnRules {
     }
 }
 
+/// The rules that aren't "allow". A skill denied by its name and allowed by a later rule isn't off:
+/// it's one to ask the box about.
+pub(super) fn held(policy: &Policy) -> Vec<Rule> {
+    let off = |name: &str| {
+        let denied = |effect| effect == Some(Effect::Deny);
+        denied(strictest(policy.blocks.iter().flatten(), "skill", &[name]))
+            || denied(strictest(policy.agent_rules.iter().chain(&policy.session_rules), "skill", &[name]))
+    };
+    let mut held = Vec::new();
+    for rule in policy.blocks.iter().flatten().chain(&policy.session_rules).filter(|rule| rule.effect != Effect::Allow) {
+        let mut rule = rule.clone();
+        if rule.action == "skill" && rule.effect == Effect::Deny && !off(&rule.resource) {
+            rule.effect = Effect::Ask;
+        }
+        held.push(rule);
+    }
+    held
+}
+
 impl TurnPolicy for TurnRules {
     fn recheck(&self, ask: &PermissionAsk, previous: usize) -> AdapterCall<'_, bool> {
         let ask = ask.clone();
@@ -179,8 +198,7 @@ impl TurnPolicy for TurnRules {
     }
     fn held(&self) -> AdapterCall<'_, Vec<Rule>> {
         Box::pin(async move {
-            let policy = self.load(false).await?;
-            Ok(policy.blocks.into_iter().flatten().chain(policy.session_rules).filter(|rule| rule.effect != Effect::Allow).collect())
+            Ok(held(&self.load(false).await?))
         })
     }
     fn verify_reply<'a>(&'a self, ask: &'a PermissionAsk) -> AdapterCall<'a, ()> {

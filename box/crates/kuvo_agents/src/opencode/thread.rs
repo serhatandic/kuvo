@@ -860,6 +860,8 @@ fn own_asks(held: &[Rule]) -> Vec<Value> {
             }
         }
     }
+    // (OpenCode goes by the last that fits: what's off stays so, whatever is to be asked of others.)
+    asks.sort_by_key(|ask| ask["effect"] == "deny");
     asks
 }
 
@@ -2288,7 +2290,7 @@ mod tests {
         let rule = |resource: &str, effect| Rule::new("skill", resource, effect);
         let said = |held: &[Rule]| own_asks(held).iter().map(|ask| (ask["resource"].as_str().unwrap().to_owned(), ask["effect"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
         let is = |resource: &str, effect: &str| (resource.to_owned(), effect.to_owned());
-        assert_eq!(said(&[rule("notes", Effect::Deny), rule("deploy", Effect::Ask), rule("team-*", Effect::Deny)]), [is("notes", "deny"), is("deploy", "ask"), is("team-*", "ask")]);
+        assert_eq!(said(&[rule("notes", Effect::Deny), rule("deploy", Effect::Ask), rule("team-*", Effect::Deny)]), [is("deploy", "ask"), is("team-*", "ask"), is("notes", "deny")]);
     }
 
     // The store, cut, native-slot handling and request builder are real.
