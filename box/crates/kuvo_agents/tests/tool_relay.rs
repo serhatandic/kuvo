@@ -618,11 +618,8 @@ async fn a_command_server_starts_for_each_connection_with_its_keys_and_stops_whe
         key: "files broken".into(),
     };
     let servers = relay.relayed_servers("ses_one", 1, scratch.path(), &found, false).await.unwrap();
-    let (status, first, _) = post(&servers[0], initialize(), None).await;
-    assert_eq!(status, 200);
-    let first = first.unwrap();
-    let (_, second, _) = post(&servers[0], initialize(), None).await;
-    let second = second.unwrap();
+    let first = started(&servers[0]).await;
+    let second = started(&servers[0]).await;
     assert_ne!(first, second);
     let said = |answer: Value| answer["result"]["content"][0]["text"].as_str().unwrap().to_owned();
     let one = said(post(&servers[0], tool_call(1), Some(&first)).await.2);
@@ -647,6 +644,15 @@ async fn a_command_server_starts_for_each_connection_with_its_keys_and_stops_whe
     assert!(connection.unwrap().starts_with("unavailable-"));
     assert_eq!(refused["result"]["instructions"], "The broken server couldn't start: no token.");
     relay.shutdown().await;
+}
+
+/// The connection to a server that started, or why it didn't.
+async fn started(server: &RelayedServer) -> String {
+    let (status, connection, said) = post(server, initialize(), None).await;
+    assert_eq!(status, 200, "{said}");
+    let connection = connection.unwrap();
+    assert!(!connection.starts_with("unavailable-"), "{}", said["result"]["instructions"]);
+    connection
 }
 
 /// One of the computer's command servers: the probe, as `env` has it.
@@ -805,8 +811,7 @@ async fn a_command_server_no_connection_uses_stops() {
     let found = ComputerServers { servers: vec![command_server("files", env)], key: "files".into() };
     let servers = relay.relayed_servers("ses_one", 1, scratch.path(), &found, false).await.unwrap();
     assert!(relay.running_command_servers().is_empty(), "reading does not start a command");
-    let (_, connection, _) = post(&servers[0], initialize(), None).await;
-    let connection = connection.unwrap();
+    let connection = started(&servers[0]).await;
     assert_eq!(relay.running_command_servers(), std::collections::HashSet::from(["files".to_owned()]));
     let used = std::time::Instant::now();
     assert_eq!(post(&servers[0], tool_call(1), Some(&connection)).await.0, 200);
