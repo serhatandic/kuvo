@@ -224,8 +224,12 @@ pub async fn follow_limits(
                     let Some(reading)=Reading::from(value, now, scope.as_deref()) else {continue;};
                     let id=encode(key);
                     let ask=reading.ask;
+                    let counts=reading.count_within.clone();
                     service.take_peer(&id,&member.name,reading,now);
-                    if ask && can_answer(answered.get(&id).copied(),now) && let Some(host)=member.host() {
+                    // It asks for a count only while what it has won't do: one this computer has
+                    // already may never have reached it.
+                    let missed=service.counts_settled(&counts,now);
+                    if (missed || ask && can_answer(answered.get(&id).copied(),now)) && let Some(host)=member.host() {
                         let snapshot=service.peer_snapshot(scope.clone(),now);
                         let contents=contents(&snapshot);
                         let checked=checks(&service,&snapshot);

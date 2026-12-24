@@ -92,7 +92,8 @@ reading comes from see [agent accounts](agent-accounts.md).
     old the count may be (`countWithin`, a length, not a time). Otherwise it's asked at most hourly,
     only while someone looks, by one computer for all, and isn't offered once it's two hours old. A
     failed ask waits five minutes, or as long as the maker says, and then another computer that can
-    is asked. Fresh limits of another computer never put off a count that's due.
+    is asked. Asked for a count it already has, a computer sends its readings again: the last mail
+    may have been lost. Fresh limits of another computer never put off a count that's due.
   - **Per provider:** Claude answers resets apart from the limits (`Agent::read_plan_resets`), Codex
     and ChatGPT give both in one answer. A provider that gets resets gives its count's `read` (when
     it was asked, not answered) and goes in `counts_resets`; the rest follows.

@@ -326,6 +326,21 @@ impl Service {
         }
     }
 
+    /// Whether every count of `rows` this computer can read is as they ask already. Its last mail
+    /// may not have arrived, so it says so again instead of reading.
+    pub fn counts_settled(&self, rows: &BTreeMap<String, u64>, now: u64) -> bool {
+        let here = {
+            let state = self.state.lock().expect("limits lock");
+            state
+                .entries
+                .iter()
+                .filter(|(_, entry)| rows.contains_key(&entry.account.row(&self.key)))
+                .map(|(provider, _)| provider.clone())
+                .collect::<Vec<_>>()
+        };
+        !here.is_empty() && !here.iter().any(|provider| self.due(provider, now, false))
+    }
+
     /// Reads each count that's behind, one at a time and never beside another round.
     pub(super) fn follow_counts<F, Fut>(&self, read: Arc<F>)
     where
