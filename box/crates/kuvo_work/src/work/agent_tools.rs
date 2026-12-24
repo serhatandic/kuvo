@@ -871,18 +871,13 @@ impl kuvo_services::browser::tools::ToolApproval for Work {
             let origin = kuvo_engine::QueueToolOrigin { session: session.to_owned(), session_bound };
             let empty = serde_json::json!({});
             let arguments = if arguments.is_object() { arguments } else { &empty };
-            let Some(caller) = engine.queue_active_tool(session, name, arguments, Some(&origin), &cancel).await else {
-                return Err(format!("Only a conversation's own tool call can run {name}, and this one isn't running in it."));
-            };
-            match engine.approve_own_tool(&caller, name, operation, cancel.clone()).await {
-                Ok(true) if !cancel.is_cancelled() => {
-                    if engine.queue_tool_still_active(session, name, arguments, Some(&origin), &caller).await
-                    {
-                        Ok(())
-                    } else {
-                        Err(format!("Only a conversation's own tool call can run {name}, and this one isn't running in it."))
-                    }
-                },
+            let approved = engine
+                .approved_tool(session, name, arguments, Some(&origin), kuvo_engine::ToolApproval::Own, operation, &cancel)
+                .await;
+            match approved {
+                Ok(kuvo_engine::ToolApproved::Yes(_)) if !cancel.is_cancelled() => Ok(()),
+                Ok(kuvo_engine::ToolApproved::NotRunning) =>
+                    Err(format!("Only a conversation's own tool call can run {name}, and this one isn't running in it.")),
                 Ok(_) => Err(format!("The conversation's permissions don't allow {name}.")),
                 Err(error) => Err(format!("Kuvo couldn't ask about {name}: {error}")),
             }

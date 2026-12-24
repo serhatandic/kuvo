@@ -39,6 +39,26 @@ pub struct ActiveTool {
     pub directory: Option<PathBuf>,
 }
 
+/// Whose approval a tool call needs.
+#[derive(Clone, Copy)]
+pub enum ToolApproval {
+    /// One of Kuvo's own tools, weighed as a direct call to it is.
+    Own,
+    Queue { writing: bool },
+}
+
+/// What came of a tool call that needs its conversation's approval.
+pub enum ToolApproved {
+    /// It's this step's, which still runs.
+    Yes(ActiveTool),
+    Denied,
+    /// No step of the conversation is running this call.
+    NotRunning,
+}
+
+/// How long a call that arrived before its step may wait for the transcript to have it.
+const CATCH_UP: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl Engine {
     /// Look up the caller after matching the tool's own running or pending transcript block.
     pub async fn active_tool(
@@ -101,7 +121,7 @@ impl Engine {
         // The MCP request can arrive before the native event. Give its
         // projection a short bounded chance to catch up, never accepting
         // solely because the request claims an identity.
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::time::timeout(CATCH_UP, async {
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => return None,
@@ -118,9 +138,50 @@ impl Engine {
         }).await.ok().flatten()
     }
 
+    /// The step a call of `name` belongs to, once its conversation allows it and while it still runs.
+    /// A call doesn't say its step, and the transcript may be behind it: an identical step
+    /// before it can still read as running, and end while it's approved. The call is then the
+    /// next one's, which is found and approved for itself. Only while the transcript may be
+    /// catching up: a step that ends later took its call with it.
+    pub async fn approved_tool(
+        &self,
+        session: &str,
+        name: &str,
+        input: &Value,
+        origin: Option<&QueueToolOrigin>,
+        approval: ToolApproval,
+        operation: Option<&str>,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> io::Result<ToolApproved> {
+        let arrived = tokio::time::Instant::now();
+        loop {
+            let Some(caller) = self.queue_active_tool(session, name, input, origin, cancel).await else {
+                return Ok(ToolApproved::NotRunning);
+            };
+            let approved = match approval {
+                ToolApproval::Own => self.approve_own_tool(&caller, name, operation, cancel.clone()).await?,
+                // COMPAT(2027-03-11): A native relay call has its approval here; a legacy direct
+                // call naming the child must also use its parent's approval.
+                // A legacy direct root call retains its existing vendor approval path.
+                // Goes when all supported peers, clients and rollback releases use the replacement.
+                ToolApproval::Queue { .. } if origin.is_none() && caller.root == session => return Ok(ToolApproved::Yes(caller)),
+                ToolApproval::Queue { writing } => self.approve_queue_tool(&caller, name, writing, operation, cancel.clone()).await?,
+            };
+            if !approved {
+                return Ok(ToolApproved::Denied);
+            }
+            if self.queue_tool_still_active(session, name, input, origin, &caller).await {
+                return Ok(ToolApproved::Yes(caller));
+            }
+            if cancel.is_cancelled() || arrived.elapsed() >= CATCH_UP {
+                return Ok(ToolApproved::NotRunning);
+            }
+        }
+    }
+
     /// Recheck the verified block after an approval without waiting for a
     /// different invocation to appear.
-    pub async fn queue_tool_still_active(
+    async fn queue_tool_still_active(
         &self,
         session: &str,
         name: &str,
@@ -210,7 +271,7 @@ impl Engine {
         candidate
     }
 
-    pub async fn approve_queue_tool(
+    async fn approve_queue_tool(
         &self,
         caller: &ActiveTool,
         name: &str,
@@ -232,7 +293,7 @@ impl Engine {
     /// One of Kuvo's tools run through call_tool by the step `caller`: asked about in
     /// the root conversation as a direct call to it would be, and shown on that step when it's
     /// the root's own.
-    pub async fn approve_own_tool(
+    async fn approve_own_tool(
         &self,
         caller: &ActiveTool,
         name: &str,
@@ -465,9 +526,42 @@ mod tests {
     struct AtWork {
         rows: Mutex<BTreeMap<String, Vec<Value>>>,
         running: watch::Sender<Arc<BTreeSet<String>>>,
+        /// The step each approval was for.
+        asked: Mutex<Vec<Option<String>>>,
+        /// How many seconds an approval takes, and the lead's steps after it.
+        approval: Mutex<(u64, &'static [&'static str])>,
+    }
+
+    impl AtWork {
+        /// The lead's steps are `ids`, each running the same call.
+        fn same_calls(&self, ids: &[&str]) {
+            let calls: Vec<_> = ids
+                .iter()
+                .map(|id| json!({ "type": "tool", "id": id, "name": "kuvo_queue_show", "state": { "status": "running", "input": item() } }))
+                .collect();
+            self.rows.lock().unwrap().insert(LEAD.into(), vec![json!({ "type": "assistant", "id": "msg_step", "content": calls })]);
+        }
     }
 
     impl AgentSessionSource for AtWork {
+        fn approve_own_tool<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            call: Option<&'a str>,
+            _: Option<&'a str>,
+            _: CancellationToken,
+        ) -> AgentCall<'a, bool> {
+            Box::pin(async move {
+                self.asked.lock().unwrap().push(call.map(str::to_owned));
+                let (takes, after) = *self.approval.lock().unwrap();
+                tokio::time::sleep(std::time::Duration::from_secs(takes)).await;
+                self.same_calls(after);
+                Ok(true)
+            })
+        }
+
         fn inventory(&self) -> AgentSessionRead<'_> {
             Box::pin(async { Ok(Vec::new()) })
         }
@@ -499,7 +593,7 @@ mod tests {
     impl Bench {
         fn new() -> Self {
             let running = [LEAD, HELPER, STRANGER, "ses_another"].map(str::to_owned).into();
-            let agents = Arc::new(AtWork { rows: Mutex::default(), running: watch::Sender::new(Arc::new(running)) });
+            let agents = Arc::new(AtWork { rows: Mutex::default(), running: watch::Sender::new(Arc::new(running)), asked: Mutex::default(), approval: Mutex::default() });
             let home = tempfile::tempdir().unwrap();
             let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
             Self { agents, engine, _home: home }
@@ -591,5 +685,44 @@ mod tests {
             bench.runs(caller, &["other_queue_show"]);
             assert!(!bench.engine.queue_tool_still_active(LEAD, "queue_show", &item(), Some(&origin()), &found).await);
         }
+    }
+
+    impl Bench {
+        /// queue_show, called while the lead's steps are `before`; approving it takes `takes`
+        /// seconds, and the steps are `after` then.
+        async fn approved(&self, before: &[&str], takes: u64, after: &'static [&'static str]) -> ToolApproved {
+            self.agents.same_calls(before);
+            self.agents.asked.lock().unwrap().clear();
+            *self.agents.approval.lock().unwrap() = (takes, after);
+            self.engine
+                .approved_tool(LEAD, "queue_show", &item(), Some(&origin()), ToolApproval::Own, None, &CancellationToken::new())
+                .await
+                .unwrap()
+        }
+    }
+
+    // (An agent that made the same call twice in a row was refused the second one.)
+    #[tokio::test(start_paused = true)]
+    async fn a_call_made_again_is_its_own_steps_though_the_one_before_reads_as_running() {
+        let bench = Bench::new();
+        // Its step isn't in the transcript yet, or is there beside the one that just ended.
+        for before in [&["first"][..], &["first", "again"]] {
+            let ToolApproved::Yes(caller) = bench.approved(before, 0, &["again"]).await else {
+                panic!("The second call was refused.");
+            };
+            assert_eq!(caller.call, Some(("msg_step".into(), "again".into())));
+            // Approved for itself: the first one's approval isn't taken for it.
+            let asked = bench.agents.asked.lock().unwrap();
+            assert_eq!((asked.len(), asked.last()), (2, Some(&Some("again".to_owned()))));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_whose_step_ended_while_it_was_approved_is_refused() {
+        let bench = Bench::new();
+        assert!(matches!(bench.approved(&["first"], 0, &[]).await, ToolApproved::NotRunning));
+        // Long after it arrived, the same call made again isn't this one.
+        assert!(matches!(bench.approved(&["first"], 60, &["again"]).await, ToolApproved::NotRunning));
+        assert_eq!(bench.agents.asked.lock().unwrap().len(), 1);
     }
 }
