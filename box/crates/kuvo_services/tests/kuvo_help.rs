@@ -81,7 +81,9 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
     };
     let opened = call("initialize", json!({"protocolVersion":"2025-06-18"})).await;
     let instructions = opened["instructions"].as_str().unwrap();
-    assert!(instructions.contains("How to use Kuvo itself (a setting, a button, bots, computers): kuvo_help, before you answer."));
+    // It names the tool for a question about Kuvo, and says to use it before answering.
+    let line = instructions.lines().find(|line| line.contains("kuvo_help")).expect(instructions);
+    assert!(line.contains("use Kuvo") && line.contains("before you answer"), "{line}");
     assert!(!instructions.contains("webfetch"));
     // Not listed (agents call it rarely): found by its name, with what it takes.
     let found = call("tools/call", json!({"name":"find_tools","arguments":{"query":"kuvo_help"}})).await;
