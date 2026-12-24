@@ -111,6 +111,7 @@ pub fn bind_keys(cx: &mut App) {
     bots::bind_keys(cx);
     model_picker::bind_keys(cx);
     sidebar::bind_keys(cx);
+    workspace::search::bind_keys(cx);
     session_menu::bind_keys(cx);
     area::bind_keys(cx);
     panel::changes::bind_keys(cx);

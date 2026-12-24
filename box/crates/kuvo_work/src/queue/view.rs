@@ -642,6 +642,11 @@ fn counts<'a>(
     })
 }
 
+/// The status an item has now, with a closure read from GitHub.
+pub(super) fn status_now<'a>(item: &'a Item, references: &References, seen: &Seen) -> Cow<'a, str> {
+    rows::standing(item, references, seen).status
+}
+
 pub(super) fn number_aliases(item: &Item) -> Vec<Value> {
     array(item.saved.get("numberAliases"))
         .iter()

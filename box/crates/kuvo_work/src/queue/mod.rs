@@ -3,6 +3,7 @@
 mod assignees;
 mod attachments;
 mod badge;
+mod find;
 mod copies;
 mod acts;
 mod github;

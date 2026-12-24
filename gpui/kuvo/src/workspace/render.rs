@@ -93,9 +93,7 @@ impl Render for Workspace {
         self.layout = self.layout_widths(viewport, cx);
         let layout = self.layout;
         let compact = layout.compact;
-        if !compact {
-            self.dismiss_hidden_quick_search(window, cx);
-        }
+        self.dismiss_hidden_quick_search(window, cx);
         // The first run takes the whole window until it's done; while the box is first being
         // asked whether it's been had, the window waits, empty, rather than show the app and
         // take it away again.
@@ -310,6 +308,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(None, window, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.add_project(window, cx)))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
+            .on_action(cx.listener(|this, _: &search::OpenSearch, window, cx| {
+                this.open_quick_search(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &RenameSession, window, cx| this.run_shortcut("rename", window, cx)))
             .on_action(cx.listener(|this, _: &ArchiveSession, window, cx| this.run_shortcut("archive", window, cx)))
             .on_action(cx.listener(|this, _: &DeleteSession, window, cx| this.run_shortcut("delete", window, cx)))

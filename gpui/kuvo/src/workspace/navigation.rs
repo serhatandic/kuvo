@@ -121,7 +121,7 @@ impl Workspace {
             return;
         }
         self.bring_out_sidebar(window);
-        if self.open_quick_search(window, cx).is_some() {
+        if self.compact_sidebar_visible(window.viewport_size().width, cx) && self.open_quick_search(window, cx).is_some() {
             self.keep_place(cx);
             return;
         }
@@ -1040,6 +1040,7 @@ impl Workspace {
         if self.history.get(self.at).is_some_and(|step| step.nav == nav) {
             return;
         }
+        self.been(&nav, cx);
         self.note_reading(cx);
         self.history.truncate(self.at + 1);
         self.history.push(Step::new(nav));

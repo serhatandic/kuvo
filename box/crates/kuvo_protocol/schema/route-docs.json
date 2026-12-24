@@ -1163,6 +1163,10 @@
       "area": "misc",
       "description": "Searches reachable computers when asked and names computers whose search could not run."
     },
+    "GET kuvo/setup/find": {
+      "area": "misc",
+      "description": "Work Queue items by number, title and what they say, from this computer's own copy: nothing is asked of another computer. Without words, the items waiting for you, and those `ids` name."
+    },
     "GET kuvo/search": {
       "area": "misc",
       "description": "Sessions whose conversation has the words searched for, the latest first."

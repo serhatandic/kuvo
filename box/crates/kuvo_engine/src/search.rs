@@ -31,6 +31,17 @@ pub struct SearchResult {
     pub computer: Option<SearchComputer>,
 }
 
+impl SearchResult {
+    /// Without the conversation's whole header, which can be far longer than what was found: only
+    /// what orders it among the others. Its name is in the list a client follows.
+    pub fn brief(mut self) -> Self {
+        let short = |header: &Value| json!({"id": header["id"], "title": header["title"], "time": {"updated": header["time"]["updated"]}});
+        self.info = short(&self.info);
+        self.subagent = self.subagent.as_ref().map(short);
+        self
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SearchComputer {
     pub id: String,
@@ -57,7 +68,9 @@ pub trait SearchPeers: Send + Sync {
     fn local(&self) -> SearchComputer;
     fn peers(&self) -> Vec<SearchPeer>;
     fn moved(&self, sessions: &[&str]) -> BTreeMap<String, crate::ComputerKey>;
-    fn search(&self, key: crate::ComputerKey, words: String, limit: usize) -> PeerSearch<'_>;
+    /// What another computer finds, each result brief where it can (`SearchResult::brief`): an
+    /// older one answers them whole.
+    fn search(&self, key: crate::ComputerKey, words: String, limit: usize, brief: bool) -> PeerSearch<'_>;
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -378,6 +391,13 @@ async fn text_of(engine: &Engine, place: Place<'_>, session: &Value) -> Option<K
     Some(kept)
 }
 
+/// The words around the first place in `text` that has `words`, marks and accents aside.
+pub fn words_around(text: &str, words: &str) -> Option<String> {
+    let (folded, wanted) = (fold(text), fold(words.trim()));
+    let at = folded.find(&wanted).filter(|_| !wanted.is_empty())?;
+    Some(snippet(text, folded[..at].chars().count(), wanted.chars().count()))
+}
+
 async fn query(
     engine: &Engine,
     places: &[(Place<'_>, Vec<Value>)],
@@ -535,7 +555,8 @@ impl Engine {
                     return Err(missing_words());
                 }
                 let limit = limit(crate::query(&call.request.path, "limit").as_deref());
-                let value = search_setup(&engine, peers.as_ref(), words, limit);
+                let brief = crate::query(&call.request.path, "brief").as_deref() == Some("1");
+                let value = search_setup(&engine, peers.as_ref(), words, limit, brief);
                 let result = call
                     .cancel
                     .run_until_cancelled(value)
@@ -554,10 +575,11 @@ async fn search_setup(
     peers: &dyn SearchPeers,
     words: &str,
     limit: usize,
+    brief: bool,
 ) -> Value {
     let reads = peers.peers().into_iter().map(|peer| async move {
         let results = match peer.availability {
-            SearchAvailability::Ready => peers.search(peer.key, words.to_owned(), limit).await,
+            SearchAvailability::Ready => peers.search(peer.key, words.to_owned(), limit, brief).await,
             unavailable => Err(unavailable),
         };
         (peer.computer, results)
@@ -613,6 +635,9 @@ async fn search_setup(
     let mut seen = BTreeSet::new();
     results.retain(|row| seen.insert(row.session.clone()));
     results.truncate(limit);
+    if brief {
+        results = results.into_iter().map(SearchResult::brief).collect();
+    }
     json!({ "results": results, "awayComputers": away, "unavailableComputers": unavailable })
 }
 

@@ -58,7 +58,7 @@ impl SearchPeers for SetupSearch {
         self.reads.moved_sessions(sessions)
     }
 
-    fn search(&self, key: ComputerKey, words: String, limit: usize) -> PeerSearch<'_> {
+    fn search(&self, key: ComputerKey, words: String, limit: usize, brief: bool) -> PeerSearch<'_> {
         Box::pin(async move {
             let read = Read {
                 area: Some("search".to_owned()),
@@ -68,6 +68,7 @@ impl SearchPeers for SetupSearch {
                     [
                         ("words".to_owned(), json!(words)),
                         ("limit".to_owned(), json!(limit)),
+                        ("brief".to_owned(), json!(brief)),
                     ]
                     .into_iter()
                     .collect(),
@@ -113,10 +114,15 @@ pub(crate) async fn answer(engine: Engine, read: Read) -> Answer {
         .filter(|limit| *limit != 0.)
         .unwrap_or(20.)
         .clamp(1., 50.) as usize;
+    let brief = body.get("brief").and_then(Value::as_bool) == Some(true);
     match engine.search_conversations(words, limit).await {
         Ok(results) => Answer {
             status: 200,
-            value: json!({"results": results}),
+            value: if brief {
+                json!({"results": results.into_iter().map(SearchResult::brief).collect::<Vec<_>>()})
+            } else {
+                json!({"results": results})
+            },
         },
         Err(refusal) => Answer {
             status: refusal.reply().status.as_u16(),

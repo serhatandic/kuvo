@@ -74,6 +74,9 @@ pub const FEATURES: &[&str] = &[
     "models.starred",
     session_move::REFUSAL_REASON_FEATURE,
     "search",
+    // The Work Queue by number and words from this computer's own copy (`kuvo/setup/find`), and
+    // brief answers from `kuvo/setup/search` (`brief=1`).
+    "search.names",
     "search.setup",
     "sessions.models",
     "sessions.move",
@@ -125,7 +128,7 @@ pub use ownership::{
 };
 pub use submissions::intent as submission_intent;
 pub use search::{
-    PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult,
+    PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult, words_around,
 };
 pub use session_list::{
     Beside,

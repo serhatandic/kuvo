@@ -112,6 +112,7 @@ pub fn page(fields: &Fields, _window: &mut Window, cx: &mut Context<Gallery>) ->
             section("A page’s one big switch (round ends, a mark after its words), and option cards raised on a page of choices", raised(cx), cx),
             section("Picker list: choices with a highlight, a heading, a check and numbers; nothing matching; reading; couldn’t read", pickers(fields, cx), cx),
             section("Picker list: a line under a choice and a control at its end; in a dialog (inline)", more_pickers(fields, cx), cx),
+            section("The window’s one search: taller rows, a face before each, what was typed in bold, notes at its foot", whole_search(fields, cx), cx),
             section("Modal with bars: title bar with close, a body that scrolls, a footer bar", modal(fields, cx), cx),
         ],
         cx,
@@ -346,6 +347,28 @@ fn pickers(f: &Fields, cx: &App) -> impl IntoElement {
             labelled("Reading", picker(PickerList::new("in-picker-loading").loading("Reading labels…")), cx),
             labelled("Couldn’t read", picker(PickerList::new("in-picker-failed").failed("Couldn’t read the labels: the Mini is offline.")), cx),
         ]))
+}
+
+/// The window's one search, over everything.
+fn whole_search(f: &Fields, cx: &App) -> impl IntoElement {
+    let face = |icon: IconName| div().size(px(24.)).flex().flex_none().items_center().justify_center().child(kuvo_ui::Icon::new(icon));
+    let hit = |id: &'static str, title: &'static str, icon: IconName| PickerItem::new(id, title).leading(face(icon)).on_click(|_, _, _| {});
+    let items = vec![
+        hit("in-find-bot", "Pin Keeper", IconName::Bot).header("Bots and group chats").detail("mini-local").found(vec![0..3], Vec::new(), Vec::new()),
+        hit("in-find-session", "Pinned sessions come back", IconName::Message).header("Sessions").line("Started by Kuvo Foreman").detail("kuvo-ai").found(vec![0..3], Vec::new(), Vec::new()),
+        PickerItem::new("in-find-beyond", "And 12 more. Type more to narrow it down.").quiet(),
+        hit("in-find-item", "A pinned page has two columns too many, and a very long name that is cut short", IconName::Queue).header("Work Queue").detail("#1234").found(vec![2..5], Vec::new(), Vec::new()),
+    ];
+    let search = PickerList::new("in-find")
+        .roomy()
+        .spoken("Results")
+        .w(px(520.))
+        .search(SearchField::new("in-find-search", &f.picker).roomy().busy(true))
+        .items(items)
+        .highlighted(Some(1))
+        .foot(kuvo_ui::PickerLine::new("in-find-looking", "Looking in conversations…").note(IconName::Computer).tone(kuvo_ui::LineTone::Busy))
+        .foot(kuvo_ui::PickerLine::new("in-find-away", "hetzner isn’t answering. Its conversations aren’t in here.").note(IconName::Computer));
+    row(vec![labelled("The window’s search", own(search), cx)])
 }
 
 fn more_pickers(f: &Fields, cx: &App) -> impl IntoElement {

@@ -64,6 +64,8 @@ mod every_updates;
 mod every_permission;
 #[path = "shots/own.rs"]
 mod every_own;
+#[path = "shots/search.rs"]
+mod every_search;
 
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
@@ -1126,8 +1128,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "sidebar-wide", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "sidebar-narrow-sessions", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "sidebar-narrow-bots", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
-    Screen { slug: "sidebar-search-results", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sidebar_search_results) },
-    Screen { slug: "sidebar-search-empty", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sidebar_search_empty) },
     Screen { slug: "titlebar-session-folded", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sidebar_folded) },
     Screen { slug: "area-queue", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue) },
     Screen { slug: "area-computers", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
@@ -2489,16 +2489,6 @@ fn warn_failed_send(workspace: &mut Workspace, _window: &mut Window, cx: &mut Co
 fn bot_move_result(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_move_confirm(workspace, window, cx);
     workspace.moves().update(cx, |view, cx| view.submit(window, cx));
-}
-
-fn sidebar_search_results(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    bots(workspace, window, cx);
-    workspace.open_quick_search(window, cx).expect("compact search").update(cx, |field, cx| field.set_text("in", cx));
-}
-
-fn sidebar_search_empty(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    bots(workspace, window, cx);
-    workspace.open_quick_search(window, cx).expect("compact search").update(cx, |field, cx| field.set_text("zzzz", cx));
 }
 
 /// Bots' page view.
@@ -6842,7 +6832,7 @@ fn main() -> anyhow::Result<()> {
                     "sidebar-wide" => 420.,
                     "sidebar-narrow-sessions" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
-                    "sidebar-narrow-bots" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" | "sidebar-search-results" | "sidebar-search-empty" => kuvo::sidebar::COMPACT_WIDTH,
+                    "sidebar-narrow-bots" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
                 change(Change::SidebarWidth(width), cx);
@@ -7176,12 +7166,6 @@ fn main() -> anyhow::Result<()> {
                     use kuvo_box::transport::Transport as _;
                     let _ = stand_in.send(&kuvo_box::transport::Request::post("kuvo/sessions", serde_json::json!({ "project": format!("{}/Projects/website", kuvo::stand_in::HOME) })));
                 }
-            },
-            "sidebar-search-results" => {
-                stand_in.set_facts("ses_signup", |facts| {
-                    facts["bot"] = serde_json::json!("bot_mira");
-                    facts["title"] = serde_json::json!("Fix the sign-up form wiping on a taken email when the previous invitation has expired");
-                });
             },
             _ if screen.slug.starts_with("library-") => {
                 stand_in.library_sample(screen.slug == "library-empty");
@@ -9615,6 +9599,7 @@ fn main() -> anyhow::Result<()> {
     every_updates::shots(&mut cx, &only, &out)?;
     every_permission::shots(&mut cx, &only, &out)?;
     every_own::shots(&mut cx, &only, &out)?;
+    every_search::shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     live_line::shots(&mut cx, &only, &out)?;

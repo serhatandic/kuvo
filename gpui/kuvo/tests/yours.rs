@@ -1691,7 +1691,7 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     // Identify cards by representative actions. Their labels can change.
     let groups = kuvo::settings::keyboard::groups(&shortcuts, "");
     let cards = ["kuvo::ToggleSidebar", "area::ShowSettings", "composer::ListPick", "model_picker::Row3",
-        "session_menu::RenameSession", "queue_item_page::FindItems", "changes::Commit"];
+        "session_menu::RenameSession", "search::Next", "queue_item_page::FindItems", "changes::Commit"];
     assert_eq!(groups.iter().map(|group| group.title.as_str()).collect::<Vec<_>>(), cards.map(|id| title(id).unwrap().0));
     let query = |id: &str| title(id).unwrap().1.to_lowercase();
     let picker = &groups[3].rows;

@@ -18,7 +18,7 @@ use kuvo_peers::{
 use kuvo_protocol::{
     JsonStatus,
     routes::{
-        get_kuvo_work_queue, get_kuvo_work_queue_events as events, get_kuvo_work_queue_items_item,
+        get_kuvo_setup_find, get_kuvo_work_queue, get_kuvo_work_queue_events as events, get_kuvo_work_queue_items_item,
         get_kuvo_work_queue_items_item_files_name, get_kuvo_work_queue_refs,
         post_kuvo_work_queue_refs, post_kuvo_work_queue_seen,
     },
@@ -201,6 +201,22 @@ fn register_routes(
             .map_or_else(String::new, |(_, value)| value.into_owned());
         async move {
             blocking(move || here.references(listed.split(',')))
+                .await
+                .and_then(typed)
+        }
+    });
+
+    let here = lists.clone();
+    registry.register::<get_kuvo_setup_find::Spec, _, _>(Access::Any, move |call| {
+        let here = here.clone();
+        let query = call.request.path.split_once('?').map_or("", |(_, query)| query);
+        let said = |name: &str| {
+            url::form_urlencoded::parse(query.as_bytes()).find(|(key, _)| key == name).map_or_else(String::new, |(_, value)| value.into_owned())
+        };
+        let words = super::store::limit(said("q").trim(), 200);
+        let ids: Vec<String> = said("ids").split(',').filter(|id| !id.is_empty() && id.len() <= 100).take(20).map(str::to_owned).collect();
+        async move {
+            blocking(move || super::find::find(&here.store, &here.parser, &here.peers.view(), here.peers.now(), &words, &ids))
                 .await
                 .and_then(typed)
         }

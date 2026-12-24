@@ -193,7 +193,14 @@ owner. The archive owner rechecks its own confirmation revision before a write.
 
 A conversation's owner supplies its directory and tool readiness. Search asks reachable peers
 at query time and reports `awayComputers` separately from `unavailableComputers`. The matching
-snippets travel in memory and each owner keeps its own transcript index.
+snippets travel in memory and each owner keeps its own transcript index. With `brief=1` a result
+has no session header, only its snippet: a client names it from the list it follows. Peers are asked
+with `brief: true` and leave their headers out too; an older one sends them, and they're dropped here.
+
+`GET kuvo/setup/find?q=` (feature `search.names`) finds Work Queue items by number, title and what
+they say. It reads only this computer's copy, so nothing goes between computers. At most 50 are
+answered, with how many there are (`itemsFound`). `#` in front finds only numbers. Without `q` it
+answers the items waiting for you and, in `places`, those `ids` name: one left out is gone.
 
 ## Setup-wide lists
 

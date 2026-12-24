@@ -305,6 +305,9 @@ pub struct Place {
     /// The tab last open in a side panel: a conversation's panel not opened before starts on it.
     #[serde(deserialize_with = "or_default")]
     pub panel: PanelTab,
+    /// The places last gone to on each computer, the latest first, as the search names them.
+    #[serde(deserialize_with = "or_default")]
+    pub been: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// The key this computer's own box's [`Spot`] is kept under (its key may not be known yet).
@@ -409,6 +412,8 @@ pub enum Moved {
     Computer(Option<String>),
     /// Where a computer's window is now, by its key.
     Spot(String, Spot),
+    /// The places last gone to on a computer, by its key.
+    Been(String, Vec<String>),
     /// The side panel turned to a tab of this kind.
     Panel(PanelTab),
 }
@@ -521,6 +526,9 @@ impl Store {
             match moved {
                 Moved::Computer(computer) if place.computer != computer => place.computer = computer,
                 Moved::Panel(tab) if place.panel != tab => place.panel = tab,
+                Moved::Been(computer, been) if place.been.get(&computer) != Some(&been) => {
+                    place.been.insert(computer, been);
+                }
                 Moved::Spot(computer, spot) if place.computers.get(&computer) != Some(&spot) => {
                     place.computers.insert(computer, spot);
                 }

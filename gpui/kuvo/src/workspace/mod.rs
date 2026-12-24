@@ -54,8 +54,8 @@ mod help;
 mod start;
 mod navigation;
 mod panels;
-mod quick_search;
 mod render;
+pub mod search;
 mod sessions;
 mod startup;
 
@@ -435,7 +435,13 @@ pub struct Workspace {
     _bot_reading: Option<Subscription>,
     resizing: Option<(Pixels, Pixels)>,
     sidebar_drag: Option<SidebarDrag>,
-    quick_search: Option<quick_search::QuickSearch>,
+    quick_search: Option<search::Search>,
+    /// Where the window was, the latest first, for the search (`search::finds`), and the computer
+    /// whose places from last time are among them.
+    been: Vec<String>,
+    been_of: Option<String>,
+    #[cfg(feature = "stand-in")]
+    search_held: bool,
     /// Create Project's sheet, while it's open, and what follows what it says.
     create_project: Option<(Entity<crate::create_project::CreateProject>, Subscription)>,
     /// Import Bots, while it's open: the page, what follows it, and its computer's key (none:
@@ -820,6 +826,10 @@ impl Workspace {
             resizing: None,
             sidebar_drag: None,
             quick_search: None,
+            been: Vec::new(),
+            been_of: None,
+            #[cfg(feature = "stand-in")]
+            search_held: false,
             create_project: None,
             bot_import: None,
             add_key: None,
