@@ -17,7 +17,7 @@
 //                        hands it on or follows it, so it never takes a real release's number
 //                        elsewhere (box/src/link/updates/fleet.ts).
 // A release after 0.8.0 is signed as box/2, which names the version a computer runs before it
-// (`requires`, 0.8.0) and which no reader before 0.8.0 takes (scripts/release-lanes.mjs).
+// (`requires`: 0.8.0, or a later stop) and which no reader before 0.8.0 takes (scripts/release-lanes.mjs).
 // The key is Ed25519 (openssl genpkey -algorithm ed25519). Machines take a manifest only when its
 // key is one pinned in kuvo-link.js (UPDATE_KEYS), and the signature covers "kuvo-box v1\n" and
 // the manifest's bytes, so nothing else signed with the key passes for one.
@@ -28,7 +28,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { newerVersion } from "./release-version.mjs";
-import { lane, STONE } from "./release-lanes.mjs";
+import { lane, requires, STONE } from "./release-lanes.mjs";
 
 /** The format a release of `version` is signed in: box/2 after 0.8.0, box/1 up to it. */
 function format(version) {
@@ -236,7 +236,7 @@ if (format(version) === "box/2" && !targets.length) throw new Error(`A release a
 const manifest = Buffer.from(JSON.stringify({
   kuvo: format(version),
   version,
-  ...(format(version) === "box/2" ? { requires: STONE } : {}),
+  ...(format(version) === "box/2" ? { requires: requires(version) } : {}),
   released: published,
   switchAt: published,
   engine: box.engine,

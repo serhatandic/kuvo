@@ -49,6 +49,7 @@ tempfile = "3"
 tar = "0.4"
 
 [dev-dependencies]
+ed25519-dalek = "3"
 rusqlite = "0.41"
 flate2 = "1"
 tar = "0.4"

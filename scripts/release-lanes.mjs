@@ -26,8 +26,18 @@ import { newerVersion } from "./release-version.mjs";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 
-/** The one stepping stone. Keep with STONE in box/crates/kuvo_keeper/src/stone.rs. */
+/** The first stop, which every computer with an earlier version runs before anything newer. Keep with
+ * STONE in box/crates/kuvo_keeper/src/stone.rs. */
 export const STONE = "0.8.0";
+/** The versions every computer runs on its way to a newer one, oldest first (docs/releases.md, "A later
+ * stop"). A release requires the last of these before it. Full releases only: a computer that gets no
+ * betas takes them too. Never take one out: a stop that fails somewhere gets a repaired one (REPAIRS). */
+export const STOPS = [STONE];
+/** Each repaired stop, and the stop it repairs ("0.9.1": "0.9.0"), here before it's built. It requires
+ * what that one did, never that one: where that one failed it isn't tried again, so nothing that
+ * requires it could ever be taken there. It comes after every stop there is, and does the work of
+ * the one it repairs and of each after that. */
+export const REPAIRS = {};
 /** What every version before 0.8.0 reads: 0.8.0's own, once it's out. */
 export const GATEWAY = ["appcast.xml", "boxes.json"];
 /** What computers past 0.8.0 read. */
@@ -46,6 +56,20 @@ export function lane(version) {
   if (!valid(version)) throw new Error(`${version} isn't a release's version.`);
   if (version === STONE) return "stone";
   return newerVersion(version, STONE) ? "after" : "before";
+}
+
+/** The version a computer runs before it takes `version` (a repaired stop's betas as itself); none up to 0.8.0. */
+export function requires(version, stops = STOPS, repairs = REPAIRS) {
+  if (stops[0] !== STONE || !stops.every((stop, i) => isStable(stop) && (!i || newerVersion(stop, stops[i - 1])))) {
+    throw new Error(`The stops are full releases from ${STONE} on, oldest first: ${stops.join(", ")}.`);
+  }
+  if (!valid(version)) throw new Error(`${version} isn't a release's version.`);
+  for (const [repaired, stop] of Object.entries(repairs)) {
+    if (!isStable(repaired) || !stops.includes(stop) || stop === STONE || !newerVersion(repaired, stop)) throw new Error(`${repaired} can't repair ${stop}.`);
+  }
+  let before = version;
+  for (let stop = repairs[version.replace(/-beta\..*$/, "")]; stop; stop = repairs[stop]) before = stop;
+  return stops.filter(stop => newerVersion(before, stop)).at(-1);
 }
 
 /** The names a release's feed and signed record are staged under, in its release/ folder. */

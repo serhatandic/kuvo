@@ -874,21 +874,48 @@ impl Updater {
         }
         match result {
             Ok(Some(fetched)) => {
-                let version = fetched.version().to_owned();
+                let mut version = fetched.version().to_owned();
                 if fetched.newer_than(Some(installed)) {
-                    let candidate = fetched.into_shared()?;
-                    // A box/2 release this computer can't take yet is never kept as its offer.
-                    if let Err(error) = candidate.admitted(home, &self.keys) {
-                        update_status::note_check(
-                            home,
-                            Some(&version),
-                            now,
-                            round,
-                            Some(Outcome::Blocked {
-                                message: error.to_string(),
-                            }),
-                        )?;
-                        return Ok(());
+                    let mut candidate = fetched.into_shared()?;
+                    // A box/2 release this computer can't take yet is never kept as its offer: the
+                    // stop on the way to it is.
+                    let mut stop = false;
+                    if let Err(behind) = candidate.admitted(home, &self.keys) {
+                        let blocked = |message: String| {
+                            update_status::note_check(
+                                home,
+                                Some(&version),
+                                now,
+                                round,
+                                Some(Outcome::Blocked { message }),
+                            )
+                        };
+                        let releases = releases(home);
+                        candidate = match crate::stone::next_stop(home, releases.as_deref(), &candidate, &self.keys, &self.fetcher).await {
+                            Ok(Some(next)) => next,
+                            Ok(None) => return blocked(behind.to_string()),
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                                return blocked(format!("{behind} {error}"));
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        // (The stop's own record was read meanwhile.)
+                        if channel(home, &self.keys).is_none_or(|channel| channel.url != checked_channel.url)
+                            || candidate.admitted(home, &self.keys).is_err()
+                        {
+                            return Ok(());
+                        }
+                        stop = true;
+                        // One further on that it was offered before and is ready to switch to
+                        // stays; one that isn't may never be. (The same one stays as it was: a
+                        // stop's record can say another time than its feed did.)
+                        if let Some(old) = read_feed(home, &self.keys)
+                            && (old.local().ok() == candidate.local().ok()
+                                || (old.newer_than(Some(candidate.version())) && old.is_prepared(home).unwrap_or(false)))
+                        {
+                            candidate = old;
+                        }
+                        candidate.version().clone_into(&mut version);
                     }
                     if candidate.switch_at().is_none() {
                         return Err(io::Error::other("The signed release has no switch time."));
@@ -913,7 +940,8 @@ impl Updater {
                         ));
                     }
                     if old.as_ref().is_none_or(|old| {
-                        candidate.newer_than(Some(old.version()))
+                        stop
+                            || candidate.newer_than(Some(old.version()))
                             || old.local().ok().as_ref() == Some(&local)
                     }) {
                         let record = FeedOffer {
@@ -1179,13 +1207,18 @@ impl Updater {
         let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) % 31;
         let mut backoff = CHECK;
         let mut last_channel = channel(home, &self.keys).map(|channel| channel.url);
+        let confirmed = || fleet::installed(home).ok().and_then(|(version, _)| version);
+        let mut last_confirmed = confirmed();
         loop {
             if self.finished() {
                 return;
             }
             let current_channel = channel(home, &self.keys).map(|channel| channel.url);
-            if last_channel != current_channel {
+            // (A release that's confirmed can be a stop on the way to a newer one: looked for at once.)
+            let current_confirmed = confirmed();
+            if last_channel != current_channel || last_confirmed != current_confirmed {
                 last_channel = current_channel;
+                last_confirmed = current_confirmed;
                 next = tokio::time::Instant::now();
                 backoff = CHECK;
             }
