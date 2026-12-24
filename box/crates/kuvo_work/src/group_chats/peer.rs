@@ -28,6 +28,16 @@ struct Book {
     /// Parts being given to a conversation here right now.
     starting: HashSet<(GroupChatRef, String)>,
 }
+/// A part whose conversation here has it, before the chat says so.
+pub(super) struct Starting(std::sync::Weak<service::Inner>, (GroupChatRef, String));
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.network.book.lock().unwrap().starting.remove(&self.1);
+        }
+    }
+}
+
 pub(super) struct Network {
     relay: Option<RelayHandle>,
     book: Mutex<Book>,
@@ -384,7 +394,8 @@ impl GroupChats {
     /// for the first time. None once it was taken back, or where it can't be noted.
     fn leaves(&self, key: &Key, part: &GroupChatAssignment) -> Option<bool> {
         let mut b = self.0.network.book.lock().unwrap();
-        if b.withdrawn.contains(&(part.group_chat.clone(), part.task.clone())) {
+        // (Taken back a moment ago, or the chat says already that someone else has it.)
+        if b.withdrawn.contains(&(part.group_chat.clone(), part.task.clone())) || !self.hands_out(part) {
             return None;
         }
         let sent = b.sent.get_mut(key)?;
@@ -425,7 +436,8 @@ impl GroupChats {
     }
 
     /// Takes a part back, if its start hasn't left or whoever got it doesn't take it. From then on
-    /// it can't leave. `settle_withdrawn` follows, once the chat says so too or didn't get to.
+    /// it can't leave. `settle_withdrawn` follows, once the chat says so too or didn't get to. Both
+    /// only while the chat takes one command, so no other is under way.
     pub(super) fn withdraw(&self, group_chat: &GroupChatRef, part: &str) -> bool {
         let mut b = self.0.network.book.lock().unwrap();
         let of = (group_chat.clone(), part.to_owned());
@@ -440,13 +452,10 @@ impl GroupChats {
         free
     }
 
-    pub(super) fn settle_withdrawn(&self, group_chat: &GroupChatRef, failed: bool) {
-        let chat = self.0.actor.watch(group_chat).ok().map(|chat| chat.borrow().clone());
-        // Until then it's still the one the chat has: whoever takes it back isn't through yet.
-        let current = |part: &str| chat.as_ref().and_then(|c| c.task(part)).is_some_and(|(_, t)| t.attempt() == part && t.status == TaskStatus::Pending);
+    pub(super) fn settle_withdrawn(&self, group_chat: &GroupChatRef) {
         let mut b = self.0.network.book.lock().unwrap();
         let before = b.withdrawn.len();
-        b.withdrawn.retain(|(of, part)| of != group_chat || !failed && current(part));
+        b.withdrawn.retain(|(of, _)| of != group_chat);
         if b.withdrawn.len() != before {
             drop(b);
             self.0.network.changed.send_replace(());
@@ -460,14 +469,9 @@ impl GroupChats {
         })
     }
 
-    /// Gives a part to a conversation here, unless it was taken back.
-    pub(super) async fn begin_here(&self, part: &GroupChatAssignment, start: Pending<'_, ()>) -> Reply<()> {
-        struct Starting<'a>(&'a Mutex<Book>, (GroupChatRef, String));
-        impl Drop for Starting<'_> {
-            fn drop(&mut self) {
-                self.0.lock().unwrap().starting.remove(&self.1);
-            }
-        }
+    /// Gives a part to a conversation here, unless it was taken back. It can't be until the chat
+    /// says that it began, so what this answers with is kept until then.
+    pub(super) async fn begin_here(&self, part: &GroupChatAssignment, start: Pending<'_, ()>) -> Reply<Starting> {
         let of = (part.group_chat.clone(), part.task.clone());
         {
             let mut b = self.0.network.book.lock().unwrap();
@@ -476,9 +480,10 @@ impl GroupChats {
             }
             b.starting.insert(of.clone());
         }
-        let _starting = Starting(&self.0.network.book, of);
+        let starting = Starting(Arc::downgrade(&self.0), of);
         rules::require(self.hands_out(part), "This part was given to someone else.")?;
-        start.await
+        start.await?;
+        Ok(starting)
     }
 
     fn acknowledged(&self, peer: &str, mail: &GroupChatMail) -> bool {

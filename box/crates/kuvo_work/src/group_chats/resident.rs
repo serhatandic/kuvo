@@ -126,6 +126,11 @@ impl Host for Native {
     fn withdraw(&self, group_chat: &GroupChatRef, part: &str) -> bool {
         self.chats.get().and_then(std::sync::Weak::upgrade).is_some_and(|inner| GroupChats(inner).withdraw(group_chat, part))
     }
+    fn settled(&self, group_chat: &GroupChatRef) {
+        if let Some(inner) = self.chats.get().and_then(std::sync::Weak::upgrade) {
+            GroupChats(inner).settle_withdrawn(group_chat);
+        }
+    }
     fn left(&self, group_chat: &GroupChatRef, part: &str) -> bool {
         self.chats.get().and_then(std::sync::Weak::upgrade).is_some_and(|inner| GroupChats(inner).left(group_chat, part))
     }
@@ -296,6 +301,11 @@ fn result_for(recorded: &Recorded, task: &Task) -> GroupChatResult {
     result
 }
 
+/// A part began. Kept until the chat says so: until then nobody can take it back.
+struct Began {
+    _starting: Option<peer::Starting>,
+}
+
 impl GroupChats {
     pub(super) fn native(&self) -> Reply<&Arc<Native>> {
         self.0.native.as_ref().ok_or(GroupChatError::Unsupported)
@@ -459,17 +469,17 @@ impl GroupChats {
     }
 
     /// Starts one task where its member is, however long that computer is away. Meanwhile the
-    /// leader hears what keeps it, and `false`: it can't start there any more.
-    async fn hand_out(&self, group_chat: &GroupChat, task: &Task) -> Reply<bool> {
+    /// leader hears what keeps it, and `None`: it can't start there any more.
+    async fn hand_out(&self, group_chat: &GroupChat, task: &Task) -> Reply<Option<Began>> {
         let (key, attempt) = (&group_chat.group_chat, task.attempt());
         // Whoever got it says whether it takes it. Once its start is on its way, nothing learned
         // here since does.
         let asked = async |peer: &str, id: &str| {
             let reply = tokio::select! {
                 reply = self.wait_for_reply(peer, id) => reply?,
-                over = self.hindered(key, &attempt, Some(peer)) => return over.map(|()| false),
+                over = self.hindered(key, &attempt, Some(peer)) => return over.map(|()| None),
             };
-            self.takes(key, &attempt, answer(Some(reply))).await
+            Ok(self.takes(key, &attempt, answer(Some(reply))).await?.then_some(Began { _starting: None }))
         };
         if let Some((peer, id)) = self.handed(key, &attempt) {
             return asked(&peer, &id).await;
@@ -496,27 +506,36 @@ impl GroupChats {
         };
         let (owner, conversation) = tokio::select! {
             place = placed => match place {
-                Err(GroupChatError::Refused(why)) => return self.takes(key, &attempt, Err(GroupChatError::Refused(why))).await,
+                Err(GroupChatError::Refused(why)) => {
+                    self.takes(key, &attempt, Err(GroupChatError::Refused(why))).await?;
+                    return Ok(None);
+                }
                 place => place?,
             },
-            over = self.hindered(key, &attempt, None) => return over.map(|()| false),
+            over = self.hindered(key, &attempt, None) => return over.map(|()| None),
         };
         tokio::select! {
             heard = self.heard_out(key, &attempt) => heard?,
-            over = self.hindered(key, &attempt, None) => return over.map(|()| false),
+            over = self.hindered(key, &attempt, None) => return over.map(|()| None),
         }
         self.authorized(group_chat, task).await?;
         let part = match self.part(group_chat, task, &owner, conversation) {
-            Err(GroupChatError::Refused(why)) => return self.takes(key, &attempt, Err(GroupChatError::Refused(why))).await,
+            Err(GroupChatError::Refused(why)) => {
+                self.takes(key, &attempt, Err(GroupChatError::Refused(why))).await?;
+                return Ok(None);
+            }
             part => part?,
         };
         if owner == self.here() {
-            let started = self.begin_here(&part, Box::pin(native.send_task(&part))).await;
+            let (started, starting) = match self.begin_here(&part, Box::pin(native.send_task(&part))).await {
+                Ok(starting) => (Ok(()), Some(starting)),
+                Err(error) => (Err(error), None),
+            };
             if !self.takes(key, &attempt, started).await? {
-                return Ok(false);
+                return Ok(None);
             }
             self.follow_task(part)?;
-            return Ok(true);
+            return Ok(Some(Began { _starting: starting }));
         }
         self.tell_result(group_chat, task, &part, &owner)?;
         let id = self.deferred_id(&owner, digest(&("start", &part))?);
@@ -590,9 +609,10 @@ impl GroupChats {
             }
             Effect::Task(id) => {
                 let mut task = group_chat.task(id).ok_or(GroupChatError::Missing)?.1.clone();
-                if task.attempt() != *id || !Box::pin(self.hand_out(&group_chat, &task)).await? {
+                if task.attempt() != *id {
                     return Ok(());
                 }
+                let Some(_began) = Box::pin(self.hand_out(&group_chat, &task)).await? else { return Ok(()) };
                 task.stuck = None;
                 task.status = TaskStatus::Started;
                 self.submit(group_chat.group_chat.clone(), Command::Task(task)).await?;

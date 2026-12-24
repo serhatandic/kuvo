@@ -40,6 +40,8 @@ pub trait Host: Send + Sync {
     fn withdraw(&self, _group_chat: &GroupChatRef, _part: &str) -> bool {
         true
     }
+    /// The chat now says what became of the parts taken back, or that nothing did.
+    fn settled(&self, _group_chat: &GroupChatRef) {}
     /// Whether its start may have reached another computer, which hasn't answered.
     fn left(&self, _group_chat: &GroupChatRef, _part: &str) -> bool {
         false
@@ -329,6 +331,10 @@ impl Actor {
                     | GroupChatError::Version(_)
                     | GroupChatError::Json(_))
             );
+            // (Read again first: which of them it says isn't known.)
+            if !blocked {
+                self.host.settled(&self.key);
+            }
             let current = self.current();
             let due = current.as_ref().and_then(|group_chat| group_chat.due());
             let overdue = due.is_some_and(|d| d <= now);
