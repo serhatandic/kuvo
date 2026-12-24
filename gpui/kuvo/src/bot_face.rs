@@ -110,7 +110,7 @@ impl SidebarMark {
 
     pub(crate) fn detail_color(&self, colors: &Colors) -> Hsla {
         match self.0.kind {
-            MarkKind::Blocked | MarkKind::ChangeRefused => colors.warning,
+            MarkKind::Blocked | MarkKind::ChangeRefused => colors.warning_text,
             // (Its dot is amber; its words stand out in the text's own colour.)
             MarkKind::NeedsYou => colors.text,
             MarkKind::Offline => colors.text_faint,

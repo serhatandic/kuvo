@@ -817,7 +817,7 @@ impl GroupChatView {
             let tone = match task.state.as_str() {
                 "done" => c.success,
                 "failed" => c.danger,
-                _ if stopped => c.warning,
+                _ if stopped => c.warning_text,
                 _ => c.text_muted,
             };
             let selector = format!("task-{}", task.id);
