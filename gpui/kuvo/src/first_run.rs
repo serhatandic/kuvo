@@ -1278,7 +1278,7 @@ impl FirstRun {
                     .child(kuvo_ui::CouldntLoad::new("first-run-computer-failed", title).icon(IconName::Computer).then(why).on_retry(cx.listener(|_, _, _, cx| cx.emit(TryAgain))))
                     .into_any_element();
             }
-            ComputerRow::Held(name) => ("first-run-computer-held", two_lines(name, "Needs an update", c.warning, cx), Icon::new(IconName::Warning).color(c.warning).into_any_element()),
+            ComputerRow::Held(name) => ("first-run-computer-held", two_lines(name, "Needs an update", c.warning_text, cx), Icon::new(IconName::Warning).color(c.warning).into_any_element()),
         };
         div()
             .debug_selector(move || selector.into())

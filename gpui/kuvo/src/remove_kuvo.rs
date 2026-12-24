@@ -355,7 +355,7 @@ impl RemoveKuvo {
                 None => card,
             };
             match each.why.clone() {
-                Some(why) => card.below(div().text_ui(TypeSize::Small).text_color(c.warning).child(why)),
+                Some(why) => card.below(div().text_ui(TypeSize::Small).text_color(c.warning_text).child(why)),
                 None => card,
             }
         };

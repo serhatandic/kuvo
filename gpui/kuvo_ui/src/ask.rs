@@ -356,12 +356,13 @@ impl RenderOnce for AskFrame {
                     _ => named(&format!("said-{at}")),
                 };
                 let color = match tone {
-                    Some(Tone::Error | Tone::Warning) => tone.map_or(c.text_muted, |tone| tone.color(cx)),
+                    Some(Tone::Error) => c.danger,
+                    Some(Tone::Warning) => c.warning_text,
                     _ => c.text_muted,
                 };
                 let mark = match tone {
                     Some(Tone::Success) => Some((IconName::Check, c.success)),
-                    Some(Tone::Error | Tone::Warning) => Some((IconName::Warning, color)),
+                    Some(tone @ (Tone::Error | Tone::Warning)) => Some((IconName::Warning, tone.color(cx))),
                     _ => None,
                 };
                 let technical = technical.clone().filter(|_| tone == Some(Tone::Error));
@@ -435,7 +436,7 @@ pub fn waits_mark(selector: String, cx: &App) -> AnyElement {
         .items_center()
         .gap(space::S1_5)
         .text_ui(TypeSize::Caption)
-        .text_color(c.warning)
+        .text_color(c.warning_text)
         .child(div().size(px(7.)).rounded_full().bg(c.warning))
         .child(WAITS)
         .into_any_element()

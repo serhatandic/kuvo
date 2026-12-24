@@ -101,7 +101,7 @@ pub fn brief_words(line: &Line) -> String {
 
 pub fn color(line: &Line, cx: &App) -> Hsla {
     let c = &cx.theme().colors;
-    dot(line, cx).unwrap_or(c.text_muted)
+    if line.tone == Tone::Warning { c.warning_text } else { c.text_muted }
 }
 
 pub fn dot(line: &Line, cx: &App) -> Option<Hsla> {

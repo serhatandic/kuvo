@@ -663,7 +663,7 @@ impl ChangesView {
         let said = self.said.clone().map(|said| {
             let (text, color, push) = match said {
                 CommitSaid::Failed(why) => (why, c.danger, false),
-                CommitSaid::NotPushed(why) => (why, c.warning, true),
+                CommitSaid::NotPushed(why) => (why, c.warning_text, true),
                 CommitSaid::Pushed => ("Pushed.".to_owned(), c.text_muted, false),
             };
             div()
