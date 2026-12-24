@@ -79,7 +79,7 @@ fn a_box_youve_had_the_first_run_with_opens_the_app(cx: &mut TestAppContext) {
 fn on_a_new_computer_sign_in_and_start_a_chat_without_picking_a_folder(cx: &mut TestAppContext) {
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
     let (workspace, cx) = open(cx, stand_in.clone());
-    // The first run has the window to itself: no rail, no sidebar, none of the app's keys.
+    // The first run has the window to itself: no sidebar, none of the app's keys.
     assert!(shown(cx, "first-run-card") && !shown(cx, "column-settings") && !shown(cx, "area-sidebar"));
     cx.simulate_keystrokes("ctrl-5");
     cx.simulate_keystrokes("cmd-n");

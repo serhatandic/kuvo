@@ -1193,7 +1193,7 @@ fn arcs(size: Pixels, stroke: Pixels, share: f32, color: Hsla, track: Hsla) -> i
     kuvo_ui::small::ring(size, stroke, share, color, track)
 }
 
-// MARK: The box's cards (PROTOCOL.md, "Cards and the rail")
+// MARK: The box's cards (PROTOCOL.md, "Cards and the rail": `rail` is the rings' name there)
 
 /// A ring: the account it draws, its item, and the
 /// accounts it stands for (one, or an agent's many, in the strip's order).

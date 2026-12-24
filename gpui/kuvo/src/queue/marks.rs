@@ -67,7 +67,7 @@ pub(crate) fn label_chip(name: &str, color: &str) -> AnyElement {
 }
 
 /// The mark Kuvo has for a coding agent, by the id the box names it by (`claude-code`, `codex-cli`,
-/// `cursor`): the one the rail draws for its account.
+/// `cursor`): the one its account's ring has.
 fn agent_mark(id: &str) -> Option<(kuvo_ui::icon::Mark, String)> {
     let service = id.split('-').next().unwrap_or(id);
     [id, service].into_iter().find_map(|service| kuvo_ui::icon::Mark::of_service(service).map(|mark| (mark, service.to_owned())))

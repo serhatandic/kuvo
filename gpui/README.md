@@ -100,14 +100,15 @@ cd gpui
   and offers to open System Settings. The permission drag tile is a GPUI popup
   with an external drag payload for the helper bundle; only this computer can open
   its own System Settings.
+- **One sidebar.** What's pinned, bots and group chats, then sessions by project, with the
+  Work Queue and usage rings at its foot. ⌘B hides it; dragged narrow it shows faces.
 - **Areas.** Bots (⌃1) includes conversations and group chats. Sessions (⌃2)
   shows projects and chats. Work Queue (⌃3) has filters, labels and item actions.
   Computers (⌃4) lists each box's reach, work and update state with the actions
   that box offers. Settings (⌃5) has separate device and computer pages.
   Insights (⌃6) shows usage and cost. Library (⌃7) gathers received files and
-  images across your setup when the box supports it. The rail also shows
-  usage rings and waiting counts. Each area keeps its view while hidden; the hidden
-  area does not draw. In narrow windows the area sidebar folds away.
+  images across your setup when the box supports it. Each area keeps its view while
+  hidden; the hidden area does not draw.
 - **Computer picker.** The title bar switches the workspace to another
   computer. Settings has its own picker for a computer's settings. Computers
   supports adding, renaming, changing the main and removing computers.

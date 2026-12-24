@@ -31,7 +31,7 @@ use kuvo_ui::{Appearance, Assets, Theme};
 #[path = "shots/pieces.rs"]
 mod pieces;
 
-/// Drafts of the rail's usage card at one height (`usage-card-*`).
+/// Drafts of a ring's usage card at one height (`usage-card-*`).
 #[path = "shots/usage_card.rs"]
 mod usage_card;
 
@@ -1124,7 +1124,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-many-tabs", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_many_tabs) },
     Screen { slug: "panel-bot-chat", width: 1340., height: 840., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_bot_chat) },
     Screen { slug: "panel-bot-side-chat", width: 1340., height: 840., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_bot_side_chat) },
-    // The rail's areas (`kuvo/src/rail.rs`, `areas.rs`): Sessions with what needs you on top, each
+    // The areas (`areas.rs`): Sessions with what needs you on top, each
     // other area with a row picked, a narrow window folded and opened, and the first run.
     Screen { slug: "area-sessions", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "area-bots", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
@@ -1154,7 +1154,7 @@ const SCREENS: &[Screen] = &[
     // and forward at the sidebar side's end (#5315); a priority mark's tooltip and the queue's
     // total (#5174, #5173); a long Chats list, open and folded (#5170).
     // Batch 2: the last icon-only marks' tooltips (#5174); sub-items under their parent and an
-    // item's Related (#5247); Remove Project (#5169); the rail's sections (#5178); Chats' + and
+    // item's Related (#5247); Remove Project (#5169); the sidebar's sections (#5178); Chats' + and
     // Move to Project (#5204).
     Screen { slug: "tooltip-bot-mark", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "tooltip-computer-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
@@ -1437,7 +1437,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-row-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_row_hover) },
     Screen { slug: "queue-loading", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_loading) },
     // Its computer started again while the Work Queue was open: loading, in its words, and the
-    // rail's dots as last checked, until it answers.
+    // sidebar's dots as last checked, until it answers.
     Screen { slug: "queue-starting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_all) },
     Screen { slug: "queue-status", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_status) },
     Screen { slug: "queue-label", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_label) },
@@ -1723,9 +1723,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "projects-header-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "remove-project-elsewhere-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
-    // The rail's rings, each filled with what's left, and a ring's card open beside it.
+    // The rings, each filled with what's left, and a ring's card open beside it.
     Screen { slug: "ring-card", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
-    // The rings past the rail's room, open beside "+2", and one of their cards.
+    // The rings past the room for them, open beside "+2", and one of their cards.
     Screen { slug: "rings-more", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(rings_more) },
     Screen { slug: "rings-more-card", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(rings_more_card) },
     // The box's cards (#952): used up, Codex's resets and its confirm, an
@@ -1898,7 +1898,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-a-clock", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(clock) },
     Screen { slug: "settings-no-whose-line", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(clock) },
     // The coding agents not running (PROTOCOL.md, "The coding agents' state"): Usage,
-    // the rail's rings (their card open) and the line over a conversation's composer.
+    // the rings (their card open) and the line over a conversation's composer.
     Screen { slug: "agents-usage-down", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "agents-usage-restarting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "agents-rings-down", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ring_card) },
@@ -2929,7 +2929,7 @@ fn bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
 }
 
-/// Chief's conversation, as the Bots rail opens it.
+/// Chief's conversation, as Bots opens it.
 fn chief_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
     workspace.open_chief(window, cx);
@@ -9698,7 +9698,7 @@ fn group_faces_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::pa
     Ok(())
 }
 
-/// The quiet dots (`dots1127-*`): the rail with a grey dot, a blue dot and none; the Bots list;
+/// The quiet dots (`dots1127-*`): the sidebar's foot with a grey dot, a blue dot and none; the Bots list;
 /// the sessions list; and the usage circles, in light and dark.
 fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
     use serde_json::json;
@@ -9711,7 +9711,7 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
         ("dots1127-bots", "mixed", Area::Bots),
         ("dots1127-sessions", "mixed", Area::Sessions),
         ("dots1127-rings", "none", Area::Queue),
-        // New blue, waiting on you amber (#5104): the rail and the Bots list.
+        // New blue, waiting on you amber (#5104): the foot and the Bots list.
         ("small1128-dots-bots", "mixed", Area::Bots),
     ];
     for (slug, marked, open) in cases {
@@ -9758,7 +9758,7 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_now(NOW, cx);
                     workspace.read_at_once(cx);
-                    // (The Bots list read once, so the rail knows what's new there.)
+                    // (The Bots list read once, so the foot knows what's new there.)
                     workspace.show_area(Area::Bots, window, cx);
                     workspace.show_area(open, window, cx);
                     if open == Area::Sessions {

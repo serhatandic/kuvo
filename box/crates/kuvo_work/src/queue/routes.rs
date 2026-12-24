@@ -258,7 +258,7 @@ fn register_routes(
         }
     });
 
-    // The Work Queue opened on this computer: its rail's count starts again from now (#5622).
+    // The Work Queue opened on this computer: its count starts again from now (#5622).
     let here = reads.clone();
     registry.register::<post_kuvo_work_queue_seen::Spec, _, _>(Access::Any, move |call| {
         let here = here.clone();

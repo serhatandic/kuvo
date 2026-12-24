@@ -57,12 +57,11 @@ pub struct StatusDot {
     size: DotSize,
     form: DotForm,
     cut: Option<(Hsla, Pixels)>,
-    cut_hover: Option<(SharedString, Hsla)>,
 }
 
 impl StatusDot {
     pub fn new(color: Hsla) -> Self {
-        Self { color, size: DotSize::Medium, form: DotForm::Filled, cut: None, cut_hover: None }
+        Self { color, size: DotSize::Medium, form: DotForm::Filled, cut: None }
     }
 
     pub fn size(mut self, size: DotSize) -> Self {
@@ -86,12 +85,6 @@ impl StatusDot {
     /// face it sits on.
     pub fn cut(mut self, behind: Hsla, width: Pixels) -> Self {
         self.cut = Some((behind, width));
-        self
-    }
-
-    /// The ring's colour while the pointer is over the element `group` names (a hovered tile).
-    pub fn cut_hover(mut self, group: impl Into<SharedString>, behind: Hsla) -> Self {
-        self.cut_hover = Some((group.into(), behind));
         self
     }
 }
@@ -127,7 +120,6 @@ impl RenderOnce for StatusDot {
                 .size(size + width * 2.)
                 .rounded(radius::PILL)
                 .bg(behind)
-                .when_some(self.cut_hover, |d, (group, hovered)| d.group_hover(group, move |s| s.bg(hovered)))
                 .child(dot)
                 .into_any_element(),
         }

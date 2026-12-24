@@ -196,7 +196,7 @@ impl Workspace {
         let activity = self.activity.is_some().then(|| {
             let panel = if panel_shown && docks { panel::NARROWEST } else { px(0.) };
             let room = wide - sidebar_width - panel::CONVERSATION_NARROWEST - panel;
-            room.clamp(crate::work_bars::COLUMN_SMALLEST, crate::work_bars::COLUMN_WIDTH)
+            room.clamp(crate::work_bars::COLUMN_NARROWEST, crate::work_bars::COLUMN_WIDTH)
         });
         let widest_panel = {
             let room = wide - sidebar_width - panel::CONVERSATION_NARROWEST - activity.unwrap_or(px(0.));

@@ -405,7 +405,7 @@ impl Navigation {
         let file = source.strip_prefix(&format!("{APP}/")).unwrap_or(source);
         let sidebar = |name| vec!["Sidebar".into(), self.area(name)];
         let mut path = match file.split('/').next().unwrap_or("") {
-            "area.rs" | "rail.rs" => vec!["Sidebar".into()],
+            "area.rs" | "rings.rs" => vec!["Sidebar".into()],
             "app_menu.rs" => vec!["Menu bar".into()],
             "settings" => {
                 if let Some(section) = section {

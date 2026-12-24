@@ -7,7 +7,7 @@
 //! instead; and who leads your setup (`kuvo/setup`), changed through its routes (`manage`).
 //! Adding one is the box's too (`kuvo/computers/add/…`): this shows its code and who asks to join.
 //!
-//! Picked by the area's sidebar: nothing (all of them), `this` (the computer this window shows),
+//! Picked in Settings' list: nothing (all of them), `this` (the computer this window shows),
 //! `computer:<key>` (another), `plans` (or `plans:<subscription>`, changing a sandbox's plan), or
 //! `add` (Add a Computer).
 

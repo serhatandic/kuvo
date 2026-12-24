@@ -44,7 +44,7 @@ fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
     bounds(cx, selector).is_some()
 }
 
-/// Settings, where your computers are (its rail pressed again would fold its sidebar).
+/// Settings, where your computers are (pressed again, it leaves them).
 fn to_settings(cx: &mut VisualTestContext) {
     if !shown(cx, "settings-add-machine") {
         click(cx, "column-settings");

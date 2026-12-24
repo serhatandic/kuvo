@@ -446,12 +446,12 @@ impl Workspace {
         &self.computers
     }
 
-    /// An area's sidebar view (none for Sessions, which the workspace draws itself).
+    /// What an area keeps (none for Sessions, which the workspace draws itself).
     pub fn area_view(&self, area: Area) -> Option<&Entity<AreaView>> {
         self.areas.iter().find(|(of, _)| *of == area).map(|(_, view)| view)
     }
 
-    /// Whether the area's sidebar shows now: in a wide window unless folded by its button, in a
+    /// Whether the sidebar shows now: in a wide window unless folded by its button, in a
     /// narrow one only once brought out.
     pub fn sidebar_shown(&self) -> bool {
         if self.narrow { self.shown_narrow } else { !self.folded }

@@ -306,7 +306,7 @@ struct State {
     /// Those following a folder's changed files (`kuvo/git/files/events`): the folder, and where its
     /// lines go.
     git_followers: HashMap<u64, (String, Sender<String>)>,
-    /// How it answers for the rail's areas, and the moment its samples are made at.
+    /// How it answers for the app's areas, and the moment its samples are made at.
     areas: areas::Areas,
     /// What was handed over (`kuvo/library`).
     library: library::Library,
@@ -1017,7 +1017,7 @@ impl StandIn {
         self.state().queue.before_no_label = true;
     }
 
-    /// Its Work Queue words its lists and keeps the rail's count (#5622): `empty`, what a list
+    /// Its Work Queue words its lists and keeps its count (#5622): `empty`, what a list
     /// says when it lists nothing; `badge`, the count until the Work Queue's opened.
     pub fn queue_says(&self, empty: &str, badge: usize) {
         self.state().queue.says = (empty.to_owned(), badge);

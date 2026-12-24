@@ -557,7 +557,7 @@ pub(super) fn list(
     if deleted > 0 {
         more.insert("removed".into(), deleted);
     }
-    // (The rail's count is of the whole queue here, whatever narrows this list.)
+    // (The sidebar's count is of the whole queue here, whatever narrows this list.)
     if query.counts {
         counted["badge"] = json!(super::badge::count(&super::badge::needs_you(&all), super::badge::opened(store)?));
     }

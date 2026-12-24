@@ -1,7 +1,6 @@
-//! The rail's areas: the big switches (Sessions, Bots, Work Queue, Library, Marketplace, Insights,
-//! Settings), each with
-//! its own sidebar beside the rail and its own main view. ⌃1 to ⌃5 switch between them (⌘1 to ⌘9
-//! open what's pinned).
+//! The window's areas (Sessions, Bots, Work Queue, Library, Marketplace, Insights, Settings), each
+//! with its own main view beside the one sidebar. ⌃1 to ⌃5 switch between them (⌘1 to ⌘9 open
+//! what's pinned).
 
 use gpui::{App, KeyBinding, actions};
 use kuvo_ui::IconName;

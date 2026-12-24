@@ -836,9 +836,6 @@ impl Render for WorkBars {
 /// panel are fitted).
 pub const COLUMN_WIDTH: Pixels = px(340.);
 pub const COLUMN_NARROWEST: Pixels = px(280.);
-/// The narrowest it ever is: at the smallest window (720 px), beside the rail and a bot's strip,
-/// the chat still has its narrowest (360 px) rather than the column its own (#5314).
-pub const COLUMN_SMALLEST: Pixels = px(248.);
 /// Narrower than this, the card's lines say "2 waiting" for "2 waiting on you".
 const CARD_ROOMY: Pixels = px(300.);
 

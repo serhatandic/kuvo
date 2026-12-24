@@ -1179,7 +1179,7 @@ the line with `tried=1` to show `retry`. The general offline list still omits st
   The box orders the reachable unread conversations newest first and excludes archived,
   moving, and away rows, hidden runs, group seats, and children without a reachable
   same-computer Sessions root. Use these for
-  the Sessions rail and row marks; a folded project or Show more bears a mark where its
+  the sidebar's marks; a folded project or Show more bears a mark where its
   targets are hidden. The first entry can be opened directly when none is shown.
   Mark All uses the same unread-turn eligibility on each owner, and also reads the
   separate Bots and group chat marks; it reports an incomplete read rather than success.
@@ -2047,7 +2047,7 @@ What a client must know that the routes don't say.
   The box words the queue (#5622): a list's `empty` is what it says when it lists nothing, for what
   narrowed it; an item's `activity` is its history, oldest first, each line in words (`words`) or a
   comment (`note`, its id among `notes`, with its replies' ids in `replies`); `finish` is its page's main button
-  (none: no such button). `counts.badge` is the rail's count, of Needs you items changed since the
+  (none: no such button). `counts.badge` is its count, of Needs you items changed since the
   Work Queue was last opened on that computer: POST `kuvo/work-queue/seen` (`work-queue.badge`)
   when it's opened.
 - **Marketplace.** Every write happens in the box. The setup's main accepts app definitions and

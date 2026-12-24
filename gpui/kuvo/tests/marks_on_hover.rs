@@ -1,4 +1,4 @@
-//! Icon-only marks say what they mean on hover, against the stand-in box: the rail's dots, a bot
+//! Icon-only marks say what they mean on hover, against the stand-in box: the sidebar's dots, a bot
 //! row's status mark, a computer's dot (in Computers and in Settings) and a colour swatch. The
 //! words are the box's where it says them (a computer's standing), else the app's own for the mark.
 

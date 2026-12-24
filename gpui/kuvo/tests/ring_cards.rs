@@ -1,4 +1,4 @@
-//! The rail's rings and their cards as the box words them (#952, PROTOCOL.md "Cards and the
+//! The rings at the sidebar's foot and their cards as the box words them (#952, PROTOCOL.md "Cards and the
 //! rail"): each card shows only its own account, a dot marks one used up,
 //! "Use a Reset" shows only where the box offers one and asks first in its own line, and an
 //! agent's many accounts are one ring whose card lists them. Every card has the same parts in the
@@ -68,8 +68,8 @@ fn settle(cx: &mut VisualTestContext) {
     }
 }
 
-/// Opens a ring's card in a window `height` tall at a text size, wherever the ring is: on the rail,
-/// or behind "+N" where the rail is too short for it.
+/// Opens a ring's card in a window `height` tall at a text size, wherever the ring is: in the sidebar's foot,
+/// or behind "+N" where there's no room for it.
 fn open_card(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, ring: usize, height: f32, text: TextSize) {
     cx.update(|_, cx| TextSize::set(text, cx));
     cx.simulate_resize(size(px(1200.), px(height)));
@@ -103,7 +103,7 @@ fn each_rings_card_shows_only_its_own_account_and_no_ring_carries_a_dot(cx: &mut
     assert!(bounds(cx, "card-codex-line-primary").unwrap().top() < bounds(cx, "card-codex-line-secondary").unwrap().top());
 }
 
-/// The user, looking at the rail (#5076): "why is the claude accounts listed seperately? shouldnt it
+/// The user, looking at the rings (#5076): "why is the claude accounts listed seperately? shouldnt it
 /// be grouped together like agy". Two accounts are one ring, its card the Ledger (#5283): a line
 /// each, named by its own name ("there could be 5 accounts and all could be in use at the same
 /// time": no "in use", no check). Under them, one plan's details (#5916): at first the one the
@@ -149,7 +149,7 @@ fn the_card_keeps_its_height_and_place_through_every_switch(cx: &mut TestAppCont
         (UsageSample::CardsPlans, "ring-0", vec!["ledger-claude-serhat-mbp", "ledger-claude-devbox", "ledger-claude-mini-local", "ledger-claude-devbox"]),
         (UsageSample::Cards, "ring-2", vec!["ledger-antigravity-Lab 07", "ledger-antigravity-Research", "ledger-antigravity-Lab 12"]),
     ] {
-        // (640: the shortest window with all three rings on the rail; the low ring's card is raised.)
+        // (640: the shortest window with all three rings in sight; the low ring's card is raised.)
         for height in [900., 640.] {
             let (_stand_in, _workspace, cx) = open(cx, sample);
             cx.simulate_resize(size(px(1200.), px(height)));
@@ -1077,7 +1077,7 @@ fn waking_offline_never_dates_all_four_limits_from_the_last_refresh(cx: &mut Tes
 }
 
 #[gpui::test]
-fn rail_keeps_the_pointed_ring_until_the_pointer_leaves(cx: &mut TestAppContext) {
+fn the_foot_keeps_the_pointed_ring_until_the_pointer_leaves(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, UsageSample::Cards);
     rest_on(cx, "ring-0");
     stand_in.set_first_ring("codex");

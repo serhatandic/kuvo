@@ -592,7 +592,7 @@ impl RenderOnce for Button {
         let accent = c.accent;
         let gap = c.surface;
         let on_fill = matches!(self.style, ButtonStyle::Primary | ButtonStyle::Accent | ButtonStyle::Destructive).then_some(look.text);
-        // A ghost button's icons are drawn as the rail's and the rows' are: the icon grey at rest,
+        // A ghost button's icons are drawn as the rows' are: the icon grey at rest,
         // a step up when it's on (its wash says so), never the text's near-black.
         let icon_color = self.icon_color.unwrap_or(match self.style {
             ButtonStyle::Ghost if self.selected => c.icon_on,

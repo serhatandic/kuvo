@@ -5,7 +5,7 @@
 //!   a title bar menu, a row). [`Placement::align_end`] lines it up with the trailing edge instead,
 //!   for a trigger at the end of a bar;
 //! - [`Placement::above`]: over its trigger, for a control near the window's foot (the composer's);
-//! - [`Placement::beside`]: to the trigger's right, its top level with the trigger's (a rail item);
+//! - [`Placement::beside`]: to the trigger's right, its top level with the trigger's (a face in the narrow sidebar);
 //! - [`Popover::at`]: at the pointer, for a right-click.
 //!
 //! Where there isn't room, it flips to the other side (up rather than down, left rather than
@@ -75,7 +75,7 @@ impl Placement {
         Self { side: Side::Above, align: Align::Start, gap: GAP, lock_side: false }
     }
 
-    /// To the trigger's right, top-aligned: a rail item's card.
+    /// To the trigger's right, top-aligned: a card beside the narrow sidebar.
     pub const fn beside() -> Self {
         Self { side: Side::Right, align: Align::Start, gap: GAP, lock_side: false }
     }
@@ -340,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rail_items_card_opens_to_its_right_top_aligned_and_flips_left_at_the_edge() {
+    fn a_card_beside_its_trigger_opens_to_its_right_top_aligned_and_flips_left_at_the_edge() {
         let ring = at(10., 300., 32., 32.);
         let card = place(ring, MENU, window(), Placement::beside().flush());
         assert_eq!(card.origin, point(px(42.), px(300.)));

@@ -1157,7 +1157,7 @@ fn initial(name: &str) -> AnyElement {
     kuvo_ui::AvatarFrame::new(kuvo_ui::AvatarSize::Large).child(kuvo_ui::Avatar::initial(name)).into_any_element()
 }
 
-/// Windows of use, as the rail's hover card shows them: each one's name, share and meter, and
+/// Windows of use, as a ring's card shows them: each one's name, share and meter, and
 /// when it starts over.
 fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
@@ -1168,7 +1168,7 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
         .gap(space::S3)
         .children(meters.iter().enumerate().map(|(ix, meter)| {
             let selector = format!("{key}-window-{ix}");
-            // Its colour is the box's level, as the rail's rings.
+            // Its colour is the box's level, as the rings'.
             let color = crate::rings::level_color(meter.level, cx);
             let words = crate::rings::level_words_color(meter.level, cx);
             let calm = matches!(meter.level, Level::Calm | Level::Unknown);

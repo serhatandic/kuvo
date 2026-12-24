@@ -151,7 +151,7 @@ export const draw = {
   standing: row => ({ status: row.status, line: row.line, older: row.compatibilityNotice, makeMain: row.makeMain?.label }),
   /** An item page's main button, as the box words it. */
   finish: item => item.finish?.title,
-  /** A Work Queue list: what it says when it lists nothing, and the rail's count, as the box says them. */
+  /** A Work Queue list: what it says when it lists nothing, and its count, as the box says them. */
   workQueue: list => ({ empty: list.empty, badge: list.counts?.badge }),
   computer: row => ({ name: row.name, title: row.title, working: row.workingTitle, actions: row.actions.map(action => action.label) }),
   /** A bot's row (what it's doing, else its job; its mark) and its model, as its box words them. */
@@ -319,7 +319,7 @@ export function thinClient(record, { timeout = 30000 } = {}) {
     updateItem: (operation, ref, fields) =>
       call("PATCH", `kuvo/work-queue/items/${segment(ref)}`, fields, { "x-kuvo-operation": operation }),
     itemFile: (ref, name) => get(`kuvo/work-queue/items/${segment(ref)}/files/${segment(name)}`),
-    /** The Work Queue opened: the box starts its rail's count again. */
+    /** The Work Queue opened: the box starts its count again. */
     seenWorkQueue: () => call("POST", "kuvo/work-queue/seen", {}),
 
     // Bots.

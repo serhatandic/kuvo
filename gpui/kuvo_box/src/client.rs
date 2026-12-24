@@ -347,7 +347,7 @@ impl BoxClient {
 
     /// The gate to draw by: the one read now, or, while it's read again for a box whose server
     /// started again (a restart, a connection made anew), the one last read, so what's drawn by it
-    /// (the Library in the rail) doesn't blink out and back. Never for what's sent: that waits for
+    /// (the Library in the ⋯ menu) doesn't blink out and back. Never for what's sent: that waits for
     /// the gate read now.
     pub fn drawn_gate(&self) -> Gate {
         let capabilities = self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

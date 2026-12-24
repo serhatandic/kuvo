@@ -1,4 +1,4 @@
-//! Drafts of the rail's usage card for an agent with several plans, drawn so its height never
+//! Drafts of a ring's usage card for an agent with several plans, drawn so its height never
 //! changes while it's open:
 //!
 //! - `usage-card-a-select`: one line per plan, none opening; under them, the selected plan's
@@ -35,7 +35,7 @@ pub struct UsageCards {
     pub draft: Draft,
 }
 
-// The card's measures, as the rail's card has them.
+// The card's measures, as a ring's card has them.
 const CARD_WIDTH: Pixels = px(340.);
 const ROW: Pixels = kuvo_ui::row::COLUMN_ROW;
 const BAR_WIDTH: Pixels = px(56.);
@@ -205,7 +205,7 @@ fn cell(draft: Draft, state: State, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The rail's ring the card opens from, with its count where there are several.
+/// The ring the card opens from, with its count where there are several.
 fn ring(plan: &Plan, count: usize, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let arc = |ix: usize| plan.windows.get(ix).map(|w| (if w.tone == Tone::Danger { 0. } else { w.left }, tone_fill(w.tone, cx))).unwrap_or((0., c.text_faint));

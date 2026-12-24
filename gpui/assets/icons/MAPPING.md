@@ -77,10 +77,10 @@ All icons use Lucide; none were kept/redrawn. SidebarLeft aliases sidebar.svg. S
 
 Star is drawn by hand on the 16-unit grid (a five-pointed star, Lucide's stroke and joins), not converted; StarFilled is its filled variant, as Stop is square's.
 
-Chart (the Insights area's icon) is Lucide's chart-line drawn again by hand from 3 to 13 on the 16-unit grid, the size of the rail's other icons; ChartFilled is its filled variant.
+Chart (the Insights area's icon) is Lucide's chart-line drawn again by hand from 3 to 13 on the 16-unit grid, the size of the other areas' icons.
 
-Cloud (Sandboxes in the rail) is Lucide's cloud, smaller on the 16-unit grid (10.8 wide, centred), so it looks as large as the rail's other icons.
+Cloud (Sandboxes) is Lucide's cloud, smaller on the 16-unit grid (10.8 wide, centred), so it looks as large as the areas' icons.
 
-Bots (the Bots area's icon, a rounded face) is drawn by hand on the 16-unit grid; BotsFilled is its filled variant. The rail draws the area open with a filled icon: message-filled, queue-filled, computer-filled, settings-filled, chart-filled, library-filled and grid-filled are filled variants of message, queue, computer, settings, chart, library and grid.
+Bots (the Bots area's icon, a rounded face) is drawn by hand on the 16-unit grid.
 
 The pull request marks (pull-request, pull-request-draft, pull-request-closed, merge, changes-requested, checks-failed, checks-running, conflicts) are drawn by hand on the 16-unit grid, in Lucide's stroke and joins (#5481).

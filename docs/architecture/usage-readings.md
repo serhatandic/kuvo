@@ -53,7 +53,7 @@ reading comes from see [agent accounts](agent-accounts.md).
   and refused request, and primary from optional requests. One refresh schedule, bounded calls,
   Retry-After honoured (including forced refresh), provider minimum intervals kept where the maker
   asks.
-- **Passive reads never launch a CLI.** A passive limits read (rail, menu, deadline wake,
+- **Passive reads never launch a CLI.** A passive limits read (rings, menu, deadline wake,
   restart) may read running providers and HTTP makers, never a coding-agent CLI; only an explicit
   refresh asks the native Codex or Claude CLI, or opens Antigravity's `agy` to read it. One Claude refresh reads each signed-in
   account once, in turn, and a second press joins that round. Claude's idle grant check never
@@ -104,7 +104,7 @@ reading comes from see [agent accounts](agent-accounts.md).
 ## Fields clients use
 
 `data.rows`, `rail`, `card`, `rings` and `usage.meters` stay. Each Ledger meter has `state` (fresh,
-stale, expired) and, for a plan window, `window` (its ID). The rail and at-work menu rings carry
+stale, expired) and, for a plan window, `window` (its ID). The sidebar's and the at-work menu's rings carry
 optional `state`, `readAt` and `freshUntil`; `freshForMs` is a compatibility countdown, not
 another calculation. Use them with the supplied card words; never recompute usage from individual
 `accounts`. For a sign-in action use `row.usage.problemOn` (computer key, name, provider, here) to
