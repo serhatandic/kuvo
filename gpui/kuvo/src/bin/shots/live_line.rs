@@ -31,7 +31,7 @@ fn states() -> Vec<(&'static str, Option<Value>)> {
         line
     };
     vec![
-        ("starting", Some(line("starting", "Starting", "", false, "start", 0))),
+        ("first", Some(line("thinking", "Thinking", "", false, "start", 0))),
         ("thinking", Some(timed(line("thinking", "Thinking", "", false, "think", 0), "{}", 14))),
         ("running", Some(line("t5", "Running", "the settings tests", true, "work", 4))),
         ("long", Some(timed(line("t5", "Running", "the settings tests", true, "work", 4), "{}", 84))),

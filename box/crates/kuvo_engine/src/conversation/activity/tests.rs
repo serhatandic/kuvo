@@ -109,7 +109,7 @@ fn words(said: &Value) -> String {
 #[tokio::test(start_paused = true)]
 async fn what_was_done_stays_while_it_thinks() {
     let mut heard = Heard::new();
-    assert_eq!(heard.said(), ["Starting"]);
+    assert_eq!(heard.said(), ["Thinking"]);
     assert_eq!(heard.line()["look"], "start");
     heard.then(1_000, "session.step.started", json!({})).await;
     heard.then(2_000, "session.reasoning.started", json!({})).await;
@@ -128,7 +128,7 @@ async fn what_was_done_stays_while_it_thinks() {
     heard.until(60_000).await;
     assert_eq!((words(heard.last()).as_str(), heard.line()["look"].as_str(), heard.line()["timed"].as_str()), ("Ran the tests", Some("think"), Some("thinking {}")));
     assert_eq!(heard.line()["step"], step);
-    assert_eq!(heard.said(), ["Starting", "Thinking", "Running the tests", "Ran the tests"]);
+    assert_eq!(heard.said(), ["Thinking", "Running the tests", "Ran the tests"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -139,7 +139,7 @@ async fn words_stay_long_enough_to_read_and_a_quick_step_is_said_once_done() {
     heard.command(1_400, 9_000, "long", "npm run build").await;
     heard.until(20_000).await;
     // (A running one is said rather than those that waited beside it.)
-    assert_eq!(heard.said(), ["Starting", "Read a.rs", "Building the project", "Built the project"]);
+    assert_eq!(heard.said(), ["Thinking", "Read a.rs", "Building the project", "Built the project"]);
     let shown = heard.shown();
     assert_eq!((shown[1].0, shown[2].0, shown[3].0), (1_100, 1_100 + HOLD.as_millis() as u64, 9_000));
 }
@@ -157,7 +157,7 @@ async fn many_quick_steps_are_calm_counted_and_nod_as_they_are_said() {
     heard.until(20_000).await;
     let shown = heard.shown();
     assert!(shown.windows(2).skip(1).all(|pair| pair[1].0 - pair[0].0 >= HOLD.as_millis() as u64), "{shown:?}");
-    assert_eq!(heard.said()[..3], ["Starting", "Read f0.rs", "Read 11 files"]);
+    assert_eq!(heard.said()[..3], ["Thinking", "Read f0.rs", "Read 11 files"]);
     assert_eq!(heard.said().last().unwrap(), "Wrote to Mira");
     assert_eq!(heard.last()["steps"], 30);
     // One nod each time it says what was done, however many that is.
@@ -249,7 +249,7 @@ async fn what_it_writes_to_you_gives_way_to_the_last_thing_done() {
     heard.then(7_000, "session.text.ended", json!({})).await;
     heard.then(7_100, "session.reasoning.started", json!({})).await;
     heard.until(20_000).await;
-    assert_eq!(heard.said(), ["Starting", "Running the tests", "Ran the tests", "Writing", "Ran the tests"]);
+    assert_eq!(heard.said(), ["Thinking", "Running the tests", "Ran the tests", "Writing", "Ran the tests"]);
     assert_eq!((heard.line()["nods"].as_u64(), heard.last()["steps"].as_u64()), (Some(1), Some(1)), "going back to it isn't doing it again");
     // Retrying and summarizing are said while they last.
     heard.then(21_000, "session.retry.scheduled", json!({ "error": {} })).await;
@@ -268,7 +268,7 @@ async fn a_command_beside_others_is_gone_back_to() {
     heard.runs(1_000, "build", "shell", json!({ "command": "npm run build" })).await;
     heard.command(3_000, 3_100, "look", "cat a.rs").await;
     heard.until(20_000).await;
-    assert_eq!(heard.said(), ["Starting", "Building the project", "Read a.rs", "Building the project"]);
+    assert_eq!(heard.said(), ["Thinking", "Building the project", "Read a.rs", "Building the project"]);
     assert_eq!(heard.line()["running"], true);
     let line = heard.lines.now.lock().unwrap()[SES].json(Instant::now());
     assert_eq!(line["line"]["elapsed"], 19_000, "from when it began");
@@ -374,7 +374,7 @@ async fn a_failure_beside_newer_steps_is_never_hidden() {
     heard.command(3_000, 3_100, "look", "cat a.rs").await;
     heard.then(3_200, "session.tool.success", end("build")).await;
     heard.until(20_000).await;
-    assert_eq!(heard.said(), ["Starting", "Building the project", "Read a.rs", "Building the project"]);
+    assert_eq!(heard.said(), ["Thinking", "Building the project", "Read a.rs", "Building the project"]);
     assert_eq!((heard.line()["note"].as_str(), heard.line()["nods"].as_u64()), (Some("failed"), Some(1)));
     // Both end while the line can't change yet, the build first, and another step begins.
     let mut heard = Heard::new();
@@ -534,7 +534,7 @@ async fn a_grant_matches_only_the_prompt_that_produced_the_line() {
     heard.now("session.execution.started", json!({"turn":"msg_group"}));
     assert!(!answers(&heard, "msg_other"));
     let GroupActivity::Answers(line) = heard.lines.group(SES, "msg_group") else { panic!("missing group line") };
-    assert_eq!(words(&line), "Starting", "no step from the preceding turn");
+    assert_eq!(words(&line), "Thinking", "no step from the preceding turn");
     heard.now("session.inbox.delivered", json!({"inboxID":"msg_private","message":{"type":"user","id":"msg_private"}}));
     assert!(!answers(&heard, "msg_group"));
     heard.now("session.execution.succeeded", json!({}));
@@ -557,7 +557,7 @@ async fn a_message_read_partway_starts_the_line_and_its_count_over() {
     heard.now("session.inbox.delivered", delivered("msg_note", json!({ "kuvo": { "note": { "line": "A note", "from": "Kuvo" } } })));
     assert_eq!((heard.last()["steps"].as_u64(), words(heard.last())), (Some(2), said));
     heard.now("session.inbox.delivered", delivered("msg_second", json!({})));
-    assert_eq!((heard.last()["steps"].as_u64(), words(heard.last()).as_str()), (Some(0), "Starting"));
+    assert_eq!((heard.last()["steps"].as_u64(), words(heard.last()).as_str()), (Some(0), "Thinking"));
     assert!(heard.last()["order"].as_u64() > order);
     heard.command(9000, 11000, "c", "cargo test").await;
     heard.until(13000).await;
