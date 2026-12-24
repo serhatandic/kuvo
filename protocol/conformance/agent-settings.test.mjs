@@ -65,7 +65,7 @@ test("a setting easy to put back is changed at once: an open page shows it, and 
     for (const [session, value, before] of [["ses_asks", "mira/", "kuvo/"], ["ses_full", "feat/", "mira/"]]) {
       const done = await change({ page: "new-sessions", row: "branch-prefix", value }, session);
       assert.equal(done.isError, false, done.text);
-      assert.ok(done.text.startsWith(`New Sessions › Branch names start with: it was ${JSON.stringify(before)}, and is now ${JSON.stringify(value)}.`), done.text);
+      assert.ok(done.text.startsWith(`Sessions › Branch names start with: it was ${JSON.stringify(before)}, and is now ${JSON.stringify(value)}.`), done.text);
       let shown;
       do shown = row((await frames.next()).value, "branch-prefix").value; while (shown !== value);
       // Put back with what the answer says to send.
@@ -163,7 +163,8 @@ test("no answer has a secret in it, and none is taken from an agent", { timeout:
   assert.ok(servers.includes(secret), "The page itself has it for the person's own form.");
   const pages = (await read()).split("\n").filter(line => line.startsWith("- ")).map(line => line.slice(2).split(":")[0]);
   assert.ok(pages.includes("mcp") && !pages.includes("vault"), pages.join());
-  for (const id of pages) {
+  // (The app's own page is the app's to say, and none is open here.)
+  for (const id of pages.filter(id => id !== "app")) {
     const said = await read({ page: id });
     assert.ok(!said.includes(secret), `${id}: ${said}`);
     for (const each of said.matchAll(/^\s*- ([^:\s]+(?::(?:session|weekly))?): /gm)) {

@@ -66,10 +66,10 @@ test("an agent changes another computer's setting at once, and its line takes ju
   const { d, far, read, change, lines, undo } = await two(t);
   assert.match(ok(await read({ computer: "Lab", page: "accounts" })), /Lab/);
   const said = ok(await change({ computer: "Lab", page: "new-sessions", row: "branch-prefix", value: "lab/" }));
-  assert.match(said, /^New Sessions › Branch names start with: it was "kuvo\/", and is now "lab\/"\./);
+  assert.match(said, /^Sessions › Branch names start with: it was "kuvo\/", and is now "lab\/"\./);
   assert.equal(rowOf(await far.page("new-sessions"), "branch-prefix").value, "lab/");
   const [line] = await lines();
-  assert.deepEqual([line.title, line.undo], ["New Sessions › Branch names start with", "Undo"], JSON.stringify(line));
+  assert.deepEqual([line.title, line.undo], ["Sessions › Branch names start with", "Undo"], JSON.stringify(line));
   assert.match(line.words, /^Changed to lab\//);
   assert.deepEqual(await d.cards(), [], "Nothing was asked.");
   assert.equal((await undo(line.id)).status, 200);
@@ -82,6 +82,23 @@ test("an agent changes another computer's setting at once, and its line takes ju
   const late = await undo((await lines()).at(-1).id);
   assert.equal(late.status, 409, late.text);
   assert.equal(rowOf(await far.page("new-sessions"), "branch-prefix").value, "mine/");
+});
+
+test("a change on this computer has its line and Undo in the chat too, one for each", { timeout: 120000 }, async t => {
+  const d = await desk(t, offline);
+  const { change, lines, undo } = hands(d);
+  const value = async (page, id) => rowOf((await d.call("GET", `kuvo/settings/${page}`, undefined, app)).json, id).value;
+  const wide = await value("activity", "activity-outputs");
+  ok(await change({ page: "new-sessions", row: "branch-prefix", value: "mira/" }));
+  ok(await change({ page: "activity", row: "activity-outputs", value: !wide }));
+  const [branch, outputs, ...more] = await lines();
+  assert.deepEqual(more, []);
+  assert.deepEqual([branch.title, branch.undo, outputs.undo], ["Sessions › Branch names start with", "Undo", "Undo"]);
+  assert.match(branch.words, /^Changed to mira\//);
+  assert.match(outputs.words, wide ? /^Turned off/ : /^Turned on/);
+  const back = await undo(branch.id);
+  assert.equal(back.status, 200, back.text);
+  assert.deepEqual([await value("new-sessions", "branch-prefix"), await value("activity", "activity-outputs")], ["kuvo/", !wide]);
 });
 
 test("what's the person's to decide on another computer waits on a card here, as that computer has it", { timeout: 420000 }, async t => {

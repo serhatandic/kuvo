@@ -365,8 +365,11 @@ describe("OpenCode conversations", { skip }, () => {
     const [line] = tools(await messages(id)).flatMap(part => part.changed ?? []);
     assert.deepEqual([line?.title, line?.undo], ["General › Text size", "Undo"]);
     assert.match(line.words, /^Changed to Large on /);
+    // (It hears of the Undo, and answers.)
+    script.push({ text: "The text is as it was." });
     assert.equal((await call("POST", `kuvo/sessions/${id}/asks/${line.id}`, { answer: "undo" })).status, 200);
     assert.equal(window.row("text-size").value, "default");
+    await answered(id, "The text is as it was.");
   });
 
   test("OpenCode asks on a card to add an MCP server, as every agent does", {
