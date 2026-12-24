@@ -99,6 +99,10 @@ pub struct Placed {
     /// own.
     #[serde(default, rename = "keptEnv", skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<String>,
+    /// Where Kuvo left each branch it took the copy off: one that's elsewhere now has commits made
+    /// here.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub branches: std::collections::BTreeMap<String, String>,
 }
 
 /// A project from another of your computers being put on this one.

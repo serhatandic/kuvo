@@ -114,6 +114,15 @@ impl Copied {
         Self { here, ..self }
     }
 
+    /// An update from the source, stopped with Kuvo at `hold`.
+    async fn cut_short_at(&self, hold: &pack::Holds) {
+        let (mut reached, _release) = pack::hold_at(hold, &self.folder);
+        tokio::select! {
+            _ = self.refresh() => panic!("it went on"),
+            held = tokio::time::timeout(Duration::from_secs(60), reached.recv()) => held.unwrap().unwrap(),
+        }
+    }
+
     fn head(&self) -> String { git(&self.folder, &["rev-parse", "HEAD"]) }
 
     /// Every file in the copy, and what git says of it.
@@ -347,11 +356,7 @@ async fn an_update_cut_short_goes_on_once_kuvo_starts_again() {
             copied.commit(&["lib.rs"]);
             for path in ["README.md", "draft.txt"] { write(&copied.source, path, "later\n"); }
             for path in ["gone.txt", "old.txt"] { std::fs::remove_file(copied.source.join(path)).unwrap(); }
-            let (mut reached, _release) = pack::hold_at(if after_git { &pack::APPLY_HOLD } else { &pack::ASIDE_HOLD }, &copied.folder);
-            tokio::select! {
-                _ = copied.refresh() => panic!("it went on"),
-                held = tokio::time::timeout(Duration::from_secs(60), reached.recv()) => held.unwrap().unwrap(),
-            }
+            copied.cut_short_at(if after_git { &pack::APPLY_HOLD } else { &pack::ASIDE_HOLD }).await;
             assert_eq!(read(&copied.folder, "draft.txt"), None, "moved aside");
             if !pulled {
                 for entry in std::fs::read_dir(copied.staging()).unwrap().map(Result::unwrap) {
@@ -373,6 +378,183 @@ async fn an_update_cut_short_goes_on_once_kuvo_starts_again() {
             assert!(!copied.staging().exists(), "{case}");
         }
     }
+}
+
+/// Kuvo and its git are both killed while git writes: some files are as the new commit has them,
+/// one is gone, and git's lock is left. None of that is taken for the person's.
+#[tokio::test]
+async fn an_update_cut_short_while_git_writes_goes_on_once_kuvo_starts_again() {
+    let copied = Copied::new(true, &[("README.md", "one\n"), ("lib.rs", "one\n"), ("old.txt", "old\n"), ("later.rs", "one\n")]).await;
+    write(&copied.source, "draft.txt", "draft\n");
+    copied.refresh().await;
+    for path in ["lib.rs", "later.rs", "new.rs", "README.md"] { write(&copied.source, path, "two\n"); }
+    std::fs::remove_file(copied.source.join("old.txt")).unwrap();
+    git(&copied.source, &["add", "-A", "--", "lib.rs", "later.rs", "new.rs", "README.md", "old.txt"]);
+    git(&copied.source, &["commit", "-q", "-m", "next"]);
+    write(&copied.source, "draft.txt", "later\n");
+    copied.cut_short_at(&pack::ASIDE_HOLD).await;
+    for path in ["lib.rs", "new.rs"] { write(&copied.folder, path, "two\n"); }
+    for path in ["old.txt", "README.md"] { std::fs::remove_file(copied.folder.join(path)).unwrap(); }
+    let ago = |path: PathBuf, minutes: u64| std::fs::File::options().write(true).create(true).truncate(false).open(path).unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(minutes * 60)).unwrap();
+    ago(copied.staging().join("writing.json"), 60);
+    ago(copied.folder.join(".git/index.lock"), 59);
+    let copied = copied.restarted().await;
+    assert_eq!(copied.here.get("plc").unwrap().current, Some(true));
+    assert_eq!(copied.head(), git(&copied.source, &["rev-parse", "HEAD"]));
+    for (path, words) in [("README.md", Some("two\n")), ("lib.rs", Some("two\n")), ("later.rs", Some("two\n")), ("new.rs", Some("two\n")), ("draft.txt", Some("later\n")), ("old.txt", None)] {
+        assert_eq!(read(&copied.folder, path).as_deref(), words, "{path}");
+    }
+    assert_eq!(git(&copied.folder, &["status", "--porcelain"]), "?? draft.txt");
+}
+
+/// Stop, pressed after such a restart and before anything runs again, loses nothing: with Try Again
+/// every file is back, and the next update goes in.
+#[tokio::test]
+async fn stop_after_an_update_was_cut_short_keeps_what_was_moved_aside() {
+    let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+    write(&copied.source, "draft.txt", "draft\n");
+    copied.refresh().await;
+    write(&copied.source, "draft.txt", "later\n");
+    copied.cut_short_at(&pack::ASIDE_HOLD).await;
+    let here = Placements::new(copied.home.path(), WorkSettings::new(copied.home.path(), &copied.home.path().join("account"), false));
+    assert_eq!(here.cancel("plc").unwrap().state, State::Cancelled);
+    here.update("plc", checking);
+    let copied = Copied { here, ..copied }.restarted().await;
+    assert_eq!(read(&copied.folder, "draft.txt").as_deref(), Some("draft\n"));
+    assert_eq!(copied.refresh().await.current, Some(true));
+    assert_eq!(read(&copied.folder, "draft.txt").as_deref(), Some("later\n"));
+}
+
+/// The source committed one version of a file it has other edits in, which are here already. Kuvo
+/// stops once git has written the committed one: the edits are back after.
+#[tokio::test]
+async fn an_edited_file_whose_commit_changed_survives_a_restart() {
+    let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+    write(&copied.source, "README.md", "edited\n");
+    copied.refresh().await;
+    write(&copied.source, "README.md", "two\n");
+    copied.commit(&["README.md"]);
+    write(&copied.source, "README.md", "edited\n");
+    copied.cut_short_at(&pack::APPLY_HOLD).await;
+    assert_eq!(read(&copied.folder, "README.md").as_deref(), Some("two\n"));
+    let copied = copied.restarted().await;
+    assert_eq!(copied.here.get("plc").unwrap().current, Some(true));
+    assert_eq!(read(&copied.folder, "README.md").as_deref(), Some("edited\n"));
+    assert_eq!(copied.refresh().await.current, Some(true));
+}
+
+/// Kuvo stops once a fast-forward is in and before that's noted: the copy isn't taken for one
+/// with commits of its own.
+#[tokio::test]
+async fn a_fast_forward_cut_short_isnt_taken_for_changes_made_here() {
+    let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+    write(&copied.source, "README.md", "two\n");
+    copied.commit(&["README.md"]);
+    let (mut reached, _release) = pack::hold_apply_at(&copied.folder);
+    tokio::select! {
+        _ = copied.fast_forward() => panic!("it went on"),
+        held = tokio::time::timeout(Duration::from_secs(60), reached.recv()) => held.unwrap().unwrap(),
+    }
+    git(&copied.folder, &["merge", "-q", "--ff-only", "origin/main"]);
+    let copied = copied.restarted().await;
+    assert_eq!(copied.fast_forward().await.current, Some(true));
+}
+
+/// A session here staged Kuvo's files with `git add` and changed nothing in them: updates go on as
+/// if it hadn't. What only the index has stays.
+#[tokio::test]
+async fn files_staged_here_neither_come_back_nor_hold_up_an_update() {
+    for committed in [false, true] {
+        let copied = Copied::new(true, &[("README.md", "one\n"), ("lib.rs", "one\n")]).await;
+        for path in ["README.md", "draft.txt"] { write(&copied.source, path, "draft\n"); }
+        copied.refresh().await;
+        git(&copied.folder, &["add", "-A"]);
+        std::fs::remove_file(copied.source.join("draft.txt")).unwrap();
+        write(&copied.source, "README.md", if committed { "two\n" } else { "one\n" });
+        if committed { copied.commit(&["README.md"]); }
+        assert_eq!(copied.refresh().await.current, Some(true));
+        assert_eq!(copied.all().0.len(), 2, "the draft is gone");
+        assert_eq!(read(&copied.folder, "README.md"), read(&copied.source, "README.md"));
+        assert_eq!(git(&copied.folder, &["status", "--porcelain"]), "");
+
+        write(&copied.folder, "lib.rs", "only staged\n");
+        git(&copied.folder, &["add", "lib.rs"]);
+        write(&copied.folder, "lib.rs", "one\n");
+        write(&copied.source, "README.md", "three\n");
+        assert_eq!(copied.refresh().await.behind_reason.as_deref(), Some("local_files"));
+        assert_eq!(git(&copied.folder, &["show", ":lib.rs"]), "only staged");
+    }
+}
+
+/// The source goes to another branch and back, to one it has rewritten meanwhile: the copy
+/// follows on that branch, as nobody here committed to it.
+#[tokio::test]
+async fn a_rewritten_branch_is_followed_on_that_branch() {
+    let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+    git(&copied.source, &["checkout", "-q", "-b", "feature"]);
+    for (branch, words) in [("feature", "two\n"), ("main", "three\n")] {
+        git(&copied.source, &["checkout", "-q", branch]);
+        write(&copied.source, "README.md", words);
+        copied.commit(&["README.md"]);
+        copied.refresh().await;
+    }
+    git(&copied.source, &["checkout", "-q", "feature"]);
+    git(&copied.source, &["commit", "-q", "--amend", "-m", "rewritten"]);
+    assert_eq!(copied.refresh().await.current, Some(true));
+    assert_eq!(copied.head(), git(&copied.source, &["rev-parse", "HEAD"]));
+    assert_eq!(git(&copied.folder, &["symbolic-ref", "--short", "HEAD"]), "feature");
+}
+
+/// A folder made a file on the source and the other way round, neither committed: so it is here.
+#[tokio::test]
+async fn a_folder_and_a_file_trade_places() {
+    for committed in [false, true] {
+        let mut files = vec![("README.md", "one\n")];
+        if committed { files.extend([("a/x.txt", "x\n"), ("b", "b\n")]); }
+        let copied = Copied::new(true, &files).await;
+        for (path, words) in [("a/x.txt", "x\n"), ("b", "b\n")] { write(&copied.source, path, words); }
+        assert_eq!(copied.refresh().await.current, Some(true));
+        std::fs::remove_dir_all(copied.source.join("a")).unwrap();
+        std::fs::remove_file(copied.source.join("b")).unwrap();
+        for (path, words) in [("a", "a\n"), ("b/x.txt", "x\n")] { write(&copied.source, path, words); }
+        for _ in 0..2 {
+            assert_eq!(copied.refresh().await.current, Some(true), "committed: {committed}: {}", copied.words().await);
+            assert_eq!((read(&copied.folder, "a").as_deref(), read(&copied.folder, "b/x.txt").as_deref()), (Some("a\n"), Some("x\n")), "committed: {committed}");
+        }
+    }
+}
+
+/// The person moved a folder of the copy elsewhere and linked to it: nothing in it is touched.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_moved_away_and_linked_to_is_this_computers_own() {
+    let copied = Copied::new(true, &[("README.md", "one\n"), ("conf/a.txt", "one\n")]).await;
+    write(&copied.source, "conf/a.txt", "two\n");
+    copied.refresh().await;
+    let outside = copied.home.path().join("outside");
+    std::fs::rename(copied.folder.join("conf"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, copied.folder.join("conf")).unwrap();
+    write(&copied.source, "conf/a.txt", "three\n");
+    assert_eq!(copied.refresh().await.behind_reason.as_deref(), Some("has_own_changes"));
+    assert_eq!(read(&outside, "a.txt").as_deref(), Some("two\n"));
+}
+
+/// A link the project commits, made a file or deleted on the source without committing: so it is
+/// here.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_committed_link_changed_on_the_source_changes_here() {
+    let copied = Copied::new(true, &[("README.md", "one\n")]).await;
+    for name in ["now-a-file", "gone"] { std::os::unix::fs::symlink("README.md", copied.source.join(name)).unwrap(); }
+    copied.commit(&["now-a-file", "gone"]);
+    copied.refresh().await;
+    for name in ["now-a-file", "gone"] { std::fs::remove_file(copied.source.join(name)).unwrap(); }
+    write(&copied.source, "now-a-file", "file\n");
+    assert_eq!(copied.refresh().await.current, Some(true));
+    assert!(std::fs::symlink_metadata(copied.folder.join("now-a-file")).unwrap().is_file());
+    assert!(std::fs::symlink_metadata(copied.folder.join("gone")).is_err());
+    assert_eq!(read(&copied.folder, "README.md").as_deref(), Some("one\n"));
 }
 
 /// Another program has a file open that the update changes, and Windows won't let it be replaced:
