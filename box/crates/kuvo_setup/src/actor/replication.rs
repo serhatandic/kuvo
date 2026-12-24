@@ -569,7 +569,7 @@ impl Owner {
                     self.publish(true).await?;
                 }
             }
-            relay::RelayEvent::Mail { key, envelope, .. }
+            relay::RelayEvent::Mail { key, envelope, received, .. }
                 if [
                     "docs",
                     "setupAuthority",
@@ -594,7 +594,7 @@ impl Owner {
                     self.phone_sync(&from, given).await?;
                 }
                 if let Some(given) = envelope.0.get("setupAuthority") {
-                    self.receive_authority(&from, given).await?;
+                    self.receive_authority(&from, given, *received).await?;
                 }
                 if let Some(edit) = envelope
                     .0

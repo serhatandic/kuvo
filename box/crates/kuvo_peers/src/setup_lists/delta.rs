@@ -313,7 +313,7 @@ pub(super) enum Repeat {
 }
 
 /// For how long lists sent are taken to be still on their way to one that asks.
-const ON_THE_WAY: Millis = 3_000;
+pub(super) const ON_THE_WAY: Millis = 3_000;
 
 #[derive(Default)]
 pub(super) struct SendState {
@@ -324,9 +324,16 @@ pub(super) struct SendState {
     checked: bool,
     pending: Option<(Millis, Millis, Arc<Lists>)>, // revision, first send time, list
     latest_revision: Millis,
+    // It asked while they were taken to be on their way: they go again if it doesn't confirm them.
+    asked: bool,
     legacy: Option<([u8; 32], Millis)>,
 }
 impl SendState {
+    /// Whether what it asked for is still to be confirmed.
+    pub fn asked_again(&self) -> bool {
+        self.asked && (self.pending.is_some() || self.checking.is_some())
+    }
+
     pub fn acknowledge(&mut self, at: Millis) -> bool {
         if at == 0 {
             self.pending = None;
@@ -425,6 +432,7 @@ impl SendState {
             Repeat::AtOnce => false,
         };
         if self.pending.as_ref().is_some_and(|(_, sent, _)| waits(*sent)) {
+            self.asked |= repeat == Repeat::Asked;
             return None;
         }
         // Nothing is known here of what it has, as this computer just started or that one was
@@ -432,6 +440,7 @@ impl SendState {
         if self.acknowledged.is_none() && self.pending.is_none() {
             if let Some((_, asked, _)) = self.checking.as_ref().filter(|(_, asked, _)| (0..60_000).contains(&now.saturating_sub(*asked))) {
                 if waits(*asked) {
+                    self.asked |= repeat == Repeat::Asked;
                     return None;
                 }
             } else if self.checked || !peer.supports(CHECK) {
@@ -443,6 +452,7 @@ impl SendState {
                 self.checking = Some((Check::of(&current, at), now, current.clone()));
             }
             if let Some((check, ..)) = &self.checking {
+                self.asked = false;
                 let _ = relay.mail(host.clone(), envelope(json!({"at":now,"setupListsCheck":check}))).await;
                 return None;
             }
@@ -476,6 +486,7 @@ impl SendState {
             value["at"] = json!(at);
             ("setupLists", value)
         };
+        self.asked = false;
         // Only retransmissions of identical content reuse a revision.
         self.latest_revision = at;
         if send_content(relay, host, field, &content, now).await {

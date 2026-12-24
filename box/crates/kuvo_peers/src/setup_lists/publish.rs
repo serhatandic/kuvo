@@ -145,6 +145,8 @@ impl Publisher {
             let mut moves = crate::moves::Announcer::default();
             let mut latest = None::<View>;
             let mut next = None;
+            // When lists go again to who asked for them while they were on their way.
+            let mut again = None::<tokio::time::Instant>;
             loop {
                 tokio::select! {
                     changed = changes.changed() => {
@@ -213,12 +215,33 @@ impl Publisher {
                                 &mut digests,
                                 &revisions,
                             ).await;
+                            if again.is_none() && deltas.values().any(delta::SendState::asked_again) {
+                                again = Some(tokio::time::Instant::now() + Duration::from_millis(delta::ON_THE_WAY as u64));
+                            }
                             if announce && !before {
                                 // A fresh/asked peer must hear the agent announcement first.
                                 next = moves.announce(&run, &view.roster, &view.move_waiting, &relay, now).await;
                             }
                         }
                         latest = Some(view);
+                    }
+                    _ = async { match again {
+                        Some(at) => timer_fires::sleep_until(Timer::PeerListsAgain, at).await,
+                        None => std::future::pending().await,
+                    } } => {
+                        again = None;
+                        if let Some(view) = latest.as_ref().filter(|view| view.relay_connected && view.local.knows_its_own())
+                            && let Some(lists) = &view.local_lists
+                        {
+                            let mut projected = OlderLists::new();
+                            for (key, state) in deltas.iter_mut().filter(|(_, state)| state.asked_again()) {
+                                if let Some(known) = view.announced.get(&encode(key)).filter(|_| !view.away(key))
+                                    && let Some(host) = view.roster.member(key).and_then(|peer| peer.host())
+                                {
+                                    state.publish(&relay, &host, lists_for(known, lists, &mut projected), clock(), delta::Repeat::AtOnce, known).await;
+                                }
+                            }
+                        }
                     }
                     _ = async { match next {
                         Some(at) => timer_fires::sleep_until(Timer::PeerMoveAnnounce, at).await,
@@ -484,6 +507,8 @@ async fn publish_round(
         if away && !forced {
             continue;
         }
+        // COMPAT(2027-06-25): 0.8.0-beta.103 and earlier read only a whole announcement.
+        // Goes when all supported peers and rollback releases name it.
         let by_delta = known.is_some_and(|entry| entry.supports(AGENTS_DELTA));
         // Goes along with this minute's mail to that computer.
         let mut agents_change = None;

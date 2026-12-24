@@ -244,15 +244,19 @@ impl Client {
         self.latest().is_none_or(|lease| term > lease.term || term == lease.term && expires > lease.expires)
     }
 
-    /// Takes the main's word that it renewed its lease, for as long as a renewal lasts from now.
+    /// Takes the main's word that it renewed its lease, for as long as a renewal lasts from when
+    /// it came, `waited` ago.
     /// Only while the lease is known to hold here already, and is still the same one: None is for
     /// this computer to ask the relay.
-    pub(crate) fn vouch(&mut self, link: &Link, term: u64, expires: u64) -> Option<Observation> {
+    pub(crate) fn vouch(&mut self, link: &Link, term: u64, expires: u64, waited: Duration) -> Option<Observation> {
         let latest = self.latest().filter(|lease| lease.term == term && lease.expires < expires)?;
         if !self.holds(link) {
             return None;
         }
-        let now = self.clock.now();
+        let mut now = self.clock.now();
+        let waited = waited.as_millis() as u64;
+        now.wall = now.wall.saturating_sub(waited);
+        now.uptime -= waited as f64;
         let vouched = Observation { expires, since: now, valid_after: now, duration: RENEWED_FOR, ..latest.clone() };
         self.vouched = Some(vouched.clone());
         Some(vouched)

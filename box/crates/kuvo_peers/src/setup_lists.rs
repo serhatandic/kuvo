@@ -396,6 +396,7 @@ impl ResidentPeers {
         let (changes, change_rx) = mpsc::channel(16);
         let (move_waiting, waiting_updates) = watch::channel(resident.view.move_waiting.clone());
         let handle = relay.as_ref().map(Relay::handle);
+        resident.told_by.clone_from(&handle);
         let heartbeat = Arc::default();
         let task = tokio::spawn(resident.run(
             relay,
@@ -410,10 +411,6 @@ impl ResidentPeers {
             clock.clone(),
             wait_for_routes,
         ));
-        if let Some(relay) = &handle {
-            let views = views.clone();
-            relay.takes_bytes(move |key| views.borrow().advertises(key, kuvo_wire::mail::BYTES));
-        }
         Ok(Self {
             reader: Reader {
                 heartbeat,
@@ -695,6 +692,8 @@ impl AgentsTold {
 
 struct Resident {
     run: PathBuf,
+    /// Told which computers read files as bytes, before anything answers them.
+    told_by: Option<relay::RelayHandle>,
     move_files: Option<FileStamp>,
     view: View,
     /// The others' announcements as they came, for what changes in one. Not kept over a restart.
@@ -772,6 +771,7 @@ impl Resident {
         };
         Self {
             run,
+            told_by: None,
             move_files: None,
             view,
             agents_told: BTreeMap::new(),
@@ -1054,6 +1054,7 @@ impl Resident {
                             Arc::make_mut(endpoint).address = address;
                         }
                         self.view.relay_connected = true;
+                        if let Some(relay) = &self.told_by { relay.nobody_takes_bytes(); }
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::All);
                         }
@@ -1203,6 +1204,7 @@ impl Resident {
             } => {
                 if let Some(peer) = self.view.roster.at_address(address) {
                     let key = encode(&peer.key);
+                    if let Some(relay) = &self.told_by { relay.takes_bytes(peer.key, false); }
                     change_reach(&mut self.view.reach, |reach| reach.unreachable(&self.run, &key, now))?;
                 }
             }
@@ -1274,6 +1276,11 @@ impl Resident {
                     self.agents_told.insert(key, told);
                     Some(entry)
                 });
+                if let Some(says) = announced.as_ref().or(before.filter(|_| confirmed))
+                    && let Some(relay) = &self.told_by
+                {
+                    relay.takes_bytes(key, says.supports(kuvo_wire::mail::BYTES));
+                }
                 // A fresh bot name may change our at-work rows for its linked conversations.
                 // Ignore agent order and ordinary session title changes to keep peer mail quiet.
                 fn bot_names(entry: &Announcement) -> BTreeSet<(&str, &str, &str)> {

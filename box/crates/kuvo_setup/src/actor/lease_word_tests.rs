@@ -33,7 +33,7 @@ async fn a_member_takes_its_mains_word_that_it_is_there_and_leads_only_by_the_re
 
     // Started just now, nothing here says who holds it: the relay is asked, whatever the main says.
     member.next = None;
-    member.receive_authority(&holder, &word(3, 1_060_000)).await.unwrap();
+    member.receive_authority(&holder, &word(3, 1_060_000), tokio::time::Instant::now()).await.unwrap();
     assert!(due(&member) && !member.lease.holds(&member.link));
     member.tick().await.unwrap();
     assert!(member.lease.holds(&member.link) && !due(&member));
@@ -43,38 +43,46 @@ async fn a_member_takes_its_mains_word_that_it_is_there_and_leads_only_by_the_re
     // still knows who's main. Nor can it lead.
     for n in 1..=5 {
         at(&member, n * 40_000);
-        member.receive_authority(&holder, &word(3, 1_060_000 + n as u64 * 40_000)).await.unwrap();
+        member.receive_authority(&holder, &word(3, 1_060_000 + n as u64 * 40_000), tokio::time::Instant::now()).await.unwrap();
         assert!(member.lease.holds(&member.link) && !member.lease.can_promote(member.own().unwrap()));
         assert_eq!(member.handle.lease_holder(), decode_exact::<32>(&holder));
         let wait = member.next.unwrap().duration_since(Instant::now());
         assert!((Duration::from_secs(55)..=Duration::from_secs(60)).contains(&wait), "{wait:?}");
     }
+    // One that waited here before it was read counts from when it came.
+    let early = tokio::time::Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
+    at(&member, 205_000);
+    member.receive_authority(&holder, &word(3, 1_265_000), early).await.unwrap();
+    let wait = member.next.unwrap().duration_since(Instant::now());
+    assert!((Duration::from_secs(35)..=Duration::from_secs(40)).contains(&wait), "{wait:?}");
+    at(&member, 210_000);
+    member.receive_authority(&holder, &word(3, 1_270_000), tokio::time::Instant::now()).await.unwrap();
     // The same word again changes nothing.
     at(&member, 230_000);
-    member.receive_authority(&holder, &word(3, 1_260_000)).await.unwrap();
+    member.receive_authority(&holder, &word(3, 1_270_000), tokio::time::Instant::now()).await.unwrap();
     assert!(!due(&member));
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 
     // Silent for a minute, it isn't known to be there. A late word then doesn't settle it.
-    at(&member, 261_000);
+    at(&member, 271_000);
     assert!(!member.lease.holds(&member.link) && member.handle.lease_holder().is_none());
-    member.receive_authority(&holder, &word(3, 1_320_000)).await.unwrap();
+    member.receive_authority(&holder, &word(3, 1_330_000), tokio::time::Instant::now()).await.unwrap();
     assert!(due(&member) && !member.lease.holds(&member.link));
 
     // Nor does a word of another grant, or of one this computer hasn't heard of.
-    *answers.lock().unwrap() = json!({"lease":lease(&holder, &main.sign, 3, 1_360_000),"remaining":60000,"takeoverIn":120000});
+    *answers.lock().unwrap() = json!({"lease":lease(&holder, &main.sign, 3, 1_370_000),"remaining":60000,"takeoverIn":120000});
     member.tick().await.unwrap();
     assert!(member.lease.holds(&member.link) && !due(&member));
-    member.receive_authority(&holder, &word(4, 1_400_000)).await.unwrap();
+    member.receive_authority(&holder, &word(4, 1_400_000), tokio::time::Instant::now()).await.unwrap();
     assert!(due(&member));
     // Asked, the relay says it's another's now: the old main's word counts for nothing.
     *answers.lock().unwrap() = json!({"lease":lease(&encode(&[7; 32]), &encode(&[8; 32]), 4, 1_400_000),"remaining":60000,"takeoverIn":120000});
     member.tick().await.unwrap();
     assert!(!member.lease.holds(&member.link));
     member.next = Some(Instant::now() + Duration::from_secs(50));
-    member.receive_authority(&holder, &word(3, 1_500_000)).await.unwrap();
+    member.receive_authority(&holder, &word(3, 1_500_000), tokio::time::Instant::now()).await.unwrap();
     assert!(!member.lease.holds(&member.link));
-    member.receive_authority(&holder, &word(4, 1_500_000)).await.unwrap();
+    member.receive_authority(&holder, &word(4, 1_500_000), tokio::time::Instant::now()).await.unwrap();
     assert!(due(&member) && !member.lease.holds(&member.link));
     relay.abort();
     task.abort();

@@ -73,6 +73,7 @@ timers! {
     WorktreesMakeRoom => "worktrees.make-room",
     PeerCopyHeartbeat => "peers.copy-heartbeat",
     PeerMoveExpiry => "peers.move-expiry",
+    PeerListsAgain => "peers.lists-again",
     PeerMoveAnnounce => "peers.move-announce",
     PeerWaiting => "peers.waiting",
     PeersFollow => "peers.follow",

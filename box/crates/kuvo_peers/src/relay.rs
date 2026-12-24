@@ -3,7 +3,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -119,6 +119,7 @@ pub enum RelayEvent {
         from: Address,
         key: [u8; 32],
         envelope: Envelope,
+        received: Instant,
     },
     /// Authenticated static key, prior to roster admission. Only setup consumes this exchange.
     Installer {
@@ -152,6 +153,7 @@ impl From<&Event> for RelayEvent {
                 from: *from,
                 key: *key,
                 envelope: envelope.clone(),
+                received: Instant::now(),
             },
             Event::Removal {
                 from,
@@ -168,7 +170,9 @@ impl From<&Event> for RelayEvent {
 
 /// A passive peer mail receiver (group chats and usage): no second relay listener or idle task.
 type PeerMailReceiver = Arc<dyn Fn([u8; 32], &Envelope) + Send + Sync>;
-type TakesBytesSlot = Arc<std::sync::OnceLock<Box<dyn Fn(&[u8; 32]) -> bool + Send + Sync>>>;
+/// The computers that read files in mail as bytes (`mail::BYTES`), as each said since it last came:
+/// one that's back may run an earlier version than before.
+type TakesBytes = Arc<std::sync::Mutex<HashSet<[u8; 32]>>>;
 type PeerMailSlot = Arc<std::sync::OnceLock<PeerMailReceiver>>;
 
 /// Access for the setup and engine crates to the existing connection. A handle can subscribe
@@ -182,7 +186,7 @@ pub struct RelayHandle {
     peer_mail: PeerMailSlot,
     delivery_pending: watch::Sender<bool>,
     stay: watch::Sender<Stay>,
-    takes_bytes: TakesBytesSlot,
+    takes_bytes: TakesBytes,
 }
 
 /// Why a connection stays though nobody it trusts is left.
@@ -232,9 +236,14 @@ impl RelayHandle {
         let _ = self.peer_mail.set(receiver);
     }
 
-    /// Which computers read files in mail as bytes (`mail::BYTES`), as they last said.
-    pub fn takes_bytes(&self, takes: impl Fn(&[u8; 32]) -> bool + Send + Sync + 'static) {
-        let _ = self.takes_bytes.set(Box::new(takes));
+    /// Whether a computer reads files in mail as bytes, as it says now. Forgotten once it's gone.
+    pub fn takes_bytes(&self, key: [u8; 32], takes: bool) {
+        let mut all = self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if takes { all.insert(key); } else { all.remove(&key); }
+    }
+
+    pub(crate) fn nobody_takes_bytes(&self) {
+        self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
     /// Send a removal completion that the old identity sealed before erasure.
@@ -527,7 +536,7 @@ impl Relay {
         let (replace, replacements) = mpsc::channel(1);
         let sender = Sender(commands, replace);
         let peer_mail = Arc::new(std::sync::OnceLock::new());
-        let takes_bytes = TakesBytesSlot::default();
+        let takes_bytes = TakesBytes::default();
         let (delivery_pending, pending) = watch::channel(false);
         let (stay, staying) = watch::channel(Stay { on: stay, awaited: Vec::new() });
         let resumes = kuvo_os::power::watch_resumes();
@@ -683,7 +692,7 @@ struct Owner {
     work_queue_parts: WorkQueueParts,
     quiet: Fences,
     peer_mail: PeerMailSlot,
-    takes_bytes: TakesBytesSlot,
+    takes_bytes: TakesBytes,
     stay: watch::Receiver<Stay>,
     /// Since when nobody is left to write here, while still connected.
     alone: Option<Instant>,
@@ -743,6 +752,7 @@ impl Owner {
                 None => return,
                 Some(Ok(Ok(mut socket))) => {
                     since = Some(Instant::now());
+                    self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                     if self
                         .emit_wait(Event::Connected(address_of(&self.config.secret)))
                         .await
@@ -946,11 +956,13 @@ impl Owner {
                 if let Some(event) = self.sessions.forget(address) {
                     self.emit(Event::Session(event))?;
                 }
+                self.forget_bytes(address);
                 self.emit(Event::Unreachable(address))?;
             }
             FromRelay::Gone { address, replaced } if address != own => {
                 let output = self.sessions.gone(self.config.key, address);
                 self.output(socket, address, output).await?;
+                self.forget_bytes(address);
                 self.emit(Event::Gone { address, replaced })?;
             }
             _ => {}
@@ -1024,14 +1036,21 @@ impl Owner {
                 from,
                 key,
                 envelope,
+                received: Instant::now(),
             }));
             return Ok(());
         }
         self.emit(Event::Mail { from, key, envelope })
     }
 
+    fn forget_bytes(&self, address: Address) {
+        let gone = self.config.peers.iter().filter(|peer| peer.address == address);
+        let mut all = self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for peer in gone { all.remove(&peer.key); }
+    }
+
     fn seal(&self, envelope: &Envelope, to: &[u8; 32]) -> Result<Vec<u8>, kuvo_wire::mail::Error> {
-        if self.takes_bytes.get().is_some_and(|takes| takes(to)) {
+        if self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(to) {
             envelope.seal_bytes(&self.config.key, to)
         } else {
             envelope.seal(&self.config.key, to)
@@ -1377,6 +1396,18 @@ async fn flush(socket: &mut Socket) -> Result<(), Error> {
 #[cfg(test)]
 mod mail_key_tests {
     use super::*;
+
+    #[test]
+    fn reconnects_are_spread_and_never_later_with_something_to_deliver() {
+        let waits = |wait, delivery| (0..200).map(|_| spread(Duration::from_secs(wait), delivery)).collect::<Vec<_>>();
+        let within = |waits: &[Duration], from: f64, to: f64| waits.iter().all(|wait| (from..=to).contains(&wait.as_secs_f64()));
+        let (first, long, delivers) = (waits(1, false), waits(60, false), waits(5, true));
+        assert!(within(&first, 0.75, 4.25) && within(&long, 45.0, 78.0) && within(&delivers, 2.5, 5.0));
+        for some in [&first, &long, &delivers] {
+            let (low, high) = (some.iter().min().unwrap(), some.iter().max().unwrap());
+            assert!(high.as_secs_f64() - low.as_secs_f64() > 1.0, "{low:?} to {high:?}");
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn unknown_address_flood_does_no_roster_key_work_and_legacy_probes_are_bounded() {

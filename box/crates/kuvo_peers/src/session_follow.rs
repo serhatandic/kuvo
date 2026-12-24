@@ -789,6 +789,8 @@ impl Follows {
         let Ok(id) = subscription_id() else {
             return refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE);
         };
+        // COMPAT(2027-06-25): 0.8.0-beta.103 and earlier keep each conversation by itself.
+        // Goes when all supported peers and rollback releases name it.
         let together = view.announced.get(computer).is_some_and(|said| said.supports(TOGETHER_FEATURE));
         let mut opened = Opened {
             follows: self.clone(),

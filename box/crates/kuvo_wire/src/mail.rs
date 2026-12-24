@@ -87,7 +87,8 @@ impl Envelope {
         if plain.len() > MAX_PLAINTEXT {
             return Err(Error::Size);
         }
-        self.seal_with(if plain.len() < WORTH_IT { plain } else { self.encode_bytes() }, local, remote, false, None)
+        let bytes = if plain.len() < WORTH_IT { None } else { Some(self.encode_bytes()).filter(|bytes| bytes.len() < plain.len()) };
+        self.seal_with(bytes.unwrap_or(plain), local, remote, false, None)
     }
 
     pub fn seal_removal(&self, local: &[u8; 32], remote: &[u8; 32]) -> Result<Vec<u8>, Error> {
@@ -186,10 +187,10 @@ fn take_bytes(value: &mut Value, at: String, taken: &mut Vec<Value>, tail: &mut 
 fn unpacked(rest: &[u8]) -> Option<Map<String, Value>> {
     let (length, rest) = rest.split_at_checked(4)?;
     let (json, mut tail) = rest.split_at_checked(u32::from_be_bytes(length.try_into().ok()?) as usize)?;
-    let mut said: Value = serde_json::from_slice(json).ok()?;
-    let taken = said["bytes"].take();
-    let mut mail = said["mail"].take();
-    for each in taken.as_array()? {
+    // (Anyone can have written this: it's read before who sent it is judged.)
+    let mut said: Map<String, Value> = serde_json::from_slice(json).ok()?;
+    let mut mail = said.remove("mail")?;
+    for each in said.get("bytes")?.as_array()? {
         let (bytes, after) = tail.split_at_checked(each[2].as_u64()?.try_into().ok()?)?;
         let engine = match each[1].as_u64()? {
             0 => &STANDARD,
@@ -239,5 +240,23 @@ mod tests {
             assert_eq!(Envelope::decode(&whole[..cut]), Err(Error::Shape));
         }
         assert_eq!(Envelope::decode(&[&whole[..], b"more"].concat()), Err(Error::Shape));
+        // Sealed with a key nobody knows, as anyone could.
+        for json in ["[]", "1", "\"x\"", "null", "{}", r#"{"mail":[],"bytes":[]}"#, r#"{"mail":{},"bytes":{}}"#, r#"{"mail":{"formatVersion":1},"bytes":[1]}"#,
+            r#"{"mail":{"formatVersion":1},"bytes":[["/a",0,18446744073709551615]]}"#, r#"{"mail":{"formatVersion":1},"bytes":[["/a",0,0]]}"#] {
+            let body = [&[WITH_BYTES][..], &(json.len() as u32).to_be_bytes(), json.as_bytes()].concat();
+            assert_eq!(Envelope::decode(&body), Err(Error::Shape), "{json}");
+            let sealed = envelope(json!({})).seal_with(body, &[3; 32], &noise::public_of(&[2; 32]), true, None).unwrap();
+            assert!(Envelope::open_removal(&sealed[FRAME_HEADER..], &[2; 32]).is_none(), "{json}");
+        }
+    }
+
+    #[test]
+    fn what_just_fits_fits_as_bytes_too() {
+        let long = "k".repeat(4_000);
+        let mut mail = envelope(json!({long: STANDARD.encode([7; 450])}));
+        let room = MAX_PLAINTEXT - mail.encode().len() - 12;
+        mail.0.insert("fill".into(), " ".repeat(room).into());
+        assert!(mail.encode().len() <= MAX_PLAINTEXT && mail.encode_bytes().len() > MAX_PLAINTEXT);
+        mail.seal_bytes(&[1; 32], &noise::public_of(&[2; 32])).unwrap();
     }
 }

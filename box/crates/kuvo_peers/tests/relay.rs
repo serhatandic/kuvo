@@ -188,6 +188,7 @@ async fn only_authenticated_mail_from_the_roster_is_delivered() {
             from,
             key,
             envelope,
+            ..
         } = observed.as_ref()
         else {
             panic!("observer must receive the authenticated peer's mail first");
@@ -504,10 +505,9 @@ async fn a_full_relay_event_queue_pauses_input_without_stopping_the_connection()
 #[tokio::test]
 async fn a_file_goes_as_bytes_only_to_a_computer_that_reads_them() {
     let other = Host { key: public([23; 32]), address: [7; 16] };
-    let (relay, mut wire) = TestRelay::connect_with(|config| config.peers.push(other.clone())).await;
+    let (mut relay, mut wire) = TestRelay::connect_with(|config| config.peers.push(other.clone())).await;
     let peer = Host { key: public(PEER_KEY), address: PEER_ADDRESS };
-    let reads = peer.key;
-    relay.handle().takes_bytes(move |key| *key == reads);
+    relay.handle().takes_bytes(peer.key, true);
     let file: Vec<u8> = (0..30_000u32).map(|n| (n.wrapping_mul(n) >> 5) as u8).collect();
     let mail = Envelope(json!({"at": 5, "move": {"op": "part", "i": 0, "d": keys::encode(&file)}}).as_object().unwrap().clone());
     for (to, key, bytes) in [(peer, PEER_KEY, 30_000..30_400), (other, [23; 32], 40_000..40_400)] {
@@ -518,6 +518,11 @@ async fn a_file_goes_as_bytes_only_to_a_computer_that_reads_them() {
         assert!(bytes.contains(&body.len()), "{}", body.len());
         assert_eq!(Envelope::open(body, &key, &public(RUST_KEY)).unwrap(), mail);
     }
+    // Gone, it may come back as an earlier version.
+    wire.send([&[7][..], &PEER_ADDRESS, &[1]].concat()).await;
+    while !matches!(relay.events.recv().await, Some(Event::Gone { .. })) {}
+    relay.sender.mail(Host { key: public(PEER_KEY), address: PEER_ADDRESS }, mail.clone()).await.unwrap();
+    assert!((40_000..40_400).contains(&frames::read_frame(&wire.binary().await[17..]).unwrap().2.len()));
 }
 
 #[tokio::test]
@@ -3332,8 +3337,6 @@ mod reconnect {
             a.local(edit("ses_second", 2)).await;
             let lost = next_list(&mut wa).await;
             assert_eq!(lost["setupListsDelta"]["base"], ack);
-            // (Long enough that it isn't still on its way.)
-            clock.fetch_add(5_000, Ordering::SeqCst);
             wa.send(mail(json!({"ask":"agents"}))).await;
             let retry = next_list(&mut wa).await;
             assert_eq!(retry, lost);
@@ -3352,8 +3355,6 @@ mod reconnect {
             let (b, mut wb) = start(saved.path(), clock.clone()).await;
             expect(&b, "ses_second").await;
             a.local(edit("ses_third", 3)).await;
-            // (Long enough that it isn't still on its way.)
-            clock.fetch_add(5_000, Ordering::SeqCst);
             wa.send(mail(json!({"ask":"agents"}))).await;
             wb.send(mail(next_list(&mut wa).await)).await;
             let ack = wb.mailed("setupListsAck").await;

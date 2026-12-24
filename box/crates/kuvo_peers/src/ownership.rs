@@ -502,6 +502,9 @@ impl Handle {
                 let status = custody.hold(peer, request).await;
                 if status == CustodyStatus::Held {
                     self.mark_wake(peer);
+                }
+                // (Not known: the relay may have it, and only its answer was lost.)
+                if status != CustodyStatus::Refused {
                     self.tell_held(peer);
                 }
                 status
@@ -534,6 +537,7 @@ impl Handle {
     }
 
     /// Whether every other computer tells this one of what it leaves with the relay for it.
+    /// COMPAT(2027-06-25): One of 0.8.0-beta.103 or earlier doesn't. Goes when all supported peers and rollback releases name it.
     fn all_tell_held(&self) -> bool {
         let view = self.reader.view();
         view.roster.members.iter().all(|member| view.advertises(&member.key, TELLS_HELD))
