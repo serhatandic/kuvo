@@ -19,7 +19,7 @@ pub use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsIdStatus200MembersItem as Participant, GetKuvoGroupChatsIdStatus200PageMessagesItem as Message, GetKuvoGroupChatsIdStatus200Result as GroupChatResult,
     GetKuvoGroupChatsIdStatus200Waiting as Waiting, GetKuvoGroupChatsIdStatus200WaitingWhy as Why, GetKuvoGroupChatsStatus200ComputersItem as Computer,
     GetKuvoGroupChatsStatus200ComputersItemFreshness as Freshness, GetKuvoGroupChatsStatus200GroupChatsItemGroupChat as Reference,
-    PostKuvoGroupChatsIdAnswerRequest as AnswerAsk, PostKuvoGroupChatsIdGoOnRequest as GoOn, PostKuvoGroupChatsIdLeadRequest as Lead, PostKuvoGroupChatsIdSendRequest as SendMessage, PostKuvoGroupChatsIdStopRequest as Stop,
+    PostKuvoGroupChatsIdAnswerRequest as AnswerAsk, PostKuvoGroupChatsIdGoOnRequest as GoOn, PostKuvoGroupChatsIdLeadRequest as Lead, PostKuvoGroupChatsIdSendRequest as SendMessage, PostKuvoGroupChatsIdSendRequestPastedItem as Pasted, PostKuvoGroupChatsIdStopRequest as Stop,
     PostKuvoGroupChatsIdViewedRequest as Viewed, PostKuvoGroupChatsRequest as Create,
 };
 

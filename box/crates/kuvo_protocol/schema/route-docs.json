@@ -778,7 +778,7 @@
     },
     "POST kuvo/group_chats/:id/send": {
       "area": "group_chats",
-      "description": "Publish user text and ordered picker mentions. The first accepted message sets the purpose and goes to the leader."
+      "description": "Publish user text and ordered picker mentions, with where something was pasted in it (`pasted`, UTF-8 byte offsets). The first accepted message sets the purpose and goes to the leader."
     },
     "POST kuvo/group_chats/:id/stop": {
       "area": "group_chats",

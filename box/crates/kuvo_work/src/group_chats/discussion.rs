@@ -65,7 +65,7 @@ impl GroupChat {
         self.messages.last().map_or(0, |m| m.sequence)
     }
 
-    fn name_of(&self, id: &MemberId) -> &str {
+    pub(super) fn name_of(&self, id: &MemberId) -> &str {
         self.member(id).map_or("The member", |m| &m.name)
     }
 
@@ -245,6 +245,9 @@ impl GroupChat {
 
     fn cancel_grant(&mut self) -> Option<Grant> {
         let g = self.grant.take()?;
+        if g.work {
+            self.work_untold();
+        }
         if let Some(d) = self.outbox.iter_mut().find(|d| d.id == g.key.grant && d.status == DeliveryStatus::Pending) {
             d.status = DeliveryStatus::Failed;
             d.reason = Some("The turn was taken back.".into());
@@ -253,7 +256,10 @@ impl GroupChat {
         Some(g)
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self, host: &dyn Host) {
+        self.stop_work(host);
+        self.wishes.clear();
+        self.unheard = None;
         if self.state == GroupChatState::Resting {
             return;
         }
@@ -346,10 +352,11 @@ impl GroupChat {
         let stuck = self.rest.as_ref().is_some_and(|r| {
             matches!(r.reason, RestReason::NoAnswer | RestReason::Failed | RestReason::Unavailable)
         });
+        let about_work = self.grant.as_ref().is_some_and(|g| g.work);
         if turn.is_some() {
             self.cancel_grant();
         }
-        self.leader_due |= turn.is_some() || stuck;
+        self.leader_due |= turn.is_some() && !about_work || stuck;
         Ok(())
     }
 
@@ -370,6 +377,7 @@ impl GroupChat {
         let msg = self.post(MessageKind::User, None, text.clone());
         msg.mentions = targets.clone();
         let seq = msg.sequence;
+        self.unheard = Some(seq);
         if first {
             self.purpose = Some(text);
             self.leader_due = true;
@@ -409,6 +417,7 @@ impl GroupChat {
         needs: Vec<Need>,
         grant: String,
         own: Option<String>,
+        work: bool,
     ) -> bool {
         let Some(m) = self.member(&id) else {
             return false;
@@ -468,6 +477,7 @@ impl GroupChat {
             needs,
             since: self.updated_at,
             through: self.last(),
+            work,
         };
         self.grant = Some(g.clone());
         self.rest = None;
@@ -509,7 +519,7 @@ impl GroupChat {
                 self.leader_due = true;
             }
             let question = self.text_of(message);
-            if self.grant(host, id.clone(), GrantKind::Mention, question, vec![], self.grant_id(), None) {
+            if self.grant(host, id.clone(), GrantKind::Mention, question, vec![], self.grant_id(), None, false) {
                 return;
             }
             let text = format!("{} is unavailable.", self.name_of(&id));
@@ -519,7 +529,7 @@ impl GroupChat {
             self.member(&r.member).is_none_or(|m| m.admission.status == Admission::Joined)
         }) {
             let r = self.reserved.remove(i);
-            if self.grant(host, r.member.clone(), GrantKind::Speak, r.question, r.needs.clone(), r.id, None) {
+            if self.grant(host, r.member.clone(), GrantKind::Speak, r.question, r.needs.clone(), r.id, None, false) {
                 return;
             }
             let text = format!("{} is unavailable.", self.name_of(&r.member));
@@ -541,8 +551,9 @@ impl GroupChat {
                 GrantKind::Record
             };
             let mut question = self.purpose.clone().unwrap_or_default();
-            for a in &self.asked {
-                question.push_str(&format!("\n{} (message {})", self.text_of(a.message), a.message));
+            let failed = self.unheard.filter(|_| self.unanswered());
+            for message in self.asked.iter().map(|a| a.message).chain(failed) {
+                question.push_str(&format!("\n{} (message {message})", self.text_of(message)));
             }
             for p in self.agenda.iter().filter(|p| p.recorded.is_none()) {
                 for b in &p.objections {
@@ -555,11 +566,26 @@ impl GroupChat {
             }
             let leader = self.leader_id();
             self.leader_due = false;
-            if self.grant(host, leader.clone(), kind, question, choices, self.grant_id(), None) {
+            if self.grant(host, leader.clone(), kind, question, choices, self.grant_id(), None, false) {
                 return;
             }
             self.asked.clear();
             self.settle_down(RestReason::Unavailable, Some(leader));
+        }
+        // What it handed out waits for the discussion, never the other way around.
+        while !first && !due && self.reserved.is_empty()
+            && let Some((news, brief)) = self.work_brief()
+        {
+            self.work_told(news);
+            if self.grant(host, self.leader_id(), GrantKind::Plan, brief, vec![], self.grant_id(), None, true) {
+                return;
+            }
+            // A bot that moves or has only just started is there again soon.
+            if news == parts::News::Parts && !self.waited_out() {
+                self.work_untold();
+                break;
+            }
+            self.work_heard();
         }
         if self.checks.iter().any(|c| c.outcome.is_none()) {
             self.rest = None;
@@ -579,6 +605,9 @@ impl GroupChat {
 
     fn take_grant(&mut self) -> Reply<Grant> {
         let g = self.grant.take().ok_or(GroupChatError::Conflict)?;
+        if g.work {
+            self.work_heard();
+        }
         if let Some(d) = self.outbox.iter_mut().find(|d| d.id == g.key.grant) {
             d.status = DeliveryStatus::Accepted
         }
@@ -588,8 +617,29 @@ impl GroupChat {
     /// What the leader had in front of it is dealt with, whatever it made of it.
     /// Anything newer gets a turn of its own.
     fn dealt_with(&mut self, g: &Grant) {
-        let read = self.member(&g.key.member).map_or(0, |m| m.read_through).max(g.through);
+        let read = self.read_by(g);
         self.asked.retain(|a| !a.to.is_empty() || a.message > read);
+    }
+
+    /// The leader is through with what the person wrote. One that plans or asks someone isn't yet.
+    fn heard_you(&mut self, g: &Grant) {
+        let read = self.read_by(g);
+        if g.key.member == self.leader_id() {
+            self.unheard = self.unheard.filter(|seq| *seq > read);
+        }
+    }
+
+    /// Whether the leader's turn about what the person wrote failed, and work waits for that.
+    pub(super) fn unanswered(&self) -> bool {
+        self.grant.is_none() && self.state == GroupChatState::Resting && self.alone < ALONE
+            // (Not one that was stopped.)
+            && self.rest.as_ref().is_some_and(|r| matches!(r.reason, RestReason::Failed | RestReason::Unavailable))
+            && self.unheard.is_some() && self.asked.is_empty()
+            && self.tasks().any(|t| t.status == TaskStatus::Pending)
+    }
+
+    fn read_by(&self, g: &Grant) -> u64 {
+        self.member(&g.key.member).map_or(0, |m| m.read_through).max(g.through)
     }
 
     fn settle(&mut self, key: &GrantKey, outcome: Settlement) -> Reply<()> {
@@ -604,6 +654,13 @@ impl GroupChat {
         }
         if outcome != Settlement::NoReply {
             self.enqueue(format!("cancel_{}", key.grant), Effect::Cancel(key.clone()));
+        }
+        if g.work {
+            if outcome == Settlement::NoReply {
+                self.heard_you(&g);
+            }
+            self.settle_down(RestReason::Result, Some(key.member.clone()));
+            return Ok(());
         }
         if matches!(g.kind, GrantKind::Speak | GrantKind::Mention) {
             let name = self.name_of(&key.member);
@@ -620,6 +677,9 @@ impl GroupChat {
         }
         // The plan and its questions stay. Nobody asks the leader again by itself.
         self.dealt_with(&g);
+        if outcome == Settlement::NoReply {
+            self.heard_you(&g);
+        }
         let spoke = self.messages.iter().any(|m| {
             m.kind == MessageKind::Speech && m.turn.as_ref().is_some_and(|t| t.prompt == key.prompt)
         });
@@ -859,6 +919,7 @@ impl GroupChat {
                     self.leader_due = true;
                 } else {
                     self.dealt_with(g);
+                    self.heard_you(g);
                     self.settle_down(RestReason::Answered, Some(call.member));
                 }
                 return Ok(ToolOutcome::Passed);
@@ -868,11 +929,15 @@ impl GroupChat {
                     "Answer with group_chat_say or pass with group_chat_pass. Only the leader chooses what’s next.".into(),
                 ));
             }
+            GroupChatTool::GroupChatPart(choice) => return self.decide(host, choice),
             GroupChatTool::GroupChatFinish(f) => {
                 self.heard_everyone(g)?;
+                require(!self.undecided(), "First say with group_chat_part what becomes of the parts that can’t start.")?;
                 let result = result::finish(self, f, host)?;
+                self.work_said();
                 self.take_grant()?;
                 self.dealt_with(g);
+                self.heard_you(g);
                 return Ok(ToolOutcome::Finished { result });
             }
             GroupChatTool::GroupChatPlan(plan) => {
@@ -895,7 +960,7 @@ impl GroupChat {
 
     /// A result waits for whatever the person wrote meanwhile.
     fn heard_everyone(&self, g: &Grant) -> Reply<()> {
-        let read = self.member(&g.key.member).map_or(0, |m| m.read_through).max(g.through);
+        let read = self.read_by(g);
         if let Some(a) = self.asked.iter().find(|a| !a.to.is_empty()) {
             let names = a.to.iter().map(|id| self.name_of(id)).collect::<Vec<_>>().join(", ");
             return Err(GroupChatError::Refused(format!(
@@ -986,7 +1051,7 @@ impl GroupChat {
             {
                 g.clone()
             }
-            (_, None) => return self.own_turn(call),
+            (_, None) => return self.own_turn(host, call),
             _ => return Err(self.out_of_turn(&call.member)),
         };
         // A choice that isn't valid changes nothing: the runner drops this copy,
@@ -996,7 +1061,7 @@ impl GroupChat {
 
     /// From a turn no group chat gave: the one that opened this chat, or later
     /// work in the member's own conversation. The bridge checked which turn it is.
-    fn own_turn(&mut self, call: ToolCall) -> Reply<ToolOutcome> {
+    fn own_turn(&mut self, host: &dyn Host, call: ToolCall) -> Reply<ToolOutcome> {
         let leads = call.member == self.leader_id();
         require(
             self.state != GroupChatState::AwaitingPurpose,
@@ -1012,6 +1077,7 @@ impl GroupChat {
                     && self.outbox.iter().any(|d| matches!(&d.effect, Effect::Prompt(g) if g.key.prompt == call.prompt));
                 require(!ended, "The person stopped this group chat. It goes on when they write in it.")?;
                 let points = rules::plan(self, plan, true)?;
+                self.wish(host.wishes(&self.group_chat));
                 if self.grant.as_ref().is_some_and(|g| g.key.opens()) {
                     self.take_grant()?;
                 } else {
@@ -1020,6 +1086,7 @@ impl GroupChat {
                 self.leader_due = true;
                 Ok(ToolOutcome::Planned { points })
             }
+            GroupChatTool::GroupChatPart(choice) if leads => self.decide(host, choice),
             GroupChatTool::GroupChatPlan(_) => Err(GroupChatError::Refused(
                 "Only the leader plans. Share what you know with group_chat_say.".into(),
             )),
@@ -1069,6 +1136,9 @@ impl GroupChat {
                 && reply_to.is_none_or(|seq| self.messages.iter().any(|m| m.sequence == seq)),
             "Give a public reply to a message in this group chat.",
         )?;
+        if self.grant.as_ref().is_some_and(|g| g.work && g.key.prompt == prompt) {
+            self.work_said();
+        }
         let msg = self.post(MessageKind::Speech, Some(member), text);
         msg.reply_to = reply_to;
         msg.turn = Some(Turn { computer, conversation, prompt });
@@ -1110,16 +1180,18 @@ impl GroupChat {
                 }
                 None
             }
-            ClientCommand::Send(c) if c.group_chat == group_chat => Some(
-                self.send(
-                    host,
-                    c.text,
-                    c.mentions.iter().flatten().map(member_id).collect(),
-                )?
-                .into(),
-            ),
+            ClientCommand::Send(c) if c.group_chat == group_chat => {
+                // (An app that doesn't say what was pasted doesn't say that nothing was.)
+                let words = c.pasted.as_ref().and_then(|pasted| {
+                    let pasted = pasted.iter().map(|part| Some((part.start.as_u64()? as usize, part.end.as_u64()? as usize)));
+                    wishes::typed(&c.text, &pasted.collect::<Option<Vec<_>>>()?)
+                });
+                let sequence = self.send(host, c.text, c.mentions.iter().flatten().map(member_id).collect())?;
+                self.wish(words.map(|words| Wish { from: WishFrom::Chat(sequence), words, bot: None, used: false }).into_iter().collect());
+                Some(sequence.into())
+            }
             ClientCommand::Stop(c) if c.group_chat == group_chat => {
-                self.stop();
+                self.stop(host);
                 None
             }
             ClientCommand::Viewed(c) if c.group_chat == group_chat => {
@@ -1165,6 +1237,7 @@ impl GroupChat {
         self.name = open.name;
         self.purpose = Some(open.purpose);
         self.asked_of = open.asked.then(|| call.member.clone());
+        self.wish(host.wishes(&self.group_chat));
         self.item = open
             .item
             .map(|number| host.item(&call, number))
@@ -1184,7 +1257,7 @@ impl GroupChat {
         let (leader, question) = (self.leader_id(), self.purpose.clone().unwrap_or_default());
         let id = GrantKey::opening(&self.group_chat);
         self.leader_due =
-            !self.grant(host, leader, GrantKind::Plan, question, vec![], id, Some(call.prompt));
+            !self.grant(host, leader, GrantKind::Plan, question, vec![], id, Some(call.prompt), false);
         Ok(ToolOutcome::Opened {
             link: format!("kuvo://group_chats/{}", self.group_chat.id),
             admissions: self.members.iter().map(|m| m.admission.clone()).collect(),
@@ -1278,7 +1351,8 @@ impl GroupChat {
                     Command::Evidence { operation, outcome } => self.evidence(&operation, outcome),
                     Command::Delivery(d) => self.delivery(d)?,
                     Command::Task(task) => work::report(self, task)?,
-                    Command::Resume => {}
+                    Command::Stuck { part, why, on_its_way } => self.stuck(&part, why, on_its_way),
+                    Command::Resume => self.leader_due |= self.unanswered(),
                     _ => unreachable!(),
                 }
                 Outcome::Applied
@@ -1327,6 +1401,7 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         item: None,
         purpose: None,
         asked_of: None,
+        wishes: vec![],
         created_at: now,
         updated_at: now,
         revision: 0,
@@ -1337,6 +1412,7 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         messages: vec![],
         viewed_through: 0,
         asked: vec![],
+        unheard: None,
         scopes: vec![],
         reserved: vec![],
         leader_due: false,

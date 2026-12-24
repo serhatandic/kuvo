@@ -394,13 +394,15 @@ impl GroupChats {
                 (key.computer.clone(), MailKind::Cancel { key })
             }
             Effect::Card { member, result, tell } => {
-                let result = group_chat.recorded(&result).map(|r| r.result.clone());
+                let recorded = group_chat.recorded(&result);
+                let ended = recorded.filter(|r| tell && r.closed.is_some()).map(|r| group_chat.endings(r)).unwrap_or_default();
+                let result = recorded.map(|r| r.result.clone());
                 let tell = tell.then(|| group_chat.name.clone());
                 let peer = self.destination(&member).await?;
                 if peer == self.here() {
                     self.0
                         .voice
-                        .inform(group_chat.group_chat.clone(), member, tell.zip(result))
+                        .inform(group_chat.group_chat.clone(), member, tell.zip(result).map(|(name, result)| Tell { name, result, ended }))
                         .await?;
                     return self.confirm(&group_chat.group_chat, delivery).await;
                 }
@@ -415,6 +417,7 @@ impl GroupChats {
                         member,
                         result,
                         tell,
+                        ended,
                     },
                 )
             }
@@ -582,6 +585,9 @@ impl GroupChatService for GroupChats {
     }
     fn receive(&self, sender: String, mail: GroupChatMail) -> Pending<'_, ()> {
         Box::pin(self.incoming(sender, mail))
+    }
+    fn decline(&self, part: GroupChatAssignment, reason: String) -> Pending<'_, ()> {
+        Box::pin(self.say_no(part, reason))
     }
     fn candidates(&self) -> Pending<'_, Candidates> {
         Box::pin(async { Ok(view::candidates(&self.0.reader)) })

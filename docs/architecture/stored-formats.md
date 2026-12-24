@@ -101,7 +101,7 @@ The route schema in `box/crates/kuvo_protocol` is the route index; `box/test/fix
 | Signed document payloads | Peers, phones, personalities: signed v1 plus revision `n`. Unknown schemas are rejected and signed bytes are forwarded unchanged. |
 | Document exchange | digest/give/ask/part and phone resync inherit peer mail v1. Readers compare digests, verify parts and authenticate the finished document. With `line.activity-revisions`, `docs.same` on activity carries base64url SHA-256 of the compact JSON `docs.have` array in order. An exact match repeats the comparison against current local documents. The receiver keeps inventories in memory and requests `docs.ask: true` for a fresh `have` on a mismatch or after restart. A reconnecting main asks members for their inventories. With `line.copy-deltas`, `docs.replicaDelta` can carry a copy delta over the original signed setup JSON and the new signature `s`. The receiver verifies the reconstructed document as usual and reports its current inventory if it cannot reconstruct it. Earlier peers still exchange full inventories and signed documents. |
 | Work Queue peer exchange | Summaries, asks, claims, forwarding, handoff records and receipts inherit peer mail v1. Unknown subkinds do nothing. With `line.activity-revisions`, after the initial position exchange the main can include `copyAt` with `check: true` on activity. A member behind asks for changes and one ahead reports `copyHas`. Earlier peers keep the periodic `copyAt` and `copyState` exchange. During takeover, an optional `digest: true` on `copyState` requests a `copyHas.digest` (base64url SHA-256 of the complete rows ordered by ID with sorted object keys). Only a verified copy at the same position can replace a transfer. A missing digest keeps the whole-copy exchange. |
-| Group chats peer mail | Both computers must advertise `group_chats.v2`. An older one is said to need its update, and its mail is never translated. Authenticated peer mail v1 carries `{kuvo:1,delivery,body}`. The sender keeps one delivery ID through retry and the destination binds it to that sender and payload. Directory, read/detail, client command, invitation/start, grant, action, receipt, delivery, cancel, settlement and result use separate kinds. Reject unknown versions and kinds before any effect. A group chat never uses a group seat. |
+| Group chats peer mail | Both computers must advertise `group_chats.v2`. An older one is said to need its update, and its mail is never translated. A part goes with what the person asked for (`asked`), and whoever has it can say no after it began (`reason`), only where the computer advertises `group_chats.wishes`. Work for one that doesn’t starts only after the person’s yes on the card. Authenticated peer mail v1 carries `{kuvo:1,delivery,body}`. The sender keeps one delivery ID through retry and the destination binds it to that sender and payload. Directory, read/detail, client command, invitation/start, grant, action, receipt, delivery, cancel, settlement and result use separate kinds. Reject unknown versions and kinds before any effect. A group chat never uses a group seat. |
 | Agent seat mail | turn/state/result/steer/stop/drop/work/held/report/memory via `seat` inherit peer mail v1. Receivers dispatch by seat kind. |
 | Usage and Insights peer mail | Limits, plan reset, usage history and settings, Insights pull/page inherit peer mail v1. Limits may carry `read` and `knew` on a count of resets, `resetsUsed` (account row, then the computer that noticed, to its last sign of a used reset) and `countWithin` (account row to milliseconds): older peers ignore them, and a count without `read` is taken as an hour older than its reading for Claude, so it's offered for less long until that computer is updated. A plan reset's answer may carry the same `sign`. The optional usage heartbeat field `check` requests the other digest and Insights cursor. The optional `fallbackRevision` covers fallback price flags omitted from the legacy digest. A peer advertising `line.usage-fallback-revision` checks both values on startup and uses the existing `ask` for a missing or changed copy. Older peers ignore these fields and receive the complete history on first contact. Insights resume at the receiver’s saved cursor after a reconnect, with one outstanding page per peer. |
 | Fleet release mail | want/metadata/none/part inherit peer mail v1. The embedded release manifest is verified (`box/1` or `box/2`, and signature) before any part is taken. |
@@ -182,6 +182,18 @@ Reading one starts nothing: a closed chat rests until someone writes in it.
   finished with `go`. That covers each task only as the immutable result has it, however late it
   starts, until the person takes it back. Asks aren’t stored: they’re what is still unanswered. `limited` keeps
   a turn that stopped at a usage limit, with its reset.
+  `wishes` keeps what the person asked the chat for, only from Kuvo’s own records: what they typed to
+  the bot in the turn that opened it, the Work Queue item they gave that bot, its job when a wake-up
+  began the turn, and what they typed in the chat. Never what an agent passes in, nor what was quoted
+  or pasted. With one of them behind it, `go` starts the work in the leader’s own words on any
+  computer, and the result keeps those it started with. Without one, the person says yes on the card.
+  Stopping the chat forgets them. `used` marks one whose work has ended, or that the person said no to:
+  it’s still passed on, but new work needs one without it. `unheard` is the newest message the leader
+  isn’t through with. Work that hasn’t started waits for that.
+  A task keeps its ID while the leader gives it to someone else. `given` lists who had it before and
+  why it left them, and each of them had it under an ID of its own on the wire. `stuck` says what
+  keeps it from starting, since when, and whether the leader heard. A result’s `closed` says that all
+  its work has ended and whether the person was told.
   Each operation receipt binds origin, ID, request digest and response.
   A changed request under the same key conflicts. Delivery progress and task
   reports may change later.
@@ -193,11 +205,16 @@ group chats and journals stay under `backup/recovered/<point>/home/group_chats/`
 including resting group chats whose deliveries may still be pending. They cannot
 dispatch work from there. The ordinary home wipe covers the entire directory.
 The peer journal filename is the lowercase hex SHA-256 digest of the compact
-JSON array `[peer,direction,delivery]`. Retries may only advance the acknowledgement.
+JSON array `[peer,direction,delivery]`. Retries may only advance the acknowledgement and, before
+it, say whether a start left (`unsent`).
 A `kuvo:1` journal in `group_chats/peer/` has the same name and still counts, so no delivery is taken twice.
 
-A start in the outgoing journal is its recipient’s to settle: the host never declines that task
-itself, nor sends it to another computer. A computer that’s away or not yet known makes work wait.
+A start that left this computer is its recipient’s to settle: the host never declines that task
+itself, nor gives it to anyone else. `unsent` in its journal says it never left, and the host clears
+that before it sends it. Until then the task can be taken back. A journal without it may have left.
+A part whose computer is away waits. After 30 minutes the leader hears of it, also when only the conversation
+doesn’t take it though its computer is there (`unable`), and after a week nobody
+waits for it any more.
 A stop goes before what the same computer still has to send, and names it in `before`. The host
 never applies one of those once it has the stop.
 

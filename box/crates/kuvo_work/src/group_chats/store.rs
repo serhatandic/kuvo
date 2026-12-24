@@ -242,14 +242,15 @@ impl GroupChatStore for Store {
         let Some(mut current) = self.current_journal(journal)? else {
             return Ok(files::write_new(&path, &serde_json::to_vec(journal)?)?);
         };
-        // Only the acknowledgement may advance. A repeated enqueue must
-        // never undo a received ack, even if it carries the original digest.
-        let acknowledged = current.acknowledged;
+        // Only the acknowledgement may advance, and until then whether it left this computer. A
+        // repeated enqueue must never undo a received ack, even if it carries the original digest.
+        let (acknowledged, unsent) = (current.acknowledged, current.unsent);
         current.acknowledged = journal.acknowledged;
+        current.unsent = journal.unsent;
         if current != *journal {
             return Err(GroupChatError::Conflict);
         }
-        if acknowledged || !journal.acknowledged {
+        if acknowledged || !journal.acknowledged && unsent == journal.unsent {
             return if known { Ok(files::seal_file(&path)?) } else { Ok(()) };
         }
         Ok(files::write_atomic(&path, &serde_json::to_vec(journal)?)?)
