@@ -342,7 +342,7 @@ async fn compose(
     };
     prompt.mark_person(person);
     if person {
-        crate::models::used_in(engine, session).await;
+        crate::models::used_in(engine, session);
     }
     Ok(Send {
         form,

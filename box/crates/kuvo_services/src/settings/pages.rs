@@ -59,18 +59,22 @@ pub(super) async fn said(error: Refusal, fallback: &str) -> String {
 }
 
 /// The card for a file of this computer's that can't be read now: opened by the app here, named elsewhere.
-pub(super) async fn damaged(ctx: &Context, file: &str, of: impl for<'a> FnOnce(&str, &'a str, Option<String>) -> Damaged<'a>) -> Value {
-    let path = ctx.settings.home.join(file);
-    let opens = from_here(ctx).then(|| advanced::address(&path)).flatten();
-    damaged::card(&of(&in_words(&computer_title(ctx).await), &crate::config::shown_root(&path), opens))
+pub(super) async fn damaged(ctx: &Context, path: &std::path::Path, of: impl for<'a> FnOnce(&str, &'a str, Option<String>) -> Damaged<'a>) -> Value {
+    let opens = from_here(ctx).then(|| advanced::address(path)).flatten();
+    damaged::card(&of(&in_words(&computer_title(ctx).await), &crate::config::shown_root(path), opens))
 }
 
 /// The settings file's card, where that's what can't be read. (What's wrong in it goes to the log.)
 pub(super) async fn settings_damaged(ctx: &Context) -> Option<Value> {
-    let file = ctx.settings.home.join(kuvo_store::settings::FILE);
-    let read = tokio::task::spawn_blocking(move || crate::config::read_settings_file(&file)).await.ok()?;
-    eprintln!("{}", read.problem()?);
-    Some(damaged(ctx, kuvo_store::settings::FILE, damaged::settings).await)
+    let home = ctx.settings.home.clone();
+    let file = tokio::task::spawn_blocking(move || {
+        let mac = kuvo_os::mac_box::mac_home(&home);
+        let error = kuvo_store::settings::load(&home, mac).err()?;
+        let file = kuvo_store::settings::unread(&home, mac);
+        eprintln!("Kuvo could not read {}: {error}", file.display());
+        Some(file)
+    }).await.ok()??;
+    Some(damaged(ctx, &file, damaged::settings).await)
 }
 
 /// The page of a section that couldn't be read: why, in one place.

@@ -271,6 +271,14 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
             // made anywhere after the first day.
             (None, agreed) => {
                 let before = agreed.or_else(|| common.alone.get(key));
+                // (Nobody chose how sessions start on every computer: the main one, which says that first,
+                // has said its own. What was chosen here before stays this computer's alone.)
+                let nobody = || accepted.fields.contains_key(&choices::of_computer(key, &accepted.main));
+                if key == choices::START && !accepted.primary() && !mine.is_null() && before.is_none_or(|before| before == mine) && nobody() {
+                    steps.take.insert(key.clone(), Value::Null);
+                    steps.before.insert(key.clone(), mine.clone());
+                    continue;
+                }
                 if before.is_some_and(|before| before != mine) || accepted.primary() && !mine.is_null() {
                     steps.tell.insert(key.clone(), mine.clone());
                 } else if before.is_none() {
@@ -704,6 +712,24 @@ mod tests {
         kept.write(&map(json!({ (choices::AGENT_UPDATES): "asks" })), &own).unwrap();
         let chosen = kept.read();
         assert_eq!(steps(&chosen, &setup(true, 0, json!({})), &Common::default(), never).tell, map(json!({ (choices::AGENT_UPDATES): "asks" })));
+    }
+
+    #[test]
+    fn how_sessions_started_here_is_never_said_of_every_computer_where_nobody_chose() {
+        let own = map(json!({ "startMode": "acceptEdits" }));
+        let alone = Common { setup: "s".into(), alone: own.clone(), ..Default::default() };
+        // Not known yet: the main computer hasn't said how its own start.
+        assert_eq!(steps(&own, &setup(false, 2, json!({})), &Common::default(), never).alone, own);
+        let said = |primary| setup(primary, 3, Value::Object(Map::from_iter([(choices::of_computer(choices::START, if primary { "here" } else { "main" }), Value::Null)])));
+        for known in [&Common::default(), &alone] {
+            let made = steps(&own, &said(false), known, never);
+            assert_eq!((made.take, made.before, made.tell, made.alone), (map(json!({ "startMode": null })), own.clone(), Map::new(), Map::new()));
+        }
+        // Chosen for every computer since, or on the main one, it's told.
+        let later = map(json!({ "startMode": "auto" }));
+        assert_eq!(steps(&later, &said(false), &alone, never).tell, later);
+        assert_eq!(steps(&later, &said(false), &common(json!({ "startMode": null })), never).tell, later);
+        assert_eq!(steps(&own, &said(true), &Common::default(), never).tell, own);
     }
 
     #[test]

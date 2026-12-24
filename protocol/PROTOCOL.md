@@ -1708,8 +1708,11 @@ What a client must know that the routes don't say.
   A choice row with `look: "rows"` has its choices one under the other, each with its `line`. A
   choice with `confirm` (`title`, `body`, `button`) is asked first, and one with `divider` stands
   after a line in the menu. A title with `mono` is what someone typed. A row whose
-  `value.layout` is `add` is itself the button of its one action. A client that knows none of these
-  draws the row as any other.
+  `value.layout` is `add` is itself the button of its one action. A form's choice with `look: "menu"`
+  is picked from a menu, and `deletes` names the row's action that its Delete button runs. A client
+  that knows none of these draws the row as any other.
+  A page whose settings file can't be read has one row, `settings-unread`, which names the file and
+  has what helps as its actions.
   Accounts' actions specify placement (button or menu); sign-in sheet actions carry
   `accountAction` (kind, side, account, name, label, sheetTitle), and other actions use the normal
   section action route. `busyWords` are the words while the action runs. An install may return

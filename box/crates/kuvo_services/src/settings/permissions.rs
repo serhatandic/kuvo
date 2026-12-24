@@ -97,7 +97,7 @@ pub async fn read(ctx: &Context) -> Value {
     };
     let agents = agents.as_deref();
     let Some(mode) = &mode else {
-        let card = damaged(ctx, new_sessions::APPROVALS, page::damaged).await;
+        let card = damaged(ctx, &ctx.settings.home.join(new_sessions::APPROVALS), page::damaged).await;
         return stamped(page::page(computers, Err(card), rules, agents));
     };
     stamped(page::page(computers, Ok(mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST)), rules, agents))
