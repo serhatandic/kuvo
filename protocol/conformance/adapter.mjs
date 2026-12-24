@@ -5,6 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { relayStandIn } from "./stand-ins/relay-stand-in.mjs";
 import { watchTestProcesses } from "./stand-ins/test-home-processes.mjs";
@@ -98,9 +99,21 @@ export function assertPrompts([first, ...rest], [message, ...later]) {
 }
 
 
-/** What came without the person, without its last line: whether they're at a computer. */
+/** What came without the person, without its last lines: who reads the reply, and whether they're at a computer. */
 export const withoutPersonLine = text =>
-  text.replace(/\n\n\[(?:Kuvo can't tell whether the user is at a computer|The user (?:is at a computer now|has been away from their computers since|is back))[^\]]*\]$/, "");
+  text.replace(/\n\n\[(?:Kuvo can't tell whether the user is at a computer|The user (?:is at a computer now|has been away from their computers since|is back))[^\]]*\]$/, "")
+    .replace(/\n\n\[(?:The user doesn't see this or your reply|Your last message goes to the user)[^\n]*\]$/, "");
+
+/** The rows of conversation `id` as `home` keeps them, a bot's quiet turns too, which its page leaves out. */
+export function keptRows(home, id) {
+  const db = new DatabaseSync(path.join(home, "agents/sessions", id, "messages-v1.sqlite"), { readOnly: true });
+  try {
+    return db.prepare("SELECT body FROM message ORDER BY position").all().map(row => JSON.parse(row.body))
+      .filter(row => row.metadata?.kuvo?.steerPending !== true);
+  } finally {
+    db.close();
+  }
+}
 
 export function readJSON(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));

@@ -739,7 +739,7 @@ describe("a message that arrives in the middle of the user's turn", () => {
     const asked = await ask("POST", `kuvo/agents/api/session/${bot.session}/prompt`, { id: "msg_usersgo01", text: "Go for it" });
     assert.equal(asked.status, 200, asked.text);
     const turn = async () => {
-      const rows = await claude.rows(bot.session);
+      const rows = claude.kept(bot.session);
       const at = rows.findIndex(row => row.id === "msg_usersgo01");
       return at < 0 ? [] : rows.slice(at);
     };
@@ -1258,7 +1258,7 @@ test("waiting question news and answered session steps are exact on both compute
   ]);
   const direct = await ask("POST","kuvo/agents/api/session/ses_direct/prompt",{id:"msg_direct",text:"Ask the bot"},headers);
   assert.equal(direct.status, 200, direct.text);
-  await until(async () => (await lab.agents.rows(record,"ses_foreman")).some(row =>
+  await until(async () => lab.agents.kept("ses_foreman").some(row =>
     row.metadata?.kuvo?.news?.some(card => card.session === "ses_direct" && card.status === "asks")),
     "The bot never heard its session's question.", 30000);
   const activity=async (call,route="kuvo/work/background/ses_lead",session="ses_child")=>{
@@ -1599,12 +1599,16 @@ function idleLead(verdict, window = 45000) {
   h.pending = () => JSON.parse(fs.readFileSync(path.join(h.claude.home, "agents", "sessions", h.bot.session, "agent.json"), "utf8")).inbox ?? [];
   h.waiting = (ready, turns = 1) => until(async () => {
     const line = h.pending();
-    const users = (await h.claude.rows(h.bot.session)).filter(row => row.type === "user");
+    const users = h.claude.kept(h.bot.session).filter(row => row.type === "user");
     assert.equal(users.length, turns, `Premature turn: ${JSON.stringify(users.map(row => [row.id, row.text?.slice(0, 300), row.metadata?.kuvo]))}`);
     assert.ok(line.every(item => !item.sendNow), "Automatic queue release forced Send Now");
     return ready(line) && line;
   }, () => JSON.stringify(h.pending()), 35000, 150);
-  h.turns = async count => (await h.claude.idles(h.bot.session, count)).filter(row => row.type === "user");
+  h.ended = count => until(() => {
+    const rows = h.claude.kept(h.bot.session);
+    return rows.filter(row => row.type === "idle").length >= count && rows;
+  }, () => `Turn ${count} never ended: ${JSON.stringify(h.claude.kept(h.bot.session).slice(-4))}\n${h.claude.log()}`, 65000, 100);
+  h.turns = async count => (await h.ended(count)).filter(row => row.type === "user");
   return h;
 }
 
@@ -1617,8 +1621,7 @@ describe("idle lead gathering across a restart", () => {
     const ids = line.map(i => i.id).sort();
     await h.claude.crash();
     h.listener = await h.claude.start();
-    await until(async () => (await h.claude.rows(h.bot.session)).filter(row => row.type === "idle").length >= 2,
-      "The gathered turn never finished", 65000, 250);
+    await h.ended(2);
     await h.claude.stop();
     h.listener = await h.claude.start();
     await h.claude.prompt(h.bot.session, "Continue", { id: "msg_continueLead" });
@@ -1638,16 +1641,12 @@ describe("idle lead gathering across a restart", () => {
 describe("idle lead session reports", () => {
   const h = idleLead("WAKE");
   // (Longer than the window, so a report that waits for it fails on its time, not on this.)
-  const turnsBy = async count => (await until(async () => {
-    const rows = await h.claude.rows(h.bot.session);
-    return rows.filter(row => row.type === "idle").length >= count && rows;
-  }, "The report's turn never finished", 65000, 100)).filter(row => row.type === "user");
   const reports = (turns, session) => turns.filter(row => row.text?.includes(`(address ${session})`));
   test("a finished session starts the idle bot's turn at once, with the news that was gathering", { timeout: 120000 }, async () => {
     h.schedule();
     const [wake] = await h.waiting(line => line.length === 1);
     const worker = await h.start("Build", [say("Built."), result(["$UUID"])]);
-    const turns = await turnsBy(2);
+    const turns = await h.turns(2);
     assert.ok(turns[1].time.created < wake.metadata.kuvo.routineAt, "The report waited out the gathering window");
     assert.deepEqual(turns[1].metadata.kuvo.note?.sessions, [worker]);
     assert.deepEqual(turns[1].metadata.kuvo.routineAliases, [wake.id]);
@@ -1664,7 +1663,7 @@ describe("idle lead session reports", () => {
     h.schedule();
     const wake = await until(() => h.pending().find(i => i.metadata?.kuvo?.wake), "The wake-up never waited", 30000);
     h.claude.go("lead-free");
-    const turns = await turnsBy(4);
+    const turns = await h.turns(4);
     assert.equal(reports(turns, worker).length, 1);
     assert.equal(reports(turns.slice(3), worker).length, 1);
     assert.ok(turns[3].time.created < wake.metadata.kuvo.routineAt, "The report waited out the gathering window");
