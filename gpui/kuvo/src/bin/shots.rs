@@ -160,6 +160,52 @@ fn market_5571(stand_in: &StandIn, step: &str) {
     }
 }
 
+/// An integration turned off and on for one computer: the only one there is (`one-`), or one of
+/// four (This Mac, mini-local, lokum-tailscale, hetzner).
+fn market_turn(stand_in: &StandIn, state: &str) {
+    use kuvo::stand_in::marketplace::Layout;
+    let one = state.starts_with("one-");
+    stand_in.marketplace_fleet(if one { Layout::One } else { Layout::Four });
+    for app in ["notion", "sentry", "internal-deploy", "linear", "github"] {
+        for computer in if one { &["here-key"][..] } else { &["here-key", "mini-key", "lokum-key", "hetzner-key"] } {
+            stand_in.marketplace_sign_in_done(app, computer);
+        }
+    }
+    let off = |app: &str, on: &[&str]| on.iter().for_each(|computer| stand_in.marketplace_turn(app, computer, false));
+    match state {
+        "one-off" | "one-off-menu" | "one-turning-on" | "one-list" => off("notion", &["here-key"]),
+        "one-off-ended" => {
+            stand_in.marketplace_sign_in_refused("notion", "here-key");
+            off("notion", &["here-key"]);
+        }
+        "off" => off("notion", &["hetzner-key"]),
+        "two-off" | "two-off-menu" => off("notion", &["here-key", "hetzner-key"]),
+        "all-off" => off("notion", &["here-key", "mini-key", "lokum-key", "hetzner-key"]),
+        "needs" => {
+            off("notion", &["hetzner-key"]);
+            stand_in.marketplace_sign_in_refused("notion", "hetzner-key");
+            stand_in.marketplace_sign_in_refused("notion", "mini-key");
+        }
+        "away" => {
+            off("notion", &["hetzner-key"]);
+            stand_in.marketplace_computer_away("mini-key", true);
+        }
+        "older" => stand_in.marketplace_cant_switch("hetzner-key"),
+        "failed" | "one-failed" => stand_in.marketplace_turn_fails(true),
+        "public" => off("cloudflare-docs", &["hetzner-key"]),
+        "command-off" => stand_in.marketplace_turn_command("mini-key", "postgres", false),
+        "list" => {
+            off("notion", &["hetzner-key"]);
+            off("sentry", &["here-key", "hetzner-key"]);
+            off("linear", &["here-key", "mini-key", "lokum-key", "hetzner-key"]);
+            off("github", &["hetzner-key"]);
+            stand_in.marketplace_sign_in_refused("github", "mini-key");
+            stand_in.marketplace_turn_command("mini-key", "postgres", false);
+        }
+        _ => {}
+    }
+}
+
 /// Create Project's sheet with two folders added on this computer.
 fn ui1127_create_project(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.add_project(window, cx);
@@ -871,6 +917,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "steps-many-narrow", width: 520., height: 940., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-one", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-one-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-service-off", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-service-off-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-thought", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-thought-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-loading", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -1013,6 +1061,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "proposal-service-command", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-service-away", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-service-turn-on", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-turn-off", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-service-turn-off-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-service-remove", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-service-removed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-service-kept", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2007,6 +2057,33 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-page-app-waiting-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-import-chosen-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-deleted-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-one-menu", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-one-turning", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-one-off", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-one-off-menu", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-one-turning-on", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-one-off-ended", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-one-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-one-list", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-menu", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-row-menu", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-turning", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-off", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-two-off", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-two-off-menu", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-all-off", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-needs", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-older", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-public", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-command-off", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-list", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-one-off-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-row-menu-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-off-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-failed-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-turn-list-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-look-skill-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-look-list-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // #5737: Integrations as its list stands with the main computer: confirmed, being checked, the
@@ -7217,6 +7294,7 @@ fn main() -> anyhow::Result<()> {
                     "import-partly" => stand_in.marketplace_import_fail_on(Some("release")),
                     "import-none" => stand_in.marketplace_import_empty(true),
                     "import-failed" => stand_in.marketplace_import_fails(true),
+                    state if state.starts_with("turn-") => market_turn(&stand_in, state.trim_start_matches("turn-")),
                     _ => {}
                 }
                 if let Some(step) = screen.slug.strip_prefix("market-fleet-") {
@@ -7516,6 +7594,7 @@ fn main() -> anyhow::Result<()> {
                     "service-command" | "service-command-narrow" => Proposal::ServiceCommand,
                     "service-away" => Proposal::ServiceAway,
                     "service-turn-on" => Proposal::ServiceTurnOn,
+                    "service-turn-off" | "service-turn-off-narrow" => Proposal::ServiceTurnOff,
                     "service-remove" | "service-removed" | "service-kept" => Proposal::ServiceRemove,
                     _ => Proposal::New,
                 }, NOW);

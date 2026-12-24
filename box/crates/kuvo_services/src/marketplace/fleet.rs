@@ -28,6 +28,18 @@ pub(in crate::marketplace) struct Connection {
     pub problem: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
+    /// Turned off there: no agent there uses it, and `state` still says how it's signed in to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+}
+
+impl Connection {
+    pub fn of(state: ConnectionState) -> Self {
+        Self { state, signed_in_at: None, problem: None, removed: false, off: false }
+    }
+
+    /// No agent there uses it: nothing's missing there, and nobody is asked to sign in.
+    pub fn unused(&self) -> bool { self.removed || self.off }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -83,7 +95,7 @@ pub(super) struct SignInAll {
 }
 
 fn walkable(row: &ComputerConnection) -> bool {
-    !row.skipped && !row.left_out && !row.connection.removed
+    !row.skipped && !row.left_out && !row.connection.unused()
         && matches!(row.connection.state, ConnectionState::NotSignedIn | ConnectionState::Refused | ConnectionState::WaitingForIntegration)
 }
 
@@ -113,7 +125,7 @@ impl SignInAll {
     /// "All signed in", or what's left and why: "2 left: refused on hetzner, skipped on lab".
     fn done_words(&self) -> (String, bool) {
         let left: Vec<&ComputerConnection> = self.computers.iter()
-            .filter(|row| !row.left_out && !row.connection.removed && row.connection.state != ConnectionState::Connected)
+            .filter(|row| !row.left_out && !row.connection.unused() && row.connection.state != ConnectionState::Connected)
             .collect();
         if left.is_empty() {
             return ("All signed in".into(), true);
@@ -141,7 +153,7 @@ impl SignInAll {
 pub(super) type FleetFlows = Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<SignInAll>>>>>;
 
 impl MarketplaceService {
-    async fn on_computer(
+    pub(super) async fn on_computer(
         &self,
         c: &MarketplaceComputer,
         action: &str,
@@ -182,12 +194,14 @@ impl MarketplaceService {
             Ok(a) if act.body["revision"] == if action.starts_with("remote-") { connection_revision(&a) } else { duplicates::app_revision(&a) } => a,
             _ => return no(409, "The integration is waiting to reach this computer."),
         };
-        if app.auth == "open" {
+        if app.auth == "open" && !matches!(action, "remote-connection" | "remote-turn-off" | "remote-turn-on") {
             return no(400, "This integration does not need a sign-in.");
         }
         let b = &act.body;
         let result = match action {
             "connection" | "remote-connection" => return (200, json!(self.connections.fleet_connection_details(&app).await)),
+            "remote-turn-off" | "remote-turn-on" => return self.switch_here(&app, action == "remote-turn-on").await
+                .map_or_else(|answer| answer, |connection| (200, json!(connection))),
             "remote-start" if app.auth == "oauth" => {
                 let Some(port) = b["port"].as_u64().and_then(|p| u16::try_from(p).ok()) else { return no(400, "The browser return address is missing."); };
                 self.connections.start_sign_in_at(&app, port).await
@@ -255,47 +269,55 @@ impl MarketplaceService {
         }
     }
 
+    /// How a computer stands that isn't asked: it's away, or its Kuvo is from before it could say.
+    fn never_asked(app: &InstalledApp, c: &MarketplaceComputer) -> Option<ConnectionState> {
+        if !c.present { return Some(ConnectionState::Away); }
+        (!c.available || !c.supports_fleet || (app.auth == "open" && !c.supports_switch) || (app.installation.is_some() && !c.supports_app_snapshot))
+            .then_some(ConnectionState::Unavailable)
+    }
+
     async fn computer_connection(&self, app: &InstalledApp, c: &MarketplaceComputer) -> Connection {
-        let state = if !c.present {
-            ConnectionState::Away
-        } else if !c.available || !c.supports_fleet || (app.installation.is_some() && !c.supports_app_snapshot) {
-            ConnectionState::Unavailable
+        let state = if let Some(state) = Self::never_asked(app, c) {
+            state
         } else {
             let (status, value) = self.on_computer(c, if c.supports_remote_sign_in { "remote-connection" } else { "connection" }, app, json!({})).await;
             match status {
                 200 => {
-                    return serde_json::from_value(value).unwrap_or(Connection {
-                        state: ConnectionState::Unavailable,
-                        signed_in_at: None, problem: None, removed: false,
-                    });
+                    return serde_json::from_value(value).unwrap_or(Connection::of(ConnectionState::Unavailable));
                 }
                 409 => ConnectionState::WaitingForIntegration,
                 _ => ConnectionState::Unavailable,
             }
         };
-        Connection {
-            state,
-            signed_in_at: None, problem: None, removed: false,
-        }
+        Connection::of(state)
     }
 
     pub(super) async fn all_connections(&self, app: &InstalledApp) -> Vec<ComputerConnection> {
-        self.connections_within(app, None).await
+        self.connections_within(app, None, None).await
     }
 
     /// Each computer's sign-in as the page shows it: another computer that doesn't answer within
     /// `wait` is still being checked (the page reads it again), so the page never waits on it.
-    pub(super) async fn connections_within(&self, app: &InstalledApp, wait: Option<std::time::Duration>) -> Vec<ComputerConnection> {
+    /// `just`: what one computer answered to a change made there (its key). Then no computer is
+    /// asked anything: each other one is as it last said it was, or still being checked.
+    pub(super) async fn connections_within(&self, app: &InstalledApp, wait: Option<std::time::Duration>, just: Option<&(String, Connection)>) -> Vec<ComputerConnection> {
         // (This computer first, then the others in the setup's order: every row lists them so.)
         let mut computers = self.peers.computers(&self.computer_name);
         computers.sort_by_key(|c| !c.here);
         futures_util::future::join_all(computers.iter().map(|c| async move {
-            let asked = self.computer_connection(app, c);
-            let connection = match wait.filter(|_| !c.here) {
-                Some(wait) => tokio::time::timeout(wait, asked).await.unwrap_or(Connection {
-                    state: ConnectionState::Checking, signed_in_at: None, problem: None, removed: false,
-                }),
-                None => asked.await,
+            let known = just.filter(|_| !c.here).map(|(key, connection)| {
+                if *key == c.key { return connection.clone(); }
+                self.last_said(app, c).unwrap_or_else(|| Connection::of(Self::never_asked(app, c).unwrap_or(ConnectionState::Checking)))
+            });
+            let asked = async {
+                let connection = self.computer_connection(app, c).await;
+                if !c.here { self.heard(app, c, &connection); }
+                connection
+            };
+            let connection = match (known, wait.filter(|_| !c.here)) {
+                (Some(known), _) => known,
+                (None, Some(wait)) => tokio::time::timeout(wait, asked).await.unwrap_or(Connection::of(ConnectionState::Checking)),
+                (None, None) => asked.await,
             };
             ComputerConnection {
                 key: c.key.clone(),
@@ -347,7 +369,7 @@ impl MarketplaceService {
         let offered: Vec<_> = computers
             .iter()
             .filter(|c| {
-                !c.connection.removed && matches!(
+                !c.connection.unused() && matches!(
                     c.connection.state,
                     ConnectionState::NotSignedIn | ConnectionState::Refused
                 )
@@ -519,7 +541,7 @@ impl MarketplaceService {
     async fn advance_sign_in(&self, app: &InstalledApp, flow: &mut SignInAll) {
         let computers = self.peers.computers(&self.computer_name);
         for row in &mut flow.computers {
-            if row.skipped || row.left_out || row.connection.removed {
+            if row.skipped || row.left_out || row.connection.unused() {
                 continue;
             }
             // A computer may have been signed in or opted out since the
@@ -532,7 +554,7 @@ impl MarketplaceService {
                 continue;
             };
             row.connection = self.computer_connection(app, computer).await;
-            if row.connection.removed || !matches!(row.connection.state, ConnectionState::NotSignedIn | ConnectionState::Refused) {
+            if row.connection.unused() || !matches!(row.connection.state, ConnectionState::NotSignedIn | ConnectionState::Refused) {
                 continue;
             }
             let sign_in = if app.auth == "oauth" {

@@ -1722,6 +1722,34 @@ impl StandIn {
         self.state().marketplace.key_refused = refused;
     }
 
+    /// An agent's card answered on this computer, or another window, turns `app` off or on for
+    /// `computer`: those following it are told, as the box tells them.
+    pub fn marketplace_turn_here(&self, app: &str, computer: &str, on: bool) {
+        let mut state = self.state();
+        let name = state.name();
+        state.marketplace.turned(app, on, &json!({ "computer": computer }), &name);
+    }
+
+    /// Another computer turns `app` off or on there.
+    pub fn marketplace_turn(&self, app: &str, computer: &str, on: bool) {
+        self.state().marketplace.turn(app, computer, on);
+    }
+
+    /// The same of a server in `computer`'s own settings.
+    pub fn marketplace_turn_command(&self, computer: &str, server: &str, on: bool) {
+        self.state().marketplace.turn_command(computer, server, on);
+    }
+
+    /// `computer` is on a Kuvo from before Turn Off.
+    pub fn marketplace_cant_switch(&self, computer: &str) {
+        self.state().marketplace.cant_switch(computer);
+    }
+
+    /// A computer doesn't answer as something is turned off or on there.
+    pub fn marketplace_turn_fails(&self, fails: bool) {
+        self.state().marketplace.turn_fails = fails;
+    }
+
     /// Add Integration saves the integration and its key, but fails to turn it on here.
     pub fn marketplace_enable_fails(&self, fails: bool) {
         self.state().marketplace.enable_fails = fails;
@@ -5439,7 +5467,7 @@ impl StandIn {
                 if state.marketplace.looks_advertised() { features.push(kuvo_box::marketplace::look::LOOK); }
                 if !state.before_room { features.extend(["settings.room", "settings.away"]); }
                 if state.marketplace.fleet_advertised() {
-                    features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);
+                    features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL, kuvo_box::marketplace::TURN_OFF]);
                 }
                 if state.live_group_chat.is_some() { features.push(kuvo_box::group_chats::FEATURE); }
                 features.push("box.tray");
@@ -7000,6 +7028,26 @@ impl StandIn {
                 }
             }
             let closer = Closer::new(|| {});
+            if !hold(closer.clone()) {
+                closer.close();
+            }
+            return Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: false }), closer });
+        }
+        if route == "kuvo/marketplace/turned/events" {
+            let (sender, receiver) = channel();
+            let id = {
+                let mut state = self.state();
+                state.seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
+                let id = state.next;
+                state.next += 1;
+                let _ = sender.send(json!({ "n": state.marketplace.turns }).to_string());
+                state.marketplace.turn_followers.insert(id, sender);
+                id
+            };
+            let inner = self.inner.clone();
+            let closer = Closer::new(move || {
+                inner.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).marketplace.turn_followers.remove(&id);
+            });
             if !hold(closer.clone()) {
                 closer.close();
             }

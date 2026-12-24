@@ -1,7 +1,7 @@
 //! The machine-local integration rows. A setup-wide app is represented by its Marketplace
 //! installation, never again by the MCP projection into each computer's settings.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use serde_json::{Value, json};
 
@@ -30,7 +30,7 @@ fn local_id(computer: &str, server: &str) -> String {
 
 /// The row owns its computer-qualified ID, including if another machine (or the shared catalog)
 /// uses the same server name. The receiver names the computer from its own setup roster.
-fn identify(row: &mut Value, computer: &MarketplaceComputer, server: &str) {
+pub(super) fn identify(row: &mut Value, computer: &MarketplaceComputer, server: &str) {
     row["id"] = json!(local_id(&computer.key, server));
     row["server"] = json!(server);
     row["computer"] = json!(computer.key);
@@ -128,12 +128,17 @@ impl MarketplaceService {
                     row["address"] = json!(address);
                 }
                 identify(&mut row, &here, name);
+                super::routes::switch::switch_of_server(&mut row);
                 row
             })
             .collect()
     }
 
-    pub(super) async fn integration_cards(&self) -> Vec<Value> {
+    pub(super) async fn integration_cards(&self) -> Vec<Value> { self.each_computers_own().await.0 }
+
+    /// Every computer's own servers, and which of the shared services without a sign-in are off on
+    /// the others (their names, by the service): both in the one answer they give.
+    pub(super) async fn each_computers_own(&self) -> (Vec<Value>, HashMap<String, Vec<String>>) {
         let computers = self.peers.computers(&self.computer_name);
         let local = self.local_integration_cards();
         let remote = futures_util::future::join_all(
@@ -159,9 +164,12 @@ impl MarketplaceService {
                     // computers' results available rather than failing the Marketplace as a whole.
                     // Goes when all supported peers, clients and rollback releases use the replacement.
                     let Ok((200, value)) = reply else {
-                        return Vec::new();
+                        return (Vec::new(), Vec::new());
                     };
-                    value["items"]
+                    self.heard_with_its_own(computer, &value["off"]);
+                    let off: Vec<(String, String)> = value["off"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                        .map(|id| (id.to_owned(), computer.name.clone())).collect();
+                    let cards = value["items"]
                         .as_array()
                         .into_iter()
                         .flatten()
@@ -171,11 +179,16 @@ impl MarketplaceService {
                             identify(&mut row, computer, server);
                             Some(row)
                         })
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<_>>();
+                    (cards, off)
                 }),
         );
         let (mut cards, others) = tokio::join!(local, remote);
-        cards.extend(others.into_iter().flatten());
-        cards
+        let mut off: HashMap<String, Vec<String>> = HashMap::new();
+        for (theirs, theirs_off) in others {
+            cards.extend(theirs);
+            for (id, name) in theirs_off { off.entry(id).or_default().push(name); }
+        }
+        (cards, off)
     }
 }

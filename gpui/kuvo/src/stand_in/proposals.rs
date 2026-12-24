@@ -73,6 +73,8 @@ pub enum Proposal {
     /// The same, for a computer that's off.
     ServiceAway,
     ServiceTurnOn,
+    /// One with a sign-in, which stays.
+    ServiceTurnOff,
     ServiceRemove,
 }
 
@@ -160,7 +162,7 @@ fn market_card(which: Proposal, base: &dyn Fn(&str, &str, &str, Vec<Value>) -> V
     let every = "Every agent on your computers can use it.";
     let (sign, key) = ("You sign in from Marketplace. It’s kept in your Vault, never in this chat.", "You enter the key in Marketplace. It’s kept in your Vault, never in this chat.");
     let service = |title: &str, line: &str, accept: &str, changes: Vec<Value>, note: Option<&str>| {
-        let mut card = base(title.split_once(' ').map_or(title, |(_, name)| name.trim_end_matches('?').trim_start_matches("in to ").trim_start_matches("on ")), line, accept, changes);
+        let mut card = base(title.split_once(' ').map_or(title, |(_, name)| name.trim_end_matches('?').trim_start_matches("in to ").trim_start_matches("on ").trim_start_matches("off ")), line, accept, changes);
         card["proposal"]["kind"] = json!("service");
         card["shown"] = json!({ "title": title, "line": line });
         if let Some(note) = note { card["shown"]["note"] = json!(note); }
@@ -218,6 +220,11 @@ fn market_card(which: Proposal, base: &dyn Fn(&str, &str, &str, Vec<Value>) -> V
         }
         Proposal::ServiceOpen => service("Add Tide Tables?", unknown, "Add", vec![read("address", "Address", "line", "https://tides.example.com/mcp")], Some(every)),
         Proposal::ServiceTurnOn => service("Turn on Linear?", "It’s off now", "Turn On", vec![], Some("Agents on this Mac can use it again.")),
+        Proposal::ServiceTurnOff => {
+            let mut card = service("Turn off Linear?", "Turns it off on this Mac. It stays signed in.", "Turn Off", vec![], None);
+            card["proposal"]["reject"] = json!("Keep");
+            card
+        }
         Proposal::ServiceRemove => {
             let mut card = service("Remove Linear?", "Removes it from all your computers", "Remove", vec![], None);
             card["proposal"]["destructive"] = json!(true);
@@ -258,7 +265,7 @@ pub fn ask(which: Proposal, session: &str) -> Value {
         Proposal::BotTeam => team_card(false, base("3 new bots", "All use your Claude account, on studio-mini", "Create 3 Bots", vec![])),
         Proposal::BotTeamPart => team_card(true, base("2 of 3 bots created", "All use your Claude account, on studio-mini", "Try Again", vec![])),
         Proposal::SkillFrom | Proposal::SkillsFrom | Proposal::SkillUpdate | Proposal::SkillTurnOn | Proposal::SkillRestore | Proposal::ServiceConnect | Proposal::ServiceSignIn | Proposal::ServiceKey | Proposal::ServiceOpen
-            | Proposal::ServiceCommand | Proposal::ServiceAway | Proposal::ServiceTurnOn | Proposal::ServiceRemove => market_card(which, &base),
+            | Proposal::ServiceCommand | Proposal::ServiceAway | Proposal::ServiceTurnOn | Proposal::ServiceTurnOff | Proposal::ServiceRemove => market_card(which, &base),
         Proposal::New => {
             let mut card = base("Release checklist", "New skill", "Add Skill", texts());
             card["proposal"]["edit"] = json!("Edit Text");
@@ -629,6 +636,7 @@ impl StandIn {
             Proposal::ServiceOpen => ("Add the MCP server at tides.example.com/mcp", "It answers, and needs no sign-in."),
             Proposal::ServiceCommand | Proposal::ServiceAway => ("Add the postgres MCP server from its README", "The README runs it with npx, read only."),
             Proposal::ServiceTurnOn => ("Turn Linear on again", "You decide that one."),
+            Proposal::ServiceTurnOff => ("Don’t use Linear on this Mac for now", "It stays signed in, so you can turn it on again any time."),
             Proposal::ServiceRemove => ("Remove Linear", "You can also only turn it off here."),
             Proposal::Move | Proposal::MoveAway => ("Move the checkout tests session to the studio-mini, I'm closing this laptop.", "It can go now. Nothing runs in it."),
             Proposal::SettingAway | Proposal::SettingSince => ("Lab’s disk is almost full. Can its worktrees go somewhere else?", "Its second disk has room. You decide that one."),

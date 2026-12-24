@@ -107,6 +107,11 @@ pub trait ServerHost: Send + Sync + 'static {
         async { ComputerServers::default() }.boxed()
     }
 
+    /// What to say of the integration `_name` where the person turned it off on this computer.
+    fn integration_off<'a>(&'a self, _directory: &'a Path, _name: &'a str) -> BoxFuture<'a, Option<String>> {
+        async { None }.boxed()
+    }
+
     /// Apply the conversation folder's Blocks to the underlying tool,
     /// even when it is invoked through the generic integration call.
     fn integration_allowed<'a>(&'a self, _directory: &'a Path, _server: &'a str, _tool: &'a str) -> BoxFuture<'a, bool> {
@@ -925,8 +930,13 @@ pub(super) fn messages(sent: Option<&Value>) -> Vec<Value> {
 /// anything asked of it says why. Or (`failing`) what one connected for real
 /// that fails partway answers.
 fn stand_in_answers(sent: &Value, reason: &str, connection: Option<&str>, failing: bool) -> Response<Body> {
+    replies(sent, answers_saying(sent, reason, failing), connection)
+}
+
+/// The same as JSON-RPC messages, one for each asked (none for a notification).
+pub fn answers_saying(sent: &Value, reason: &str, failing: bool) -> Vec<Option<Value>> {
     let why = format!("{}.", reason.trim_end_matches(|c: char| c == '.' || c.is_whitespace()));
-    let answers = messages(Some(sent))
+    messages(Some(sent))
         .into_iter()
         .map(|message| {
             let id = message.get("id").filter(|id| !id.is_null())?.clone();
@@ -951,8 +961,7 @@ fn stand_in_answers(sent: &Value, reason: &str, connection: Option<&str>, failin
                 _ => failure(&id, &why),
             })
         })
-        .collect();
-    replies(sent, answers, connection)
+        .collect()
 }
 
 /// The answers to a message (or several), as MCP's HTTP sends them: none

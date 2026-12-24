@@ -47,6 +47,10 @@ pub struct InstallationsStore {
     pub config: ConfigPaths,
 }
 
+/// What this computer chose for itself, one file per integration.
+const REMOVED_HERE: &str = "removed-here-v1";
+const OFF_HERE: &str = "off-here-v1";
+
 impl InstallationsStore {
     pub fn new(home: &Path, account_home: &Path, setup: Option<SetupHandle>, skills: Arc<SkillStore>, config: ConfigPaths) -> Self {
         let dir = home.join("box/marketplace");
@@ -105,24 +109,44 @@ impl InstallationsStore {
     /// This computer can opt out of a shared installation without editing the
     /// setup's library. The marker is tied to the installation identity, so
     /// it cannot hide a new installation of the same app.
-    fn local_removal(&self, app: &InstalledApp) -> (PathBuf, String) {
+    fn local_choice(&self, kept_in: &str, app: &InstalledApp) -> (PathBuf, String) {
         let identity = kuvo_setup::marketplace_data::sha256_hex(
             serde_json::to_vec(&json!([app.id, app.url, app.installation])).unwrap_or_default().as_slice());
-        (self.marketplace_dir.join("removed-here-v1").join(&app.id), identity)
+        (self.marketplace_dir.join(kept_in).join(&app.id), identity)
     }
 
-    pub fn removed_here(&self, app: &InstalledApp) -> bool {
-        let (path, identity) = self.local_removal(app);
+    fn chosen_here(&self, kept_in: &str, app: &InstalledApp) -> bool {
+        let (path, identity) = self.local_choice(kept_in, app);
         match fs::read_to_string(path) {
             Ok(text) => text == identity,
             Err(e) => e.kind() != std::io::ErrorKind::NotFound,
         }
     }
 
-    pub fn set_removed_here(&self, app: &InstalledApp, removed: bool) -> Result<(), String> {
+    /// Removed from this computer only: its sign-in here goes too.
+    pub fn removed_here(&self, app: &InstalledApp) -> bool { self.chosen_here(REMOVED_HERE, app) }
+
+    /// Turned off on this computer: no agent here uses it, and its sign-in stays. (Kept apart from
+    /// a removal, which an older Kuvo cleans the sign-in up after.)
+    pub fn off_here(&self, app: &InstalledApp) -> bool { self.chosen_here(OFF_HERE, app) }
+
+    /// No agent on this computer uses it, for either reason.
+    pub fn unused_here(&self, app: &InstalledApp) -> bool { self.off_here(app) || self.removed_here(app) }
+
+    pub fn set_removed_here(&self, app: &InstalledApp, removed: bool) -> Result<(), String> { self.choose_here(REMOVED_HERE, app, removed) }
+
+    pub fn set_off_here(&self, app: &InstalledApp, off: bool) -> Result<(), String> { self.choose_here(OFF_HERE, app, off) }
+
+    /// Agents on this computer use it again.
+    pub fn use_here(&self, app: &InstalledApp) -> Result<(), String> {
+        self.set_removed_here(app, false)?;
+        self.set_off_here(app, false)
+    }
+
+    fn choose_here(&self, kept_in: &str, app: &InstalledApp, chosen: bool) -> Result<(), String> {
         if !valid_installed_app(app) { return Err("The integration changed. Read it again.".into()); }
-        let (path, identity) = self.local_removal(app);
-        if removed {
+        let (path, identity) = self.local_choice(kept_in, app);
+        if chosen {
             kuvo_store::files::write_atomic(&path, identity.as_bytes())
         } else {
             kuvo_store::files::remove_file_synced(&path).map(|_| ())

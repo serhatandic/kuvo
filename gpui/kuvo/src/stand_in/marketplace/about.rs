@@ -103,6 +103,18 @@ pub(super) fn integration(card: &Value) -> Value {
     if card["logo"].is_string() {
         about["picture"] = card["logo"].clone();
     }
+    if had && card["off"]["everywhere"] == true {
+        let rows = card["signIns"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let signs_in = matches!(card["auth"].as_str(), Some("oauth" | "token")) && !rows.is_empty();
+        let then = if signs_in && rows.iter().all(|row| row["at"].is_number()) {
+            " It stays signed in."
+        } else if signs_in && rows.len() == 1 && rows[0]["line"].is_string() {
+            " You sign in again then."
+        } else {
+            ""
+        };
+        about["off"] = json!(format!("{}. No agent uses it until you turn it on.{then}", if rows.len() > 1 { "Off on all your computers" } else { "Off" }));
+    }
     let signed = &card["signedIn"];
     if had && signed["count"] == 0 && signed["action"].is_object() {
         let title = text(card, "title");

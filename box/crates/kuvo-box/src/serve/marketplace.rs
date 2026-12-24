@@ -54,6 +54,7 @@ impl MarketplacePeers for PeerBridge {
             supports_remote_sign_in: true,
             supports_app_snapshot: true,
             supports_token_copy: true,
+            supports_switch: true,
         }];
         for peer in &view.roster.members {
             let online = view.relay_connected && !view.standing(peer.key, now).away();
@@ -70,6 +71,7 @@ impl MarketplacePeers for PeerBridge {
                 supports_remote_sign_in: view.advertises(&peer.key, "marketplace.remote-sign-in"),
                 supports_app_snapshot: view.advertises(&peer.key, "marketplace.app-snapshot"),
                 supports_token_copy: view.advertises(&peer.key, "marketplace.token-copies"),
+                supports_switch: view.advertises(&peer.key, "marketplace.turn-off"),
             });
         }
         list

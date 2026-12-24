@@ -72,6 +72,10 @@ pub(super) struct Fleet {
     /// What a test or an action made of one computer's sign-in: (app, computer) → state.
     states: HashMap<(String, String), &'static str>,
     removed_here: HashSet<String>,
+    /// Turned off: (app, computer). Its sign-in there is as it was.
+    off: HashSet<(String, String)>,
+    /// Computers on a Kuvo from before one could be turned off from another.
+    no_switch: HashSet<String>,
     /// Each page handed out: attempt → (app, computer).
     attempts: HashMap<String, (String, String)>,
     flow: Option<Flow>,
@@ -182,6 +186,95 @@ impl Market {
         if pc.here && self.connected(app) { "signed-in" } else { "not-signed-in" }
     }
 
+    pub(super) fn is_off(&self, app: &str, computer: &str) -> bool {
+        self.fleet.as_ref().is_some_and(|fleet| fleet.off.contains(&(app.to_owned(), computer.to_owned())))
+    }
+
+    /// Whether it's off on this computer.
+    pub(super) fn off_here(&self, app: &str) -> bool {
+        self.fleet.as_ref().is_some_and(|fleet| fleet.pcs.iter().any(|pc| pc.here && self.is_off(app, &pc.key)))
+    }
+
+    /// A test, an agent or another computer turns it off or on there.
+    pub fn turn(&mut self, app: &str, computer: &str, on: bool) {
+        if let Some(fleet) = self.fleet.as_mut() {
+            let at = (app.to_owned(), computer.to_owned());
+            if on { fleet.off.remove(&at); } else { fleet.off.insert(at); }
+        }
+    }
+
+    /// The same of a server in `computer`'s own settings.
+    pub fn turn_command(&mut self, computer: &str, server: &str, on: bool) {
+        let (connection, words, tone) = if on { ("running", "Running", "good") } else { ("off", "Off", "quiet") };
+        for local in self.locals.iter_mut().filter(|local| local["computer"] == computer && local["server"] == server) {
+            local["connection"] = json!(connection);
+            local["words"] = json!(words);
+            local["tone"] = json!(tone);
+        }
+    }
+
+    /// A test says `computer` is on a Kuvo from before Turn Off.
+    pub fn cant_switch(&mut self, computer: &str) {
+        if let Some(fleet) = self.fleet.as_mut() {
+            fleet.no_switch.insert(computer.to_owned());
+        }
+    }
+
+    /// One computer's row: off, or as it's signed in there, with Turn Off or Turn On where there
+    /// are several.
+    fn computer_row(&self, app: &Value, pc: &Pc) -> Value {
+        let id = app["id"].as_str().unwrap_or_default();
+        let fleet = self.fleet.as_ref().expect("a fleet");
+        let off = !pc.away && self.is_off(id, &pc.key);
+        let mut row = if off {
+            let mut row = json!({ "computer": pc.key, "name": pc.name, "here": pc.here, "state": "off", "words": "Off", "actions": [] });
+            match self.sign_in_state(id, pc) {
+                "signed-in" => row["at"] = json!(1_796_000_000_000_i64),
+                "not-signed-in" | "refused" if !matches!(app["auth"].as_str(), Some("vault" | "open")) => row["line"] = json!("You sign in again once it’s on."),
+                _ => {}
+            }
+            row
+        } else if app["auth"] == json!("open") {
+            let (state, words, line) = match self.sign_in_state(id, pc) {
+                "away" => ("away", "Away", None),
+                "cant-keep" => ("cant-keep", "Can’t tell yet", Some("It can say once Kuvo updates there by itself.")),
+                _ => ("signed-in", "On", None),
+            };
+            let mut row = json!({ "computer": pc.key, "name": pc.name, "here": pc.here, "state": state, "words": words, "actions": [] });
+            if let Some(line) = line {
+                row["line"] = json!(line);
+            }
+            row
+        } else {
+            self.sign_in_row(app, pc)
+        };
+        if fleet.pcs.len() > 1 && (off || row["state"] == json!("signed-in")) && row["removedHere"] != json!(true) {
+            let mut turn = if off { json!({ "id": "turn-on", "title": "Turn On" }) } else { json!({ "id": "turn-off", "title": "Turn Off" }) };
+            if fleet.no_switch.contains(&pc.key) {
+                turn["enabled"] = json!(false);
+                turn["why"] = json!(format!("Once Kuvo updates on {}", pc.name));
+            }
+            if let Some(actions) = row["actions"].as_array_mut() {
+                actions.insert(0, turn);
+            }
+        }
+        row
+    }
+
+    /// Turn Off or Turn On in the page's own menu: this computer's, named where there are others.
+    fn menu_switch(&self, card: &Value) -> Option<Value> {
+        let fleet = self.fleet.as_ref()?;
+        let mut turn = match card["connection"].as_str() {
+            Some("off") => json!({ "id": "turn-on", "title": "Turn On" }),
+            Some("ready") => json!({ "id": "turn-off", "title": "Turn Off" }),
+            _ => return None,
+        };
+        if fleet.pcs.len() > 1 {
+            turn["on"] = json!(fleet.pcs.iter().find(|pc| pc.here)?.name);
+        }
+        Some(turn)
+    }
+
     fn sign_in_row(&self, app: &Value, pc: &Pc) -> Value {
         let id = app["id"].as_str().unwrap_or_default();
         let token = app["auth"] == json!("token");
@@ -235,14 +328,32 @@ impl Market {
     /// in the box's words: the row's summary, a dot per computer, its button, the sheet's ticks.
     pub(super) fn checklist_card(&self, app: &Value, card: &mut Value) {
         let Some(fleet) = self.fleet.as_ref().filter(|_| self.fleet_on()) else { return };
+        let mut rows: Vec<Value> = fleet.pcs.iter().map(|pc| self.computer_row(app, pc)).collect();
+        let off: Vec<&str> = rows.iter().filter(|row| row["state"] == json!("off")).map(|row| row["name"].as_str().unwrap_or_default()).collect();
+        let could = rows.iter().filter(|row| row["removedHere"] != json!(true)).count();
+        let off_words = match off.as_slice() {
+            [] => None,
+            off if off.len() == could => Some("Off".to_owned()),
+            [one] => Some(format!("Off on {one}")),
+            off => Some(format!("Off on {} of {could} computers", off.len())),
+        };
+        let everywhere = !off.is_empty() && off.len() == could;
+        if let Some(words) = &off_words {
+            card["off"] = json!({ "words": words, "everywhere": everywhere });
+        }
         if app["auth"] == json!("open") {
+            card["checklistActions"] = json!(self.menu_switch(card).into_iter().collect::<Vec<_>>());
+            if rows.len() > 1 {
+                card["signIns"] = json!(rows);
+            }
             return;
         }
         let token = app["auth"] == json!("token");
         let key = app["auth"] == json!("vault");
-        let mut rows: Vec<Value> = fleet.pcs.iter().map(|pc| self.sign_in_row(app, pc)).collect();
+        // (One it's off on isn't missing anything, nor counted: as one it was removed from.)
+        let unused = |row: &Value| row["removedHere"] == json!(true) || row["state"] == json!("off");
         let count = rows.iter().filter(|row| row["state"] == json!("signed-in")).count();
-        let of = rows.iter().filter(|row| row["removedHere"] != json!(true)).count();
+        let of = rows.iter().filter(|row| !unused(row)).count();
         let missing_row = |row: &Value| !key && matches!(row["state"].as_str(), Some("not-signed-in" | "refused")) && row["removedHere"] != json!(true);
         let can = |row: &Value| missing_row(row) && row["actions"].as_array().is_some_and(|actions| actions.iter().any(|action| matches!(action["id"].as_str(), Some("sign-in" | "try-again")) && action["enabled"] != json!(false)));
         let offered = rows.iter().filter(|row| missing_row(row)).count();
@@ -257,12 +368,14 @@ impl Market {
             (false, _, count) if count == of => "Signed in".to_owned(),
             _ => format!("Signed in on {count} of {of} computers"),
         };
-        card["signedIn"] = json!({ "count": count, "of": of, "words": words });
-        card["status"] = json!({ "words": words, "tone": if count == of { "good" } else if refused { "warning" } else { "quiet" } });
+        let words = if everywhere { "Off".to_owned() } else { words };
+        card["signedIn"] = json!({ "count": count, "of": of, "words": match &off_words { Some(off) if !everywhere => format!("{words}. {off}"), _ => words.clone() } });
+        card["status"] = json!({ "words": words, "tone": if everywhere { "quiet" } else if count == of { "good" } else if refused { "warning" } else { "quiet" } });
         let mut actions = vec![json!({ "id": "remove", "title": "Remove…", "style": "destructive", "scopes": [{ "id": "here", "title": "This computer only" }, { "id": "all", "title": "All computers" }], "defaultScope": "here" })];
         if app["origin"] == json!("custom") {
             actions.push(json!({ "id": "rename", "title": "Rename" }));
         }
+        actions.extend(self.menu_switch(card));
         if offered > 0 {
             actions.push(json!({ "id": "sign-in-all", "title": if offered == 1 { "Sign In on 1 Computer".to_owned() } else { format!("Sign In on All {offered}") }, "count": offered }));
         }
@@ -291,7 +404,7 @@ impl Market {
         };
         if of > 1 && count < of {
             if of <= 5 {
-                card["signedIn"]["dots"] = json!(rows.iter().filter(|row| row["removedHere"] != json!(true)).map(|row| {
+                card["signedIn"]["dots"] = json!(rows.iter().filter(|row| !unused(row)).map(|row| {
                     let (state, label) = dot(row);
                     json!({ "computer": row["computer"], "name": row["name"], "state": state, "label": label })
                 }).collect::<Vec<_>>());
@@ -620,6 +733,49 @@ impl Market {
             flow.current = Some((attempt, computer));
             return;
         }
+    }
+
+    /// Turn Off and Turn On: the change, and the page and row as they are then.
+    pub(crate) fn turned(&mut self, id: &str, on: bool, body: &Value, name: &str) -> (u16, Value) {
+        let (status, shown) = self.turn_and_show(id, on, body, name);
+        if status == 200 {
+            self.turns += 1;
+            let mut line = shown.clone();
+            (line["n"], line["id"]) = (json!(self.turns), json!(id));
+            crate::stand_in::contract::line("kuvo/marketplace/turned/events", &line, crate::stand_in::contract::stops());
+            self.turn_followers.retain(|_, sender| sender.send(line.to_string()).is_ok());
+        }
+        (status, shown)
+    }
+
+    fn turn_and_show(&mut self, id: &str, on: bool, body: &Value, name: &str) -> (u16, Value) {
+        if let Some((computer, server)) = id.strip_prefix("local:").and_then(|id| id.split_once(':')) {
+            self.turn_command(computer, server, on);
+            let Some(local) = self.locals.iter().find(|local| local["computer"] == computer && local["server"] == server) else {
+                return (404, json!({ "message": "There’s no Marketplace item here." }));
+            };
+            let mut card = self.local_card(local, name);
+            self.told(&mut card);
+            return (200, json!({ "row": self.row(&card), "app": card }));
+        }
+        let Some(fleet) = self.fleet.as_ref() else { return (404, json!({ "message": "There’s no Marketplace item here." })) };
+        let Some(pc) = fleet.pcs.iter().find(|pc| body["computer"].as_str().map_or(pc.here, |key| pc.key == key)) else {
+            return (404, json!({ "message": "That computer is no longer in your setup." }));
+        };
+        let key = pc.key.clone();
+        if pc.away {
+            return (503, json!({ "message": format!("{} is away. Try again when it’s back.", pc.name) }));
+        }
+        if self.turn_fails {
+            return (503, json!({ "message": format!("{} didn’t answer. Try again.", pc.name) }));
+        }
+        self.turn(id, &key, on);
+        let Some((app, connected)) = self.apps.iter().find(|(app, _)| app["id"] == json!(id)) else {
+            return (404, json!({ "message": "Add the app first." }));
+        };
+        let mut card = self.app_card(app, true, *connected, true);
+        self.told(&mut card);
+        (200, json!({ "row": self.row(&card), "app": card }))
     }
 
     pub(super) fn fleet_post(&mut self, id: &str, action: &str, body: &Value) -> (u16, Value) {

@@ -45,7 +45,7 @@ enum Act {
     /// A server that runs as a command on one computer.
     Command { input: String, title: String, computer: String, computer_name: String },
     TurnOn { id: String, title: String },
-    /// `here`: only from this computer, where its sign-in goes with it.
+    /// `here`: only turned off, on this computer.
     Remove { id: String, title: String, here: bool },
     /// Done already: Undo turns it on again.
     TurnOff { id: String, title: String },
@@ -89,9 +89,10 @@ impl MarketplaceService {
         let (key, name) = here.map_or_else(|| (String::new(), self.computer_name.clone()), |computer| (computer.key, computer.name));
         let mut found = Vec::new();
         for app in state.apps {
-            let off = self.installations.removed_here(&app);
+            let removed = self.installations.removed_here(&app);
             let (state, said) = match self.connections.connection_state(&app).await {
-                _ if off => ("off", format!("off on {name}")),
+                _ if removed => ("off", format!("removed from {name}")),
+                "off" => ("off", format!("off on {name}")),
                 "ready" => ("on", format!("works on {name}")),
                 "locked" => ("locked", format!("waits on {name}: its Vault is locked")),
                 "sign-in" => ("sign-in", format!("needs the user to sign in on {name}")),
@@ -250,18 +251,19 @@ impl MarketplaceService {
         let service = self.service(word("service").ok_or("Give service: its id, as service_read lists it.")?, word("computer")).await?;
         let reason = word("why").map(str::to_owned);
         let Service { id, title, app, computer_name, state, .. } = service;
-        // (Turned off, one with a sign-in of its own loses that: it can't be put back by itself.)
+        // (One with a sign-in of its own is asked about before it's turned off.)
         let signs_in = app.as_ref().is_some_and(|app| app.auth != "open" && app.vault_header.is_none());
         match word("do").unwrap_or_default() {
             "sign_in" => {
                 let Some(app) = app else { return Err(format!("{title} is a server in {computer_name}'s own settings. The user signs in to it there: Marketplace › Yours.")) };
+                if state == "off" && !self.installations.removed_here(&app) { return Ok(Came::Said(format!("{title} is off on {computer_name}. turn_on asks the user to turn it on."))); }
                 if !signs_in || state == "on" { return Ok(Came::Said(format!("{title} needs no sign-in on {computer_name}: it {}.", if state == "on" { "works" } else { "has none" }))); }
                 Ok(Came::Ask(connect_draft(Some(id), title, app.url, app.auth == "token", false, reason)))
             }
             "turn_off" if state == "off" => Ok(Came::Said(format!("{title} is off on {computer_name} already."))),
             "turn_off" if signs_in => Ok(Came::Ask(remove_draft(id, title, true, reason))),
             "turn_off" => {
-                self.switch(&id, false).await.map_err(message)?;
+                self.switch(&id, None, false).await.map_err(message)?;
                 let told = format!("Turned off {title} on {computer_name}: no agent there can use it from its next message. The user sees that here, with Undo.");
                 Ok(Came::Done(AtOnce {
                     kind: KIND, title: title.clone(), words: format!("Turned off on {computer_name}"), look: None, undo: "Undo", show: None, changes: Vec::new(),
@@ -269,7 +271,8 @@ impl MarketplaceService {
                 }, told))
             }
             "turn_on" if state != "off" => Ok(Came::Said(format!("{title} is on already: {computer_name} {}.", match state { "sign-in" => "needs a sign-in for it, which service_change asks for with sign_in", "on" => "can use it", _ => "just can't reach it now" }))),
-            "turn_on" => match app.filter(|_| signs_in) {
+            // (Removed from this computer, its sign-in went too: signing in brings it back.)
+            "turn_on" => match app.filter(|app| signs_in && self.installations.removed_here(app)) {
                 Some(app) => Ok(Came::Ask(connect_draft(Some(id), title, app.url, app.auth == "token", false, reason))),
                 None => Ok(Came::Ask(Draft {
                     kind: KIND, key: id.clone(), title: title.clone(), quiet: false, reason, declined: format!("{title} stays off."), declined_words: "Stays off".into(),
@@ -281,28 +284,10 @@ impl MarketplaceService {
         }
     }
 
-    /// Off or on: a shared one on this computer, a server where it's kept.
-    async fn switch(&self, id: &str, on: bool) -> Result<(), (u16, Value)> {
-        if let Some((computer, server)) = custom::local_id(id) {
-            let answer = self.local_on(computer, if on { "turn-on-local" } else { "turn-off-local" }, json!({ "server": server })).await;
-            // COMPAT(2027-03-24): a computer from before this doesn't know the words. Goes with
-            // the last supported one.
-            let theirs = || self.peers.computers(&self.computer_name).into_iter().find(|other| other.key == computer && !other.here);
-            if answer.0 == 404 && let Some(other) = theirs() {
-                return Err(no(409, &format!("{} needs a newer version of Kuvo for this. It updates by itself.", other.name)));
-            }
-            return done(answer).map(|_| ());
-        }
-        self.refresh_installations().await?;
-        let app = self.require_app(id)?;
-        let turned = if on { self.connections.enable_here(&app).await } else { self.connections.remove_here(&app).await };
-        turned.map(|_| ()).map_err(conn_pair)
-    }
-
     /// Takes back what `change_service` did at once.
     pub async fn undo_service_change(&self, payload: &Value) -> Result<(), String> {
         let Act::TurnOff { id, .. } = act_of(payload)? else { return Err("There's nothing to undo.".into()) };
-        self.switch(&id, true).await.map_err(message)
+        self.switch(&id, None, true).await.map(|_| ()).map_err(message)
     }
 
     /// Whether a service of the person's is off where `id` says, as far as that's known here.
@@ -312,7 +297,7 @@ impl MarketplaceService {
             let SettingsRead::Ok(settings) = self.config.read_settings() else { return None };
             return Some(settings.get("mcp")?.get("servers")?.get(server)?["disabled"] == true);
         }
-        self.require_app(id).ok().map(|app| self.installations.removed_here(&app))
+        self.require_app(id).ok().map(|app| self.installations.unused_here(&app))
     }
 
     /// The person's, where a card is about one of them by its id or its address.
@@ -403,14 +388,14 @@ impl MarketplaceService {
                 let signs_in = self.had(Some(id), "").is_some_and(|app| app.auth != "open");
                 let where_from = match custom::local_id(id) {
                         Some(_) => format!("Removes it from {}", self.where_it_runs(id)),
-                        None if *only => format!("Turns it off on {here}"),
+                        None if *only => format!("Turns it off on {here}. It stays signed in."),
                         None => "Removes it from all your computers".into(),
                 };
                 View {
                     line: Some(where_from.clone()),
                     asks: Some((if *only { format!("Turn off {title}?") } else { format!("Remove {title}?") }, where_from)),
-                    verb: (!missing).then(|| if *only { "Turn Off" } else { "Remove" }.to_owned()), reject: Some("Keep".into()), destructive: true,
-                    warning: (signs_in && !missing).then(|| "Its sign-in is deleted. To use it again, you sign in again.".to_owned()),
+                    verb: (!missing).then(|| if *only { "Turn Off" } else { "Remove" }.to_owned()), reject: Some("Keep".into()), destructive: !*only,
+                    warning: (signs_in && !missing && !*only).then(|| "Its sign-in is deleted. To use it again, you sign in again.".to_owned()),
                     stale: missing.then(|| if *only { "It’s off already." } else { "It’s been removed already." }.to_owned()), holds: self.unreachable(id),
                     base: missing.to_string(), ..View::default()
                 }
@@ -450,12 +435,18 @@ impl MarketplaceService {
                 }
             }
             Act::TurnOn { id, title } => {
-                self.switch(&id, true).await.map_err(refusal)?;
-                Done { line: format!("You turned on {title}."), brief: Some(format!("On {}", self.where_it_runs(&id))), words: "Turned on. Agents can use it from their next message.".into(), open: Some(format!("service:{id}")), told: format!("Turned on {title}. Agents can use it from their next message."), ..Done::default() }
+                let now = self.switch(&id, None, true).await.map_err(refusal)?;
+                let asks = matches!(now, switch::Switched::Shared(_, connection) if matches!(connection.state, fleet::ConnectionState::NotSignedIn | fleet::ConnectionState::Refused));
+                let (words, told) = if asks {
+                    ("Turned on. It needs you to sign in.".to_owned(), format!("Turned on {title}, but it needs the user to sign in: service_change asks for that with sign_in."))
+                } else {
+                    ("Turned on. Agents can use it from their next message.".to_owned(), format!("Turned on {title}. Agents can use it from their next message."))
+                };
+                Done { line: format!("You turned on {title}."), brief: Some(format!("On {}", self.where_it_runs(&id))), words, open: Some(format!("service:{id}")), told, ..Done::default() }
             }
             Act::Remove { id, title, here: true } => {
-                self.switch(&id, false).await.map_err(refusal)?;
-                Done { line: format!("You turned off {title} on {here}."), brief: Some(format!("On {here}")), words: "Turned off".into(), open: Some(format!("service:{id}")), told: format!("Turned off {title} on {here}, and deleted its sign-in there."), ..Done::default() }
+                self.switch(&id, None, false).await.map_err(refusal)?;
+                Done { line: format!("You turned off {title} on {here}."), brief: Some(format!("On {here}")), words: "Turned off".into(), open: Some(format!("service:{id}")), told: format!("Turned off {title} on {here}. It stays signed in."), ..Done::default() }
             }
             Act::Remove { id, title, here: false } => {
                 let from = if custom::local_id(&id).is_some() { format!("From {}", self.where_it_runs(&id)) } else { "From all your computers".into() };
@@ -505,7 +496,7 @@ impl ProposalKind for ServiceProposals {
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async move {
             let Act::TurnOff { id, title } = act_of(payload).map_err(conflict)? else { return Err(conflict("This can't be undone any more.")) };
-            self.0.switch(&id, true).await.map_err(refusal)?;
+            self.0.switch(&id, None, true).await.map_err(refusal)?;
             Ok(Done {
                 line: format!("You turned {title} on again."), words: "Turned on again".into(), told: format!("The user undid that: {title} is on again."),
                 open: Some(format!("service:{id}")), ..Done::default()

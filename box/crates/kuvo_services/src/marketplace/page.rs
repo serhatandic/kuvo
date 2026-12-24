@@ -43,6 +43,9 @@ fn had_integration(item: &Value) -> Value {
     let status = &item["status"];
     let words = str_at(status, "words");
     let signed = &item["signedIn"];
+    // (Where it's off is said first: it's what someone chose, whatever its sign-ins are.)
+    let off = opt(&item["off"], "words");
+    if let Some(off) = off { row["state"] = json!(off); }
     if signed.is_object() {
         let (count, of) = (signed["count"].as_u64().unwrap_or(0), signed["of"].as_u64().unwrap_or(0));
         let missing = signed["missing"].as_u64().unwrap_or(0);
@@ -54,7 +57,7 @@ fn had_integration(item: &Value) -> Value {
                 _ => words.to_owned(),
             });
             row["action"] = action("sign-in", "Sign In");
-        } else {
+        } else if off.is_none() {
             row["state"] = json!(if of > 0 && count == of { "Connected".to_owned() }
                 else if item["signIns"].as_array().into_iter().flatten().any(|s| s["state"] == "checking") { "Checking…".to_owned() }
                 else if count > 0 { format!("On {count} of {of} computers") }
@@ -64,11 +67,19 @@ fn had_integration(item: &Value) -> Value {
         return row;
     }
     match str_at(status, "tone") {
+        _ if off.is_some() => {}
         "warning" | "failed" => { row["needs"] = json!(true); row["line"] = json!(match words { "Needs sign-in" => "Needs you to sign in", other => other }); }
         "good" if !command => row["state"] = json!("Connected"),
         _ if !words.is_empty() => row["state"] = json!(words),
         _ => {}
     }
+    row
+}
+
+/// One integration's row by itself, as the list has it.
+pub(super) fn integration(card: &Value) -> Value {
+    let mut row = had_integration(card);
+    findable(&mut row, &[str_at(card, "id"), str_at(card, "summary")]);
     row
 }
 

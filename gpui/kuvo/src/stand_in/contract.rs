@@ -24,7 +24,7 @@ pub fn said_only() {
 }
 
 /// Whether drift stops the run, for a stand-in that never answers by itself (tests and shots).
-pub(super) fn stops() -> bool {
+pub(crate) fn stops() -> bool {
     !SAID_ONLY.load(Ordering::Relaxed)
 }
 
@@ -52,7 +52,7 @@ pub(super) fn stream(request: &Request, stream: Stream, strict: bool) -> Stream 
 }
 
 /// Checks one line of a followed route that's handed on without being followed.
-pub(super) fn line(path: &str, line: &serde_json::Value, strict: bool) {
+pub(crate) fn line(path: &str, line: &serde_json::Value, strict: bool) {
     check(&Request::get(path), 200, Some("application/json"), line.to_string().as_bytes(), strict);
 }
 

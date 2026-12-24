@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { readJSON, until, write } from "./adapter.mjs";
+import { openLine, readJSON, until, write } from "./adapter.mjs";
 import { ASKS, CAREFUL, SESSION, app, desk } from "./agent-desk.mjs";
 import { github } from "./github-fixture.mjs";
 import { oauth } from "./marketplace-provider.mjs";
@@ -375,12 +375,35 @@ test("a service that's signed in to is connected by the person from its card, wh
   assert.equal((await d.record("Connected.")).open, "service:rivertown");
   await until(() => d.box.agents.prompts().some(prompt => prompt.includes("The user connected Rivertown")), "The agent never heard.", 30000);
 
-  // Turned off, it would lose that sign-in: asked.
+  // Turned off, it may stop another session's work: asked. It stays signed in, and its page says
+  // so too, at once where it's open.
+  const page = async () => (await d.call("GET", `${base}/rivertown`, undefined, app, 30000)).json;
+  const open = await openLine(d.reached(), "", "kuvo/marketplace/turned/events", app, 60000);
+  const frames = open.frames();
+  const from = (await frames.next()).value.n;
   assert.match(ok((await d.agent([["service_change", { service: "Rivertown", do: "turn_off" }]]))[0]), /^Asked the user/);
+  assert.equal((await page()).connection, "ready");
   card = await d.card();
-  assert.deepEqual([card.proposal.accept, card.proposal.destructive], ["Turn Off", true]);
+  assert.deepEqual([card.proposal.accept, card.proposal.destructive, card.proposal.warning ?? ""], ["Turn Off", false, ""]);
   assert.equal((await d.answer(card, yes(card))).status, 200);
+  const told = (await frames.next()).value;
+  assert.deepEqual([told.n, told.id, told.row.state], [from + 1, "rivertown", "Off"]);
+  open.close();
+  // A session that calls it now is told that, not that a connection broke.
+  const [called] = await d.agent([["integration_call", { integration: "rivertown", tool: "look", arguments: {} }]]);
+  assert.match(called.text, /Rivertown is turned off on this computer\. The user can turn it on in Marketplace\./);
   assert.match(ok((await d.agent([["service_read", {}]]))[0]), /rivertown: Rivertown, localhost, off on Studio/);
+  assert.deepEqual((await page()).off, { words: "Off", everywhere: true });
+  // Turned off on the page, the agent reads it, and on again is asked, without a sign-in.
+  assert.equal((await d.call("POST", `${base}/rivertown/turn-on`, {}, app, 30000)).status, 200);
+  assert.match(ok((await d.agent([["service_read", {}]]))[0]), /rivertown: Rivertown, localhost, works on Studio/);
+  assert.equal((await d.call("POST", `${base}/rivertown/turn-off`, {}, app, 30000)).status, 200);
+  assert.match(ok((await d.agent([["service_change", { service: "Rivertown", do: "turn_off" }]]))[0]), /is off on Studio already/);
+  assert.match(ok((await d.agent([["service_change", { service: "Rivertown", do: "turn_on" }]]))[0]), /^Asked the user/);
+  card = await d.card();
+  assert.equal(card.proposal.accept, "Turn On");
+  assert.equal((await d.answer(card, yes(card))).status, 200);
+  assert.match(ok((await d.agent([["service_read", {}]]))[0]), /rivertown: Rivertown, localhost, works on Studio/);
   assert.match(ok((await d.agent([["service_change", { service: "Rivertown", do: "remove" }]]))[0]), /^Asked the user/);
   card = await d.card();
   assert.equal((await d.answer(card, yes(card))).status, 200);
