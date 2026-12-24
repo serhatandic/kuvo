@@ -231,9 +231,19 @@ impl ToolServer {
         if !bot { return self.definitions.routes_plain.clone() }
         let mut routes = self.definitions.routes_bot.clone();
         if self.group_chats_enabled.get() == Some(&true) {
-            routes.push_str("\n- Use group_chat_open to bring bots or sessions together in a group chat for a discussion and a written result.");
+            routes.push_str("\n- A discussion among several: group_chat_open.");
         }
         routes
+    }
+
+    /// What a conversation is told as it starts: which tool is for what, in the fewest words that
+    /// say it, since the tools' own descriptions say the rest. An agent may keep only so much of
+    /// it (Claude Code 2,048 characters), and what's cut is the end: the rules and the Vault.
+    fn guide(&self, bot: Option<bool>, vault: bool) -> String {
+        let Definitions { instructions, rules, vault_instructions, .. } = &self.definitions;
+        let routes = bot.map(|bot| self.routes_for(bot)).unwrap_or_default();
+        let vault = if vault { format!("\n{vault_instructions}") } else { String::new() };
+        format!("{instructions}{routes}\n- A tool not in your list: find_tools describes it, call_tool runs it.{rules}{vault}")
     }
 
     async fn tool_list(&self, session: Option<&str>, cancel: CancellationToken) -> (Vec<Value>, String) {
@@ -257,20 +267,13 @@ impl ToolServer {
                 BOT_ONLY.contains(&name) || own_tools::GROUP_CHAT_BOT_ONLY.contains(&name)
             }));
         }
-        let routes = bot.map(|bot| self.routes_for(bot)).unwrap_or_default();
-        let mut note = format!(
-            "{}{routes}\n- A named tool not in your list: find_tools describes it, call_tool runs it.{}",
-            self.definitions.instructions, self.definitions.rules
-        );
+        let note = self.guide(bot, !vault.is_empty());
         if vault.is_empty() {
             if let Some(sign_in) = tools.iter_mut().find(|t| t["name"] == "browser_sign_in")
                 && let Some(fields) = sign_in["inputSchema"]["properties"].as_object_mut()
             {
                 fields.remove("item");
             }
-        } else {
-            note.push('\n');
-            note.push_str(&self.definitions.vault_instructions);
         }
         tools.extend(vault);
         tools.extend(queue);
@@ -841,6 +844,23 @@ mod wording_tests {
             for name in own_tools::GROUP_CHAT_TOOLS {
                 assert_eq!(tools.iter().filter(|tool| tool["name"] == *name).count(), usize::from(enabled));
             }
+        }
+    }
+
+    /// Every line a conversation can be told (group chats and the Vault too, which the box has and
+    /// a server alone doesn't) stays under what each agent reads whole, with room for a line more.
+    #[test]
+    fn everything_a_conversation_is_told_is_read_whole() {
+        let home = tempfile::tempdir().unwrap();
+        let server = ToolServer::new(home.path().into(), false).unwrap();
+        server.group_chats_enabled.set(true).unwrap();
+        for bot in [Some(true), Some(false), None] {
+            let guide = server.guide(bot, true);
+            for (part, there) in [("group_chat_open", bot == Some(true)), ("vault_items", true), ("integration_list", true), ("Never ask for a password", true)] {
+                assert_eq!(guide.contains(part), there, "{part}: {guide}");
+            }
+            let length = guide.chars().count();
+            assert!(length <= 2048 - 80, "{length} characters for bot {bot:?}: {guide}");
         }
     }
 

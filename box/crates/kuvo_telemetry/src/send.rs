@@ -74,6 +74,13 @@ pub enum SetupSwitch {
     Unreadable,
 }
 
+impl SetupSwitch {
+    /// Whether it turns sharing off here, whatever this computer's own switch says.
+    fn is_off(&self) -> bool {
+        matches!(self, Self::Kept { enabled: false, .. } | Self::Unreadable)
+    }
+}
+
 /// Whether this computer's own "off", not yet in the setup's value as it reached this computer,
 /// still holds here. It holds until the main computer has said which change of the setup's value
 /// took it and the value here is that setup's, at least that change; then the setup's value is
@@ -212,6 +219,9 @@ pub struct Analytics {
     tx: mpsc::UnboundedSender<Msg>,
     wakes: std::sync::Arc<std::sync::atomic::AtomicU64>,
     status: watch::Receiver<Status>,
+    /// How many times sharing was turned off, counted before the sender's told: a send under way
+    /// stops for one, rather than finish what was recorded before it.
+    offs: std::sync::Arc<watch::Sender<u64>>,
     store: Store,
 }
 
@@ -257,7 +267,10 @@ impl Analytics {
         let store = Store::new(folder);
         let (tx, rx) = mpsc::unbounded_channel();
         let local = store.local();
+        let (offs, off) = watch::channel(0);
         let mut sender = Sender {
+            offs: off,
+            offs_taken: 0,
             status: watch::channel(status(&config, &local, &SetupSwitch::Local, None)).0,
             queue: Vec::new(),
             store: store.clone(),
@@ -288,7 +301,7 @@ impl Analytics {
         // person changes it here, this computer's own switch may be out of date.
         sender.refresh();
         let wakes = sender.wakes.clone();
-        let analytics = Self { tx, wakes, status: sender.status.subscribe(), store };
+        let analytics = Self { tx, wakes, status: sender.status.subscribe(), offs: offs.into(), store };
         let (done, ended) = oneshot::channel();
         drop(tokio::spawn(async move {
             sender.run(rx).await;
@@ -368,13 +381,19 @@ impl Analytics {
     }
 
     pub fn setup_switch(&self, switch: SetupSwitch) {
+        if switch.is_off() {
+            self.offs.send_modify(|offs| *offs += 1);
+        }
         let _ = self.tx.send(Msg::Setup(switch));
     }
 
     /// Turn analytics on or off here, or say the first-launch note was shown (`noted`). Off
-    /// sends one last event first, then clears what waits.
+    /// clears what waits, and then only says that it was turned off.
     pub async fn change(&self, enabled: Option<bool>, noted: bool) -> std::io::Result<()> {
         let (reply, answer) = oneshot::channel();
+        if enabled == Some(false) {
+            self.offs.send_modify(|offs| *offs += 1);
+        }
         let _ = self.tx.send(Msg::Change(enabled, noted, reply));
         answer.await.unwrap_or_else(|_| Err(std::io::Error::other("analytics stopped")))
     }
@@ -487,6 +506,9 @@ struct Sender {
     known: bool,
     early: Vec<(Outgoing, Option<(String, bool)>)>,
     status: watch::Sender<Status>,
+    /// The offs asked for, and how many of them reached here: a send stops while they differ.
+    offs: watch::Receiver<u64>,
+    offs_taken: u64,
     /// Events in memory, and the failures also kept on disk.
     pending: Vec<Outgoing>,
     queue: Vec<Outgoing>,
@@ -549,6 +571,7 @@ impl Sender {
                 Some(Msg::Inventory(read)) => self.inventory = Some(read),
                 Some(Msg::Pricer(pricer)) => self.pricer = Some(pricer),
                 Some(Msg::Setup(switch)) => {
+                    self.offs_taken += u64::from(switch.is_off());
                     // An older "on" of the same setup, read before a newer value reached here
                     // and sent late, never replaces it (an older "off" may: it only stops more).
                     let older_on = matches!(
@@ -566,7 +589,13 @@ impl Sender {
                 }
                 Some(Msg::Change(enabled, noted, reply)) => {
                     self.known = true;
-                    let _ = reply.send(self.change(enabled, noted).await);
+                    self.offs_taken += u64::from(enabled == Some(false));
+                    let was = self.sending();
+                    // Off holds, and what waited is gone, before anything is said of it.
+                    let _ = reply.send(self.change(enabled, noted));
+                    if was && enabled == Some(false) {
+                        self.say_off().await;
+                    }
                 }
                 Some(Msg::Taken(id, revision)) => self.taken(id, revision),
                 Some(Msg::Flush(reply)) => {
@@ -740,47 +769,11 @@ impl Sender {
         self.sampled = None;
     }
 
-    fn take(&mut self, mut event: Outgoing, pricing: Option<(String, bool)>) {
+    fn take(&mut self, event: Outgoing, pricing: Option<(String, bool)>) {
         if !self.sending() {
             return;
         }
-        let surface = event.properties.get("surface").cloned().unwrap_or_else(|| "box".into());
-        let schema = if surface == "desktop" { DESKTOP_SCHEMA } else { BOX_SCHEMA };
-        let platform = kuvo_os::platform::Platform::current();
-        let os = match platform {
-            kuvo_os::platform::Platform::Mac => catalog::Os::Mac,
-            kuvo_os::platform::Platform::Linux => catalog::Os::Linux,
-            kuvo_os::platform::Platform::Wsl => catalog::Os::Wsl,
-            kuvo_os::platform::Platform::Windows => catalog::Os::Windows,
-        };
-        let cpu = match std::env::consts::ARCH {
-            "aarch64" => catalog::Cpu::Arm64,
-            "x86_64" => catalog::Cpu::X86_64,
-            _ => catalog::Cpu::Other,
-        };
-        let common = [
-            ("surface", surface),
-            ("schema", json!(schema)),
-            ("version", json!(self.config.version)),
-            ("os", json!(os.text())),
-            ("cpu", json!(cpu.text())),
-        ];
-        let Some(identity) = &self.identity else { return };
-        let common = common.into_iter().chain([
-            ("install_id", json!(identity.install)),
-            ("setup_id", json!(identity.setup)),
-        ]);
-        for (key, value) in common {
-            event.properties.insert(key.into(), value);
-        }
-        if event.name == "turn_finished" {
-            self.price(&mut event.properties, pricing);
-        }
-        // The last wall: nothing unlisted goes, whatever made it.
-        if let Err(error) = catalog::check(&event.name, &event.properties) {
-            eprintln!("analytics: left out {error}");
-            return;
-        }
+        let Some(event) = self.complete(event, pricing) else { return };
         self.count(&event);
         if DURABLE.contains(&event.name.as_str()) {
             let crash_at = (event.name == "system_crashed").then_some(event.at);
@@ -804,6 +797,48 @@ impl Sender {
         } else if self.due.is_none() {
             self.due = Some(Instant::now() + self.config.batch);
         }
+    }
+
+    /// The event with what every event carries, or none where it isn't one on the list.
+    fn complete(&self, mut event: Outgoing, pricing: Option<(String, bool)>) -> Option<Outgoing> {
+        let surface = event.properties.get("surface").cloned().unwrap_or_else(|| "box".into());
+        let schema = if surface == "desktop" { DESKTOP_SCHEMA } else { BOX_SCHEMA };
+        let platform = kuvo_os::platform::Platform::current();
+        let os = match platform {
+            kuvo_os::platform::Platform::Mac => catalog::Os::Mac,
+            kuvo_os::platform::Platform::Linux => catalog::Os::Linux,
+            kuvo_os::platform::Platform::Wsl => catalog::Os::Wsl,
+            kuvo_os::platform::Platform::Windows => catalog::Os::Windows,
+        };
+        let cpu = match std::env::consts::ARCH {
+            "aarch64" => catalog::Cpu::Arm64,
+            "x86_64" => catalog::Cpu::X86_64,
+            _ => catalog::Cpu::Other,
+        };
+        let common = [
+            ("surface", surface),
+            ("schema", json!(schema)),
+            ("version", json!(self.config.version)),
+            ("os", json!(os.text())),
+            ("cpu", json!(cpu.text())),
+        ];
+        let identity = self.identity.as_ref()?;
+        let common = common.into_iter().chain([
+            ("install_id", json!(identity.install)),
+            ("setup_id", json!(identity.setup)),
+        ]);
+        for (key, value) in common {
+            event.properties.insert(key.into(), value);
+        }
+        if event.name == "turn_finished" {
+            self.price(&mut event.properties, pricing);
+        }
+        // The last wall: nothing unlisted goes, whatever made it.
+        if let Err(error) = catalog::check(&event.name, &event.properties) {
+            eprintln!("analytics: left out {error}");
+            return None;
+        }
+        Some(event)
     }
 
     /// A turn's model goes by its name on the price list, priced here; any other as `other`.
@@ -930,12 +965,22 @@ impl Sender {
         }
     }
 
-    async fn change(&mut self, enabled: Option<bool>, noted: bool) -> std::io::Result<()> {
-        if enabled == Some(false) && self.sending() {
-            let event = Event::from(AnalyticsPreferenceChanged { enabled: Some(false) });
-            self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() }, None);
-            self.send().await;
+    /// The one thing said once sharing is off: that it was turned off. It goes by itself, once,
+    /// and never waits with other events.
+    async fn say_off(&mut self) {
+        let Ok(endpoint) = self.config.endpoint.clone() else { return };
+        let event = Event::from(AnalyticsPreferenceChanged { enabled: Some(false) });
+        let event = Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() };
+        let Some(event) = self.complete(event, None) else { return };
+        let batch = [event];
+        // (A server that doesn't answer holds up what comes next, such as an "on", only this long.)
+        let sent = tokio::time::timeout(Duration::from_secs(3), self.post(&endpoint, &batch)).await;
+        if sent == Ok(true) {
+            self.log(&batch);
         }
+    }
+
+    fn change(&mut self, enabled: Option<bool>, noted: bool) -> std::io::Result<()> {
         let (kept, was_noted, pending_off) = match &self.local {
             Local::Kept { enabled, noted, pending_off } => (*enabled, *noted, pending_off.clone()),
             Local::Unreadable => (None, false, None),
@@ -972,7 +1017,25 @@ impl Sender {
         written
     }
 
-    /// Send what waits, in batches; on a failure, keep it and try again later, backing off.
+    /// Send one batch: whether the server took it.
+    async fn post(&self, endpoint: &str, batch: &[Outgoing]) -> bool {
+        self.client
+            .post(endpoint)
+            .header("user-agent", format!("Kuvo/{}", self.config.version))
+            .json(&json!({"events": batch}))
+            .send()
+            .await
+            .is_ok_and(|answer| matches!(answer.status().as_u16(), 200 | 202))
+    }
+
+    fn log(&self, sent: &[Outgoing]) {
+        if let Err(error) = self.store.log(sent, now_ms()) {
+            eprintln!("analytics: writing the sent log: {error}");
+        }
+    }
+
+    /// Send what waits, in batches; on a failure, keep it and try again later, backing off. Once
+    /// sharing is turned off it stops where it is: that comes next, and clears what's left.
     async fn send(&mut self) {
         let Ok(endpoint) = self.config.endpoint.clone() else {
             return;
@@ -995,15 +1058,19 @@ impl Sender {
                 count += 1;
             }
             let batch: Vec<Outgoing> = source[..count].to_vec();
-            let body = json!({"events": batch});
-            let sent = self
-                .client
-                .post(&endpoint)
-                .header("user-agent", format!("Kuvo/{}", self.config.version))
-                .json(&body)
-                .send()
-                .await
-                .is_ok_and(|answer| matches!(answer.status().as_u16(), 200 | 202));
+            let (mut offs, taken) = (self.offs.clone(), self.offs_taken);
+            if *offs.borrow() != taken {
+                return;
+            }
+            let sent = tokio::select! {
+                biased;
+                true = async { offs.wait_for(|offs| *offs != taken).await.is_ok() } => {
+                    // It was on its way, so the server may have it: the log says so.
+                    self.log(&batch);
+                    return;
+                }
+                sent = self.post(&endpoint, &batch) => sent,
+            };
             if !sent {
                 self.due = Some(Instant::now() + self.retry);
                 self.retry = (self.retry * 2).min(LAST_RETRY);
@@ -1018,9 +1085,7 @@ impl Sender {
             } else {
                 self.pending.drain(..count);
             }
-            if let Err(error) = self.store.log(&batch, now_ms()) {
-                eprintln!("analytics: writing the sent log: {error}");
-            }
+            self.log(&batch);
         }
         self.due = None;
     }

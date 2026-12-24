@@ -173,7 +173,9 @@ Neither includes IDs, addresses or other details.
   limit, a routine run, an agent task) so their follow-up or finish survives a restart; turning
   sharing off deletes them and clears their in-memory state, along with the waiting queue, the
   day's state (`daily.json`), the run and crash marks (`running`, `crashed`), `update-seen` and
-  the main computer's `versions.json`.
+  the main computer's `versions.json`. An "off" holds and clears first; then the computer it was
+  made on sends `analytics_preference_changed`, alone and once. A send under way when an "off"
+  comes, made here or by the setup, stops there: no later batch goes.
 - **At start:** the sender sends, writes and clears nothing until the setup's switch reaches it
   (the box gives it before the rest of start-up records) or the switch is changed here: this
   computer's own switch may be out of date, on or off. Events meanwhile wait in memory (at most
