@@ -431,8 +431,8 @@ impl Views {
 
     /// None where it can't be said: then it counts as changed.
     async fn standing(&self) -> Option<Standing> {
-        let (store, retry) = (self.store.clone(), self.github.retry());
-        tokio::task::spawn_blocking(move || Standing::read(&store, retry).ok().flatten()).await.ok().flatten()
+        let here = self.clone();
+        tokio::task::spawn_blocking(move || Standing::read(&here).ok().flatten()).await.ok().flatten()
     }
 
     async fn changed_since(&self, before: Option<&Standing>) -> bool {
@@ -479,9 +479,9 @@ impl Views {
     }
 }
 
-/// What a list is made from in the queue's own folder, to tell whether it changed since without
-/// making the list: one change can be told of more than once (as it's written, by its files, by
-/// what read it), and a receipt or a journal is written there too, and shows in none.
+/// What a list is made from on this computer, to tell whether it changed since without making the
+/// list: one change can be told of more than once (as it's written, by its files, by what read
+/// it), and what's told of may show in no list (a receipt, a journal, a turn that ended).
 struct Standing {
     items: [Weak<Vec<Arc<Item>>>; 2],
     /// The setup and the main the copy is of.
@@ -490,6 +490,10 @@ struct Standing {
     beside: [u8; 32],
     /// When GitHub is asked again after a read that failed.
     retry: i64,
+    /// What it shows of the bots and conversations here.
+    bots: Vec<Value>,
+    conversations: [u8; 32],
+    setup: Option<kuvo_setup::QueueSetup>,
 }
 
 /// The files beside the items that a list shows something of, and the folders of such files.
@@ -497,8 +501,9 @@ const BESIDE: [&str; 5] = ["moved.json", "taken.json", "labels.json", "seen.json
 const BESIDE_FOLDERS: [&str; 3] = ["peers", "copy-merges", "to-main"];
 
 impl Standing {
-    fn read(store: &Store, retry: i64) -> Result<Option<Self>, Error> {
+    fn read(views: &Views) -> Result<Option<Self>, Error> {
         use sha2::{Digest, Sha256};
+        let store = &views.store;
         let Some(items) = store.kept_lists()? else { return Ok(None) };
         let mut files: Vec<_> = BESIDE.iter().map(|name| store.root.join(name)).collect();
         for name in BESIDE_FOLDERS {
@@ -518,12 +523,22 @@ impl Standing {
             }
         }
         let copied = super::copies::files::checked_mark(store)?.map(|mark| (mark.setup, mark.main));
-        Ok(Some(Self { items, copied, beside: beside.finalize().into(), retry }))
+        let assignees = super::assignees::Assignees::read(store);
+        let mut bots = assignees.rows();
+        bots.extend(assignees.bots().map(|(id, _, session)| json!([id, session])));
+        Ok(Some(Self {
+            items, copied, bots,
+            beside: beside.finalize().into(),
+            retry: views.github.retry(),
+            conversations: view::conversations_shown(&Sessions::read(&views.sessions)),
+            setup: views.setup.queue_setup(),
+        }))
     }
 
     fn same(&self, other: &Self) -> bool {
         self.items.iter().zip(&other.items).all(|(mine, theirs)| Weak::ptr_eq(mine, theirs))
             && self.copied == other.copied && self.beside == other.beside && self.retry == other.retry
+            && self.bots == other.bots && self.conversations == other.conversations && self.setup == other.setup
     }
 }
 
@@ -589,9 +604,15 @@ fn follow(registry: &mut Registry, views: Views) {
                             () = call.cancel.cancelled() => return,
                             () = beside_change(&mut files) => reader.changed_since(standing.as_ref()).await,
                             _ = writes.changed() => reader.changed_since(standing.as_ref()).await,
-                            _ = bots_files.changed() => true,
-                            changed = catalog.changed_beyond_moments() => if !changed { return } else { true },
-                            changed = setup.changed() => if !changed { return } else { true },
+                            _ = bots_files.changed() => reader.changed_since(standing.as_ref()).await,
+                            changed = catalog.changed_beyond_moments() => {
+                                if !changed { return; }
+                                reader.changed_since(standing.as_ref()).await
+                            }
+                            changed = setup.changed() => {
+                                if !changed { return; }
+                                reader.changed_since(standing.as_ref()).await
+                            }
                             changed = readings.changed() => {
                                 if changed.is_err() { return; }
                                 reader.changed_since(standing.as_ref()).await

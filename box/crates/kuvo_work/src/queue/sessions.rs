@@ -17,6 +17,10 @@ impl Sessions {
         self.0.row(id)
     }
 
+    pub fn rows(&self) -> impl Iterator<Item = (&str, ListedRow<'_>)> {
+        self.0.rows()
+    }
+
     pub fn title(&self, id: &str) -> &str {
         self.known_title(id).unwrap_or("New Session")
     }

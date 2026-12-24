@@ -24,7 +24,7 @@ pub(super) mod worded;
 mod history;
 mod nesting;
 mod owners;
-pub(super) use owners::changed as owners_changed;
+pub(super) use owners::{changed as owners_changed, shown as conversations_shown};
 mod related;
 mod rows;
 use rows::Row;

@@ -179,3 +179,34 @@ async fn a_waiting_note_and_a_github_answer_each_build_an_open_list_once() {
     crate::queue::store::wrote_state(&store.root);
     assert_eq!(list.settled(&store).await, noted, "lists built for nothing while a note waits");
 }
+
+/// Word of a bot, a conversation or the setup builds an open list only where the list shows what
+/// changed: they're told of often (a watch says so once as it starts, whenever that is), and a
+/// list can be hundreds of items.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn word_of_a_bot_builds_an_open_list_only_for_what_it_shows() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::new(folder.path());
+    kuvo_store::files::write_atomic(&store.root.join("model.json"), br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#).unwrap();
+    let mut rows: Vec<Value> = (0..ITEMS).map(item).collect();
+    rows[0]["assignee"] = json!({"kind": "bot", "id": "bot_a"});
+    copies::save_local_owner(&store, "usr_you", &[], &rows).unwrap();
+    let bot = folder.path().join("bots/bot_a");
+    std::fs::create_dir_all(&bot).unwrap();
+    std::fs::write(bot.join("session"), "ses_a").unwrap();
+    let named = |name: &str, job: &str| kuvo_store::files::write_atomic(&bot.join("bot.json"),
+        json!({"kuvo": 1, "id": "bot_a", "name": name, "job": job, "created": "2026-01-01"}).to_string().as_bytes()).unwrap();
+    named("Ada", "Reviews");
+    let (_queue, routes, _kept) = served(folder.path()).await;
+    let routes = routes.build(LineTiming::default());
+    let mut list = List::open(&routes).await;
+    let opened = list.settled(&store).await;
+    assert_eq!(opened.0, 1, "lists built to open one");
+
+    named("Ada", "Reviews releases");
+    assert_eq!(list.settled(&store).await, opened, "lists built for a bot's job, which none shows");
+
+    named("Grace", "Reviews releases");
+    while !list.next().await["items"].as_array().unwrap().iter().any(|row| row["assignee"]["name"] == "Grace") {}
+    assert_eq!(list.settled(&store).await.0 - opened.0, 1, "lists built for a bot's new name");
+}
