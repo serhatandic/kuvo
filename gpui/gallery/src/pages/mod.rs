@@ -16,7 +16,7 @@ mod tables;
 mod text_field;
 mod theme;
 
-use gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement as _, Window};
+use gpui::{AnyElement, Context, Window};
 
 use crate::{Block, Gallery};
 
@@ -27,13 +27,12 @@ pub struct Demos {
     pub chats: chat_list::Chats,
     pub menus: menus::Menus,
     pub settings: small::Settings,
-    pub drafts: Entity<crate::drafts::Picker>,
     pub selections: selection::Demos,
 }
 
 impl Demos {
     pub fn new(_window: &mut Window, cx: &mut Context<Gallery>) -> Self {
-        Self { fields: text_field::Fields::new(cx), inputs: inputs::Fields::new(cx), chats: chat_list::Chats::new(cx), menus: menus::Menus::new(cx), settings: Default::default(), drafts: cx.new(|_| crate::drafts::Picker::new()), selections: selection::Demos::new(cx) }
+        Self { fields: text_field::Fields::new(cx), inputs: inputs::Fields::new(cx), chats: chat_list::Chats::new(cx), menus: menus::Menus::new(cx), settings: Default::default(), selections: selection::Demos::new(cx) }
     }
 }
 
@@ -58,7 +57,6 @@ pub(crate) fn shot_height(block: Block) -> f32 {
         Block::Tables => 1450.,
         Block::SmallPieces => 3060.,
         Block::States => 6100.,
-        Block::SidebarDrafts => 1000.,
     }
 }
 
@@ -84,7 +82,6 @@ pub(crate) fn render(
         Block::Tables => tables::page(window, cx),
         Block::SmallPieces => small::page(&demos.settings, window, cx),
         Block::States => states::page(window, cx),
-        Block::SidebarDrafts => demos.drafts.clone().into_any_element(),
     }
 }
 

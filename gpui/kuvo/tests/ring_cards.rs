@@ -6,7 +6,7 @@
 //! stand-in, answering as the box does; the pointer and clicks go through the window.
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
-use kuvo::rail::PinStands;
+use kuvo::rings::PinStands;
 use kuvo::stand_in::areas::UsageSample;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
@@ -47,7 +47,7 @@ fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
 fn rest_on(cx: &mut VisualTestContext, ring: &str) {
     let at = bounds(cx, ring).unwrap_or_else(|| panic!("{ring} isn't on screen")).center();
     cx.simulate_mouse_move(at, None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
+    cx.executor().advance_clock(kuvo::rings::CARD_DELAY);
     cx.run_until_parked();
     settle(cx);
     assert!(shown(cx, "ring-card"), "{ring}'s card opens");
@@ -157,7 +157,7 @@ fn the_card_keeps_its_height_and_place_through_every_switch(cx: &mut TestAppCont
             // Its first frame, where it's placed: it never moves up or down after.
             let at = bounds(cx, ring).unwrap().center();
             cx.simulate_mouse_move(at, None, Modifiers::default());
-            cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
+            cx.executor().advance_clock(kuvo::rings::CARD_DELAY);
             cx.run_until_parked();
             let first = bounds(cx, "ring-card").unwrap_or_else(|| panic!("{ring}'s card at {height}"));
             rest_on(cx, ring);
@@ -299,7 +299,7 @@ fn a_card_shown_again_starts_at_the_rings_plan(cx: &mut TestAppContext) {
     click(cx, "ledger-claude-$20");
     assert!(shown(cx, "ledger-claude-$20-selected"));
     cx.simulate_mouse_move(gpui::point(px(900.), px(100.)), None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+    cx.executor().advance_clock(kuvo::rings::CARD_GRACE * 3);
     cx.run_until_parked();
     assert!(!shown(cx, "ring-card"), "closed");
     rest_on(cx, "ring-0");
@@ -373,7 +373,7 @@ fn use_a_reset_asks_in_place_in_the_card_then_uses_it_and_the_card_says_so(cx: &
     // The pointer goes to the button and rests there: the card stays.
     let button = bounds(cx, "ring-card-confirm-use").expect("its button").center();
     cx.simulate_mouse_move(button, None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+    cx.executor().advance_clock(kuvo::rings::CARD_GRACE * 3);
     cx.run_until_parked();
     assert!(shown(cx, "ring-card-confirm"), "the card stays open while the pointer is on its question");
 
@@ -401,7 +401,7 @@ fn using_the_last_reset_never_shrinks_the_card_under_the_pointer(cx: &mut TestAp
         click(cx, "ring-card-confirm-use");
     }
     assert!(!shown(cx, "ring-card-resets"), "none left, none offered");
-    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+    cx.executor().advance_clock(kuvo::rings::CARD_GRACE * 3);
     cx.run_until_parked();
     let now = bounds(cx, "ring-card").expect("still open under the pointer");
     assert_eq!((now.top(), now.bottom()), (card.top(), card.bottom()), "the same height and place");
@@ -467,7 +467,7 @@ fn old_readings_are_drawn_muted_and_current_ones_in_their_colour(cx: &mut TestAp
     assert!(shown(cx, "card-antigravity-line-gemini-5h-percent-muted") && !shown(cx, "card-antigravity-line-gemini-5h-percent-calm"), "its % muted too");
     assert!(shown(cx, "ring-card-updated-Updated 3h ago, when it last ran"), "when they're from, at its foot");
     cx.simulate_mouse_move(gpui::point(px(900.), px(800.)), None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+    cx.executor().advance_clock(kuvo::rings::CARD_GRACE * 3);
     cx.run_until_parked();
 
     rest_on(cx, "ring-1");
@@ -548,13 +548,13 @@ fn coming_forward_asks_the_box_for_a_read(cx: &mut TestAppContext) {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
     };
-    cx.executor().advance_clock(kuvo::rail::ATTEND_EVERY);
+    cx.executor().advance_clock(kuvo::rings::ATTEND_EVERY);
     let before = stand_in.usage_attentions();
     come_forward(cx);
     assert_eq!(stand_in.usage_attentions(), before + 1, "asked as it came forward");
     come_forward(cx);
     assert_eq!(stand_in.usage_attentions(), before + 1, "not again so soon");
-    cx.executor().advance_clock(kuvo::rail::ATTEND_EVERY);
+    cx.executor().advance_clock(kuvo::rings::ATTEND_EVERY);
     come_forward(cx);
     assert_eq!(stand_in.usage_attentions(), before + 2, "and again once the box would read again");
     assert_eq!(stand_in.usage_refreshes(), 0, "never a ↻");
@@ -565,7 +565,7 @@ fn coming_forward_asks_the_box_for_a_read(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_older_box_without_attention_is_left_alone(cx: &mut TestAppContext) {
     let (stand_in, _workspace, cx) = open(cx, UsageSample::CardsOneOld);
-    cx.executor().advance_clock(kuvo::rail::ATTEND_EVERY);
+    cx.executor().advance_clock(kuvo::rings::ATTEND_EVERY);
     let before = stand_in.usage_attentions();
     cx.deactivate_window();
     cx.update(|window, _| window.activate_window());
@@ -801,7 +801,7 @@ fn a_pin_waiting_for_the_main_computer_turns_until_its_taken(cx: &mut TestAppCon
     stand_in.hold_ring_pins();
     press_pin(cx, "ledger-claude-$20");
     assert!(shown(cx, "ledger-claude-$20-pin-pending"));
-    cx.executor().advance_clock(kuvo::rail::PIN_WAIT);
+    cx.executor().advance_clock(kuvo::rings::PIN_WAIT);
     cx.run_until_parked();
     assert!(shown(cx, "ledger-claude-$20-pin-pending") && !shown(cx, "ledger-claude-Max-pin-unpinned"));
 }
@@ -831,7 +831,7 @@ fn pin_stands(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Opti
 /// The pointer leaves the ring and its card, which closes.
 fn leave_card(cx: &mut VisualTestContext) {
     cx.simulate_mouse_move(gpui::point(px(900.), px(100.)), None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+    cx.executor().advance_clock(kuvo::rings::CARD_GRACE * 3);
     cx.run_until_parked();
     assert!(!shown(cx, "ring-card"), "closed");
 }
@@ -852,7 +852,7 @@ fn a_waiting_pin_is_followed_past_its_turning_and_its_card_until_its_taken(cx: &
     press_pin(cx, "ledger-claude-$20");
     assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Waiting));
 
-    cx.executor().advance_clock(kuvo::rail::PIN_WAIT);
+    cx.executor().advance_clock(kuvo::rings::PIN_WAIT);
     cx.run_until_parked();
     assert!(shown(cx, "ledger-claude-$20-pin-pending") && shown(cx, "pin-notice-Waiting for main computer"));
     assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Waiting), "still not known");
@@ -879,7 +879,7 @@ fn a_waiting_pin_refused_later_is_known_as_its_card_opens_again(cx: &mut TestApp
     stand_in.hold_ring_pins();
     rest_on(cx, "ring-0");
     press_pin(cx, "ledger-claude-$20");
-    cx.executor().advance_clock(kuvo::rail::PIN_WAIT);
+    cx.executor().advance_clock(kuvo::rings::PIN_WAIT);
     cx.run_until_parked();
     leave_card(cx);
 
@@ -909,7 +909,7 @@ fn a_pin_whose_answer_was_lost_isnt_known_until_the_limits_show_it(cx: &mut Test
         }
         assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Unknown), "{lost}");
         assert!(shown(cx, "pin-notice-Couldn't confirm the change"));
-        cx.executor().advance_clock(kuvo::rail::PIN_WAIT);
+        cx.executor().advance_clock(kuvo::rings::PIN_WAIT);
         cx.run_until_parked();
         assert_eq!(pin_stands(&workspace, cx), Some(PinStands::Unknown), "{lost}: time doesn't tell");
 
@@ -971,7 +971,7 @@ fn a_reset_is_the_boxs_words_until_they_change(cx: &mut TestAppContext) {
 mod live {
     use super::*;
     use gpui::{AppContext as _, Context, IntoElement, ParentElement, Render, Styled, Window, div};
-    use kuvo::rail::Rings;
+    use kuvo::rings::Rings;
     use std::time::{Duration, Instant};
 
     struct Host {
@@ -1304,7 +1304,7 @@ fn clicking_a_pinned_ring_again_unpins_and_closes_its_card(cx: &mut TestAppConte
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     let away = |cx: &mut VisualTestContext| {
         cx.simulate_mouse_move(gpui::point(px(900.), px(800.)), None, Modifiers::default());
-        cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+        cx.executor().advance_clock(kuvo::rings::CARD_GRACE * 3);
         cx.run_until_parked();
     };
     rest_on(cx, "ring-1");
@@ -1337,12 +1337,12 @@ fn a_drag_on_a_hovered_cards_slider_pins_the_card(cx: &mut TestAppContext) {
     cx.simulate_mouse_down(bar.center(), gpui::MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
     cx.simulate_mouse_move(away, gpui::MouseButton::Left, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+    cx.executor().advance_clock(kuvo::rings::CARD_GRACE * 3);
     cx.run_until_parked();
     assert!(shown(cx, "card-codex-line-primary-pause"), "open while the drag goes on off the card");
     cx.simulate_mouse_up(away, gpui::MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(away, None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+    cx.executor().advance_clock(kuvo::rings::CARD_GRACE * 3);
     cx.run_until_parked();
     assert!(shown(cx, "card-codex-line-primary"), "and pinned once it ends, with the pointer gone");
     rest_on(cx, "ring-1");

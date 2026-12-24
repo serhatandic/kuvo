@@ -352,7 +352,7 @@ impl Workspace {
         self.landing.update(cx, |composer, cx| composer.read_models(cx));
         let landing = self.landing.clone();
         self.show_composer(Some(&landing), cx);
-        // (What was signed in to on the way: the rail's accounts are read again.)
+        // (What was signed in to on the way: the rings' accounts are read again.)
         if self.live {
             self.rings.update(cx, |rings, cx| rings.read_again(cx));
         }

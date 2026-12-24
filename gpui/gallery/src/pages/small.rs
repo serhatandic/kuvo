@@ -485,7 +485,7 @@ fn tabs(cx: &App) -> impl IntoElement {
             .child(div().w(px(160.)).child(
                 kuvo_ui::tabs::tab_preview("g-new-tab", cx)
                     .flex().items_center().justify_center()
-                    .child(kuvo_ui::Icon::new(IconName::Plus).size(IconSize::Rail).color(c.icon_on)),
+                    .child(kuvo_ui::Icon::new(IconName::Plus).size(IconSize::XLarge).color(c.icon_on)),
             ))
             .into_any_element(),
         line()

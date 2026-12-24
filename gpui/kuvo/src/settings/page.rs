@@ -1169,8 +1169,8 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
         .children(meters.iter().enumerate().map(|(ix, meter)| {
             let selector = format!("{key}-window-{ix}");
             // Its colour is the box's level, as the rail's rings.
-            let color = crate::rail::level_color(meter.level, cx);
-            let words = crate::rail::level_words_color(meter.level, cx);
+            let color = crate::rings::level_color(meter.level, cx);
+            let words = crate::rings::level_words_color(meter.level, cx);
             let calm = matches!(meter.level, Level::Calm | Level::Unknown);
             // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
             // (The box's words; an older box's time, by the same countdown rule.)

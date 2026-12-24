@@ -42,8 +42,6 @@ pub enum Block {
     SmallPieces,
     /// Loading, couldn't load, and nothing there.
     States,
-    /// Drafts of the two-level sidebar, for the user to pick from.
-    SidebarDrafts,
 }
 
 impl Block {
@@ -63,7 +61,6 @@ impl Block {
         Block::Tables,
         Block::SmallPieces,
         Block::States,
-        Block::SidebarDrafts,
     ];
 
     pub fn title(self) -> &'static str {
@@ -83,7 +80,6 @@ impl Block {
             Block::Tables => "Tables",
             Block::SmallPieces => "Small pieces",
             Block::States => "Data states",
-            Block::SidebarDrafts => "Sidebar drafts",
         }
     }
 
@@ -105,7 +101,6 @@ impl Block {
             Block::Tables => "tables",
             Block::SmallPieces => "small-pieces",
             Block::States => "states",
-            Block::SidebarDrafts => "sidebar",
         }
     }
 
@@ -126,18 +121,12 @@ impl Block {
             Block::Tables => IconName::List,
             Block::SmallPieces => IconName::Sliders,
             Block::States => IconName::Refresh,
-            Block::SidebarDrafts => IconName::Sidebar,
         }
     }
 
     /// Whether the block is built yet; later blocks show in the sidebar, dimmed.
     pub fn is_built(self) -> bool {
         pages::is_built(self)
-    }
-
-    /// Whether the shots draw the block as one page (the drafts draw each option and scene).
-    pub fn is_page_shot(self) -> bool {
-        self != Block::SidebarDrafts
     }
 
     /// The height of the block's page in its shot.

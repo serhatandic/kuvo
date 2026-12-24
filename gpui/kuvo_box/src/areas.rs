@@ -1,4 +1,4 @@
-//! What the rail's areas list, as a box says it (PROTOCOL.md): its bots with what each is doing now
+//! What the app's areas list, as a box says it (PROTOCOL.md): its bots with what each is doing now
 //! (`kuvo/bots`) and group chats (`kuvo/groups`), the Work Queue's counts
 //! (`kuvo/work-queue` with `counts=1`), your computers (`kuvo/computers`), the plan limits of every
 //! account across them with each one's rings and levels (`kuvo/agents/api/kuvo/limits`'s `rows`),
@@ -1215,8 +1215,8 @@ pub struct UsageSnapshot {
     #[serde(deserialize_with = "readable")]
     pub rows: Vec<Account>,
     /// The rings in display order.
-    #[serde(deserialize_with = "readable")]
-    pub rail: Vec<RailItem>,
+    #[serde(rename = "rail", deserialize_with = "readable")]
+    pub rings: Vec<RingItem>,
     pub usage_updated_at: Option<f64>,
     pub refresh_completed_at: Option<f64>,
     #[serde(default)]
@@ -1536,7 +1536,7 @@ pub struct RingPin {
 /// stops its account, in its tone, until `freshUntil` (Unix ms). No `left`: unknown, no figure.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RailMeter {
+pub struct RingMeter {
     #[serde(default)]
     pub window: Option<String>,
     #[serde(default)]
@@ -1547,7 +1547,7 @@ pub struct RailMeter {
     pub fresh_until: Option<f64>,
 }
 
-impl RailMeter {
+impl RingMeter {
     /// What's left as of `now`, where it's known and still current.
     pub fn left_at(&self, now: f64) -> Option<f32> {
         self.left.filter(|_| self.tone != CardTone::Unknown && self.fresh_until.is_none_or(|until| now < until))
@@ -1571,9 +1571,9 @@ pub struct StripMark {
     pub line: Option<String>,
 }
 
-/// One ring on the rail, as the box lays them out: an account's, or an agent's many accounts'.
+/// One ring at the column's foot, as the box lays them out: an account's, or an agent's many accounts'.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct RailItem {
+pub struct RingItem {
     #[serde(default)]
     pub key: String,
     pub rows: Vec<String>,
@@ -1601,7 +1601,7 @@ pub struct RailItem {
     pub updated: Vec<CardWord>,
     /// Its ring's arc (`meter`); none from a box before it, which draws the account's `rings`.
     #[serde(default, deserialize_with = "lenient")]
-    pub meter: Option<RailMeter>,
+    pub meter: Option<RingMeter>,
     /// The account pinned to this ring (its row), where one is.
     #[serde(default)]
     pub pinned: Option<String>,

@@ -114,7 +114,7 @@ fn status(scene: Scene, cx: &App) -> AnyElement {
 
 fn transfer(scene: Scene, cx: &App) -> Div {
     let theme = cx.theme();
-    let edge = IconSize::Rail.pixels();
+    let edge = IconSize::XLarge.pixels();
     let line = || Divider::horizontal().strong().w(space::S6);
     div()
         .flex()
@@ -124,7 +124,7 @@ fn transfer(scene: Scene, cx: &App) -> Div {
         .child(
             AvatarFrame::new(space::S10)
                 .edge()
-                .child(Icon::new(IconName::Globe).size(IconSize::Rail).color(theme.colors.text)),
+                .child(Icon::new(IconName::Globe).size(IconSize::XLarge).color(theme.colors.text)),
         )
         .child(line())
         .child(status(scene, cx))

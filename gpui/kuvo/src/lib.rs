@@ -68,7 +68,7 @@ pub mod remove_kuvo;
 pub mod reopen;
 pub mod restart;
 pub mod remove_project;
-pub mod rail;
+pub mod rings;
 pub mod session_card;
 pub mod session_menu;
 pub mod shortcuts_sheet;

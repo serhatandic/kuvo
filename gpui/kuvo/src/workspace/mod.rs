@@ -33,12 +33,12 @@ use crate::areas::{AreaView, Go, Picked, PickedAfterDelete, Reachability, Readin
 use crate::composer::{Composer, ComposerEvent, Target};
 use crate::first_run::{Finished, FirstRun};
 use crate::conversation::ConversationView;
-use crate::rail::{self, Rings};
+use crate::rings::{self, Rings};
 use crate::session_menu::{
     self, ActivePopover, ArchiveSession, ConfirmDeletePopover, DeleteSession, PopoverAnchor,
     RenamePopover, RenameSession, SessionMenu,
 };
-use crate::sidebar::{FocusSearch, Line};
+use crate::sidebar::Line;
 use crate::panel::{self, Kind, PanelEvent, Place, SidePanel};
 use crate::this_kuvo::{Stands, ThisKuvo, ThisKuvoEvent, Unchecked};
 use crate::{NewSession, OpenFolder, ShowChanges, ShowFiles, ToggleAppearance, TogglePanel, ToggleSidebar, areas, landing, sidebar, time, title_bar};
@@ -691,7 +691,7 @@ impl Workspace {
             area_subscriptions.push(cx.observe_in(bots, window, |this: &mut Workspace, _, window, cx| { this.bots_changed(window, cx); cx.notify(); }));
         }
         let rings = cx.new(|cx| Rings::new(client.clone(), live, cx));
-        area_subscriptions.push(cx.subscribe_in(&rings, window, |this: &mut Workspace, _, target: &rail::Accounts, window, cx| {
+        area_subscriptions.push(cx.subscribe_in(&rings, window, |this: &mut Workspace, _, target: &rings::Accounts, window, cx| {
             this.show_setting(crate::settings::ACCOUNTS, window, cx);
             if let Some(settings) = this.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned() {
                 settings.update(cx, |settings, cx| settings.reveal_account(&target.account, &target.computer, cx));

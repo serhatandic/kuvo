@@ -12,7 +12,7 @@ use kuvo_ui::{
 
 use super::*;
 use crate::areas::{InColumn, Marked};
-use crate::rail::Shape;
+use crate::rings::Shape;
 
 /// The rings' room in the foot's row: what its two buttons and the gaps leave them.
 const BESIDE_RINGS: Pixels = px(92.);

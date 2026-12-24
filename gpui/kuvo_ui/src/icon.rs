@@ -26,8 +26,8 @@ pub enum IconSize {
     Medium,
     /// 18 px: the title bar's icon buttons.
     Large,
-    /// 22 px: the left rail's areas and its bottom buttons.
-    Rail,
+    /// 22 px: a mark that stands alone (a checkout's, a new tab's).
+    XLarge,
     /// 20 px: cards and empty states.
     Card,
 }
@@ -45,7 +45,7 @@ impl IconSize {
             Self::Nav => px(14.),
             Self::Medium => px(16.),
             Self::Large => px(18.),
-            Self::Rail => px(22.),
+            Self::XLarge => px(22.),
             Self::Card => px(20.),
         }
     }
@@ -62,7 +62,7 @@ impl IconSize {
         self.stroke_px() * 16. / f32::from(self.pixels())
     }
 
-    const ALL: [IconSize; 7] = [Self::Indicator, Self::XSmall, Self::Nav, Self::Medium, Self::Large, Self::Rail, Self::Card];
+    const ALL: [IconSize; 7] = [Self::Indicator, Self::XSmall, Self::Nav, Self::Medium, Self::Large, Self::XLarge, Self::Card];
 }
 
 macro_rules! icons {
@@ -95,7 +95,7 @@ macro_rules! icons {
                     IconSize::Nav => match self { $(IconName::$variant => concat!("icons/14/", $file, ".svg"),)* },
                     IconSize::Medium => match self { $(IconName::$variant => concat!("icons/16/", $file, ".svg"),)* },
                     IconSize::Large => match self { $(IconName::$variant => concat!("icons/18/", $file, ".svg"),)* },
-                    IconSize::Rail => match self { $(IconName::$variant => concat!("icons/22/", $file, ".svg"),)* },
+                    IconSize::XLarge => match self { $(IconName::$variant => concat!("icons/22/", $file, ".svg"),)* },
                     IconSize::Card => match self { $(IconName::$variant => concat!("icons/20/", $file, ".svg"),)* },
                 }
             }

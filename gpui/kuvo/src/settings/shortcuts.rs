@@ -136,7 +136,6 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "search::Previous" => ("Search", "Previous result"),
         "search::Open" => ("Search", "Open the result"),
         "search::Close" => ("Search", "Close the search"),
-        "sidebar::FocusSearch" => ("Sidebar & sessions", "Search the sidebar"),
         "conversation::Find" => ("Sidebar & sessions", "Find in conversation"),
         "bots::FindNote" => ("Sidebar & sessions", "Find a bot’s note"),
         "session_menu::RenameSession" => ("Sidebar & sessions", "Rename session"),

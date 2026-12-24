@@ -498,7 +498,7 @@ fn the_rings_past_the_columns_room_open_above_more_and_each_opens_its_card(cx: &
     assert!(four.bottom() < more.top() && four.right() <= five.left() && bounds(cx, "ring-6").is_none());
     // Each opens its card, as one in the row does.
     cx.simulate_mouse_move(four.center(), None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
+    cx.executor().advance_clock(kuvo::rings::CARD_DELAY);
     cx.run_until_parked();
     settle_entry_motion(cx);
     let card = bounds(cx, "ring-card").expect("the fifth ring's card");
@@ -563,7 +563,7 @@ fn a_rings_card_opens_above_it_and_takes_its_own_clicks(cx: &mut TestAppContext)
     cx.simulate_mouse_move(ring.center(), None, Modifiers::default());
     cx.run_until_parked();
     assert!(bounds(cx, "ring-card").is_none(), "not before the pointer rests");
-    cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
+    cx.executor().advance_clock(kuvo::rings::CARD_DELAY);
     cx.run_until_parked();
     settle_entry_motion(cx);
     let card = bounds(cx, "ring-card").expect("its card");
@@ -584,7 +584,7 @@ fn a_rings_card_opens_above_it_and_takes_its_own_clicks(cx: &mut TestAppContext)
 
     // Off both: it closes.
     cx.simulate_mouse_move(gpui::point(px(900.), px(300.)), None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_GRACE);
+    cx.executor().advance_clock(kuvo::rings::CARD_GRACE);
     cx.run_until_parked();
     assert!(bounds(cx, "ring-card").is_none());
 }
@@ -595,7 +595,7 @@ fn an_open_card_follows_the_pointer_along_the_rings(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     let (first, second) = (bounds(cx, "ring-0").unwrap(), bounds(cx, "ring-1").unwrap());
     cx.simulate_mouse_move(first.center(), None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
+    cx.executor().advance_clock(kuvo::rings::CARD_DELAY);
     cx.run_until_parked();
     assert!(bounds(cx, "ring-card").is_some());
     // Into the gap, then onto the next ring: no wait, the card above it.
@@ -628,11 +628,11 @@ fn the_rings_keep_their_readings_while_the_agents_restart_and_say_why_while_down
     assert!(bounds(cx, "ring-0").is_some() && bounds(cx, "rings-agents-down").is_none());
     let ring = bounds(cx, "ring-0").unwrap().center();
     cx.simulate_mouse_move(ring, None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
+    cx.executor().advance_clock(kuvo::rings::CARD_DELAY);
     cx.run_until_parked();
     assert!(bounds(cx, "ring-card-updating").is_some(), "its card says why");
     cx.simulate_mouse_move(gpui::point(px(900.), px(300.)), None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_GRACE);
+    cx.executor().advance_clock(kuvo::rings::CARD_GRACE);
     cx.run_until_parked();
 
     // Down: the box's sentence where the rings were, with Try Again.
@@ -642,7 +642,7 @@ fn the_rings_keep_their_readings_while_the_agents_restart_and_say_why_while_down
     let down = bounds(cx, "rings-agents-down").expect("where the rings were");
     assert_eq!(rings.read_with(cx, |rings, _| rings.agents().map(|state| state.message.clone())).as_deref(), Some("The coding agents haven't started."));
     cx.simulate_mouse_move(down.center(), None, Modifiers::default());
-    cx.executor().advance_clock(kuvo::rail::CARD_DELAY);
+    cx.executor().advance_clock(kuvo::rings::CARD_DELAY);
     cx.run_until_parked();
     assert!(bounds(cx, "rings-agents-words").is_some());
     click(cx, "rings-try-again");
@@ -660,7 +660,7 @@ fn limits_events_show_claudes_first_reading_and_remove_its_ring_on_sign_out(cx: 
     // Initially, Claude is signed in but the box has no reading yet.
     stand_in.set_usage_sample(UsageSample::UnmeasuredClaude);
     let client = BoxClient::new(stand_in.clone());
-    let rings = cx.new(|cx| kuvo::rail::Rings::new(client, true, cx));
+    let rings = cx.new(|cx| kuvo::rings::Rings::new(client, true, cx));
     let wait_for = |cx: &mut TestAppContext, matches: &dyn Fn(&[kuvo_box::areas::Account]) -> bool| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
