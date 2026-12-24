@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On a computer with many worktrees, a renamed, pinned, archived or deleted session no longer takes a second or more to change in the lists now and then. A worktree you’re done with leaves the list sooner after you delete its last session.
 - Cursor is now called Grok Build, with Grok’s logo, everywhere in Kuvo. It’s the same agent: your sign-in, settings, bots and conversations go on as they were, and searching for “cursor” still finds it.
 - Kuvo no longer runs Grok’s separate command line, which Grok Build replaces. Your old Grok conversations stay to read: choose another model to go on with one. Bots and defaults set to Grok ask for another model too. Past Grok usage stays in your totals, and the `grok` program and its sign-in on your computer aren’t touched. Grok models through OpenCode work as before.
 - Bots keep a more useful memory: what they’d get wrong without it, not a log of what was said. When a bot’s memory has grown long, Kuvo asks the bot to tidy it along with its next message, and keeps a copy of it as it was first.
