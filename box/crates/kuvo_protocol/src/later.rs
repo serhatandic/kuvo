@@ -138,9 +138,25 @@ fn name<T>() -> &'static str {
 /// Notes an answer nothing could be read of: why, as far as it says nothing of what was answered.
 pub fn unreadable(method: &str, path: &str, why: &Error) {
     let of = route(method, path).map_or("an answer of no route", |route| route.path);
+    none_of(&format!("{method} {of}"), why);
+}
+
+/// Mail between computers, taken as its types read it: nothing it asks for is guessed at. None: this
+/// version can't read it, which is noted, and nothing of it happens. What a newer computer asks for
+/// that way isn't lost: it keeps it and sends it again until it's answered or no longer wanted, so
+/// it's read once this computer is updated. (Views aren't kept: they're asked for anew.)
+pub fn mail<T: DeserializeOwned>(of: &str, said: Value) -> Option<T> {
+    let kind = said["body"]["kind"].as_str().unwrap_or_default();
+    // (A word of what it said, so only where it's one.)
+    let known = !kind.is_empty() && kind.len() <= 32 && kind.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    let of = format!("{of} ({})", if known { kind } else { "of no kind" });
+    T::deserialize(said).inspect_err(|why| none_of(&of, why)).ok()
+}
+
+fn none_of(of: &str, why: &Error) {
     let why = why.to_string();
     let why = if why.starts_with(MISSING) { why.as_str() } else { "in a form it doesn't know" };
-    say_once(format!("{method} {of}: all of it, {why}"));
+    say_once(format!("{of}: all of it, {why}"));
 }
 
 static LOG: OnceLock<fn(&str)> = OnceLock::new();

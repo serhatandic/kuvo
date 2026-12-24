@@ -187,7 +187,7 @@ impl GroupChats {
                 }) else {
                     continue;
                 };
-                if let Ok(mail) = serde_json::from_value(value) {
+                if let Some(mail) = kuvo_protocol::later::mail("group chat mail", value) {
                     tokio::spawn(async move {
                         let _ = group_chats.receive(sender, mail).await;
                     });

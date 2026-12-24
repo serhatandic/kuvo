@@ -183,11 +183,13 @@ fn move_app(
     // A release past 0.8.0 starts only a Mac that never had Kuvo: an earlier Kuvo Code's sessions
     // move with 0.8.0, and nothing newer opens them first (kuvo_keeper::stone). The app offers
     // 0.8.0's disk image, which moves them and then updates itself.
-    if let Some(requires) = signed.requires()
+    // (A Mac past 0.8.0 that's behind a later stop is offered that one's.)
+    let behind = kuvo_keeper::stone::required_first(&home, &signed, &keys);
+    if signed.requires().is_some()
         && (before.verdict != Verdict::Fresh
-            || (kuvo_move::mac::unfinished_install(&home)?.is_none()
-                && kuvo_keeper::stone::admit(&home, &signed, &keys).is_err()))
+            || (kuvo_move::mac::unfinished_install(&home)?.is_none() && behind.is_some()))
     {
+        let requires = behind.as_ref().map_or(kuvo_keeper::stone::STONE, |behind| &behind.requires);
         println!(
             "{}",
             json!({"result":"refused", "verdict":before.verdict, "status":before.status,
