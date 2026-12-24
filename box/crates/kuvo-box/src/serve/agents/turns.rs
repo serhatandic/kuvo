@@ -134,17 +134,13 @@ pub(crate) fn register(
         let runs = inbox.clone();
         async move {
             let id = session_id(call.param("id"))?;
-            let inputs = runs
-                .inbox(&id)
+            let data = runs
+                .listed(&id)
                 .await
                 .map_err(super::refuse)?
                 .ok_or_else(|| {
                     Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")
                 })?;
-            let data = inputs
-                .iter()
-                .map(|input| input.listed(&id))
-                .collect::<Vec<_>>();
             Ok(RouteReply::json::<200>(serde_json::json!({"data":data})))
         }
     });

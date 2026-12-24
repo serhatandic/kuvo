@@ -1076,7 +1076,7 @@ impl Letters {
                 let message = if error.reply().status.as_u16() == 409 {
                     MOVED
                 } else {
-                    "It didn't reach it: the engine isn't answering."
+                    "It couldn't be given to that conversation yet."
                 };
                 Ok(Some(refused(id, message, true, None)))
             }

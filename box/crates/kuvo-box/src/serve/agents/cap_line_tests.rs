@@ -1,6 +1,7 @@
 //! A usage cap turned on while a turn runs, with messages already in the agent's own line: the real
 //! runs, conversation store, engine queue and limit watcher. Only the agent and the plan's reading
-//! are scripted, and every turn ends when the test says so.
+//! are scripted, and every turn ends when the test says so. The same parts take letters from other
+//! computers, for an agent that says nothing yet.
 
 use super::sessions::Inventory;
 use futures_util::future::BoxFuture;
@@ -24,7 +25,7 @@ use kuvo_agents::{
 };
 use kuvo_engine::{
     AgentCall, AgentCatalog, AgentEvents, AgentModelSource, AgentSessionRead, AgentSessionSource,
-    CapInForce, CatalogRead, Engine, LineGate, PlanCap, PlanLimitContext, PlanMeter, PlanReading,
+    CapInForce, CatalogRead, Engine, LetterPrompt, LetterText, LetterTiming, LineGate, PlanCap, PlanLimitContext, PlanMeter, PlanReading,
 };
 use kuvo_server::{Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, Registry, Transport};
 use kuvo_store::{files, home::Home};
@@ -373,6 +374,16 @@ impl Case {
     /// `leads`: `LEAD` started the conversation from another computer, on the same account, and the
     /// cap is its own.
     async fn with(leads: bool) -> Self {
+        let mut case = Self::on(AgentKind::Codex, "codex-cli", leads).await;
+        case.send(SESSION, "msg_test00000001", "first", Delivery::Steer).await;
+        case.first = Some(case.starts("first").await);
+        case.send(SESSION, SECOND, "second", Delivery::Queue).await;
+        case.send(SESSION, THIRD, "third", Delivery::Queue).await;
+        case
+    }
+
+    /// Nothing sent yet, its conversations on `provider`'s agent.
+    async fn on(kind: AgentKind, provider: &str, leads: bool) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let home = scratch.path();
         let store = SessionStore::new(home.join("agents/sessions"));
@@ -387,7 +398,7 @@ impl Case {
                 &serde_json::to_vec(&json!({
                     "id": id, "title": "Capped", "projectID": "stand", "agent": "build",
                     "location": {"directory": home},
-                    "model": {"providerID": "codex-cli", "id": "one"},
+                    "model": {"providerID": provider, "id": "one"},
                     "time": {"created": 1, "updated": 1},
                     "metadata": {"kuvo": started},
                 }))
@@ -398,7 +409,7 @@ impl Case {
         let (starts, started) = mpsc::unbounded_channel();
         let (agents, failures) = ResidentAgents::start(
             Runtime::for_home(&Home::new(home.to_owned()).unwrap()),
-            HashMap::from([(AgentKind::Codex, Arc::new(Scripted(starts)) as Arc<dyn Factory>)]),
+            HashMap::from([(kind, Arc::new(Scripted(starts)) as Arc<dyn Factory>)]),
         )
         .await
         .unwrap();
@@ -425,19 +436,14 @@ impl Case {
         // (The list also starts the watcher that lets a capped queue go on.)
         let mut routes = Registry::new();
         let list = engine.register(&mut routes);
-        let mut case = Self {
+        Self {
             runs, store, plan, engine, started, late,
             routes: routes.build(LineTiming::default()),
             first: None,
             came: reads,
             _list: list,
             home: scratch,
-        };
-        case.send(SESSION, "msg_test00000001", "first", Delivery::Steer).await;
-        case.first = Some(case.starts("first").await);
-        case.send(SESSION, SECOND, "second", Delivery::Queue).await;
-        case.send(SESSION, THIRD, "third", Delivery::Queue).await;
-        case
+        }
     }
 
     async fn send(&self, session: &str, id: &str, text: &str, delivery: Delivery) {
@@ -470,18 +476,24 @@ impl Case {
     }
 
     async fn post(&self, what: &str, body: Value) {
+        self.ask(Method::POST, what, body).await;
+    }
+
+    async fn ask(&self, method: Method, what: &str, body: Value) -> String {
         let path = format!("kuvo/sessions/{SESSION}/{what}");
         let request = DispatchRequest {
-            method: Method::POST,
+            method: method.clone(),
             path: path.clone(),
             headers: HeaderMap::new(),
-            body: body.to_string().into(),
+            body: if body.is_null() { Default::default() } else { body.to_string().into() },
             caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
         };
         let answer = soon(what, self.routes.dispatch(request, CancellationToken::new())).await;
         let status = answer.status;
-        let bytes = answer.checked_body("POST", &path).await;
-        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+        let bytes = answer.checked_body(method.as_str(), &path).await;
+        let said = String::from_utf8_lossy(&bytes).into_owned();
+        assert_eq!(status, StatusCode::OK, "{said}");
+        said
     }
 
     /// What the conversation's open Activity card says: how much is used, and the cap in force.
@@ -681,4 +693,51 @@ async fn a_message_steered_out_of_a_held_queue_goes_with_a_cap_set_too() {
         case.press("resume").await;
         case.starts("second").await.send(()).unwrap();
     }
+}
+
+// Letters sent right after each other to a sleeping conversation, whose agent takes a while to say
+// anything, whichever it is. The next one waits for the turn before and begins its own: none is
+// refused or said to be unconfirmed meanwhile, and each reaches the agent once, in order.
+#[tokio::test]
+async fn letters_are_taken_while_the_agent_they_start_says_nothing_yet() {
+    let providers = [
+        (AgentKind::Claude, "claude-code"), (AgentKind::Codex, "codex-cli"), (AgentKind::Cursor, "cursor"),
+        (AgentKind::Antigravity, "antigravity"), (AgentKind::OpenCode, "opencode-go"),
+    ];
+    let runs = providers.into_iter().flat_map(|agent| {
+        [LetterTiming::Now, LetterTiming::Step, LetterTiming::Turn].map(|timing| (agent, timing))
+    });
+    futures_util::future::join_all(runs.map(|((kind, provider), timing)| async move {
+        let mut case = Case::on(kind, provider, false).await;
+        let mut before: Option<oneshot::Sender<()>> = None;
+        for (id, text) in [("msg_test00000001", "first"), (SECOND, "second"), (THIRD, "third")] {
+            let taken = async {
+                case.engine.deliver_letter_checked(SESSION, LetterPrompt {
+                    id: id.into(),
+                    immediate: LetterText { text: text.into(), metadata: None },
+                    when_queued: None,
+                    from: "Lead".into(),
+                    words: text.into(),
+                    timing,
+                }).await
+            };
+            let ends = async {
+                if let Some(end) = before.take() {
+                    soon("the letter in line", async {
+                        while !case.runs.inbox(SESSION).await.unwrap().unwrap().iter().any(|input| input.id == id && (timing != LetterTiming::Now || input.send_now)) {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                    }).await;
+                    end.send(()).unwrap();
+                }
+            };
+            let (taken, ()) = tokio::join!(taken, ends);
+            let shown = case.ask(Method::GET, "queue?items=1", Value::Null).await;
+            assert!(!shown.contains("not confirmed"), "{provider}, {timing:?}: {shown}");
+            assert!(taken.is_ok(), "{provider}, {timing:?}: {text} was refused");
+            before = Some(case.starts(text).await);
+        }
+        before.unwrap().send(()).unwrap();
+        case.is_done().await;
+    })).await;
 }

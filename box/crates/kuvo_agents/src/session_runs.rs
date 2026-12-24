@@ -1238,6 +1238,24 @@ impl SessionRuns {
         self.store.line(session).await
     }
 
+    /// The same, each as clients read it.
+    pub async fn listed(&self, session: &str) -> io::Result<Option<Vec<Value>>> {
+        let mut turn = None;
+        loop {
+            let Some(line) = self.store.line(session).await? else { return Ok(None) };
+            let known = turn.as_ref().and_then(Option::as_deref);
+            if line.iter().any(|input| input.begins_unanswered() && known != Some(input.id.as_str())) {
+                // (Read again after: the turn could have ended, or the next begun, in between.)
+                let now = self.current_turn(session.to_owned()).await?;
+                if turn.as_ref() != Some(&now) {
+                    turn = Some(now);
+                    continue;
+                }
+            }
+            return Ok(Some(line.iter().map(|input| input.listed_in(session, known)).collect()));
+        }
+    }
+
     /// Steer (it goes next, and now if nothing runs) or queue a waiting
     /// message. `into`: steered into the turn under way, where its agent
     /// takes one partway.

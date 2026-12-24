@@ -605,7 +605,7 @@ impl Engine {
         let mut changes = source.line_changes();
         let until = Instant::now() + Duration::from_secs(2);
         let target = queue::Target(source.as_ref());
-        let waiting = loop {
+        let delivery = loop {
             let line = target.inbox(self, session).await
                 .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
             let Some(item) = line.iter().find(|item| item.id == id) else {
@@ -614,11 +614,15 @@ impl Engine {
                 {
                     return Err(LetterDeliveryError::Accepted(fence_failure("Missing delivery receipt")));
                 }
-                break false;
+                break None;
             };
             // In the turn under way already, which reads it at its next step.
             if item.taken {
-                break false;
+                break None;
+            }
+            // Its own turn is starting, however long its agent takes to say anything.
+            if item.preparing {
+                break Some(LetterDelivery::Started);
             }
             if !item.is_queued() && timing != LetterTiming::Turn
                 && let Some(watch) = changes.as_mut()
@@ -632,16 +636,14 @@ impl Engine {
             if item.unconfirmed {
                 return Err(LetterDeliveryError::Accepted(fence_failure("Unconfirmed handoff")));
             }
-            break true;
+            break Some(LetterDelivery::Queued("Your message is waiting in that conversation.".into()));
         };
         let turn = source.current_turn(session).await.ok().flatten();
-        report.delivery = if waiting {
-            LetterDelivery::Queued("Your message is waiting in that conversation.".into())
-        } else if turn.as_deref() == Some(&id) {
+        report.delivery = delivery.unwrap_or(if turn.as_deref() == Some(&id) {
             LetterDelivery::Started
         } else {
             LetterDelivery::Steered
-        };
+        });
         if let Some(turn) = turn.filter(|turn| turn != &id) {
             let created = source.message_created(session, &turn).await.ok().flatten();
             let step = RunningStep::in_turn(source.as_ref(), session, &turn).await;

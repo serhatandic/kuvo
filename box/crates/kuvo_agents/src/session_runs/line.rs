@@ -2242,9 +2242,9 @@ impl Service {
             }
             return Ok(());
         }
-        if retry {
+        if retry || now {
             let input = self.store.line(session).await?.and_then(|line| line.into_iter().find(|input| input.id == id));
-            let recorded = match input.as_ref().and_then(|input| input.start_state) {
+            let recorded = retry && match input.as_ref().and_then(|input| input.start_state) {
                 Some(StartState::Handing) => self.start_seen(session, id).await?,
                 Some(StartState::Preparing) => false,
                 None => self.store.has_message(session, id).await?,

@@ -4162,6 +4162,63 @@ test("temporary refusals leave a peer's letter allowance intact", {
   assert.deepEqual(await agentUsers(here, held), []);
 });
 
+test("a letter whose agent says nothing yet is taken, once and after the one before it", {
+  timeout: 65000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
+}, async t => {
+  const { computer, relay } = await agentBench(t);
+  const here = await computer("letter-start");
+  const { main, member } = seedPeerSetup(here.home, relay.url);
+  const recipient = "ses_letterStart";
+  here.agents.seed(recipient, { title: "Reservations", directory: path.join(here.home, "chats") });
+  const reads = gate => [{ until: gate }, { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Read." } } }];
+  here.agents.script("The first letter.", reads("read-first"));
+  here.agents.script("The second letter.", reads("read-second"));
+  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t, boxBinary(wireFixture));
+  const secret = Buffer.alloc(32, 2), key = Buffer.from(main.key, "base64url"), address = Buffer.from(main.address, "base64url");
+  const wire = relay.device(Buffer.alloc(32, 52));
+  t.after(() => wire.leave());
+  const resident = await here.start().ready();
+  await until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + recipient)).status === 200,
+    "The letter target's agent did not become ready");
+  await until(() => relay.has(address), "The target did not connect");
+  const send = async (id, text) => {
+    const now = Date.now();
+    const bytes = Buffer.from(JSON.stringify({ at: now, letter: { id, to: recipient, at: now, text } }));
+    wire.send(address, frame(Frame.mail, 0, sealOneWay(bytes, secret, key).message));
+    return until(async () => {
+      const datagram = readFrame((await wire.next(12000)).subarray(17));
+      if (datagram?.kind !== Frame.mail) return false;
+      const receipt = JSON.parse(openOneWay(datagram.body, secret, key).payload).delivered;
+      return receipt?.id === id && receipt;
+    }, "The recipient did not answer " + id, 12000);
+  };
+  const app = { "x-kuvo-from": "app" };
+  const first = await send("ltr_startFirst", "The first letter.");
+  assert.equal(first.ok, true, JSON.stringify(first));
+  // The second comes before the agent said anything to the first, and begins a turn of its own as that
+  // one ends. Then the agent stays silent until after the letter is answered.
+  await until(() => here.agents.prompts().length === 1, "The first letter did not reach the agent");
+  const answered = send("ltr_startSecond", "The second letter.");
+  await until(async () => (await request(resident, "GET", `kuvo/agents/api/session/${recipient}/inbox`, undefined, app)).json?.data.some(row => row.sendNow),
+    "The second letter did not wait behind the first");
+  here.agents.go("read-first");
+  const second = await answered;
+  assert.equal(second.ok, true, JSON.stringify(second));
+  const queue = await request(resident, "GET", `kuvo/sessions/${recipient}/queue?items=1`, undefined, app);
+  assert.equal(queue.status, 200, queue.text);
+  assert.doesNotMatch(queue.text, /not confirmed/i);
+  here.agents.go("read-second");
+  let rows;
+  await until(async () => {
+    rows = await here.agents.rows(resident, recipient);
+    return rows.filter(row => row.type === "idle").length === 2;
+  }, () => "The second letter's turn did not end " + JSON.stringify(rows));
+  assert.deepEqual(rows.filter(row => row.type === "user").map(row => /The (first|second) letter/.exec(row.text)?.[1]), ["first", "second"]);
+  for (const letter of ["The first letter.", "The second letter."]) {
+    assert.equal(here.agents.inputs().filter(text => text.includes(letter)).length, 1, JSON.stringify(here.agents.inputs()));
+  }
+});
+
 test("a refused letter becomes one queued note to the conversation that sent it", {
   timeout: 65000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {

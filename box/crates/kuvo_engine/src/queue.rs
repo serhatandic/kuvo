@@ -261,8 +261,9 @@ pub(crate) struct Inbox {
     delivery: Delivery,
     #[serde(default)]
     revision: u32,
+    /// It begins the turn that's starting: its agent hasn't said yet that it took it.
     #[serde(default)]
-    preparing: bool,
+    pub(crate) preparing: bool,
     #[serde(default)]
     pub(crate) unconfirmed: bool,
     /// Given to the turn under way: it can't be taken back or changed any more.

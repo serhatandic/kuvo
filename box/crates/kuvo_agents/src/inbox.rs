@@ -307,8 +307,18 @@ impl Input {
             && !self.send_now
     }
 
+    /// Handed to its agent to begin a turn, which hasn't said yet that it took it.
+    pub(crate) fn begins_unanswered(&self) -> bool {
+        self.start_state == Some(StartState::Handing)
+    }
+
     /// As the inbox lists it to clients.
     pub fn listed(&self, session: &str) -> Value {
+        self.listed_in(session, None)
+    }
+
+    /// The same, where `turn` is the turn under way in its conversation.
+    pub(crate) fn listed_in(&self, session: &str, turn: Option<&str>) -> Value {
         let (kind, payload) = self.item();
         let mut listed = serde_json::json!({
             "id": self.id, "sessionID": session, "type": kind,
@@ -324,11 +334,14 @@ impl Input {
             listed["editHold"] = true.into();
         }
         // keep_for_next changes delivery to steer for recovery. While preparing
-        // a new turn this is still a queued start, not a steer into a running turn.
-        if self.start_state == Some(StartState::Preparing) {
+        // a new turn this is still a queued start, not a steer into a running turn. It stays one
+        // while that turn's agent says nothing yet, however long it takes: only with that turn
+        // gone can nobody say whether the agent took it.
+        let begins = self.begins_unanswered() && turn == Some(self.id.as_str());
+        if self.start_state == Some(StartState::Preparing) || begins {
             listed["preparing"] = true.into();
         }
-        if self.start_state == Some(StartState::Handing)
+        if self.begins_unanswered() && !begins
             || self.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed)
         {
             listed["unconfirmed"] = true.into();
