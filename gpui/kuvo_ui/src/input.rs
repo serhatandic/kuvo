@@ -348,13 +348,14 @@ pub struct SearchField {
     dense: bool,
     accented: bool,
     header: bool,
+    roomy: bool,
     mark: IconName,
 }
 
 impl SearchField {
     /// A search found by tests as `id` (its clear button as `{id}-clear`).
     pub fn new(id: impl Into<SharedString>, field: &Entity<TextField>) -> Self {
-        Self { id: id.into(), field: field.clone(), style: SearchStyle::Framed, on_clear: None, trailing: Vec::new(), busy: false, width: None, dense: false, accented: false, header: false, mark: IconName::Search }
+        Self { id: id.into(), field: field.clone(), style: SearchStyle::Framed, on_clear: None, trailing: Vec::new(), busy: false, width: None, dense: false, accented: false, header: false, roomy: false, mark: IconName::Search }
     }
 
     /// At the top of a popover, a picker or a panel: no frame, a line under it.
@@ -422,6 +423,12 @@ impl SearchField {
     pub fn header(mut self) -> Self {
         self.header = true;
         self
+    }
+
+    /// Bare, atop the window's one search ([`crate::PickerList::roomy`]): 48 px, larger words.
+    pub fn roomy(mut self) -> Self {
+        self.roomy = true;
+        self.bare()
     }
 
     /// Bare: its line in the accent, for a search that now reaches further than what's shown
@@ -519,7 +526,7 @@ impl RenderOnce for SearchField {
                 let focus = self.field.focus_handle(cx);
                 let _ = window;
                 let bare = self.style == SearchStyle::Bare;
-                let dense = self.dense;
+                let (dense, roomy) = (self.dense, self.roomy);
                 let selector = id.clone();
                 let field = div()
                     .id(gpui::ElementId::Name(id.clone()))
@@ -531,11 +538,13 @@ impl RenderOnce for SearchField {
                         Some(width) => d.w(width),
                         None => d.w_full(),
                     })
-                    .when(bare, |d| d.gap(space::S2).pl(if dense { space::S2 } else { space::S3 }).pr(space::S2))
+                    .when(bare && !roomy, |d| d.gap(space::S2).pl(if dense { space::S2 } else { space::S3 }).pr(space::S2))
+                    .when(roomy, |d| d.gap(px(10.)).px(space::S4).text_ui(TypeSize::Body))
                     .when(bare && !self.header, |d| d.border_b_1().border_color(if self.accented { c.accent } else { c.border }))
                     .when(!bare, |d| d.gap(space::S1_5).pl(space::S2).pr(space::S1).rounded(radius::NAV).bg(c.element).border_1().border_color(c.border))
                     .when(self.header, |d| d.h_full())
                     .when(!self.header, |d| d.h(scaled(px(match (bare, dense) {
+                        _ if roomy => f32::from(crate::picker::ROOMY_SEARCH),
                         (_, true) => 28.,
                         (true, false) => 36.,
                         (false, false) => 32.,

@@ -74,6 +74,9 @@ pub const FEATURES: &[&str] = &[
     "models.starred",
     session_move::REFUSAL_REASON_FEATURE,
     "search",
+    // The Work Queue and the sessions bots started, by name, from this computer's own copies
+    // (`kuvo/setup/find`), and brief answers from `kuvo/setup/search` (`brief=1`).
+    "search.names",
     "search.setup",
     "sessions.models",
     "sessions.move",
@@ -124,7 +127,7 @@ pub use ownership::{
 };
 pub use submissions::intent as submission_intent;
 pub use search::{
-    PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult,
+    PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult, words_around,
 };
 pub use session_list::{
     Activity, ActivityState, ArchiveRevision, ListedRow, LocalSessions, PullFolders, PullUpdate, Revision,

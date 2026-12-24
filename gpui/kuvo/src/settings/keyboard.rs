@@ -54,6 +54,7 @@ const GROUPS: &[(&str, &str, &str)] = &[
     ("Writing a message", "In the message box.", "Message box"),
     ("Model picker", "While the model picker is open.", "Model picker"),
     ("Sidebar & sessions", "In the sidebar, or with a session open.", "Sidebar"),
+    ("Search", "While the search is open.", "Search"),
     ("Work Queue", "", ""),
     ("Changes & Files", "In the side panel.", ""),
 ];
@@ -81,6 +82,7 @@ fn place(context: &str) -> &'static str {
     else if context.contains("BotNotes") { "A bot’s notes" }
     else if context.contains("ModelPicker") { "Model picker" }
     else if context.contains("Sidebar") || context.contains("QuickSearch") { "Sidebar" }
+    else if context.contains("Search") { "Search" }
     else if context.contains("!KuvoTextField") { "Outside text fields" }
     else { "" }
 }

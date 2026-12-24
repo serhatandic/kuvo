@@ -10,6 +10,8 @@
 //! height from the list, so the picker never moves. Its states: an answer (a title, a quiet line
 //! under it, an action); something that didn't work (the warning icon); under way (a spinner).
 //!
+//! (Under the window's search it's a quiet note, [`PickerLine::note`].)
+//!
 //! The words are their owner's: this draws them, and decides nothing.
 
 use gpui::{
@@ -126,11 +128,12 @@ pub struct PickerLine {
     detail: Option<SharedString>,
     action: Option<(SharedString, Handler)>,
     acting: bool,
+    note: Option<IconName>,
 }
 
 impl PickerLine {
     pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), tone: LineTone::Plain, title: title.into(), detail: None, action: None, acting: false }
+        Self { id: id.into(), tone: LineTone::Plain, title: title.into(), detail: None, action: None, acting: false, note: None }
     }
 
     pub fn tone(mut self, tone: LineTone) -> Self {
@@ -147,6 +150,13 @@ impl PickerLine {
     /// The one thing to do about it.
     pub fn action(mut self, label: impl Into<SharedString>, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.action = Some((label.into(), Box::new(handler)));
+        self
+    }
+
+    /// A quiet note under a [`crate::PickerList::roomy`] list instead, `icon` before it: small words
+    /// that wrap, so it's as tall as they need.
+    pub fn note(mut self, icon: IconName) -> Self {
+        self.note = Some(icon);
         self
     }
 
@@ -169,8 +179,10 @@ impl RenderOnce for PickerLine {
         let lead = match self.tone {
             LineTone::Busy => Some(crate::small::spinner(part("spinner"), IconSize::Nav, c.text_muted).into_any_element()),
             LineTone::Warning => Some(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning).into_any_element()),
-            LineTone::Plain => None,
+            LineTone::Plain => self.note.map(|icon| Icon::new(icon).size(IconSize::Nav).color(c.icon).into_any_element()),
         };
+        let note = self.note.is_some();
+        let side = if note { space::S4 } else { content_side() };
         let whole = self.detail.as_ref().map(|detail| SharedString::from(format!("{}. {detail}", self.title)));
         div()
             .id(id.clone())
@@ -182,7 +194,7 @@ impl RenderOnce for PickerLine {
             .flex_col()
             .flex_none()
             .w_full()
-            .h(scaled(PICKER_HEADER))
+            .when(!note, |d| d.h(scaled(PICKER_HEADER)))
             .child(crate::Divider::horizontal())
             .child(
                 div()
@@ -191,8 +203,9 @@ impl RenderOnce for PickerLine {
                     .min_h_0()
                     .items_center()
                     .gap(space::S2)
-                    .pl(content_side())
-                    .pr(content_side())
+                    .pl(side)
+                    .pr(side)
+                    .when(note, |d| d.py(space::S2))
                     .children(lead.map(|lead| div().flex_none().w(px(16.)).flex().justify_center().child(lead)))
                     .child(
                         div()
@@ -204,9 +217,7 @@ impl RenderOnce for PickerLine {
                             .child(
                                 div()
                                     .debug_selector(selector("title"))
-                                    .truncate()
-                                    .text_ui(TypeSize::Small)
-                                    .text_color(c.text)
+                                    .map(|d| if note { d.text_ui(TypeSize::Caption).text_color(c.text_muted) } else { d.truncate().text_ui(TypeSize::Small).text_color(c.text) })
                                     .child(self.title),
                             )
                             .children(self.detail.map(|detail| div().debug_selector(selector("detail")).truncate().text_ui(TypeSize::Caption).text_color(c.text_muted).child(detail)))

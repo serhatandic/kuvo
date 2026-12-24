@@ -10,12 +10,17 @@
 //! the shared empty line); still reading ([`PickerList::loading`]); couldn't read
 //! ([`PickerList::failed`]); more than fit (the last ones fade, so it's seen that it scrolls).
 //!
+//! A search over everything ([`PickerList::roomy`]) has taller rows with a face before each, what
+//! was typed bold in what it found ([`PickerItem::found`]), and quiet rows between
+//! ([`PickerItem::quiet`]). [`PickerList::spoken`] says the list and its rows to a screen reader,
+//! which follows the highlight while the keyboard stays in the search.
+//!
 //! (The usual picker: a query editor over a list whose highlighted row follows the keyboard and
 //! the pointer, the delegate's state outside it. Kuvo's owner is the view that opens it, so the
 //! picker is an element rather than a view with a delegate; its rows are 30 px, the popover's
 //! surface, the highlight the hover wash with its words kept readable on it.)
 
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement as _, Pixels,
@@ -38,6 +43,10 @@ type OnHover = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
 /// The height of a choice's row (at the text size picked: [`scaled`]).
 pub const PICKER_ROW: Pixels = px(30.);
+
+/// The height of a row in a [`PickerList::roomy`] list, and of the search over it.
+pub const ROOMY_ROW: Pixels = px(38.);
+pub const ROOMY_SEARCH: Pixels = px(48.);
 
 /// The height of a picker's header, the line under it at its foot: a search over its choices
 /// ([`crate::SearchField::header`]), or a column's title beside it, so their lines are one
@@ -74,6 +83,10 @@ pub struct PickerItem {
     detail_selector: Option<SharedString>,
     highlighted: bool,
     end_kept: bool,
+    found: [Vec<Range<usize>>; 3],
+    quiet: bool,
+    roomy: bool,
+    spoken: Option<(usize, usize)>,
     on_click: Option<OnClick>,
     on_hover: Option<OnHover>,
 }
@@ -97,6 +110,10 @@ impl PickerItem {
             detail_selector: None,
             highlighted: false,
             end_kept: false,
+            found: Default::default(),
+            quiet: false,
+            roomy: false,
+            spoken: None,
             on_click: None,
             on_hover: None,
         }
@@ -192,6 +209,18 @@ impl PickerItem {
         self
     }
 
+    /// Where what was typed is in its words, its line and its detail: bold there.
+    pub fn found(mut self, label: Vec<Range<usize>>, line: Vec<Range<usize>>, detail: Vec<Range<usize>>) -> Self {
+        self.found = [label, line, detail];
+        self
+    }
+
+    /// Not a choice: words between them (how many more there are), which the highlight passes by.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
@@ -219,15 +248,20 @@ impl RenderOnce for PickerItem {
         // (Where its owner doesn't move the highlight with the pointer, the pointer gets the wash.)
         let washes = item.on_hover.is_none() && item.on_click.is_some() && !on;
         let two_lines = item.line.is_some();
+        let roomy = item.roomy;
+        let [found_label, found_line, found_detail] = item.found;
+        let label_color = if item.quiet { faint_color } else { label_color };
+        let said = [Some(&item.label), item.line.as_ref(), item.detail.as_ref()].into_iter().flatten().map(SharedString::as_ref).collect::<Vec<_>>().join(", ");
         // (As wide as its words, and the room left where there's no detail; beside one, its words
-        // stay whole up to 60% of the row and the detail gives way.)
+        // stay whole up to 60% of the row and the detail gives way. A roomy row's detail is short: its
+        // words take all but that, a third of the row at most.)
         let detailed = item.detail.is_some();
         let end_kept = item.end_kept;
         let words = div()
             .flex_initial()
             .min_w_0()
-            .map(|d| if detailed { d.flex_shrink_0().max_w(relative(0.6)) } else { d.flex_grow(1.) })
-            .child(div().truncate().when_some(item.label_selector, |d, selector| d.debug_selector(move || selector.to_string())).map(|d| if end_kept { d.child(EndKept::new(item.label).size(TypeSize::Small)) } else { d.child(item.label) }));
+            .map(|d| if detailed && !roomy { d.flex_shrink_0().max_w(relative(0.6)) } else { d.flex_grow(1.) })
+            .child(div().truncate().when_some(item.label_selector, |d, selector| d.debug_selector(move || selector.to_string())).map(|d| if end_kept { d.child(EndKept::new(item.label).size(TypeSize::Small)) } else { d.child(with_found(item.label, found_label, label_color)) }));
         let words = match item.line {
             Some(line) => {
                 let selector = item.line_selector;
@@ -239,7 +273,7 @@ impl RenderOnce for PickerItem {
                     }
                     said.child(kept)
                 } else {
-                    said.when_some(selector, |d, selector| d.debug_selector(move || selector.to_string())).child(line)
+                    said.when_some(selector, |d, selector| d.debug_selector(move || selector.to_string())).child(with_found(line, found_line, label_color))
                 };
                 words.flex().flex_col().child(said)
             }
@@ -252,8 +286,15 @@ impl RenderOnce for PickerItem {
             .flex_none()
             .w_full()
             .items_center()
-            .gap(space::S2)
-            .map(|d| if two_lines { d.min_h(scaled(PICKER_ROW)).py(space::S1) } else { d.h(scaled(PICKER_ROW)) })
+            .gap(if roomy { px(10.) } else { space::S2 })
+            .map(|d| match (roomy, two_lines) {
+                (true, _) => d.min_h(scaled(ROOMY_ROW)).py(space::S1),
+                (false, true) => d.min_h(scaled(PICKER_ROW)).py(space::S1),
+                (false, false) => d.h(scaled(PICKER_ROW)),
+            })
+            .when_some(item.spoken, |d, (place, of)| {
+                d.role(gpui::Role::ListBoxOption).aria_label(said).aria_selected(on).aria_position_in_set(place).aria_size_of_set(of).when(on, |d| d.aria_active_descendant())
+            })
             .px(ROW_SIDE)
             .rounded(radius::NAV)
             .overflow_hidden()
@@ -269,7 +310,7 @@ impl RenderOnce for PickerItem {
                 let selector = item.detail_selector.clone();
                 // (A long detail gives way before the label: it shrinks and is cut short. Up to half
                 // the row, or all the label leaves for one whose end is kept: a plan and its login.)
-                div().ml_auto().flex_shrink(1.).min_w_0().when(!end_kept, |d| d.max_w(relative(0.5))).truncate().when_some(selector, |d, selector| d.debug_selector(move || selector.to_string())).text_ui(TypeSize::Caption).text_color(faint_color).map(|d| if end_kept { d.child(EndKept::new(detail)) } else { d.child(detail) })
+                div().ml_auto().flex_shrink(if roomy { 0. } else { 1. }).min_w_0().when(!end_kept, |d| d.max_w(relative(if roomy { 0.34 } else { 0.5 }))).truncate().when_some(selector, |d, selector| d.debug_selector(move || selector.to_string())).text_ui(TypeSize::Caption).text_color(faint_color).map(|d| if end_kept { d.child(EndKept::new(detail)) } else { d.child(with_found(detail, found_detail, label_color)) })
             }))
             .when(item.checked, |d| {
                 let selector = item.checked_selector.clone();
@@ -278,10 +319,20 @@ impl RenderOnce for PickerItem {
             .children(item.number.map(|n| div().flex_none().w(px(10.)).text_right().text_ui(TypeSize::Caption).text_color(faint_color).child(n.to_string())))
             .children(item.trailing.into_iter().map(|trailing| div().flex_none().flex().items_center().child(trailing)));
         match item.header {
-            Some(header) => div().flex().flex_none().w_full().flex_col().child(div().px(ROW_SIDE).pt(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(header)).child(row).into_any_element(),
+            Some(header) => div().flex().flex_none().w_full().flex_col().child(div().px(ROW_SIDE).pt(if roomy { px(10.) } else { space::S2 }).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(header)).child(row).into_any_element(),
             None => row.into_any_element(),
         }
     }
+}
+
+/// `words` with `found` bold, in the words' full colour. Ranges that aren't in them are left out.
+fn with_found(words: SharedString, found: Vec<Range<usize>>, color: gpui::Hsla) -> AnyElement {
+    let found: Vec<_> = found
+        .into_iter()
+        .filter(|range| words.get(range.clone()).is_some_and(|text| !text.is_empty()))
+        .map(|range| (range, gpui::HighlightStyle { color: Some(color), font_weight: Some(gpui::FontWeight::SEMIBOLD), ..Default::default() }))
+        .collect();
+    if found.is_empty() { words.into_any_element() } else { gpui::StyledText::new(words).with_highlights(found).into_any_element() }
 }
 
 /// Whether the row at `ix` is highlighted: by the list's own highlight where it has one, else as
@@ -308,6 +359,10 @@ pub struct PickerList {
     highlighted: Option<usize>,
     shown: Shown,
     footer: Vec<AnyElement>,
+    foot: Vec<crate::PickerLine>,
+    roomy: bool,
+    spoken: Option<SharedString>,
+    said: Option<AnyElement>,
     max_height: Pixels,
     scroll: Option<ScrollHandle>,
     inline: bool,
@@ -319,7 +374,7 @@ impl PickerList {
         let id: SharedString = id.into();
         let selector = id.clone();
         let base = div().id(ElementId::Name(id.clone())).debug_selector(move || selector.to_string()).w(px(264.));
-        Self { id, base, search: None, items: Vec::new(), highlighted: None, shown: Shown::Items, footer: Vec::new(), max_height: px(308.), scroll: None, inline: false }
+        Self { id, base, search: None, items: Vec::new(), highlighted: None, shown: Shown::Items, footer: Vec::new(), foot: Vec::new(), roomy: false, spoken: None, said: None, max_height: px(308.), scroll: None, inline: false }
     }
 
     /// Its search, at its top: a [`crate::SearchField`] in its bare look.
@@ -362,6 +417,33 @@ impl PickerList {
     /// Under the list: what went wrong picking, a note.
     pub fn footer(mut self, footer: impl IntoElement) -> Self {
         self.footer.push(footer.into_any_element());
+        self
+    }
+
+    /// A line at its foot, from edge to edge ([`crate::PickerLine`]): what's still being looked for,
+    /// what couldn't be asked.
+    pub fn foot(mut self, line: crate::PickerLine) -> Self {
+        self.foot.push(line);
+        self
+    }
+
+    /// Nothing to list, said by an element of its owner's (a title and a line under it).
+    pub fn nothing(mut self, said: impl IntoElement) -> Self {
+        self.said = Some(said.into_any_element());
+        self
+    }
+
+    /// The window's one search, over everything: taller rows, room for a face before each, a
+    /// card's corners. Give it a [`crate::SearchField::roomy`] search.
+    pub fn roomy(mut self) -> Self {
+        self.roomy = true;
+        self
+    }
+
+    /// Said to a screen reader as a list called `name`: each row its words, its line and its detail,
+    /// and the highlighted one as where the keyboard is.
+    pub fn spoken(mut self, name: impl Into<SharedString>) -> Self {
+        self.spoken = Some(name.into());
         self
     }
 
@@ -409,8 +491,14 @@ impl RenderOnce for PickerList {
         // (As it was last drawn: how far it scrolls, and how far it has.)
         let more_below = self.scroll.as_ref().is_some_and(|scroll| scroll.max_offset().y + scroll.offset().y > px(1.));
         let highlighted = self.highlighted;
+        let (roomy, spoken) = (self.roomy, self.spoken);
+        let choices = self.items.iter().filter(|item| !item.quiet).count();
+        let mut place = 0;
         let rows: Vec<AnyElement> = self.items.into_iter().enumerate().map(|(ix, mut item)| {
             item.highlighted = row_highlighted(highlighted, ix, item.highlighted);
+            item.roomy = roomy;
+            place += usize::from(!item.quiet);
+            item.spoken = (spoken.is_some() && !item.quiet).then_some((place, choices));
             item.into_any_element()
         }).collect();
         let state: Option<AnyElement> = match self.shown {
@@ -425,6 +513,7 @@ impl RenderOnce for PickerList {
             .flex()
             .flex_col()
             .when(!inline, |d| d.occlude().popover_shell(cx))
+            .when(roomy, |d| d.rounded(radius::CARD).overflow_hidden())
             .when(inline, |d| d.gap(space::S2))
             .children(self.search)
             .child(
@@ -434,14 +523,16 @@ impl RenderOnce for PickerList {
                         div()
                             .id(ElementId::Name(list_id.clone()))
                             .debug_selector(move || list_id.to_string())
+                            .when_some(spoken, |d, name| d.role(gpui::Role::ListBox).aria_label(name))
                             .when_some(self.scroll, |d, scroll| d.track_scroll(&scroll))
                             .max_h(self.max_height)
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .when(!inline, |d| d.p(CARD_INSET))
+                            .when(!inline, |d| if roomy { d.px(space::S2).pt(space::S1).pb(space::S2) } else { d.p(CARD_INSET) })
                             .children(rows)
-                            .children(state),
+                            .children(state)
+                            .children(self.said),
                     )
                     // More rows than fit: the last ones fade, so it's seen that it scrolls.
                     .when(more_below, |d| {
@@ -450,6 +541,7 @@ impl RenderOnce for PickerList {
                         d.child(if inline { fade } else { fade.corners(radius::POPOVER) })
                     }),
             )
+            .children(self.foot)
             .children(self.footer.into_iter().map(|footer| div().when(!inline, |d| d.px(crate::popover::content_side()).pb(CARD_INSET)).child(footer)))
     }
 }

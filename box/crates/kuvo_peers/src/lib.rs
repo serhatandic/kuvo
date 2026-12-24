@@ -32,6 +32,7 @@ pub mod remote_work;
 pub mod routes;
 pub mod session;
 pub mod session_follow;
+pub mod session_rows;
 pub mod setup_lists;
 pub mod stale;
 pub mod work_rows;

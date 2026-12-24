@@ -1016,51 +1016,39 @@ fn resizable_sidebar_search_opens_bots_and_sessions_without_expanding(cx: &mut T
     click(cx, "rail-bots");
     drag_sidebar(cx, -200.);
     click(cx, "bot-avatar-search");
-    assert!(bounds(cx, "sidebar-quick-search").is_some());
+    assert!(bounds(cx, "search").is_some());
     assert_eq!(resizable_sidebar_width(cx), px(64.));
 
     cx.simulate_input("in");
-    assert!(bounds(cx, "sidebar-search-result-bot:bot_inbox").is_some());
-    assert!(bounds(cx, "sidebar-search-result-ses_signup").is_some());
-    assert!(bounds(cx, "sidebar-search-result-bot:bot_inbox-avatar").is_some());
-    assert!(bounds(cx, "sidebar-search-result-ses_signup-avatar").is_none());
-    assert!(bounds(cx, "sidebar-search-result-ses_signup-provider-claude").is_some());
-    // (Every result's face or mark in one column, as wide as a face, at the picker's row inset:
-    // its 1 px edge, its list's S1 and its row's S2.)
-    let leading = bounds(cx, "sidebar-search-result-bot:bot_inbox-leading").unwrap();
-    let picker = bounds(cx, "sidebar-quick-search").unwrap();
-    assert_eq!(leading.size.width, px(20.));
-    assert_eq!(leading.left(), picker.left() + px(13.));
-    let row = bounds(cx, "sidebar-search-result-ses_signup-leading").unwrap();
-    assert_eq!((row.left(), row.size.width), (leading.left(), leading.size.width));
+    assert!(bounds(cx, "search-bots/bot:bot_inbox").is_some());
+    assert!(bounds(cx, "search-sessions/ses_signup").is_some());
+    assert!(bounds(cx, "search-mark-ses_signup-claude").is_some(), "its agent's mark, not the bot's face");
     cx.simulate_keystrokes("escape");
-    assert!(bounds(cx, "sidebar-quick-search").is_none());
+    assert!(bounds(cx, "search").is_none());
     assert_eq!(area(&workspace, cx), Area::Bots);
     assert_eq!(resizable_sidebar_width(cx), px(64.));
 
     click(cx, "bot-avatar-search");
-    cx.simulate_keystrokes("up down down enter");
+    cx.simulate_input("inbox helper");
+    cx.simulate_keystrokes("enter");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Inbox Helper"));
-    assert!(bounds(cx, "sidebar-quick-search").is_none());
+    assert!(bounds(cx, "search").is_none());
     assert_eq!(resizable_sidebar_width(cx), px(64.));
 
     click(cx, "bot-avatar-search");
     cx.simulate_input("redis");
-    assert!(bounds(cx, "sidebar-search-result-ses_limits-avatar").is_none());
-    let chat = bounds(cx, "sidebar-search-result-ses_limits-leading").unwrap();
-    assert_eq!((chat.left(), chat.size.width), (leading.left(), leading.size.width));
-    click(cx, "sidebar-search-result-ses_limits");
+    click(cx, "search-said/ses_limits");
     assert_eq!(area(&workspace, cx), Area::Sessions);
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_limits"));
-    assert!(bounds(cx, "sidebar-quick-search").is_none());
+    assert!(bounds(cx, "search").is_none());
     assert_eq!(resizable_sidebar_width(cx), px(64.));
     assert!(bounds(cx, "bot-avatar-search").is_some());
 
     click(cx, "bot-avatar-search");
     cx.simulate_input("zzzz");
-    assert!(bounds(cx, "sidebar-quick-search-empty").is_some());
+    assert!(bounds(cx, "search-nothing").is_some());
     cx.simulate_keystrokes("enter");
-    assert!(bounds(cx, "sidebar-quick-search").is_some());
+    assert!(bounds(cx, "search").is_some());
 }
 
 #[gpui::test]
@@ -1113,7 +1101,7 @@ fn resizable_sidebar_handles_one_bot_and_a_computer_going_away(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn compact_sidebar_search_closes_when_folded(cx: &mut TestAppContext) {
+fn the_search_stays_when_the_sidebar_is_folded(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     click(cx, "rail-bots");
     drag_sidebar(cx, -210.);
@@ -1121,17 +1109,7 @@ fn compact_sidebar_search_closes_when_folded(cx: &mut TestAppContext) {
     cx.simulate_input("Mira");
     cx.simulate_keystrokes("cmd-b");
     assert!(bounds(cx, "area-sidebar").is_none());
-    assert!(bounds(cx, "sidebar-quick-search").is_none());
-    // Keyboard focus is on the visible toggle, so Return brings the strip back.
-    cx.simulate_event(gpui::KeyDownEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        is_held: false,
-        prefer_character_input: false,
-    });
-    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
-    assert!(bounds(cx, "bot-avatar-search").is_some());
-    click(cx, "bot-avatar-search");
-    assert!(bounds(cx, "sidebar-search-result-bot:bot_inbox").is_some(), "the old search is gone");
+    assert!(bounds(cx, "search-bots/bot:bot_mira").is_some(), "it's the window's, not the sidebar's");
 }
 
 #[gpui::test]
@@ -1151,7 +1129,7 @@ fn the_compact_sidebar_keeps_its_bots_when_their_computer_goes_away(cx: &mut Tes
     click(cx, "bot-avatar-search");
     cx.simulate_input("Mira");
     cx.run_until_parked();
-    assert!(bounds(cx, "sidebar-quick-search").is_some());
+    assert!(bounds(cx, "search").is_some());
     assert_eq!(area(&workspace, cx), Area::Bots);
 }
 
@@ -1162,14 +1140,14 @@ fn compact_sidebar_keyboard_search_reveals_strip_and_accepts_input(cx: &mut Test
     drag_sidebar(cx, -210.);
     click(cx, "bot-avatar-search");
     cx.simulate_input("redis");
-    click(cx, "sidebar-search-result-ses_limits");
+    click(cx, "search-said/ses_limits");
     cx.simulate_keystrokes("cmd-b");
     assert!(bounds(cx, "area-sidebar").is_none());
     cx.simulate_keystrokes("cmd-shift-f");
     cx.simulate_input("Mira");
-    assert!(bounds(cx, "sidebar-quick-search").is_some());
-    assert!(bounds(cx, "sidebar-search-result-bot:bot_mira").is_some());
-    assert!(bounds(cx, "sidebar-search-result-bot:bot_inbox").is_none());
+    assert!(bounds(cx, "search").is_some());
+    assert!(bounds(cx, "search-bots/bot:bot_mira").is_some());
+    assert!(bounds(cx, "search-bots/bot:bot_inbox").is_none());
     assert_eq!(resizable_sidebar_width(cx), px(64.));
 }
 
@@ -1205,12 +1183,12 @@ fn compact_sidebar_selection_follows_the_open_sessions_bot(cx: &mut TestAppConte
     assert!(bounds(cx, "bot-avatar-bot:bot_mira-selected").is_some());
     click(cx, "bot-avatar-search");
     cx.simulate_input("sign-up");
-    click(cx, "sidebar-search-result-ses_signup");
+    click(cx, "search-sessions/ses_signup");
     assert!(bounds(cx, "bot-avatar-bot:bot_inbox-selected").is_some());
     assert!(bounds(cx, "bot-avatar-bot:bot_mira-selected").is_none());
     click(cx, "bot-avatar-search");
     cx.simulate_input("redis");
-    click(cx, "sidebar-search-result-ses_limits");
+    click(cx, "search-said/ses_limits");
     assert!(bounds(cx, "bot-avatar-bot:bot_mira-selected").is_none());
     assert!(bounds(cx, "bot-avatar-bot:bot_inbox-selected").is_none());
 }

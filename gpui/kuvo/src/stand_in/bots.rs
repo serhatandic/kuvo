@@ -232,6 +232,10 @@ impl Bots {
     }
 
     /// One more bot, idle (the cost's measure fills a sidebar with them).
+    pub(super) fn change_rows(&mut self, change: impl FnOnce(&mut Vec<Value>)) {
+        change(&mut self.bots);
+    }
+
     pub fn add(&mut self, id: &str, name: &str, look: Value, now: f64) {
         let short = id.trim_start_matches("bot_");
         self.bots.push(json!({

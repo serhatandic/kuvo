@@ -406,6 +406,10 @@ impl Queue {
         }
     }
 
+    pub(super) fn items(&self) -> &[Value] {
+        &self.items
+    }
+
     pub fn mention_fixture(&mut self, text: &str, reply: Value) {
         self.mention_replies.insert(text.to_owned(), reply);
     }

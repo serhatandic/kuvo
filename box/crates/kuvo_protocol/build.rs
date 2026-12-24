@@ -25,6 +25,7 @@ mod project_place;
 mod project_removal;
 mod project_remote;
 mod remove_kuvo;
+mod search_names;
 mod rehome_import;
 mod queue_edit;
 mod queue_preferences;
@@ -362,6 +363,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     vault_display::extend(&mut answers)?;
     vault_page::extend(&mut answers)?;
     setup_update::extend(&mut answers)?;
+    search_names::extend(&mut answers)?;
     skill_chat::extend(&mut answers)?;
     skill_import::extend(&mut answers)?;
     stale_lines::extend(&mut answers)?;

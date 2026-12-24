@@ -42,6 +42,7 @@ pub mod marketplace;
 mod mentions;
 pub mod panel;
 pub mod queue;
+mod search;
 pub mod settings;
 pub mod terminals;
 pub mod usage_rows;
@@ -147,6 +148,8 @@ struct State {
     move_scenario: Option<moves::Scenario>,
     /// It's from before worktrees were put away (Storage has other rows).
     before_room: bool,
+    /// What its search answers beside its own sessions.
+    search: search::Search,
     /// What its `kuvo/info` leaves out of what this app draws (a box behind on those features).
     lacks: Vec<String>,
     running_release: Option<Value>,
@@ -5293,6 +5296,7 @@ impl StandIn {
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.push(kuvo_box::bots::JOB_BASE);
                 features.push(kuvo_box::vault::RUN);
+                features.push(kuvo_box::search::NAMES);
                 features.push(kuvo_box::vault::REQUEST_KEY);
                 features.push(kuvo_box::vault::REQUEST_SAVE);
                 if !state.startable.is_empty() { features.push(kuvo_box::project_place::STARTABLE); }
@@ -5521,6 +5525,10 @@ impl StandIn {
                 let Some(query) = query(path, "q").map(decoded).map(|q| q.replace('+', " ")).filter(|q| !q.trim().is_empty()) else {
                     return answer(400, json!({ "message": "Say what to search for: q=<words>." }));
                 };
+                state.search.asked.1 += 1;
+                if state.search.fails {
+                    return answer(503, json!({ "message": "The conversations couldn’t be read." }));
+                }
                 let wanted = query.trim().to_lowercase();
                 // The latest first, each with the words around where they were found.
                 let mut results: Vec<(f64, Value)> = Vec::new();
@@ -5531,8 +5539,17 @@ impl StandIn {
                         results.push((updated, json!({ "session": session, "snippet": snippet(&text, &wanted), "info": { "id": session } })));
                     }
                 }
+                results.extend(state.search.said(&wanted));
                 results.sort_by(|a, b| b.0.total_cmp(&a.0));
-                answer(200, json!({ "results": results.into_iter().map(|(_, result)| result).collect::<Vec<_>>() }))
+                let away: Vec<Value> = state.search.away.iter().map(|name| json!({ "id": name, "name": name })).collect();
+                answer(200, json!({ "results": results.into_iter().map(|(_, result)| result).collect::<Vec<_>>(), "awayComputers": [], "unavailableComputers": away }))
+            }
+            // (What a client can't name itself: from this box's own copies.)
+            ("GET", ["kuvo", "setup", "find"]) => {
+                let said = |name: &str| query(path, name).map(decoded).map(|said| said.replace('+', " ")).unwrap_or_default();
+                let ids: Vec<String> = said("ids").split(',').filter(|id| !id.is_empty()).map(str::to_owned).collect();
+                state.search.asked.0 += 1;
+                answer(200, state.search.find(said("q").trim(), &ids, state.queue.items()))
             }
             ("GET", ["kuvo", "sessions", "models"]) if state.models_fail => answer(503, json!({ "message": "The engine isn't answering." })),
             ("GET", ["kuvo", "sessions", "models"]) => {

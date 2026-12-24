@@ -1,0 +1,410 @@
+//! The one search for everything (⌘K), against the stand-in box: what it finds and in which order,
+//! what nothing typed shows, answers that come late, computers that don't answer, and opening each
+//! kind of thing from the keyboard and the pointer.
+
+use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::area::Area;
+use kuvo::stand_in::{Replies, StandIn};
+use kuvo::workspace::Workspace;
+use kuvo_box::BoxClient;
+use kuvo_ui::{Appearance, Theme};
+use serde_json::json;
+
+const NOW: f64 = 1_794_650_000_000.0;
+const DAY: f64 = 86_400_000.;
+
+fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let window = cx.add_window(move |window, cx| Workspace::new(BoxClient::new(stand_in), false, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1200.), px(900.)));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+        workspace.read_bots_at_once(cx);
+    });
+    cx.run_until_parked();
+    keyboard_at_the_start(&workspace, cx);
+    (workspace, cx)
+}
+
+/// The keyboard where the app puts it as it starts.
+fn keyboard_at_the_start(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        let landing = gpui::Focusable::focus_handle(workspace.landing().read(cx), cx);
+        window.focus(&landing, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn sample() -> StandIn {
+    StandIn::at(Replies::Never, NOW)
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
+    cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+}
+
+fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
+    bounds(cx, selector).is_some()
+}
+
+/// That these are all there, each under the one before it.
+fn in_order(cx: &mut VisualTestContext, selectors: &[&str]) {
+    let tops: Vec<Pixels> = selectors.iter().map(|selector| bounds(cx, selector).unwrap_or_else(|| panic!("{selector:?} isn't drawn")).top()).collect();
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{selectors:?} at {tops:?}");
+}
+
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    let rect = bounds(cx, selector).unwrap_or_else(|| panic!("{selector:?} isn't drawn"));
+    cx.simulate_click(rect.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn keys(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    cx.run_until_parked();
+}
+
+fn search(cx: &mut VisualTestContext, words: &str) {
+    if !shown(cx, "search") {
+        keys(cx, "cmd-k");
+    }
+    keys(cx, "cmd-a backspace");
+    cx.simulate_input(words);
+    cx.run_until_parked();
+}
+
+fn opened(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned))
+}
+
+fn picked(workspace: &Entity<Workspace>, area: Area, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.area(), area);
+        workspace.area_view(area)?.read(cx).selected().map(str::to_owned)
+    })
+}
+
+fn title(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+    workspace.read_with(cx, |workspace, cx| workspace.title(cx).0.map(|title| title.to_string()).unwrap_or_default())
+}
+
+fn answer(workspace: &Entity<Workspace>, conversations: bool, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| workspace.answer_search(conversations, window, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_keys_open_it_from_every_area_and_put_it_away_with_the_keyboard_back_where_it_was(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, sample());
+    for area in Area::ALL {
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_area(area, window, cx));
+        cx.run_until_parked();
+        let focus = cx.update(|window, cx| window.focused(cx));
+        keys(cx, "cmd-k");
+        assert!(shown(cx, "search"), "over {area:?}");
+        keys(cx, "cmd-k");
+        assert!(!shown(cx, "search"));
+        keys(cx, "cmd-k escape");
+        assert!(!shown(cx, "search"));
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), focus, "{area:?} has the keyboard again");
+        assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), area);
+    }
+    // A press beside it puts it away too.
+    keys(cx, "cmd-k");
+    cx.simulate_click(gpui::point(px(20.), px(700.)), Modifiers::default());
+    assert!(!shown(cx, "search"));
+}
+
+#[gpui::test]
+fn each_kind_is_found_by_name_under_its_heading_in_one_order(cx: &mut TestAppContext) {
+    let stand_in = sample();
+    stand_in.rename_bot("bot_mira", "Launch Mira");
+    stand_in.set_facts("ses_signup", |facts| facts["title"] = json!("Launch the sign-up form"));
+    stand_in.set_facts("ses_dark", |facts| (facts["title"], facts["archived"], facts["updated"]) = (json!("Launch dark mode"), json!(true), json!(NOW - 30. * DAY)));
+    stand_in.add_unlisted_session("ses_theirs", "Launch checklist", "bot_mira", Some("website"), NOW - DAY, "Ask before tagging.");
+    let (_, cx) = open(cx, stand_in);
+    search(cx, "LAUNCH");
+    // The sessions a bot started aren't in the window's list: they come from the box, under the others.
+    in_order(cx, &["search-bots/bot:bot_mira", "search-bots/group:grp_launch", "search-sessions/ses_signup", "search-sessions/ses_dark", "search-sessions/ses_theirs", "search-queue/item:wqi_235"]);
+}
+
+#[gpui::test]
+fn a_number_finds_its_item_and_opens_it(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, sample());
+    for typed in ["#232", "232"] {
+        search(cx, typed);
+        assert!(shown(cx, "search-queue/item:wqi_232"), "{typed}");
+        keys(cx, "enter");
+        assert!(!shown(cx, "search"));
+        assert_eq!(picked(&workspace, Area::Queue, cx).as_deref(), Some("item:wqi_232"), "{typed}");
+    }
+    // By what it says, too.
+    search(cx, "Retry-After");
+    assert!(shown(cx, "search-queue/item:wqi_232"));
+}
+
+#[gpui::test]
+fn places_are_found_by_name_and_by_what_is_on_them(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, sample());
+    search(cx, "models");
+    keys(cx, "enter");
+    assert_eq!(picked(&workspace, Area::Settings, cx).as_deref(), Some("yours/agents"), "Settings › Models is on Sessions there");
+    search(cx, "text size");
+    assert!(shown(cx, "search-places/yours/general"));
+    search(cx, "market");
+    click(cx, "search-places/area:marketplace");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
+}
+
+#[gpui::test]
+fn what_was_said_comes_last_and_only_from_three_characters(cx: &mut TestAppContext) {
+    let stand_in = sample();
+    stand_in.add_unlisted_session("ses_theirs", "Checklist", "bot_mira", None, NOW - DAY, "Redis keeps the counters of a plan.");
+    let (workspace, cx) = open(cx, stand_in);
+    search(cx, "re");
+    assert!(!shown(cx, "search-said/ses_limits") && !shown(cx, "search-looking"));
+    search(cx, "redis");
+    assert!(shown(cx, "search-said/ses_limits") && shown(cx, "search-said/ses_theirs"), "one the window doesn't list is there by its row");
+    click(cx, "search-said/ses_limits");
+    assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_limits"));
+}
+
+#[gpui::test]
+fn what_comes_later_goes_under_what_is_shown_and_the_highlight_stays(cx: &mut TestAppContext) {
+    let stand_in = sample();
+    stand_in.set_facts("ses_signup", |facts| facts["title"] = json!("Redis for the sign-up form"));
+    stand_in.set_facts("ses_dark", |facts| facts["title"] = json!("Redis in the dark"));
+    stand_in.add_unlisted_session("ses_theirs", "Redis upgrade", "bot_mira", Some("website"), NOW, "Done.");
+    let (workspace, cx) = open(cx, stand_in);
+    workspace.update(cx, |workspace, _| workspace.hold_search());
+    search(cx, "redis");
+    let names = ["search-sessions/ses_signup", "search-sessions/ses_dark"];
+    let before = names.map(|name| bounds(cx, name).expect("names are there at once"));
+    assert!(shown(cx, "search-looking") && !shown(cx, "search-nothing"));
+    keys(cx, "down");
+    answer(&workspace, false, cx);
+    assert_eq!(names.map(|name| bounds(cx, name).unwrap()), before, "nothing moved");
+    in_order(cx, &["search-sessions/ses_signup", "search-sessions/ses_theirs"]);
+    assert!(shown(cx, "search-looking"), "conversations are still looked in");
+    let theirs = bounds(cx, "search-sessions/ses_theirs");
+    answer(&workspace, true, cx);
+    assert_eq!(names.map(|name| bounds(cx, name).unwrap()), before);
+    assert_eq!(bounds(cx, "search-sessions/ses_theirs"), theirs);
+    in_order(cx, &["search-sessions/ses_theirs", "search-said/ses_limits"]);
+    assert!(!shown(cx, "search-looking"));
+    keys(cx, "enter");
+    let second = if before[0].top() < before[1].top() { "ses_dark" } else { "ses_signup" };
+    assert_eq!(opened(&workspace, cx).as_deref(), Some(second), "the row highlighted before");
+}
+
+#[gpui::test]
+fn return_before_anything_is_found_opens_the_first_as_it_comes(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, sample());
+    workspace.update(cx, |workspace, _| workspace.hold_search());
+    search(cx, "#232");
+    keys(cx, "enter");
+    assert!(shown(cx, "search"));
+    answer(&workspace, false, cx);
+    assert_eq!(picked(&workspace, Area::Queue, cx).as_deref(), Some("item:wqi_232"));
+    // Typing on takes it back.
+    search(cx, "#23");
+    keys(cx, "enter");
+    cx.simulate_input("5");
+    cx.run_until_parked();
+    answer(&workspace, false, cx);
+    assert!(shown(cx, "search"));
+}
+
+#[gpui::test]
+fn a_computer_that_does_not_answer_is_said_once_and_nothing_found_is_not_the_last_word(cx: &mut TestAppContext) {
+    let stand_in = sample();
+    stand_in.set_search_away(&["hetzner"]);
+    let (_, cx) = open(cx, stand_in.clone());
+    search(cx, "redis");
+    assert!(shown(cx, "search-said/ses_limits") && shown(cx, "search-away"));
+    search(cx, "zebra");
+    assert!(shown(cx, "search-nothing") && shown(cx, "search-away"));
+
+    // Conversations that couldn't be searched at all can be tried again.
+    stand_in.set_search_away(&[]);
+    stand_in.set_search_fails(true);
+    search(cx, "redis");
+    assert!(shown(cx, "search-failed") && !shown(cx, "search-said/ses_limits"));
+    stand_in.set_search_fails(false);
+    click(cx, "search-failed-action");
+    assert!(!shown(cx, "search-failed") && shown(cx, "search-said/ses_limits"));
+}
+
+#[gpui::test]
+fn an_older_kuvo_leaves_out_what_it_cannot_name(cx: &mut TestAppContext) {
+    let stand_in = sample();
+    stand_in.set_lacks(&[kuvo_box::search::NAMES]);
+    let (_, cx) = open(cx, stand_in);
+    search(cx, "#232");
+    assert!(!shown(cx, "search-queue/item:wqi_232") && !shown(cx, "search-queue-failed"));
+    assert!(shown(cx, "search-nothing"));
+    search(cx, "redis");
+    assert!(shown(cx, "search-said/ses_limits"), "the rest is as it was");
+}
+
+#[gpui::test]
+fn nothing_typed_shows_what_waits_then_where_you_were(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, sample());
+    search(cx, "Launch");
+    click(cx, "search-bots/group:grp_launch");
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_dark", window, cx));
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_limits", window, cx));
+    cx.run_until_parked();
+    keys(cx, "cmd-k");
+    in_order(cx, &["search-waiting/ses_cms", "search-waiting/bot:bot_inbox", "search-waiting/item:wqi_232", "search-been/ses_dark", "search-been/group:grp_launch"]);
+    assert!(!shown(cx, "search-been/ses_limits"), "not where you are");
+    click(cx, "search-been/ses_dark");
+    assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_dark"));
+}
+
+#[gpui::test]
+fn the_first_day_it_offers_places_once_it_is_known_that_nothing_waits(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::empty(Replies::Never));
+    workspace.update(cx, |workspace, _| workspace.hold_search());
+    keys(cx, "cmd-k");
+    assert!(!shown(cx, "search-go-to/area:queue"), "not before the box said that nothing waits");
+    answer(&workspace, false, cx);
+    in_order(cx, &["search-go-to/area:queue", "search-go-to/area:marketplace", "search-go-to/area:settings"]);
+    keys(cx, "down enter");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
+}
+
+#[gpui::test]
+fn lists_not_read_yet_are_said_to_be_loading_never_as_nothing_found(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let window = cx.add_window(move |window, cx| Workspace::new(BoxClient::new(sample()), false, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1200.), px(900.)));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.skip_first_run(cx);
+    });
+    keyboard_at_the_start(&workspace, cx);
+    search(cx, "Mira");
+    assert!(shown(cx, "search-loading") && !shown(cx, "search-nothing"));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.read_at_once(cx);
+        workspace.read_bots_at_once(cx);
+    });
+    cx.run_until_parked();
+    assert!(!shown(cx, "search-loading") && shown(cx, "search-bots/bot:bot_mira"), "its name comes with the list");
+}
+
+#[gpui::test]
+fn hundreds_are_counted_and_the_rest_opens_in_place(cx: &mut TestAppContext) {
+    let stand_in = sample();
+    for n in 0..120 {
+        stand_in.add_unlisted_session(&format!("ses_flood{n}"), &format!("Flood {n}"), "bot_mira", Some("website"), NOW - n as f64, "");
+    }
+    let (workspace, cx) = open(cx, stand_in);
+    search(cx, "flood");
+    assert!(shown(cx, "search-sessions/ses_flood4") && !shown(cx, "search-sessions/ses_flood5") && shown(cx, "search-sessions/more"));
+    keys(cx, "up enter");
+    assert!(shown(cx, "search-sessions/ses_flood49") && shown(cx, "search-sessions/beyond"));
+    // The highlight is on the first of those that came.
+    keys(cx, "enter");
+    assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_flood5"));
+}
+
+#[gpui::test]
+fn a_result_gone_by_the_time_it_is_pressed_says_so_and_goes(cx: &mut TestAppContext) {
+    let stand_in = sample();
+    stand_in.add_unlisted_session("ses_theirs", "Zebra crossing", "bot_mira", Some("website"), NOW, "");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let before = opened(&workspace, cx);
+    search(cx, "zebra");
+    stand_in.remove_unlisted_session("ses_theirs");
+    keys(cx, "enter");
+    assert!(shown(cx, "search-problem") && !shown(cx, "search-sessions/ses_theirs"));
+    assert_eq!(opened(&workspace, cx), before);
+    search(cx, "zebr");
+    assert!(!shown(cx, "search-problem"), "typing on starts afresh");
+
+    // One in the window's own list, too.
+    search(cx, "Mira");
+    stand_in.remove_bot("bot_mira");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_bots_at_once(cx));
+    click(cx, "search-bots/bot:bot_mira");
+    assert!(shown(cx, "search-problem") && !shown(cx, "search-bots/bot:bot_mira"));
+}
+
+#[gpui::test]
+fn a_bot_a_group_chat_and_an_archived_session_open_from_any_area(cx: &mut TestAppContext) {
+    let stand_in = sample();
+    stand_in.set_facts("ses_dark", |facts| facts["archived"] = json!(true));
+    let (workspace, cx) = open(cx, stand_in);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Insights, window, cx));
+    search(cx, "Mira");
+    click(cx, "search-bots/bot:bot_mira");
+    assert_eq!(title(&workspace, cx), "Mira");
+    assert_eq!(picked(&workspace, Area::Bots, cx).as_deref(), Some("bot:bot_mira"));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Library, window, cx));
+    search(cx, "Launch");
+    click(cx, "search-bots/group:grp_launch");
+    assert_eq!(picked(&workspace, Area::Bots, cx).as_deref(), Some("group:grp_launch"));
+    search(cx, "Dark mode");
+    click(cx, "search-sessions/ses_dark");
+    assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_dark"));
+}
+
+#[gpui::test]
+fn it_sends_nothing_while_closed_and_asks_once_for_what_is_typed(cx: &mut TestAppContext) {
+    let stand_in = sample();
+    let (_, cx) = open(cx, stand_in.clone());
+    assert_eq!(stand_in.searched(), (0, 0));
+    keys(cx, "cmd-k");
+    assert_eq!(stand_in.searched(), (1, 0), "nothing typed asks no other computer");
+    cx.simulate_input("red");
+    cx.run_until_parked();
+    assert_eq!(stand_in.searched(), (4, 1));
+    keys(cx, "escape");
+    let before = stand_in.searched();
+    cx.run_until_parked();
+    assert_eq!(stand_in.searched(), before);
+}
+
+#[gpui::test]
+fn where_you_were_is_there_after_a_restart(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join(kuvo::yours::FILE);
+    cx.update(|cx| kuvo::yours::init(Some(path.clone()), cx));
+    let stand_in = sample();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.restore("nearest".into(), window, cx);
+        workspace.open_session_now("ses_dark", window, cx);
+        workspace.open_session_now("ses_limits", window, cx);
+    });
+    cx.run_until_parked();
+    let kept = kuvo::yours::Store::read(Some(path)).place();
+    assert_eq!(kept.been["nearest"], ["session ses_limits", "session ses_dark"]);
+
+    let client = BoxClient::new(stand_in);
+    let window = cx.cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
+    let workspace = window.root(&mut cx.cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), &mut cx.cx).into_mut();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+        workspace.read_bots_at_once(cx);
+        workspace.restore("nearest".into(), window, cx);
+        workspace.open_quick_search(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "search-been/ses_dark"));
+}

@@ -2331,7 +2331,7 @@ pub fn computer_name(name: &str) -> &str {
     if name.trim().is_empty() { "another computer" } else { name }
 }
 
-fn capitalized(words: &str) -> String {
+pub(crate) fn capitalized(words: &str) -> String {
     let mut chars = words.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }

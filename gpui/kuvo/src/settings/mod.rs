@@ -22,7 +22,7 @@ pub mod keyboard;
 pub mod layout;
 mod picking;
 pub(crate) mod page;
-mod rows;
+pub(crate) mod rows;
 mod search;
 pub mod shortcuts;
 pub mod sign_in;

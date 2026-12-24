@@ -1155,6 +1155,10 @@
       "area": "misc",
       "description": "Searches reachable computers when asked and names computers whose search could not run."
     },
+    "GET kuvo/setup/find": {
+      "area": "misc",
+      "description": "What this computer's own copies have by name: Work Queue items by number, title and words, and the sessions bots started. Nothing is asked of another computer. Without words, the items waiting for you, and what `ids` name."
+    },
     "GET kuvo/search": {
       "area": "misc",
       "description": "Sessions whose conversation has the words searched for, the latest first."

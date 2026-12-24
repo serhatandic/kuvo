@@ -168,6 +168,20 @@ test("setup search merges two residents, keeps the latest duplicate, and reports
   assert.deepEqual(merged.json.awayComputers, []);
   assert.deepEqual(merged.json.unavailableComputers, []);
 
+  // A brief answer names each result as the merged list does, and leaves the rest of its header where it is.
+  const sent = async path => {
+    const from = relay.delivered.length;
+    const answer = await main("GET", path);
+    assert.equal(answer.status, 200, answer.text);
+    return [answer, relay.delivered.slice(from).reduce((bytes, row) => bytes + row.payload.length, 0)];
+  };
+  const [, whole] = await sent(route);
+  const [brief, few] = await sent(route + "&brief=1");
+  assert.deepEqual(brief.json.results.map(row => [row.session, row.snippet, row.info.metadata]), merged.json.results.map(row => [row.session, row.snippet, undefined]));
+  assert.deepEqual(brief.json.results.map(row => row.row?.computer.id), [secondKey, primaryKey, secondKey]);
+  assert.ok(few < whole / 4 && few < 20_000, `A brief search sent ${few} bytes, a whole one ${whole}.`);
+  t.diagnostic(`One search of one other computer, two results: ${few} bytes brief, ${whole} whole.`);
+
   assert.deepEqual(ids((await main("GET", route + "&limit=1")).json.results), [names[2]]);
   assert.deepEqual(ids((await main("GET", `kuvo/search?q=${marker}`)).json.results), [names[2], names[0]]);
   assert.equal((await main("GET", "kuvo/setup/search?q=" + "x".repeat(513))).status, 400);
@@ -213,4 +227,72 @@ test("setup search merges two residents, keeps the latest duplicate, and reports
     const spool = path.join(here.home, "run/work-queue/forward");
     assert.deepEqual(fs.existsSync(spool) ? fs.readdirSync(spool) : [], []);
   }
+});
+
+test("what has a name is found from this computer's own copies: items by number, title and words, and the sessions bots started", { timeout: 90000 }, async t => {
+  const { computer, leases, relay } = await bench(t, { agents: true });
+  const first = await computer("Find Main");
+  const second = await computer("Find Member");
+  const by = { kuvo: { by: { bot: "bot_scout", name: "Scout" } } };
+  first.agents.seed("ses_findMine", { directory: first.home, title: "Fossil notes", created: 5, updated: 5 });
+  first.agents.seed("ses_findBots", { directory: first.home, title: "Fossil hunt", created: 6, updated: 6, metadata: by });
+  const main = first.connect(await first.start().ready());
+  assert.ok((await main("GET", "kuvo/info")).json.features.includes("search.names"));
+  const setup = await main("GET", "kuvo/setup");
+  const invitation = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its setup.");
+  const joined = await second.join(invitation.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  second.agents.seed("ses_findRemote", { directory: second.home, title: "A fossil, archived", created: 9, updated: 9, metadata: { ...by, "kuvo.archived": true } });
+  await second.start().ready();
+
+  const app = { "x-kuvo-from": "app" };
+  const add = async (operation, fields) => {
+    const answer = await main("POST", "kuvo/work-queue/items", { operation, ...fields }, app);
+    assert.equal(answer.status, 200, answer.text);
+    return until(async () => (await main("GET", "kuvo/work-queue/items/" + answer.json.item.id)).json.item.number && answer.json.item.id, "An item has no number.", 25000);
+  };
+  const titled = await add("find-title", { title: "Reword the fossil page" });
+  const said = await add("find-said", { title: "Tidy the museum", body: "Start with the **Fossil** room, then the hall." });
+  const waiting = await add("find-waits", { title: "Which hall first?", status: "needs-you" });
+  const numbers = Object.fromEntries(await Promise.all([titled, said, waiting].map(async id => [id, (await main("GET", "kuvo/work-queue/items/" + id)).json.item.number])));
+  const find = async query => {
+    const answer = await main("GET", "kuvo/setup/find?" + new URLSearchParams(query));
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  const found = await until(async () => {
+    const answer = await find({ q: "FOSSIL" });
+    return answer.sessionsFound === 2 && answer;
+  }, "The other computer's session was never found by name.", 40000, 100);
+  assert.deepEqual(found.sessions.map(row => [row.id, row.title, row.bot, row.archived ?? false, row.computer.name]), [
+    ["ses_findRemote", "A fossil, archived", "bot_scout", true, "Find Member"],
+    ["ses_findBots", "Fossil hunt", "bot_scout", false, "Find Main"],
+  ]);
+  assert.deepEqual(found.items, [
+    { id: titled, number: numbers[titled], title: "Reword the fossil page" },
+    { id: said, number: numbers[said], title: "Tidy the museum", line: "Start with the Fossil room, then the hall." },
+  ]);
+  assert.equal(found.itemsFound, 2);
+
+  // By its number: that item first, never one that only mentions it.
+  await add("find-mentions", { title: "After #" + numbers[titled], body: "See #" + numbers[titled] + "." });
+  assert.equal((await find({ q: "#" + numbers[titled] })).items[0].id, titled);
+  assert.ok(!(await find({ q: "#" + numbers[titled] })).items.some(item => item.title.startsWith("After")));
+  assert.equal((await find({ q: String(numbers[titled]) })).items[0].id, titled);
+
+  // Nothing typed: what waits, and the names of where the person was.
+  const start = await find({ ids: ["ses_findRemote", said, "ses_never", "wqi_never"].join() });
+  assert.deepEqual(start.items.map(item => item.id), [waiting]);
+  assert.deepEqual(start.sessions, []);
+  assert.deepEqual([start.places.sessions.map(row => row.id), start.places.items.map(item => item.id)], [["ses_findRemote"], [said]]);
+
+  const removed = await main("DELETE", "kuvo/work-queue/items/" + titled, undefined, app);
+  assert.ok(removed.status < 300, removed.text);
+  assert.ok(!(await find({ q: "fossil" })).items.some(item => item.id === titled));
+  // (Nothing was asked of the other computer: a relay cut off changes no answer.)
+  const before = relay.delivered.length;
+  await find({ q: "fossil" });
+  const during = relay.delivered.slice(before).filter(row => row.payload.subarray(0, 11).equals(Buffer.from("kuvo-fence:")));
+  assert.deepEqual(during, []);
 });

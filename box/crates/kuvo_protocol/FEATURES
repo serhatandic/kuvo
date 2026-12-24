@@ -262,6 +262,7 @@ sandbox.reviews.settled
 sandbox.reviews.whole
 sandbox.words
 search
+search.names
 search.setup
 sessions.actions
 sessions.agents
