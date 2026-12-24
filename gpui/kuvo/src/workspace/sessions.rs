@@ -1,6 +1,7 @@
 //! Opening conversations and what follows the open one.
 
 use super::*;
+use crate::queue::marks::SessionOf;
 
 impl Workspace {
     /// Whether `session` was started here and what was written didn't go while you were elsewhere.
@@ -18,6 +19,31 @@ impl Workspace {
             Reading::Ready(bots) => bots.bots.iter().find(|each| each.session == session).map(|each| each.id.clone()),
             _ => None,
         }
+    }
+
+    /// Whose `session` is, as the lists say, on whichever computer it is: a bot's own conversation,
+    /// or a coding agent's. None: in none of them.
+    fn session_of(&self, session: &str, cx: &App) -> Option<SessionOf> {
+        let elsewhere = || match self.area_view(Area::Bots)?.read(cx).bots() {
+            Reading::Ready(bots) => bots.elsewhere.iter().find(|each| each.session == session).map(|each| each.id.clone()),
+            _ => None,
+        };
+        if let Some(id) = self.own_bot(session, cx).or_else(elsewhere) {
+            let look = self.bot_look(&id, cx);
+            return Some(SessionOf::Bot { id, look });
+        }
+        self.listing.facts(session).map(|facts| SessionOf::Agent(facts.agent.clone()))
+    }
+
+    /// Hands the Work Queue what the lists say of whom its items name.
+    pub(super) fn wire_queue(&self, cx: &mut Context<Self>) {
+        let Some(queue) = self.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()) else { return };
+        let (whose, looks) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let known = crate::queue::Known {
+            session: std::rc::Rc::new(move |session, cx| whose.read_with(cx, |workspace, cx| workspace.session_of(session, cx)).ok().flatten()),
+            look: std::rc::Rc::new(move |bot, cx| looks.read_with(cx, |workspace, cx| workspace.bot_look(bot, cx)).ok().flatten()),
+        };
+        queue.update(cx, |queue, _| queue.set_known(known));
     }
 
     /// The box a session's conversation, composer and panel use: the window's for this computer's,

@@ -192,6 +192,11 @@ impl Workspace {
         })
     }
 
+    /// A bot's look, as the Bots list has it, on whichever computer it lives.
+    pub(super) fn bot_look(&self, bot: &str, cx: &App) -> Option<kuvo_box::areas::Look> {
+        self.bot_named_and_look(bot, cx)?.look
+    }
+
     /// The inline Add Key sheet over bot chat, while open.
     pub fn add_key_sheet(&self) -> Option<&Entity<crate::bot_import::AddKeySheet>> {
         self.add_key.as_ref().map(|(sheet, _)| sheet)

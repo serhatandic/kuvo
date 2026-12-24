@@ -151,12 +151,15 @@ pub struct Counts {
 pub struct Who {
     pub user: bool,
     pub name: Option<String>,
+    /// The session it was (a bot's own conversation, for a bot).
+    pub session: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Who {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Who, D::Error> {
         let value = Value::deserialize(deserializer)?;
-        Ok(Who { user: value.get("user").and_then(Value::as_bool).unwrap_or(false), name: value.get("name").and_then(Value::as_str).map(str::to_owned).filter(|name| !name.trim().is_empty()) })
+        let words = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned).filter(|words| !words.trim().is_empty());
+        Ok(Who { user: value.get("user").and_then(Value::as_bool).unwrap_or(false), name: words("name"), session: words("session") })
     }
 }
 

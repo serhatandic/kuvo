@@ -320,7 +320,8 @@ impl QueueView {
             chips.insert(0, pill.into_any_element());
         }
         let who = item.assignee.as_ref().map(|assignee| {
-            let look = assignee.look.clone().or_else(|| self.queue().and_then(|said| said.assignees.iter().find(|each| each.kind == assignee.kind && each.id == assignee.id)).and_then(|each| each.look.clone()));
+            let look = assignee.look.clone().or_else(|| self.queue().and_then(|said| said.assignees.iter().find(|each| each.kind == assignee.kind && each.id == assignee.id)).and_then(|each| each.look.clone()))
+                .or_else(|| self.bot_look(&assignee.id, cx));
             let selector = format!("item-{id}-assignee");
             let words = format!("For {}", assignee.name);
             div().id(SharedString::from(selector.clone())).debug_selector(move || selector)
@@ -534,7 +535,7 @@ impl QueueView {
         }
         if facts.assignee.is_some() || facts.assign {
             let (mark, words) = match &facts.assignee {
-                Some((_, id, name)) => (who_mark(facts.look.as_ref(), id, name, px(16.)), name.clone()),
+                Some((_, id, name)) => (who_mark(facts.look.clone().or_else(|| self.bot_look(id, cx)).as_ref(), id, name, px(16.)), name.clone()),
                 None => (quiet(IconName::User), "Assignee".to_owned()),
             };
             chips.push(self.chip(&target, Field::Assignee, mark, words, facts.assignee.is_some(), facts.assign, false, facts.why.as_ref(), in_sheet, cx));

@@ -817,6 +817,57 @@ fn an_items_title_and_description_are_written_in_place(cx: &mut TestAppContext) 
     assert!(shown(cx, "queue-problem"));
 }
 
+/// A note or a reply says who wrote it with a face, as the list beside it does: a bot's own (on a
+/// computer that's off too), a session's agent's logo, an initial for one no list has; yours has
+/// none. It's all from the lists the app has: nothing more is asked.
+#[gpui::test]
+fn a_note_shows_the_face_of_the_bot_or_session_that_wrote_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.work_item_notes_by_everyone();
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    click(cx, "queue-chip-in-progress");
+    let asked = |stand_in: &StandIn| ["kuvo/bots", "kuvo/sessions"].map(|route| stand_in.seen_at("GET", route).len());
+    let before = asked(&stand_in);
+    cx.simulate_resize(size(px(1280.), px(3000.)));
+    click(cx, "item-wqi_231");
+    let faces = [
+        ("item-note-1", "bot_mira"),
+        ("item-note-1-reply-1", "codex-cli"),
+        ("item-note-4", "bot_scout"),
+        ("item-note-5", "claude-code"),
+        ("item-note-6", "session"),
+        ("item-note-7", "name"),
+        ("item-note-8", "name"),
+        ("item-note-9", "name"),
+    ];
+    let every = |cx: &mut VisualTestContext| {
+        for (note, whose) in faces {
+            let face = bounds(cx, &format!("{note}-by-{whose}")).unwrap_or_else(|| panic!("{note} has no face of {whose}"));
+            let (card, name) = (bounds(cx, note).unwrap(), bounds(cx, &format!("{note}-name")).unwrap());
+            assert!(face.right() <= name.left() && face.size == size(px(18.), px(18.)), "{note}: {face:?} {name:?}");
+            assert!(name.right() < card.right() && name.size.height < px(24.), "{note}'s name stays on its line: {name:?} in {card:?}");
+        }
+        // (Yours start where what they say does.)
+        for yours in ["item-note-0", "item-note-1-reply-0"] {
+            assert_eq!(bounds(cx, &format!("{yours}-name")).unwrap().left(), bounds(cx, "item-note-1-by-bot_mira").unwrap().left(), "{yours}");
+        }
+    };
+    every(cx);
+    // The sessions working on it wear theirs too, with the dot of one at work at the row's end.
+    let row = bounds(cx, "item-session-ses_signup-by-claude-code").expect("the session's logo");
+    assert!(bounds(cx, "session-working-ses_signup").unwrap().left() > row.right() && shown(cx, "item-session-ses_cms-by-session"));
+    // Written again in its place, a note keeps its face.
+    page.update(cx, |page, cx| page.edit_note("wqi_231-note-2", cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "note-editing") && shown(cx, "item-note-1-by-bot_mira"));
+    page.update(cx, |page, cx| page.cancel_note(cx));
+    // As in a narrow window.
+    cx.simulate_resize(size(px(720.), px(3600.)));
+    cx.run_until_parked();
+    every(cx);
+    assert_eq!(asked(&stand_in), before);
+}
+
 /// Each of an item's notes can be edited in its place and deleted once asked (#5261): Edit and
 /// Delete show on the pointer, as the page's other rows show theirs; the box keeps each note's
 /// number, and the activity says what changed without the words.
