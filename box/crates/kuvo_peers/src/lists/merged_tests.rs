@@ -76,16 +76,12 @@ fn archived_chats_are_one_group_for_each_computer() {
         list.sessions.insert(format!("ses_here{n}"), here("chat", "Here", more("here", n)));
     }
     view.local = Arc::new(Local { list: Some(list.clone()), ..(*view.local).clone() });
-    view.lists.insert(PEER, Arc::new(ListCopy {
-        at: NOW,
-        seen: NOW,
-        value: Lists {
-            sessions: (0..9).map(|n| there(&format!("ses_there{n}"), "There", more("there", n))).collect(),
-            projects: vec![], waiting: vec![], queues: vec![],
-            catalog: Catalog::default(),
-            agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
-        },
-    }));
+    view.lists.insert(PEER, Arc::new(ListCopy::new(NOW, NOW, Lists {
+        sessions: (0..9).map(|n| there(&format!("ses_there{n}"), "There", more("there", n))).collect(),
+        projects: vec![], waiting: vec![], queues: vec![],
+        catalog: Catalog::default(),
+        agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
+    })));
     let group = |place: &str, newest: u64| json!({
         "directory": "", "kind": "chat", "title": "Chats",
         "sessions": (0..=newest).rev().map(|n| format!("ses_{place}{n}")).collect::<Vec<_>>(),
