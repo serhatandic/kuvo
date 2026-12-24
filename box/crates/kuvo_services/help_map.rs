@@ -586,7 +586,7 @@ impl Scanner<'_> {
         if label == "New worktrees go in" {
             keywords.push("folder".into());
         }
-        if self.source == format!("{PAGES}/new_sessions.rs") {
+        if self.source == format!("{PAGES}/new_sessions.rs") || self.source == format!("{PAGES}/models.rs") && label == "Model" {
             keywords.push("new sessions start default model".into());
         }
         // These tiles are the tools under Open on the New tab page, rather than

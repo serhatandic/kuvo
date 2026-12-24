@@ -3767,19 +3767,20 @@ fn flow_new_session_picker_saves_model_and_thinking(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, stand.clone());
     section(&workspace, cx, "permissions");
     click(cx, "row-start-acceptEdits");
-    section(&workspace, cx, "new-sessions");
+    let view = section(&workspace, cx, "new-sessions");
+    let model = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_shown("row-new-model")).unwrap_or_default();
     assert!(!shown(cx, "row-thinking") && !shown(cx, "row-agent"));
-    assert!(shown(cx, "model-chip-name-Claude Sonnet 5.5"));
+    assert_eq!(model(cx), "Claude Sonnet 5.5");
     click(cx, "row-new-model-menu");
     assert!(!shown(cx, "row-agent-menu") && !shown(cx, "model-permissions"));
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
     click(cx, "model-effort-high");
     assert!(!shown(cx, "model-picker"));
-    assert!(shown(cx, "model-chip-name-GPT-6") && shown(cx, "model-chip-effort-High"));
+    assert_eq!(model(cx), "GPT-6 · High");
     section(&workspace, cx, "permissions");
     section(&workspace, cx, "new-sessions");
-    assert!(shown(cx, "model-chip-name-GPT-6") && shown(cx, "model-chip-effort-High"));
+    assert_eq!(model(cx), "GPT-6 · High");
     let saved = bodies(&stand, "PATCH", "kuvo/settings/new-sessions");
     assert_eq!(saved.iter().map(|change| change["value"].clone()).collect::<Vec<_>>(), [json!("openai/gpt-6"), json!("high")]);
 }

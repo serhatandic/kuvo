@@ -246,7 +246,7 @@ pub fn checked(known: &Facts, id: Option<&str>, values: &Value) -> Checked {
     }
     let mut entry: Map<String, Value> = before.as_object().cloned().unwrap_or_default();
     match text(&values["may"]) {
-        SESSION => { entry.shift_remove("permissions"); }
+        SESSION => entry.retain(|key, _| key != "permissions"),
         READ => { entry.insert("permissions".into(), read_only()); }
         OWN if may(before) == OWN => {}
         _ => {
@@ -257,18 +257,17 @@ pub fn checked(known: &Facts, id: Option<&str>, values: &Value) -> Checked {
     entry.insert("mode".into(), json!("subagent"));
     for key in ["description", "system"] {
         match text(&values[key]).trim() {
-            "" => { entry.shift_remove(key); }
+            "" => entry.retain(|kept, _| kept != key),
             given => { entry.insert(key.into(), json!(given)); }
         }
     }
     if model.is_empty() {
-        entry.shift_remove("model");
+        entry.retain(|key, _| key != "model");
     } else if model != model_id(&before["model"]) {
         entry.insert("model".into(), json!(model));
     }
     // (Saved, it's looked at, and in use.)
-    entry.shift_remove("disabled");
-    entry.shift_remove("migrationNeedsPermissionsReview");
+    entry.retain(|key, _| key != "disabled" && key != "migrationNeedsPermissionsReview");
     let mut changes = Vec::new();
     if ready {
         match id {

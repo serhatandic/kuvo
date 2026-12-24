@@ -70,6 +70,7 @@ fn words(value: &str) -> BTreeSet<String> {
                 "sessions" => "session".into(),
                 "settings" => "setting".into(),
                 "create" | "creating" | "created" => "new".into(),
+                "notifies" => "notify".into(),
                 _ => lower.trim_end_matches('s').to_owned(),
             }
         })
@@ -107,8 +108,8 @@ fn overlap(query: &BTreeSet<String>, candidate: &str) -> usize {
 }
 
 fn map_paths(question: &str, platform: Option<&str>) -> Vec<Value> {
-    // "See" asks for a place rather than naming one (e.g. See Plans is not an
-    // answer to where to see accounts). A named OS is a filter, not a topic;
+    // "See" and "choose" ask for a place rather than naming one (e.g. See Plans is
+    // not an answer to where to see accounts). A named OS is a filter, not a topic;
     // remove it before stemming so Windows doesn't become a generic window.
     let mut named_platform = false;
     let query = question
@@ -118,7 +119,7 @@ fn map_paths(question: &str, platform: Option<&str>) -> Vec<Value> {
                 named_platform = true;
                 false
             } else {
-                !word.eq_ignore_ascii_case("see")
+                !word.eq_ignore_ascii_case("see") && !word.eq_ignore_ascii_case("choose")
             }
         })
         .flat_map(words)

@@ -32,7 +32,7 @@ pub const YOURS: &[Listed] = &[
     // (Drawn by `crate::plans::account`, from the setup's account as the box holds it.)
     listed("account", "Kuvo Account", IconName::User, "", "kuvo account sign in sign out email sandbox sandboxes plan plans rent work licence license billing invoices payment"),
     listed("general", "General", IconName::Settings, "", "appearance theme light dark system auto colours colors text size font bigger smaller larger zoom sidebar hide show send return enter open files editor code search engine browser time zone clock schedules tray menu bar privacy anonymous usage analytics crash reports"),
-    listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts allow bell usage plan limits notices"),
+    listed("notifications", "Notifications", IconName::Bell, "", "notify sound badge dock finished waits asks alerts allow bell usage plan limits notices"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install"),
     listed("accounts", "Accounts", IconName::Key, "", "sign in sign out plan subscription provider api key coding agents add account limits"),
     listed("agents", "Sessions", IconName::Message, "", "agents instructions commit pull request new sessions default model thinking branch names suggest what to write next bots archive old merged"),
