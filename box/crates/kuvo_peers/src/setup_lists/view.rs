@@ -592,6 +592,7 @@ impl View {
                     "moves.check",
                     "moves.two-computers",
                     "letters-read",
+                    crate::calls::HOW_IT_ENDED,
                     "data.session-notes",
                     "data.forward-evidence",
                 ],

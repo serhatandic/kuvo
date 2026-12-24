@@ -4,6 +4,7 @@ pub mod at_computer;
 pub mod attachment_changes;
 pub mod background;
 pub mod bot_note;
+pub mod credentials;
 #[cfg(all(unix, debug_assertions))]
 pub mod debug_timer_report;
 pub mod declarations;

@@ -847,7 +847,7 @@ the answer is told to the conversation, for the identical call to use once. The 
 A permission with `folder: {label, path}` takes a folder with its answer: show a field filled in with
 `path` and send it as `folder`. Without one the box uses `path`. A 400 leaves the card open.
 An `other` card with `proposal` (`sessions.asks.proposals`) is something an agent proposes (a skill, a
-setting, a bot, a conversation to move) for the person to approve: nothing is done until they say yes. It's an offer: no work depends
+setting, a bot, a conversation to move, a report to the Kuvo team) for the person to approve: nothing is done until they say yes. It's an offer: no work depends
 on it, so it isn't in `needsYou`, its notice has `quiet`, and after three days without an answer it ends
 by itself. The conversation then keeps the card in a `synthetic` row, as below, and its agent isn't woken. With `edit`, show its texts to read first, and as fields once that's pressed. Draw `changes` in order, each by its `style`, and `note` and `warning` where given.
 (`reason` is the agent's why, for a client that shows the card away from the conversation, where the
@@ -1935,7 +1935,12 @@ What a client must know that the routes don't say.
 - **Insights.** The box makes the whole screen (`…/insights/summary`); a client draws it as it
   comes. An answer with `asOf` is the last usable one for that query while it is being refreshed:
   draw its numbers and ask again shortly. A computer still sending its usage does not withhold
-  numbers already counted here; `pendingComputers` names the parts still awaited. Peers sync
+  numbers already counted here; `pendingComputers` names the parts still awaited. `settling` says newer
+  numbers of this computer's own are being counted, and `madeAt` when the ones given were, if that
+  count was whole. `behindComputers` names others whose latest may be
+  missing: `away` (out of reach), `older` (its version doesn't send usage) or silent for an hour, with `at`, when all of theirs last came, where
+  known. `unpriced` and `partial` on totals and rows count calls with no known price, and calls whose
+  agent doesn't give all their tokens. Peers sync
   usage records (`insights` mail), and each computer prices them with its own catalog. A `pull` with
   `packed: true` may be answered by a page whose `packed` replaces `records`: the same list, zlib
   then base64, a `key` of `engine`, `kuvo` or `native` standing for the hash the reader makes from

@@ -6,7 +6,9 @@ use kuvo_protocol::{
     routes::{get_kuvo_feedback, post_kuvo_feedback},
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
+use kuvo_services::proposals::Later;
 use kuvo_store::{files, home::Home};
+use kuvo_work::work::ReportPort;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
@@ -96,54 +98,87 @@ impl Form {
         let Some((client, url)) = &self.endpoint else {
             return Ok(outcome(State::Unavailable));
         };
-        let response = client
-            .post(url.clone())
-            .header("Kuvo-Feedback-Install", &local.install)
-            .header("Idempotency-Key", &local.key)
-            .json(&local.draft)
-            .send()
-            .await;
-        let response = match response {
-            Ok(response) => response,
-            Err(error) if error.is_connect() => {
-                use std::error::Error;
-                let mut cause = error.source();
-                while let Some(source) = cause {
-                    if let Some(err) = source.downcast_ref::<io::Error>()
-                        && matches!(err.kind(), io::ErrorKind::NetworkUnreachable | io::ErrorKind::HostUnreachable)
-                    {
-                        return Ok(outcome(State::Offline));
-                    }
-                    cause = source.source();
-                }
-                return Ok(outcome(State::Unavailable));
-            }
-            Err(_) => return Ok(outcome(State::Uncertain)),
-        };
-        Ok(match response.status().as_u16() {
-            202 => {
-                if !response
-                    .json::<serde_json::Value>()
-                    .await
-                    .ok()
-                    .is_some_and(|body| body["accepted"] == true)
+        let sent = post(client, url, &local.install, &local.key, &local.draft).await;
+        if sent.state == State::Sent {
+            local.draft = Draft::default();
+            local.last_sent = attempt;
+            self.keep(&local).await?;
+        }
+        Ok(sent)
+    }
+
+    /// Sends a report the person said yes to on its card. Their own draft stays as it is.
+    async fn report(&self, report: Draft, key: String) -> io::Result<Outcome> {
+        let local = self.read()?;
+        if !self.path.exists() {
+            self.keep(&local).await?;
+        }
+        Ok(match &self.endpoint {
+            Some((client, url)) => post(client, url, &local.install, &key, &report).await,
+            None => Outcome { state: State::Unavailable, retry_after_seconds: None },
+        })
+    }
+}
+
+/// One message to the Kuvo team. The same `key` again is the same message.
+async fn post(client: &reqwest::Client, url: &reqwest::Url, install: &str, key: &str, draft: &Draft) -> Outcome {
+    let outcome = |state| Outcome { state, retry_after_seconds: None };
+    let response = client
+        .post(url.clone())
+        .header("Kuvo-Feedback-Install", install)
+        .header("Idempotency-Key", key)
+        .json(draft)
+        .send()
+        .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) if error.is_connect() => {
+            use std::error::Error;
+            let mut cause = error.source();
+            while let Some(source) = cause {
+                if let Some(err) = source.downcast_ref::<io::Error>()
+                    && matches!(err.kind(), io::ErrorKind::NetworkUnreachable | io::ErrorKind::HostUnreachable)
                 {
-                    return Ok(outcome(State::Uncertain));
+                    return outcome(State::Offline);
                 }
-                local.draft = Draft::default();
-                local.last_sent = attempt;
-                self.keep(&local).await?;
-                outcome(State::Sent)
+                cause = source.source();
             }
-            400 | 413 => outcome(State::Invalid),
-            429 => Outcome {
-                state: State::Limited,
-                retry_after_seconds: response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok()?.parse().ok()),
-            },
-            _ => outcome(State::Unavailable),
+            return outcome(State::Unavailable);
+        }
+        Err(_) => return outcome(State::Uncertain),
+    };
+    match response.status().as_u16() {
+        202 => {
+            let accepted = response.json::<serde_json::Value>().await.ok().is_some_and(|body| body["accepted"] == true);
+            outcome(if accepted { State::Sent } else { State::Uncertain })
+        }
+        400 | 413 => outcome(State::Invalid),
+        429 => Outcome {
+            state: State::Limited,
+            retry_after_seconds: response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok()?.parse().ok()),
+        },
+        _ => outcome(State::Unavailable),
+    }
+}
+
+/// The way agents' reports go, once the person says yes.
+struct Reports {
+    form: Arc<dyn Fn() -> Form + Send + Sync>,
+    writes: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl ReportPort for Reports {
+    fn environment(&self) -> Environment {
+        (self.form)().environment
+    }
+
+    fn send(&self, report: Draft, key: String) -> Later<'_, io::Result<Outcome>> {
+        Box::pin(async move {
+            let _guard = self.writes.lock().await;
+            (self.form)().report(report, key).await
         })
     }
 }
@@ -156,6 +191,7 @@ pub(super) fn register(
     home: &Path,
     peers: Reader,
     account: &super::account_plans::Account,
+    work: &kuvo_work::work::Work,
     routes: &mut Registry,
 ) -> io::Result<()> {
     let home = Home::new(home.to_owned())?;
@@ -190,6 +226,7 @@ pub(super) fn register(
         }
     });
     let writes = Arc::new(tokio::sync::Mutex::new(()));
+    work.propose_reports(Arc::new(Reports { form: form.clone(), writes: writes.clone() }));
     routes.register::<post_kuvo_feedback::Spec, _, _>(Access::LocalApp, move |call| {
         let form = form.clone();
         let writes = writes.clone();

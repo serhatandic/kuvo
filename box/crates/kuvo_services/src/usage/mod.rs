@@ -18,6 +18,7 @@ pub mod readings;
 pub mod resets;
 pub mod settings;
 pub mod standalone;
+pub mod used_words;
 
 pub mod history_peers;
 pub mod insight_mail;

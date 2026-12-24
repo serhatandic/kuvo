@@ -1118,6 +1118,7 @@ impl Letters {
             .transcript(
                 &request.to,
                 &from,
+                request.read.as_ref().is_some_and(|read| read.get("stopped") == Some(&Value::Bool(true))),
                 request
                     .read
                     .as_ref()
@@ -1164,6 +1165,7 @@ impl Letters {
         &self,
         session: &str,
         from: &str,
+        stopped: bool,
         query: Option<&str>,
     ) -> Result<String, ReadFailure> {
         let unavailable = |error: MoveEngineError| ReadFailure {
@@ -1204,19 +1206,23 @@ impl Letters {
             .as_str()
             .filter(|title| !title.is_empty())
             .unwrap_or("New session");
-        self.engine
-            .transcript(
-                session,
-                title,
-                query,
-                TranscriptScope::Peer,
-                &CancellationToken::new(),
-            )
-            .await
-            .map_err(|error| ReadFailure {
-                message: format!("It couldn't be read: {error}"),
-                retry: !matches!(error, TranscriptError::Refused(_)),
-            })
+        let read = if stopped {
+            self.engine.how_it_ended(session, title, false).await
+        } else {
+            self.engine
+                .transcript(
+                    session,
+                    title,
+                    query,
+                    TranscriptScope::Peer,
+                    &CancellationToken::new(),
+                )
+                .await
+        };
+        read.map_err(|error| ReadFailure {
+            message: format!("It couldn't be read: {error}"),
+            retry: !matches!(error, TranscriptError::Refused(_)),
+        })
     }
 
     fn sender<'a>(

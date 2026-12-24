@@ -124,6 +124,12 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
             assert!(text.contains(step), "{question} doesn't say {step}: {text}");
         }
     }
+    // What an agent can answer about the person's own Kuvo.
+    for (question, says) in [("Can you send a bug report with the logs?", "Send Report"), ("Why did my session stop?", "what stopped it"), ("How much usage did I have this week?", "not a bill")] {
+        let answer = ask(json!({ "question": question })).await;
+        let text = answer["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(says), "{question} doesn't say {says}: {text}");
+    }
     let answer =
         ask(json!({"question":"Where do I sign in to my Claude account and connect Notion?"}))
             .await;

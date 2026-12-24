@@ -1009,6 +1009,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "changed-market", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-move", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-move-away", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-report-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-report-plain", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-report", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Where what you answered lands.
     Screen { slug: "landed-answer", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-answer-narrow", width: 760., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -7444,6 +7447,8 @@ fn main() -> anyhow::Result<()> {
                     "setting" => Proposal::Setting,
                     "move" => Proposal::Move,
                     "move-away" => Proposal::MoveAway,
+                    "report" | "report-narrow" => Proposal::Report,
+                    "report-plain" => Proposal::ReportPlain,
                     "setting-delete" => Proposal::SettingDelete,
                     "setting-gone" => Proposal::SettingGone,
                     "skill-from" | "skill-from-all" => Proposal::SkillFrom,

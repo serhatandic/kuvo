@@ -53,31 +53,20 @@ fn may_read_logs(ctx: &Context) -> bool {
 /// The same snapshot is shown and saved. Never list run/ or accept a path from the request.
 /// Keep even very long lines bounded and the whole snapshot inside the text viewer's limit.
 fn snapshot(folder: &std::path::Path) -> std::io::Result<String> {
-    use std::io::{ErrorKind, Read, Seek, SeekFrom};
-
     const BYTES: u64 = 32 * 1024;
     let mut result = String::new();
-    for name in ["serve.log", "keeper.log", "keeper-updates.log"] {
-        let mut file = match kuvo_os::files::open_payload_in(folder, name) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        let start = file.metadata()?.len().saturating_sub(BYTES);
-        file.seek(SeekFrom::Start(start))?;
-        let mut bytes = Vec::new();
-        file.take(BYTES).read_to_end(&mut bytes)?;
-        if bytes.is_empty() {
+    for name in kuvo_engine::logs::NAMES {
+        let Some((text, earlier)) = kuvo_engine::logs::tail(folder, name, BYTES)? else { continue };
+        if text.is_empty() {
             continue;
         }
-        let text = String::from_utf8_lossy(&bytes);
         let cut = text.rmatch_indices('\n').nth(900).map_or(0, |(at, _)| at + 1);
         if !result.is_empty() {
             result.push('\n');
         }
         result.push_str(name);
         result.push('\n');
-        if start != 0 || cut != 0 {
+        if earlier || cut != 0 {
             result.push_str("[Earlier text omitted]\n");
         }
         result.push_str(&text[cut..]);

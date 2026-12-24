@@ -64,6 +64,7 @@ timers! {
     SettingsFollow => "settings.follow",
     UpdateDeadline => "updates.deadline",
     ReleaseHolderWait => "updates.holder-wait",
+    UsageAnswerSettle => "usage.answer-settle",
     WakesDue => "wakes.due",
     WakesBack => "wakes.back",
     WakesFollow => "wakes.follow",

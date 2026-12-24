@@ -23,6 +23,7 @@ pub(crate) fn icon(kind: &str) -> IconName {
         "delete" => IconName::Trash,
         "project" => IconName::Folder,
         "move" => IconName::Computer,
+        "report" => IconName::Send,
         "reset" => IconName::Refresh,
         "vault" => IconName::Lock,
         "question" => IconName::Question,
