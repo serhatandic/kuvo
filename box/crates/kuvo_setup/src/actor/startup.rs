@@ -54,7 +54,7 @@ impl SetupRuntime {
         let lease = lease::Client::new(&files, &link, test_clock)?;
         let welcomed = read_welcome(&files)?;
         let custody = identity.as_ref().and_then(|own| {
-            crate::custody::client(link.setup().ok()?.position.id.clone(), link.relay.as_deref()?, own)
+            crate::custody::client(link.setup().ok()?.position.id.clone(), link.relay.as_deref()?, own, &kuvo_keeper::update_status::client_name(files.root()))
         });
         Ok(PreparedSetup {
             custody,

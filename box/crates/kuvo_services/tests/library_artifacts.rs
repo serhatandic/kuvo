@@ -1430,7 +1430,7 @@ async fn a_bot_command_copying_a_folder_records_none_of_it_while_a_few_files_are
         .collect();
     fs::write(ada.join("MEMORY.md"), "m\nshots are archived\n").unwrap();
     let detail = make_file(&ada.join("memory/shots.md"), b"Shots go in notes/shots-archive.\n");
-    let skill = make_file(&ada.join("workspace/.opencode/skills/archive/SKILL.md"), b"# Archive\n");
+    let skill = make_file(&ada.join("skills/archive/SKILL.md"), b"# Archive\n");
     end_turn(&recorder, &sessions, "ses_bot_ada").await;
     assert_eq!(recorded(&store, &detail), Some(vec!["shell".to_owned()]));
     assert_eq!(copied.iter().filter(|p| recorded(&store, p).is_some()).count(), 0);

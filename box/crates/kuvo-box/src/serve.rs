@@ -1287,6 +1287,7 @@ pub async fn run(
     let engine_usage_watch = insights.follow_engine(usage_watch.clone());
     let native_usage_watch = insights.follow_native(usage_watch, limits.clone());
     let insights_kept = insights.keep_bounded();
+    let usage_projects = insights.follow_projects(sessions.clone());
     let leftovers = leftovers::follow(kuvo_store::home::Home::new(home.to_owned())?, saved_sessions);
     kuvo_services::usage::insights::register(&mut routes, insights.clone());
     let refresh_limits = limits.clone();
@@ -1845,6 +1846,7 @@ pub async fn run(
     approvals_kept.abort();
     insights_watch.abort();
     insights_kept.abort();
+    usage_projects.abort();
     leftovers.abort();
     native_usage_watch.abort();
     if let Some(watch) = usage_sign_ins {
