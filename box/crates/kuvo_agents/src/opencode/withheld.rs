@@ -14,10 +14,11 @@
 //! OpenCode is about to do or to ask about:
 //! - What the conversation never allows is refused. Its rules are read as they are now, so a rule
 //!   made since counts for its subagents and for a server that runs on.
-//! - What was allowed by rules that came after Kuvo's is asked about where Kuvo's say so. So is
-//!   everything of a kind some of which is never allowed: only the box knows all a command runs, and
-//!   which file a path is.
-//! - Your own subagents, which Kuvo names (`yours`), keep the rules Kuvo gives them.
+//! - What was allowed by rules that came after Kuvo's is asked about where Kuvo's say so. Your own
+//!   subagents, which Kuvo names (`yours`), keep the rules Kuvo gives them.
+//! - Whatever else is allowed of a kind some of which is never allowed is put to the box, with the
+//!   mark as its words: only the box knows all a command runs, and which file a path is. It refuses
+//!   what's never allowed, and you're asked nothing.
 //!
 //! Kuvo marks where its rules begin and end (`mark`), with a word made for each server.
 
@@ -38,6 +39,7 @@ const PLACE: &str = "run/agents/opencode-plugin";
 
 const TEXT: &str = r#"// Kuvo writes this: changes here don't last.
 const asks = ASKS
+const files = ["read", "edit", "external_directory"]
 const kinds = { write: "edit", patch: "edit", bash: "shell" }
 // As OpenCode matches them (Wildcard.match). Loosely: capitals count for nothing.
 const covers = (pattern, text, loose) => {
@@ -58,21 +60,31 @@ export default {
       while (session.parentID) session = await ctx.session.get({ sessionID: session.parentID })
       return { agent: first.agent, held: session.permissions ?? [] }
     }
-    const judge = async ({ sessionID, agent, action, resources, effect }) => {
-      const { agent: usual, held } = await conversation(sessionID)
-      if (resources.some((resource) => last(held, action, resource, process.platform !== "linux") === "deny")) return "deny"
+    const judge = async (event) => {
+      const { action, resources, effect } = event
+      const { agent, held } = await conversation(event.sessionID)
+      const kind = (action) => kinds[action] ?? action
+      // (Two files whose names differ in capitals are one on a Mac. Two commands aren't: the box says.)
+      const named = process.platform !== "linux" && files.includes(kind(action))
+      const says = (is) => resources.some((resource) => last(held, action, resource, named) === is)
+      if (says("deny")) return "deny"
       if (effect !== "allow") return effect
-      const agentID = agent ?? usual
+      if (says("ask")) return "ask"
+      const agentID = event.agent ?? agent
       const rules = (await ctx.agent.get({ agentID })).data.permissions
       const marks = rules.flatMap((rule, at) => (rule.action === mark ? [at] : []))
       if (marks.length < 2) return asks.includes(action) ? "ask" : effect
       const own = yours.includes(agentID) ? rules.slice(marks.at(-1)) : []
-      if (own.length && resources.every((resource) => last(own, action, resource) === "allow")) return effect
-      const others = rules.slice(marks[1], rules.length - own.length).some((rule) => rule.effect === "allow" && covers(rule.action, action, true))
-      const kind = (action) => kinds[action] ?? action
-      const some = held.some((rule) => rule.effect === "deny" && covers(kind(rule.action), kind(action), true))
-      const said = () => resources.some((resource) => last(rules.slice(...marks), action, resource, true) === "ask")
-      return (asks.includes(action) ? others || some : others && said()) ? "ask" : effect
+      if (!own.length || !resources.every((resource) => last(own, action, resource) === "allow")) {
+        const others = rules.slice(marks[1], rules.length - own.length).some((rule) => rule.effect === "allow" && covers(rule.action, action, true))
+        const said = () => resources.some((resource) => ["ask", "deny"].includes(last(rules.slice(...marks), action, resource, true)))
+        if (others && (asks.includes(action) || said())) return "ask"
+      }
+      const some = held.some((rule) => rule.action === "NEVER"
+        ? covers(kind(rule.resource), kind(action), true)
+        : rule.effect === "deny" && asks.includes(action) && covers(kind(rule.action), kind(action), true))
+      if (some) event.message = mark
+      return some ? "ask" : effect
     }
     await ctx.permission.hook("evaluate", async (event) => {
       if (event.effect === "deny") return
@@ -100,7 +112,7 @@ pub(super) fn plugin(home: &Path, config: &mut Value, mark: &str) -> io::Result<
     let refused = serde_json::to_string(crate::permissions::NOT_ALLOWED)?;
     for (name, text) in [
         ("package.json", r#"{"name":"kuvo-code-withheld","type":"module","main":"./index.js","exports":{".":"./index.js","./server":"./index.js"}}"#.to_owned()),
-        ("index.js", TEXT.replace("PLUGIN", ID).replace("NAMES", &names).replace("ASKS", &asks).replace("REFUSED", &refused)),
+        ("index.js", TEXT.replace("PLUGIN", ID).replace("NAMES", &names).replace("ASKS", &asks).replace("REFUSED", &refused).replace("NEVER", crate::permissions::SOME_NEVER)),
     ] {
         let file = folder.join(name);
         // (A running server watches it: only what changed is written.)
@@ -146,7 +158,7 @@ mod tests {
         let named = given["package"].as_str().unwrap();
         assert_eq!(reqwest::Url::parse(named).unwrap().to_file_path().unwrap(), home.path().join(PLACE));
         let text = std::fs::read_to_string(home.path().join(PLACE).join("index.js")).unwrap();
-        assert!(text.contains(&format!("id: \"{ID}\"")) && !["PLUGIN", "NAMES", "ASKS", "REFUSED"].iter().any(|word| text.contains(word)), "{text}");
+        assert!(text.contains(&format!("id: \"{ID}\"")) && !["PLUGIN", "NAMES", "ASKS", "REFUSED", "\"NEVER\""].iter().any(|word| text.contains(word)), "{text}");
         assert_eq!(text.matches(ID).count(), 1, "{text}");
         assert!(NAMES.iter().chain(super::super::ASKS.iter().map(|(action, _)| action)).all(|name| text.contains(&format!("\"{name}\""))));
         let list = |own: Value| json!({"data": [{"id": "opencode.agent", "source": "builtin", "state": {"status": "active"}}, own]});

@@ -31,7 +31,6 @@ pub(super) fn settings(config: Value, folder: &Path, mark: &str) -> io::Result<S
 fn within(mut config: Value, folder: &Path, mark: &str, room: usize) -> io::Result<String> {
     texts_in_files(&mut config, folder)?;
     let rules = config.get("permissions").and_then(Value::as_array).map(|rules| told(rules)).unwrap_or_default();
-    subagents_ask(&mut config, &rules);
     let marked = |rules: &[Value]| {
         let mark = super::withheld::marked(mark);
         std::iter::once(&mark).chain(rules).chain([&mark]).cloned().collect::<Value>()
@@ -46,9 +45,9 @@ fn within(mut config: Value, folder: &Path, mark: &str, room: usize) -> io::Resu
 }
 
 /// What tells your rules from others, none where you have none.
-pub(super) fn fingerprint(rules: &Value) -> Option<String> {
-    let rules = rules.as_array().filter(|rules| !rules.is_empty())?;
-    Some(hex::encode(&Sha256::digest(json!(rules).to_string())[..8]))
+pub(super) fn fingerprint(rules: [&Value; 2]) -> Option<String> {
+    let any = rules.iter().any(|rules| rules.as_array().is_some_and(|rules| !rules.is_empty()));
+    any.then(|| hex::encode(&Sha256::digest(json!(rules).to_string())[..8]))
 }
 
 fn everything(rule: &Value) -> bool {
@@ -78,25 +77,6 @@ fn shortest(told: &[Value]) -> Vec<Value> {
     reads.then(|| json!({"action": "read", "resource": "*", "effect": "ask"})).into_iter()
         .chain(held().filter(|rule| everything(rule) || !asked_anyway(rule) && rule["action"] != "read").cloned())
         .collect()
-}
-
-/// A subagent's own rules come after yours in OpenCode: where one allows some of what a rule of yours
-/// never does, the box is asked, which knows all a command runs. (It doesn't know this rule: what
-/// it can't refuse is asked of you, as in the conversation itself.)
-fn subagents_ask(config: &mut Value, told: &[Value]) {
-    let never: Vec<Vec<(&str, &str)>> = super::ASKS.iter().map(|(action, _)| {
-        told.iter().filter(|rule| rule["effect"] == "deny" && is_for(rule, action)).filter_map(|rule| Some((*action, rule["resource"].as_str()?))).collect()
-    }).collect();
-    for agent in config.get_mut("agents").and_then(Value::as_object_mut).into_iter().flat_map(|agents| agents.values_mut()) {
-        let Some(rules) = agent.get_mut("permissions").and_then(Value::as_array_mut) else { continue };
-        *rules = std::mem::take(rules).into_iter().flat_map(|rule| {
-            let asks: Vec<Value> = never.iter().flatten()
-                .filter(|(action, resource)| rule["effect"] == "allow" && is_for(&rule, action) && rule["resource"].as_str().is_none_or(|allowed| kuvo_store::agent_rules::meet(allowed, resource)))
-                .map(|(action, _)| *action).collect::<std::collections::BTreeSet<_>>().into_iter()
-                .map(|action| json!({"action": action, "resource": rule["resource"], "effect": "ask"})).collect();
-            std::iter::once(rule).chain(asks)
-        }).collect();
-    }
 }
 
 /// Whether `rule` is for what OpenCode asks about as `action`. (Files are changed as `edit`, however
@@ -234,25 +214,6 @@ mod tests {
             rule("new_tool", "looks", "allow"),
         ];
         assert_eq!(told(&rules), [rule("new_tool", "*", "ask"), rule("new_tool", "looks", "allow"), rule("shell", "git push --force*", "deny"), rule("read", "*.pem", "deny")]);
-    }
-
-    /// OpenCode puts a subagent's own rules after yours: they allow it nothing you never allow.
-    #[test]
-    fn a_subagent_is_asked_about_what_you_never_allow_some_of() {
-        let home = tempfile::tempdir().unwrap();
-        let of = |rules: &[Value], own: Value| {
-            let config = json!({"permissions": rules, "agents": {"helper": {"permissions": [own]}}});
-            let told: Value = serde_json::from_str(&within(config, home.path(), "kuvo_1", ROOM).unwrap()).unwrap();
-            told["agents"]["helper"]["permissions"].clone()
-        };
-        let never = [rule("shell", "rm *", "deny")];
-        let all = rule("*", "*", "allow");
-        assert_eq!(of(&never, all.clone()), json!([all, rule("bash", "*", "ask"), rule("shell", "*", "ask")]));
-        let edits = rule("edit", "*", "allow");
-        assert_eq!(of(&never, edits.clone()), json!([edits]));
-        let looks = rule("shell", "git diff *", "allow");
-        assert_eq!(of(&never, looks.clone()), json!([looks]));
-        assert_eq!(of(&[rule("shell", "rm *", "ask")], all.clone()), json!([all]));
     }
 
     /// What OpenCode would read otherwise from a file stays in the settings themselves.

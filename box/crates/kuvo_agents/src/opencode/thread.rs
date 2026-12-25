@@ -852,8 +852,9 @@ fn own_asks(held: &[Rule]) -> Vec<Value> {
                 asks.push(ask);
             }
         }
-        if rule.effect == Effect::Deny && !["read", "websearch", "subagent", "skill"].contains(&rule.action.as_str()) {
-            let never = json!({"action": rule.action, "resource": rule.resource, "effect": "deny"});
+        let some = rule.action == crate::permissions::SOME_NEVER;
+        if some || rule.effect == Effect::Deny && !["read", "websearch", "subagent", "skill"].contains(&rule.action.as_str()) {
+            let never = json!({"action": rule.action, "resource": rule.resource, "effect": if some { "ask" } else { "deny" }});
             if added.insert(never.to_string()) {
                 asks.push(never);
             }
@@ -2300,6 +2301,8 @@ impl Listener {
                     claim.alone(&turn.caller, &session).await;
                     Ok(PermissionReply::denied(Some(crate::permissions::NOT_ALLOWED.into())))
                 }
+                // (It's allowed there, but some of its kind never is.)
+                Ok(_) if ask.message.as_deref() == Some(&turn.caller.mark()) && crate::permissions::understood(&ask) => Ok(Decision::Once.into()),
                 _ => sink.permission(ask).await,
             };
             let reply = match reply {

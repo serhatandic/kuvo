@@ -444,7 +444,7 @@ fn what_a_later_block_allows_some_of_is_for_the_box_to_say() {
     let rule = |line: &str, effect| Rule::new("shell", line, effect);
     let policy = Policy::new("/work".into(), Some(vec![rule("*", Effect::Deny), rule("git status *", Effect::Allow), rule("rm *", Effect::Deny)]));
     let held = turn::held(&policy).into_iter().map(|rule| (rule.resource, rule.effect)).collect::<Vec<_>>();
-    assert_eq!(held, [("*".to_owned(), Effect::Ask), ("rm *".to_owned(), Effect::Deny)]);
+    assert_eq!(held, [("shell".to_owned(), Effect::Ask), ("*".to_owned(), Effect::Ask), ("rm *".to_owned(), Effect::Deny)]);
 }
 
 #[test]

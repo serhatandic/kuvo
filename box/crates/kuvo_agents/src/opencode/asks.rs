@@ -15,7 +15,7 @@ use tokio::{sync::Notify, time::Instant};
 
 use super::server::Caller;
 
-/// How often an ask that was refused waits for one OpenCode has and this box hasn't heard yet.
+/// How often a refusal looks soon for an ask OpenCode has and this box hasn't heard of yet.
 const UNHEARD: usize = 40;
 /// The answered asks remembered, so one heard again isn't asked again.
 const SETTLED: usize = 512;
@@ -84,16 +84,17 @@ impl Claim {
                 settled.await;
                 continue;
             }
-            // (One it asked just now may still be on its way here.)
+            // (One it asked just now may still be on its way here, or is another holder's to answer.)
             let at = format!("api/session/{}/permission", super::server::encode(session));
-            let Ok(open) = caller.call(Method::GET, &at, None, None).await else { return };
-            let all = open["data"].as_array().into_iter().flatten().filter_map(|ask| ask["id"].as_str());
-            let known = { let book = self.ledger.book(); all.into_iter().all(|id| book.knows(id)) };
-            if known || unheard == 0 {
-                return;
+            if let Ok(open) = caller.call(Method::GET, &at, None, None).await {
+                let mut all = open["data"].as_array().into_iter().flatten().filter_map(|ask| ask["id"].as_str());
+                let book = self.ledger.book();
+                if all.all(|id| book.knows(id)) {
+                    return;
+                }
             }
-            unheard -= 1;
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(if unheard > 0 { Duration::from_millis(50) } else { Duration::from_secs(1) }).await;
+            unheard = unheard.saturating_sub(1);
         }
     }
 
