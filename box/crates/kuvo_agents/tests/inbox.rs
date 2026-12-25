@@ -2005,6 +2005,7 @@ async fn stop_and_resume_while_handing_one_turned_away_as_it_stops_goes_next() {
     line_until(&case, &id, "turned away", |line| line.len() == 1).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(case.runs(), ["first"]);
+    until("the stop", || case.with(|script| script.stops) == 1).await;
     case.release(Outcome::Interrupted);
     assert!(stopping.await.unwrap().unwrap());
     case.settled(&id, 2).await;
