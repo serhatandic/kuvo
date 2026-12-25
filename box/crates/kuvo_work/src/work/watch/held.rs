@@ -200,9 +200,14 @@ impl Watcher {
         if !self.inner.settling.lock().expect("settling").insert(id.to_owned()) {
             return Ok(());
         }
-        let settled = self.settle_now(id).await;
-        self.inner.settling.lock().expect("settling").remove(id);
-        settled
+        let _settling = Settling { all: &self.inner.settling, id };
+        self.settle_now(id).await
+    }
+
+    /// Whether its last turn may still go on, so its finish is told after that. Not where it was the
+    /// person's own and failed: only they may ever set it going again, unless a limit resets.
+    pub(super) async fn to_go_on(engine: &kuvo_engine::BotEngine, id: &str, last: &turns::LastReply) -> bool {
+        last.may_go_on() && (last.began.kind != turns::BeganBy::You || last.cut_short() || engine.waits_at_limit(id).await)
     }
 
     async fn settle_now(&self, id: &str) -> Result<(), ()> {
@@ -235,7 +240,9 @@ impl Watcher {
         }
         // (One whose conversation can't be read for long is told of all the same.)
         let last = turns::last_reply(&engine, id).await;
-        if last.as_ref().is_some_and(turns::LastReply::may_go_on) {
+        if let Some(last) = &last
+            && Self::to_go_on(&engine, id, last).await
+        {
             return Ok(());
         }
         let unread = last.is_none();
@@ -250,6 +257,18 @@ impl Watcher {
             return;
         }
         self.work().records.note_oversight(bot, id, "finished");
+    }
+}
+
+/// A look at a session whose finish waits, over as this goes: also where it's cut off (`settle_in`).
+struct Settling<'a> {
+    all: &'a std::sync::Mutex<std::collections::HashSet<String>>,
+    id: &'a str,
+}
+
+impl Drop for Settling<'_> {
+    fn drop(&mut self) {
+        self.all.lock().expect("settling").remove(self.id);
     }
 }
 

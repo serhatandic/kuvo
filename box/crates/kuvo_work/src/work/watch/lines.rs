@@ -14,6 +14,8 @@ use crate::work::Work;
 
 /// What a stopped session's line starts with.
 pub const STOPPED_OPENING: &str = "[Session stopped]";
+pub(super) const FINISHED_OPENING: &str = "[Session finished]";
+pub(super) const FAILED_OPENING: &str = "[Session failed]";
 
 /// How long a run took, in words.
 fn took(ms: u64) -> String {
@@ -112,11 +114,11 @@ impl Work {
     }
 
     /// What a lead is told of one of its sessions that the user stopped: only that, so it doesn't
-    /// wait on a session that won't finish now.
-    pub fn stopped_line(&self, session: &Value) -> String {
+    /// wait on a session that won't finish now, and what it `said` that wasn't told yet.
+    pub fn stopped_line(&self, session: &Value, said: Option<&str>) -> String {
         let named = self.named_of(session);
         let rest = "Nothing more comes from it unless it's written to again: don't start it or its work again unless the user asks.";
-        format!("{STOPPED_OPENING} {named} was stopped by the user. {rest}")
+        said_before(format!("{STOPPED_OPENING} {named} was stopped by the user. {rest}"), said)
     }
 
     /// A finished session's line: its report, whole (`turns::Request::report`), and what still runs.
@@ -135,7 +137,7 @@ impl Work {
                 running.join(", ")
             ),
         };
-        format!("[Session finished] {named}{}:\n{reply}{left}", self.since_line(session))
+        format!("{FINISHED_OPENING} {named}{}:\n{reply}{left}", self.since_line(session))
     }
 
     /// How long ago a session started, as a line says it: ", after 14 min".
@@ -167,14 +169,14 @@ impl Work {
         let named = self.named_of(session);
         if let Some(held) = held {
             let next = "Starting it again there fails the same way: start it again on a model that can, from list_models, or tell the user.";
-            return format!("[Session failed] {named} stopped: {held}. {next}");
+            return format!("{FAILED_OPENING} {named} stopped: {held}. {next}");
         }
         let why = why
             .filter(|why| !why.is_empty())
             .map(|why| format!(": {}", cut(why.trim_end_matches('.'), 400)));
         let next = "Read it with read_conversation, then start it again, try another way, or tell the user.";
         format!(
-            "[Session failed] {named} stopped with an error{}. {next}",
+            "{FAILED_OPENING} {named} stopped with an error{}. {next}",
             why.unwrap_or_default()
         )
     }
@@ -244,6 +246,14 @@ pub fn describe_permission(asked: &Value) -> String {
 /// A question, as a notice says it.
 pub fn describe_form(form: &Value) -> String {
     Question::of(form).summary()
+}
+
+/// `line`, of a session that was stopped or failed, with what it `said` before that.
+pub(super) fn said_before(line: String, said: Option<&str>) -> String {
+    match said {
+        Some(said) => format!("{line}\nWhat it said before that:\n{said}"),
+        None => line,
+    }
 }
 
 /// What goes to a conversation, from the lines gathered for it.

@@ -116,6 +116,7 @@ impl Work {
 
     /// Stop for a session someone started, `by` the person or its lead: its turn, what it left
     /// running, and its wake-ups and watches. Noted first: the end of a command stopped here isn't news.
+    /// Its state, and what it said that its starter hasn't been told.
     pub async fn stop_work(
         &self,
         engine: &BotEngine,
@@ -123,35 +124,60 @@ impl Work {
         by: StoppedBy,
         items: Vec<String>,
         turn: Option<String>,
-    ) -> Result<Value, Refusal> {
-        self.kept().note_stopped(session).await;
-        self.answer_request(engine, session).await;
+    ) -> Result<(Value, Option<String>), Refusal> {
+        let kept = self.kept();
+        let (before, waited) = (kept.stopped().await.contains_key(session), kept.waited(session).await);
+        kept.note_stopped(session).await;
         self.end_wake_ups(session);
         self.background_commands.stop_session(session);
-        let state = self.list.engine().stop_work(session, by, items, turn).await?;
+        let state = match self.list.engine().stop_work(session, by, items, turn).await {
+            Ok(state) => state,
+            // (It goes on, and is told of as before.)
+            Err(refusal) => {
+                if !before {
+                    kept.forget_stopped(session).await;
+                }
+                if let Some(waited) = waited {
+                    kept.wait(session, &waited).await;
+                }
+                return Err(refusal);
+            }
+        };
+        let said = self.answer_request(engine, session).await;
         self.end_background(engine, session).await;
-        Ok(state)
+        Ok((state, said))
+    }
+
+    /// What `session` does that its starter is still to hear of, up to its newest message where
+    /// it's in a turn.
+    async fn to_tell(&self, engine: &BotEngine, session: &str) -> Option<super::turns::Request> {
+        let data = engine.session_data(session).await.ok()?;
+        let starter = started_by(&data)?;
+        let last = super::turns::last_reply(engine, session).await?;
+        let was = self.kept().session_told(session).await;
+        let held = self.kept().waited(session).await.is_some();
+        let mut request = super::turns::request_of(engine, session, starter, &last, &was, held).await.ok()??;
+        request.last_end = last.so_far().or(request.last_end);
+        Some(request)
     }
 
     /// The request of its starter's that `session` works on, answered by its stop: what it does
     /// after it's set going again by anyone but its starter isn't told as that request's finish.
-    async fn answer_request(&self, engine: &BotEngine, session: &str) {
-        let Ok(data) = engine.session_data(session).await else {
-            return;
-        };
-        let Some(starter) = started_by(&data) else {
-            return;
-        };
-        let Some(last) = super::turns::last_reply(engine, session).await else {
-            return;
-        };
-        let was = self.kept().session_told(session).await;
-        let held = self.kept().waited(session).await.is_some();
-        let request = super::turns::request_of(engine, session, starter, &last, &was, held).await;
-        if let Ok(Some(request)) = request {
-            let note = super::told::Note::answering(Some(request));
-            self.kept().note_told(session, note, None).await;
-        }
+    /// What it said by then.
+    async fn answer_request(&self, engine: &BotEngine, session: &str) -> Option<String> {
+        let request = self.to_tell(engine, session).await;
+        self.kept().let_go_of(session).await;
+        let request = request?;
+        let said = request.report();
+        let note = super::told::Note::answering(Some(request));
+        self.kept().note_told(session, note, None).await;
+        said
+    }
+
+    /// Who's to hear what `data` `said` before it was stopped, though nothing of it was waited for.
+    pub(super) fn to_hear_what_it_said(&self, data: &Value, said: Option<&str>) -> Option<String> {
+        said?;
+        (wakes_of(data).contains(&"finished") && !is_archived(data)).then(|| started_by(data).map(str::to_owned))?
     }
 
     /// Who's to hear that the user stopped `data`: its starter, when it follows its finishes and
@@ -214,17 +240,17 @@ impl Work {
             }
         }
         let lead = self.lead_waiting_on(&engine, &data, None).await;
-        let state = self.stop_work(&engine, session, StoppedBy::User, items, turn).await;
-        if state.is_ok() {
-            if let Some(lead) = lead {
-                self.tell_starters(&[(lead, self.stopped_line(&data))]).await;
+        let stopped = self.stop_work(&engine, session, StoppedBy::User, items, turn).await;
+        if let Ok((_, said)) = &stopped {
+            if let Some(lead) = lead.or_else(|| self.to_hear_what_it_said(&data, said.as_deref())) {
+                self.tell_starters(&[(lead, self.stopped_line(&data, said.as_deref()))]).await;
             }
             // (Stopped at rest, its row changes all the same: a bot's work bar shows it stopped.)
             if let Some(bot) = works_for(&data) {
                 self.records.note_changed(bot);
             }
         }
-        Some(state)
+        Some(stopped.map(|(state, _)| state))
     }
 
     /// A bot's work stopped (Stop All): each session of it at work, asking, or waiting on a timer
@@ -255,16 +281,12 @@ impl Work {
                 continue;
             };
             let lead = self.lead_waiting_on(&engine, data, Some(&going)).await;
-            if self
-                .stop_work(&engine, id, going.stopped_by(), Vec::new(), None)
-                .await
-                .is_err()
-            {
+            let Ok((_, said)) = self.stop_work(&engine, id, going.stopped_by(), Vec::new(), None).await else {
                 continue;
-            }
+            };
             stopped += 1;
-            if let Some(lead) = lead {
-                told.push((lead, self.stopped_line(data)));
+            if let Some(lead) = lead.or_else(|| self.to_hear_what_it_said(data, said.as_deref())) {
+                told.push((lead, self.stopped_line(data, said.as_deref())));
             }
         }
         if told.iter().any(|(starter, _)| starter == own) {

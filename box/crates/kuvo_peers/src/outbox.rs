@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kuvo_store::locks::FileLock;
+use kuvo_store::{locks::FileLock, session_news::{self, Line}};
 use kuvo_wire::{keys, mail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -363,6 +363,10 @@ impl Outbox {
                 .is_some_and(|last| now.saturating_sub(*last) < RETRY_EVERY)
         {
             return Ok(None);
+        }
+        // (Said as it first goes: it may be there already when it goes again, under the same id.)
+        if letter.sent_to.is_none() {
+            letter.text = text_at(&letter, now);
         }
         let outgoing = Outgoing {
             id: id.clone(),
@@ -733,7 +737,25 @@ impl Outbox {
     }
 }
 
+/// The sessions' news a letter is made of (`Work::news_elsewhere`), as it's kept here.
+fn news_in(letter: &Letter) -> Option<Vec<Line>> {
+    serde_json::from_value(letter.other.get("news")?.clone()).ok()
+}
+
+/// What a letter says as it's first sent, at `now`: news that's late says when it was, and what's too old
+/// is left out.
+fn text_at(letter: &Letter, now: u64) -> String {
+    let Some(news) = news_in(letter) else {
+        return letter.text.clone();
+    };
+    let fresh = news.iter().filter(|line| !session_news::too_old(line.ended, now));
+    fresh.map(|line| session_news::dated(&line.text, line.ended, now)).collect::<Vec<_>>().join("\n\n")
+}
+
 fn expired(letter: &Letter, now: u64) -> bool {
+    if news_in(letter).is_some_and(|news| news.iter().all(|line| session_news::too_old(line.ended, now))) {
+        return true;
+    }
     now.saturating_sub(letter.at.unwrap_or(now)) > memory(letter.note.is_some())
 }
 

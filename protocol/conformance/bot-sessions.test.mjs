@@ -1,7 +1,7 @@
 // A bot and the sessions it starts talk through Kuvo itself (PROTOCOL.md, "Work"): each request of
 // the bot's (its task, or its message) is told of as its first turn ends, and once more, with all it
-// said since, as nothing it left running goes on, across a restart; what the session does by itself
-// after that wakes no one; a question it asks reaches its bot at
+// said since, as nothing it left running goes on, across a restart; what the session says by itself
+// after that is told once too, unless the user wrote to it last; a question it asks reaches its bot at
 // once, every part of it, and is answered part by part; the session's messages to its bot aren't
 // delivered (its turn's end is its one channel), and it's told so in its own instructions. Through
 // a real bot on Claude Code's stand-in.
@@ -296,12 +296,16 @@ describe("a bot and the sessions it starts", () => {
     claude.go("completion-report-ends");
     await answerReaches("askAfter", { "Keep the release build?": "Yes" });
     await claude.idles(session, 4);
-    // The build is over: its report, once, with what it said while that ran too.
-    await until(() => notices(wakes, session).length >= 3, () => `Its final report never came.\n${wakes(session).join("\n---\n")}`, 20000, 100);
+    // The build is over: its report, with what it said while that ran too, and what the bot's own
+    // answer had it say after: in one where that was under way by then.
+    const reports = () => wakes(session).filter(text => text.startsWith("[Session finished]")).join("\n\n");
+    await until(() => reports().includes("received Keep the release build?"), () => `Its final report never came.\n${wakes(session).join("\n---\n")}`, 30000, 100);
     // (Given time to come twice.)
     await new Promise(resolve => setTimeout(resolve, 6000));
-    assert.deepEqual(notices(wakes, session), ["asks", "asks", "finished"], `told:\n${wakes(session).join("\n---\n")}`);
-    assert.match(wakes(session)[2], /Waiting on the build\.\n[\s\S]*\nThe build finished and its output was verified\.$/);
+    assert.deepEqual(notices(wakes, session).slice(0, 3), ["asks", "asks", "finished"], `told:\n${wakes(session).join("\n---\n")}`);
+    const phrases = ["Waiting on the build.", "received Ship it now?", "The build finished and its output was verified.", "received Keep the release build?"];
+    assert.deepEqual(phrases.map(words => reports().split(words).length - 1), [1, 1, 1, 1], reports());
+    assert.deepEqual(phrases.map(words => reports().indexOf(words)), phrases.map(words => reports().indexOf(words)).sort((a, b) => a - b), reports());
   });
 
   test("a request whose commands run on is told of once, as the last of them ends, with all it said", async () => {
@@ -345,7 +349,7 @@ describe("a bot and the sessions it starts", () => {
     await claude.idles(session, 5);
     claude.go("chatter-2");
     await claude.idles(session, 6);
-    // (Given time to come again.)
+    // (Given time to come again. The user wrote to it last, so what it does by itself since is theirs.)
     await new Promise(resolve => setTimeout(resolve, 6000));
     assert.equal(wakes(session).length, 1, told());
     // The bot writes to it again: a new request, answered once.

@@ -14,7 +14,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::future::BoxFuture;
@@ -50,6 +50,9 @@ const UNNAMED: &str = "Background command";
 
 /// How long a command's record and log stay after it ended and its conversation was told.
 const KEPT_FOR_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// How long after a command ended its message may still wait for its turn, across a restart.
+const WAKE_WAITS_MS: u64 = 6 * 60 * 60 * 1000;
 
 /// What the tool answers at once: the command's id and its log file.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -102,6 +105,9 @@ struct Inner {
     dir: PathBuf,
     background: std::sync::OnceLock<Background>,
     running: Mutex<HashMap<String, Running>>,
+    // The commands that ended and whose wake-up may not have begun a turn yet, by id: the
+    // conversation of each, whether the message is there, and since when.
+    waking: Mutex<HashMap<String, (String, bool, Instant)>>,
 }
 
 /// The conversation's background commands, shared by the tool, the background-work list and the
@@ -119,6 +125,7 @@ impl BackgroundCommands {
                 dir: home.join("run/background-commands"),
                 background: std::sync::OnceLock::new(),
                 running: Mutex::default(),
+                waking: Mutex::default(),
             }),
         }
     }
@@ -372,10 +379,15 @@ impl BackgroundCommands {
     ) {
         record.exit = exit;
         record.duration_ms = Some(now().saturating_sub(record.started));
+        // (Before it's no longer listed as running: its conversation is never at rest in between.)
+        if !suppress.load(Ordering::SeqCst) {
+            self.waking(&record, false);
+        }
         if let Some(background) = self.inner.background.get() {
             background.end(&record.id, exit);
         }
         if suppress.load(Ordering::SeqCst) {
+            self.all_waking().remove(&record.id);
             record.state = State::Stopped;
             record.woken = true;
             let _ = write_record(&record_path, &record);
@@ -430,34 +442,8 @@ impl BackgroundCommands {
     /// On start: every command still marked running was lost with the box that ran it, so its
     /// conversation hears once that it was interrupted by a restart, and none is listed as running.
     pub async fn recover(&self, engine: &Engine) {
-        let entries = match kuvo_store::files::list_checked(&self.inner.dir) {
-            Ok(entries) => entries,
-            Err(_) => return,
-        };
-        let mut records = Vec::new();
-        for entry in entries {
-            let Some(name) = entry.to_str() else { continue };
-            if !name.ends_with(".json") {
-                continue;
-            }
-            let path = self.inner.dir.join(name);
-            if let Ok(Some(record)) = kuvo_store::files::read_state::<Record>(&path) {
-                records.push((path, record));
-            }
-        }
-        records.sort_by(|a, b| {
-            a.1.started
-                .cmp(&b.1.started)
-                .then_with(|| a.1.id.cmp(&b.1.id))
-        });
-        for (path, mut record) in records {
-            if self
-                .inner
-                .running
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .contains_key(&record.id)
-            {
+        for (path, mut record) in self.records() {
+            if self.is_running(&record.id) {
                 continue;
             }
             // (One that ended and was told about more than a week ago goes, with its log.)
@@ -499,6 +485,85 @@ impl BackgroundCommands {
         }
     }
 
+    /// The commands kept here, the oldest first.
+    fn records(&self) -> Vec<(PathBuf, Record)> {
+        let entries = match kuvo_store::files::list_checked(&self.inner.dir) {
+            Ok(entries) => entries,
+            Err(_) => return Vec::new(),
+        };
+        let mut records = Vec::new();
+        for entry in entries {
+            let Some(name) = entry.to_str() else { continue };
+            if !name.ends_with(".json") {
+                continue;
+            }
+            let path = self.inner.dir.join(name);
+            if let Ok(Some(record)) = kuvo_store::files::read_state::<Record>(&path) {
+                records.push((path, record));
+            }
+        }
+        records.sort_by(|a, b| {
+            a.1.started
+                .cmp(&b.1.started)
+                .then_with(|| a.1.id.cmp(&b.1.id))
+        });
+        records
+    }
+
+    /// As the box starts, before anyone looks at what its sessions did: whose commands ended or were
+    /// cut off as it stopped, their wake-ups still to come (`recover` sends them, which takes a while).
+    pub fn expect_wakes(&self) {
+        for (_, record) in &self.records() {
+            let ended = record.started.saturating_add(record.duration_ms.unwrap_or(0));
+            let waits = match record.state {
+                State::Running => true,
+                State::Done | State::Interrupted => !record.woken || now().saturating_sub(ended) < WAKE_WAITS_MS,
+                State::Stopped => false,
+            };
+            if waits && !self.is_running(&record.id) {
+                self.waking(record, record.woken);
+            }
+        }
+    }
+
+    fn is_running(&self, id: &str) -> bool {
+        self.inner.running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(id)
+    }
+
+    fn all_waking(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, bool, Instant)>> {
+        self.inner.waking.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn waking(&self, record: &Record, sent: bool) {
+        let mut waking = self.all_waking();
+        // (Only a session someone started is ever asked about: the others' go here.)
+        waking.retain(|_, (_, _, since)| since.elapsed().as_millis() < u128::from(WAKE_WAITS_MS));
+        waking.insert(record.id.clone(), (record.session.clone(), sent, Instant::now()));
+    }
+
+    /// Whether the end of a command of `session`'s is still to wake it: the message is on its way,
+    /// or waits for its turn. Not while the conversation's queue is held, as it then may never come.
+    pub async fn wake_comes(&self, engine: &Engine, session: &str) -> bool {
+        let of: Vec<(String, bool)> = self.all_waking().iter()
+            .filter(|(_, (of, ..))| of == session)
+            .map(|(id, (_, sent, _))| (id.clone(), *sent))
+            .collect();
+        let Some(wake) = engine.agents_wake_engine().filter(|_| !of.is_empty()) else {
+            return !of.is_empty();
+        };
+        if wake.stopped(session).await {
+            return false;
+        }
+        for (id, sent) in of {
+            // (Where that can't be read, it may wait.)
+            if !sent || wake.waits_occurrence(session, &occurrence(&id)).await.unwrap_or(true) {
+                return true;
+            }
+            self.all_waking().remove(&id);
+        }
+        false
+    }
+
     /// A wake that couldn't be delivered (its conversation moving, its rented computer paused)
     /// is tried again a few times while the box runs, and once more on its next start after that.
     fn wake_again(&self, engine: Engine, mut record: Record, path: PathBuf) {
@@ -512,10 +577,19 @@ impl BackgroundCommands {
                     return;
                 }
             }
+            commands.all_waking().remove(&record.id);
         });
     }
 
     async fn wake(&self, engine: &Engine, record: &Record) -> bool {
+        let woke = self.wake_now(engine, record).await;
+        if woke {
+            self.waking(record, true);
+        }
+        woke
+    }
+
+    async fn wake_now(&self, engine: &Engine, record: &Record) -> bool {
         let Some(wake) = engine.agents_wake_engine() else {
             return false;
         };
@@ -526,9 +600,8 @@ impl BackgroundCommands {
             State::Interrupted => (interrupted_message(record), "Background command interrupted"),
             _ => (finished_message(record), "Background command ended"),
         };
-        let occurrence = format!("{}{}", kuvo_store::message_origin::BACKGROUND_COMMAND, record.id);
         match wake
-            .deliver_routine(&record.session, &occurrence, &message, Some(summary))
+            .deliver_routine(&record.session, &occurrence(&record.id), &message, Some(summary))
             .await
         {
             Ok(_) => true,
@@ -541,6 +614,11 @@ impl BackgroundCommands {
             }
         }
     }
+}
+
+/// The wake-up that says the command `id` ended.
+fn occurrence(id: &str) -> String {
+    format!("{}{id}", kuvo_store::message_origin::BACKGROUND_COMMAND)
 }
 
 struct FileCommand {
