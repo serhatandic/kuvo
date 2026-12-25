@@ -123,6 +123,21 @@ pub fn private_file(file: &File) -> io::Result<()> {
     file.set_permissions(Permissions::from_mode(0o600))
 }
 
+/// Makes `file` one only this account can use: there, empty, where it wasn't.
+pub fn private_from_the_start(file: &Path) -> io::Result<()> {
+    match fs::metadata(file) {
+        Ok(found) if found.mode() & 0o077 == 0 => Ok(()),
+        Ok(_) => fs::set_permissions(file, Permissions::from_mode(0o600)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+                _ => Ok(()),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn restrict_folder(folder: &Path) -> io::Result<()> {
     let metadata = fs::metadata(folder)?;
     // SAFETY: geteuid takes no arguments and has no memory preconditions.
