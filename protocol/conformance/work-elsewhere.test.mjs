@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, keptRows, readJSON, relayAddress, until, withoutPersonLine, write } from "./adapter.mjs";
+import { boxBinary, keptRows, readJSON, relayAddress, staysAt, until, withoutPersonLine, write } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst, claudeEnvironment, result, seedSession } from "./claude.mjs";
@@ -175,6 +175,8 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   const notMine = await tool("answer_ask", { session: "ses_mine", ask: mine.id, decision: "allow", reason: "Fine." });
   assert.equal(notMine.isError, true);
   assert.match(notMine.text, /"Mine" isn't one of your sessions: only the user answers what it asks\./);
+  // Its tools gave it every answer: none comes as a message too.
+  await staysAt(0, () => studio.agents.prompts().filter(text => text.includes("[On Lab]")).length, "What a tool answered isn't told again.");
 });
 
 test("a lead's permission denial reason reaches a remote session's agent and is kept", { timeout: 120000, skip }, async t => {
@@ -464,6 +466,7 @@ test("a stop given while the computer its session is on is away is kept, done on
   const told = await until(() => studio.agents.prompts().find(text => /Stopped "Build"\./.test(text)),
     "The lead never heard how its stop went.", 60000, 250);
   assert.match(told, /Stopped "Build"\./);
+  await staysAt(1, () => studio.agents.prompts().filter(text => /Stopped "Build"\./.test(text)).length, "The lead hears once how its stop went.");
 });
 
 test("a conversation writes to one on another computer and reads its conversation there", { timeout: 180000, skip }, async t => {

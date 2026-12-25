@@ -317,6 +317,15 @@ export async function until(check, why, timeout = 10000, interval = 15) {
   }
 }
 
+/** That `count` gives `wanted` and still does once a second of the same would have come. */
+export async function staysAt(wanted, count, why, time = 6000) {
+  const end = performance.now() + time;
+  do {
+    assert.equal(count(), wanted, why);
+    await delay(50);
+  } while (performance.now() < end);
+}
+
 /** The resident answers health before the Work Queue is loaded (c0b922fd20).
  * Wait for the particular read a scenario needs, not for all routes at startup. */
 const queueOpeningMessage = "The Work Queue is still starting.";

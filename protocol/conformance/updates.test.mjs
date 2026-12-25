@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
 
-import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
+import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, staysAt, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { announcedBy, loadWire } from "./paired.mjs";
 import { bench } from "./bench.mjs";
 import { boxPack } from "./installed-app.mjs";
@@ -1989,7 +1989,8 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   for (const { from, to, lead, child, saved } of requested) {
     await until(() => !fs.existsSync(saved), "the caller's real work call must settle", 20000);
     const heard = () => from.agents.prompts().filter(text => text.includes(`Stopped "${child}".`));
-    await until(() => heard().length === 1, "the caller's lead should hear the actual result", 20000);
+    await until(() => heard().length > 0, "the caller's lead should hear the actual result", 20000);
+    await staysAt(1, () => heard().length, "the caller's lead should hear it once");
     assert.equal(to.agents.cancels(child), 1);
     const id = path.basename(saved, ".json");
     assert.ok(fs.existsSync(path.join(to.home, "run/work/call-results", id + ".json")));

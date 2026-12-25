@@ -1028,28 +1028,40 @@ impl Calls {
             .join(format!("{}.json", id.as_str()))
     }
 
+    /// The call made here that `mail` answers; none for any other letter. Such an answer is only
+    /// `remote_work`'s: it goes to the tool that waits for it, or its conversation is told.
+    pub(crate) fn asked(&self, key: ComputerKey, mail: &IncomingLetter) -> Option<Asked> {
+        let call = mail.letter.answers.as_ref()?;
+        if !call_id(call.as_str()) || mail.id.as_str() != format!("{}-a", call.as_str()) {
+            return None;
+        }
+        // (In this order: an answer is noted before its call goes.)
+        let queued = kept::read::<Pending>(&self.outgoing(call));
+        if let Some(prior) = kept::read::<AnswerFrom>(&self.received_answer(call)) {
+            return (prior.key == key && prior.lead == mail.letter.to).then_some(Asked::Answered);
+        }
+        queued
+            .filter(|queued| {
+                queued.sent_to.as_deref() == Some(&encode(&key))
+                    && queued.from == mail.letter.to
+                    && queued.call.tool != Tool::StopWork
+                    && mail.letter.read.is_some() == queued.call.tool.is_list()
+            })
+            .map(|queued| Asked::Waits(Box::new(queued)))
+    }
+
     pub(crate) fn answer(
         &self,
         key: ComputerKey,
         mail: IncomingLetter,
         now: Millis,
     ) -> Option<ReceivedAnswer> {
-        let call = mail.letter.answers.as_ref()?;
-        if !call_id(call.as_str()) || mail.id.as_str() != format!("{}-a", call.as_str()) {
-            return None;
-        }
         let ack = |message| ReceivedAnswer::Ack(receipt(&mail.id, message, now));
-        if let Some(prior) = kept::read::<AnswerFrom>(&self.received_answer(call)) {
-            return (prior.key == key && prior.lead == mail.letter.to).then(|| ack(None));
-        }
-        let queued = kept::read::<Pending>(&self.outgoing(call))?;
-        if queued.sent_to.as_deref() != Some(&encode(&key))
-            || queued.from != mail.letter.to
-            || queued.call.tool == Tool::StopWork
-            || mail.letter.read.is_some() != queued.call.tool.is_list()
-        {
-            return None;
-        }
+        let queued = match self.asked(key, &mail)? {
+            Asked::Answered => return Some(ack(None)),
+            Asked::Waits(queued) => queued,
+        };
+        let call = mail.letter.answers.as_ref()?;
         if mail.refusal(now.max(0) as u64).is_some() {
             return Some(ack(Some(("That isn't a current call answer.", true))));
         }
@@ -1108,6 +1120,12 @@ struct AnswerFrom {
     key: ComputerKey,
     lead: String,
     at: Millis,
+}
+
+/// Where a call made here stands (`Calls::asked`).
+pub(crate) enum Asked {
+    Waits(Box<Pending>),
+    Answered,
 }
 
 /// What `Calls::take` makes of a call.
