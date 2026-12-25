@@ -339,9 +339,13 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         backup: Backup::Storage(&[
             Location::bytes("home/run/queues.json"),
             Location::bytes("home/run/waiting/"),
+            Location {
+                snapshot: Snapshot::Sqlite,
+                ..Location::bytes("home/run/messages/messages.db")
+            },
         ]),
         restore: Restore::NeedsFreshApproval,
-        families: &["Conversation metadata and queue"],
+        families: &["Conversation metadata and queue", "Messages"],
         shared: None,
         external: None,
     },
