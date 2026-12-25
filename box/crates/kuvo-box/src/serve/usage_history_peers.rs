@@ -254,7 +254,7 @@ impl Names {
 
     async fn follow(self) {
         const AGAIN: u64 = 60_000;
-        let (mut directory, mut rosters) = (self.directory.clone(), self.setup.rosters());
+        let (mut directory, mut rosters, mut setup) = (self.directory.clone(), self.setup.rosters(), self.setup.clone());
         let mut ages = tokio::task::JoinSet::new();
         let mut again = None::<u64>;
         loop {
@@ -268,6 +268,7 @@ impl Names {
             tokio::select! {
                 changed = directory.changed() => if changed.is_err() { return },
                 changed = rosters.changed() => if changed.is_err() { return },
+                changed = setup.changed() => if !changed { return },
                 Some(read) = ages.join_next(), if !ages.is_empty() => if !matches!(read, Ok(Some(()))) {
                     again = Some(limits::now() + AGAIN);
                 },
