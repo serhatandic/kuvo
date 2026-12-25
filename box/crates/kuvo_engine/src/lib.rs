@@ -213,7 +213,6 @@ impl Engine {
                 Ok(RouteReply::json::<202>(restart::Status202 {}))
             }
         });
-        receipts::take_in(self);
         list
     }
 }
