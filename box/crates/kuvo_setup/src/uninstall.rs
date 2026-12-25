@@ -399,51 +399,23 @@ fn scheduled_work(files: &Files) -> Result<(usize, usize), Error> {
     }
     let mut bots = 0;
     let mut wakes = 0;
-    for collection in ["bots", "wakes"] {
-        for name in files.names(collection)? {
-            let folder = format!("{collection}/{name}");
-            let Ok(session) = fs::read_to_string(files.path(&format!("{folder}/session"))) else {
-                continue;
-            };
-            let session = session.trim();
-            if session.is_empty() {
-                continue;
-            }
-            if collection == "bots"
-                && named(&name, "bot_")
-                && let Ok(Some(bot)) = files.read::<Value>(&format!("{folder}/bot.json"))
-                && bot["kuvo"] == 1
-                && bot["id"] == name
-                && bot["name"].is_string()
-            {
-                bots += 1;
-            }
-            if away.contains(session) {
-                continue;
-            }
-            wakes += files
-                .names(&format!("{folder}/wakes"))?
-                .into_iter()
-                .filter(|name| {
-                    let due = name.split('-').next().unwrap_or_default();
-                    let decimal = due.split_once('.');
-                    let digits = |part: &str| {
-                        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
-                    };
-                    decimal.map_or_else(
-                        || digits(due),
-                        |(whole, fraction)| digits(whole) && digits(fraction),
-                    )
-                })
-                .count();
-            wakes += files
-                .names(&format!("{folder}/watches"))?
-                .into_iter()
-                .filter(|name| {
-                    fs::read_to_string(files.path(&format!("{folder}/watches/{name}/check")))
-                        .is_ok_and(|check| !check.is_empty())
-                })
-                .count();
+    for name in files.names("bots")? {
+        if named(&name, "bot_")
+            && let Ok(Some(bot)) = files.read::<Value>(&format!("bots/{name}/bot.json"))
+            && bot["kuvo"] == 1
+            && bot["id"] == name
+            && bot["name"].is_string()
+        {
+            bots += 1;
+        }
+    }
+    for all in files.wakes()? {
+        let session = match all.place.session {
+            Some(session) => session,
+            None => fs::read_to_string(files.path(&format!("bots/{}/session", all.place.id))).unwrap_or_default(),
+        };
+        if !session.trim().is_empty() && !away.contains(session.trim()) {
+            wakes += all.wakes.len() + all.watches.len();
         }
     }
     Ok((bots, wakes))

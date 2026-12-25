@@ -26,7 +26,7 @@ use kuvo_server::{Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, 
 use kuvo_store::now_ms_u64;
 use kuvo_work::{
     bots::{Bots, Setting, setup::NoSetup},
-    wakes::Wakes,
+    wakes::{Taken, Wakes},
     work::{Work, WorkSettings},
 };
 use serde_json::{Map, Value, json};
@@ -263,7 +263,7 @@ async fn fixture(agent: Arc<Agent>, home: Arc<tempfile::TempDir>) -> Fixture {
     let roster = Roster { here: None, name: "Fixture".into(), main: None, members: vec![studio] };
     let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(system_clock)).await.unwrap();
     let setting = Setting { home: home.path().to_owned(), account: home.path().to_owned(), name: "Fixture".into(), is_mac: false };
-    let wakes = Wakes::new(home.path(), engine.clone());
+    let wakes = Wakes::new(home.path(), engine.clone(), Taken::at_start(home.path()).await.unwrap());
     let bots = Bots::new(setting, wakes, peers.reader(), sessions.clone(), engine, Arc::new(NoSetup));
     let settings = WorkSettings::new(home.path(), home.path(), false);
     let work = Work::new(settings, home.path(), sessions, peers.reader(), Arc::new(NoSetup), bots);

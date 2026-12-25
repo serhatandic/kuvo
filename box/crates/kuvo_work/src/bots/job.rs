@@ -8,7 +8,6 @@ use serde_json::{Map, Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::here::{BotHere, change_description, plain_name};
-use crate::wakes::folder::moving;
 
 const JOB_FILE: &str = "job.json";
 
@@ -206,7 +205,7 @@ pub(super) fn settle_job(here: &BotHere) -> io::Result<()> {
 pub fn job_of(here: &BotHere, save: bool) -> Job {
     match job_checked(here) {
         Ok(job) => {
-            if save && !moving(&here.folder) && !here.described.contains_key("offlineJob")
+            if save && !here.moving() && !here.described.contains_key("offlineJob")
                 && !here.folder.join(JOB_FILE).exists()
             {
                 // COMPAT(2027-03-11): Listing may discover a legacy job while the mover or
@@ -216,7 +215,7 @@ pub fn job_of(here: &BotHere, save: bool) -> Job {
                     let claims = home.join("run/bots-deleting");
                     if let Ok(_claim) = kuvo_store::locks::OwnedLock::acquire(
                         &claims.join(format!("{}.lock", here.id)), std::time::Duration::ZERO,
-                    ) && !moving(&here.folder)
+                    ) && !here.moving()
                         && matches!(claims.join(format!("{}.json", here.id)).try_exists(), Ok(false))
                         && let Err(error) = migrate_job(here, &job)
                     {

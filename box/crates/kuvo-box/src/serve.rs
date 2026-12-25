@@ -94,6 +94,7 @@ pub async fn run(
     stamp("Tidying saved projects");
     kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
     tidy_projects(home).await;
+    let wakes_taken = kuvo_work::wakes::Taken::at_start(home).await?;
     // What Claude Code saved for each bot on its own, brought into the bot's memory once: before
     // any bot runs here (nothing else writes its memory meanwhile), and before any moves (one
     // moving right after an update takes it along).
@@ -962,7 +963,7 @@ pub async fn run(
         native.set_marketplace(&resident_marketplace.service);
     }
     proposals.attach_engine(engine.clone());
-    let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
+    let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone(), wakes_taken);
     wakes.register(&mut routes);
     wakes.use_person(at_computer.presence());
     // (A machine names itself on its asks; a Mac's own aren't named.)

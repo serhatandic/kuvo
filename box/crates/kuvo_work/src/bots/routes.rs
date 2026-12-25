@@ -57,7 +57,8 @@ fn word_wake_chip(row: &mut Value) {
     let due = row["wakesWords"].as_str();
     let watching = row["watching"].as_u64().is_some_and(|count| count > 0);
     let scheduled = if due.is_none() && !watching {
-        None
+        // (Said already where they can't be read.)
+        row["wakeScheduled"].as_str().map(str::to_owned)
     } else if row["paused"] == true {
         Some("Wake-ups paused".to_owned())
     } else {
@@ -292,7 +293,7 @@ pub(super) fn register(bots: Bots, routes: &mut Registry, marketplace: Option<Ar
                     bots.inner.home.join(kuvo_store::pins::FILE), bots.inner.home.join(kuvo_services::setup_choices::FILE)],
                     vec![(bots.inner.run.join("bots-held"), false), (bots.inner.run.join("moves"), false)]);
                 let mut bot_files = kuvo_os::watch::FileSet::new(hub);
-                bot_files.set_child_files(bots.inner.bots.clone(), ["bot.json", "session", "job.json", "MEMORY.md", "paused", "wakes", "watches", "summaries", "setup-state.json"]);
+                bot_files.set_child_files(bots.inner.bots.clone(), ["bot.json", "session", "job.json", "MEMORY.md", "setup-state.json"]);
                 let mut previous: Option<Value> = None;
                 loop {
                     let (value, turns) = said(&bots).await.map_err(|_| std::io::Error::other("The bots couldn't be read."))?;

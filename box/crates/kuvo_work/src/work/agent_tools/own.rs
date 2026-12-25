@@ -3,7 +3,7 @@
 //! can set one for when the person is back), the same asked by its `kuvo-wake`, and a bot's job
 //! (set_job).
 
-use std::{future::Future, path::{Path, PathBuf}, pin::Pin, time::Duration};
+use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
 
 use http::HeaderMap;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Caller, Said, receipts::Operation, refused, said, session_id};
 use crate::{
-    bots::here::{BotHere, MOVING},
+    bots::here::BotHere,
     wakes::{
         command,
         verbs::{Names, Verb},
@@ -165,7 +165,7 @@ impl Work {
                 Verb::Cancel { id: owned(id) }
             }
         };
-        let answer = self.wakes_of(owner, bot, verb, Names::tools(), operation).await.unwrap_or_else(refused);
+        let answer = self.wakes_of(owner, verb, Names::tools(), operation).await.unwrap_or_else(refused);
         match standing {
             Some(standing) if !answer.refused => Said { text: format!("{standing} {}", answer.text), ..answer },
             _ => answer,
@@ -198,19 +198,18 @@ impl Work {
                 }
                 let root = self.root_of(&engine, Some(session)).await;
                 let owner = root.as_ref().map_or(session, |(root, ..)| root).to_owned();
-                let bot = self.bot_of_conversation(&owner);
-                (root.is_some() || bot.is_some()).then_some((owner, bot))
+                (root.is_some() || self.bot_of_conversation(&owner).is_some()).then_some(owner)
             }
-            Some(id) => BotHere::read(&self.bots, id).map(|bot| (bot.session.clone(), Some(bot))),
+            Some(id) => BotHere::read(&self.bots, id).map(|bot| bot.session),
             None => return Ok((2, "Name whose wake-ups these are: kuvo-wake <bot or session> <verb> ..., as this doesn't run in a conversation of its own.".to_owned())),
         };
-        let Some((owner, bot)) = found else {
+        let Some(owner) = found else {
             return Ok((2, match whose {
                 Some(whose) => format!("There's no bot or conversation \"{whose}\" on this computer."),
                 None => UNKNOWN.to_owned(),
             }));
         };
-        Ok(spoken(self.wakes_of(&owner, bot, verb, names, operation.as_ref()).await))
+        Ok(spoken(self.wakes_of(&owner, verb, names, operation.as_ref()).await))
     }
 
     pub(super) fn register_wake_command(&self, routes: &mut Registry) {
@@ -225,12 +224,11 @@ impl Work {
         });
     }
 
-    /// `verb` for the wake-ups and watches of the conversation `owner` (`bot`'s, if it's one's).
+    /// `verb` for the wake-ups and watches of the conversation `owner` (its bot's, if it's one's).
     /// An error says that it isn't known whether it was done.
     async fn wakes_of(
         &self,
         owner: &str,
-        bot: Option<BotHere>,
         verb: Verb,
         names: Names,
         operation: Option<&Operation>,
@@ -241,35 +239,11 @@ impl Work {
         if let Some(operation) = operation && let Some(answer) = self.answered(&operation.key, &names.list).await {
             return answer;
         }
-        let schedule = if matches!(&verb, Verb::Add { .. } | Verb::Watch { .. } | Verb::WhenBack { .. }) {
-            match self.list.wakes().roots().scheduling(owner).await {
-                Ok(guard) => guard,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(refused(crate::bots::BOT_GONE)),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(refused("Nothing was changed: another change to this conversation's wake-ups is taking long. Try again in a moment.")),
-                Err(error) => return Ok(refused(error.to_string())),
-            }
-        } else { None };
-        // Its folder: a bot's own, or the session's in the wake-ups folder, made with its first
-        // wake-up or watch.
-        let folder = bot.as_ref().map_or_else(
-            || self.home.join("wakes").join(owner),
-            |bot| bot.folder.clone(),
-        );
-        let exists = folder
-            .join(if bot.is_some() { "bot.json" } else { "session" })
-            .exists();
-        if !exists && let Verb::Cancel { id } = &verb {
-            return Ok(refused(names.none(id)));
-        }
-        if exists && crate::wakes::folder::moving(&folder) {
-            return Ok(refused(MOVING));
-        }
         let wakes = self.list.wakes().clone();
-        let (bot, owner, list) = (bot.map(|bot| bot.folder), owner.to_owned(), names.list.clone());
+        let (owner, list) = (owner.to_owned(), names.list.clone());
         let run = Box::pin(async move {
-            let _schedule = schedule;
             let mut wake = Default::default();
-            match wakes.run_verb(bot.as_deref(), &owner, verb, &names, &mut wake).await {
+            match wakes.run_verb(&owner, verb, &names, &mut wake).await {
                 Ok(text) => Said { wake, ..said(text) },
                 Err(why) => refused(why),
             }

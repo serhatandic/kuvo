@@ -22,10 +22,10 @@ use kuvo_peers::{
     setup_lists::{ResidentPeers, system_clock},
 };
 use kuvo_server::{Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, Registry, Transport};
-use kuvo_store::now_ms_u64;
+use kuvo_store::{now_ms_u64, wakes::{Contents, Place, Wake, Watch}};
 use kuvo_work::{
     bots::{Bots, Setting, setup::NoSetup},
-    wakes::Wakes,
+    wakes::{Taken, Wakes},
     work::{Work, WorkSettings},
 };
 use serde_json::{Map, Value, json};
@@ -222,7 +222,7 @@ async fn fixture(agent: Arc<Agent>, mut queues: Value) -> Fixture {
     let roster = Roster { here: None, name: "Fixture".into(), main: None, members: Vec::new() };
     let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(system_clock)).await.unwrap();
     let setting = Setting { home: home.path().to_owned(), account: home.path().to_owned(), name: "Fixture".into(), is_mac: false };
-    let wakes = Wakes::new(home.path(), engine.clone());
+    let wakes = Wakes::new(home.path(), engine.clone(), Taken::at_start(home.path()).await.unwrap());
     let bots = Bots::new(setting, wakes, peers.reader(), sessions.clone(), engine.clone(), Arc::new(NoSetup));
     let settings = WorkSettings::new(home.path(), home.path(), false);
     let work = Work::new(settings, home.path(), sessions, peers.reader(), Arc::new(NoSetup), bots);
@@ -336,19 +336,27 @@ async fn a_stopped_bot_keeps_its_wake_ups_and_watches() {
         agent.running.send_replace(Arc::new(["ses_build".to_owned()].into()));
         let reset = now_ms_u64() + 4_000;
         let fixture = fixture(agent, json!({ LEAD: at_limit(reset, false), LEFT: at_limit(reset + 1_000, false) })).await;
-        let schedule = [format!("bots/{BOT}/wakes/99999999999999-daily"), format!("bots/{BOT}/watches/inbox/command")];
-        for file in &schedule {
-            write(fixture.home.path(), file, "Look at the inbox");
-        }
+        let database = kuvo_store::wakes::Database::of(fixture.home.path());
+        let kept = Contents {
+            place: Place { id: BOT.into(), ..Place::default() },
+            wakes: vec![Wake {
+                letters: "Daily1".into(), name: "99999999999-Daily1".into(), due: Some(99_999_999_999), repeat: None,
+                note: "Look at the inbox".into(), summary: None, made: 1, sending: None,
+            }],
+            watches: vec![Watch {
+                letters: "Inbox1".into(), every: "1d".into(), check: "ls".into(), note: "Look at the inbox".into(), summary: None,
+                next: 99_999_999_999, reading: Default::default(),
+            }],
+            sent: vec![],
+        };
+        database.write(|tables| tables.put_all(&kept)).unwrap();
         if by == "Stop" {
             fixture.post(&format!("kuvo/sessions/{LEAD}/stop")).await;
         } else {
             fixture.post(&format!("kuvo/bots/{BOT}/stop-all")).await;
         }
         fixture.past_the_reset().await;
-        for file in &schedule {
-            assert_eq!(std::fs::read_to_string(fixture.home.path().join(file)).unwrap_or_default(), "Look at the inbox", "{by} took {file}");
-        }
+        assert_eq!(database.read(|tables| tables.all(BOT)).unwrap(), Some(kept), "{by}");
         let resumed = fixture.agent.sent_to(LEAD).into_iter().filter(|text| text.contains("reset")).count();
         assert_eq!(resumed, 0, "{by}: the bot went on by itself");
     }

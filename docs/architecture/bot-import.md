@@ -125,7 +125,7 @@ The fixtures are invented, not copied from anyone's real account.
 
 Persona becomes the bot's job and instructions. Imported memory lives in `memory/kuvo-import.md`,
 referenced by its normal MEMORY.md. Skill packages go through the regular skill package writer
-within the bot's project (.opencode/skills). Wake-ups use the normal wake writer and the computer's
+within the bot's project (.opencode/skills). Wake-ups go in the database like any other, on the computer's
 clock; intervals and simple daily, weekday and weekly schedules; schedules that Kuvo cannot
 represent exactly, scripts, checks, paused or special triggers stay behind.
 MCP integrations go into the computer's regular settings with `disabled: true`; credential

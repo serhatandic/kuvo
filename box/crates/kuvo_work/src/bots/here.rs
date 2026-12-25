@@ -185,7 +185,7 @@ impl BotHere {
 
     /// On its way to another computer: nothing reaches it or changes here until it's there.
     pub fn moving(&self) -> bool {
-        crate::wakes::folder::moving(&self.folder)
+        self.folder.ancestors().nth(2).is_some_and(|home| kuvo_store::wakes::moving(home, &self.id))
     }
 }
 

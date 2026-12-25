@@ -496,9 +496,8 @@ impl Work {
         if archived.is_err() {
             return refused(format!("Couldn't archive \"{title}\"."));
         }
-        if let Err(error) = crate::wakes::folder::hold_archived(&self.home.join("wakes"), id, true)
-        {
-            return refused(format!("Couldn't keep the wake-ups paused for \"{title}\": {error}"));
+        if let Err(not) = self.list.wakes().hold_archived(id, true) {
+            return refused(format!("Couldn't keep the wake-ups paused for \"{title}\": {}", not.words.unwrap_or_default()));
         }
         with_untold(format!("Stopped and archived \"{title}\"."))
     }

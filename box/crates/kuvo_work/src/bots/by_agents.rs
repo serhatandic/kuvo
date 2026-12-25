@@ -17,13 +17,14 @@ use super::{
     reach,
 };
 use crate::wakes::{
-    Wakes, clock,
-    folder::{self, Detail},
+    changes, clock,
+    listing::Detail,
 };
 
 type Told = Result<Value, (u16, String)>;
 
 const MOST_WAKES: usize = 10;
+const UNREAD: &str = "Its wake-ups can’t be read right now. Try again in a moment.";
 
 fn no<T>(status: u16, words: impl Into<String>) -> Result<T, (u16, String)> {
     Err((status, words.into()))
@@ -72,7 +73,7 @@ impl Bots {
         fields.insert("job".into(), json!({ "line": job.line, "details": job.details }));
         fields.insert("personality".into(), here.described.get("personality").cloned().unwrap_or_default());
         fields.insert("model".into(), here.described.get("model").cloned().unwrap_or_default());
-        fields.insert("paused".into(), json!(folder::read(&here.folder, Detail::Line).paused));
+        fields.insert("paused".into(), json!(self.inner.wakes.listing(id, Detail::Line).ok_or((503, UNREAD.to_owned()))?.paused));
         Ok(State { here, fields })
     }
 
@@ -125,7 +126,7 @@ impl Bots {
 
     async fn read_for_agent(&self, id: &str) -> Told {
         let State { here, fields } = self.state_of(id)?;
-        let listing = folder::read(&here.folder, Detail::Line);
+        let listing = self.inner.wakes.listing(id, Detail::Line).ok_or((503, UNREAD.to_owned()))?;
         let model = match &fields["model"] {
             Value::Null => bot_words::NO_MODEL.to_owned(),
             model => {
@@ -260,14 +261,14 @@ impl Bots {
                 let wakes = plan["wakes"].as_array().cloned().unwrap_or_default();
                 let prepare = move |folder: &std::path::Path, _: &std::path::Path| {
                     let now = kuvo_store::now_secs();
-                    wakes.iter().try_for_each(|wake| {
+                    let wakes = wakes.iter().map(|wake| {
                         let every = wake["every"].as_str().unwrap_or_default();
                         // (Said yes to later than it was first due: its next time.)
                         let due = wake["due"].as_i64().unwrap_or_default();
                         let due = if due <= now + 60 { clock::next(&zone, due, every, now + 60) } else { due };
-                        Wakes::add_wake(folder, due, Some(every), None, wake["note"].as_str().unwrap_or_default())
-                            .map(drop).map_err(|said| std::io::Error::other(said.0))
-                    })
+                        Ok(changes::new_wake(&zone, changes::letters()?, due, Some(every), None, wake["note"].as_str().unwrap_or_default())?)
+                    });
+                    changes::keep_with(folder, wakes.collect::<std::io::Result<_>>()?)
                 };
                 let given = json!({
                     "name": plan["name"], "model": plan["model"], "look": plan["look"], "personality": plan["personality"],

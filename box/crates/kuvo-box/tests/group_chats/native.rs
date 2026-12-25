@@ -6,7 +6,7 @@ use kuvo_engine::{AgentCall, AgentLinePrompt, AgentSessionRead, AgentSessionSour
 use kuvo_work::{
     bots::{Bots, Setting, setup::NoSetup},
     queue,
-    wakes::Wakes,
+    wakes::{Taken, Wakes},
     work::{Work, WorkSettings, placements},
 };
 use serde_json::Map;
@@ -427,7 +427,7 @@ impl Machine {
                 name: name.into(),
                 is_mac: false,
             },
-            Wakes::new(root, engine.clone()),
+            Wakes::new(root, engine.clone(), Taken::at_start(root).await.unwrap()),
             peers.reader(),
             sessions.clone(),
             engine.clone(),

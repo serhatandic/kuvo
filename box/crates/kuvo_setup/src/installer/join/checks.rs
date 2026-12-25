@@ -239,11 +239,13 @@ pub(super) fn has_work(files: &Files, link: &Link, staged: bool) -> Result<bool,
             name != ".DS_Store"
                 && !(directory == "run/owned-data/edit-outbox"
                     && crate::edits::bootstrap_edit(files, name))
+                // (Kuvo makes its database of them as it starts.)
+                && !(directory == "wakes" && name.starts_with("wakes.db"))
         }) {
             return Ok(true);
         }
     }
-    if artifacts_kept(files)? || super::super::queue_work::has_queue_or_session_work(files, now)? {
+    if artifacts_kept(files)? || !files.wakes()?.is_empty() || super::super::queue_work::has_queue_or_session_work(files, now)? {
         return Ok(true);
     }
     // Starting the letter worker creates these folders and a writer lock.

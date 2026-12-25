@@ -1,0 +1,292 @@
+//! What changes a conversation's or a bot's wake-ups and watches: each in its turn between those
+//! being sent, and in one transaction.
+
+use std::time::Duration;
+
+use http::StatusCode;
+use jiff::tz::TimeZone;
+use kuvo_store::{sqlite, wakes::{self as kept, from_files, Contents, Place, Reading, Tables, WAKE_LIMIT, WATCH_LIMIT, Wake, Watch}};
+use serde_json::Value;
+
+use super::{Taken, Wakes, clock, fire, folder, listing::{self, Detail, Listing}};
+
+/// How long a change waits for a version on trial to stay, and for one being sent.
+const TRIAL_WAIT: Duration = Duration::from_secs(40);
+const SENDING_WAIT: Duration = Duration::from_secs(5);
+
+/// Why nothing was changed.
+#[derive(Debug)]
+pub(crate) struct Not {
+    pub status: StatusCode,
+    /// None: there's nothing of that here.
+    pub words: Option<String>,
+}
+
+impl Not {
+    pub fn said(words: impl Into<String>) -> Self {
+        Self { status: StatusCode::BAD_REQUEST, words: Some(words.into()) }
+    }
+
+    pub fn now(words: impl Into<String>) -> Self {
+        Self { status: StatusCode::CONFLICT, words: Some(words.into()) }
+    }
+
+    pub fn here() -> Self {
+        Self { status: StatusCode::NOT_FOUND, words: None }
+    }
+
+    pub fn moving() -> Self {
+        Self::now("It’s moving to another computer. Try again once it’s there.")
+    }
+}
+
+impl From<sqlite::Error> for Not {
+    fn from(error: sqlite::Error) -> Self {
+        Self { status: StatusCode::SERVICE_UNAVAILABLE, words: Some(format!("Kuvo couldn't read or save its wake-ups: {error}")) }
+    }
+}
+
+impl From<Not> for std::io::Error {
+    fn from(not: Not) -> Self {
+        Self::other(not.words.unwrap_or_default())
+    }
+}
+
+/// Letters that name a new one for good.
+pub(crate) fn letters() -> std::io::Result<String> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut bytes = [0; 6];
+    getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
+    Ok(bytes.into_iter().map(|byte| char::from(ALPHABET[usize::from(byte) % ALPHABET.len()])).collect())
+}
+
+fn unused(tables: &Tables<'_>, place: &str) -> Result<String, sqlite::Error> {
+    loop {
+        let letters = letters()?;
+        if !tables.named(place, &letters)? {
+            return Ok(letters);
+        }
+    }
+}
+
+/// A new wake-up due at `due` on `zone`'s clock, a weekday one moved to the next weekday at the same
+/// time. Not kept yet.
+pub(crate) fn new_wake(zone: &TimeZone, letters: String, due: i64, every: Option<&str>, summary: Option<String>, note: &str) -> Result<Wake, Not> {
+    if let Some(every) = every && !clock::repeats(every) {
+        return Err(Not::said(format!("Couldn't read the repeat \"{every}\". Use 30m, 2h, 1d, 1w (at least 5m), or weekdays.")));
+    }
+    let every = every.map(|every| every.split('@').next().unwrap_or_default());
+    let due = if every == Some("weekdays") { clock::next_weekday(zone, due) } else { due };
+    if due <= fire::now() + 30 {
+        return Err(Not::said("That's not in the future. Wake-ups are for later; do it now instead."));
+    }
+    let repeat = every.map(|every| clock::kept(zone, due, every));
+    Ok(Wake {
+        name: kept::name(Some(due), &letters, repeat.as_deref()), letters, due: Some(due), repeat,
+        note: note.to_owned(), summary, made: kuvo_store::now_ms(), sending: None,
+    })
+}
+
+impl Wakes {
+    /// Its turn to change what's kept, for as long as what's returned is held: none is being sent.
+    pub(crate) async fn turn(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, Not> {
+        let mut taken = self.inner.taken.subscribe();
+        // (What's changed on trial would be lost where the version before comes back.)
+        if tokio::time::timeout(TRIAL_WAIT, taken.wait_for(|taken| matches!(taken, Taken::Yes))).await.is_err() {
+            return Err(match *self.inner.taken.borrow() {
+                Taken::No => Not::now("Nothing was changed: Kuvo couldn't read the wake-ups of the version before yet. It tries again by itself."),
+                _ => Not::now("Nothing was changed: Kuvo was just updated, and keeps wake-ups as they are until it's sure that the new version works. Try again in two minutes."),
+            });
+        }
+        self.sent().await
+    }
+
+    /// As `turn`, for what may as well be done while a version is on trial.
+    pub(crate) async fn sent(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, Not> {
+        tokio::time::timeout(SENDING_WAIT, self.inner.turn.lock()).await
+            .map_err(|_| Not::now("Nothing was changed: a wake-up is being sent. Try again in a moment."))
+    }
+
+    /// What a bot or a conversation has by its ID; none while that can't be read.
+    pub(crate) fn listing(&self, id: &str, detail: Detail) -> Option<Listing> {
+        self.places().listing(id, detail).ok()
+    }
+
+    /// Where `session` keeps its first: its own place, held while it's archived. None when it isn't a
+    /// conversation here.
+    async fn own_place(&self, session: &str) -> Option<Place> {
+        if !folder::session_id(session) {
+            return None;
+        }
+        let found = self.inner.engine.agents_wake_engine()?.session(session).await.ok().flatten()?;
+        let directory = found["location"]["directory"].as_str().or(found["directory"].as_str()).unwrap_or_default();
+        Some(Place {
+            id: session.to_owned(),
+            session: Some(session.to_owned()),
+            directory: directory.to_owned(),
+            hold: (found["metadata"]["kuvo.archived"] == Value::Bool(true)).then(|| "archived".into()),
+            retry: None,
+        })
+    }
+
+    /// `change` to what `session` has, in its turn: a bot's if it's a bot's, else its own, made with
+    /// its first where `new`. `allowed`: whether whoever asked still may, once it's their turn.
+    async fn change<T>(&self, session: &str, new: bool, allowed: impl Fn() -> Result<(), Not>, change: impl FnOnce(&Tables<'_>, &Place) -> Result<T, Not>) -> Result<T, Not> {
+        let places = self.places();
+        let place = match places.place_of(session)? {
+            Some(place) => place,
+            None if places.away().contains(session) => return Err(Not::moving()),
+            None if new => self.own_place(session).await.ok_or_else(Not::here)?,
+            None => return Err(Not::here()),
+        };
+        let _turn = self.turn().await?;
+        allowed()?;
+        if !places.stays(&place, session) {
+            return Err(Not::here());
+        }
+        if places.away().contains(session) {
+            return Err(Not::moving());
+        }
+        if place.session.is_none() {
+            from_files::take_brought(&places.home, &place.id)?;
+        }
+        places.database.write(|tables| {
+            let kept = tables.place(&place.id)?;
+            if kept.as_ref().is_some_and(Place::moving) {
+                return Err(Not::moving());
+            }
+            if kept.is_none() && new {
+                tables.put_place(&place)?;
+            }
+            change(tables, &kept.unwrap_or(place))
+        })
+    }
+
+    pub(crate) async fn add_wake(&self, session: &str, due: i64, every: Option<&str>, summary: Option<String>, note: &str, allowed: impl Fn() -> Result<(), Not>) -> Result<Wake, Not> {
+        let wake = self.change(session, true, allowed, |tables, place| {
+            room(tables, place)?;
+            let zone = clock::zone_of(&self.places().folder(place));
+            let wake = new_wake(&zone, unused(tables, &place.id)?, due, every, summary, note)?;
+            tables.put_wake(&place.id, &wake)?;
+            Ok(wake)
+        }).await?;
+        kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed { feature: Some(kuvo_telemetry::catalog::Feature::WakeUpScheduled) });
+        Ok(wake)
+    }
+
+    /// Its letters.
+    pub(crate) async fn add_watch(&self, session: &str, every: &str, check: &str, summary: Option<String>, note: &str) -> Result<String, Not> {
+        if fire::period(every).is_none() {
+            return Err(Not::said(format!("Couldn't read how often, \"{every}\". Use 5m or more, 2h or 1d.")));
+        }
+        let letters = self.change(session, true, || Ok(()), |tables, place| {
+            if tables.count(&place.id)?.1 >= WATCH_LIMIT {
+                return Err(Not::said(format!("You already have {WATCH_LIMIT} watches. Cancel some first.")));
+            }
+            let letters = unused(tables, &place.id)?;
+            tables.put_watch(&place.id, &Watch {
+                letters: letters.clone(), every: every.to_owned(), check: check.to_owned(), note: note.to_owned(), summary,
+                next: fire::now(), reading: Reading::default(),
+            })?;
+            Ok(letters)
+        }).await?;
+        kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed { feature: Some(kuvo_telemetry::catalog::Feature::WatchScheduled) });
+        Ok(letters)
+    }
+
+    /// One that waits for the person to be back: its name, and whether its note was added to the one
+    /// there already.
+    pub(crate) async fn add_for_return(&self, session: &str, summary: Option<String>, note: &str) -> Result<(String, bool), Not> {
+        let kept = self.change(session, true, || Ok(()), |tables, place| {
+            if let Some(mut wake) = tables.wakes(&place.id)?.into_iter().find(|wake| wake.due.is_none()) {
+                if !wake.note.contains(note) {
+                    wake.note = format!("{}\n{note}", wake.note.trim_end());
+                    tables.put_wake(&place.id, &wake)?;
+                }
+                return Ok((wake.name, true));
+            }
+            room(tables, place)?;
+            let letters = unused(tables, &place.id)?;
+            let name = kept::name(None, &letters, None);
+            tables.put_wake(&place.id, &Wake {
+                name: name.clone(), letters, due: None, repeat: None, note: note.to_owned(), summary, made: kuvo_store::now_ms(), sending: None,
+            })?;
+            Ok((name, false))
+        }).await?;
+        self.inner.waiting.send_modify(|count| *count = count.wrapping_add(1));
+        Ok(kept)
+    }
+
+    /// The wake-up (`wake`: by its name, or the letters it keeps as it comes back) or watch `wanted`
+    /// taken away: what it was for. None: there's no such one.
+    pub(crate) async fn cancel(&self, session: &str, wanted: &str, wake: bool, watch: bool, allowed: impl Fn() -> Result<(), Not>) -> Result<Option<String>, Not> {
+        self.change(session, false, allowed, |tables, place| {
+            let letters = if wake { wanted.split('-').nth(1).unwrap_or(wanted) } else { wanted };
+            if wake && let Some(wake) = tables.wake(&place.id, letters)? {
+                tables.remove_wake(&place.id, letters)?;
+                return Ok(Some(listing::wake_summary(&wake.note, wake.summary.as_deref())));
+            }
+            if watch && let Some(watch) = tables.watch(&place.id, wanted)? {
+                tables.remove_watch(&place.id, wanted)?;
+                return Ok(Some(listing::wake_summary(&watch.note, watch.summary.as_deref())));
+            }
+            Ok(None)
+        }).await
+    }
+
+    /// Held by the person, or let go. `sure`: work that came from a backup may run again. What's
+    /// archived stays held.
+    pub(crate) async fn hold(&self, session: &str, held: bool, sure: bool) -> Result<(), Not> {
+        self.change(session, false, || Ok(()), |tables, place| {
+            let hold = place.hold.as_deref();
+            let next = match held {
+                true => Some("paused".to_owned()),
+                false if hold == Some(RESTORED) && !sure => return Err(Not::now(RESTORED)),
+                false => place.hold.clone().filter(|hold| hold == "archived"),
+            };
+            if next != place.hold {
+                tables.put_place(&Place { hold: next, ..place.clone() })?;
+            }
+            Ok(())
+        }).await
+    }
+
+    /// The conversation archived or brought back: its own wait while it's archived.
+    pub(crate) fn hold_archived(&self, session: &str, archived: bool) -> Result<(), Not> {
+        Ok(self.places().database.write(|tables| tables.hold_archived(session, archived))?)
+    }
+}
+
+/// What holds work that came from a backup, until the person says it may run again.
+pub(super) const RESTORED: &str = "restore-review";
+
+fn room(tables: &Tables<'_>, place: &Place) -> Result<(), Not> {
+    match tables.count(&place.id)?.0 {
+        WAKE_LIMIT.. => Err(Not::now(format!("You already have {WAKE_LIMIT} wake-ups waiting. Cancel some first."))),
+        _ => Ok(()),
+    }
+}
+
+/// Those a bot is made with go in its folder, and are taken in once it's whole.
+pub(crate) fn keep_with(folder: &std::path::Path, wakes: Vec<Wake>) -> std::io::Result<()> {
+    match wakes.len() {
+        0 => Ok(()),
+        1..=WAKE_LIMIT => Contents { wakes, ..Contents::default() }.save_as_files(folder),
+        _ => Err(std::io::Error::other(format!("It would have more than {WAKE_LIMIT} wake-ups."))),
+    }
+}
+
+/// Those of a bot's named by `old`, replaced by `new`: what they were.
+pub(crate) fn swap(tables: &Tables<'_>, place: &Place, old: &[String], new: &[Wake]) -> Result<Vec<Wake>, sqlite::Error> {
+    let was: Vec<_> = tables.wakes(&place.id)?.into_iter().filter(|wake| old.contains(&wake.letters)).collect();
+    for wake in &was {
+        tables.remove_wake(&place.id, &wake.letters)?;
+    }
+    if tables.place(&place.id)?.is_none() {
+        tables.put_place(place)?;
+    }
+    for wake in new {
+        tables.put_wake(&place.id, wake)?;
+    }
+    Ok(was)
+}
