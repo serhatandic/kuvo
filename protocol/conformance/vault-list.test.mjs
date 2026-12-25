@@ -763,6 +763,13 @@ test("of what old mains and others bring back, whoever comes first, the latest p
 });
 
 // Whatever the Vault holds, a change is its own row and what was signed (docs/architecture/relay-traffic.md).
+/** What these sent so far. */
+function counted(fixture, all) {
+  const addresses = all.map(each => relayAddress(Buffer.from(readJSON(linkFile(each)).secret, "base64url")));
+  return () => addresses.map(address => fixture.relay.carried(address))
+    .reduce((sum, each) => ({ messages: sum.messages + each.frames, bytes: sum.bytes + each.bytes }), { messages: 0, bytes: 0 });
+}
+
 // What a backup of the whole computer gives back: its folder as it was.
 function backup(each) {
   const at = `${each.computer.home}-backup`;
@@ -811,6 +818,7 @@ for (const away of [false, true]) test(away
   await main.process.stop();
   if (away) await desk.process.stop();
   putBack();
+  const carried = counted(fixture, [main, desk]), start = carried();
   main = await starts(main.computer);
   const more = [];
   if (away) {
@@ -829,6 +837,13 @@ for (const away of [false, true]) test(away
     await until(async () => isDeepStrictEqual(rightsOf(await rights(each)), rightsOf(now)), "the permission is back", 60_000, 500);
   }
   await until(() => !values(main).includes(gone.id) && !values(desk).includes(gone.id), "the removed one's password stayed", 60_000);
+  await new Promise(done => setTimeout(done, 8_000));
+  const settled = carried();
+  t.diagnostic(`to put it right: ${settled.messages - start.messages} messages, ${settled.bytes - start.bytes} bytes`);
+  // (Past the time after which a main that says nothing is told again.)
+  await new Promise(done => setTimeout(done, 40_000));
+  const rest = carried().messages - settled.messages;
+  assert.ok(rest <= 2, `it goes on about it: ${rest} messages`);
   // It goes on as any other.
   await add(main, "Next");
   await has(desk, [...left, ...more, "Next"], "it stopped following", 60_000);
@@ -870,9 +885,7 @@ test("a password that waits for a main with an older list isn't lost, whether th
 test("with thousands of logins and a long history, a change sends its row and no more, and nothing goes at rest", { timeout: 2 * LONG }, async t => {
   const fixture = await bench(t);
   const all = await joined(fixture), [main, other] = all;
-  const addresses = all.map(each => relayAddress(Buffer.from(readJSON(linkFile(each)).secret, "base64url")));
-  const carried = () => addresses.map(address => fixture.relay.carried(address))
-    .reduce((sum, each) => ({ messages: sum.messages + each.frames, bytes: sum.bytes + each.bytes }), { messages: 0, bytes: 0 });
+  const carried = counted(fixture, all);
   /** What both sent for it, at most `messages` and `bytes`. */
   const within = async (what, messages, bytes, run) => {
     await new Promise(done => setTimeout(done, 6_000));
