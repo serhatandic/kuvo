@@ -314,8 +314,11 @@ for (const [name, start] of Object.entries(runsLong)) {
     assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), ["Long task", "Sent now", "Waits its turn"]);
     assert.deepEqual(rows.filter(row => row.type === "idle").map(row => [row.outcome, row.reason]),
       [["interrupted", "superseded"], ["succeeded", undefined], ["succeeded", undefined]]);
-    const queue = await request(fixture.listener, "GET", `kuvo/sessions/${target}/queue?items=1`, undefined, headers);
-    assert.deepEqual([queue.json.paused, queue.json.items], [false, []], queue.text);
+    // (Its items are none until the box has read what waits.)
+    const queue = async () => (await request(fixture.listener, "GET", `kuvo/sessions/${target}/queue?items=1`, undefined, headers)).json;
+    await until(async () => (await queue()).items, "What waits was never read.");
+    const { paused, items } = await queue();
+    assert.deepEqual([paused, items], [false, []]);
   });
 }
 

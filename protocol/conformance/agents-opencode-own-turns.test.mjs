@@ -340,7 +340,8 @@ test("an ask a feed gap hid is shown once, however often it's read, and its answ
 });
 
 test("the person's Send Now stops a turn under way, and the message goes next", {skip, timeout: 90000}, async () => {
-  await scripted(async ({call, route, heard, waits, native, session, send, ended}) => {
+  await scripted(async ({call, route, log, heard, waits, native, session, send, ended}) => {
+    write(log + ".hold", "");
     await send("msg_long");
     await waits(() => prompts(heard, "msg_long") === 1, "The first message never arrived.");
     await send("msg_waits", "queue");
