@@ -7,7 +7,7 @@ use crate::{
     live_asks::{Ask, AskKey, Ended, PendingAsk},
     permissions::Allowance,
     runtime::AdoptedTurn,
-    session::{ModelRef, PROCESS_CARRY_ON, Prompt, TurnKind},
+    session::{Again, ModelRef, Prompt, TurnKind},
     session_store::SessionStore,
     turn_setup::turn_setup,
 };
@@ -445,11 +445,15 @@ impl Service {
         {
             return None;
         }
-        fields.insert("model".into(), serde_json::to_value(&retry.model).ok()?);
+        // (Put on another model before that, it goes on there.)
+        let switching = self.store.switching(session, &retry.turn).await.ok()?
+            .filter(|model| *model != retry.model);
+        let why = if switching.is_some() { Again::Switched } else { Again::Process };
+        fields.insert("model".into(), serde_json::to_value(switching.as_ref().unwrap_or(&retry.model)).ok()?);
         // (`Service::make_attempt` adds the message and its files, for an agent that never saw it.)
         let carry_on = Prompt {
             id: SessionStore::make_id("msg").ok()?,
-            text: PROCESS_CARRY_ON.into(),
+            text: why.asks(None),
             files: Vec::new(),
             synthetic: true,
             card_answer: None,

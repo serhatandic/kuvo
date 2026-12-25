@@ -9,6 +9,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - Chief stays your main bot whatever you ask of it. What it’s for is Kuvo’s now, and a request can’t replace it: its **Job** page shows it, with what you added under it. A Chief that lost its role to a request has it back.
 - A bot takes what you ask as a task and keeps its job. It adds to its job only what should hold from now on, and asks you on a card before another job takes the place of its own.
+- When a bot or another session puts a session that’s working on another model, it finishes the step it’s at and goes on with the same work there by itself. It used to end its whole turn on the old model first. It waits for its subagents, a question to you and a summary under way. Grok Build can’t be moved in the middle of its work: its next turn is on the new model.
+- The line about such a switch is short (“Kuvo Foreman switched to Opus 5.6 · Low”) and never runs out of the chat, also in a narrow window.
 - **Unlink + wipe** of a computer without the app finishes on your main computer too when a file there can’t be deleted. It stayed “pending” for good. The rest is erased, and the next Kuvo installed there tries that file again.
 - Group chats from earlier versions are today’s group chats now, with their bots and messages. They rest until you write in them. A planned meeting is in a bot’s schedule from then on.
 - Rename or delete a group chat: right-click it, or press **⋯** beside its title. Deleting takes its messages and results. Its bots and sessions keep their own conversations.

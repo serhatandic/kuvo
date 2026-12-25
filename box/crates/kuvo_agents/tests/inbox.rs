@@ -12,7 +12,7 @@ use kuvo_agents::{
     roster::{Agent, Factory},
     runtime::{AdapterCall, Adoption, Runtime},
     session::{
-        ActiveTurn, EventEnvelope, MessageRead, Outcome, Prompt, SessionContext, Steer, SteerReceipt, TextKind,
+        ActiveTurn, EventEnvelope, Leave, MessageRead, Outcome, Prompt, SessionContext, Steer, SteerReceipt, TextKind,
         Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
     },
     session_runs::{Cancelled, Edited, Handover, LineEdit, SessionRuns, Update},
@@ -29,6 +29,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 #[path = "inbox/reads.rs"]
 mod reads;
+#[path = "inbox/switch.rs"]
+mod switch;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -92,6 +94,14 @@ struct Script {
     asked: usize,
     /// Stops its turns were told.
     stops: usize,
+    /// Whether its turns can be left between two steps.
+    leave: Leave,
+    /// Another coding agent connected beside the first.
+    also: Option<AgentKind>,
+    /// Its resident's agents, as its sessions run on them.
+    agents: Option<ResidentAgents>,
+    /// The accounts a turn was done with, as their plans' limits heard it.
+    finished: Vec<String>,
     release: Vec<oneshot::Sender<Outcome>>,
 }
 
@@ -127,6 +137,10 @@ fn script() -> Shared {
         steered: Vec::new(),
         asked: 0,
         stops: 0,
+        leave: Leave::Now,
+        also: None,
+        agents: None,
+        finished: Vec::new(),
         release: Vec::new(),
     }))
 }
@@ -430,6 +444,11 @@ impl ActiveTurn for StandTurn {
             Ok(())
         })
     }
+
+    fn leave(&self) -> AdapterCall<'_, Leave> {
+        let leave = self.script.lock().unwrap().leave;
+        Box::pin(async move { Ok(leave) })
+    }
 }
 
 struct Case {
@@ -448,10 +467,15 @@ impl Case {
     }
 
     async fn new_on(kind: AgentKind) -> Self {
+        Self::new_with(kind, None).await
+    }
+
+    async fn new_with(kind: AgentKind, also: Option<AgentKind>) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().to_owned();
         let store = SessionStore::new(root.join("agents/sessions"));
         let script = script();
+        script.lock().unwrap().also = also;
         let runs = start_on(&root, &store, &script, kind).await;
         Self {
             _scratch: scratch,
@@ -627,20 +651,31 @@ async fn start_after(
     update: Update,
 ) -> SessionRuns {
     let home = kuvo_store::home::Home::new(root.to_owned()).unwrap();
-    let factories = HashMap::from([(
-        kind,
-        Arc::new(Stand(script.clone())) as Arc<dyn Factory>,
-    )]);
+    let kinds = [Some(kind), script.lock().unwrap().also];
+    let factories = kinds.into_iter().flatten()
+        .map(|kind| (kind, Arc::new(Stand(script.clone())) as Arc<dyn Factory>))
+        .collect::<HashMap<_, _>>();
     let (agents, _) = ResidentAgents::start(Runtime::for_home(&home), factories)
         .await
         .unwrap();
-    SessionRuns::start_after(
+    script.lock().unwrap().agents = Some(agents.clone());
+    SessionRuns::start_with_limits(
         agents,
         store.clone(),
         root.to_owned(),
         ConfigLocation::Machine,
         update,
+        Arc::new(StandLimits(script.clone())),
+        String::new(),
     )
+}
+
+struct StandLimits(Shared);
+
+impl kuvo_agents::PlanLimits for StandLimits {
+    fn finished(&self, account: &str) {
+        self.0.lock().unwrap().finished.push(account.to_owned());
+    }
 }
 
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
