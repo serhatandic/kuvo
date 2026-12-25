@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Chief stays your main bot whatever you ask of it. What it’s for is Kuvo’s now, and a request can’t replace it: its **Job** page shows it, with what you added under it. A Chief that lost its role to a request has it back.
+- A bot takes what you ask as a task and keeps its job. It adds to its job only what should hold from now on, and asks you on a card before another job takes the place of its own.
 - On Windows, an agent can set its wake-ups and watches from its shell too, with `kuvo-wake`. On every computer that command now asks Kuvo itself. While Kuvo restarts it waits, and it says so when Kuvo isn't running or when it isn't known whether a change went through.
 - A long question named in a conversation (**Asked: …**) stays inside the column, cut off with “…”. An answer an agent gave to several questions of another session at once reads as words, each question with its answer, instead of as code.
 - A conversation that reaches its usage limit, or that you stop, right after your message always waits as it says. On a busy computer that wait could be lost, and what was waiting then stayed where it was.

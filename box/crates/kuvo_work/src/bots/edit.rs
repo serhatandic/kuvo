@@ -291,6 +291,15 @@ pub(crate) struct AsOf<'a> {
     pub authorize: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
 }
 
+/// An agent that changes a bot.
+#[derive(Clone, Debug)]
+pub(super) struct ByAgent<'a> {
+    /// The bot it is, by name; none for a session.
+    pub name: Option<&'a str>,
+    /// With a changed job, `another_job::agreed_after`.
+    pub agreed: Value,
+}
+
 /// What's said while the submitting device is being confirmed.
 const CONFIRMING: &str = "Waiting to confirm the submitting device.";
 
@@ -378,8 +387,9 @@ impl Bots {
         .map_err(|error| said((503, error.to_string())))?
     }
 
-    /// Edit under the bot's existing one-at-a-time guard. `by`: the bot that changes it, by name.
-    pub(super) async fn change_locked(&self, id: &str, given: Value, as_of: Option<AsOf<'_>>, by: Option<&str>) -> Answer {
+    /// Edit under the bot's existing one-at-a-time guard. `by`: the agent that changes it, none for
+    /// the person.
+    pub(super) async fn change_locked(&self, id: &str, given: Value, as_of: Option<AsOf<'_>>, by: Option<&ByAgent<'_>>) -> Answer {
         let authorize = as_of.and_then(|as_of| as_of.authorize);
         let allowed = || authorize.is_none_or(|authorize| authorize());
         let (mut here, _ownership) = self.claimed(id)?;
@@ -589,7 +599,11 @@ impl Bots {
                     note_edited(&mut times, &fields, as_of.map(|as_of| as_of.times));
                     let mut next = keep_allowed(onto(now.clone(), &described, changed), now.as_ref(), names_allowed);
                     if fields.iter().any(|field| matches!(*field, "job" | "jobDetails")) {
-                        match by {
+                        match by.map(|by| &by.agreed) {
+                            Some(agreed) => next.insert(super::another_job::AGREED.into(), agreed.clone()),
+                            None => next.remove(super::another_job::AGREED),
+                        };
+                        match by.and_then(|by| by.name) {
                             Some(name) => next.insert("jobEditedBy".into(), json!({ "name": name, "at": last_edited(&times, "jobDetails") })),
                             None => next.remove("jobEditedBy"),
                         };

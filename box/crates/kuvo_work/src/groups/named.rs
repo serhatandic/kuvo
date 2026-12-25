@@ -63,7 +63,7 @@ pub fn directory(
     for member in super::view::local_members(home) {
         known.insert(member.session.clone());
         let about = crate::bots::here::BotHere::read(&home.join("bots"), &member.id)
-            .map(|bot| crate::bots::job::job_of(&bot, false).line);
+            .map(|bot| crate::bots::primary::shown(&bot.id, &crate::bots::job::job_of(&bot, false).line).to_owned());
         agents.push(Agent {
             bot: Some(BotFace::of(&member)),
             session: member.session,
@@ -133,7 +133,10 @@ pub fn directory(
                     },
                     machine: Some(computer.name.clone()),
                     project: agent.project,
-                    about: agent.about,
+                    about: match &agent.id {
+                        Some(id) => agent.about.map(|about| crate::bots::primary::shown(id, &about).to_owned()),
+                        None => agent.about,
+                    },
                     bot: agent.id.map(|id| BotFace::new(id, agent.look)),
                 });
             }

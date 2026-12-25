@@ -191,7 +191,7 @@ impl Work {
                 };
                 let words = match crate::group_chats::bot_elsewhere(&self.peers, bot)? {
                     // (Its computer tells the others the job in a few words.)
-                    Some(there) => there.about.unwrap_or_default(),
+                    Some(there) => crate::bots::primary::whole(bot, &there.about.unwrap_or_default()),
                     None => {
                         let here = crate::bots::here::BotHere::read(&self.bots, bot).ok_or(GroupChatError::Missing)?;
                         job_scope(&crate::bots::job::job_checked(&here)?).to_owned()
