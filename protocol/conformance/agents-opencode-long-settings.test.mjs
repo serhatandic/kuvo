@@ -44,7 +44,7 @@ async function conversation(executable, { settings, project = {}, person = {}, k
     const started = await call("POST", "kuvo/sessions", { folder: work, model: STAND_IN, approval: "askFirst" });
     assert.equal(started.status, 200, started.text);
     const id = started.json.info?.id ?? started.json.id;
-    const rows = async () => (await call("GET", `kuvo/agents/api/session/${id}/message?order=asc`)).json?.data ?? [];
+    const rows = async () => (await call("GET", `kuvo/agents/api/session/${id}/message?order=asc&limit=200`)).json?.data ?? [];
     const asks = async () => (await call("GET", `kuvo/sessions/${id}/asks`)).json?.asks ?? [];
     const said = async () => `${JSON.stringify(await rows()).slice(-3000)}\n${box.log().slice(-3000)}`;
     const send = async () => {
@@ -61,7 +61,7 @@ async function conversation(executable, { settings, project = {}, person = {}, k
           assert.equal(taken.status, 200, taken.text);
         }
         return done() && (await rows()).filter(row => row.type === "idle").length >= turns;
-      }, () => `Turn ${turns} did not end.\n${box.log().slice(-3000)}`, 60000);
+      }, async () => `Turn ${turns} did not end.\nOpen here: ${JSON.stringify(await asks())}\nLast heard by the model: ${JSON.stringify(model.requests.at(-1)?.messages?.slice(-2)).slice(-1500)}\n${await said()}`, 60000);
       assert.equal((await rows()).filter(row => row.type === "idle").at(-1).outcome, outcome ?? (asked.length && !answer ? "interrupted" : "succeeded"), await said());
       return asked.length;
     };
@@ -258,7 +258,8 @@ for (const [version, executable] of releases) test(`OpenCode ${version} leaves e
     await always("sh -c 'cp opencode.json always'");
     assert.equal(await runs(shell("sh -c 'mkdir other'")), 0);
     assert.ok(!made("other"), "a command that's never allowed ran after another like it was always allowed");
-    assert.equal(await runs(shell("sh -c 'mkdir fine-two'")), 0);
+    // (The project allows it too, and that alone asks you.)
+    assert.equal(await runs(shell("sh -c 'mkdir fine-two'"), "once"), 1);
     assert.ok(made("fine-two"), await said());
     assert.equal(await runs({ name: "glob", args: { pattern: "*.json" } }, "once"), 1, "the project allowed what you're to be asked about");
   });
