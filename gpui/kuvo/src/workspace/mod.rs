@@ -175,8 +175,8 @@ pub fn behind_words() -> &'static str {
 }
 
 /// What the title bar's update chip says: of the computer the window shows while its box waits for
-/// an update, the box's words where the box that lists your computers brings it up to date (its
-/// row's `update`, `computers.update`), else the gate's own (`held_words`); or of this Mac's own
+/// an update, the box's words where the box that lists your computers has some (its row's
+/// `update`), else the gate's own (`held_words`); or of this Mac's own
 /// Kuvo while it waits to take the release this app carries. Whether it's under way, and what its
 /// card offers: always something that works, where anything can be done from here.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,8 +201,6 @@ type Asked = Box<dyn FnOnce(&BoxClient) -> kuvo_box::Result<()> + Send>;
 /// What the update chip's action does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateDoes {
-    /// Asks the box that lists your computers to bring this one up to date (`update`).
-    Update(String),
     /// Asks the box that lists your computers to take the release waiting for it now (its own
     /// row's `update-here`).
     Here,
