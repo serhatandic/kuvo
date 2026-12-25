@@ -1861,6 +1861,15 @@ async fn chunk_tried(link: &Link, key: ComputerKey, pack: &str, at: u64, len: u3
 /// This computer's projects as others ask for them.
 pub struct Given(pub Placements);
 
+impl kuvo_engine::BringsFiles for Placements {
+    fn bring<'a>(&'a self, from: &'a str, id: &'a str, size: u64, folder: &'a Path) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<PathBuf>> + Send + 'a>> {
+        Box::pin(async move {
+            self.bring_file(from, &pack::Built { id: id.to_owned(), size }, folder).await
+                .map_err(|why| std::io::Error::other(format!("{why:?}")))
+        })
+    }
+}
+
 impl kuvo_peers::project_link::Source for Given {
     fn answer(&self, from: ComputerKey, ask: Value) -> Answering<'_, Result<Value, String>> {
         Box::pin(async move {

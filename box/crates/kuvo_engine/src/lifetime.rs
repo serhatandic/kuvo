@@ -66,6 +66,8 @@ pub struct Engine {
     pub(crate) decision_writer: std::sync::Arc<tokio::sync::Semaphore>,
     pub(crate) session_writes:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::SessionWriteForward>>>,
+    pub(crate) file_source:
+        std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::BringsFiles>>>,
     pub(crate) work_stops:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::WorkStops>>>,
     pub(crate) session_news:
@@ -139,6 +141,7 @@ impl Engine {
             draft_turns: Turns::new(),
             decision_writer: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             session_writes: Default::default(),
+            file_source: Default::default(),
             work_stops: std::sync::Arc::default(),
             session_news: std::sync::Arc::default(),
             queue_items: std::sync::Arc::default(),

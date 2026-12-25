@@ -430,6 +430,7 @@ pub async fn run(
     );
     // (Swept once the box answers: it reads every conversation, seconds with thousands of them.)
     let attachments_engine = engine.clone();
+    let files_engine = engine.clone();
     let messages_waiting: kuvo_peers::routes::WaitingRead = {
         let engine = engine.clone();
         std::sync::Arc::new(move || {
@@ -1597,6 +1598,7 @@ pub async fn run(
         let source = Arc::new(kuvo_work::work::placements::Given(work.placements.clone()));
         let (link, answering) = kuvo_peers::project_link::Link::start(peers.reader(), relay, source)?;
         let looking = work.placements.attach(link.with_rentals(owners.clone()));
+        files_engine.attach_file_source(Arc::new(work.placements.clone()));
         // (A key added, or one shared with every bot: those waiting for one try again.)
         let (mut keys, placements) = (vault.changes(), work.placements.clone());
         let keys = tokio::spawn(async move {

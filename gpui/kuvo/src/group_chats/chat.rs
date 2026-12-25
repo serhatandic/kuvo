@@ -480,7 +480,7 @@ impl Chat {
         cx.notify();
         let client = self.client.clone();
         // As that box takes them, read off the window's thread.
-        let files = self.composer.read(cx).read_files(client.here(), cx);
+        let files = self.composer.read(cx).read_files(client.clone(), cx);
         let work = move || {
             let mut asked = command.clone();
             if let ClientCommand::Send(SendMessage { files: Some(asked), .. }) = &mut asked {

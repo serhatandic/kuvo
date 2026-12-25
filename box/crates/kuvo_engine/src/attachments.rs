@@ -110,7 +110,7 @@ impl Attachments {
 }
 
 /// The kinds of picture every agent takes, by their first bytes.
-fn picture_mime(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn picture_mime(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
         [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
@@ -126,18 +126,22 @@ pub fn attachment_name(name: &str) -> &str {
     if Path::new(last).file_name() == Some(std::ffi::OsStr::new(last)) { last } else { "attachment" }
 }
 
-/// The file kept here for others under that SHA-256 (`Engine::share_attachment`).
+/// The file kept here for others under that SHA-256: one shared in a group chat
+/// (`Engine::share_attachment`), or of a message on its way to another computer.
 pub fn shared_attachment(home: &Path, id: &str) -> Option<PathBuf> {
     if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    let files = std::fs::read_dir(home.join("attachments").join(id)).ok()?;
+    let Ok(files) = std::fs::read_dir(home.join("attachments").join(id)) else {
+        return crate::delivery::files::find(home, id);
+    };
     // (Not what a file manager or an app leaves beside it.)
     let beside = |name: &std::ffi::OsStr| {
         let shown = name.to_string_lossy();
         shown.starts_with('.') || shown.starts_with("~$") || kuvo_store::files::is_write_draft(name)
     };
     files.flatten().filter(|file| !beside(&file.file_name())).map(|file| file.path()).find(|path| path.is_file())
+        .or_else(|| crate::delivery::files::find(home, id))
 }
 
 pub(crate) fn session_folder(name: &str) -> bool {

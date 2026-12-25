@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A file you send to a session on another computer can be up to 50 MB, instead of about 4 MB. If the connection drops, it goes on from where it stopped.
 - Files you attach stay as long as their conversation. They used to go after 14 days, and a picture pasted into something you hadn’t sent yet after a week.
 - When a file an agent made is deleted, Kuvo keeps its last copy for 30 days, then clears it. It keeps the copy for good if the file is pinned or an agent showed it to you. Settings › Storage says so.
 - Kuvo keeps its list of the files your agents made once instead of twice. On a busy computer that frees more than 100 MB.

@@ -21,6 +21,7 @@ use std::time::Duration;
 use crate::model_picker::{Catalog, ModelPicker};
 use crate::unsent::Written;
 
+use kuvo_box::queue::DeliveryBox;
 use kuvo_box::approval::{Approval, Here, Picked, Shown};
 use kuvo_box::client::DraftReceiptStatus;
 use kuvo_box::models::{ModelState, Offered, OfferedModel, RunsOnComputer, Side, StartHow, StartIn, Starred, effort_beside};
@@ -302,7 +303,7 @@ pub struct Offer {
 
 pub struct Composer {
     client: BoxClient,
-    delivery_box: kuvo_box::queue::DeliveryBox,
+    delivery_box: DeliveryBox,
     delivery_line: Option<String>,
     /// Its conversation's computer not answering (its last copy shown), said while no line about
     /// its messages is.
@@ -712,7 +713,7 @@ impl Composer {
             item_keys: Vec::new(),
             item_key: 0,
             home: client.clone(),
-            delivery_box: kuvo_box::queue::DeliveryBox::new(client.clone(), None),
+            delivery_box: DeliveryBox::new(client.clone(), None),
             client,
             delivery_line: None,
             away_line: None,
@@ -1800,7 +1801,8 @@ impl Composer {
                     StartIn::Project(project) => StartIn::Project(there(&project).to_owned()),
                     place => place,
                 };
-                let (paths, here, pasted) = (files.clone(), client.here(), crate::pasted::folder(cx));
+                let (paths, there, pasted) = (files.clone(), client.clone(), crate::pasted::folder(cx));
+                let handing = self.home_delivery();
                 // (A project put there as it starts: asked of this computer's box, which puts it
                 // there and forwards the start.)
                 let client = if matches!(place, StartIn::Placed(_)) { self.home.clone() } else { client };
@@ -1810,7 +1812,7 @@ impl Composer {
                     cx,
                     move || {
                         // (Its files read first: one that can't go starts nothing.)
-                        draft.files = message_files(&paths, &names, here, &pasted)?;
+                        draft.files = message_files(&paths, &names, &handing, &there, &pasted)?;
                         let started = client.start_session(&place, model.as_ref(), &how).map_err(|error| error.to_string())?;
                         Ok::<_, String>((started, draft))
                     },
@@ -1901,19 +1903,24 @@ impl Composer {
         self.next_to_go(cx);
     }
 
-    pub(crate) fn set_session_client(&mut self, client: BoxClient, delivery: kuvo_box::queue::DeliveryBox) {
+    pub(crate) fn set_session_client(&mut self, client: BoxClient, delivery: DeliveryBox) {
         self.home = client.clone();
         self.client = client;
         self.set_delivery_box(delivery);
     }
 
-    pub(crate) fn set_delivery_box(&mut self, delivery: kuvo_box::queue::DeliveryBox) {
+    pub(crate) fn set_delivery_box(&mut self, delivery: DeliveryBox) {
         self.delivery_box = delivery;
         // (Followed again where it is now, as it's next drawn.)
         self.suggested.unfollow();
     }
 
-    pub(crate) fn delivery_box(&self) -> &kuvo_box::queue::DeliveryBox {
+    /// This computer's box, which takes a new conversation's first message to its computer.
+    pub(crate) fn home_delivery(&self) -> DeliveryBox {
+        DeliveryBox::new(self.home.clone(), None)
+    }
+
+    pub(crate) fn delivery_box(&self) -> &DeliveryBox {
         &self.delivery_box
     }
 
@@ -1996,13 +2003,12 @@ impl Composer {
         let delivery = self.delivery_box.clone();
         let id = draft.id.clone();
         self.on_its_way = Some(id.clone());
-        // Its files as its box takes them: where they are, for this computer's; with their bytes,
-        // for another's, which keeps them there (`parts::carried`). One that can't be read: not sent.
-        let (paths, here, pasted) = (files.clone(), client.here(), crate::pasted::folder(cx));
+        // Its files as its box takes them (`DeliveryBox::files`). One that can't be read: not sent.
+        let (paths, pasted) = (files.clone(), crate::pasted::folder(cx));
         let work = move || {
             let mut draft = draft;
             if carried.get().is_none() {
-                let files = message_files(&paths, &names, here, &pasted).map_err(NotNow::Refused)?;
+                let files = message_files(&paths, &names, &delivery, &client, &pasted).map_err(NotNow::Refused)?;
                 let _ = carried.set(files);
             }
             draft.files = carried.get().cloned().unwrap_or_default();
@@ -2418,9 +2424,9 @@ impl Composer {
 
     /// The files with what's written as their box takes them, or why one can't go. Reads them, so
     /// it's called off the window's thread.
-    pub(crate) fn read_files(&self, here: bool, cx: &App) -> impl FnOnce() -> Result<Vec<File>, String> + Send + 'static {
+    pub(crate) fn read_files(&self, client: BoxClient, cx: &App) -> impl FnOnce() -> Result<Vec<File>, String> + Send + 'static {
         let (paths, names, pasted) = (self.attached.clone(), self.sent_names(&self.attached), crate::pasted::folder(cx));
-        move || message_files(&paths, &names, here, &pasted)
+        move || message_files(&paths, &names, &DeliveryBox::new(client.clone(), None), &client, &pasted)
     }
 
     /// Files and pictures to go with what's written (put back, restored). Folders aren't files to
@@ -3334,10 +3340,10 @@ pub struct First {
 }
 
 impl First {
-    /// Reads its files as `client`'s box takes them, off the window's thread. One that can't be
-    /// read: why.
-    pub(crate) fn read_files(&mut self, client: &BoxClient, pasted: &Path) -> Result<(), String> {
-        self.draft.files = message_files(&self.files, &self.names, client.here(), pasted)?;
+    /// Reads its files as `home`, this computer's box, takes them for `client`'s, off the window's
+    /// thread. One that can't be read: why.
+    pub(crate) fn read_files(&mut self, home: &DeliveryBox, client: &BoxClient, pasted: &Path) -> Result<(), String> {
+        self.draft.files = message_files(&self.files, &self.names, home, client, pasted)?;
         Ok(())
     }
 }
@@ -3359,8 +3365,8 @@ fn mentioned(text: &str, name: &str) -> bool {
 /// Runs off the window thread before starting a conversation or sending a message.
 /// Local paths go as references, so check them here. The existing byte transfer
 /// checks pasted pictures and files going to another computer.
-fn message_files(paths: &[PathBuf], names: &[(PathBuf, String)], here: bool, pasted: &Path) -> Result<Vec<File>, String> {
-    if here {
+fn message_files(paths: &[PathBuf], names: &[(PathBuf, String)], delivery: &DeliveryBox, conversation: &BoxClient, pasted: &Path) -> Result<Vec<File>, String> {
+    if conversation.here() {
         for path in paths.iter().filter(|path| !path.starts_with(pasted)) {
             if !path.is_file() || std::fs::File::open(path).is_err() {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -3368,7 +3374,7 @@ fn message_files(paths: &[PathBuf], names: &[(PathBuf, String)], here: bool, pas
             }
         }
     }
-    let files = kuvo_box::parts::carried(paths, here, &|path| path.starts_with(pasted))?;
+    let files = delivery.files(paths, conversation, &|path| path.starts_with(pasted))?;
     Ok(names::named_files(files, paths, names))
 }
 

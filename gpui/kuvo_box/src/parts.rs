@@ -213,11 +213,22 @@ pub const CARRIED_MESSAGE_MOST: u64 = 100 * 1024 * 1024;
 /// the phone makes it, `smaller_picture`), and its box keeps it there and notes where. One that can't be read, or is too large to send, is said, by name, in plain
 /// words: the message doesn't go without it.
 pub fn carried(paths: &[std::path::PathBuf], here: bool, passing: &dyn Fn(&std::path::Path) -> bool) -> Result<Vec<File>, String> {
+    each_carried(paths, |path| here && !passing(path), false)
+}
+
+/// The files of a message this computer's box takes to another computer (`queue::FILES_FEATURE`): where
+/// they are, as it keeps its own copy at once. Only a big picture goes with its bytes, made smaller.
+pub fn handed_over(paths: &[std::path::PathBuf]) -> Result<Vec<File>, String> {
+    each_carried(paths, |_| false, true)
+}
+
+/// `at`: goes by where it is, whatever its size. `kept`: so too, once it's known to fit.
+fn each_carried(paths: &[std::path::PathBuf], at: impl Fn(&std::path::Path) -> bool, kept: bool) -> Result<Vec<File>, String> {
     use base64::Engine as _;
     let mut total = 0u64;
     let mut files = Vec::new();
     for path in paths {
-        if here && !passing(path) {
+        if at(path) {
             files.push(File::at(path));
             continue;
         }
@@ -230,10 +241,20 @@ pub fn carried(paths: &[std::path::PathBuf], here: bool, passing: &dyn Fn(&std::
         if total > CARRIED_MESSAGE_MOST {
             return Err("These files together are over 100 MB, more than can go to another computer with one message.".into());
         }
+        let mime = mime_of(path);
+        if kept && !mime.starts_with("image/") {
+            std::fs::File::open(path).map_err(|_| format!("“{name}” couldn’t be read."))?;
+            files.push(File::at(path));
+            continue;
+        }
         let bytes = std::fs::read(path).map_err(|_| format!("“{name}” couldn’t be read."))?;
-        let (bytes, mime, name) = match smaller_picture(&bytes, mime_of(path)) {
+        let (bytes, mime, name) = match smaller_picture(&bytes, mime) {
             Some(smaller) => (smaller, "image/jpeg", jpeg_name(&name)),
-            None => (bytes, mime_of(path), name),
+            None if kept => {
+                files.push(File::at(path));
+                continue;
+            }
+            None => (bytes, mime, name),
         };
         files.push(File { uri: format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)), name: Some(name) });
     }
