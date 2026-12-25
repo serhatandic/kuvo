@@ -1266,6 +1266,13 @@ impl SessionRuns {
         }
     }
 
+    /// Whether an agent on `model` takes a message partway through its turn (`Agent::takes_steers`).
+    pub fn takes_steers(&self, model: &Value) -> bool {
+        model["providerID"].as_str().and_then(Provider::of_model)
+            .and_then(|provider| Some(self.agents.roster().find(&provider)?.agent.takes_steers()))
+            .unwrap_or(true)
+    }
+
     /// Steer (it goes next, and now if nothing runs) or queue a waiting
     /// message. `into`: steered into the turn under way, where its agent
     /// takes one partway.

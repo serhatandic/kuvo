@@ -1135,6 +1135,13 @@ impl AgentSessionSource for Inventory {
         Box::pin(async move { Ok(self.runs()?.compact(id.to_owned()).await?.as_str()) })
     }
 
+    fn takes_steers<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            let session = self.session(id).await?.ok_or(io::ErrorKind::NotFound)?;
+            Ok(self.runs()?.takes_steers(session.get("model").unwrap_or(&Value::Null)))
+        })
+    }
+
     fn has_message<'a>(&'a self, id: &'a str, message: &'a str) -> AgentCall<'a, bool> {
         Box::pin(async move {
             self.taken(id).await?;

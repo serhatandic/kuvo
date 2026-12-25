@@ -130,6 +130,23 @@ fn while_it_works_return_steers_and_cmd_return_queues_for_after_the_run(cx: &mut
     assert_eq!(bounds(cx, &row).map(|row| row.origin.y), Some(pending.origin.y), "shown in the queue, last, where it was");
 }
 
+// Where the agent takes nothing partway through its turn, no words promise its next step.
+#[gpui::test]
+fn an_agent_that_reads_it_when_it_finishes_is_said_to(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.takes_nothing_mid_turn("ses_signup");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, composer) = open_session(&workspace, "ses_signup", cx);
+    follow_queue(&view, &workspace, "ses_signup", cx);
+    let placeholder = |cx: &mut VisualTestContext| composer.read_with(cx, |composer, cx| composer.field().read(cx).placeholder_text().to_owned());
+    assert_eq!(placeholder(cx), "Sent to the agent when it finishes…");
+    // (Said still while its box can't read what waits.)
+    let unread = serde_json::from_value(json!({ "paused": false, "bar": { "running": {}, "idle": {} }, "items": null })).unwrap();
+    view.update(cx, |view, cx| view.take_queue(unread, cx));
+    cx.run_until_parked();
+    assert_eq!(placeholder(cx), "Sent to the agent when it finishes…");
+}
+
 #[gpui::test]
 fn with_nothing_running_or_waiting_cmd_return_goes_at_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

@@ -40,6 +40,27 @@ impl ByState {
     }
 }
 
+/// When the agent reads what's sent while it works, where that isn't its next step, as the box
+/// says it with the queue (`bar.running.menu`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhileWorking {
+    /// Beside Send in its menu: "When it finishes".
+    pub when: String,
+    /// On Send, before its keys.
+    pub tooltip: String,
+    /// In the empty message box.
+    pub placeholder: String,
+}
+
+impl ByState {
+    /// None where it's the agent's next step, or the box doesn't say.
+    pub fn while_working(&self) -> Option<WhileWorking> {
+        let said = |id: &str| self.running.menu.iter().find(|action| action.id == id);
+        let steer = said("steer")?;
+        Some(WhileWorking { when: steer.title.clone(), tooltip: steer.tooltip.clone()?, placeholder: said("typing")?.title.clone() })
+    }
+}
+
 /// What's offered on a message of yours on its way, before a list has it, as its box says it
 /// beforehand (`kuvo/info`'s `sendingOffer`): what its row will offer, and where it'll be drawn.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

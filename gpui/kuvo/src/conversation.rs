@@ -1262,6 +1262,7 @@ impl ConversationView {
     pub fn take_queue(&mut self, mut queue: Queue, cx: &mut Context<Self>) {
         if queue.items.is_none() {
             queue.items = self.queue.items.take();
+            queue.bar.running = std::mem::take(&mut self.queue.bar.running);
         }
         Self::omit_arrived(&mut queue, |id| self.received.contains(id));
         // Held at a usage limit: what's said over what waits, in its own view.
@@ -1287,9 +1288,11 @@ impl ConversationView {
         // Yours from here it lists are drawn as its rows say; one it listed and no longer does was
         // handed to the agent, and stays drawn until the conversation has it.
         let line = self.queue.delivery_line.clone();
+        let while_working = self.queue.bar.while_working();
         self.composer.update(cx, |composer, cx| {
             composer.queue_has(|id| waiting.contains(id), cx);
             composer.take_delivery_line(line, cx);
+            composer.set_while_working(while_working, cx);
         });
         self.show_outgoing(cx);
     }

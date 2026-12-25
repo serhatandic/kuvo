@@ -90,7 +90,7 @@ pub struct WaitsForYou {
 }
 
 mod offers;
-pub use offers::{Action, ByState, Offered, SendingOffer};
+pub use offers::{Action, ByState, Offered, SendingOffer, WhileWorking};
 
 /// How a waiting message is to go to the agent, as the box names it on the wire.
 #[derive(Debug, Clone, PartialEq, Eq)]

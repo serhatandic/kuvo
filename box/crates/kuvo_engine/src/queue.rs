@@ -862,6 +862,10 @@ async fn with_items(
     inbox: &[Inbox],
 ) -> Result<Value, Refusal> {
     let mut shown = queue.shown(&engine.home);
+    let steers = match Place::passive(engine, session).await {
+        Some(place) => place.target().takes_steers(session).await,
+        None => true,
+    };
     let mut items = Vec::new();
     // What others tell a bot is no more the person's while it waits than once it's read: not listed.
     // (One that may not have reached it still needs them.)
@@ -892,7 +896,7 @@ async fn with_items(
             if let Some(sender) = sender(&message.text, message.metadata.as_ref()) {
                 item["fromSession"] = json!(sender);
             }
-            actions::item(&mut item);
+            actions::item(&mut item, steers);
             item["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), &message.text, &message.files, message.metadata.as_ref()).await;
             let files = attached(engine, id, &message.text, &waiting.text, &message.files, message.metadata.as_ref()).await;
             if let Some(kept) = listed(files) {
@@ -928,7 +932,7 @@ async fn with_items(
             if item.handed_over {
                 row["handedOver"] = json!(true);
             }
-            actions::item(&mut row);
+            actions::item(&mut row, steers);
             // A queued start stays over the composer through preparation
             // and any unconfirmed handoff, with the actions for its real state.
             if item.preparing {
@@ -942,7 +946,7 @@ async fn with_items(
             items.push(row);
         }
     }
-    actions::bar(&mut shown, unseen && items.is_empty());
+    actions::bar(&mut shown, unseen && items.is_empty(), steers);
     shown["items"] = json!(items);
     Ok(shown)
 }
@@ -950,6 +954,12 @@ async fn with_items(
 /// Whether `shown` says it holds only what isn't listed ([`actions::bar`]).
 fn holds_unseen(shown: &Value) -> bool {
     shown["items"].as_array().is_some_and(Vec::is_empty) && (shown["line"] == actions::PAUSED || shown["line"].is_string() && shown["bar"]["idle"]["line"] == actions::PAUSED)
+}
+
+/// Whether `shown`'s agent reads what's sent while it works at its next step, as [`actions::bar`]
+/// said it.
+fn steers(shown: &Value) -> bool {
+    shown["bar"]["running"]["menu"].is_null()
 }
 
 fn wake_summary(text: &str, metadata: Option<&Value>) -> Option<String> {
@@ -1086,7 +1096,7 @@ pub(crate) async fn snapshot(
     } else {
         let mut shown = queue.shown(&engine.home);
         shown["items"] = Value::Null;
-        actions::bar(&mut shown, false);
+        actions::bar(&mut shown, false, true);
         Ok(shown)
     }
 }
@@ -1945,7 +1955,7 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
             if wants {
                 let seen = engine.queues.views.refresh(&engine, &session).await;
                 let view = seen.last.as_deref().unwrap_or(&Value::Null);
-                actions::bar(&mut shown, holds_unseen(view));
+                actions::bar(&mut shown, holds_unseen(view), steers(view));
                 shown["items"] = view["items"].clone();
             }
             Ok(RouteReply::json::<200>(sessions::typed(shown)?))

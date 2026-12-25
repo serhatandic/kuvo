@@ -333,6 +333,8 @@ pub struct Composer {
     /// Whether anything waits in the conversation's queue (as its box says): ⌘Return queues after
     /// it even with nothing running.
     has_queue: bool,
+    /// When the agent reads what's sent while it works, where that isn't its next step.
+    while_working: Option<kuvo_box::queue::WhileWorking>,
     /// The menu beside Send while the agent works.
     send_menu: PopoverMenuHandle,
     /// The model picker, open from its chip or ⇧⌘M.
@@ -724,6 +726,7 @@ impl Composer {
             to_go: std::collections::VecDeque::new(),
             unanswered: false,
             has_queue: false,
+            while_working: None,
             send_menu: PopoverMenuHandle::default(),
             model_menu: PopoverMenuHandle::default(),
             catalog: None,
@@ -1078,6 +1081,14 @@ impl Composer {
     pub fn set_has_queue(&mut self, has_queue: bool, cx: &mut Context<Self>) {
         if self.has_queue != has_queue {
             self.has_queue = has_queue;
+            cx.notify();
+        }
+    }
+
+    /// What its box says Send does while the agent works, where that isn't the usual.
+    pub fn set_while_working(&mut self, said: Option<kuvo_box::queue::WhileWorking>, cx: &mut Context<Self>) {
+        if self.while_working != said {
+            self.while_working = said;
             cx.notify();
         }
     }
@@ -3332,20 +3343,26 @@ impl Composer {
     fn send_choices(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity();
         let can_queue = self.can_queue();
+        let when = self.sent_is_read();
         // (Kept in place while one's on its way, so Send doesn't move.)
         let trigger = Button::icon_only("send-choices", IconName::ChevronDown, "More ways to send").ghost().size(ButtonSize::Small).disabled(self.sending);
         div()
             .debug_selector(|| "send-choices".into())
-            .child(PopoverMenu::new("send-choices-menu", trigger, move |_, cx| Self::send_menu(this.clone(), can_queue, cx)).with_handle(self.send_menu.clone()).align_right().above().centered())
+            .child(PopoverMenu::new("send-choices-menu", trigger, move |_, cx| Self::send_menu(this.clone(), can_queue, when.clone(), cx)).with_handle(self.send_menu.clone()).align_right().above().centered())
             .into_any_element()
     }
 
-    fn send_menu(this: Entity<Composer>, can_queue: bool, cx: &mut App) -> Entity<Menu> {
+    /// When the agent reads what Send sends while it works, for the menu.
+    fn sent_is_read(&self) -> SharedString {
+        self.while_working.as_ref().map_or("At its next step".into(), |said| said.when.clone().into())
+    }
+
+    fn send_menu(this: Entity<Composer>, can_queue: bool, when: SharedString, cx: &mut App) -> Entity<Menu> {
         let (steer, queue, now) = (this.clone(), this.clone(), this);
         cx.new(|cx| {
             Menu::new(cx)
                 .width(px(400.))
-                .entry(MenuEntry::new("Send").detail("At its next step").shortcut("↩").on_select(move |_, cx| steer.update(cx, |this, cx| this.send_as(SendAs::Steer, cx))))
+                .entry(MenuEntry::new("Send").detail(when).shortcut("↩").on_select(move |_, cx| steer.update(cx, |this, cx| this.send_as(SendAs::Steer, cx))))
                 .entry(MenuEntry::new("Queue for After This Run").detail("Once this run ends").shortcut("⌘↩").disabled(!can_queue).on_select(move |_, cx| queue.update(cx, |this, cx| this.send_as(SendAs::Queue, cx))))
                 .entry(MenuEntry::new("Send Now").detail("Stops its current step").on_select(move |_, cx| now.update(cx, |this, cx| this.send_as(SendAs::Now, cx))))
         })
@@ -3353,14 +3370,14 @@ impl Composer {
 
     /// Opens the menu beside Send (for shots).
     pub fn open_send_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = Self::send_menu(cx.entity(), self.can_queue(), cx);
+        let menu = Self::send_menu(cx.entity(), self.can_queue(), self.sent_is_read(), cx);
         self.send_menu.open(menu, window, cx);
         cx.notify();
     }
 
     /// Opens the menu beside Send with its first row highlighted (for shots).
     pub fn open_send_menu_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = Self::send_menu(cx.entity(), self.can_queue(), cx);
+        let menu = Self::send_menu(cx.entity(), self.can_queue(), self.sent_is_read(), cx);
         menu.update(cx, |menu, cx| menu.highlight_first(cx));
         self.send_menu.open(menu, window, cx);
         cx.notify();
@@ -3492,7 +3509,11 @@ impl Render for Composer {
         }
         // (While the agent works, what Send does: what's written reaches it at its next step.)
         if !held {
-            let wanted: SharedString = if self.running && matches!(self.target, Target::Session { .. }) { WHILE_RUNNING.into() } else { self.placeholder.clone() };
+            let wanted: SharedString = if self.running && matches!(self.target, Target::Session { .. }) {
+                self.while_working.as_ref().map_or(WHILE_RUNNING.into(), |said| said.placeholder.clone().into())
+            } else {
+                self.placeholder.clone()
+            };
             if self.field.read(cx).placeholder_text() != wanted.as_ref() {
                 self.field.update(cx, |field, _| field.set_placeholder(wanted));
             }
@@ -3527,7 +3548,11 @@ impl Render for Composer {
             Button::icon_only("send", IconName::ArrowUp, if empty { "Type to send" } else { "Send" })
                 .accent()
                 .pill()
-                .when(steers, |button| button.tooltip(if cfg!(target_os = "macos") { "Send: the agent reads it at its next step (Return). ⌘Return queues it for after this run." } else { "Send: the agent reads it at its next step (Enter). Ctrl+Enter queues it for after this run." }))
+                .when(steers, |button| {
+                    let read = self.while_working.as_ref().map_or("Send: the agent reads it at its next step", |said| &said.tooltip);
+                    let keys = if cfg!(target_os = "macos") { "(Return). ⌘Return" } else { "(Enter). Ctrl+Enter" };
+                    button.tooltip(format!("{read} {keys} queues it for after this run."))
+                })
                 .loading(self.sending && self.target == Target::NewBot)
                 .disabled(empty || self.sending || self.read_only || self.client.gate().is_held())
                 .on_click(cx.listener(|this, _, _, cx| this.send(cx)))

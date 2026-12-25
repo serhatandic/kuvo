@@ -1688,7 +1688,7 @@ impl Delivery {
             queue::snapshot(engine, session, true).await?
         } else {
             let mut shown = json!({"paused":false,"held":[],"items":[]});
-            crate::queue::actions::bar(&mut shown, false);
+            crate::queue::actions::bar(&mut shown, false, true);
             shown
         };
         let mut items = match shown["items"].as_array_mut() {
@@ -1743,7 +1743,7 @@ impl Delivery {
                 );
             let delivery = if steers { "steer" } else { "queue" };
             let mut item = json!({"id":id,"words":words,"files":files,"from":null,"on":"box","delivery":delivery,"held":false});
-            crate::queue::actions::item(&mut item);
+            crate::queue::actions::item(&mut item, true);
             if saved.revision > 0 {
                 item["revision"] = json!(saved.revision);
             }
