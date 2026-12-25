@@ -5606,7 +5606,12 @@ impl StandIn {
                     return answer(200, state.queue_said(session));
                 }
                 // The owner's queue (while it answers), then what still waits here for it.
-                let mut items: Vec<Value> = state.peers.get(&computer).filter(|peer| !peer.state().down).map(|peer| peer.state().queue_said(session)["items"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
+                let mut said = state.peers.get(&computer).filter(|peer| !peer.state().down).map(|peer| peer.state().queue_said(session)).unwrap_or_else(|| {
+                    let mut said = json!({ "paused": false, "held": [], "items": [] });
+                    waiting::bar(&mut said);
+                    said
+                });
+                let mut items = said["items"].as_array().cloned().unwrap_or_default();
                 // (One that hasn't left here while its computer is away says so, as a box does.)
                 let unsent = state.peers.get(&computer).map(|peer| peer.state()).filter(|peer| peer.down).map(|peer| format!("Not sent yet · waiting to reach {}", peer.name()));
                 items.extend(state.delivery_waiting.iter().filter(|(key, target, draft)| key == &computer && target.as_str() == *session && !items.iter().any(|item| item["id"] == draft["id"]))
@@ -5622,8 +5627,7 @@ impl StandIn {
                         item
                     }).collect::<Vec<_>>());
                 // (And the queue says it of them all, in the same words.)
-                let mut said = json!({ "paused": false, "held": [], "items": items });
-                waiting::bar(&mut said);
+                said["items"] = json!(items);
                 if let Some(line) = items_line(&said["items"]) {
                     said["deliveryLine"] = json!(line);
                 }
