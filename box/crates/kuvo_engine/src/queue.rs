@@ -2876,6 +2876,8 @@ async fn remove_once(
     };
     // A visible receipt may come from an earlier failed publication barrier.
     disk::seal(file.clone()).await.map_err(save_failed)?;
+    #[cfg(debug_assertions)]
+    kuvo_store::test_stop::at("removal-saved");
     if !removal.complete {
         if matches!(removal.from, RemovalSource::Inbox) {
             let lease = match lease.take() {
@@ -2922,6 +2924,8 @@ async fn remove_once(
             .await
             .map_err(save_failed)?;
         send::forget(engine, &session, &id).await?;
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("removal-taken");
         removal.complete = true;
         disk::durable(file, removal.clone())
             .await
