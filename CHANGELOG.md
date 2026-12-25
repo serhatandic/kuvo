@@ -11,6 +11,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - What a bot is due to do starts on time also when another bot is being deleted at that moment. It could start up to a minute late.
 - A bot you deleted from another computer while its own was asleep or off no longer does what came due there in the moment before the two are connected again. And what came due while a computer slept starts as soon as it wakes.
 - Kuvo no longer sends which sites its browser opens, only how many pages it opened in a day. **What Kuvo sends**, in **Settings › General**, now opens the page that lists everything.
+- A skill with a file name that Windows can't keep, or with two names that differ only in capital letters, is refused when you add it, and Kuvo says which file it is. Skills you already have stay as they are.
+- The Marketplace list can grow much longer, and an entry this version can't read is left out by itself.
 - If Kuvo can't read this app's settings file, it keeps that file beside the new one instead of writing over it.
 - Insights in a narrow window shows its cost, tokens and cache figures whole, and gives names the room. How much they changed and how many sessions there were now stand below them.
 - Usage from your other computers comes when you look at it, and Insights says **Updating…** until it’s all there. For a computer that’s offline it shows the last numbers and says from when they are.
