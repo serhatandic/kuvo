@@ -140,12 +140,80 @@ impl ProjectEdit {
     ) -> Result<T, ChangeFailed> {
         let file = self.home.join("box/projects.json");
         let mut projects = read_projects_for_edit(&self.home)?;
+        // (Before too: `change` sees each as it's kept, and a new one gets its own after.)
+        fill_ids(&mut projects)?;
         let made = change(&mut projects);
+        fill_ids(&mut projects)?;
         let kept = serde_json::json!({ "version": PROJECT_LIST_VERSION, "projects": projects });
         let text = serde_json::to_string_pretty(&kept).map_err(std::io::Error::other)?;
         kuvo_store::files::write_secret(&file, text.as_bytes())?;
         Ok(made)
     }
+}
+
+/// The most earlier folders a project keeps.
+const EARLIER_KEPT: usize = 20;
+
+/// A project's own ID: random, so it says nothing of its folder and stays when that moves. Each
+/// computer's copy of a project has its own.
+fn new_id() -> std::io::Result<String> {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(std::io::Error::other)?;
+    Ok(format!("project_{}", hex::encode(random)))
+}
+
+/// Whether each project has an ID that no project before it has.
+fn have_ids(projects: &[Map<String, Value>]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    projects.iter().all(|project| id_of(project).is_some_and(|id| seen.insert(id)))
+}
+
+/// Gives an ID to each project without one of its own, removed ones too.
+fn fill_ids(projects: &mut [Map<String, Value>]) -> std::io::Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for project in projects {
+        let mut id = id_of(project).map(str::to_owned);
+        if id.as_ref().is_none_or(|id| seen.contains(id)) {
+            let new = new_id()?;
+            project.insert("id".into(), Value::String(new.clone()));
+            id = Some(new);
+        }
+        seen.extend(id);
+    }
+    Ok(())
+}
+
+/// A project's ID. None in a list from before projects had one, until this box first starts.
+pub fn id_of(project: &Map<String, Value>) -> Option<&str> {
+    project.get("id").and_then(Value::as_str).filter(|id| !id.is_empty())
+}
+
+/// As a box starts, before anything lists projects: those without an ID get one. A list that has
+/// them all, or that can't be read, isn't written.
+pub fn give_ids(box_home: &Path) -> Result<(), ChangeFailed> {
+    if have_ids(&read_projects_for_edit(box_home)?) {
+        return Ok(());
+    }
+    change_projects(box_home, |_| ())
+}
+
+/// Puts a project in the folder it was moved to and keeps the one it was in, with when it left it
+/// (ms): what was noted under that folder until then is still this project's. Each folder is kept
+/// once, the last [`EARLIER_KEPT`] of them.
+pub fn move_to(project: &mut Map<String, Value>, folder: &str, now: u64) {
+    let before = directory(project).to_owned();
+    if before == folder {
+        return;
+    }
+    let mut earlier = match project.remove("earlier") {
+        Some(Value::Array(earlier)) => earlier,
+        _ => Vec::new(),
+    };
+    earlier.retain(|each| each["folder"] != before && each["folder"] != folder);
+    earlier.push(serde_json::json!({ "folder": before, "until": now }));
+    earlier.drain(..earlier.len().saturating_sub(EARLIER_KEPT));
+    project.insert("directory".into(), folder.into());
+    project.insert("earlier".into(), Value::Array(earlier));
 }
 
 /// The list as `change` makes it, read again just before, under its writer locks.
@@ -165,7 +233,9 @@ pub(super) fn put(
     change_projects(box_home, |projects| {
         let at = projects
             .iter()
-            .position(|project| directory(project) == folder);
+            .position(|project| kuvo_os::files::same_folder(Path::new(directory(project)), Path::new(folder)));
+        let folder = at.map_or(folder, |at| directory(&projects[at])).to_owned();
+        let folder = folder.as_str();
         let mut project = at.map(|at| projects[at].clone()).unwrap_or_else(|| {
             serde_json::json!({"directory": folder, "folders": []})
                 .as_object()
@@ -454,6 +524,8 @@ pub(crate) fn listed(box_home: &Path, linked: &LinkedTrees) -> Result<Value, Uns
         let name = project.get("name").and_then(Value::as_str);
         let shown = kuvo_store::projects::project_name(name, &folder).unwrap_or(&folder).to_owned();
         project.insert("displayName".into(), Value::String(shown));
+        // (For this box alone: nothing that lists projects needs where they were.)
+        project.remove("earlier");
         // (Where another computer clones it from.)
         if let Some(remote) = super::remote::of(Path::new(&folder)) {
             project.insert("remote".into(), Value::String(remote));
@@ -500,6 +572,115 @@ mod tests {
                 ("/t/b".to_owned(), "/b".to_owned()),
             ])
         );
+    }
+
+    /// The list as 0.7.2's settings are brought over (`kuvo_move`), and one a person edited since.
+    const FROM_0_7_2: &str = r#"{ "version": 1, "projects": [
+        { "directory": "/Users/ann/chats/c1", "name": "Chat project", "folders": [], "run": "cargo test" },
+        { "directory": "/Users/ann/web", "folders": ["/Users/ann/api"] },
+        { "directory": "/Users/ann/old", "folders": [], "removed": true, "later": {"kept": 1} }
+    ] }"#;
+
+    fn home_with(list: &str) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        std::fs::write(home.path().join("box/projects.json"), list).unwrap();
+        home
+    }
+
+    #[test]
+    fn each_project_gets_an_id_once_and_keeps_it() {
+        let home = home_with(FROM_0_7_2);
+        let file = home.path().join("box/projects.json");
+        let ids = || -> Vec<String> {
+            let projects = read_projects(home.path()).unwrap();
+            projects.iter().map(|each| id_of(each).unwrap().to_owned()).collect()
+        };
+        let before = read_projects(home.path()).unwrap();
+        give_ids(home.path()).unwrap();
+        let first = ids();
+        assert_eq!(first.iter().collect::<std::collections::HashSet<_>>().len(), 3);
+        assert!(first.iter().all(|id| id.len() == 24 && id.starts_with("project_")), "{first:?}");
+        // Nothing else of a project changed, a field this box doesn't know included.
+        let mut after = read_projects(home.path()).unwrap();
+        for project in &mut after {
+            project.remove("id");
+        }
+        assert_eq!(after, before);
+        // The next start writes nothing, and it's never made of the folder.
+        let kept = std::fs::read(&file).unwrap();
+        give_ids(home.path()).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), kept);
+        let again = home_with(FROM_0_7_2);
+        give_ids(again.path()).unwrap();
+        assert_ne!(id_of(&read_projects(again.path()).unwrap()[0]), Some(first[0].as_str()));
+
+        // Edited, removed and added again, it's the same one. A new one gets its own at once.
+        let edit = |given: Value| put(home.path(), "/Users/ann/web", given.as_object().unwrap()).unwrap();
+        edit(json!({ "name": "Site", "folders": [] }));
+        edit(json!({ "removed": true }));
+        edit(json!({ "id": "project_given" }));
+        assert_eq!(ids(), first);
+        put(home.path(), "/Users/ann/new", &Map::new()).unwrap();
+        assert_eq!(ids()[1..], first);
+        assert!(!first.contains(&ids()[0]));
+
+        // A record copied by hand is a project of its own.
+        change_projects(home.path(), |projects| {
+            let mut copy = projects[1].clone();
+            copy.insert("directory".into(), "/Users/ann/copy".into());
+            projects.push(copy);
+        }).unwrap();
+        assert_eq!(ids().iter().collect::<std::collections::HashSet<_>>().len(), 5);
+        assert_eq!(ids()[1..4], first);
+    }
+
+    #[test]
+    fn a_list_that_cant_be_read_is_left_as_it_is() {
+        for list in [
+            "{\"version\": 1, \"proj",
+            r#"{"version":2,"projects":[{"directory":"/a","folders":[]}]}"#,
+            r#"{"version":1,"projects":[{"directory":"a","folders":[]}]}"#,
+            r#"{"version":1,"projects":[{"directory":"/a","folders":"b"}]}"#,
+        ] {
+            let home = home_with(list);
+            assert!(give_ids(home.path()).is_err(), "{list}");
+            assert_eq!(std::fs::read_to_string(home.path().join("box/projects.json")).unwrap(), list);
+        }
+        // Nor is one made where there's none.
+        let home = tempfile::tempdir().unwrap();
+        give_ids(home.path()).unwrap();
+        assert!(!home.path().join("box/projects.json").exists());
+    }
+
+    #[tokio::test]
+    async fn a_moved_project_keeps_the_folders_it_was_in() {
+        let mut moved = project(json!({ "id": "project_a", "directory": "/a", "name": "Mine", "folders": [] }));
+        let earlier = |project: &Map<String, Value>| project.get("earlier").cloned();
+        move_to(&mut moved, "/a", 1);
+        assert_eq!(earlier(&moved), None);
+        move_to(&mut moved, "/b", 2);
+        move_to(&mut moved, "/c", 3);
+        assert_eq!(earlier(&moved), Some(json!([{ "folder": "/a", "until": 2 }, { "folder": "/b", "until": 3 }])));
+        // Back in one it was in: that's no earlier one, and the others are there once.
+        move_to(&mut moved, "/b", 4);
+        move_to(&mut moved, "/c", 5);
+        assert_eq!(earlier(&moved), Some(json!([{ "folder": "/a", "until": 2 }, { "folder": "/b", "until": 5 }])));
+        for n in 0..30 {
+            move_to(&mut moved, &format!("/n{n}"), 6 + n);
+        }
+        let kept = earlier(&moved).unwrap();
+        assert_eq!(kept.as_array().unwrap().len(), EARLIER_KEPT);
+        assert_eq!(kept[EARLIER_KEPT - 1], json!({ "folder": "/n28", "until": 35 }));
+        assert_eq!((id_of(&moved), directory(&moved)), (Some("project_a"), "/n29"));
+
+        // An edit and a removal keep them; who lists projects isn't told.
+        let home = home_with(&json!({ "version": 1, "projects": [moved] }).to_string());
+        put(home.path(), "/n29", json!({ "removed": true }).as_object().unwrap()).unwrap();
+        assert_eq!(earlier(&read_projects(home.path()).unwrap()[0]), Some(kept));
+        let listed = listed(home.path(), &LinkedTrees::default()).unwrap();
+        assert_eq!(listed["projects"][0]["id"], "project_a");
+        assert_eq!(listed["projects"][0].get("earlier"), None);
     }
 
     #[test]

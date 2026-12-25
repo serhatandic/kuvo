@@ -51,6 +51,8 @@ pub type AgentListingRead<'a> =
 
 pub type AgentCall<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 pub type MessageVisitor = Box<dyn FnMut(Value) + Send>;
+
+pub use kuvo_store::message_scan::{MessageScan, Scanned};
 /// Told whether conversations go as that's decided (`delete_idle`), before any of them is removed.
 /// Dropped untold, they stay.
 pub type AgentDecided = Box<dyn FnOnce(bool) + Send + Sync>;
@@ -796,6 +798,11 @@ pub trait AgentSessionSource: Send + Sync {
     /// `quiet`: nobody waits for it, so it yields to other work. `None` for one not here.
     fn visit_messages<'a>(&'a self, id: &'a str, _quiet: bool, mut visit: MessageVisitor) -> AgentCall<'a, Option<()>> {
         Box::pin(async move { Ok(self.transcript(id).await?.map(|messages| messages.into_iter().for_each(&mut visit))) })
+    }
+
+    /// Has `scan` read its transcript, as `scanned` says. `None` for one not here.
+    fn scan_messages<'a>(&'a self, _id: &'a str, _scanned: Scanned, _scan: Arc<dyn MessageScan>) -> AgentCall<'a, Option<()>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
     /// The conversations' line and turn events, in the engine's words.

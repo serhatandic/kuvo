@@ -11,6 +11,7 @@ mod edit_sent;
 mod find;
 mod queue_removal;
 mod sign_ins;
+mod stretch;
 pub(crate) use sign_ins::OpenIntegration;
 
 use gpui::{
@@ -162,9 +163,6 @@ pub struct ConversationView {
     entries: Vec<Entry>,
     // Transcript receipts include invisible wakes and exclude letters drawn only from the queue.
     received: HashSet<String>,
-    /// What's to be revealed is read back to through earlier pages (Show in conversation), not only
-    /// shown if it's there (a reading place kept from before).
-    reveal_reads_back: bool,
     chat_references: crate::queue::chat_references::ChatReferences,
     /// The row under the pointer: its reply shows its time, Copy and Quote at its end.
     hovered_row: Option<String>,
@@ -194,6 +192,14 @@ pub struct ConversationView {
     /// The box's Try Again under way (its coding agents started again).
     taking_action: bool,
     earlier_failed: Option<String>,
+    /// The stretch shown, once the reader's far back, and a message being gone to.
+    back: Option<stretch::Back>,
+    going: Option<stretch::Going>,
+    going_failed: Option<String>,
+    wanted: stretch::Wanted,
+    /// The messages the rows shown are of, oldest first, and the newest that's done.
+    message_ids: Vec<String>,
+    settled: Option<(String, u64)>,
     /// The way back already asked for, so it's asked once.
     asked_earlier: Rc<RefCell<Option<String>>>,
     /// Thinking blocks and tool steps opened, outputs shown whole, and message lines opened.
@@ -364,14 +370,14 @@ impl ConversationView {
                 read: Rc::new(move |cx| this.upgrade().map(|view| view.read(cx).sent_before()).unwrap_or_default()),
                 more: Rc::new(move |cx| {
                     if let Some(view) = further.upgrade() {
-                        view.read(cx).ask_earlier();
+                        view.read(cx).ask_before_newest();
                     }
                 }),
             })
         });
         let outgoing = cx.subscribe(&composer, |this: &mut ConversationView, _, event: &ComposerEvent, cx| {
             if matches!(event, ComposerEvent::Submitted) {
-                this.list.jump_to_latest();
+                this.show_newest(cx);
                 cx.notify();
             } else if matches!(event, ComposerEvent::Outgoing) {
                 this.show_outgoing(cx);
@@ -386,7 +392,6 @@ impl ConversationView {
             models_changed: Some(0),
             entries: Vec::new(),
             received: HashSet::new(),
-            reveal_reads_back: false,
             chat_references: Default::default(),
             hovered_row: None,
             revisions: Vec::new(),
@@ -402,6 +407,12 @@ impl ConversationView {
             resubscribe: None,
             taking_action: false,
             earlier_failed: None,
+            back: None,
+            going: None,
+            going_failed: None,
+            wanted: Default::default(),
+            message_ids: Vec::new(),
+            settled: None,
             asked_earlier: Rc::default(),
             open: HashSet::new(),
             waiting_asks: Rc::default(),
@@ -1364,6 +1375,10 @@ impl ConversationView {
                 }
             }
         }
+        // (Yours on their way are after the newest.)
+        if self.back.is_some() {
+            return (rows, revisions);
+        }
         let at = if matches!(rows.last(), Some(Entry::Working(_))) { rows.len() - 1 } else { rows.len() };
         let running = self.running;
         let present: HashSet<_> = rows.iter().filter_map(|entry| match entry {
@@ -1459,7 +1474,7 @@ impl ConversationView {
         }
         let (rows, revisions): (Vec<Entry>, Vec<u64>) = self.entries.iter().zip(&self.revisions).filter(|(entry, _)| !matches!(entry, Entry::Outgoing { .. })).map(|(entry, revision)| (entry.clone(), *revision)).unzip();
         let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
-        self.show(rows, revisions);
+        self.show(rows, revisions, cx);
         self.tell_has_queue(cx);
         // (Yours on their way show the pictures they carry.)
         self.note_sent(cx);
@@ -1480,7 +1495,15 @@ impl ConversationView {
     /// The messages before those read, where there may be some: asked for once for each way back
     /// (as the top row shows, a message asked for is older, or ↑ in the composer goes past them).
     fn ask_earlier(&self) {
-        if let (Some(follow), Some(cursor)) = (&self.follow, self.earlier.clone()) {
+        match self.back {
+            Some(_) => self.want(kuvo_box::messages::Way::Earlier),
+            None => self.ask_before_newest(),
+        }
+    }
+
+    fn ask_before_newest(&self) {
+        let earlier = self.beside().map_or_else(|| self.earlier.clone(), |live| live.earlier.clone());
+        if let (Some(follow), Some(cursor)) = (&self.follow, earlier) {
             let mut asked = self.asked_earlier.borrow_mut();
             if asked.as_deref() != Some(cursor.as_str()) {
                 *asked = Some(cursor);
@@ -1493,8 +1516,10 @@ impl ConversationView {
     /// (as many as are read: the newest, and earlier pages read as you scrolled back).
     fn sent_before(&self) -> (Vec<kuvo_box::recall::Recalled>, Vec<kuvo_box::recall::Recalled>) {
         let waiting = self.queued().iter().rev().filter_map(kuvo_box::recall::of_item).collect();
-        let sent = self
-            .entries
+        let beside = self.beside().map(|live| entries::entries(live.clone()).0);
+        let sent = beside
+            .as_ref()
+            .unwrap_or(&self.entries)
             .iter()
             .rev()
             .filter_map(|entry| match entry {
@@ -1900,12 +1925,15 @@ impl ConversationView {
                 self.show_away_line(cx);
                 // A page that couldn't be read is said until Try Again, or until there's another
                 // way back (another page came), so a run streaming meanwhile doesn't ask again.
-                if self.earlier != conversation.earlier {
+                if self.back.is_none() && self.earlier != conversation.earlier {
                     self.earlier_failed = None;
                 }
                 // (Its computer is back: what couldn't be read meanwhile is read by itself.)
                 if returned && self.earlier_failed.take().is_some() {
                     self.asked_earlier.take();
+                }
+                if returned {
+                    self.try_stretch_again(cx);
                 }
                 let (running, turn, place) = (conversation.running, conversation.turn.clone(), conversation.place);
                 let told = conversation.messages.len();
@@ -1916,7 +1944,6 @@ impl ConversationView {
                 let models_changed = conversation.models_changed;
                 let read_models = self.models_changed.is_some_and(|seen| seen != models_changed);
                 self.models_changed = Some(models_changed);
-                self.earlier = conversation.earlier.clone();
                 self.read = true;
                 // Yours on their way that it has now: its copy takes their place (keeping the files
                 // sent with it shown, where its copy came without them).
@@ -1947,28 +1974,7 @@ impl ConversationView {
                 }
                 self.running = running;
                 self.note_unheard(cx);
-                let (rows, revisions) = if self.bot.is_some() { entries::bot_entries(conversation) } else { entries::entries(conversation) };
-                let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
-                self.show(rows, revisions);
-                self.failed_integrations.clear();
-                for entry in &self.entries {
-                    let Entry::Steps { items, .. } = entry else { continue };
-                    for (step, n) in items {
-                        let content = &step.content[*n];
-                        if let Content::Tool { integration: Some(id), id: call, .. } = content && entries::step_failed(content) {
-                            self.failed_integrations.insert(id.clone(), call.clone());
-                        }
-                    }
-                }
-                self.edit_sent_read(cx);
-                self.keep_asks_open(cx);
-                self.note_printing();
-                self.note_sent(cx);
-                self.find_pictures();
-                self.read_pictures(cx);
-                self.find_shown_files();
-                self.read_shown_files(cx);
-                self.open_panel_shows(cx);
+                self.show_conversation(conversation, cx);
                 self.composer.update(cx, |composer, cx| {
                     if current {
                         composer.set_running(running, cx);
@@ -2026,22 +2032,50 @@ impl ConversationView {
         cx.notify();
     }
 
+    /// `conversation`'s messages, all it holds of them, as the rows shown.
+    fn show_rows_of(&mut self, conversation: kuvo_box::messages::Conversation, cx: &mut Context<Self>) {
+        self.earlier = conversation.earlier.clone();
+        self.message_ids = conversation.messages.iter().map(|message| message.id().to_owned()).collect();
+        self.settled = find::settled(&conversation);
+        let (rows, revisions) = if self.bot.is_some() { entries::bot_entries(conversation) } else { entries::entries(conversation) };
+        let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
+        self.show(rows, revisions, cx);
+        self.failed_integrations.clear();
+        for entry in &self.entries {
+            let Entry::Steps { items, .. } = entry else { continue };
+            for (step, n) in items {
+                let content = &step.content[*n];
+                if let Content::Tool { integration: Some(id), id: call, .. } = content && entries::step_failed(content) {
+                    self.failed_integrations.insert(id.clone(), call.clone());
+                }
+            }
+        }
+        self.edit_sent_read(cx);
+        self.keep_asks_open(cx);
+        self.note_printing();
+        self.note_sent(cx);
+        self.find_pictures();
+        self.read_pictures(cx);
+        self.find_shown_files();
+        self.read_shown_files(cx);
+        self.open_panel_shows(cx);
+    }
+
     /// The list made to show `new`, keeping the reader's place: rows put ahead (an earlier page)
     /// go above where they are, rows that changed are measured again, and new ones added at the
     /// end, which the list follows while the reader's at the bottom.
-    fn show(&mut self, new: Vec<Entry>, revisions: Vec<u64>) {
+    fn show(&mut self, new: Vec<Entry>, revisions: Vec<u64>, cx: &mut Context<Self>) {
         self.show_rows(new, revisions);
-        self.reveal_now();
+        self.reveal_now(cx);
     }
 
     /// Message `message` brought into view: the row of yours, or of the agent's words or steps, it's
-    /// in; once it's loaded, if it isn't yet (a conversation still opening), the pages before read
-    /// back to it where it's older than what opens. One that never comes leaves the conversation
+    /// in; once it's loaded, if it isn't yet (a conversation still opening), read with what's round it
+    /// where it’s older than what’s kept. One that’s gone leaves the conversation
     /// where it opens.
     pub fn reveal_message(&mut self, message: &str, cx: &mut Context<Self>) {
         self.list.request_reveal(message.to_owned(), px(0.));
-        self.reveal_reads_back = true;
-        self.reveal_now();
+        self.reveal_now(cx);
         cx.notify();
     }
 
@@ -2063,24 +2097,25 @@ impl ConversationView {
     /// never comes (older than what's read) leaves it at its latest.
     pub fn read_from(&mut self, at: &crate::yours::ReadAt, cx: &mut Context<Self>) {
         self.list.request_reveal(at.row.clone(), px(at.offset.max(0.)));
-        self.reveal_reads_back = false;
-        self.reveal_now();
+        self.reveal_now(cx);
         cx.notify();
     }
 
-    fn reveal_now(&mut self) {
-        let Some((message, _)) = self.list.pending_reveal() else { return };
-        let message = message.as_str();
+    fn reveal_now(&mut self, cx: &mut Context<Self>) {
+        let Some((asked, _)) = self.list.pending_reveal() else { return };
+        let message = asked.as_str();
         let Some(ix) = self.entries.iter().position(|entry| entry.key() == message || match entry {
             Entry::Words { step, .. } | Entry::Sent { step, .. } => step.id == message,
             Entry::Steps { items, .. } => items.iter().any(|(step, _)| step.id == message),
             _ => false,
         }) else {
-            // Not in what's read: older, so the page before is read (once for each way back), and
-            // it's looked for again as that comes. (Only for a message asked for: a reading place
-            // kept from before that's gone leaves the conversation at its latest.)
-            if self.reveal_reads_back {
-                self.ask_earlier();
+            // Not among those kept: gone to, wherever it is. (One here that shows nothing is as near
+            // as it gets.)
+            let message = stretch::message_of(message);
+            if self.message_ids.iter().any(|id| id == message) {
+                self.list.forget_reveal();
+            } else {
+                self.go_to(message.to_owned(), cx);
             }
             return;
         };
@@ -2703,6 +2738,9 @@ impl ConversationView {
 
     /// Asks for the page that couldn't be read, again.
     fn try_earlier_again(&mut self, cx: &mut Context<Self>) {
+        if self.try_stretch_again(cx) {
+            return;
+        }
         self.earlier_failed = None;
         if let Some(follow) = &self.follow {
             follow.load_earlier();
@@ -2715,7 +2753,7 @@ impl ConversationView {
     /// turn's opened steps that begin there.
     fn start_changed(&self) {
         for (ix, entry) in self.entries.iter().enumerate() {
-            if matches!(entry, Entry::Earlier) || entry.line().is_some_and(|(turn, did)| did.wants_start(turn, &self.open)) {
+            if matches!(entry, Entry::Earlier | Entry::Later) || entry.line().is_some_and(|(turn, did)| did.wants_start(turn, &self.open)) {
                 self.list.changed(ix);
             }
         }
@@ -3113,6 +3151,10 @@ impl Render for ConversationView {
         self.wire_asks(cx);
         self.beside.keep(std::slice::from_ref(&self.asks), &self.composer, window, cx);
         self.give_back_keys(window, cx);
+        // (↓ was pressed over a stretch.)
+        if self.back.is_some() && !self.list.is_apart() {
+            self.show_newest(cx);
+        }
         let find = self.find_bar(cx);
         let view = cx.entity();
         let body: AnyElement = if !self.read || self.cached && self.entries.is_empty() && self.away.is_none() {
@@ -3200,6 +3242,7 @@ impl Render for ConversationView {
                         notice.into_any_element()
                     }
                     Entry::Earlier => this.earlier_row(&list_view, cx),
+                    Entry::Later => this.later_row(&list_view),
                     Entry::Outgoing { id, failed: Some(_), .. } | Entry::Outgoing { id, held: true, .. } => this.unsent_actions(id),
                     Entry::Outgoing { id, waits: true, .. } => this.waiting_actions(id, &list_view),
                     _ => div().into_any_element(),
@@ -3416,6 +3459,13 @@ impl Render for ConversationView {
         } else {
             div().size_full().child(div().size_full().pb(self.list.bottom_inset()).child(body)).child(dock).into_any_element()
         };
+        // (Once its rows are laid out, a stretch is read on where they came near an end of it.)
+        let read_on = self.back.is_some().then(|| {
+            let view = cx.entity().downgrade();
+            gpui::canvas(move |_, _, cx| {
+                cx.defer(move |cx| { view.update(cx, |this, cx| this.read_on(cx)).ok(); });
+            }, |_, _, _, _| {}).absolute().size_0()
+        });
         div()
             .debug_selector(|| "conversation-page".into())
             .key_context("ConversationPage")
@@ -3436,7 +3486,7 @@ impl Render for ConversationView {
             // The transcript fills the height and scrolls under the composer, which floats over
             // its bottom; the list's end is padded by the composer's height, as it's measured.
             .children(self.ended_banner())
-            .child(div().relative().flex_1().min_h_0().child(chat).children(find))
+            .child(div().relative().flex_1().min_h_0().child(chat).children(read_on).children(find))
             .children(self.account_sheet.as_ref().map(|(sheet, _)| {
                 let close = sheet.clone();
                 crate::settings::page::sheet(sheet.clone().into_any_element(), move |_, cx| close.update(cx, |sheet, cx| sheet.close(cx)), cx)

@@ -62,7 +62,7 @@ pub mod messages;
 pub mod models;
 pub mod moves;
 pub mod notices;
-pub mod own_tools;
+pub use kuvo_words::own_tools;
 pub mod parts;
 pub mod paths;
 pub mod permissions;
