@@ -328,3 +328,52 @@ fn a_delivery_the_last_version_kept_is_known_and_never_taken_twice() {
     assert_eq!(Store::new(scratch.path()).journals().unwrap(), [entry]);
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(old).unwrap()).unwrap(), value);
 }
+
+/// A chat nobody writes in and a delivery long answered never had a reason to be saved again.
+#[test]
+fn what_only_the_last_version_kept_is_written_once_as_this_one_keeps_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path();
+    let store = Store::new(home);
+    let mut answered = journal();
+    answered.acknowledged = true;
+    store.save_journal(&answered).unwrap();
+    let new = peer_file(home);
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&new).unwrap()).unwrap();
+    value["kuvo"] = 1.into();
+    let old = home.join("group_chats/peer").join(new.file_name().unwrap());
+    files::write_new(&old, &serde_json::to_vec(&value).unwrap()).unwrap();
+    fs::remove_file(&new).unwrap();
+    let chat = earlier(home, &serde_json::from_str(EARLIER).unwrap());
+    let old_chat = home.join("group_chats/group_chat_wait/group_chat.json");
+    let (kept, before) = (store.journals().unwrap(), [fs::read(&old).unwrap(), fs::read(&old_chat).unwrap()]);
+
+    // One that can't be read stops neither the others nor a later start.
+    let broken = home.join("group_chats/peer/broken.json");
+    fs::write(&broken, "{").unwrap();
+    assert!(store.rewrite_earlier().is_err());
+    assert_eq!(fs::read_to_string(&broken).unwrap(), "{");
+    fs::remove_file(broken).unwrap();
+    let written = [peer_file(home), old_chat.with_file_name("group_chat-v2.json")];
+    let first = written.each_ref().map(|file| fs::read(file).unwrap());
+    store.rewrite_earlier().unwrap();
+    assert_eq!([fs::read(&old).unwrap(), fs::read(&old_chat).unwrap()], before, "the old files stay as they were");
+    assert_eq!(written.each_ref().map(|file| fs::read(file).unwrap()), first, "written once");
+
+    // Without the old files it's all there, the same.
+    fs::remove_file(old_chat).unwrap();
+    fs::remove_file(old).unwrap();
+    assert_eq!(store.list().unwrap(), [chat.group_chat.id.clone()]);
+    assert_eq!(store.load(&chat.group_chat.id).unwrap(), chat);
+    assert_eq!(store.journals().unwrap(), kept);
+    assert_eq!(kept.len(), 1);
+
+    // What was saved since is never written over.
+    let mut renamed = chat.clone();
+    renamed.name = "Renamed".into();
+    renamed.revision += 1;
+    store.save(&renamed, Some(chat.revision)).unwrap();
+    files::write_new(&home.join("group_chats/group_chat_wait/group_chat.json"), EARLIER.as_bytes()).unwrap();
+    store.rewrite_earlier().unwrap();
+    assert_eq!(store.load(&chat.group_chat.id).unwrap(), renamed);
+}

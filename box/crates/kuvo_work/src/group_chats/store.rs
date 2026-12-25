@@ -73,6 +73,49 @@ impl Store {
         }
         earlier_journal(&self.folder("peer")?.join(journal_name(journal)?))
     }
+
+    /// COMPAT(2027-03-11): Writes the chats and deliveries that are only in the version before's files as this one
+    /// keeps them, so nothing has to read those any more; they stay as they are. One that can't be
+    /// written is still read from there, and written at the next start.
+    /// Goes, with what reads them, once every computer that ran a beta has started this.
+    pub fn rewrite_earlier(&self) -> Reply<()> {
+        let mut done = Ok(());
+        for id in self.list()? {
+            done = done.and(self.rewrite_group_chat(&id));
+        }
+        for name in files::list_checked(&self.folder("peer")?)? {
+            if !files::is_write_draft(&name) && name.to_string_lossy().ends_with(".json") {
+                done = done.and(self.rewrite_journal(Path::new(&name)));
+            }
+        }
+        done
+    }
+
+    fn rewrite_group_chat(&self, id: &GroupChatId) -> Reply<()> {
+        let path = self.group_chat_path(id)?;
+        if present(&path)? {
+            return Ok(());
+        }
+        let _guard = lock(&path)?;
+        if present(&path)? {
+            return Ok(());
+        }
+        Ok(files::write_new(&path, &serde_json::to_vec(&self.load(id)?)?)?)
+    }
+
+    fn rewrite_journal(&self, name: &Path) -> Reply<()> {
+        let kept = || Reply::Ok(present(&self.folder(PEER)?.join(name))? || present(&self.folder(PEER_FILES)?.join(name))?);
+        if kept()? {
+            return Ok(());
+        }
+        let journal = earlier_journal(&self.folder("peer")?.join(name))?.ok_or(GroupChatError::Missing)?;
+        let path = self.journal_path(&journal)?;
+        let _guard = lock(&path)?;
+        if kept()? {
+            return Ok(());
+        }
+        Ok(files::write_new(&path, &serde_json::to_vec(&journal)?)?)
+    }
 }
 
 fn has_files(body: &MailKind) -> bool {

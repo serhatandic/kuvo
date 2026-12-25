@@ -164,7 +164,8 @@ A chat saved as `kuvo:1` stays in `group_chat.json`. It is
 [read into today’s record](../../box/crates/kuvo_work/src/group_chats/earlier.rs), and its first change
 is written beside it as `group_chat-v2.json`, which then wins. The old file is never
 changed, so a build from before finds its chats as it left them, without what came later.
-Reading one starts nothing: a closed chat rests until someone writes in it.
+Reading one starts nothing: a closed chat rests until someone writes in it. As Kuvo starts, each chat
+and delivery that's only there is written beside it once, so quiet ones don't stay behind.
 
 - The host supplies `groupChat:{host,id}`, `creator`, leader bot ID, `name`, optional
   `item:{id,number}`, optional `purpose`, `createdAt`, `updatedAt`, `revision` and
