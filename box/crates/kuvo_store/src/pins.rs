@@ -143,6 +143,15 @@ fn of(kept: &Map<String, Value>) -> Pins {
     Pins(kept.iter().filter(|(id, _)| can_be_pinned(id)).filter_map(|(id, value)| Some((id.clone(), place_of(value)?))).collect())
 }
 
+/// The pins in the file an earlier Kuvo kept them in.
+pub(crate) fn earlier(file: Value) -> io::Result<Map<String, Value>> {
+    match FORMAT.decode(file).map_err(io::Error::other)?.fields.remove("pins") {
+        None => Ok(Map::new()),
+        Some(Value::Object(pins)) => Ok(pins),
+        Some(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "The pins aren't an object")),
+    }
+}
+
 /// As kept here. One that can't be read is an error: it's never taken for nothing pinned.
 pub fn read(home: &Path) -> io::Result<Pins> {
     Ok(of(&settings_store::read(home, PINS)?))

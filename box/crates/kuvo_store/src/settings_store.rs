@@ -18,6 +18,8 @@ use tokio::sync::watch;
 
 use crate::sqlite;
 
+mod earlier_files;
+
 pub const FILE: &str = "box/settings.db";
 const FAMILY: &str = "Settings";
 const BUSY: Duration = Duration::from_secs(10);
@@ -58,16 +60,21 @@ pub fn changes() -> watch::Receiver<u64> {
 
 /// An area as it's kept. (Reading never makes the file: a program that outlives Kuvo here leaves nothing.)
 pub fn read(home: &Path, area: &str) -> io::Result<Map<String, Value>> {
-    if !home.join(FILE).try_exists()? {
-        return Ok(Map::new());
+    let settings = Settings::of(home);
+    if home.join(FILE).try_exists()? {
+        let kept = settings.with(|db| Ok(if earlier_files::waits(db, area)? { None } else { Some(rows(db, area)?) }))?;
+        if let Some(kept) = kept {
+            return Ok(kept);
+        }
     }
-    Settings::of(home).with(|db| rows(db, area))
+    earlier_files::read(home, area)
 }
 
 /// Changes an area. Nothing is saved where `change` answers with an error.
 pub fn change<T>(home: &Path, area: &str, change: impl FnOnce(&mut Map<String, Value>) -> io::Result<T>) -> io::Result<T> {
     let (made, changed) = Settings::of(home).with(|db| {
         let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        earlier_files::bring(&transaction, home, area)?;
         let before = rows(&transaction, area)?;
         let mut now = before.clone();
         let made = change(&mut now)?;
@@ -88,8 +95,17 @@ pub fn change<T>(home: &Path, area: &str, change: impl FnOnce(&mut Map<String, V
 }
 
 /// The file to put right where an area can't be read.
-pub fn unread(home: &Path, _area: &str) -> PathBuf {
-    home.join(FILE)
+pub fn unread(home: &Path, area: &str) -> PathBuf {
+    match Settings::of(home).with(|db| earlier_files::waits(db, area)) {
+        Ok(true) => earlier_files::unread(home, area),
+        _ => home.join(FILE),
+    }
+}
+
+/// Whether what's chosen now is lost if this computer goes back to the version it had: that one
+/// doesn't read this file.
+pub fn can_be_lost(home: &Path) -> bool {
+    crate::kuvo_updates::on_trial(home) && !Settings::of(home).with(|db| earlier_files::settled(db)).unwrap_or_default()
 }
 
 fn rows(db: &Connection, area: &str) -> Result<Map<String, Value>, sqlite::Error> {
@@ -129,9 +145,17 @@ impl Settings {
         settings
     }
 
-    /// The running Kuvo starts with them.
+    /// The running Kuvo starts with them. What an earlier version kept in files is brought in
+    /// first, all of it or nothing.
     pub fn start(&self) -> io::Result<()> {
-        self.with(|_| Ok(()))
+        self.with(|db| {
+            let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            earlier_files::bring_all(&transaction, &self.home)?;
+            #[cfg(debug_assertions)]
+            stop_for_test("before-commit", "start");
+            transaction.commit()?;
+            Ok(())
+        })
     }
 
     fn with<T>(&self, work: impl FnOnce(&mut Connection) -> Result<T, sqlite::Error>) -> io::Result<T> {
@@ -177,10 +201,146 @@ fn stop_for_test(point: &str, area: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::new_sessions::{approvals, change_approvals, change_start, start};
     use serde_json::json;
+
+    fn put(home: &Path, file: &str, text: &str) {
+        let file = home.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
 
     fn set(home: &Path, area: &str, name: &str, value: Value) {
         change(home, area, |kept| { kept.insert(name.into(), value); Ok(()) }).unwrap();
+    }
+
+    /// A home an earlier Kuvo left.
+    fn earlier() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        put(home.path(), "box/new-sessions.json", r#"{"agent":"codex-cli","thinking":"high"}"#);
+        put(home.path(), "box/approval.json", r#"{"fullAccess":true,"last":"askFirst","since":10,"later":[1]}"#);
+        put(home.path(), "box/work.json", r#"{"keepsAwake":false}"#);
+        put(home.path(), "box/pins.json", r#"{"formatVersion":1,"pins":{"bot_a":0,"bot_b":false,"later_kind":"kept"}}"#);
+        put(home.path(), "box/agents-update-themselves.json", "true");
+        put(home.path(), "agents/early-versions.json", r#"{"all":true,"except":["codex"]}"#);
+        home
+    }
+
+    fn all(home: &Path) -> Value {
+        json!([NEW_SESSIONS, APPROVAL, WORK, PINS, AGENT_UPDATES].map(|area| read(home, area).unwrap()))
+    }
+
+    fn files(home: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        ["box", "agents"].iter().flat_map(|folder| std::fs::read_dir(home.join(folder)).unwrap()).map(|entry| entry.unwrap().path())
+            .filter(|file| file.extension().is_some_and(|kind| kind == "json")).map(|file| (file.clone(), std::fs::read(file).unwrap())).collect()
+    }
+
+    #[test]
+    fn what_an_earlier_kuvo_kept_is_brought_along_and_its_files_stay() {
+        let home = earlier();
+        let before = files(home.path());
+        let said = json!([
+            { "agent": "codex-cli", "thinking": "high" },
+            { "fullAccess": true, "last": "askFirst", "since": 10, "later": [1] },
+            { "keepsAwake": false },
+            { "bot_a": 0, "bot_b": false, "later_kind": "kept" },
+            { "themselves": true, "all": true, "except": ["codex"] },
+        ]);
+        assert_eq!(all(home.path()), said, "read before it's brought in");
+        assert!(!home.path().join(FILE).exists(), "reading makes nothing");
+        let settings = Settings::of(home.path());
+        settings.start().unwrap();
+        assert_eq!(all(home.path()), said);
+        set(home.path(), WORK, "projectsFolder", json!("/projects"));
+        assert_eq!(files(home.path()), before);
+        // From here on the files don't count: nothing older comes back.
+        put(home.path(), "box/work.json", r#"{"keepsAwake":true}"#);
+        settings.start().unwrap();
+        assert_eq!(read(home.path(), WORK).unwrap(), *json!({ "keepsAwake": false, "projectsFolder": "/projects" }).as_object().unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for name in [FILE, "box/settings.db-wal"] {
+                assert_eq!(std::fs::metadata(home.path().join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_computer_that_went_back_brings_what_was_chosen_there() {
+        let home = earlier();
+        put(home.path(), "run/previous", "versions/older/bin");
+        Settings::of(home.path()).start().unwrap();
+        set(home.path(), PINS, "bot_c", json!(5));
+        set(home.path(), WORK, "keepsAwake", json!(true));
+        // It went back, one thing was chosen there, and it updates again.
+        put(home.path(), "box/work.json", r#"{"keepsAwake":false,"projectsFolder":"/there"}"#);
+        Settings::of(home.path()).start().unwrap();
+        assert_eq!(read(home.path(), WORK).unwrap(), *json!({ "keepsAwake": false, "projectsFolder": "/there" }).as_object().unwrap());
+        assert_eq!(read(home.path(), PINS).unwrap()["bot_c"], 5, "nothing was chosen there over it");
+        // Unreadable now, it says so, also here where it was read before.
+        put(home.path(), "box/work.json", "{");
+        Settings::of(home.path()).start().unwrap();
+        assert!(read(home.path(), WORK).is_err());
+        assert_eq!(unread(home.path(), WORK), home.path().join("box/work.json"));
+    }
+
+    #[test]
+    fn what_agents_may_do_isnt_changed_while_going_back_would_lose_it() {
+        let home = earlier();
+        put(home.path(), "run/previous", "versions/older/bin");
+        Settings::of(home.path()).start().unwrap();
+        let before = approvals(home.path());
+        assert!(change_approvals(home.path(), |kept| kept.insert("fullAccess".into(), json!(false))).unwrap_err().to_string().contains("checking its update"));
+        assert!(change_start(home.path(), |start| start.own = Some("acceptEdits".into())).is_err());
+        assert_eq!(approvals(home.path()), before);
+        // What isn't somebody's choice is kept, and so is one that's so already.
+        change_approvals(home.path(), |kept| kept.insert("since".into(), json!(11))).unwrap();
+        change_start(home.path(), |_| ()).unwrap();
+        std::fs::remove_file(home.path().join("run/previous")).unwrap();
+        change_start(home.path(), |start| start.own = Some("acceptEdits".into())).unwrap();
+        assert_eq!(start(home.path()).unwrap().here(), "acceptEdits");
+        // The next update goes back to a version that reads the settings here: nothing is lost then.
+        Settings::of(home.path()).start().unwrap();
+        put(home.path(), "run/previous", "versions/this/bin");
+        change_approvals(home.path(), |kept| kept.insert("fullAccess".into(), json!(false))).unwrap();
+        assert_eq!(approvals(home.path())["fullAccess"], false);
+    }
+
+    #[test]
+    fn what_cant_be_read_is_never_nothing_chosen_and_never_written_over() {
+        let home = earlier();
+        put(home.path(), "box/approval.json", r#"{"fullAccess":"yes"}"#);
+        let settings = Settings::of(home.path());
+        settings.start().unwrap();
+        assert!(read(home.path(), APPROVAL).is_err() && change(home.path(), APPROVAL, |_| Ok(())).is_err());
+        assert_eq!(read(home.path(), NEW_SESSIONS).unwrap()["agent"], "codex-cli", "the others are there");
+        // Put right, it's read at once and brought in by the next change.
+        put(home.path(), "box/approval.json", r#"{"fullAccess":true}"#);
+        assert_eq!(read(home.path(), APPROVAL).unwrap()["fullAccess"], true);
+        set(home.path(), APPROVAL, "last", json!("askFirst"));
+        put(home.path(), "box/approval.json", "{");
+        assert_eq!(read(home.path(), APPROVAL).unwrap(), *json!({ "fullAccess": true, "last": "askFirst" }).as_object().unwrap());
+        assert_eq!(unread(home.path(), APPROVAL), home.path().join(FILE));
+    }
+
+    #[test]
+    fn a_store_that_cant_be_read_stays_as_it_is_and_grants_nothing() {
+        for damage in ["not a database, and long enough to be told from an empty file".to_owned(), String::new()] {
+            let home = earlier();
+            if damage.is_empty() {
+                Settings::of(home.path()).start().unwrap();
+                Connection::open(home.path().join(FILE)).unwrap().pragma_update(None, "user_version", 9).unwrap();
+            } else {
+                put(home.path(), FILE, &damage.repeat(100));
+            }
+            let before = std::fs::read(home.path().join(FILE)).unwrap();
+            assert!(Settings::of(home.path()).start().is_err());
+            assert!(read(home.path(), PINS).is_err() && change(home.path(), PINS, |_| Ok(())).is_err());
+            assert_eq!(approvals(home.path()), Map::new());
+            assert_eq!(unread(home.path(), APPROVAL), home.path().join(FILE));
+            assert_eq!(std::fs::read(home.path().join(FILE)).unwrap(), before);
+        }
     }
 
     #[test]

@@ -111,11 +111,20 @@ pub fn approvals(home: &Path) -> Map<String, Value> {
     }
 }
 
-/// Changes the approvals.
+/// Why what somebody may do here isn't changed in an update's first minutes.
+const UPDATING: &str = "Kuvo is still checking its update on this computer. Try again in a few minutes.";
+
+/// Changes the approvals. While an update can still be taken back to a version that wouldn't know
+/// of the change, one is refused: made stricter, it would be loose again and nobody told.
 pub fn change_approvals<T>(home: &Path, change: impl FnOnce(&mut Map<String, Value>) -> T) -> io::Result<T> {
+    let can_be_lost = settings_store::can_be_lost(home);
     settings_store::change(home, APPROVAL, |kept| {
         let mut now = checked_approvals(kept.clone())?;
         let made = change(&mut now);
+        let allows = |kept: &Map<String, Value>| (Start::of(kept), kept.get(FULL).cloned(), kept.get("otherComputers").cloned());
+        if can_be_lost && allows(kept) != allows(&now) {
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, UPDATING));
+        }
         *kept = now;
         Ok(made)
     })
