@@ -426,7 +426,17 @@ impl Store {
 
     /// Reads the queue for the first time.
     pub(super) fn open(&self) -> Result<(), Error> {
-        self.saved.view().map(drop)
+        let left = self.left_in_files();
+        self.saved.view()?;
+        if left {
+            eprintln!("Work Queue: the list an earlier version kept in files here was never moved into queue.db, so this computer starts with an empty one. The files in {} are as they were.", self.root.display());
+        }
+        Ok(())
+    }
+
+    /// Whether an earlier version's list is here in its files, and no database yet: nothing reads them.
+    fn left_in_files(&self) -> bool {
+        !self.root.join("queue.db").exists() && ["queues", "copy"].iter().any(|folder| self.root.join(folder).is_dir())
     }
 
     /// Items put in a place, each instead of any of its ID there, and IDs taken out of it. (One that's
@@ -544,6 +554,18 @@ mod tests {
 
     fn titles(store: &Store) -> Vec<String> {
         store.view().unwrap().items(&Place::Own).iter().map(|item| item.title.clone()).collect()
+    }
+
+    #[test]
+    fn a_list_left_in_files_is_told_of_until_there_is_a_database() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        assert!(!store.left_in_files());
+        std::fs::create_dir_all(store.root.join("queues")).unwrap();
+        assert!(store.left_in_files());
+        store.open().unwrap();
+        assert!(!store.left_in_files());
+        assert!(titles(&store).is_empty());
     }
 
     #[test]
