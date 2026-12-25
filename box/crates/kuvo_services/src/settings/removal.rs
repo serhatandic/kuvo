@@ -3,6 +3,7 @@
 //! then hands the rest to a worker outside it (`kuvo_setup::leaving`), and stops answering.
 
 use super::*;
+use futures_util::{StreamExt as _, stream};
 use kuvo_setup::leaving::{self, Choice, Job, Places};
 use std::path::Path;
 
@@ -292,7 +293,7 @@ fn here(ctx: &Context) -> Option<String> {
 /// which All Data erases: those the list names, and any other folder there git calls a worktree;
 /// and those put away), with how many files each has. Err: they couldn't be read, so it isn't known.
 async fn uncommitted(ctx: &Context, home: &Path) -> Result<Vec<Dirty>, ()> {
-    let listed = ctx.ask(Method::GET, "kuvo/worktrees", None).await.map_err(|_| ())?;
+    let listed = ctx.ask(Method::GET, "kuvo/worktrees?sizes=0", None).await.map_err(|_| ())?;
     let trees = listed["worktrees"].as_array().ok_or(())?;
     let trees = trees.iter()
         .filter_map(|tree| Some((Path::new(tree["path"].as_str()?).canonicalize().ok()?, tree["projectName"].as_str().unwrap_or_default().to_owned(), tree["uncommitted"] == false)))
@@ -334,31 +335,19 @@ async fn changed_worktrees(home: &Path, known: Vec<(PathBuf, String, bool)>) -> 
             found.push((path, project, false));
         }
     }
-    tokio::task::spawn_blocking(move || {
-        found.into_iter().filter(|(_, _, clean)| !clean).filter_map(|(path, project, _)| {
-            // (Not known: counted as one, so it's still listed.)
-            let files = changed_files(&path).unwrap_or(1);
-            let worktree = path.file_name()?.to_string_lossy().into_owned();
-            (files > 0).then(|| Dirty { project, worktree, files, path: path.to_string_lossy().into_owned() })
-        }).collect()
-    })
-    .await
-    .unwrap_or_default()
+    stream::iter(found.into_iter().filter(|(_, _, clean)| !clean)).map(|(path, project, _)| async move {
+        // (Not known: counted as one, so it's still listed.)
+        let files = changed_files(&path).await.unwrap_or(1);
+        let worktree = path.file_name()?.to_string_lossy().into_owned();
+        (files > 0).then(|| Dirty { project, worktree, files, path: path.to_string_lossy().into_owned() })
+    }).buffered(crate::git::worktrees::AT_ONCE).filter_map(std::future::ready).collect().await
 }
 
 /// How many files git counts changed or new in `folder`, run as the box runs git by itself: no
 /// program the repository's own settings name is started.
-fn changed_files(folder: &Path) -> Option<usize> {
-    let args: Vec<String> = ["status", "--porcelain", "--untracked-files=normal"].map(str::to_owned).to_vec();
-    let args = crate::git::safe::own_args(&args, Some(folder), Some(Duration::from_secs(10))).ok()?;
-    let out = std::process::Command::new("git")
-        .args(&args)
-        .current_dir(folder)
-        .env(crate::git::safe::GIT_QUIET.0, crate::git::safe::GIT_QUIET.1)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+async fn changed_files(folder: &Path) -> Option<usize> {
+    let args = ["status", "--porcelain", "--untracked-files=normal"];
+    let out = crate::git::safe::run(folder, &args, crate::git::safe::Intent::Own, &[], Duration::from_secs(300)).await.ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().filter(|line| !line.is_empty()).count())
 }
 

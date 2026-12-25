@@ -1,29 +1,72 @@
 //! A tool's call that changes something, with its operation id (`operation`, or the
-//! `x-kuvo-operation` header), done once however many times it's sent: its answer kept and given
-//! again, and what it got to kept as it goes (`run/tool-calls/<key>.json`), so one cut short goes on
-//! from there.
+//! `x-kuvo-operation` header), done once however many times it's sent
+//! (`kuvo_store::messages::done`). It's claimed on disk before anything is done, what it got to is
+//! kept as it goes, so one cut short goes on from there, and its answer is kept and given again.
 
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, Mutex, PoisonError, Weak, atomic::{AtomicI64, Ordering}},
+    time::Duration,
+};
 
 use http::{HeaderMap, StatusCode};
 use kuvo_server::Refusal;
+use kuvo_store::messages::{Messages, done::{self, Claim, TOOL}};
 use serde_json::{Value, json};
+use tokio::sync::OwnedMutexGuard;
+
+/// How long an answer is kept to give again. A call comes again within minutes, or once its
+/// computer or agent is back; past a month nobody waits for its words, only for it not to be done
+/// twice, which its ID and digest see to for good.
+const ANSWERS: i64 = 30 * 86_400_000;
+const LET_GO_EVERY: i64 = 86_400_000;
+/// How long one waits for the same call under way.
+const WAIT: Duration = Duration::from_secs(35);
 
 /// The tools a call of which, cut short, is gone on with rather than refused.
-const RECOVERS: &[&str] = &[
-    "send_message",
-    "start_session",
-    "schedule_wake_up",
-    "watch_for_change",
-    "cancel_wake_up",
-    "user_at_computer",
-];
+const RECOVERS: &[&str] = &["send_message", "start_session"];
+/// The tools whose call, cut short, may have run its command.
+const COMMANDS: &[&str] = &["schedule_wake_up", "watch_for_change", "cancel_wake_up", "user_at_computer", "kuvo-wake"];
+
+/// The calls being done now, by key: the same one meanwhile waits for it.
+#[derive(Clone, Default)]
+pub struct InHand {
+    calls: Arc<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>>,
+    /// When answers were last let go.
+    let_go: Arc<AtomicI64>,
+}
+
+impl InHand {
+    async fn take(&self, key: &str) -> Option<OwnedMutexGuard<()>> {
+        let call = {
+            let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+            calls.retain(|_, call| call.strong_count() > 0);
+            let known = calls.get(key).and_then(Weak::upgrade);
+            known.unwrap_or_else(|| {
+                let call = Arc::default();
+                calls.insert(key.to_owned(), Arc::downgrade(&call));
+                call
+            })
+        };
+        tokio::time::timeout(WAIT, call.lock_owned()).await.ok()
+    }
+}
+
+/// What a call's claim says.
+pub enum Claimed {
+    /// It's this caller's to do, or to go on with. Nobody else does it while this is held.
+    Do(OwnedMutexGuard<()>),
+    Answered(Value),
+    /// It was cut short, and may have been done.
+    NotKnown,
+}
 
 pub struct Operation {
     pub key: String,
     digest: String,
-    folder: PathBuf,
-    recovers: bool,
+    tool: String,
+    messages: Arc<Messages>,
 }
 
 fn refusal(status: StatusCode, message: &str) -> Refusal {
@@ -42,7 +85,7 @@ pub(super) fn pending_send(got: &Value, target: &str) -> Option<kuvo_engine::Sen
         Ok(result) if result.outcome == kuvo_engine::SendOutcome::Sent => Some(result),
         Ok(_) => None,
         Err(_) if got["left"] == true => Some(kuvo_engine::SendResult::on_its_way(target)),
-        Err(_) if got["message"].is_string() => Some(kuvo_engine::SendResult::pending(target)),
+        Err(_) if got["message"].is_string() || got["letter"].is_string() => Some(kuvo_engine::SendResult::pending(target)),
         Err(_) => None,
     }
 }
@@ -50,7 +93,7 @@ pub(super) fn pending_send(got: &Value, target: &str) -> Option<kuvo_engine::Sen
 impl Operation {
     /// The call's operation, if it names one: its key, from the conversation calling and the id.
     pub fn of(
-        run: &std::path::Path,
+        messages: &Arc<Messages>,
         headers: &HeaderMap,
         given: &Value,
         name: &str,
@@ -81,79 +124,100 @@ impl Operation {
         Ok(Some(Self {
             key: digest(&json!([scope, nonce])),
             digest: digest(given),
-            folder: run.join("tool-calls"),
-            recovers: RECOVERS.contains(&name),
+            tool: name.to_owned(),
+            messages: messages.clone(),
         }))
     }
 
-    fn receipt(&self) -> PathBuf {
-        self.folder.join(format!("{}.receipt.json", self.key))
-    }
-
-    fn progress_file(&self) -> PathBuf {
-        self.folder.join(format!("{}.json", self.key))
-    }
-
-    fn read(file: &std::path::Path) -> Option<Value> {
-        serde_json::from_slice(&std::fs::read(file).ok()?).ok()
-    }
-
-    fn write(file: &std::path::Path, value: &Value) {
-        if let Some(folder) = file.parent() {
-            let _ = kuvo_store::files::create_private_dirs(folder);
-        }
-        let _ =
-            serde_json::to_vec(value).map(|bytes| kuvo_store::files::write_secret(file, &bytes));
-    }
-
-    /// A worktree's start settles even when the caller disconnects. A repeat with the same
-    /// operation must not resume it while its original task is still making the checkout.
-    pub(crate) async fn hold_checkout(&self) -> std::io::Result<kuvo_store::locks::OwnedLock> {
-        let path = self.folder.join(format!("{}.lock", self.key));
-        tokio::task::spawn_blocking(move || {
-            kuvo_store::locks::OwnedLock::acquire(&path, std::time::Duration::from_secs(3))
-        })
-        .await
-        .map_err(std::io::Error::other)?
-    }
-
-    /// Claimed for this call: its answer where it was answered already; refused where the id is
-    /// another call's, or one cut short that can't be gone on with.
-    pub fn claim(&self) -> Result<Option<Value>, Refusal> {
-        match Self::read(&self.receipt()) {
-            Some(kept) if kept["digest"] != self.digest.as_str() => Err(refusal(
-                StatusCode::CONFLICT,
-                "That operation id is already in use.",
-            )),
-            Some(kept) if kept.get("answer").is_some() => Ok(Some(kept["answer"].clone())),
-            Some(_) if !self.recovers => Err(refusal(
-                StatusCode::CONFLICT,
-                "The owner has claimed this operation. Check the record before trying again.",
-            )),
-            Some(_) => Ok(None),
-            None => {
-                Self::write(&self.receipt(), &json!({ "digest": self.digest }));
-                Ok(None)
+    /// Claimed for this call, on disk: its answer where it was answered already; refused where the
+    /// id is another call's, or one cut short that can't be gone on with.
+    pub async fn claim(&self, in_hand: &InHand) -> Result<Claimed, Refusal> {
+        let again = |message: &str| Refusal::json(StatusCode::SERVICE_UNAVAILABLE, json!({ "retryToolCall": true, "message": message }));
+        let conflict = |message| Err(refusal(StatusCode::CONFLICT, message));
+        let hold = in_hand.take(&self.key).await.ok_or_else(|| again("This call is still under way. Ask again in a moment for its answer."))?;
+        let (now, last) = (kuvo_store::now_ms(), in_hand.let_go.load(Ordering::Relaxed));
+        let lets_go = now - last >= LET_GO_EVERY && in_hand.let_go.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok();
+        let (key, digest) = (self.key.clone(), self.digest.clone());
+        let claimed = self.messages.change(move |db| {
+            if lets_go { done::let_answers_go(db, TOOL, now - ANSWERS)?; }
+            // (A call says nothing of when it was made: one whose row went with a damaged database
+            // is taken for new.)
+            done::claim(db, TOOL, &key, Some(&digest))
+        }).await;
+        let row = match claimed {
+            Ok(Claim::New) => return Ok(Claimed::Do(hold)),
+            Ok(Claim::Known(row)) => row,
+            Ok(Claim::Other) => return conflict("That operation id is already in use."),
+            Err(error) => {
+                let why = format!("Nothing was done: {}", done::not_begun(&error));
+                return Err(match error.kind() {
+                    io::ErrorKind::WouldBlock => again(&why),
+                    _ => refusal(StatusCode::INTERNAL_SERVER_ERROR, &why),
+                });
             }
+        };
+        match row.answer {
+            Some(answer) => Ok(Claimed::Answered(answer)),
+            None if row.at.is_some() => conflict("This was done before, and Kuvo no longer has how it went. Check before trying again."),
+            None if RECOVERS.contains(&self.tool.as_str()) => Ok(Claimed::Do(hold)),
+            None if COMMANDS.contains(&self.tool.as_str()) => Ok(Claimed::NotKnown),
+            None => conflict("The owner has claimed this operation. Check the record before trying again."),
         }
     }
 
     /// Answered: kept to give again, and what it got to let go.
-    pub fn finish(&self, answer: &Value) {
-        let at = kuvo_store::now_ms();
-        Self::write(
-            &self.receipt(),
-            &json!({ "digest": self.digest, "answer": answer, "at": at }),
-        );
-        let _ = std::fs::remove_file(self.progress_file());
+    pub async fn finish(&self, answer: &Value) {
+        let (key, digest, answer) = (self.key.clone(), self.digest.clone(), answer.clone());
+        let kept = self.messages.change(move |db| done::answer(db, TOOL, &key, Some(&digest), &answer, kuvo_store::now_ms())).await;
+        if let Err(error) = kept {
+            // (Its claim stays: asked again, it isn't done again.)
+            eprintln!("The answer of {} couldn't be kept: {error}", self.tool);
+        }
     }
 
     /// What the call got to, as it was kept.
-    pub fn progress(&self) -> Value {
-        Self::read(&self.progress_file()).unwrap_or_else(|| json!({}))
+    pub async fn progress(&self) -> io::Result<Value> {
+        let key = self.key.clone();
+        let row = self.messages.read(move |db| done::find(db, TOOL, &key)).await?;
+        Ok(row.and_then(|row| row.progress).unwrap_or_else(|| json!({})))
     }
 
-    pub fn keep(&self, progress: &Value) {
-        Self::write(&self.progress_file(), progress);
+    pub async fn keep(&self, progress: Value) -> io::Result<()> {
+        let key = self.key.clone();
+        self.messages.change(move |db| done::progress(db, TOOL, &key, &progress)).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(messages: &Arc<Messages>, key: String) -> Operation {
+        Operation { key, digest: "x".repeat(4000), tool: "set_job".into(), messages: messages.clone() }
+    }
+
+    #[tokio::test]
+    async fn on_a_full_disk_nothing_is_begun_and_it_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        let (messages, in_hand) = (Messages::of(home.path()), InHand::default());
+        messages.change(|db| {
+            let pages: i64 = db.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+            Ok(db.query_row(&format!("PRAGMA max_page_count = {}", pages + 2), [], |_| Ok(()))?)
+        }).await.unwrap();
+        let mut full = None;
+        for n in 0..50 {
+            let call = call(&messages, format!("key-{n}"));
+            if let Err(refusal) = call.claim(&in_hand).await {
+                full = Some((call, refusal));
+                break;
+            }
+        }
+        let (call, refusal) = full.expect("it never got full");
+        let said = crate::work::watch::tools::refusal_words(refusal).await;
+        assert_eq!(said, "Nothing was done: the computer's disk is full. Ask again once there's room on it.");
+        let key = call.key.clone();
+        assert_eq!(messages.read(move |db| done::find(db, TOOL, &key)).await.unwrap(), None);
+        messages.change(|db| Ok(db.query_row("PRAGMA max_page_count = 100000", [], |_| Ok(()))?)).await.unwrap();
+        assert!(matches!(call.claim(&in_hand).await, Ok(Claimed::Do(_))));
     }
 }

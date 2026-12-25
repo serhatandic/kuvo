@@ -4646,10 +4646,8 @@ impl Suggesting {
 
     /// As the setup writes what another computer chose.
     fn picked_elsewhere(&self, model: Option<&str>) {
-        let file = self.case.root.join(kuvo_store::settings::FILE);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let settings = model.map_or(json!({}), |model| json!({"suggestion_model": model}));
-        std::fs::write(file, settings.to_string()).unwrap();
+        kuvo_store::settings::save(&self.case.root, settings.as_object().unwrap()).unwrap();
     }
 
     fn asked(&self) -> usize {

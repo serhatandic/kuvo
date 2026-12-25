@@ -7,8 +7,9 @@ import { until, write, request } from "./adapter.mjs";
 import { result, scriptedClaude, streams, hook, canUse } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
-const settings = (home, subagent_model, agents) => write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({ subagent_model, agents }));
+const settings = (home, subagent_model, agents) => saveSettings(home, { subagent_model, agents });
 async function changeSettings(harness, subagent_model, agents) {
   const headers={"x-kuvo-from":"app"};
   const answer=await request(harness.listener,"PATCH","kuvo/config",{changes:[{path:["agents"],value:Object.fromEntries(Object.entries(agents).filter(([name,entry])=>!["build","plan","general","explore","title","summary","compaction"].includes(name)&&!entry.hidden))}]},headers,45000);

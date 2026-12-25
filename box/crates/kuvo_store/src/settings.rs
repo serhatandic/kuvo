@@ -1,19 +1,18 @@
-//! Computer-owned settings. The v1 file is also the durable migration marker:
-//! once present, neither a change nor a read consults OpenCode's configuration.
+//! Computer-owned settings, `settings` in `settings_store`. Once they're this computer's own (`OWN`),
+//! neither a change nor a read consults OpenCode's configuration.
 //! A malformed record (including a legacy one) is data loss, not empty settings.
 
-use crate::{files, locks::OwnedLock};
+use crate::{files, settings_store::{self, SETTINGS}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
-pub const FILE: &str = "box/kuvo-settings-v1.json";
-pub const MIGRATED: &str = "box/kuvo-settings-v1-migrated";
+/// Beside the settings, by a name none of them has: they're this computer's own from then on.
+const OWN: &str = "kuvo:own";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Rule {
@@ -112,26 +111,18 @@ pub fn validate(value: &Map<String, Value>) -> Result<Settings, serde_json::Erro
     serde_json::from_value(Value::Object(value.clone()))
 }
 
-fn read(path: &Path, legacy: bool) -> io::Result<Option<Map<String, Value>>> {
-    if !legacy
-        && path
-            .symlink_metadata()
-            .is_ok_and(|meta| meta.file_type().is_symlink())
-    {
-        return Err(invalid(path, "a Kuvo settings record must not be a link"));
-    }
+fn read(path: &Path) -> io::Result<Option<Map<String, Value>>> {
     let Some(bytes) = files::read(path)? else {
         if fs::symlink_metadata(path).is_ok() {
             return Err(invalid(path, "the file is a broken link"));
         }
         return Ok(None);
     };
-    let fields = if legacy && bytes.iter().all(u8::is_ascii_whitespace) {
+    let fields = if bytes.iter().all(u8::is_ascii_whitespace) {
         Map::new()
-    } else if legacy
-        && path
-            .extension()
-            .is_some_and(|extension| extension == "jsonc")
+    } else if path
+        .extension()
+        .is_some_and(|extension| extension == "jsonc")
     {
         settings_object(&bytes)
             .map_err(|error| invalid(path, error))?
@@ -150,7 +141,7 @@ pub(crate) fn desktop_file(home: &Path) -> PathBuf {
     home.join("config/opencode/opencode.json")
 }
 
-pub fn legacy_exists(home: &Path) -> bool {
+fn legacy_exists(home: &Path) -> bool {
     [
         desktop_file(home),
         desktop_file(home).with_extension("jsonc"),
@@ -161,34 +152,102 @@ pub fn legacy_exists(home: &Path) -> bool {
     .any(|path| path.symlink_metadata().is_ok())
 }
 
-/// COMPAT(2027-03-11): Read the one durable record or migrate it, under a separate lock because
-/// callers may already hold the config mutation lock. On a machine with no
-/// settings yet, leave it absent so legacy SSH adoption can still supply them.
-/// Goes once no supported upgrade, repair or rollback can reach this older installation.
+/// `fields` as they're kept, with whether this computer has any of its own: false where it
+/// started with none and nothing was chosen since.
+pub(crate) fn own(mut fields: Map<String, Value>, any: bool) -> Map<String, Value> {
+    fields.insert(OWN.into(), any.into());
+    fields
+}
+
+pub(crate) fn checked(fields: Map<String, Value>) -> io::Result<Map<String, Value>> {
+    validate(&fields).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(fields)
+}
+
+/// Whether they're this computer's by now: it started, or some were kept. One that can't be read counts.
+pub fn are_its_own(home: &Path) -> bool {
+    settings_store::read(home, SETTINGS).map_or(true, |kept| kept.contains_key(OWN))
+}
+
+/// Whether there are any to read: kept, or in the older files they come from.
+pub fn exist(home: &Path) -> bool {
+    are_its_own(home) || legacy_exists(home)
+}
+
+/// The settings, or none where this computer has none yet. Until it first starts they're read from
+/// the older files. (Where it did, one of those couldn't be read then: now that it can, they're kept,
+/// before OpenCode's start writes it anew.)
 pub fn load(home: &Path, mac: bool) -> io::Result<Option<Map<String, Value>>> {
-    let path = home.join(FILE);
-    if let Some(kept) = read(&path, false)? {
-        return Ok(Some(kept));
+    let mut kept = settings_store::read(home, SETTINGS)?;
+    match kept.shift_remove(OWN) {
+        Some(any) => Ok(if any == true { Some(checked(kept)?) } else { None }),
+        None => {
+            let found = older(home, mac)?;
+            if found.is_some() && home.join(settings_store::FILE).try_exists()? {
+                initialize(home, mac)?;
+            }
+            Ok(found)
+        }
     }
-    if home.join(MIGRATED).is_file() {
-        return Ok(None);
-    }
-    let _guard = OwnedLock::acquire(
-        &home.join("run/.settings-migration.lock"),
-        Duration::from_secs(15),
-    )?;
-    if let Some(kept) = read(&path, false)? {
-        return Ok(Some(kept));
-    }
-    if home.join(MIGRATED).is_file() {
-        return Ok(None);
-    }
+}
+
+/// Changes the settings in one transaction. Nothing is saved where `change` answers with an error.
+/// While an update can still be taken back, who may do what isn't changed: made stricter, it would
+/// be loose again and nobody told.
+pub fn change<T>(home: &Path, mac: bool, change: impl FnOnce(&mut Map<String, Value>) -> io::Result<T>) -> io::Result<T> {
+    let can_be_lost = settings_store::can_be_lost(home);
+    write(home, mac, |fields| {
+        let rules = |fields: &Map<String, Value>| ["permissions", "policies"].map(|name| fields.get(name).cloned());
+        let before = rules(fields);
+        let made = change(fields)?;
+        if can_be_lost && rules(fields) != before {
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, crate::new_sessions::UPDATING));
+        }
+        Ok(made)
+    })
+}
+
+/// Keeps `fields` in place of all there are: what a move or an older Kuvo brings along.
+pub fn save(home: &Path, fields: &Map<String, Value>) -> io::Result<()> {
+    settings_store::change(home, SETTINGS, |kept| {
+        *kept = own(checked(fields.clone())?, true);
+        Ok(())
+    })
+}
+
+/// Keeps `fields` where this computer has none of its own. False: it has.
+pub fn save_first(home: &Path, fields: &Map<String, Value>) -> io::Result<bool> {
+    settings_store::change(home, SETTINGS, |kept| {
+        let first = kept.get(OWN) != Some(&Value::Bool(true));
+        if first {
+            *kept = own(checked(fields.clone())?, true);
+        }
+        Ok(first)
+    })
+}
+
+fn write<T>(home: &Path, mac: bool, change: impl FnOnce(&mut Map<String, Value>) -> io::Result<T>) -> io::Result<T> {
+    settings_store::change(home, SETTINGS, |kept| {
+        let (mut fields, any) = match kept.shift_remove(OWN) {
+            Some(any) => (std::mem::take(kept), any == true),
+            None => older(home, mac)?.map_or_else(Default::default, |fields| (fields, true)),
+        };
+        let made = change(&mut fields)?;
+        let any = any || !fields.is_empty();
+        *kept = own(checked(fields)?, any);
+        Ok(made)
+    })
+}
+
+/// COMPAT(2027-03-11): What the files settings were kept in before say, one over the other.
+/// Goes once no supported upgrade, repair or rollback can reach this older installation.
+fn older(home: &Path, mac: bool) -> io::Result<Option<Map<String, Value>>> {
     let mut found = false;
     let mut fields = Map::new();
     for source in older_files(home, mac) {
-        if let Some(mut layer) = read(&source, true)? {
+        if let Some(mut layer) = read(&source)? {
             found = true;
-            // File references were relative to the old config, not this file.
+            // File references were relative to the old config, not this one.
             // Keep the reference, not the secret it points at.
             absolutize(&mut layer, source.parent().unwrap_or(home));
             merge(&mut fields, layer);
@@ -198,9 +257,6 @@ pub fn load(home: &Path, mac: bool) -> io::Result<Option<Map<String, Value>>> {
         return Ok(None);
     }
     keep_what_was_asked(&mut fields);
-    let bytes = serde_json::to_vec_pretty(&fields).map_err(io::Error::other)?;
-    files::write_secret(&path, &bytes)?;
-    files::write_atomic(&home.join(MIGRATED), b"")?;
     Ok(Some(fields))
 }
 
@@ -220,7 +276,7 @@ fn keep_what_was_asked(fields: &mut Map<String, Value>) {
     rules.retain(|_| keep.next().unwrap_or(true));
 }
 
-/// The files settings were kept in before `FILE`, in the order they go over each other.
+/// The files settings were kept in before, in the order they go over each other.
 fn older_files(home: &Path, mac: bool) -> Vec<PathBuf> {
     let global =
         if mac && std::env::var_os("KUVO_HOME").is_none_or(|given| Path::new(&given) == home) {
@@ -253,23 +309,28 @@ fn older_files(home: &Path, mac: bool) -> Vec<PathBuf> {
     sources
 }
 
-/// The file settings can't be read from: `FILE`, or the older one they were still to come from.
+/// The file settings can't be read from: the store's, or the older one they were still to come from.
 pub fn unread(home: &Path, mac: bool) -> PathBuf {
-    let kept = home.join(FILE);
-    if kept.symlink_metadata().is_ok() {
-        return kept;
+    match settings_store::read(home, SETTINGS) {
+        Ok(kept) if !kept.contains_key(OWN) => older_files(home, mac).into_iter().find(|file| read(file).is_err()),
+        _ => None,
     }
-    older_files(home, mac).into_iter().find(|file| read(file, true).is_err()).unwrap_or(kept)
+    .unwrap_or_else(|| settings_store::unread(home, SETTINGS))
 }
 
-/// First resident start remembers even an absent source. A machine still
-/// awaiting its SSH seed can create its own record directly later.
-pub fn initialize(home: &Path, mac: bool) -> io::Result<()> {
-    load(home, mac)?;
-    if !home.join(MIGRATED).is_file() {
-        files::write_atomic(&home.join(MIGRATED), b"")?;
+/// Takes what the older files say, where there's any. A machine still awaiting its SSH seed keeps
+/// none.
+pub fn bring(home: &Path, mac: bool) -> io::Result<()> {
+    if !are_its_own(home) && older(home, mac)?.is_none() {
+        return Ok(());
     }
-    Ok(())
+    initialize(home, mac)
+}
+
+/// As this computer first starts: what the older files say is taken, and from then on they don't
+/// count, also where there were none.
+pub fn initialize(home: &Path, mac: bool) -> io::Result<()> {
+    write(home, mac, |_| Ok(()))
 }
 
 fn merge(under: &mut Map<String, Value>, over: Map<String, Value>) {
@@ -758,10 +819,38 @@ mod opencode_overlay_tests {
         fs::write(&file, serde_json::json!({ "permissions": [rule("git push *", "allow"), rule("git *", "ask"), rule("git status *", "allow")] }).to_string()).unwrap();
         let settings = load(home.path(), false).unwrap().unwrap();
         assert_eq!(settings["permissions"], serde_json::json!([rule("git *", "ask"), rule("git status *", "allow")]));
-        // What's in its own file since is as you left it there.
+        // What's its own since is as you left it.
         let changed = serde_json::json!({ "permissions": [rule("git push *", "allow"), rule("git *", "ask")] });
-        fs::write(home.path().join(FILE), changed.to_string()).unwrap();
+        save(home.path(), changed.as_object().unwrap()).unwrap();
         assert_eq!(load(home.path(), false).unwrap().unwrap()["permissions"], changed["permissions"]);
+    }
+
+    #[test]
+    fn a_computer_that_starts_with_none_is_its_own_and_takes_a_betas_settings_over_opencodes() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        assert!(!exist(home) && !are_its_own(home));
+        initialize(home, false).unwrap();
+        change(home, false, |_| Ok(())).unwrap();
+        assert!(are_its_own(home) && load(home, false).unwrap().is_none());
+        // What a move brings along still comes, and is what counts from then on.
+        save(home, serde_json::json!({ "model": "a/b" }).as_object().unwrap()).unwrap();
+        change(home, false, |fields| { fields.clear(); Ok(()) }).unwrap();
+        assert_eq!(load(home, false).unwrap(), Some(Map::new()));
+
+        for (own, expected) in [(None, None), (Some(r#"{"branch_prefix":"beta/"}"#), Some("beta/"))] {
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path();
+            files::write_atomic(&desktop_file(home), br#"{"branch_prefix":"opencode/"}"#).unwrap();
+            files::write_atomic(&home.join("box/kuvo-settings-v1-migrated"), b"").unwrap();
+            if let Some(own) = own { files::write_atomic(&home.join("box/kuvo-settings-v1.json"), own.as_bytes()).unwrap(); }
+            for _ in 0..2 {
+                let prefix = load(home, true).unwrap().map(|settings| settings["branch_prefix"].clone());
+                assert_eq!(prefix, expected.map(Value::from));
+                settings_store::Settings::of(home).start().unwrap();
+                initialize(home, true).unwrap();
+            }
+        }
     }
 
     #[test]

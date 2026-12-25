@@ -880,6 +880,48 @@ mod wording_tests {
         }
     }
 
+    /// Bots write these names into their memory and skills. (The Work Queue's have their own test,
+    /// beside them.)
+    #[test]
+    fn tools_have_one_way_to_write_names_and_name_only_what_exists() {
+        fn arguments(schema: &Value, found: &mut Vec<String>) {
+            match schema {
+                Value::Object(fields) => {
+                    found.extend(schema["properties"].as_object().into_iter().flatten().map(|(name, _)| name.clone()));
+                    let choices = schema["enum"].as_array().into_iter().flatten().filter_map(Value::as_str);
+                    found.extend(choices.filter(|choice| choice.contains('_')).map(str::to_owned));
+                    fields.values().for_each(|field| arguments(field, found));
+                }
+                Value::Array(items) => items.iter().for_each(|item| arguments(item, found)),
+                _ => {}
+            }
+        }
+        let definitions = Definitions::current().unwrap();
+        let group_chats: Vec<Value> = serde_json::from_str(own_tools::GROUP_CHAT_CATALOG).unwrap();
+        let mut tools = [definitions.tools, group_chats, crate::vault::tool_definitions(), finder().to_vec()].concat();
+        tools.push(super::super::help::definition());
+        let mut known: Vec<String> = tools.iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect();
+        known.extend(own_tools::LISTED.iter().map(|name| (*name).to_owned()));
+        known.extend(["integration_list", "integration_call"].map(str::to_owned));
+        for tool in &tools {
+            let mut names = Vec::new();
+            arguments(&tool["inputSchema"], &mut names);
+            for name in &names {
+                assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{}: {name}", tool["name"]);
+            }
+            known.extend(names);
+        }
+        // (What curl calls the status it prints.)
+        known.push("http_code".into());
+        let told = [&definitions.instructions, &definitions.routes_plain, &definitions.routes_bot, &definitions.rules, &definitions.vault_instructions];
+        for text in tools.iter().map(Value::to_string).chain(told.into_iter().cloned()) {
+            for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                let names = word.contains('_') && word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+                assert!(!names || known.iter().any(|name| name == word), "{word} doesn't exist: {text}");
+            }
+        }
+    }
+
     #[test]
     fn agent_tools_only_describe_current_permission_modes() {
         let definitions = Definitions::current().unwrap();
@@ -889,12 +931,8 @@ mod wording_tests {
             .find(|tool| tool["name"] == "start_session")
             .unwrap();
         let approval = &start["inputSchema"]["properties"]["approval"];
-        assert!(
-            approval["description"]
-                .as_str()
-                .unwrap()
-                .contains("Auto isn't available")
-        );
+        assert_eq!(approval["enum"], json!(["askFirst", "acceptEdits", "fullAccess"]));
+        assert!(!approval["description"].as_str().unwrap().to_lowercase().contains("auto"));
         assert!(
             !definitions
                 .tools

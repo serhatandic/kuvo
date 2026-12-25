@@ -898,7 +898,7 @@ async fn with_items(
             }
             actions::item(&mut item, steers);
             item["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), &message.text, &message.files, message.metadata.as_ref()).await;
-            let files = attached(engine, id, &message.text, &waiting.text, &message.files, message.metadata.as_ref()).await;
+            let files = attached(engine, id, &message.text, &waiting.text, &by_address(&message.files), message.metadata.as_ref()).await;
             if let Some(kept) = listed(files) {
                 item["attached"] = kept;
             }
@@ -939,7 +939,7 @@ async fn with_items(
                 row["shownIn"] = json!("composer");
             }
             row["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), item.text().unwrap_or_default(), item.files(), item.metadata()).await;
-            let files = attached(engine, id, item.text().unwrap_or_default(), &words, item.files(), item.metadata()).await;
+            let files = attached(engine, id, item.text().unwrap_or_default(), &words, &by_address(item.files()), item.metadata()).await;
             if let Some(kept) = listed(files) {
                 row["attached"] = kept;
             }
@@ -1784,7 +1784,11 @@ pub(crate) async fn place_move(
         queues.insert(id, row);
     }
     let mut unpaused = Vec::new();
-    for (id, row) in queues {
+    for (id, mut row) in queues {
+        for carried in &mut row.waiting {
+            let files = std::mem::take(&mut carried.message.files);
+            carried.message.files = crate::attachments::aside(engine, &id, files).await;
+        }
         let _turn = engine.turn(&id).await;
         forget_moved(engine, &id).await?;
         let was_held = row.held_by.is_some();
@@ -2436,7 +2440,7 @@ async fn remove_once(
                 &prompt.text,
                 &waiting.text,
                 prompt.delivery,
-                &prompt.files,
+                &crate::attachments::whole(prompt.files.clone()).await,
                 prompt.metadata.as_ref(),
             );
             if let Some(from) = &waiting.from {
@@ -2456,7 +2460,7 @@ async fn remove_once(
                 text,
                 &words,
                 item.delivery,
-                item.files(),
+                &crate::attachments::whole(item.files().to_vec()).await,
                 item.metadata(),
             );
             if let Some(from) = from {
@@ -2604,6 +2608,11 @@ pub(crate) fn listed(files: Vec<Value>) -> Option<Value> {
         .filter(|file| file["uri"].as_str().is_some_and(kuvo_store::message_files::on_disk))
         .collect();
     (!kept.is_empty()).then(|| json!(kept))
+}
+
+/// Those of `files` a message only names, without those whose bytes go with it.
+fn by_address(files: &[Value]) -> Vec<Value> {
+    files.iter().filter(|file| file["inline"] != true).cloned().collect()
 }
 
 fn removed_value(

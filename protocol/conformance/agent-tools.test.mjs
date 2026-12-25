@@ -8,11 +8,12 @@ import test from "node:test";
 import { bench } from "./bench.mjs";
 import { openLine, queueReady, readJSON, until, write } from "./adapter.mjs";
 import { sessionOf } from "./engine.mjs";
+import { doneRow, setProgress } from "./done-store.mjs";
 import { hideMessages, savedLine } from "./line.mjs";
 import { holdQueue } from "./queue-store.mjs";
 
 const operationKey = nonce => crypto.createHash("sha256").update(JSON.stringify([JSON.stringify(["tool", "kuvo/agent-tools", "ses_lead"]), nonce])).digest("base64url");
-const progress = (lab, id) => path.join(lab.home, "run", "tool-calls", operationKey(id) + ".json");
+const progress = (lab, id) => doneRow(lab.home, "tool", operationKey(id))?.progress;
 async function labWith(t, sessions) {
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
@@ -49,8 +50,8 @@ test("a start cut short and sent again makes one session, given its task once; s
   void attempt.catch(() => {});
   try {
     const saved = await until(() => {
-      try { const saved = readJSON(progress(lab, "start-cut-1")); return saved.making?.prompt?.id && saved; }
-      catch (error) { if (error.code === "ENOENT") return false; throw error; }
+      const saved = progress(lab, "start-cut-1");
+      return saved?.making?.prompt?.id && saved;
     }, "The start never saved its created conversation and task", 1800, 20);
     made = madeOn(lab, "One");
     assert.equal(made.length, 1, "made before the cut");
@@ -109,7 +110,7 @@ test("a message cut short and sent again reaches its conversation once; sent aga
   finally { unblock(); }
   assert.equal(cut.status, 503, cut.text);
   assert.equal(cut.json.retryToolCall, true);
-  const message = readJSON(progress(lab, "message-cut-1")).message;
+  const message = progress(lab, "message-cut-1").message;
   assert.ok(message);
   const again = await send("message-cut-1");
   if (again.status !== 200) {
@@ -132,14 +133,18 @@ test("a message cut short and sent again reaches its conversation once; sent aga
   assert.deepEqual((await lab.agents.rows(record, "ses_target")).filter(row => row.type === "user").map(row => row.id), [message]);
 });
 
-test("a wake-up's command runs once for its operation: sent again it says the same, and one the box was cut off running isn't run again", { timeout: 60000 }, async t => {
+test("a wake-up's command runs once for its operation: sent again it says the same", { timeout: 60000 }, async t => {
   const lab = await labWith(t, [["ses_lead", "Lead"]]);
   // Its command claimed by a process that's gone, before it said anything.
   fs.mkdirSync(path.join(lab.home, "run", "tool-commands"), { recursive: true });
   fs.writeFileSync(path.join(lab.home, "run", "tool-commands", `${operationKey("wake-cut-1")}.json`), JSON.stringify({ pid: 999999 }));
   const ask = lab.connect(await lab.start().ready());
   const tool = (name, args, operation) => ask("POST", "kuvo/agent-tools", { name, arguments: args, session: "ses_lead", ...(operation ? { operation } : {}) });
-  const cut = await tool("schedule_wake_up", { when: "+2h", note: "Look again." }, "wake-cut-1");
+  // (What an earlier Kuvo kept in files is brought along as this one starts.)
+  const cut = await until(async () => {
+    const said = await tool("schedule_wake_up", { when: "+2h", note: "Look again." }, "wake-cut-1");
+    return said.status !== 503 && said;
+  }, "the earlier Kuvo's records never came along");
   assert.equal(cut.status, 200, cut.text);
   assert.deepEqual(cut.json, { text: "It isn't known whether this went through: Kuvo stopped while doing it, or is still at it. See list_wake_ups before you try again.", isError: true });
   assert.equal((await tool("list_wake_ups", {})).json.text, "No wake-ups scheduled.");
@@ -278,10 +283,9 @@ test("a refused send stays not sent and a retry reaches its target once", { time
 
   // The reserved ID survived a cut before the prior write's outcome could
   // be saved. A failed preflight on retry cannot disprove prior acceptance.
-  const file = progress(lab, "send-once");
-  const kept = readJSON(file);
-  delete kept.sendResult;
-  write(file, JSON.stringify(kept));
+  const { sendResult, ...kept } = progress(lab, "send-once");
+  assert.ok(sendResult);
+  setProgress(lab.home, "tool", operationKey("send-once"), kept);
   const uncertain = await send(args, "send-once", true);
   assert.equal(uncertain.status, 503, uncertain.text);
   assert.equal(uncertain.json.retryToolCall, true);
