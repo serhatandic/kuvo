@@ -314,10 +314,6 @@ events! {
     Box RoutineFinished "routine_finished" "When it ends." {
         kind: RoutineKind, status: RoutineStatus, duration_ms: Ms,
     }
-    Box ComputerAdded "computer_added"
-        "When adding a computer over SSH ends: how long reaching it, installing and joining took." {
-        outcome: Outcome, code: Code, total_ms: Ms, reach_ms: Ms, install_ms: Ms, join_ms: Ms,
-    }
     Box ComputerConnected "computer_connected"
         "The first time each run another of your computers is heard, and how long after Kuvo started." {
         connect_ms: Ms,

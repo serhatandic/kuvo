@@ -41,7 +41,33 @@ pub enum Settled {
     Unanswered,
 }
 
+const NO_ANSWER: &str = "This computer can't reach your main computer.";
+/// How often Add a Computer, open on a member, asks the main computer whether it can add one.
+const ASK_MAIN_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Add a Computer's page, by why this computer can't add another (null: it can).
+pub(crate) fn add_page(why: Value) -> Value {
+    let mut page = json!({"can": why.is_null(), "hosts": [], "tries": []});
+    if !why.is_null() {
+        page["why"] = why;
+    }
+    page
+}
+
 impl SetupHandle {
+    /// Whether this computer can add another, as the main computer says it.
+    async fn read_add_page(&self) -> Value {
+        let asked = Command::ComputerViaMain(ComputerRequest::AddPage, Submitter::Computer);
+        match self.request_command(asked).await {
+            Ok(answer) if answer.value["can"] == true => add_page(Value::Null),
+            Ok(answer) => {
+                let why = ["why", "message"].iter().find_map(|name| answer.value[*name].as_str());
+                add_page(json!(why.unwrap_or(NO_ANSWER)))
+            }
+            Err(_) => add_page(json!(NO_ANSWER)),
+        }
+    }
+
     pub fn register(&self, routes: &mut Registry) {
         self.register_enrollment(routes);
         self.register_management(routes, None);
@@ -204,6 +230,38 @@ impl SetupHandle {
         self.register_personalities(routes);
     }
 
+    pub fn register_add_page(&self, routes: &mut Registry) {
+        let setup = self.clone();
+        routes.register::<get_kuvo_computers_add::Spec, _, _>(Access::Any, move |_| {
+            let setup = setup.clone();
+            async move { typed::<get_kuvo_computers_add::Spec, 200>(setup.read_add_page().await) }
+        });
+        let setup = self.clone();
+        routes.register::<get_kuvo_computers_add_events::Spec, _, _>(Access::Any, move |_| {
+            let setup = setup.clone();
+            async move {
+                let mut views = setup.views.clone();
+                Ok(RouteReply::ndjson::<200>(async_stream::stream! {
+                    let mut before = Value::Null;
+                    loop {
+                        let next = setup.read_add_page().await;
+                        if next != before {
+                            before = next.clone();
+                            yield serde_json::from_value(next)
+                                .map_err(std::io::Error::other)
+                                .and_then(JsonLine::<get_kuvo_computers_add_events::Spec, 200>::new);
+                        }
+                        let member = views.borrow().setup["you"]["role"] == "member";
+                        tokio::select! {
+                            result = views.changed() => if result.is_err() { break; },
+                            () = tokio::time::sleep(ASK_MAIN_EVERY), if member => {},
+                        }
+                    }
+                }))
+            }
+        });
+    }
+
     /// These routes use the setup actor alone, so they can be registered before peers start.
     pub fn register_enrollment(&self, routes: &mut Registry) {
         let setup = self.clone();
@@ -215,7 +273,7 @@ impl SetupHandle {
                     let by = submitter(&call.request.caller)?;
                     let answer = setup
                         .request(Command::ComputerViaMain(
-                            crate::actor::computer_requests::ComputerRequest::Checklist,
+                            ComputerRequest::Checklist,
                             by,
                         ))
                         .await?;
@@ -353,7 +411,7 @@ impl SetupHandle {
                     // (On a member, the main computer, which keeps the names, renames it.)
                     let answer = setup
                         .request(Command::ComputerViaMain(
-                            crate::actor::computer_requests::ComputerRequest::Rename { key, name },
+                            ComputerRequest::Rename { key, name },
                             by,
                         ))
                         .await?;

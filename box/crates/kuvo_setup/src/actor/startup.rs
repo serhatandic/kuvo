@@ -202,7 +202,6 @@ impl PreparedSetup {
         )?;
         if subagents_dirty && let Some((_, revision)) = view.subagents_revision.as_mut() { *revision = 0; }
         let (views, view_rx) = watch::channel(view);
-        let (ssh_routes, ssh) = watch::channel(None);
         let (rosters, roster_rx) =
             watch::channel(peer_roster(&link, identity.as_ref()).map(Arc::new));
         for field in ["sharedPending", "sharedInterrupted", "sharedReceipts"] {
@@ -216,7 +215,6 @@ impl PreparedSetup {
             rosters: roster_rx,
             main_lapsed_elsewhere: Default::default(),
             lease_holder: Default::default(),
-            ssh_routes,
             activity: activity.clone(),
             files: files.clone(),
             legacy: None,
@@ -256,7 +254,6 @@ impl PreparedSetup {
             pending_whats_new,
             forwarding: computer_requests::Forwarding::default(),
             subagents_dirty,
-            ssh,
             forwarded_handover: None,
             next: Some(Instant::now()),
             next_edits: Some(Instant::now()),
@@ -435,7 +432,7 @@ pub(super) fn open(
         || installer_pending(&link)
         || home
             .parent()
-            .is_some_and(|parent| parent.join(".kuvo-code-adding").symlink_metadata().is_ok())
+            .is_some_and(crate::ssh::account_held)
     {
         return Ok((link, None));
     }

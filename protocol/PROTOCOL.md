@@ -449,10 +449,14 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   be joining already.) Show joined once the returned key appears in the roster.
   Only selected sign-ins and keys travel. Those already at the destination stay.
 - **Only an approved computer enrolls.** The main keeps with each invitation whom it lets in: the
-  key approved for a setup code, the key a rented sandbox claimed with, or the SSH connection it was
-  made for. It refuses every other enrollment. A member asks the main for the invitation (`act`,
-  area `addComputer`, `POST` `code`) and asks the same again with `approved`, the key, once it's
-  approved. Repeating it is safe. Another key is refused.
+  key approved for a setup code, or the key a rented sandbox claimed with. It refuses every other
+  enrollment. A member asks the main for the invitation (`act`, area `addComputer`, `POST` `code`)
+  and asks the same again with `approved`, the key, once it's approved. Repeating it is safe. Another
+  key is refused.
+- **Whether a computer can add others:** `GET kuvo/computers/add` (`can`, else `why`; `/events`
+  follows it). Its `hosts` and `tries` are always empty, for clients from before 0.8.0. The routes
+  that added a computer, set it up again, updated it or uninstalled Kuvo there over SSH are gone
+  (404); a member's request for one gets a 404 from the main, whose message names the code.
 - **Join this computer** (`computers.join`). Only the local app calls
   `POST kuvo/computers/join`. Ask with `{action:"status"}` on open and while waiting.
   Only `ready` enables entry. Send `{action:"request",code}` on explicit submit. An
@@ -1609,9 +1613,6 @@ remain for updates from older Rust releases and the TypeScript bridge (which sti
 historical runtime). New Rust releases probe `selftest` alone and never fetch the engine
 catalogue. Remove these fields and the obsolete invocation when updates from those readers are
 no longer supported. Historical Mac import reads the 2.2.6 schema as data.
-The SSH copy settings phase may say `openCodeSignIns: false`: the receiving box needs no
-OpenCode installation for that copy. Older senders omit it and retain the original ready
-handshake; older receivers ignore it.
 
 ## The usage note
 
@@ -1731,7 +1732,7 @@ and removals to it by peer mail, and the main checks the asker again before it s
 - **WSL.** A WSL 2 box is a Linux box (Linux paths, process records, Unix sockets), which knows
   it's in WSL by the kernel release (`microsoft-standard`, `WSL2`). `kuvo/info`, `kuvo/computers`
   and peer announcements may carry `wsl: {version: 2, distro?, host?}` (`host`: the Windows
-  hostname). Over Windows SSH, Add picks a WSL 2 distro (Ubuntu first) and installs there.
+  hostname).
   `sshDistro` in `kuvo/computers` means: reach the box with
   `wsl.exe -d <distro> --cd ~ --exec /bin/sh .kuvo-code/bin/kuvo-start route-to` (or `route`); a
   distro name is ASCII letters, digits, `_`, `.` and `-`, starting with a letter or digit, at most

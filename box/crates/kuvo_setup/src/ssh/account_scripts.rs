@@ -1,33 +1,50 @@
-//! POSIX account lock commands shared by SSH setup operations.
+//! The hold an update from another computer has on a machine's account across its SSH commands, and
+//! the lock each command takes there.
 
-use std::io;
+use std::{io, path::Path, time::Duration};
 
-pub(in crate::ssh) const BUSY: i32 = 8;
-pub(in crate::ssh) const LOST: i32 = 73;
-pub(in crate::ssh) const BAD_ACCOUNT: i32 = 74;
+pub(super) const BUSY: i32 = 8;
+pub(super) const LOST: i32 = 73;
+const BAD_ACCOUNT: i32 = 74;
 
-pub(in crate::ssh) fn new_token() -> io::Result<String> {
+/// Beside `~/.kuvo-code`. An add over SSH held the account by it too.
+const RESERVATION: &str = ".kuvo-code-adding";
+/// Longer than any update takes: a hold older than this was left by one that never finished.
+const HOLD_MINUTES: u64 = 60;
+
+/// Whether another computer is changing Kuvo in the account whose home this is.
+pub fn account_held(account: &Path) -> bool {
+    match account.join(RESERVATION).symlink_metadata() {
+        Ok(hold) => hold
+            .modified()
+            .ok()
+            .and_then(|made| made.elapsed().ok())
+            .is_none_or(|age| age < Duration::from_secs(HOLD_MINUTES * 60)),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+pub(super) fn new_token() -> io::Result<String> {
     Ok(format!(
         "guarded-{}",
         hex::encode(crate::random::<24>().map_err(io::Error::other)?)
     ))
 }
 
-pub(in crate::ssh) fn claim_script(root: &str, token: &str, preflight: &str) -> String {
+pub(super) fn claim_script(token: &str, preflight: &str) -> String {
     locked_script(
-        root,
         0,
         &format!(
             r#"{preflight}
+if [ -L "$A" ] && [ -n "$(find "$A" -prune -mmin +{HOLD_MINUTES} 2>/dev/null)" ]; then rm -f "$A"; fi
 if claimed; then exit {BUSY}; fi
 ln -s '{token}' "$A" || exit {BAD_ACCOUNT}"#
         ),
     )
 }
 
-pub(in crate::ssh) fn release_script(root: &str, token: &str) -> String {
+pub(super) fn release_script(token: &str) -> String {
     locked_script(
-        root,
         5,
         &format!(
             r#"
@@ -39,24 +56,9 @@ fi"#
     )
 }
 
-/// The account an add over SSH holds, beside `~/.kuvo-code`.
-pub(crate) const RESERVATION: &str = ".kuvo-code-adding";
-
-pub(in crate::ssh) fn locked_script(root: &str, wait: u8, script: &str) -> String {
-    let (marker, prepare) = if root == ".kuvo-code" {
-        (RESERVATION.to_owned(), String::new())
-    } else {
-        (
-            format!("{root}/run/ssh-adding"),
-            format!(
-                r#"[ ! -L "$HOME/{root}" ] && [ ! -L "$HOME/{root}/run" ] || exit {BAD_ACCOUNT}
-(umask 077; mkdir -p "$HOME/{root}/run") || exit {BAD_ACCOUNT}"#
-            ),
-        )
-    };
+pub(super) fn locked_script(wait: u8, script: &str) -> String {
     format!(
-        r#"{prepare}
-A="$HOME/{marker}"
+        r#"A="$HOME/{RESERVATION}"
 claimed() {{ [ -e "$A" ] || [ -L "$A" ]; }}
 if [ -L "$A.lock" ] || {{ [ -e "$A.lock" ] && [ ! -f "$A.lock" ]; }}; then
   echo 'The Kuvo Code account lock must be a regular file.' >&2
@@ -79,6 +81,6 @@ fi
     )
 }
 
-pub(in crate::ssh) fn owns(token: &str) -> String {
+pub(super) fn owns(token: &str) -> String {
     format!("[ \"$(readlink \"$A\" 2>/dev/null)\" = '{token}' ]")
 }

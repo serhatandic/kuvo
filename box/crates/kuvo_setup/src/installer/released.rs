@@ -2,7 +2,6 @@
 
 mod sqlite;
 
-pub(super) use sqlite::staged_database_has_no_sessions;
 
 use std::{
     fs::{self, File},

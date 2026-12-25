@@ -426,19 +426,6 @@ When it ends.
 | `status` | one of `completed`, `failed` |
 | `duration_ms` | milliseconds, 0 to 604800000 |
 
-### `computer_added`
-
-When adding a computer over SSH ends: how long reaching it, installing and joining took.
-
-| Property | Values |
-|---|---|
-| `outcome` | one of `succeeded`, `failed` |
-| `code` | one of `network`, `timeout`, `not_found`, `permission`, `disk_full`, `conflict`, `invalid`, `unavailable`, `other` |
-| `total_ms` | milliseconds, 0 to 604800000 |
-| `reach_ms` | milliseconds, 0 to 604800000 |
-| `install_ms` | milliseconds, 0 to 604800000 |
-| `join_ms` | milliseconds, 0 to 604800000 |
-
 ### `computer_connected`
 
 The first time each run another of your computers is heard, and how long after Kuvo started.

@@ -3,20 +3,13 @@
 
 use std::{fs, io, path::Path, time::Duration};
 
-use kuvo_store::{
-    files::{remove_file_synced, remove_tree_synced},
-    locks::OwnedLock,
-};
+use kuvo_store::files::{remove_file_synced, remove_tree_synced};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::storage::Files;
 
 pub(crate) fn clear(files: &Files) -> io::Result<()> {
-    let copy = crate::seed::lock(files)?;
-    clear_with_copy_lock(files, &copy)
-}
-
-pub(crate) fn clear_with_copy_lock(files: &Files, _copy: &OwnedLock) -> io::Result<()> {
+    let _copy = crate::seed::lock(files)?;
     for name in [
         "KUVO_ENGINE_DATA",
         "KUVO_ENGINE_DB_FOLDER",
@@ -89,7 +82,7 @@ fn clear_in(files: &Files, mac_helper: bool) -> io::Result<()> {
             remove_tree_synced(&path)?;
         }
     }
-    for relative in ["run/seeded.json", "run/.ssh-fresh-add"] {
+    for relative in ["run/seeded.json", "run/.ssh-fresh-add", "run/.ssh-copied-sign-ins.json"] {
         let path = root.join(relative);
         if metadata(&path)?.is_some() {
             parent_in_home(&root, &path)?;

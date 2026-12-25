@@ -1113,57 +1113,80 @@ test("a new main can retire a provisional installer computer from its replicated
   }
 });
 
-// An SSH add puts a Windows PC's programs in its bin and the record of the release they came from
-// beside it (so its first release is named by that record), then enrolls it there.
-test("a computer added over SSH joins with its release record beside its programs", { timeout: 90000 }, async t => {
-  const { computer, leases, relay } = await bench(t);
-  const main = await computer("Studio");
-  const pc = await computer("Workshop");
-  const ask = main.connect(await main.start().ready());
-  const setup = await ask("GET", "kuvo/setup");
-  assert.equal(setup.status, 200, setup.text);
-  const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
-  assert.equal(invite.status, 201, invite.text);
-  await until(() => leases.leaseFor(setup.json.setup), "The main computer did not claim a relay lease.");
+// Adding over SSH is gone: older apps and computers still read this page and may call its routes, and
+// an earlier version can have left a try, its installation or its hold on the account behind.
+test("what adding over SSH left behind is ignored, and its routes say they are gone", { timeout: 60000 }, async t => {
+  const { computer } = await bench(t);
+  const studio = await computer("Studio"), workshop = await computer("Workshop");
+  const app = { "x-kuvo-from": "app" };
+  const left = { id: "add_gone", kind: "add", destination: "lab", name: "lab", state: "asking", title: "Adding lab…", steps: [],
+    question: { id: "hostKey", at: 1, title: "Is this lab?", message: "", facts: [], answers: [] } };
+  for (const at of [studio, workshop]) {
+    write(path.join(at.home, "run/adding.json"), JSON.stringify([left]));
+    write(path.join(at.home, "run/.ssh-fresh-add"), "{}");
+    write(path.join(at.home, "run/.ssh-copied-sign-ins.json"), "{}");
+    const hold = path.join(path.dirname(at.home), ".kuvo-code-adding");
+    fs.symlinkSync("guarded-" + "a".repeat(48), hold);
+    fs.lutimesSync(hold, new Date(Date.now() - 2 * 3600000), new Date(Date.now() - 2 * 3600000));
+  }
+  const main = studio.connect(await studio.start().ready());
+  await until(async () => (await main("GET", "kuvo/setup")).json?.setup, "Studio made no setup.");
+  const page = () => main("GET", "kuvo/computers/add", undefined, app);
+  await until(async () => (await page()).json?.can === true, "Studio can't add a computer.");
+  assert.deepEqual((await page()).json, { can: true, hosts: [], tries: [] });
 
-  const staged = path.join(path.dirname(pc.home), "staged");
-  privateHome(staged);
-  const program = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";
-  write(path.join(staged, "bin", program), "the copied program\n", { mode: 0o700 });
-  write(path.join(staged, "box.json"), JSON.stringify({ kuvo: "box/1", version: "0.8.0", launch: "rust", engine: "2.2.6", files: {} }));
-  const enroll = boxCommand(boxBinary(), staged, pc.env, relay, ["ssh-enroll", "Workshop"], {}, "pipe");
-  let said = "";
-  enroll.child.stdout.setEncoding("utf8").on("data", chunk => { said += chunk; });
-  enroll.child.stdin.end(invite.json.code + "\n");
-  const ended = await enroll.exited;
-  // (A Mac starts the resident it joined with; this case stops it.)
-  t.after(async () => {
-    const record = path.join(staged, "run", "serve.json");
-    if (!fs.existsSync(record)) return;
-    const { pid } = readJSON(record);
-    try { process.kill(pid, "SIGTERM"); } catch { return; }
-    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, "The joined resident did not stop.");
-  });
-  assert.equal(ended.code, 0, enroll.log());
-  const enrolled = JSON.parse(said.trim().split("\n").at(-1));
-  assert.equal(enrolled.setup, setup.json.setup);
-  await until(async () => (await ask("GET", "kuvo/setup")).json.computers.some(row => row.key === enrolled.key && row.name === "Workshop"),
-    "The main computer did not list the computer that joined.");
+  const { key } = (await main("GET", "kuvo/setup")).json.computers[0];
+  for (const [method, route, body] of [
+    ["POST", "kuvo/computers/add", { destination: "lab" }],
+    ["POST", "kuvo/computers/add/add_gone/answer", { answer: "trust", at: 1 }],
+    ["DELETE", "kuvo/computers/add/add_gone"],
+    ["POST", `kuvo/computers/${key}/setup`, {}],
+    ["POST", `kuvo/computers/${key}/uninstall`, {}],
+    ["POST", `kuvo/computers/${key}/update`, {}],
+  ]) {
+    const answer = await main(method, route, body, app);
+    assert.equal(answer.status, 404, `${method} ${route}: ${answer.text}`);
+    assert.equal(typeof answer.json.message, "string", answer.text);
+  }
+
+  const invite = await main("POST", "kuvo/computers/add/code", {}, app);
+  assert.equal(invite.status, 201, invite.text);
+  const other = workshop.connect(await workshop.start().ready());
+  assert.equal((await other("GET", "kuvo/computers/add", undefined, app)).json.tries.length, 0);
 });
 
-test("a computer that can't add another still answers and stops the tries it has", async t => {
-  const { computer } = await bench(t);
-  const main = await computer("Studio");
-  const ask = main.connect(await main.start().ready());
-  const fromMac = { "x-kuvo-from": "mac" };
-  // (No release files of its own here, so it can't add a computer over SSH.)
-  const page = await ask("GET", "kuvo/computers/add", undefined, fromMac);
-  assert.equal(page.status, 200, page.text);
-  assert.equal(page.json.can, false, page.text);
-  const stopped = await ask("DELETE", "kuvo/computers/add/add_gone", undefined, fromMac);
-  assert.equal(stopped.status, 404, stopped.text);
-  assert.equal(stopped.json.message, "There’s no such try.");
-  const answered = await ask("POST", "kuvo/computers/add/add_gone/answer", { answer: "yes", at: 1 }, fromMac);
-  assert.equal(answered.status, 409, answered.text);
-  assert.equal(answered.json.message, "It isn’t asking that now.");
+// A member that hasn't updated passes these on to its main computer, which has.
+test("an earlier Kuvo that still offers to add over SSH is told to use a code", {
+  skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
+  timeout: 180000,
+}, async t => {
+  const { computer, leases } = await bench(t);
+  const studio = await computer("Studio");
+  const lab = await computer("Lab", boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
+  const app = { "x-kuvo-from": "app" };
+  const main = studio.connect(await studio.start().ready());
+  const setup = await main("GET", "kuvo/setup");
+  await until(() => leases.leaseFor(setup.json.setup), "Studio did not claim its relay lease.");
+  const invite = await main("POST", "kuvo/computers/add/code", {}, app);
+  assert.equal(invite.status, 201, invite.text);
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const member = lab.connect(await lab.start().ready());
+  // The page it reads its main computer's answer into.
+  const page = await until(async () => {
+    const answer = await member("GET", "kuvo/computers/add", undefined, app);
+    return answer.status === 200 && answer.json.can === true && answer;
+  }, "The member never learned that its main computer can add one.");
+  assert.deepEqual([page.json.hosts, page.json.tries], [[], []]);
+  for (const [method, route, body] of [
+    ["POST", "kuvo/computers/add", { destination: "lab-server" }],
+    ["POST", "kuvo/computers/add/add_gone/answer", { answer: "trust", at: 1 }],
+    ["DELETE", "kuvo/computers/add/add_gone"],
+  ]) {
+    const began = Date.now();
+    const answer = await member(method, route, body, app, 60000);
+    assert.equal(answer.status, 404, `${method} ${route}: ${answer.text}`);
+    assert.match(answer.json.message, /no longer added over SSH/);
+    assert.ok(Date.now() - began < 20000, "It hears at once, not when its wait ends.");
+  }
 });

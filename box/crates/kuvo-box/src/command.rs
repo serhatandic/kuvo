@@ -24,13 +24,6 @@ pub enum AtHome<'a> {
     Join,
     /// A fresh rented computer obtains its encrypted installer code from the broker.
     RentalJoin,
-    /// An SSH-enrolled computer joins under the given name, with the code on stdin.
-    SshEnroll(&'a str),
-    /// The SSH copy's seed is applied, or rolled back.
-    #[cfg(unix)]
-    SshSeed {
-        rollback: bool,
-    },
     /// A peer's seed arrives on stdin (`box seed`).
     Seed,
     /// A member's erase finishes (`wipe-member`).
@@ -43,11 +36,9 @@ pub enum AtHome<'a> {
     Uninstall {
         check: bool,
     },
-    /// The Windows sign-in task is made and started, or removed.
+    /// The Windows sign-in task is removed (`uninstall --startup`).
     #[cfg(windows)]
-    Startup {
-        install: bool,
-    },
+    RemoveStartup,
     /// The installer's cancellation receipts are listed, or one on stdin is applied.
     Recovery {
         apply: bool,
@@ -113,9 +104,6 @@ pub enum InstallVerb {
     Status,
     Move,
     New,
-    /// `new` up to its keeper's start: an add over SSH enrolls the computer first, then `new`
-    /// finishes the same installation.
-    Hold,
     /// `new` that joins a setup with the installer code on stdin before its keeper starts.
     Join,
     /// The installer run again on a computer that has Kuvo: put right, started, and asked to look for
@@ -339,7 +327,6 @@ impl<'a> Command<'a> {
                     "status" => InstallVerb::Status,
                     "move" => InstallVerb::Move,
                     "new" => InstallVerb::New,
-                    "hold" => InstallVerb::Hold,
                     "join" => InstallVerb::Join,
                     #[cfg(target_os = "linux")]
                     "again" => InstallVerb::Again,
@@ -374,18 +361,11 @@ impl<'a> Command<'a> {
             [Some("install"), Some("--join")] => home(H::Join),
             [Some("install"), Some("--rental-join")] => home(H::RentalJoin),
             #[cfg(windows)]
-            [Some("install"), Some("--startup")] => home(H::Startup { install: true }),
-            #[cfg(windows)]
-            [Some("uninstall"), Some("--startup")] => home(H::Startup { install: false }),
+            [Some("uninstall"), Some("--startup")] => home(H::RemoveStartup),
             [Some("uninstall")] => home(H::Uninstall { check: false }),
             [Some("uninstall"), Some("--check")] => home(H::Uninstall { check: true }),
             [Some("uninstall"), ..] => Err(Refusal::Usage(UNINSTALL_USAGE)),
             [Some("backup-identity")] => home(H::BackupIdentity),
-            [Some("ssh-enroll"), Some(name)] => home(H::SshEnroll(name)),
-            #[cfg(unix)]
-            [Some("ssh-copy-seed")] => home(H::SshSeed { rollback: false }),
-            #[cfg(unix)]
-            [Some("ssh-rollback-seed")] => home(H::SshSeed { rollback: true }),
             [Some("box"), Some("seed")] => home(H::Seed),
             [Some(kuvo_agents::opencode::from_agents::COMMAND), ..] => Ok(Self::AgentsOpenCode(rest)),
             [Some("wipe-member")] => home(H::WipeMember),
@@ -626,7 +606,6 @@ mod tests {
             ("hold --a b", r#"Hold(["--a", "b"])"#),
             ("mcp", "Mcp"),
             ("install --join", "AtHome(Join)"),
-            ("ssh-enroll Studio", r#"AtHome(SshEnroll("Studio"))"#),
             ("box seed", "AtHome(Seed)"),
             ("wipe-member", "AtHome(WipeMember)"),
             ("remove-kuvo", "AtHome(RemoveKuvo)"),

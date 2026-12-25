@@ -1,6 +1,6 @@
 //! Accept a credential seed over the local installer command.
 
-use std::{collections::HashSet, fs, io, path::Path, time::Duration};
+use std::{collections::HashSet, io, path::Path, time::Duration};
 
 use kuvo_agents::opencode::{NativeSignInSession, NativeSignIns};
 use kuvo_store::{
@@ -32,252 +32,6 @@ pub struct Answer {
     keys: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
-}
-
-/// A selected copy can write only while the SSH command holds the proven account lock.
-pub struct SshSeedCopy {
-    files: Files,
-    account: crate::ssh::LocalReservation,
-    given: Value,
-    copy: OwnedLock,
-}
-
-#[derive(Serialize)]
-pub struct SshSeedReport {
-    keys: usize,
-    taken: usize,
-}
-
-impl SshSeedCopy {
-    pub const MAX_BYTES: usize = source::MAX_BYTES;
-
-    pub fn read(home: &Home, input: &[u8]) -> Result<Self, crate::Error> {
-        let given: Value = serde_json::from_slice(input)
-            .map_err(|_| crate::Error::Invalid("SSH credential copy"))?;
-        if input.len() > source::MAX_BYTES
-            || given["formatVersion"] != 1
-            || !given["keys"].is_object()
-            || !given["settings"].is_object()
-        {
-            return Err(crate::Error::Invalid("SSH credential copy"));
-        }
-        let copy = Self::open(home, given)?;
-        crate::installer::open_staged_home_at(home, Some(&copy.account))?;
-        Ok(copy)
-    }
-
-    pub fn resume_rollback(home: &Home) -> Result<Self, crate::Error> {
-        Self::open(home, Value::Null)
-    }
-
-    fn open(home: &Home, given: Value) -> Result<Self, crate::Error> {
-        let account = crate::ssh::LocalReservation::inherited(home.root())?
-            .ok_or(crate::Error::Invalid("SSH account reservation"))?;
-        account.check_seed(home.root())?;
-        let files = Files::new(home.root().to_owned());
-        let copy = lock(&files).map_err(|source| crate::Error::File {
-            action: "claiming credential copy at",
-            path: home.root().into(),
-            source,
-        })?;
-        let copy = Self {
-            files,
-            account,
-            given,
-            copy,
-        };
-        copy.check()?;
-        Ok(copy)
-    }
-
-    fn check(&self) -> Result<(), crate::Error> {
-        for relative in ["", "run", "bin", "box"] {
-            let path = self.files.path(relative);
-            let checked = if relative == "bin" {
-                selected_release_or_own(&path)
-            } else {
-                no_redirected_path(&path)
-            };
-            checked.map_err(|source| crate::Error::File {
-                action: "checking SSH credential copy at",
-                path: self.files.path(relative),
-                source,
-            })?;
-        }
-        self.account.check_seed(self.files.root())?;
-        for name in [
-            crate::actor::LINK,
-            "run/setup-card.json",
-            "bin/kuvo-link.js",
-        ] {
-            let path = self.files.path(name);
-            match path.symlink_metadata() {
-                Ok(_) => return Err(crate::Error::Conflict),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                Err(source) => {
-                    return Err(crate::Error::File {
-                        action: "checking the SSH installation at",
-                        path,
-                        source,
-                    });
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn settings(&self) -> Result<usize, crate::Error> {
-        self.check()?;
-        let keys = self.given["keys"]
-            .as_object()
-            .ok_or(crate::Error::Invalid("SSH credential keys"))?;
-        let kept = take_keys(&self.files, keys).map_err(|source| crate::Error::File {
-            action: "copying selected keys at",
-            path: self.files.path("box/keys"),
-            source,
-        })?;
-        let settings_guard = settings_lock(&self.files).map_err(|source| crate::Error::File {
-            action: "claiming SSH settings at",
-            path: self.files.path(SETTINGS),
-            source,
-        })?;
-        no_redirected_path(&self.files.path(SETTINGS)).map_err(|source| crate::Error::File {
-            action: "checking SSH settings at",
-            path: self.files.path(SETTINGS),
-            source,
-        })?;
-        if let Some(settings) = kuvo_store::settings::load(self.files.root(), false).map_err(|source| crate::Error::File { action: "reading settings at", path: self.files.path(SETTINGS), source })? {
-            let settings = Value::Object(settings);
-            let mcp = &settings["mcp"];
-            let servers = if mcp["servers"].is_object() {
-                &mcp["servers"]
-            } else {
-                mcp
-            };
-            let integrations = &self.given["integrations"];
-            let missing = integrations.as_array().into_iter().flatten().any(|entry| {
-                entry["id"]
-                    .as_str()
-                    .is_some_and(|id| servers.get(id).is_none())
-            });
-            drop(settings_guard);
-            if missing {
-                take_integrations(&self.files, keys, integrations)?;
-            }
-            return Ok(kept);
-        }
-        let mut selected = self.given["settings"].clone();
-        name_key_paths(
-            &mut selected,
-            &self.files.path("box/keys").to_string_lossy(),
-        );
-        let settings: Map<String, Value> = ["model", "mcp"]
-            .into_iter()
-            .filter_map(|name| {
-                selected
-                    .get(name)
-                    .map(|value| (name.to_owned(), value.clone()))
-            })
-            .collect();
-        kuvo_store::settings::validate(&settings).map_err(|_| crate::Error::Invalid("settings"))?;
-        self.files.write(SETTINGS, &settings)?;
-        Ok(kept)
-    }
-
-    /// The first phase can omit OpenCode altogether when no provider sign-ins were
-    /// selected. Older senders do not say, so keep their original ready handshake.
-    pub fn needs_opencode(&self) -> bool {
-        self.given["openCodeSignIns"] != Value::Bool(false) && !self.files.path(MARK).exists()
-    }
-
-    fn credential_input(input: &[u8]) -> Result<Value, crate::Error> {
-        let given: Value = serde_json::from_slice(input)
-            .map_err(|_| crate::Error::Invalid("SSH credential copy"))?;
-        if input.len() > source::MAX_BYTES || given["formatVersion"] != 1 || !given["credentials"].is_array() {
-            return Err(crate::Error::Invalid("SSH credential copy"));
-        }
-        Ok(given)
-    }
-
-    /// OpenCode's sign-in service, started for the sign-ins this copy saves before they're sent, so
-    /// that a start that fails is said as one. The caller closes it.
-    pub async fn start_opencode(&self) -> Result<OpenCode, crate::Error> {
-        self.check()?;
-        OpenCode::open(&self.files)
-            .await
-            .map_err(|message| crate::Error::Installer(message.into()))
-    }
-
-    /// `opencode`: the service [`Self::start_opencode`] started, where the sign-ins are saved.
-    pub async fn import(
-        &self,
-        keys: usize,
-        input: &[u8],
-        opencode: Option<&OpenCode>,
-    ) -> Result<SshSeedReport, crate::Error> {
-        self.check()?;
-        let given = Self::credential_input(input)?;
-        if self.given["openCodeSignIns"] == Value::Bool(false)
-            && given["credentials"].as_array().is_some_and(|entries| !entries.is_empty()) {
-            return Err(crate::Error::Invalid("SSH credential copy"));
-        }
-        let copying = Copying {
-            opencode,
-            record: true,
-        };
-        let answer = take_selected(&self.files, &given, true, copying).await;
-        if answer.status != 200 {
-            return Err(crate::Error::Installer(answer.message.unwrap_or_else(
-                || "The selected sign-ins could not be saved.".into(),
-            )));
-        }
-        Ok(SshSeedReport {
-            keys,
-            taken: answer.taken.unwrap_or(0),
-        })
-    }
-
-    /// Removes from the computer's own OpenCode the sign-ins this add copied there, by the ids
-    /// OpenCode gave them as they were saved: only those, through its own sign-in service, as they
-    /// were added. How many stay, where some couldn't be removed. The record goes either way: the
-    /// add is over, and sign-ins it said stay are the computer's own from then on.
-    pub async fn remove_copied_sign_ins(&self) -> Result<usize, crate::Error> {
-        self.check()?;
-        let ids = copied_sign_ins(&self.files);
-        // (A copy that was killed may have left its sign-in service running: starting it again
-        // retires that one, and closing it stops the new one.)
-        let leftover = self.files.path(SIGN_IN_SERVICE).exists();
-        if ids.is_empty() && !leftover {
-            return Ok(0);
-        }
-        let kept = match OpenCode::open(&self.files).await {
-            Ok(opencode) => {
-                let mut kept = 0;
-                for id in &ids {
-                    if !opencode.remove(id).await {
-                        kept += 1;
-                    }
-                }
-                opencode.close().await;
-                kept
-            }
-            Err(_) => ids.len(),
-        };
-        // (A record left behind names sign-ins this add copied; only this add's rollback reads it.)
-        let _ = self.files.remove(COPIED);
-        Ok(kept)
-    }
-
-    pub fn rollback(self) -> Result<(), crate::Error> {
-        self.check()?;
-        crate::cleanup::clear_with_copy_lock(&self.files, &self.copy).map_err(|source| {
-            crate::Error::File {
-                action: "rolling back SSH credential copy at",
-                path: self.files.root().into(),
-                source,
-            }
-        })
-    }
 }
 
 impl Answer {
@@ -348,39 +102,6 @@ pub struct OpenCode {
     session: NativeSignInSession,
 }
 
-/// The sign-ins an SSH copy saved in the computer's own OpenCode, by the ids OpenCode gave them:
-/// what a rollback of that add removes, and nothing else. Gone once the computer has joined.
-pub(crate) const COPIED: &str = "run/.ssh-copied-sign-ins.json";
-
-/// The record of OpenCode's sign-in service while one runs for this home.
-const SIGN_IN_SERVICE: &str = "run/agents/opencode-sign-ins/server.json";
-
-#[derive(Serialize, serde::Deserialize, Default)]
-struct Copied {
-    ids: Vec<String>,
-}
-
-fn copied_sign_ins(files: &Files) -> Vec<String> {
-    files
-        .read::<Copied>(COPIED)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-        .ids
-}
-
-fn record_copied(files: &Files, ids: &[String]) -> Result<(), crate::Error> {
-    files.write(COPIED, &Copied { ids: ids.to_vec() })
-}
-
-/// Where a copy saves its sign-ins: OpenCode's sign-in service already started for it (or one it
-/// starts itself), and whether it records what it saved for a rollback.
-#[derive(Default, Clone, Copy)]
-struct Copying<'a> {
-    opencode: Option<&'a OpenCode>,
-    record: bool,
-}
-
 const NO_OPENCODE: &str =
     "OpenCode isn't installed on this computer yet, so the selected sign-ins weren't saved: install OpenCode first.";
 const NOT_STARTED: &str = "OpenCode didn't start on this computer.";
@@ -396,13 +117,9 @@ impl OpenCode {
                 io::ErrorKind::NotFound => NO_OPENCODE,
                 _ => NOT_STARTED,
             })?;
-        // (The SSH copy's account token is the copy's, never OpenCode's.)
-        let env = std::env::vars_os()
-            .filter(|(key, _)| key != "KUVO_SSH_ACCOUNT_TOKEN")
-            .collect();
         let env = kuvo_store::opencode::native_sign_in_environment(
             root,
-            kuvo_agents::login_path::opencode_environment(env),
+            kuvo_agents::login_path::opencode_environment(std::env::vars_os().collect()),
         )
         .map_err(|_| NOT_STARTED)?;
         let service = NativeSignIns::new(root, staged, env).map_err(|_| NOT_STARTED)?;
@@ -415,44 +132,21 @@ impl OpenCode {
         }
     }
 
-    /// Each sign-in it keeps: its id and its provider (a copy never replaces a provider's).
-    async fn rows(&self) -> Option<Vec<(String, String)>> {
+    /// The provider of each sign-in it keeps (a copy never replaces a provider's).
+    async fn rows(&self) -> Option<Vec<String>> {
         let answer = self
             .session
             .call(Method::GET, "api/credential", None, WAIT)
             .await
             .ok()?;
         let rows = answer["data"].as_array()?;
-        Some(
-            rows.iter()
-                .filter_map(|row| {
-                    Some((row["id"].as_str()?.to_owned(), row["integrationID"].as_str()?.to_owned()))
-                })
-                .collect(),
-        )
+        Some(rows.iter().filter_map(|row| row["integrationID"].as_str().map(str::to_owned)).collect())
     }
 
-    /// The id OpenCode gave the saved sign-in; `None` where it wasn't saved.
-    async fn save(&self, entry: &Credential) -> Option<String> {
-        let body = serde_json::to_value(entry).ok()?;
-        let answer = self
-            .session
-            .call(Method::POST, "api/credential", Some(&body), WAIT)
-            .await
-            .ok()?;
-        answer["data"]["id"].as_str().map(str::to_owned)
-    }
-
-    /// Removes one sign-in by its id: `true` once it's gone (or was already).
-    async fn remove(&self, id: &str) -> bool {
-        let path = format!(
-            "api/credential/{}",
-            percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC)
-        );
-        match self.session.call(Method::DELETE, &path, None, WAIT).await {
-            Ok(_) => true,
-            Err(failure) => failure.status == Some(404),
-        }
+    async fn save(&self, entry: &Credential) -> bool {
+        let Ok(body) = serde_json::to_value(entry) else { return false };
+        let saved = self.session.call(Method::POST, "api/credential", Some(&body), WAIT).await;
+        saved.is_ok_and(|answer| answer["data"]["id"].is_string())
     }
 
     /// Stops the service this copy started, and only it.
@@ -506,7 +200,7 @@ pub async fn take(home: &Home, input: &[u8]) -> Answer {
     let Ok(_guard) = workspace() else {
         return Answer::refuse(503, "This computer could not prepare to copy credentials.");
     };
-    take_selected(&files, &given, true, Copying::default()).await
+    take_selected(&files, &given, true).await
 }
 
 /// `Err`, what stopped the copy where it can say (OpenCode not installed here, say).
@@ -525,14 +219,14 @@ pub(crate) async fn apply_installer(
     {
         return Err(None);
     }
-    let answer = take_selected(files, given, false, Copying::default()).await;
+    let answer = take_selected(files, given, false).await;
     match answer.status {
         200 => Ok(()),
         _ => Err(answer.message),
     }
 }
 
-async fn take_selected(files: &Files, given: &Value, once: bool, copying: Copying<'_>) -> Answer {
+async fn take_selected(files: &Files, given: &Value, once: bool) -> Answer {
     let Some(credentials) = given["credentials"].as_array() else {
         return Answer::refuse(400, INVALID);
     };
@@ -559,22 +253,16 @@ async fn take_selected(files: &Files, given: &Value, once: bool, copying: Copyin
     let taken = if portable.is_empty() {
         0
     } else {
-        let mut own = None;
-        let opencode = match copying.opencode {
-            Some(started) => started,
-            None => match OpenCode::open(files).await {
-                Ok(opencode) => &*own.insert(opencode),
-                Err(message) => {
-                    let mut refused = Answer::refuse(503, message);
-                    refused.keys = keys;
-                    return refused;
-                }
-            },
+        let opencode = match OpenCode::open(files).await {
+            Ok(opencode) => opencode,
+            Err(message) => {
+                let mut refused = Answer::refuse(503, message);
+                refused.keys = keys;
+                return refused;
+            }
         };
-        let saved = save_new(opencode, portable, copying.record.then_some(files)).await;
-        if let Some(own) = own {
-            own.close().await;
-        }
+        let saved = save_new(&opencode, portable).await;
+        opencode.close().await;
         match saved {
             Ok(taken) => taken,
             Err(taken) => {
@@ -595,48 +283,14 @@ async fn take_selected(files: &Files, given: &Value, once: bool, copying: Copyin
 }
 
 /// Saves each sign-in for a provider it has none for yet: how many, or how many before one failed.
-/// With `record`, each saved one's id is recorded before the next is saved, for a rollback.
-async fn save_new(
-    opencode: &OpenCode,
-    portable: Vec<Credential>,
-    record: Option<&Files>,
-) -> Result<usize, usize> {
-    let before = opencode.rows().await.ok_or(0usize)?;
-    let mut existing: HashSet<String> = before.iter().map(|(_, provider)| provider.clone()).collect();
-    let mut copied = record.map(copied_sign_ins).unwrap_or_default();
+async fn save_new(opencode: &OpenCode, portable: Vec<Credential>) -> Result<usize, usize> {
+    let mut existing: HashSet<String> = opencode.rows().await.ok_or(0usize)?.into_iter().collect();
     let mut taken = 0;
     for entry in portable {
         if existing.contains(&entry.integration_id) {
             continue;
         }
-        let saved = opencode.save(&entry).await;
-        let recorded = match (record, &saved) {
-            (Some(files), Some(id)) => {
-                copied.push(id.clone());
-                record_copied(files, &copied).is_ok()
-            }
-            _ => true,
-        };
-        if saved.is_none() || !recorded {
-            if let Some(files) = record {
-                // It may be saved after all, its answer lost (or its record not written): whatever
-                // it saved for that provider is recorded, so that a rollback finds it. (A sign-in for
-                // that provider made in OpenCode itself in this same moment would be counted too.)
-                for (id, provider) in opencode.rows().await.unwrap_or_default() {
-                    if provider == entry.integration_id
-                        && !before.iter().any(|(old, _)| *old == id)
-                        && !copied.contains(&id)
-                    {
-                        copied.push(id);
-                    }
-                }
-                if record_copied(files, &copied).is_err() {
-                    // Unrecorded, a rollback couldn't find it: it goes now.
-                    if let Some(id) = saved {
-                        opencode.remove(&id).await;
-                    }
-                }
-            }
+        if !opencode.save(&entry).await {
             return Err(taken);
         }
         existing.insert(entry.integration_id);
@@ -724,24 +378,6 @@ fn no_redirected_path(path: &Path) -> io::Result<()> {
 }
 
 /// `bin` is the installation's own folder, or its link to the release it selected.
-fn selected_release_or_own(bin: &Path) -> io::Result<()> {
-    use std::path::Component::Normal;
-    match bin.symlink_metadata() {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            let target = fs::read_link(bin)?;
-            match target.components().collect::<Vec<_>>().as_slice() {
-                [Normal(versions), Normal(_), Normal(folder)]
-                    if *versions == "versions" && *folder == "bin" =>
-                {
-                    Ok(())
-                }
-                _ => Err(io::Error::other("redirected settings path")),
-            }
-        }
-        _ => no_redirected_path(bin),
-    }
-}
-
 fn take_integrations(
     files: &Files,
     selected: &Map<String, Value>,

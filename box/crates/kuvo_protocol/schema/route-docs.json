@@ -248,30 +248,10 @@
     },
     "GET kuvo/computers/add": {
       "area": "box",
-      "description": "Whether this box can add computers (else `why`), SSH hosts to suggest, and its tries."
+      "description": "Whether this box can add computers, else `why`; a member asks the main. `hosts` and `tries` are always empty: a client from before 0.8.0 reads them."
     },
     "GET kuvo/computers/add/events": {
       "area": "box"
-    },
-    "POST kuvo/computers/add": {
-      "area": "box",
-      "description": "Add a computer over SSH (`destination` as `ssh` takes it); a member passes it to the main."
-    },
-    "POST kuvo/computers/add/:id/answer": {
-      "area": "box",
-      "description": "Answer what a try asks (a host key, an account to recover); `at` names the ask it answers."
-    },
-    "DELETE kuvo/computers/add/:id": {
-      "area": "box",
-      "description": "Stop a try under way (at its next step), or forget one that's over."
-    },
-    "POST kuvo/computers/:key/setup": {
-      "area": "box",
-      "description": "Set Up Again over SSH at the address it was added under, bringing its Kuvo up to this box's."
-    },
-    "POST kuvo/computers/:key/uninstall": {
-      "area": "box",
-      "description": "Uninstall Kuvo Code there over SSH, then remove it from your computers as DELETE does."
     },
     "POST kuvo/update/retry": {
       "area": "box",
@@ -280,10 +260,6 @@
     "POST kuvo/computers/joining/retry": {
       "area": "box",
       "description": "Try Again on a machine still joining (`joining`, by its `id`): its next try at once."
-    },
-    "POST kuvo/computers/:key/update": {
-      "area": "box",
-      "description": "Update Now on a machine this box set up over SSH: its Kuvo brought up to this box's at once."
     },
     "GET kuvo/computers": {
       "area": "box",

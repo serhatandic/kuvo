@@ -122,9 +122,6 @@ It's set once and never changed:
 - **A setup code:** the approved applicant key. Someone else with the invitation is refused.
 - **A sandbox:** the key it claimed with, given when this setup asks the main for its invitation.
   The account service names that key, for a sandbox this setup paid for.
-- **SSH:** the invitation is marked as made for an SSH add, as the new computer has no key yet. The
-  token goes only through that connection's standard input, and the first key to bring it is bound.
-  Until then, someone who gets hold of that token could join with it.
 
 An invitation without a record is refused, whoever made it. The refusal comes before the applicant
 binds a claim, so a new code works there at once. Unlinking a computer ends every invitation nobody
