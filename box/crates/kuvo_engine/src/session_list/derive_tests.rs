@@ -574,7 +574,8 @@ async fn a_bots_own_conversation_and_its_delegated_work_are_distinct() {
 }
 
 /// A session made to take part in a group chat is in none of the lists, but its row is there to
-/// open and to find. One that was there before and only joined one stays where it was.
+/// open and to find. One that was there before and only joined one stays where it was. Once the group
+/// chat is deleted, it's listed as any other.
 #[tokio::test]
 async fn a_session_made_for_a_group_chat_is_in_no_list() {
     let home = tempfile::tempdir().unwrap();
@@ -584,10 +585,16 @@ async fn a_session_made_for_a_group_chat_is_in_no_list() {
     stand.write(header("ses_own", "Mine", "/work/app", json!({})));
     stand.write(header("ses_made", "Neon", "/work/app", made.clone()));
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand);
-    let list = LocalSessions::start(engine);
+    let list = LocalSessions::start(engine.clone());
     let catalog = until(&list, "both rows", |list| list.row("ses_own").is_some() && list.row("ses_made").is_some()).await;
     assert_eq!((catalog.row("ses_made").unwrap().flag("groupChat"), catalog.row("ses_own").unwrap().fact("groupChat")), (true, None));
     assert_eq!((&said(&catalog)["chats"]["shown"], &said(&catalog)["chats"]["total"]), (&json!(["ses_own"]), &json!(1)));
+
+    for id in ["ses_own", "ses_made"] {
+        assert!(engine.outlives_group_chat(id).await.is_ok());
+    }
+    let catalog = until(&list, "it's a chat of its own", |list| list.row("ses_made").is_some_and(|row| !row.flag("groupChat"))).await;
+    assert_eq!(said(&catalog)["chats"]["total"], json!(2));
 }
 
 #[tokio::test]

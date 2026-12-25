@@ -24,7 +24,7 @@ fn settled() -> GroupChatError {
 }
 
 /// Names as a sentence has them: "Mira, Scout and Ben".
-fn joined(names: &[String]) -> String {
+pub(super) fn joined(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),

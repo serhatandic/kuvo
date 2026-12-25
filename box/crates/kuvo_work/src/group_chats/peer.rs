@@ -1118,7 +1118,8 @@ impl GroupChats {
                 | Files { .. }
                 | CheckTask { .. }
                 | StartTask { .. }
-                | TaskReport { .. },
+                | TaskReport { .. }
+                | Forget { .. },
                 Ack { delivery },
             ) if delivery == id => {}
             (_, Refused { delivery, .. }) if delivery == id => {
@@ -1305,6 +1306,11 @@ impl GroupChats {
             }
             TaskReport { group_chat, task, status, reason } => {
                 self.report_task(sender, group_chat, task, *status, reason.clone()).await?;
+                Ok(ack)
+            }
+            Forget { group_chat, member } if group_chat.host == sender => {
+                self.require_owner(member, &self.here())?;
+                self.0.voice.forget(group_chat.clone(), member.clone()).await?;
                 Ok(ack)
             }
             Result {

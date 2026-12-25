@@ -84,6 +84,11 @@ impl GroupChats {
         self.advertises(computer, WISHES_FEATURE)
     }
 
+    /// Whether that computer renames and deletes its group chats, and forgets others' deleted ones.
+    pub(super) fn manages(&self, computer: &str) -> bool {
+        self.advertises(computer, MANAGE_FEATURE)
+    }
+
     fn advertises(&self, computer: &str, feature: &str) -> bool {
         computer == self.here()
             || {

@@ -363,6 +363,8 @@ pub enum Effect {
     Card { member: MemberId, result: String, #[serde(default)] tell: bool },
     Note { item: ItemLink, result: String },
     Task(String),
+    /// The chat was deleted: this member is no longer told of it.
+    Forget(MemberId),
 }
 
 /// Sealed v2 document. Host sets the header, revision and clock. The actor
@@ -379,6 +381,13 @@ pub struct GroupChat {
     pub creator: Creator,
     pub leader: String,
     pub name: String,
+    /// The person named it, so its leader's plans don't.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub named: bool,
+    /// The person deleted it. Nothing of what was in it is left, and nothing goes on in it. Its record
+    /// stays so that what a member still sends finds no chat, and its last deliveries are finished.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     pub item: Option<ItemLink>,
     pub purpose: Option<String>,
     /// Who the person asked for this chat, in that bot's own conversation. It tells them the

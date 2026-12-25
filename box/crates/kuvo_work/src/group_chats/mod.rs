@@ -86,6 +86,10 @@ pub trait Voice: Send + Sync {
         member: MemberId,
         tell: Option<Tell>,
     ) -> Pending<'_, ()>;
+    /// The chat was deleted. A member that was made for it is listed as any session from then on.
+    fn forget(&self, _group_chat: GroupChatRef, _member: MemberId) -> Pending<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Service resolves the authenticated origin, allocates a group chat reference at
@@ -168,6 +172,8 @@ pub trait GroupChatService: Send + Sync {
     fn older(&self, cursor: GroupChatRef) -> Pending<'_, GroupChatList>;
     /// Marks each one kept here read. How many had something new.
     fn read_all(&self) -> Pending<'_, u64>;
+    /// What its menu offers.
+    fn actions(&self, group_chat: GroupChatRef) -> Pending<'_, serde_json::Value>;
     fn detail(&self, group_chat: GroupChatRef, after: u64) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>>;
 }
 
@@ -177,6 +183,7 @@ pub use asks::{OpenAsk, OpenAsks};
 mod earlier;
 mod old_groups;
 pub(crate) mod files;
+mod menu;
 pub mod result;
 pub mod rules;
 pub mod runner;

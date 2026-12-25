@@ -31,7 +31,7 @@ use tokio::sync::{mpsc, watch};
 const NOW: i64 = 1_800_000_000_000;
 /// How many of the features of Group chats today's Kuvo has, and one from before it said when a chat
 /// was made (`connect_as`).
-const NEWEST: usize = 5;
+const NEWEST: usize = 6;
 const BEFORE_CREATED: usize = 3;
 const STUDIO: [u8; 32] = [11; 32];
 const ATLAS: [u8; 32] = [12; 32];
@@ -227,7 +227,7 @@ async fn connect_as(
         None,
         clock,
         None,
-        if enabled { &[kuvo_peers::project_link::FEATURE, FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE, FROM_FEATURE][..=served] } else { &[] },
+        if enabled { &[kuvo_peers::project_link::FEATURE, FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE, FROM_FEATURE, MANAGE_FEATURE][..=served] } else { &[] },
         false,
         false,
     )

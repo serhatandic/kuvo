@@ -1,10 +1,7 @@
-//! Real group chat, legacy group and sealed file stores in private homes. A child
+//! Real group chat and sealed file stores in private homes. A child
 //! exits during a real atomic write to leave a draft exactly as a crash does.
 use kuvo_store::files;
-use kuvo_work::{
-    groups,
-    group_chats::{store::Store, *},
-};
+use kuvo_work::group_chats::{store::Store, *};
 use std::{fs, io::Write, path::Path, process::Command};
 
 const EARLIER: &str = include_str!("group_chats/waiting.json");
@@ -154,12 +151,6 @@ fn rollback_keeps_group_bytes_and_refuses_to_replace_a_future_group_chat_or_jour
     store.save(&group_chat, None).unwrap();
     let entry = journal();
     store.save_journal(&entry).unwrap();
-    let legacy = groups::store::Store::new(home);
-    assert_eq!(legacy.ids(), ["grp_first"]);
-    assert_eq!(
-        legacy.read("grp_first").unwrap().unwrap().record.group.name,
-        "Earlier"
-    );
     assert_eq!(store.list().unwrap(), [group_chat.group_chat.id.clone()]);
     let journal_path = peer_file(home);
     let future = br#"{"kuvo":77,"unrecognized":true}"#;

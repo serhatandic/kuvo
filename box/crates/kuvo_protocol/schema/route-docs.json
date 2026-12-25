@@ -807,6 +807,18 @@
       "area": "group_chats",
       "description": "Make one of `leaders` the leader, with the wait’s ID where the chat waits for the present one."
     },
+    "GET kuvo/group_chats/:id/actions": {
+      "area": "group_chats",
+      "description": "What its menu offers beside its pin (`?host=`), with each one's words and what's asked first. `held`: why none of it can be done now, as while its computer is away."
+    },
+    "POST kuvo/group_chats/:id/rename": {
+      "area": "group_chats",
+      "description": "Name it. Its leader’s plans don’t name it any more. Refused while its computer is away."
+    },
+    "POST kuvo/group_chats/:id/delete": {
+      "area": "group_chats",
+      "description": "Stop it, and delete its messages and results. Work already handed out goes on, and its members keep their conversations. Refused while its computer is away."
+    },
     "GET kuvo/integrations": {
       "area": "integrations",
       "description": "Every integration this box offers, in the page's order, with how each one added here is doing."

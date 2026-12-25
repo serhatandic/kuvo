@@ -73,10 +73,16 @@ impl GroupChats {
             if let Some(native) = &group_chats.0.native {
                 native.work.group_chat_asks().follow(group_chat);
             }
+            let news = &group_chats.0.news;
+            if group_chat.deleted {
+                if news.state.lock().unwrap().local.remove(&group_chat.group_chat).is_some() {
+                    news.changed.send_replace(());
+                }
+                return;
+            }
             let mut summary =
                 view::summary(group_chat, group_chats.0.reader.view().roster.local().name, group_chats.now());
             summary.created_at = Some(group_chat.created_at.into());
-            let news = &group_chats.0.news;
             let mut state = news.state.lock().unwrap();
             if let Some(old) = state.local.get(&group_chat.group_chat) {
                 // A receipt changes the revision and relative time can drift
@@ -154,6 +160,12 @@ impl GroupChats {
             group_chats,
             sequence: 1.into(),
         }
+    }
+
+    /// Its row in the list, wherever it's kept.
+    pub(super) fn row(&self, group_chat: &GroupChatRef) -> Reply<GroupChatSummary> {
+        let link = view::link(group_chat);
+        self.snapshot(true).group_chats.into_iter().find(|row| row.group_chat == link).ok_or(GroupChatError::Missing)
     }
 
     /// The list as that computer can read it. When a chat was made never changes, so it's never why
@@ -277,6 +289,9 @@ impl GroupChats {
             let mut deliveries = self.delivery_changes();
             let weak = Arc::downgrade(&self.0);
             let project = move |chat: &GroupChat, reader: &kuvo_peers::setup_lists::Reader| {
+                if chat.deleted {
+                    return Err(GroupChatError::Missing);
+                }
                 let group_chats = GroupChats(weak.upgrade().ok_or(GroupChatError::Unsupported)?);
                 let facts = view::Facts {
                     now: reader.now() as u64,

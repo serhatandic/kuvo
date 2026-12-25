@@ -1207,7 +1207,7 @@ impl GroupChat {
             host: self.group_chat.host.clone(),
             id: self.group_chat.id.to_string(),
         };
-        if !matches!(c, ClientCommand::Viewed(_)) {
+        if !matches!(c, ClientCommand::Viewed(_) | ClientCommand::Rename(_)) {
             self.alone = 0;
         }
         let sequence = match c {
@@ -1251,6 +1251,16 @@ impl GroupChat {
             }
             ClientCommand::Lead(c) if c.group_chat == group_chat => {
                 self.lead(MemberId::Bot(c.leader), c.waiting.as_deref())?;
+                None
+            }
+            ClientCommand::Rename(c) if c.group_chat == group_chat => {
+                let name = c.name.split_whitespace().collect::<Vec<_>>().join(" ");
+                require(!name.is_empty(), "Give the group chat a name.")?;
+                (self.name, self.named) = (name, true);
+                None
+            }
+            ClientCommand::Delete(c) if c.group_chat == group_chat => {
+                self.delete(host);
                 None
             }
             ClientCommand::Answer(c) if c.group_chat == group_chat => {
@@ -1357,7 +1367,64 @@ impl GroupChat {
         Ok(())
     }
 
+    /// Ends what goes on here and forgets everything that was said. Work handed out goes on, where it is.
+    fn delete(&mut self, host: &dyn Host) {
+        self.stop(host);
+        let members = self.members.iter()
+            .filter(|m| m.admission.status == Admission::Joined)
+            .filter_map(|m| m.admission.member.clone());
+        let forget: Vec<_> = members.collect();
+        // A turn that began elsewhere still has to end, also after a restart.
+        let mut outbox = std::mem::take(&mut self.outbox);
+        outbox.retain(|d| d.status == DeliveryStatus::Pending && matches!(d.effect, Effect::Cancel(_)));
+        *self = GroupChat {
+            deleted: true,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            revision: self.revision,
+            // (So that `old_groups` doesn't take them for new ones.)
+            brought: std::mem::take(&mut self.brought),
+            outbox,
+            ..empty(self.group_chat.clone(), self.leader.clone(), Creator::User, GroupChatState::Resting, self.updated_at)
+        };
+        forget.into_iter().for_each(|member| self.part_from(member));
+    }
+
+    fn part_from(&mut self, member: MemberId) {
+        let id = match &member { MemberId::Bot(id) | MemberId::Session(id) => format!("forget_{id}") };
+        self.enqueue(id, Effect::Forget(member));
+    }
+
+    /// What still comes in for a chat that was deleted.
+    fn late(&mut self, c: Command) -> Reply<Outcome> {
+        match c {
+            Command::Client { command: command @ ClientCommand::Delete(_), .. } => {
+                return Ok(Outcome::Receipt(Response::Client(ClientReceipt {
+                    operation: client_operation(&command).to_owned(),
+                    group_chat: Some(Address { host: self.group_chat.host.clone(), id: self.group_chat.id.to_string() }),
+                    status: DeliveryStatus::Accepted,
+                    revision: Some(self.revision.into()),
+                    sequence: None,
+                    words: None,
+                })));
+            }
+            Command::Client { .. } | Command::Tool(_) => return Err(GroupChatError::Missing),
+            // It was being started as the chat went.
+            Command::Admitted(AdmissionReceipt { status: Admission::Joined, member: Some(member), .. }) => self.part_from(member),
+            Command::Delivery(d) => {
+                if let Some(old) = self.outbox.iter_mut().find(|old| old.id == d.id && old.effect == d.effect) {
+                    *old = d;
+                }
+            }
+            _ => {}
+        }
+        Ok(Outcome::Applied)
+    }
+
     pub(super) fn apply(&mut self, host: &dyn Host, c: Command) -> Reply<Outcome> {
+        if self.deleted {
+            return self.late(c);
+        }
         let outcome = match c {
             Command::Client { command, files, .. } => {
                 let operation = client_operation(&command).to_owned();
@@ -1415,6 +1482,8 @@ pub(super) fn client_operation(c: &ClientCommand) -> &str {
         ClientCommand::Answer(c) => &c.operation,
         ClientCommand::GoOn(c) => &c.operation,
         ClientCommand::Lead(c) => &c.operation,
+        ClientCommand::Rename(c) => &c.operation,
+        ClientCommand::Delete(c) => &c.operation,
     }
 }
 
@@ -1435,12 +1504,18 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         }) => (id.clone(), Creator::Bot(id.clone()), GroupChatState::Planning),
         _ => return Err(GroupChatError::Missing),
     };
-    Ok(GroupChat {
+    Ok(GroupChat { name: "New Group Chat".into(), ..empty(group_chat, leader, creator, state, now) })
+}
+
+fn empty(group_chat: GroupChatRef, leader: String, creator: Creator, state: GroupChatState, now: u64) -> GroupChat {
+    GroupChat {
         kuvo: 2,
         group_chat,
         creator,
         leader,
-        name: "New Group Chat".into(),
+        name: String::new(),
+        named: false,
+        deleted: false,
         item: None,
         purpose: None,
         asked_of: None,
@@ -1469,7 +1544,7 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         results: vec![],
         outbox: vec![],
         receipts: vec![],
-    })
+    }
 }
 
 pub fn page(group_chat: &GroupChat, reader: &MemberId, after: u64) -> ReadPage {

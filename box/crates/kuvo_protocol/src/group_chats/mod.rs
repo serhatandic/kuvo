@@ -100,6 +100,9 @@ pub const FILES_FEATURE: &str = "group_chats.files";
 /// another computer's. An app or a computer without it refuses a list that says it.
 pub const CREATED_FEATURE: &str = "group_chats.created";
 
+/// Renames and deletes a group chat, and takes a deleted one out of its members' conversations.
+pub const MANAGE_FEATURE: &str = "group_chats.manage";
+
 /// Host-generated opaque component. Never accept paths or the peer spool.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String")]
@@ -324,4 +327,6 @@ pub enum ClientCommand {
     Answer(crate::routes::post_kuvo_group_chats_id_answer::Request),
     GoOn(crate::routes::post_kuvo_group_chats_id_go_on::Request),
     Lead(crate::routes::post_kuvo_group_chats_id_lead::Request),
+    Rename(crate::routes::post_kuvo_group_chats_id_rename::Request),
+    Delete(crate::routes::post_kuvo_group_chats_id_delete::Request),
 }

@@ -729,6 +729,13 @@ agent's `settings_read` and `settings_change` of the page `app`.
   turn on the serving computer, else from the lists its computer tells anyway: at work, or
   `look: "you"` where it stands still for the person. Then `whyWords` is empty, and a client shows what that conversation
   asks (`kuvo/sessions/<id>/asks`) right there, answered on its own computer.
+  With `group_chats.manage`, `GET kuvo/group_chats/:id/actions?host=` says what its menu offers beside
+  its pin, in the shape of a session’s: `rename` and `delete`, with what’s asked first, and `held` while
+  its computer is away or needs an update. `POST …/rename` takes `name`, and its leader’s plans don’t
+  name it after that. `POST …/delete` stops it and deletes its messages and results. For a chat of another
+  computer both go as a client command, only to one that has the feature and is there now, and the
+  receipt is `pending` until that computer did it. The chat then leaves every list. Its members’
+  computers are told (kind `forget`) to take it out of their conversations; one without the feature isn’t.
 - **Group chats of before `group_chats.v2`** (`groups/<id>/`) become today's once, when the box starts:
   `grp_x` is `group_chat_grpx` from then on (`GroupChatId::of_earlier`). A computer that hasn't updated
   still runs its own, and is told that a bot here needs an update for a turn in one.

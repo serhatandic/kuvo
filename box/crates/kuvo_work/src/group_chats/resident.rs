@@ -124,6 +124,23 @@ impl Drop for Guard {
     }
 }
 
+impl Native {
+    /// What else on this computer was there for a chat that was deleted: its pin, and a meeting it had.
+    pub(super) async fn clear(&self, id: GroupChatId) {
+        let home = self.home.clone();
+        let cleared = tokio::task::spawn_blocking(move || {
+            if let Err(error) = old_groups::call_off_meeting(&home, &id) {
+                eprintln!("Kuvo could not call off the meeting of the deleted group chat {id}: {error}");
+            }
+            kuvo_store::pins::change(&home, |pins| pins.unpin(id.as_str(), &kuvo_store::pins::Now { chief: None, there: &|_| true }))
+                .inspect_err(|error| eprintln!("Kuvo could not unpin the deleted group chat {id}: {error}"))
+        }).await;
+        if matches!(cleared, Ok(Ok(()))) {
+            kuvo_services::setup_choices::look();
+        }
+    }
+}
+
 impl Host for Native {
     fn member(&self, group_chat: &GroupChatRef, spec: &MemberSpec, operation: &str) -> Reply<Member> {
         service::member(&self.reader, self.store.as_ref(), group_chat, spec, operation)

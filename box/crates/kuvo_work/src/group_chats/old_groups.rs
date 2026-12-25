@@ -4,7 +4,7 @@
 //! added the next time. Goes when no supported upgrade or recovery starts from those versions.
 //!
 //! `group_chats/earlier/<old id>.json` says what has come along: a message is known by its own ID,
-//! and a chat that's gone while its note is there was deleted, and stays so.
+//! and a chat that was deleted stays so until something new is written in the old one.
 use super::{store::Store, *};
 use crate::{
     bots::here::BotHere,
@@ -179,21 +179,12 @@ pub(super) struct OldGroups<'a> {
 }
 
 impl OldGroups<'_> {
-    fn note_path(&self, old: &str) -> PathBuf {
-        self.home.join("group_chats/earlier").join(format!("{old}.json"))
-    }
-
     fn note(&self, old: &str) -> Reply<Option<Note>> {
-        let Some(bytes) = files::read(&self.note_path(old))? else { return Ok(None) };
-        let note: Note = serde_json::from_slice(&bytes)?;
-        if note.kuvo != 1 {
-            return Err(GroupChatError::Version(note.kuvo));
-        }
-        Ok(Some(note))
+        saved_note(self.home, old)
     }
 
     fn save_note(&self, old: &str, note: &Note) -> Reply<()> {
-        Ok(files::write_atomic(&self.note_path(old), &serde_json::to_vec(note)?)?)
+        Ok(files::write_atomic(&note_path(self.home, old), &serde_json::to_vec(note)?)?)
     }
 
     fn ids(&self) -> Reply<Vec<(String, GroupChatId)>> {
@@ -236,14 +227,14 @@ impl OldGroups<'_> {
         if read.record.status.as_deref() == Some("held") && read.record.move_import.is_some() && !read.record.restore_review {
             return Ok(());
         }
-        let chat = match self.store.load(&id) {
+        let saved = match self.store.load(&id) {
             Ok(chat) => Some(chat),
             Err(GroupChatError::Missing) => None,
             Err(error) => return Err(error),
         };
         // (The chat itself knows what came last: its note may not have been written.)
         let mut known = note.as_ref().map(|note| note.messages.clone()).unwrap_or_default();
-        known.extend(chat.iter().flat_map(|chat| chat.brought.iter().cloned()));
+        known.extend(saved.iter().flat_map(|chat| chat.brought.iter().cloned()));
         let new: Vec<_> = read.messages.iter().filter(|m| !known.contains(&m.id)).collect();
         let group = &read.record.group;
         let before = note.as_ref().and_then(|note| note.meeting.clone());
@@ -252,12 +243,16 @@ impl OldGroups<'_> {
             (Some(planned), None) if planned.done => Some(planned),
             (before, meeting) => meeting.map(|meeting| Planned { instead_of: before.map(Box::new), ..self.planned(meeting, &read.record) }),
         };
-        match chat {
+        let was = saved.as_ref().map(|chat| chat.revision);
+        let gone = saved.as_ref().is_some_and(|chat| chat.deleted);
+        match saved.filter(|chat| !chat.deleted) {
             // Deleted, and nothing was written there since.
-            None if note.is_some() && new.is_empty() => (),
+            None if (note.is_some() || gone) && new.is_empty() => (),
             None => {
                 let all: Vec<_> = read.messages.iter().collect();
-                self.store.save(&self.fresh(id.clone(), &read, &all, meeting.as_ref()), None)?;
+                let mut chat = self.fresh(id.clone(), &read, &all, meeting.as_ref());
+                chat.revision = chat.revision.max(was.map_or(0, |was| was + 1));
+                self.store.save(&chat, was)?;
             }
             Some(was) => {
                 let mut chat = was.clone();
@@ -323,6 +318,8 @@ impl OldGroups<'_> {
             creator: Creator::User,
             leader: String::new(),
             name: group.name.clone(),
+            named: false,
+            deleted: false,
             item: None,
             purpose: (!empty).then(|| old.purpose()),
             asked_of: None,
@@ -512,9 +509,10 @@ impl OldGroups<'_> {
                 let Some(mut note) = self.note(&old)? else { return Ok(()) };
                 let Some(planned) = note.meeting.as_mut().filter(|planned| !planned.done) else { return Ok(()) };
                 match self.store.load(&id) {
-                    Ok(chat) => self.plan(&chat, planned)?,
                     // Deleted, and its meeting with it.
+                    Ok(chat) if chat.deleted => (),
                     Err(GroupChatError::Missing) => (),
+                    Ok(chat) => self.plan(&chat, planned)?,
                     Err(error) => return Err(error),
                 }
                 planned.done = true;
@@ -529,7 +527,7 @@ impl OldGroups<'_> {
     fn plan(&self, chat: &GroupChat, planned: &Planned) -> Reply<()> {
         if let Some(before) = &planned.instead_of
             && let Some(bot) = self.bot(&before.bot)
-            && let letters = before.letters(chat)?
+            && let letters = before.letters(&chat.group_chat.id)?
             && inbox::find_key(&bot.folder, &letters, false)?.is_some()
         {
             inbox::cancel(&bot.folder, &letters)?;
@@ -538,7 +536,7 @@ impl OldGroups<'_> {
         let others = chat.members.iter().filter(|m| m.admission.status == Admission::Joined)
             .filter_map(|m| match &m.spec { MemberSpec::Bot(id) => self.bot(id), _ => None });
         let Some(bot) = self.bot(&planned.bot).into_iter().chain(others).next() else { return Ok(()) };
-        let letters = &planned.letters(chat)?;
+        let letters = &planned.letters(&chat.group_chat.id)?;
         if inbox::find_key(&bot.folder, letters, false)?.is_some() || bot.folder.join(".occurrences").join(letters).try_exists()? {
             return Ok(());
         }
@@ -568,10 +566,10 @@ impl OldGroups<'_> {
 
 impl Planned {
     /// Its name in a schedule: always the same, so one that was added and not noted is found again.
-    fn letters(&self, chat: &GroupChat) -> Reply<String> {
+    fn letters(&self, chat: &GroupChatId) -> Reply<String> {
         let Meeting { next, topic, every, at, weekday } = &self.meeting;
         let once = every.is_none().then_some(next);
-        Ok(service::digest(&("meeting", &chat.group_chat.id, topic, every, at, weekday, once))?[..12].to_owned())
+        Ok(service::digest(&("meeting", chat, topic, every, at, weekday, once))?[..12].to_owned())
     }
 
     /// When it's next held, in seconds. None: only once, and that has passed.
@@ -595,6 +593,34 @@ impl Planned {
         };
         Some(clock::next(zone, due, &repeat, now))
     }
+}
+
+fn note_path(home: &Path, old: &str) -> PathBuf {
+    home.join("group_chats/earlier").join(format!("{old}.json"))
+}
+
+fn saved_note(home: &Path, old: &str) -> Reply<Option<Note>> {
+    let Some(bytes) = files::read(&note_path(home, old))? else { return Ok(None) };
+    let note: Note = serde_json::from_slice(&bytes)?;
+    if note.kuvo != 1 {
+        return Err(GroupChatError::Version(note.kuvo));
+    }
+    Ok(Some(note))
+}
+
+/// The chat was deleted: the meeting that came along with it goes, whoever here has it.
+pub(super) fn call_off_meeting(home: &Path, id: &GroupChatId) -> Reply<()> {
+    let Some(old) = id.as_str().strip_prefix("group_chat_grp").map(|rest| format!("grp_{rest}")) else { return Ok(()) };
+    let Some(planned) = saved_note(home, &old)?.and_then(|note| note.meeting) else { return Ok(()) };
+    let letters = planned.letters(id)?;
+    for name in kuvo_store::files::list_checked(&home.join("bots"))? {
+        if let Some(bot) = name.to_str().and_then(|name| BotHere::read(&home.join("bots"), name))
+            && inbox::find_key(&bot.folder, &letters, false)?.is_some()
+        {
+            inbox::cancel(&bot.folder, &letters)?;
+        }
+    }
+    Ok(())
 }
 
 /// After the update can't be gone back from.
@@ -728,7 +754,23 @@ mod tests {
             self.store.load(&self.id()).unwrap()
         }
         fn delete(&self) {
-            fs::remove_dir_all(self.home.path().join("group_chats").join(self.id().as_str())).unwrap();
+            struct Nobody;
+            impl runner::Host for Nobody {
+                fn member(&self, _: &GroupChatRef, _: &MemberSpec, _: &str) -> Reply<Member> {
+                    Err(GroupChatError::Missing)
+                }
+            }
+            let mut chat = self.chat();
+            let was = chat.revision;
+            chat.revision += 1;
+            let command = serde_json::from_value(json!({"action":"delete","body":{"operation":"delete","groupChat":chat.group_chat}})).unwrap();
+            chat.apply(&Nobody, Command::Client { origin: "keyA".into(), command, files: vec![] }).unwrap();
+            self.store.save(&chat, Some(was)).unwrap();
+            call_off_meeting(self.home.path(), &self.id()).unwrap();
+        }
+        fn gone(&self) -> bool {
+            let chat = self.chat();
+            chat.deleted && chat.messages.is_empty() && chat.name.is_empty()
         }
         fn change(&self, change: impl FnOnce(&mut Value)) {
             let mut group: Value = serde_json::from_slice(&self.old().0).unwrap();
@@ -801,7 +843,7 @@ mod tests {
         computer.start();
         let chat = computer.chat();
         // Cut off after the chat, before its note.
-        let note = computer.old_groups().note_path(OLD);
+        let note = note_path(computer.home.path(), OLD);
         fs::remove_file(&note).unwrap();
         computer.start();
         assert_eq!(computer.chat(), chat);
@@ -824,7 +866,7 @@ mod tests {
         fs::write(&pins, "[{").unwrap();
         computer.start();
         // Unreadable pins hold up nothing, and are changed once they can be.
-        let note = computer.old_groups().note_path(OLD);
+        let note = note_path(computer.home.path(), OLD);
         assert!(fs::read_to_string(&note).unwrap().contains("pin_left"));
         fs::remove_file(&pins).unwrap();
         computer.start();
@@ -940,12 +982,19 @@ mod tests {
         computer.start();
         let first = computer.chat();
         computer.delete();
+        // Its note was never written.
+        let note = note_path(computer.home.path(), OLD);
+        let noted = fs::read(&note).unwrap();
+        fs::remove_file(&note).unwrap();
         computer.start();
-        assert_eq!(computer.store.list().unwrap(), []);
+        assert!(computer.gone());
+        fs::write(&note, noted).unwrap();
+        computer.start();
+        assert!(computer.gone());
         // Written again without a change, as 0.7.2 does when it's looked at.
         computer.write("group.json", &serde_json::from_slice(&computer.old().0).unwrap());
         computer.start();
-        assert_eq!(computer.store.list().unwrap(), []);
+        assert!(computer.gone());
 
         computer.say("gm_8", "Are you there?");
         computer.start();
@@ -956,7 +1005,7 @@ mod tests {
         assert!(chat.revision > first.revision);
         computer.delete();
         computer.start();
-        assert_eq!(computer.store.list().unwrap(), []);
+        assert!(computer.gone());
     }
 
     #[test]
@@ -971,9 +1020,9 @@ mod tests {
         let note = fs::read_to_string(computer.home.path().join("bots/bot_mira/wakes").join(&planned[0])).unwrap();
         assert!(note.contains("“Release”") && note.contains("Where things stand") && note.contains("group_chat_plan") && note.contains(computer.id().as_str()), "{note}");
         // Cut off after it was planned, before that was noted.
-        let mut cut: Value = serde_json::from_slice(&fs::read(computer.old_groups().note_path(OLD)).unwrap()).unwrap();
+        let mut cut: Value = serde_json::from_slice(&fs::read(note_path(computer.home.path(), OLD)).unwrap()).unwrap();
         cut["meeting"]["done"] = false.into();
-        fs::write(computer.old_groups().note_path(OLD), cut.to_string()).unwrap();
+        fs::write(note_path(computer.home.path(), OLD), cut.to_string()).unwrap();
         computer.old_groups().plan_meetings();
         assert_eq!(computer.wakes(), planned);
 
@@ -981,6 +1030,22 @@ mod tests {
         computer.say("gm_8", "Still meeting?");
         computer.start();
         computer.old_groups().plan_meetings();
+        assert_eq!(computer.wakes(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_deleted_ones_meeting_isnt_held() {
+        let computer = Computer::new();
+        computer.start();
+        computer.delete();
+        computer.old_groups().plan_meetings();
+        assert_eq!(computer.wakes(), Vec::<String>::new());
+
+        let computer = Computer::new();
+        computer.start();
+        computer.old_groups().plan_meetings();
+        assert_eq!(computer.wakes().len(), 1);
+        computer.delete();
         assert_eq!(computer.wakes(), Vec::<String>::new());
     }
 

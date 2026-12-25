@@ -54,6 +54,8 @@ pub(super) fn target(command: &ClientCommand) -> Reply<(&str, &str, Option<Group
         ClientCommand::Answer(c) => (&c.operation, &c.group_chat),
         ClientCommand::GoOn(c) => (&c.operation, &c.group_chat),
         ClientCommand::Lead(c) => (&c.operation, &c.group_chat),
+        ClientCommand::Rename(c) => (&c.operation, &c.group_chat),
+        ClientCommand::Delete(c) => (&c.operation, &c.group_chat),
     };
     Ok((&link.host, operation, Some(view::reference(link)?)))
 }
@@ -121,7 +123,12 @@ impl GroupChats {
             };
             group_chats.submit(group_chat.clone(), Command::Resume).await?;
             if group_chats.0.native.is_some() {
-                group_chats.resume_tasks(&group_chats.0.actor.watch(&group_chat)?.borrow())?;
+                match group_chats.0.actor.watch(&group_chat) {
+                    Ok(saved) => group_chats.resume_tasks(&saved.borrow())?,
+                    // Deleted.
+                    Err(GroupChatError::Missing) => {}
+                    Err(error) => return Err(error),
+                }
             }
         }
         group_chats.recover()
@@ -148,9 +155,15 @@ impl GroupChats {
         let outcome = self.0.actor.submit(group_chat.clone(), c, self.now()).await?;
         let mut watching = self.0.watching.lock().unwrap();
         if !watching.contains(&group_chat) {
-            let rx = self.0.actor.watch(&group_chat)?;
-            watching.insert(group_chat);
-            self.observe(rx);
+            match self.0.actor.watch(&group_chat) {
+                Ok(rx) => {
+                    watching.insert(group_chat);
+                    self.observe(rx);
+                }
+                // Deleted.
+                Err(GroupChatError::Missing) => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(outcome)
     }
@@ -178,11 +191,17 @@ impl GroupChats {
                 group_chat
             }
         };
+        let deleted = matches!(command, ClientCommand::Delete(_)).then(|| group_chat.id.clone());
         match self
             .submit(group_chat, Command::Client { origin, command, files })
             .await?
         {
-            Outcome::Receipt(Response::Client(receipt)) => Ok(receipt),
+            Outcome::Receipt(Response::Client(receipt)) => {
+                if let (Some(id), Some(native)) = (deleted, &self.0.native) {
+                    native.clear(id).await;
+                }
+                Ok(receipt)
+            }
             _ => Err(GroupChatError::Conflict),
         }
     }
@@ -465,6 +484,18 @@ impl GroupChats {
                     },
                 )
             }
+            Effect::Forget(member) => {
+                let peer = self.destination(&member).await?;
+                if peer == self.here() {
+                    self.0.voice.forget(group_chat.group_chat.clone(), member).await?;
+                    return self.confirm(&group_chat.group_chat, delivery).await;
+                }
+                // (One from before this goes on telling its member of a chat it can't find.)
+                if !self.manages(&peer) {
+                    return self.confirm(&group_chat.group_chat, delivery).await;
+                }
+                (peer, MailKind::Forget { group_chat: group_chat.group_chat.clone(), member })
+            }
             _ => return Err(GroupChatError::Unsupported),
         };
         let id = digest(&("effect", &group_chat.group_chat, &delivery.id))?;
@@ -477,7 +508,7 @@ impl GroupChats {
         if !self.queued(&peer, &id) {
             self.enqueue(peer.clone(), id.clone(), body.1)?;
         }
-        if matches!(delivery.effect, Effect::Cancel(_) | Effect::Card { .. }) {
+        if matches!(delivery.effect, Effect::Cancel(_) | Effect::Card { .. } | Effect::Forget(_)) {
             let response = self
                 .response(&peer, &id, std::time::Duration::from_secs(24 * 60 * 60))
                 .await?;
@@ -579,6 +610,9 @@ impl GroupChatService for GroupChats {
             {
                 return Err(GroupChatError::Unavailable(computer.notice.unwrap_or_default()));
             }
+            if matches!(command, ClientCommand::Rename(_) | ClientCommand::Delete(_)) && !self.manages(&host) {
+                return Err(GroupChatError::Unavailable(menu::needs_update(&computer.name)));
+            }
             let before = group_chat.as_ref().filter(|_| stop).map(|chat| self.unanswered(&host, &id, chat)).unwrap_or_default();
             if given.is_empty() || !self.queued(&host, &id) {
                 let mut files = vec![];
@@ -656,7 +690,12 @@ impl GroupChatService for GroupChats {
             for id in self.0.store.list()? {
                 let key = GroupChatRef { host: self.here(), id };
                 let (viewed, last, revision) = {
-                    let chat = self.0.actor.watch(&key)?;
+                    let chat = match self.0.actor.watch(&key) {
+                        Ok(chat) => chat,
+                        // Deleted.
+                        Err(GroupChatError::Missing) => continue,
+                        Err(error) => return Err(error),
+                    };
                     let chat = chat.borrow();
                     (chat.viewed_through, chat.messages.last().map_or(0, |m| m.sequence), chat.revision)
                 };
@@ -672,6 +711,9 @@ impl GroupChatService for GroupChats {
             }
             Ok(read)
         })
+    }
+    fn actions(&self, group_chat: GroupChatRef) -> Pending<'_, serde_json::Value> {
+        Box::pin(async move { self.menu(&group_chat) })
     }
     fn detail(&self, group_chat: GroupChatRef, after: u64) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>> {
         Box::pin(self.details(group_chat, after, true))

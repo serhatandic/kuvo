@@ -380,7 +380,7 @@ impl Machine {
                     None,
                     time,
                     None,
-                    &[FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE, FROM_FEATURE],
+                    &[FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE, FROM_FEATURE, MANAGE_FEATURE],
                     false,
                     false,
                 )
@@ -1433,6 +1433,90 @@ async fn a_stop_reaches_a_computer_whose_member_is_gone_and_so_does_the_next_que
         a.send(&r, "And the archive?", json!([{"session":NEON}])).await;
         assert!(b.take(NEON).await["text"].as_str().unwrap().contains("And the archive?"));
         a.wait_saved(&r, |chat| chat.outbox.iter().all(|d| !matches!(d.effect, Effect::Cancel(_)) || d.status == DeliveryStatus::Accepted)).await;
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+/// From a computer that only lists it: its new name, then its deletion while a member there is at work for it.
+#[tokio::test]
+async fn a_chat_of_another_computer_is_renamed_and_deleted_and_its_member_there_goes_on_alone() {
+    timeout(LIMIT, async {
+        let (mut a, mut b, relay) = machines().await;
+        let r = a.open("Is the archive live?", json!([{"session":NEON}])).await;
+        a.plan(json!([{"id":"a","role":"Witness"}])).await;
+        a.ask(json!({"session":NEON}), need("a")).await;
+        b.take(NEON).await;
+        assert!(b.agent.store.instructions(NEON).await.unwrap().contains(r.id.as_str()));
+        let menu = async |m: &Machine| request(m.group_chats.clone(), m.here(), &format!("kuvo/group_chats/{}/actions?host={}", r.id, r.host), None, 200).await;
+        let post = async |m: &Machine, what: &str, mut body: Value, status: u16| {
+            body["groupChat"] = json!(r);
+            body["operation"] = json!(what);
+            request(m.group_chats.clone(), m.here(), &format!("kuvo/group_chats/{}/{what}", r.id), Some(body), status).await
+        };
+        let mut list = b.group_chats.list().await.unwrap();
+        let listed = async |list: &mut watch::Receiver<Arc<GroupChatList>>, done: &dyn Fn(Option<&str>) -> bool| {
+            let named = |list: &Arc<GroupChatList>| done(list.group_chats.iter().find(|row| row.group_chat.id == r.id.as_str()).map(|row| row.name.as_str()));
+            if timeout(Duration::from_secs(15), list.wait_for(named)).await.is_err() {
+                panic!("{:?}, there {:?}", list.borrow(), a.saved(&r));
+            }
+        };
+
+        listed(&mut list, &|name| name.is_some()).await;
+        post(&b, "rename", json!({"name":"  Archive\ncheck "}), 200).await;
+        listed(&mut list, &|name| name == Some("Archive check")).await;
+
+        let offered = menu(&b).await;
+        assert!(offered["held"].is_null(), "{offered}");
+        let asked = offered["actions"][1]["confirm"].clone();
+        assert_eq!(asked["title"], "Delete “Archive check”?");
+        assert!(asked["message"].as_str().unwrap().contains("Whoever is at work stops what it’s doing here."), "{asked}");
+        let words = menu(&a).await["actions"][1]["confirm"]["message"].as_str().unwrap().to_owned();
+        assert_eq!(words, "Its messages and results are deleted. Neon stops what it’s doing here. Work already handed out goes on.\n\nIvy and Neon keep their own conversations and files. This can’t be undone.");
+
+        let here = kuvo_store::pins::Now { chief: None, there: &|_| true };
+        kuvo_store::pins::change(a.home.path(), |pins| pins.pin(r.id.as_str(), None, &here).unwrap()).unwrap();
+        post(&b, "delete", json!({}), 200).await;
+        listed(&mut list, &|name| name.is_none()).await;
+        assert!(a.saved(&r).deleted && a.saved(&r).messages.is_empty());
+        while !kuvo_store::pins::read(a.home.path()).unwrap().order(&here).is_empty() || b.agent.store.instructions(NEON).await.unwrap().contains(r.id.as_str()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!a.agent.store.instructions(LEAD).await.unwrap().contains(r.id.as_str()));
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+/// Its computer is away: the menu says so, and nothing is kept to be done later.
+#[tokio::test]
+async fn a_chat_whose_computer_is_away_is_not_renamed_or_deleted() {
+    timeout(LONG, async {
+        let link = watch::channel(true).0;
+        let (a, b, relay) = machines_on(link.subscribe()).await;
+        let r = a.open("Is it ready?", json!([{"session":BUILD}])).await;
+        let mut list = b.group_chats.list().await.unwrap();
+        while !list.borrow_and_update().group_chats.iter().any(|row| row.group_chat.id == r.id.as_str()) {
+            pass(5).await;
+            let _ = timeout(Duration::from_millis(100), list.changed()).await;
+        }
+        link.send_replace(false);
+        let mut reader = b.peers.reader();
+        while !reader.view().away(&public(STUDIO)) {
+            reader.changed().await.unwrap();
+        }
+        let path = format!("kuvo/group_chats/{}", r.id);
+        let held = request(b.group_chats.clone(), b.here(), &format!("{path}/actions?host={}", r.host), None, 200).await["held"].clone();
+        assert!(held.as_str().is_some_and(|held| held.contains("Rename or delete it once")), "{held}");
+        for (what, body) in [("rename", json!({"operation":"name","groupChat":r,"name":"Later"})), ("delete", json!({"operation":"gone","groupChat":r}))] {
+            let said = request(b.group_chats.clone(), b.here(), &format!("{path}/{what}"), Some(body), 503).await;
+            assert!(said["message"].is_string(), "{said}");
+        }
+        link.send_replace(true);
+        pass(60).await;
+        assert!(!a.saved(&r).deleted && a.saved(&r).name == "Review");
         relay.abort();
     })
     .await

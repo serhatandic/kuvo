@@ -1341,7 +1341,7 @@ impl Driver {
         let id = row.id.clone();
         let move_name = row.display_name().to_owned();
         let sessions = row.sessions.clone();
-        let owners = decision_owners(row);
+        let owners = row.sessions.clone();
         let run = self.reader.run.clone();
         let mut evidence_index = std::mem::take(&mut self.forward_evidence);
         let (index, packed) = tokio::task::spawn_blocking(move || {
