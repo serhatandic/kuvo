@@ -53,6 +53,8 @@ mod bot_seen_tests;
 #[cfg(test)]
 mod cap_line_tests;
 #[cfg(test)]
+mod find_tests;
+#[cfg(test)]
 mod step_groups_tests;
 
 /// What a resident making way leaves for the next about the coding agents'

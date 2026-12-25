@@ -28,7 +28,10 @@ use kuvo_protocol::routes::{
     get_kuvo_agents_api_session_id as read, get_kuvo_agents_api_session_id_message as transcript,
     post_kuvo_agents_api_session_id_model as select_model,
     patch_kuvo_agents_api_session_id_summarize as summarize,
-    types::GetKuvoAgentsApiSessionIdMessageStatus200Cursor as Cursor,
+    types::{
+        GetKuvoAgentsApiSessionIdMessageStatus200Cursor as Cursor, GetKuvoAgentsApiSessionIdMessageStatus200Found as FoundWords,
+        GetKuvoAgentsApiSessionIdMessageStatus200FoundPlacesItem as FoundPlace,
+    },
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use percent_encoding::percent_decode_str;
@@ -1241,6 +1244,10 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn scan_messages<'a>(&'a self, id: &'a str, scanned: kuvo_engine::Scanned, scan: Arc<dyn kuvo_engine::MessageScan>) -> AgentCall<'a, Option<()>> {
+        Box::pin(async move { self.store.scan_messages(id, scanned, scan).await })
+    }
+
     fn line_changes(&self) -> Option<watch::Receiver<u64>> {
         Some(self.store.line_changes())
     }
@@ -1365,40 +1372,18 @@ pub(crate) fn register(
                     "The conversation couldn't be read. Try again in a moment.",
                 ));
             }
-            let first_page = query.after.is_none();
-            // (A bot's page holds what's for the person: read on past its quiet work, so there is
-            // something on it. `after`: the last row read, where there's more.)
-            let (mut data, mut after, mut read) = (Vec::new(), query.after, 0);
-            loop {
-                let mut page = sessions
-                    .conversation_page(&id, after, query.limit, query.order)
-                    .await
-                    .map_err(|error| {
-                        eprintln!("Kuvo could not read the coding-agent transcript {id}: {error}");
-                        Refusal::new(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "The conversation couldn't be read. Try again in a moment.",
-                        )
-                    })?
-                    .ok_or_else(|| missing(&id))?;
-                after = page.messages.last().filter(|_| page.more).and_then(|last| last["id"].as_str()).map(str::to_owned);
-                read += page.messages.len();
-                // A steered message's provisional row holds its place for its answer but isn't
-                // shown as sent until the agent takes it.
-                page.messages.retain(|message| {
-                    message.pointer("/metadata/kuvo/steerPending").and_then(Value::as_bool) != Some(true)
-                });
-                sessions
-                    .mark_editable(&id, &mut page.messages, query.order)
-                    .await;
-                let rows = page.messages.len();
-                let shown = engine.shown_page(&id, page.messages).await;
-                let whole = shown.len() == rows;
-                data.extend(shown);
-                if whole || after.is_none() || data.len() >= query.limit as usize || read >= READ_ON {
-                    break;
-                }
+            if let Some(words) = &query.find {
+                return find(&engine, &id, words, &query).await;
             }
+            let first_page = query.after.is_none() && query.around.is_none();
+            let pages = Pages { sessions: &sessions, engine: &engine, id: &id };
+            let (data, after, later) = match &query.around {
+                Some(message) => pages.around(message, query.limit).await?,
+                None => {
+                    let (data, after) = pages.read(query.after.clone(), query.limit, query.order).await?;
+                    (data, after, None)
+                }
+            };
             let next = after.map(|last| {
                 let order = &query.cursor_order;
                 match query.filter.filter(|filter| !filter.is_empty()) {
@@ -1417,11 +1402,111 @@ pub(crate) fn register(
             };
             Ok(RouteReply::json::<200>(transcript::Status200 {
                 data,
-                cursor: Cursor { more: next.is_some().then_some(true), next },
+                cursor: Cursor { more: next.is_some().then_some(true), next, later: later.map(|last| format!("asc:{last}")) },
                 project,
+                found: None,
             }))
         }
     });
+}
+
+fn unread(id: &str, error: &std::io::Error) -> Refusal {
+    eprintln!("Kuvo could not read the coding-agent transcript {id}: {error}");
+    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The conversation couldn't be read. Try again in a moment.")
+}
+
+/// Where a conversation says `words`, as its page answers it.
+async fn find(engine: &kuvo_engine::Engine, id: &str, words: &str, query: &TranscriptQuery) -> Result<RouteReply<transcript::Spec>, Refusal> {
+    let finding = kuvo_engine::Finding { by: query.by.clone(), from: query.from };
+    let found = match kuvo_words::find::Words::new(words) {
+        Some(words) => engine.find_in(id, words, finding).await.map_err(|error| match error.kind() {
+            std::io::ErrorKind::Interrupted => Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
+            _ => unread(id, &error),
+        })?.ok_or_else(|| missing(id))?,
+        None => kuvo_engine::Found::default(),
+    };
+    Ok(RouteReply::json::<200>(transcript::Status200 {
+        data: Vec::new(),
+        cursor: Cursor { more: None, next: None, later: None },
+        project: None,
+        found: Some(FoundWords {
+            matches: found.matches.into(),
+            messages: found.messages.into(),
+            from: found.from.into(),
+            newer: found.newer.into(),
+            places: found.places.into_iter().map(|place| FoundPlace { id: place.id.into(), count: place.count.into() }).collect(),
+        }),
+    }))
+}
+
+/// A conversation's rows, a page at a time, as clients are shown them.
+struct Pages<'a> {
+    sessions: &'a SessionStore,
+    engine: &'a kuvo_engine::Engine,
+    id: &'a str,
+}
+
+impl Pages<'_> {
+    /// The rows after row `after` in `order`, and the last one read, where there's more. (A bot's
+    /// page holds what's for the person: read on past its quiet work, so there is something on it.)
+    async fn read(&self, mut after: Option<String>, limit: u32, order: MessageOrder) -> Result<(Vec<Value>, Option<String>), Refusal> {
+        let (mut data, mut read) = (Vec::new(), 0);
+        loop {
+            let mut page = self
+                .sessions
+                .conversation_page(self.id, after, limit, order)
+                .await
+                .map_err(|error| unread(self.id, &error))?
+                .ok_or_else(|| missing(self.id))?;
+            after = page.messages.last().filter(|_| page.more).and_then(|last| last["id"].as_str()).map(str::to_owned);
+            read += page.messages.len();
+            // A steered message's provisional row holds its place for its answer but isn't
+            // shown as sent until the agent takes it.
+            page.messages.retain(|message| {
+                message.pointer("/metadata/kuvo/steerPending").and_then(Value::as_bool) != Some(true)
+            });
+            self.sessions
+                .mark_editable(self.id, &mut page.messages, order)
+                .await;
+            let rows = page.messages.len();
+            let shown = self.engine.shown_page(self.id, page.messages).await;
+            let whole = shown.len() == rows;
+            data.extend(shown);
+            if whole || after.is_none() || data.len() >= limit as usize || read >= READ_ON {
+                return Ok((data, after));
+            }
+        }
+    }
+
+    /// The rows round `message`, newest first, and where to read on from each way; none where the
+    /// conversation hasn't it (any more).
+    async fn around(&self, message: &str, limit: u32) -> Result<(Vec<Value>, Option<String>, Option<String>), Refusal> {
+        let there = self.sessions.has_message(self.id, message).await.map_err(|error| unread(self.id, &error))?;
+        if !there {
+            return Ok((Vec::new(), None, None));
+        }
+        let half = (limit / 2).max(1);
+        // (From the row before it on, so it's among them.)
+        let before = self
+            .sessions
+            .message_page(self.id, Some(message.to_owned()), 1, MessageOrder::NewestFirst)
+            .await
+            .map_err(|error| unread(self.id, &error))?
+            .and_then(|page| page.messages.first()?["id"].as_str().map(str::to_owned));
+        let (newer, older) = tokio::join!(
+            self.read(before.clone(), half, MessageOrder::OldestFirst),
+            async {
+                match before {
+                    Some(_) => self.read(Some(message.to_owned()), half, MessageOrder::NewestFirst).await,
+                    None => Ok((Vec::new(), None)),
+                }
+            },
+        );
+        let ((mut data, later), (older, earlier)) = (newer?, older?);
+        data.reverse();
+        data.extend(older);
+        Ok((data, earlier, later))
+    }
 }
 
 fn no_command() -> Refusal {
@@ -1438,6 +1523,12 @@ struct TranscriptQuery {
     order: MessageOrder,
     cursor_order: String,
     filter: Option<String>,
+    /// The message its page goes round.
+    around: Option<String>,
+    /// Words to find in it, who looks, and how many of the messages found to pass over.
+    find: Option<String>,
+    by: Option<String>,
+    from: usize,
 }
 
 impl TranscriptQuery {
@@ -1482,6 +1573,10 @@ impl TranscriptQuery {
                 .or(given_order)
                 .unwrap_or_else(|| "desc".into()),
             filter: get("parentID").or_else(|| parts.next().map(str::to_owned)),
+            around: get("around").filter(|id| !id.is_empty()),
+            find: get("find"),
+            by: get("by").filter(|by| !by.is_empty() && by.len() <= 64),
+            from: get("from").and_then(|from| from.parse().ok()).unwrap_or(0),
         }
     }
 }

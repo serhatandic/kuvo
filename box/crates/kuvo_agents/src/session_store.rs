@@ -39,7 +39,9 @@ mod projection;
 mod repair;
 mod replied;
 mod rewrites;
+mod scan;
 mod snapshot_notes;
+mod told;
 pub(crate) mod titles;
 mod whose_files;
 pub(crate) use snapshot_notes::TurnSnapshots;
@@ -168,6 +170,7 @@ pub struct SessionStore {
     >,
     /// The headers as last listed: a listing reads again only those whose files moved.
     listed: listed::Listed,
+    told_rows: told::ToldRows,
     /// Counts each saved change to any conversation's line, for those listing what waits there.
     lines: tokio::sync::watch::Sender<u64>,
     /// Durable transcript writes, for a tool that reaches its MCP server
@@ -198,6 +201,7 @@ impl SessionStore {
             reads: Default::default(),
             unrepaired: Default::default(),
             listed: Default::default(),
+            told_rows: Default::default(),
             lines: tokio::sync::watch::channel(0).0,
             messages: tokio::sync::watch::channel(0).0,
             deleting: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
