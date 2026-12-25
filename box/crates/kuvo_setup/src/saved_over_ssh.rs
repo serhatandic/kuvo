@@ -1,12 +1,14 @@
-//! The machines a released Mac kept over SSH: how this computer reaches them, to give them their
-//! signed update and bring them into its setup.
+//! COMPAT(2027-03-11): The computers a released 0.7.2 Mac kept over SSH. This computer reaches them
+//! over that same SSH once more, to give them their signed update and bring them into its setup
+//! (`kuvo-box`'s `updates/released_machines.rs`); from then on they're reached as every other. Goes
+//! when updates from 0.7.2 do, with everything in this folder.
 
-mod account_scripts;
+mod account_hold;
 mod address;
 mod saved_machine;
 mod transport;
 
-pub use account_scripts::account_held;
+pub use account_hold::account_held;
 pub use saved_machine::{SavedMachine, SavedOutput, with_saved_machine};
 
 use serde_json::{Value, json};

@@ -20,7 +20,7 @@ pub mod installer;
 mod preferences;
 mod routes;
 pub mod seed;
-mod ssh;
+mod saved_over_ssh;
 
 mod lease;
 mod mac_host;
@@ -171,7 +171,7 @@ pub use routes::{Settled, PERSONALITY_EXCHANGE, RecordEditAnswer, RecordEditCall
 
 pub use preferences::{project_app_personalities, project_kit_personalities};
 pub use installer::brought::BroughtComputer;
-pub use ssh::{SavedMachine, SavedOutput, account_held, with_saved_machine};
+pub use saved_over_ssh::{SavedMachine, SavedOutput, account_held, with_saved_machine};
 
 pub mod leaving;
 pub mod uninstall;

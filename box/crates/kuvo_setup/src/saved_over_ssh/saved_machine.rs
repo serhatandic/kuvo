@@ -9,7 +9,7 @@ use kuvo_store::home::Home;
 use crate::storage::Files;
 
 use super::{
-    account_scripts::{BUSY, LOST, claim_script, locked_script, owns, release_script},
+    account_hold::{BUSY, LOST, claim_script, locked_script, owns, release_script},
     address::Address,
     transport::{self, Connection, Ran},
 };
@@ -113,7 +113,7 @@ pub async fn with_saved_machine<T>(
 ) -> io::Result<T> {
     let files = Files::new(home.root().to_owned());
     let machine = Machine::read(&files, destination)?;
-    let token = super::account_scripts::new_token()?;
+    let token = super::account_hold::new_token()?;
     let mut selected = None;
     for address in &machine.addresses {
         let connection = open(home.root().to_owned(), address.clone()).await?;
@@ -266,7 +266,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ssh::account_held;
+    use crate::saved_over_ssh::account_held;
 
     const ID: &str = "6a447d2973b4732897b2298f4b3b11a3";
     const CHILD: &str = "ssh::saved_machine::tests::uses_saved_address_child";
@@ -310,12 +310,12 @@ mod tests {
         let path = root.join("machine-id");
         fs::create_dir(&root).unwrap();
         fs::write(&path, "not its machine id").unwrap();
-        let token = super::super::account_scripts::new_token().unwrap();
+        let token = super::super::account_hold::new_token().unwrap();
         let claim = claim_script(&token, &machine.prove());
         assert_eq!(run(&claim).code(), Some(WRONG_MACHINE));
         assert!(marker.symlink_metadata().is_err());
 
-        let previous = super::super::account_scripts::new_token().unwrap();
+        let previous = super::super::account_hold::new_token().unwrap();
         symlink(&previous, &marker).unwrap();
         fs::write(&path, format!("{identity}\n")).unwrap();
         assert!(!run(&claim).success());

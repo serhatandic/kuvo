@@ -432,7 +432,7 @@ pub(super) fn open(
         || installer_pending(&link)
         || home
             .parent()
-            .is_some_and(crate::ssh::account_held)
+            .is_some_and(crate::saved_over_ssh::account_held)
     {
         return Ok((link, None));
     }

@@ -444,7 +444,7 @@ impl SetupHandle {
         kuvo_peers::manage::Listing {
             wipe_pending,
             manage,
-            ssh_connections: crate::ssh::saved_connections(&self.files).unwrap_or_default(),
+            ssh_connections: crate::saved_over_ssh::saved_connections(&self.files).unwrap_or_default(),
             joining: joining(&self.files),
         }
     }

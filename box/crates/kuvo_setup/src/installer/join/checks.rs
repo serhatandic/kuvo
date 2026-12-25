@@ -49,7 +49,7 @@ pub(super) fn check_join(
     {
         return Err(refused("This computer is already your main computer."));
     }
-    if files.root().parent().is_some_and(crate::ssh::account_held) {
+    if files.root().parent().is_some_and(crate::saved_over_ssh::account_held) {
         return Err(refused(
             "Another of your computers is changing Kuvo on this one. Try again once that’s done.",
         ));

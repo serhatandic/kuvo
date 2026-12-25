@@ -917,7 +917,7 @@ impl Owner {
         }
         let own_key = self.own()?.public.clone();
         let stays = |why: &str| Ok(refused(403, why));
-        let saved = crate::ssh::saved_machines(&self.files)?;
+        let saved = crate::saved_over_ssh::saved_machines(&self.files)?;
         if !saved
             .iter()
             .any(|row| row["destination"] == destination && row["identity"] == identity)
@@ -927,7 +927,7 @@ impl Owner {
         if !computer.trusts.is_empty() && !computer.trusts.contains(&own_key) {
             return stays("That machine trusts another Mac.");
         }
-        if crate::ssh::saved_host_key(&self.files, destination)?
+        if crate::saved_over_ssh::saved_host_key(&self.files, destination)?
             .is_some_and(|known| known != computer.key)
         {
             return stays("That machine isn't the one this computer knew there.");
@@ -1013,7 +1013,7 @@ impl Owner {
             if names.len() != before {
                 next.put(self.own()?, SharedKind::SetupNames, Value::Object(names), None, None)?;
             }
-            crate::ssh::keep_ssh_host(&self.files, destination, roster.boxes.last().expect("just added"))?;
+            crate::saved_over_ssh::keep_ssh_host(&self.files, destination, roster.boxes.last().expect("just added"))?;
             next.put(
                 self.own()?,
                 SharedKind::MembershipAndAccess,
