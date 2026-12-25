@@ -16,7 +16,7 @@ pub(super) use crate::codex::fingerprint;
 use crate::catalog::{Model, Models};
 
 pub(super) fn environment() -> Environment {
-    let mut env: Environment = crate::login_path::environment();
+    let mut env: Environment = crate::login_path::agent_environment();
     // It reaches the relay's servers on this computer: never through a proxy.
     crate::tool_relay::unproxied_loopback(&mut env);
     env
