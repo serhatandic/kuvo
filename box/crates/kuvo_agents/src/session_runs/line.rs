@@ -2532,8 +2532,11 @@ impl Service {
             return Ok(());
         }
         // (An answer to what it asks goes into the turn that asked.)
-        if now && input.card_answer.is_none() && (retry || persons(&input)) && self.stop_for_now(state, session).await {
-            return Ok(());
+        if now && input.card_answer.is_none() && (retry || persons(&input)) {
+            state.conversation(session).now_waits.push(input.id.clone());
+            if self.stop_for_now(state, session).await {
+                return Ok(());
+            }
         }
         let conversation = state.conversation(session);
         if into
@@ -2834,7 +2837,7 @@ impl Service {
         }
         let conversation = state.conversation(session);
         let seen = std::mem::take(&mut conversation.step_seen_while_starting);
-        if !conversation.step_waiting {
+        if !conversation.step_waiting && conversation.now_waits.is_empty() {
             return;
         }
         let Doing::Running(live) = &conversation.doing else {
@@ -2875,7 +2878,8 @@ impl Service {
     /// The person's Send Now while a turn runs: their Stop, and the message goes next, in one.
     /// It waits in the line meanwhile, so a restart in between neither loses it nor sends it
     /// twice. False where it goes into the turn as Send does: while that asks the person
-    /// something, which stays theirs to answer.
+    /// something, which stays theirs to answer. (One sent now as the turn is stopped already stops
+    /// the one after, once that has its message: each reaches its agent.)
     async fn stop_for_now(&self, state: &mut State, session: &str) -> bool {
         if self.store.background().has_child(session) {
             return false;
@@ -2885,23 +2889,22 @@ impl Service {
             Doing::Running(live) if !live.turn.is_finishing() => live.clone(),
             Doing::Starting { .. } => {
                 // (Its own message may not have reached its agent yet: that one goes first.)
-                (conversation.now_waits, conversation.step_waiting, conversation.go) = (true, true, true);
+                (conversation.step_waiting, conversation.go) = (true, true);
                 return true;
             }
             _ => return false,
         };
         if live.turn.awaiting_start() {
-            (conversation.now_waits, conversation.step_waiting, conversation.go) = (true, true, true);
+            (conversation.step_waiting, conversation.go) = (true, true);
             return true;
         }
         if live.turn.control().asks.waits_for_an_answer() {
             if live.turn.control().thread.takes_steers() {
                 return false;
             }
-            (conversation.now_waits, conversation.step_waiting) = (true, true);
+            conversation.step_waiting = true;
             return true;
         }
-        conversation.now_waits = false;
         if let Stopping::Turn(turn) = self.interrupt(state, session, true).await {
             tokio::spawn(async move {
                 if let Err(error) = turn.interrupt().await {
@@ -2914,15 +2917,16 @@ impl Service {
 
     /// Whether a message the person sent now still waits to stop the turn (`now_waits`).
     async fn now_waits(&self, state: &mut State, session: &str) -> bool {
-        if !state.conversation(session).now_waits {
+        if state.conversation(session).now_waits.is_empty() {
             return false;
         }
         let Ok(Some((line, held, _))) = self.store.admitted_line(session).await else { return false };
-        let waits = line.iter().any(|input| input.send_now && input.delivery == Delivery::Steer
+        let waits = |id: &String| line.iter().any(|input| input.id == *id && input.send_now && input.delivery == Delivery::Steer
             && !input.edit_hold && input.steer_receipt.is_none() && input.start_state.is_none()
-            && !held.contains(&input.id));
-        state.conversation(session).now_waits = waits;
-        waits
+            && !held.contains(id));
+        let now_waits = &mut state.conversation(session).now_waits;
+        now_waits.retain(waits);
+        !now_waits.is_empty()
     }
 
     /// If a different native attempt can take steers, deliver at its boundary.
@@ -2933,7 +2937,7 @@ impl Service {
             return;
         }
         let conversation = state.conversation(session);
-        if !conversation.step_waiting {
+        if !conversation.step_waiting && conversation.now_waits.is_empty() {
             return;
         }
         if matches!(&conversation.doing, Doing::Starting { id, .. } if id == turn) {
@@ -3079,6 +3083,7 @@ impl Service {
         if !resume {
             let conversation = state.conversation(session);
             conversation.decline_own = true;
+            conversation.now_waits.clear();
             if conversation.asked.take().is_some() {
                 self.emit_idle(state, session);
             }

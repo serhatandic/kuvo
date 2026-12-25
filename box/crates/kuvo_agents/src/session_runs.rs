@@ -405,8 +405,9 @@ struct Conversation {
     decline_own: bool,
     /// The model its turn was put on while it got ready.
     switching: Option<crate::session::ModelRef>,
-    /// What the person sent now stops the turn once that has its own message, or their answer.
-    now_waits: bool,
+    /// What the person sent now that stops the turn only once that has its own message, or their
+    /// answer.
+    now_waits: Vec<String>,
     /// A Stop went at once, and its place among what waits for the conversation hasn't come yet
     /// (`Command::Stopped`): nothing starts before it.
     stopped_ahead: bool,
@@ -2696,7 +2697,6 @@ impl Service {
         }
         conversation.asked = None;
         conversation.switching = None;
-        conversation.now_waits = false;
         conversation.doing = Doing::Starting {
             stop: input.start_cancel.clone(),
             id: input.id.clone(),

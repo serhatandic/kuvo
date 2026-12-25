@@ -402,13 +402,13 @@ test("Antigravity: closing a failed turn isn't a next-step boundary", { timeout:
   assert.equal(acp.sent("session/cancel").length, 0);
 });
 
-test("Cursor: messages for Send Now, next-step and after-turn do not cut off a running tool or turn", { timeout: 90000 }, async (t) => {
+test("Cursor: messages from other agents, for the next step and for after the turn do not cut off a running tool or turn", { timeout: 90000 }, async (t) => {
   const cur = await scriptedCursor({ signedIn: true });
   t.after(() => cur.close());
   seed(cur, (id, options) => cur.seed(id, options));
   await cur.start();
 
-  // 1. Send Now on a local Cursor run steers into the running turn (Run.steer).
+  // 1. Another agent's "now" on a local Cursor run steers into the running turn (Run.steer).
   cur.script("Cursor first", { steps: [{ type: "text-delta", text: "Working first" }, { until: "cursor-first-ended" }, { type: "text-delta", text: "Finished first." }] });
   cur.script("Cursor now letter", { steps: [{ type: "text-delta", text: "Heard now letter" }] });
   await cur.prompt(target, "Cursor first");

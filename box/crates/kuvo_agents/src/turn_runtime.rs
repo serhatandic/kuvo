@@ -1020,6 +1020,7 @@ mod tests {
             waiting_start: Arc::default(),
             retries: Retries::new(watch::channel(gate).0),
             making_way: CancellationToken::new(),
+            superseded: Default::default(),
             switch: Switch::new(controls.model.clone()),
         };
         (turn, controls, publish)

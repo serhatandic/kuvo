@@ -6,8 +6,14 @@ use super::{reads::tool, *};
 impl Case {
     /// A turn whose command runs on, of an agent that takes messages meanwhile or not.
     async fn runs_long(&mut self, id: &str, steering: Steering) -> String {
-        let id = self.under_way(id, None).await;
-        self.with(|script| script.steering = steering);
+        let id = self.create(id);
+        self.with(|script| {
+            script.mode = Mode::Works;
+            script.steering = steering;
+            script.continuity = true;
+        });
+        self.send(&id, "first", Delivery::Steer).await;
+        until("it works", || self.with(|script| script.spoke) == 1).await;
         self.says([tool("make", false)]).await;
         id
     }
@@ -24,7 +30,7 @@ impl Case {
         self.with(|script| (script.stops, script.runs.len()))
     }
 
-    async fn ran(&self, count: usize) {
+    async fn went(&self, count: usize) {
         until("the message goes", || self.runs().len() == count).await;
     }
 
@@ -68,11 +74,11 @@ async fn another_agents_now_stops_nothing_unless_the_person_sends_it_now() {
     // The person's own goes ahead of it.
     let second = case.hears(&id, "another", Delivery::Queue).await;
     case.sent_now(&id, "now").await;
-    case.ran(2).await;
+    case.went(2).await;
     assert!(case.runs()[1].ends_with("now"), "{:?}", case.runs());
     until("it works", || case.with(|script| script.spoke) == 2).await;
     case.runs.advance_line(id.clone(), second, true).await.unwrap();
-    case.ran(3).await;
+    case.went(3).await;
     assert!(case.runs()[2].ends_with("another"), "{:?}", case.runs());
 }
 
@@ -107,7 +113,7 @@ async fn an_open_question_is_the_persons_to_answer_first() {
     case.runs.asks().reply(key, Reply::Question(Answer::Submitted(Default::default()))).await.unwrap();
     assert!(matches!(asked.await.unwrap(), Ok(Answer::Submitted(_))));
     case.says([TurnEvent::StepBoundary]).await;
-    case.ran(2).await;
+    case.went(2).await;
     assert!(case.runs()[1].ends_with("now"));
 }
 
@@ -126,7 +132,7 @@ async fn sent_now_as_a_turn_gets_ready_it_goes_once_that_has_its_own_message() {
     case.sent_now(&id, "third").await;
     case.with(|script| script.opening = None);
     opening.notify_one();
-    case.ran(3).await;
+    case.went(3).await;
     for (run, text) in case.runs().iter().zip(["first", "second", "third"]) {
         assert!(run.ends_with(text), "{:?}", case.runs());
     }
@@ -161,8 +167,14 @@ async fn a_restart_between_the_stop_and_the_message_sends_it_once() {
         let _its_end = case.with(|script| std::mem::take(&mut script.release));
         case.events = case.runs.events();
         until("the message goes", || case.runs().iter().any(|run| run.ends_with("now"))).await;
+        let mut tries = 0;
+        while case.inbox(&id).await.len() > 1 && tries < 500 {
+            tries += 1;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         case.stopped_and_ran().await;
         assert_eq!(case.runs().iter().filter(|run| run.ends_with("now")).count(), 1, "taken up {taken_up}: {:?}", case.runs());
-        assert_eq!(case.inbox(&id).await.iter().map(|input| input.id.clone()).collect::<Vec<_>>(), [waiting]);
+        let left = case.inbox(&id).await;
+        assert_eq!(left.iter().map(|input| input.id.clone()).collect::<Vec<_>>(), [waiting], "taken up {taken_up}: {left:?}");
     }
 }
