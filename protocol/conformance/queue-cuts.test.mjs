@@ -74,7 +74,7 @@ for (const step of ["queue-marked", "queue-in-line"]) {
   });
 }
 
-for (const [place, steps] of [[places[0], ["edit-payload", "edit-saved"]], [places[1], ["edit-in-line"]]]) for (const step of steps) {
+for (const [place, steps] of [[places[0], ["edit-saved"]], [places[1], ["edit-in-line"]]]) for (const step of steps) {
   test(`a message ${place} is heard once in its new words, after Kuvo ended at "${step}"`, options, async t => {
     const queue = await waiting(t, place, step);
     const opened = await queue.ok(queue.record, "GET", `queue/${waits.id}/edit`);

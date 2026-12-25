@@ -279,11 +279,9 @@ async fn said(queue: &mut kuvo_server::Body) -> String {
 /// The conversation's saved queue, once it's `ready`.
 async fn queue(home: &Path, ready: impl Fn(&Value) -> bool) -> Value {
     loop {
-        if let Ok(bytes) = std::fs::read(home.join("run/queues.json"))
-            && let Ok(index) = serde_json::from_slice::<Value>(&bytes)
-            && ready(&index[SESSION])
-        {
-            return index[SESSION].clone();
+        let saved = kuvo_store::test_queue::saved(home, SESSION);
+        if ready(&saved) {
+            return saved;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -329,9 +327,6 @@ impl AgentSessionSource for Slow {
     }
     fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool) -> AgentCall<'a, bool> {
         self.inner.advance_line(id, item, now, retry)
-    }
-    fn hold_line<'a>(&'a self, id: &'a str, held: Vec<String>, in_turn: bool) -> AgentCall<'a, bool> {
-        self.inner.hold_line(id, held, in_turn)
     }
     fn use_line_gate(&self, gate: LineGate) {
         self.inner.use_line_gate(gate);

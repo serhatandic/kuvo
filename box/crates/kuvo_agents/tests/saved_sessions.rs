@@ -919,7 +919,6 @@ async fn an_unreadable_agent_record_cannot_be_replaced_by_a_new_native_id() {
         br#"{"threads":{"codex-cli":{"state":["bad state"]}}}"#,
         br#"{"inbox":{}}"#,
         br#"{"inbox":[{}]}"#,
-        br#"{"inboxHeld":[123]}"#,
         br#"{"kuvoInstructions":[]}"#,
     ];
     let state = json!({"codexThread":"thr_new"})
@@ -938,7 +937,7 @@ async fn an_unreadable_agent_record_cannot_be_replaced_by_a_new_native_id() {
         assert!(store.context("ses_corrupt", "codex-cli").await.is_err());
         assert!(
             store
-                .hold_line("ses_corrupt", vec!["msg_queued".into()], true)
+                .edit_line("ses_corrupt", |_| ((), true))
                 .await
                 .is_err()
         );

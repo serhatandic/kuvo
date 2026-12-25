@@ -174,6 +174,7 @@ pub struct SessionStore {
     told_rows: told::ToldRows,
     /// Counts each saved change to any conversation's line, for those listing what waits there.
     lines: tokio::sync::watch::Sender<u64>,
+    kept_lines: line::kept::KeptLines,
     /// Durable transcript writes, for a tool that reaches its MCP server
     /// before the native event stream has projected its running block.
     messages: tokio::sync::watch::Sender<u64>,
@@ -193,6 +194,7 @@ impl SessionStore {
             root.join(".snapshots")
         };
         Self {
+            kept_lines: line::kept::KeptLines::of(&root),
             root,
             ask_book: Default::default(),
             child_settings: tokio::sync::watch::channel(None).0,
@@ -1148,7 +1150,7 @@ impl SessionStore {
         }
         native.await;
         self.release_opencode_ownership(id, false).await?;
-        let root = self.root.clone();
+        let (root, lines) = (self.root.clone(), self.kept_lines.clone());
         let id_owned = id.to_owned();
         let outputs = self.home().and_then(|home| crate::saved_outputs::folder(&crate::saved_outputs::root(&home), id));
         let deleted = self.mutate_existing(id, move |folder| {
@@ -1162,6 +1164,7 @@ impl SessionStore {
                 eprintln!("Could not identify native conversation files for {id_owned}: {error}");
             }
             let _rewriting = rewrites::begin(folder);
+            lines.forget(&id_owned)?;
             sqlite::retire_agent_session(folder)
         }).await?;
         if deleted && let Some(home) = self.home() {
@@ -1283,8 +1286,10 @@ impl SessionStore {
             return Err(io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled."));
         }
         self.release_opencode_ownership(id, true).await?;
-        self.mutate_existing(id, |folder| {
+        let (session, lines) = (id.to_owned(), self.kept_lines.clone());
+        self.mutate_existing(id, move |folder| {
             let _rewriting = rewrites::begin(folder);
+            lines.forget(&session)?;
             sqlite::retire_agent_session(folder)
         }).await
     }
@@ -1499,15 +1504,6 @@ fn validate_agent(agent: &Map<String, Value>) -> Result<(), String> {
             let _: crate::inbox::Input = serde::Deserialize::deserialize(input)
                 .map_err(|error| format!("inbox[{index}]: {error}"))?;
         }
-    }
-    if agent.get("inboxHeld").is_some_and(|value| !strings(value)) {
-        return Err("inboxHeld must be a list of IDs".into());
-    }
-    if agent
-        .get("inboxInTurn")
-        .is_some_and(|value| !value.is_boolean())
-    {
-        return Err("inboxInTurn must be a boolean".into());
     }
     for field in ["cancelledPromptHandoffs", "kuvoInstructions"] {
         if agent.get(field).is_some_and(|value| {

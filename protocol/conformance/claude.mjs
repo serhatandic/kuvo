@@ -25,10 +25,9 @@ export function claudeEnvironment(binary, home, env, fixture) {
   return { ...env, KUVO_TEST_PATH_ONLY: "1", PATH: [bin, system].join(path.delimiter) };
 }
 
-export async function startClaudeBridge(binary, home, env, { engine } = {}) {
+export async function startClaudeBridge(binary, home, env, { engine, bundle = binary.typescript && releasedFixture("kuvo-agents.js") } = {}) {
   if (!binary.typescript) return undefined;
   fs.rmSync(path.join(home, "run", "bridge.json"), { force: true });
-  const bundle = releasedFixture("kuvo-agents.js");
   assert.ok(bundle, "Set KUVO_CONFORMANCE_BRIDGE to the stored release.");
   const bridge = launch(typescriptRuntime(), ["--config=/dev/null", "--no-env-file", bundle], {
     ...env, KUVO_HOME: home, KUVO_AGENTS_REMOTE: "1", KUVO_AGENTS_PORT: String(await freePort()),
