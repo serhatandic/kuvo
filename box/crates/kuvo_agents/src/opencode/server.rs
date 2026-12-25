@@ -240,6 +240,16 @@ impl From<Failure> for io::Error {
     }
 }
 
+/// How long it keeps a folder open in which nothing happens (its own default is an hour).
+fn folder_idle() -> String {
+    if std::env::var_os("KUVO_TEST_PATH_ONLY").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && let Ok(idle) = std::env::var("KUVO_TEST_OPENCODE_FOLDER_IDLE")
+    {
+        return idle;
+    }
+    "5 minutes".into()
+}
+
 /// The one server, shared by every OpenCode conversation, sign-in and refresh here.
 #[derive(Clone)]
 pub struct Server(Arc<Inner>);
@@ -1220,6 +1230,14 @@ impl Inner {
         }
         if let Some(agents) = agents {
             config["agents"] = agents.clone();
+        }
+        // A folder it has open costs memory and a process for each tool server, Kuvo's own too. It
+        // keeps one where anything runs, waits or asks, and opens one again with its next message.
+        if !config["experimental"].is_object() {
+            config["experimental"] = serde_json::json!({});
+        }
+        if config["experimental"]["location_idle_timeout"].is_null() {
+            config["experimental"]["location_idle_timeout"] = Value::String(folder_idle());
         }
         let relay = self
             .relay

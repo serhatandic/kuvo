@@ -752,7 +752,11 @@ fn run_cursor_one_off_answers() {
         assert_eq!(last["id"], "grok-4.7", "its other name keeps its settings");
         assert_eq!(last["params"][1]["value"], "low");
 
+        let folder = home.run().join("agents/tmp/answers");
+        fs::create_dir_all(folder.join(".claude")).unwrap();
+        fs::write(folder.join("AGENTS.md"), "Left here.").unwrap();
         agent.generate(prompt, Some(&model("grok-4.7", Some("high")))).await.unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "every answer runs in one folder, and leaves nothing there");
 
         fs::write(gate.join("refuse"), "").unwrap();
         let refused = agent.generate(prompt, Some(&model("grok-4.7", None))).await.unwrap_err();

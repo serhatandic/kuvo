@@ -31,18 +31,19 @@ pub(super) async fn answer(
 ) -> io::Result<OneOff> {
     let scratch = home.run().join("agents/tmp");
     kuvo_store::files::private_folder(&scratch)?;
-    let folder = tempfile::tempdir_in(&scratch)?;
+    let notes = tempfile::tempdir_in(&scratch)?;
+    let folder = crate::generate::folder(home)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let session = format!("ses_precheck_{id}");
     let message = format!("msg_precheck_{id}");
-    let carried = Arc::new(Carried::load(&folder.path().join("carried")));
+    let carried = Arc::new(Carried::load(&notes.path().join("carried")));
     let own = OwnRuns::detached(
         server.clone(),
-        SessionStore::new(folder.path().join("sessions")),
+        SessionStore::new(notes.path().join("sessions")),
     );
     let context = SessionContext {
         session_id: session,
-        directory: folder.path().to_owned(),
+        directory: folder.clone(),
         state: Default::default(),
         background: Default::default(),
         own_turns: Default::default(),
@@ -85,7 +86,7 @@ pub(super) async fn answer(
                 Method::DELETE,
                 &format!("api/session/{}", server::encode(&native)),
                 None,
-                Some(folder.path()),
+                Some(&folder),
             )
             .await;
     }
