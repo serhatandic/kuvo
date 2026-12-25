@@ -76,7 +76,7 @@ pub fn open<'a>(
 const KEPT: &str = "Kuvo couldn’t read what it kept. Nothing was deleted, and Kuvo tries again when it next starts.";
 
 fn tell(work: &Work, title: String, body: String) {
-    work.notices.tell(crate::notices::Notice { title, body: Some(body), category: "group-chats".into(), ..Default::default() });
+    work.notices.tell_apart(crate::notices::Notice { title, body: Some(body), category: "group-chats".into(), ..Default::default() });
 }
 
 pub(super) struct Native {
