@@ -244,6 +244,9 @@ async fn download(place: &Arc<Place>, target: &Arc<Target>, kept: u64) -> Result
             }
         }
         if wait.is_none() {
+            if let Some(failed) = &missed.failed {
+                fetcher.gives_up(failed);
+            }
             return Err(missed.problem);
         }
         tokio::time::sleep_until(next).await;
@@ -317,7 +320,7 @@ async fn go_on_from(url: &str, answers: Option<Duration>, place: &Place, pack: &
         }),
         failed: Some(error),
     };
-    let mut asked = place.fetcher.client().get(url);
+    let mut asked = place.fetcher.client().await.get(url);
     if part.have > 0 {
         asked = asked.header(reqwest::header::RANGE, format!("bytes={}-", part.have));
     }

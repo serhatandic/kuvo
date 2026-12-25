@@ -9,15 +9,22 @@
 //! Where a file came from says nothing about it. Whoever asked checks it against the signed release
 //! as ever, and what the second address has counts only once it passes that check: anything else
 //! there, or nothing at all, is as if there were no second address, and what's reported is the first's.
+//!
+//! Its connections trust the certificates Kuvo comes with and, beside them, the system's own: so a
+//! network whose company looks into it, or a certificate authority from after this version, doesn't
+//! keep a computer from its updates for good. What's downloaded is trusted for its signature alone.
+//! Only updates connect so, never what talks to the relay or a Kuvo Account.
 
 use std::{
     fs::File,
     io::{self, Seek as _, SeekFrom, Write},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use kuvo_store::home::Home;
-use tokio::time::Instant;
+use rustls::pki_types::CertificateDer;
+use tokio::{sync::watch, time::Instant};
 
 /// How long a download waits, and for what.
 #[derive(Clone, Copy)]
@@ -28,12 +35,15 @@ struct Pace {
     connects: Duration,
     /// For the second address to begin its answer: no longer than the wait it's asked in.
     second: Duration,
+    /// For the system's certificates to be read, once.
+    certificates: Duration,
 }
 
 const PACE: Pace = Pace {
     waits: [Duration::from_secs(5), Duration::from_secs(20)],
     connects: Duration::from_secs(30),
     second: Duration::from_secs(20),
+    certificates: Duration::from_secs(5),
 };
 /// How long a download may say nothing.
 const SILENT: Duration = Duration::from_secs(60);
@@ -42,7 +52,7 @@ const SILENT: Duration = Duration::from_secs(60);
 pub struct Fetcher {
     /// The releases' first address and their second, where there is one.
     addresses: Option<(String, String)>,
-    client: reqwest::Client,
+    connections: Arc<Connections>,
     pace: Pace,
 }
 
@@ -60,7 +70,7 @@ impl Fetcher {
     }
 
     fn new(addresses: Option<(String, String)>, pace: Pace) -> Self {
-        Self { addresses, client: builder(pace).build().expect("a client with the certificates Kuvo comes with"), pace }
+        Self { addresses, connections: Arc::new(Connections::new(pace, systems)), pace }
     }
 
     /// Where a file of Kuvo's releases is at their second address: none for a file from elsewhere
@@ -85,8 +95,15 @@ impl Fetcher {
         self.pace.second
     }
 
-    pub(crate) fn client(&self) -> &reqwest::Client {
-        &self.client
+    pub(crate) async fn client(&self) -> reqwest::Client {
+        self.connections.best().await
+    }
+
+    /// The first address is given up on for now, as it `failed` so.
+    pub(crate) fn gives_up(&self, failed: &reqwest::Error) {
+        if failed.is_connect() {
+            self.connections.read_again();
+        }
     }
 
     /// `url`'s bytes. From the second address only those that are `right`.
@@ -111,7 +128,7 @@ impl Fetcher {
         output: &mut O,
         right: impl Fn(&mut O) -> bool + Send,
     ) -> io::Result<()> {
-        let client = self.client();
+        let client = self.client().await;
         let mut waits = self.waits();
         let mut second = self.second(url);
         loop {
@@ -132,6 +149,7 @@ impl Fetcher {
                 }
             }
             if wait.is_none() {
+                self.gives_up(&failed);
                 return Err(Failure::Request(failed).into_io());
             }
             tokio::time::sleep_until(next).await;
@@ -228,8 +246,86 @@ pub(crate) async fn begun(
     }
 }
 
+/// The connections downloads are made over.
+struct Connections {
+    /// Trusts the certificates Kuvo comes with.
+    own: reqwest::Client,
+    /// The last time the system's were read. The first is at the first download.
+    read: Mutex<Option<Read>>,
+    pace: Pace,
+    systems: fn() -> Vec<CertificateDer<'static>>,
+}
+
+/// The system's certificates being read, on a thread of its own: a system that never says them keeps
+/// nothing waiting but a download that begins meanwhile, a moment.
+#[derive(Clone)]
+struct Read {
+    until: Instant,
+    /// Trusts them too, once they're read.
+    both: watch::Receiver<Option<reqwest::Client>>,
+    /// A download has gone by them.
+    used: bool,
+}
+
+impl Connections {
+    fn new(pace: Pace, systems: fn() -> Vec<CertificateDer<'static>>) -> Self {
+        let own = builder(pace).build().expect("a client with the certificates Kuvo comes with");
+        Self { own, read: Mutex::new(None), pace, systems }
+    }
+
+    async fn best(&self) -> reqwest::Client {
+        let mut read = self.last().get_or_insert_with(|| self.reads()).clone();
+        // (Read later than that, they count from the next download on.)
+        let both = tokio::time::timeout_at(read.until, read.both.wait_for(Option::is_some)).await;
+        let Some(both) = both.ok().and_then(Result::ok).and_then(|both| both.clone()) else { return self.own.clone() };
+        if let Some(last) = &mut *self.last() {
+            last.used = true;
+        }
+        both
+    }
+
+    /// The next download reads the system's certificates again: the updater runs for weeks, and one
+    /// that's missing may have been added since, or the system wasn't ready to say them.
+    fn read_again(&self) {
+        // (Not one that isn't over, which may never be, nor one that came too late for this download.)
+        self.last().take_if(|read| if read.both.borrow().is_some() { read.used } else { read.both.has_changed().is_err() });
+    }
+
+    fn last(&self) -> std::sync::MutexGuard<'_, Option<Read>> {
+        self.read.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn reads(&self) -> Read {
+        let (says, both) = watch::channel(None);
+        let (pace, systems) = (self.pace, self.systems);
+        // (Where it can't be started, `says` is gone, and nothing is waited for.)
+        let _ = std::thread::Builder::new()
+            .name("system-certificates".into())
+            .spawn(move || says.send(trusting(pace, systems())));
+        Read { until: Instant::now() + pace.certificates, both, used: false }
+    }
+}
+
 fn builder(pace: Pace) -> reqwest::ClientBuilder {
     reqwest::Client::builder().connect_timeout(pace.connects).read_timeout(SILENT)
+}
+
+/// The certificates this system trusts; none where it can't say.
+fn systems() -> Vec<CertificateDer<'static>> {
+    rustls_native_certs::load_native_certs().certs
+}
+
+/// A client that trusts `certificates` beside those Kuvo comes with. (A system's list has some nobody
+/// can read, which are passed over: one of them would refuse the client.)
+fn trusting(pace: Pace, certificates: Vec<CertificateDer<'static>>) -> Option<reqwest::Client> {
+    let mut readable = rustls::RootCertStore::empty();
+    certificates
+        .into_iter()
+        .filter(|certificate| readable.add(certificate.clone()).is_ok())
+        .filter_map(|certificate| reqwest::Certificate::from_der(&certificate).ok())
+        .fold(builder(pace), reqwest::ClientBuilder::add_root_certificate)
+        .build()
+        .ok()
 }
 
 #[cfg(test)]
@@ -237,7 +333,10 @@ mod tests {
     use std::{
         io::{BufRead as _, BufReader, Write as _},
         net::TcpListener,
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
         time::Duration,
     };
 
@@ -246,7 +345,9 @@ mod tests {
     use kuvo_store::home::Home;
     use serde_json::{Value, json};
 
-    use super::{Fetcher, Pace, builder};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject as _};
+
+    use super::{Connections, Fetcher, Instant, Pace, Read, builder, watch};
     use crate::fleet::Candidate;
 
     const FEED: &str = "latest/download/boxes-current.json";
@@ -254,6 +355,7 @@ mod tests {
         waits: [Duration::from_millis(200), Duration::from_secs(1)],
         connects: Duration::from_secs(5),
         second: Duration::from_secs(1),
+        certificates: Duration::from_secs(1),
     };
 
     const LIMIT: Duration = Duration::from_secs(1);
@@ -344,7 +446,11 @@ mod tests {
     }
 
     fn fetcher(first: &str, second: &str) -> Fetcher {
-        Fetcher::new(Some((first.into(), second.into())), QUICK)
+        connecting(Some((first.into(), second.into())), Connections::new(QUICK, Vec::new))
+    }
+
+    fn connecting(addresses: Option<(String, String)>, connections: Connections) -> Fetcher {
+        Fetcher { addresses, connections: Arc::new(connections), pace: QUICK }
     }
 
     async fn asks(fetcher: &Fetcher, first: &str, limit: Duration) -> std::io::Result<Vec<u8>> {
@@ -413,8 +519,10 @@ mod tests {
         }
         let looked_up = Arc::new(Mutex::new(Vec::new()));
         let (first, _) = stand_in(Answers::Files(Vec::new()));
-        let mut fetcher = fetcher(&first, "https://updates.example/releases");
-        fetcher.client = builder(QUICK).dns_resolver(Arc::new(NoName(looked_up.clone()))).build().unwrap();
+        let connections = Connections::new(QUICK, Vec::new);
+        let client = builder(QUICK).dns_resolver(Arc::new(NoName(looked_up.clone()))).build().unwrap();
+        *connections.last() = Some(Read { until: Instant::now(), both: watch::channel(Some(client)).1, used: false });
+        let fetcher = connecting(Some((first.clone(), "https://updates.example/releases".into())), connections);
         let began = std::time::Instant::now();
         assert!(fetcher.check(&format!("{first}/{FEED}"), &keys()).await.unwrap().is_none(), "no release there, as before");
         assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
@@ -477,6 +585,108 @@ mod tests {
         for error in [candidate.archive(&home, &keys(), &fetcher).await.map(drop).unwrap_err(), candidate.download(&fetcher).await.map(drop).unwrap_err()] {
             assert_eq!(crate::fleet::release_error_message(&error), "It answered 404.", "the first's, not a damaged pack");
         }
+    }
+
+    /// A feed whose certificate comes from an authority only the system knows: a company's.
+    async fn companys_feed() -> String {
+        const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../kuvo_services/src/marketplace/test-tls/");
+        let config = rustls::ServerConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_file(format!("{FOLDER}leaf.pem")).unwrap()],
+                PrivateKeyDer::from_pem_file(format!("{FOLDER}leaf.key")).unwrap(),
+            )
+            .unwrap();
+        let accepts = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("https://localhost:{}/releases/{FEED}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            while let Ok((stream, _)) = listener.accept().await {
+                let accepts = accepts.clone();
+                tokio::spawn(async move {
+                    let Ok(mut stream) = accepts.accept(stream).await else { return };
+                    let _ = stream.read(&mut [0; 4096]).await;
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nright").await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        address
+    }
+
+    fn companys() -> CertificateDer<'static> {
+        CertificateDer::from_pem_slice(include_bytes!("../../kuvo_services/src/marketplace/test-tls/ca.pem")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn updates_trust_the_systems_certificates_beside_kuvos_own() {
+        let feed = companys_feed().await;
+        let gets = |systems| {
+            let (fetcher, feed) = (connecting(None, Connections::new(QUICK, systems)), feed.clone());
+            async move { fetcher.bytes(&feed, 100, LIMIT, |_| true).await }
+        };
+        // Beside one nobody can read, which a system's list can have.
+        assert_eq!(gets(|| vec![CertificateDer::from(b"not one".to_vec()), companys()]).await.unwrap(), b"right");
+        // The system trusts it not, or says nothing: refused, as before.
+        assert!(gets(Vec::new).await.is_err());
+        assert!(gets(|| panic!("the system's list can't be read")).await.is_err());
+    }
+
+    /// The updater runs for weeks: a certificate that comes meanwhile counts from the next check on.
+    #[tokio::test]
+    async fn a_certificate_added_since_counts_from_the_next_check_on() {
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let feed = companys_feed().await;
+        let fetcher = connecting(None, Connections::new(QUICK, || match READS.fetch_add(1, Ordering::SeqCst) {
+            0 => Vec::new(),
+            1 => panic!("the system's list can't be read"),
+            _ => vec![companys()],
+        }));
+        for reads in 1..3 {
+            assert!(fetcher.bytes(&feed, 100, LIMIT, |_| true).await.is_err());
+            assert_eq!(READS.load(Ordering::SeqCst), reads, "once a check");
+        }
+        for _ in 0..2 {
+            assert_eq!(fetcher.bytes(&feed, 100, LIMIT, |_| true).await.unwrap(), b"right");
+        }
+        assert_eq!(READS.load(Ordering::SeqCst), 3, "not again while they do");
+    }
+
+    /// A system that takes long to say its certificates holds the first download up a moment, no other,
+    /// and none for good: they count once they're there.
+    #[tokio::test]
+    async fn a_system_slow_to_say_its_certificates_holds_no_update_up() {
+        let (address, _) = stand_in(has(b"right"));
+        let fetcher = connecting(None, Connections::new(QUICK, || {
+            std::thread::sleep(Duration::from_secs(3));
+            vec![companys()]
+        }));
+        let began = std::time::Instant::now();
+        for _ in 0..3 {
+            assert_eq!(asks(&fetcher, &address, LONG).await.unwrap(), b"right");
+        }
+        assert!(began.elapsed() < Duration::from_millis(2900), "{:?}", began.elapsed());
+        let feed = companys_feed().await;
+        let mut got = Err(std::io::Error::other("not asked"));
+        while got.is_err() && began.elapsed() < Duration::from_secs(20) {
+            got = fetcher.bytes(&feed, 100, LIMIT, |_| true).await;
+        }
+        assert_eq!(got.unwrap(), b"right");
+    }
+
+    /// What this computer itself says, and how long that takes (printed: --nocapture).
+    #[tokio::test]
+    async fn this_systems_certificates_can_be_read() {
+        let began = std::time::Instant::now();
+        let found = super::systems();
+        eprintln!("{} certificates read in {:?}", found.len(), began.elapsed());
+        let began = std::time::Instant::now();
+        assert!(super::trusting(QUICK, found).is_some());
+        eprintln!("a client with them in {:?}", began.elapsed());
+        Fetcher::default().client().await;
     }
 
     #[test]
