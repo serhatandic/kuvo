@@ -179,7 +179,10 @@ pub(super) fn held(policy: &Policy) -> Vec<Rule> {
         for (at, rule) in rules.iter().enumerate().filter(|(_, rule)| rule.effect != Effect::Allow) {
             let mut rule = rule.clone();
             if rule.effect == Effect::Deny && (rule.action == "skill" && !off(&rule.resource) || excepted(&rule, &rules[at + 1..])) {
-                held.push(Rule::new(super::SOME_NEVER, &rule.action, Effect::Ask));
+                // (A skill is asked about by its name.)
+                if rule.action != "skill" {
+                    held.push(Rule::new(super::SOME_NEVER, &rule.action, Effect::Ask));
+                }
                 rule.effect = Effect::Ask;
             }
             held.push(rule);
