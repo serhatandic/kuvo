@@ -1,20 +1,22 @@
 ---
 title: Bots
 description: Agents with a name and one job, that remember what they learn, wake themselves up and talk it through in group chats.
-updated: 2026-12-24
+updated: 2026-12-25
 ---
 
 A bot is an agent with a name, a look and one job, like keeping a build green or sending a morning summary. It lives on one of your computers and works there by itself, telling you when it needs you.
 
 ## Make a bot
 
-Click **+** at the top of the sidebar, then **New Bot**. In the field at the top, say what the bot should do, when to work and what to report, then click **Ask Chief**. Chief puts the bot on a card in its chat: read it, change what you like and click **Create**. It starts on its job right away. When Chief can't, the line under the field says why, and a session does it instead. You can also ask Chief, or any other agent, in a chat.
+Click **+** at the top of the sidebar, then **New Bot**. Say what the bot should do, when to work and what to report, then press Return. The bot is made, its chat opens and it starts right away. Files you add go with your first message.
 
-To fill it in yourself, enter a **Name** and describe the job under **What should it help with?**
+Nothing else is needed. A bot without a name gives itself one. Its face is random: click **Shuffle** for another, or click the face to pick a color and a shape. The model and, when you have more than one, the computer are under the message box.
 
-For a ready-made bot, pick one under **Suggestions** when there are any.
+For a ready-made bot, pick one under the message box when there are any. You can change its words before you press Return.
 
-Choose the model, personality and computer, then click **Create Bot**.
+If the bot couldn't be made, what you wrote stays there. Press Return to try again.
+
+You can also ask Chief, or any other agent, to make a bot. It comes on a card in the chat: read it, change what you like and click **Create**.
 
 For work that needs several bots, ask for a team. They come on one card: untick the ones you don't want, click one to read or change it, then create the rest together.
 

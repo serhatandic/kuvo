@@ -2,6 +2,9 @@
 //! computer where Chief can't answer now or there's none, as either one's agent puts the bot on a
 //! card. Said with the words and the button a client draws. What isn't known yet is said so
 //! (`looking`), never guessed.
+//!
+//! COMPAT(2027-06-25): New Bot makes the bot itself since 0.8.0-beta.104, and asks nothing here.
+//! Goes once no app from before that is left.
 
 use kuvo_peers::{calls::BOTS_FEATURE, reach::Standing};
 use kuvo_services::account_names::work_title;

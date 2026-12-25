@@ -5,7 +5,6 @@
 use serde::Deserialize;
 
 use crate::BoxClient;
-use crate::client::decode;
 use crate::error::Result;
 use crate::models::{Placed, StartIn};
 use crate::paths::{query_value, segment};
@@ -149,7 +148,7 @@ impl BoxClient {
         if !self.has_feature(STARTABLE)? {
             return Ok(None);
         }
-        let list: StartableList = decode(&self.send(&Request::get(format!("kuvo/projects/startable?computer={}", query_value(computer))))?)?;
+        let list: StartableList = self.get(&format!("kuvo/projects/startable?computer={}", query_value(computer)))?;
         Ok(Some(list.projects))
     }
 

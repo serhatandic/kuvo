@@ -348,7 +348,7 @@ async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
         kind: "note",
         title: "The note".into(),
         words: "Changed.".into(),
-        look: None,
+        line: None, look: None,
         undo: "Undo",
         show: None,
         changes: Vec::new(),
@@ -370,7 +370,7 @@ async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
 
     // It goes with its conversation.
     desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
-        kind: "note", title: "The note".into(), words: "Changed.".into(), look: None, undo: "Undo", show: None, changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
+        kind: "note", title: "The note".into(), words: "Changed.".into(), line: None, look: None, undo: "Undo", show: None, changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
     }).unwrap();
     assert_eq!(desk.proposals.undos().len(), 1);
     desk.proposals.forget_session("ses_a");
@@ -383,7 +383,7 @@ async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
 async fn an_offer_waits_for_no_answer_and_opens_a_card_once_its_wanted() {
     let desk = Desk::new();
     let offered = desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
-        kind: "note", title: "A note".into(), words: "It could help.".into(), look: None, undo: "No, Thanks", show: Some("Show Me"), changes: Vec::new(), open: None, payload: json!({}),
+        kind: "note", title: "A note".into(), words: "It could help.".into(), line: None, look: None, undo: "No, Thanks", show: Some("Show Me"), changes: Vec::new(), open: None, payload: json!({}),
     }).unwrap();
     assert_eq!((&offered["undo"], &offered["show"]), (&json!("No, Thanks"), &json!("Show Me")));
     let id = offered["id"].as_str().unwrap();
@@ -402,7 +402,7 @@ async fn an_offer_waits_for_no_answer_and_opens_a_card_once_its_wanted() {
     assert!(says().is_empty(), "its line has nothing left to press");
     // What was done at once can't be put on a card.
     let done = desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
-        kind: "note", title: "The note".into(), words: "Changed.".into(), look: None, undo: "Undo", show: None, changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
+        kind: "note", title: "The note".into(), words: "Changed.".into(), line: None, look: None, undo: "Undo", show: None, changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
     }).unwrap();
     assert!(desk.proposals.press("ses_a", done["id"].as_str().unwrap(), ProposalPress::Show).await.is_err());
 }

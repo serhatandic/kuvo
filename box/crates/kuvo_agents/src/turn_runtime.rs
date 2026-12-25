@@ -75,6 +75,9 @@ const TURN_START: Duration = Duration::from_secs(180);
 /// The OpenCode adapter can need two bounded native HTTP calls to take it back.
 const START_ABORT_GRACE: Duration = Duration::from_secs(70);
 
+/// How often a turn past its start's deadline looks whether the person has answered.
+const ASKED_AGAIN: Duration = Duration::from_secs(1);
+
 /// How long a resident making way waits for what a gone process did to be saved: a part of the two
 /// seconds its whole handover has.
 const RETRY_SETTLE: Duration = Duration::from_millis(500);
@@ -655,6 +658,7 @@ where
     let mut deadline = waiting_start.load(Ordering::Acquire)
         .then(|| tokio::time::Instant::now() + start_wait());
     let mut expired = false;
+    let mut asked = false;
     loop {
         let save_at = writer.save_at();
         tokio::select! {
@@ -675,6 +679,17 @@ where
                     // the cancellation. The input remains unconfirmed, not
                     // automatically resent to a potentially live native turn.
                     return End::Lost(failed_result(&start_timeout()));
+                }
+                // What it waits behind waits for the person: that's no start that got lost. Once
+                // they answered, it has its whole time again.
+                if controls.asks.waits_for_an_answer() {
+                    asked = true;
+                    deadline = Some(tokio::time::Instant::now() + ASKED_AGAIN);
+                    continue;
+                }
+                if std::mem::take(&mut asked) {
+                    deadline = Some(tokio::time::Instant::now() + start_wait());
+                    continue;
                 }
                 expired = true;
                 deadline = Some(tokio::time::Instant::now() + START_ABORT_GRACE);

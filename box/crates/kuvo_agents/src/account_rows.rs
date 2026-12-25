@@ -3,6 +3,7 @@
 //! whether Update All updates it, and its ways in. The box's to say, so every client shows the
 //! same. Its program's update notices are decided as its program is read.
 
+mod installs;
 pub mod look;
 
 use kuvo_os::{
@@ -184,6 +185,7 @@ impl From<Result<AccountStatus, CheckFailure>> for Account {
 }
 
 /// Why an update or install was refused.
+#[derive(Clone)]
 pub struct Refused {
     pub status: u16,
     pub message: String,
@@ -195,6 +197,28 @@ fn without_nones(mut value: Value) -> Value {
         fields.retain(|_, field| !field.is_null());
     }
     value
+}
+
+/// An account's name, and its plan where it's read, by its provider and the sign-in it had then.
+pub type PlanNames = Box<dyn Fn(&str, &str) -> Option<(String, Option<String>)> + Send + Sync>;
+
+/// The accounts' names for one list: read for all of them, once the first is looked up.
+struct Names {
+    source: Option<Arc<dyn Fn() -> PlanNames + Send + Sync>>,
+    read: std::sync::OnceLock<PlanNames>,
+}
+
+impl Names {
+    async fn of(&self, entry: &Entry, status: Option<&AccountStatus>) -> (String, Option<String>) {
+        if let Some(status) = status
+            && let Some(mark) = entry.display_mark(status).await
+            && let Some(source) = &self.source
+            && let Some(name) = self.read.get_or_init(|| source())(&entry.account.provider().to_string(), &mark)
+        {
+            return name;
+        }
+        (entry.account.display_name(status), None)
+    }
 }
 
 /// When two local slots hold the same account and have the same label,
@@ -244,8 +268,9 @@ struct Inner {
     // Automatic attempts are at most once per observed version per day (including failures).
     automatic_attempts: Plain<HashMap<String, (String, std::time::Instant)>>,
     opencode_staged: Plain<Option<FileStamp>>,
+    installs: installs::Installs,
     looks: look::Looks,
-    plan_names: std::sync::OnceLock<Arc<dyn Fn(&str, &str) -> Option<(String, Option<String>)> + Send + Sync>>,
+    plan_names: std::sync::OnceLock<Arc<dyn Fn() -> PlanNames + Send + Sync>>,
 }
 
 #[derive(Clone)]
@@ -318,6 +343,7 @@ impl AccountRows {
             deferred: Plain::default(),
             automatic_attempts: Plain::default(),
             opencode_staged: Plain::default(),
+            installs: Default::default(),
             looks: Default::default(),
             plan_names: Default::default(),
         }));
@@ -331,19 +357,13 @@ impl AccountRows {
         rows
     }
 
-    pub fn use_plan_names(&self, names: impl Fn(&str, &str) -> Option<(String, Option<String>)> + Send + Sync + 'static) {
+    /// `names` makes them for every account at once: it's asked once for each list.
+    pub fn use_plan_names(&self, names: impl Fn() -> PlanNames + Send + Sync + 'static) {
         let _ = self.0.plan_names.set(Arc::new(names));
     }
 
-    async fn account_name(&self, entry: &Entry, status: Option<&AccountStatus>) -> (String, Option<String>) {
-        if let Some(status) = status
-            && let Some(mark) = entry.display_mark(status).await
-            && let Some(names) = self.0.plan_names.get()
-            && let Some(name) = names(&entry.account.provider().to_string(), &mark)
-        {
-            return name;
-        }
-        (entry.account.display_name(status), None)
+    fn names(&self) -> Names {
+        Names { source: self.0.plan_names.get().cloned(), read: Default::default() }
     }
 
     /// What the agents tell their clients.
@@ -701,20 +721,20 @@ impl AccountRows {
 
     /// Every account's row (`fresh`: asked anew).
     pub async fn list(&self, fresh: bool) -> Vec<Value> {
-        let roster = self.0.agents.roster();
+        let (roster, names) = (self.0.agents.roster(), self.names());
         // (A removed agent is one row, its own, to add back: accounts you added wait with it.)
         let removed = self.0.agents.removed();
         let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
-        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh, Versions::Now))).await)
+        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh, Versions::Now, &names))).await)
     }
 
     /// Settings reads ordinary account facts while program maintenance fills in later. `versions`:
     /// whether it's checked for this, or only what's known is listed.
     pub async fn list_deferred(&self, versions: Versions) -> Vec<Value> {
-        let roster = self.0.agents.roster();
+        let (roster, names) = (self.0.agents.roster(), self.names());
         let removed = self.0.agents.removed();
         let listed = roster.all().iter().filter(|entry| entry.account.id == "default" || !removed.has(entry.account.kind));
-        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, false, versions))).await)
+        distinguish_rows(futures_util::future::join_all(listed.map(|entry| self.row(entry, false, versions, &names))).await)
     }
 
     fn maintained_later(&self, entry: &Entry) -> Option<Maintenance> {
@@ -734,13 +754,13 @@ impl AccountRows {
     /// Help reads only already-observed account state. No program version
     /// check, vendor process, account update or sign-in observation is started.
     pub async fn list_passive(&self) -> Vec<Value> {
-        let roster = self.0.agents.roster();
+        let (roster, names) = (self.0.agents.roster(), self.names());
         let mut rows = Vec::new();
         for entry in roster.all() {
             let kind = entry.account.kind;
             let status = entry.known_status().await;
             let facts = facts(kind, entry.account.id == "default");
-            let (name, plan) = self.account_name(entry, status.as_ref()).await;
+            let (name, plan) = names.of(entry, status.as_ref()).await;
             let connections = if kind != AgentKind::OpenCode
                 && status.as_ref().is_some_and(|status| status.signed_in)
             {
@@ -777,13 +797,13 @@ impl AccountRows {
     pub async fn one(&self, provider: &Provider) -> Option<Value> {
         let roster = self.0.agents.roster();
         let entry = roster.find(provider)?;
-        Some(self.row(entry, true, Versions::Now).await)
+        Some(self.row(entry, true, Versions::Now, &self.names()).await)
     }
 
-    async fn read_account(&self, entry: &Entry, fresh: bool, deferred: bool) -> (Account, String, Option<String>) {
+    async fn read_account(&self, entry: &Entry, fresh: bool, deferred: bool, names: &Names) -> (Account, String, Option<String>) {
         if !deferred {
             let status = entry.status(fresh).await;
-            let (name, plan) = self.account_name(entry, status.as_ref().ok()).await;
+            let (name, plan) = names.of(entry, status.as_ref().ok()).await;
             return (Account::from(status), name, plan);
         }
 
@@ -797,7 +817,7 @@ impl AccountRows {
             if status.unchecked {
                 return None;
             }
-            let (name, plan) = self.account_name(entry, Some(&status)).await;
+            let (name, plan) = names.of(entry, Some(&status)).await;
             Some((Account::from(Ok(status)), name, plan))
         };
         match tokio::time::timeout(Duration::from_millis(850), checked).await {
@@ -806,12 +826,12 @@ impl AccountRows {
         }
     }
 
-    async fn row(&self, entry: &Entry, fresh: bool, versions: Versions) -> Value {
+    async fn row(&self, entry: &Entry, fresh: bool, versions: Versions, names: &Names) -> Value {
         let defer_versions = versions != Versions::Now;
         // (One removed here isn't read for its version or update.)
         let removed = self.0.agents.removed().has(entry.account.kind);
         let (reading, maintained) = tokio::join!(
-            self.read_account(entry, fresh, defer_versions),
+            self.read_account(entry, fresh, defer_versions, names),
             async {
                 if removed { return None; }
                 match versions {
@@ -910,6 +930,7 @@ impl AccountRows {
             "methods": facts.methods,
             "connections": connections,
         });
+        row["metadata"]["programInstall"] = json!(own.then(|| self.0.installs.standing(kind, account.installed)).flatten());
         // (What it doesn't know it leaves out, as the reference does.)
         row["metadata"] = without_nones(row["metadata"].take());
         row
@@ -996,67 +1017,5 @@ impl AccountRows {
             self.feed().emit("kuvo.updates.notices.updated", json!({}));
         }
         Ok(())
-    }
-
-    /// Its program installed with its maker's installer; then what it lists.
-    pub async fn install(&self, provider: &Provider) -> Result<InstallResult, Refused> {
-        let roster = self.0.agents.roster();
-        let entry = roster.find(provider).ok_or_else(|| Refused {
-            status: 404,
-            message: format!("No agent {provider}."),
-        })?;
-        let kind = entry.account.kind;
-        // Added back where it was removed ("Add a Coding Agent"): installed again where it isn't.
-        let removed = self.0.agents.removed().has(kind);
-        let add_back = || {
-            self.0.agents.add_back(kind).map_err(|error| Refused {
-                status: 503,
-                message: format!("{} couldn’t be added back: {error}", kind.display_name()),
-            })
-        };
-        let Some(installer) = Installer::here(kind) else {
-            if removed {
-                add_back()?;
-                return Ok(InstallResult { installed: true, ..InstallResult::default() });
-            }
-            return Err(Refused {
-                status: 400,
-                message: format!("Install {} the way its maker says.", kind.display_name()),
-            });
-        };
-        let agent = entry.agent.clone();
-        let result = if kind == AgentKind::OpenCode {
-            crate::program_updates::install_computer_opencode(&self.0.home).await
-        } else {
-            install(kind, installer, &self.0.temporary, &self.0.home, || {
-                agent.program().map(|definition| definition.executable)
-            }).await
-        };
-        if result.installed {
-            if removed {
-                add_back()?;
-            }
-            // How an update went before is no longer news.
-            self.0.updates.forget(kind.name(), None);
-            for each in self
-                .0
-                .agents
-                .roster()
-                .all()
-                .iter()
-                .filter(|each| each.account.kind == kind)
-            {
-                // (What was read of it before the install, that it isn't here, is over at once.)
-                each.credentials_changed().await;
-                Program::updated(each).await;
-            }
-            self.feed().emit(
-                "integration.updated",
-                json!({ "integrationID": provider.to_string() }),
-            );
-            self.feed()
-                .emit("model.updated", json!({ "program": kind.name() }));
-        }
-        Ok(result)
     }
 }

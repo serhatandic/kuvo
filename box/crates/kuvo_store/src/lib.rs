@@ -7,6 +7,7 @@ pub mod attachment_changes;
 pub mod background;
 pub mod bot_note;
 pub mod bot_turns;
+pub mod bot_words;
 pub mod credentials;
 #[cfg(all(unix, debug_assertions))]
 pub mod debug_timer_report;

@@ -302,6 +302,23 @@ impl Fixture {
         }
     }
 
+    /// Waits for its finish to be kept until something it left running ends.
+    async fn holds(&self) {
+        let waited = self.home.path().join("run/work/told.json");
+        let held = async {
+            loop {
+                let told: Value = std::fs::read(&waited).ok().and_then(|told| serde_json::from_slice(&told).ok()).unwrap_or_default();
+                if told["waiting"][WORK].is_object() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(20), held).await.is_err() {
+            panic!("not held: {:#?}\n{}", self.told(), std::fs::read_to_string(waited).unwrap_or_default());
+        }
+    }
+
     fn kept(&self) -> Value {
         let file = self.home.path().join("run/work/told.json");
         let told: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
@@ -355,20 +372,21 @@ enum End {
     Stopped,
 }
 
-/// The starter's request is told of with its build still running; then a turn of another kind ends
-/// some way, and whatever's needed for nothing to be left running happens. What it was told.
+/// The starter's request ends with its build still running, which wakes nobody; then a turn of
+/// another kind ends some way, and whatever's needed for nothing to be left running happens. What
+/// it was told.
 async fn told_of(begin: &str, row: Value, end: End) -> Result<(), String> {
     let fixture = fresh(Agent::new(Vec::new(), None)).await;
     let agent = &fixture.agent;
     agent.begin(from_lead("Build it"), "word-one");
     agent.leave(Some(command()));
     agent.end(None);
-    fixture.hears(1).await;
+    fixture.holds().await;
     agent.begin(row, "word-two");
     let yours = begin == "the person";
-    // (Its starter's own message is told of at once, as every request's first turn is.)
+    // (Its starter's own message is answered at once: the build isn't that message's.)
     let asked_again = begin == "its starter";
-    let mut expected = vec!["interim"];
+    let mut expected = vec![];
     match end {
         End::Done => {
             agent.leave(None);
@@ -379,10 +397,10 @@ async fn told_of(begin: &str, row: Value, end: End) -> Result<(), String> {
             agent.end(None);
             if asked_again {
                 expected.push("interim");
-                fixture.hears(2).await;
+                fixture.hears(1).await;
             } else {
                 tokio::time::sleep(Duration::from_secs(6)).await;
-                if fixture.told().len() != 1 {
+                if !fixture.told().is_empty() {
                     return Err(format!("told of while its build runs: {:#?}", fixture.told()));
                 }
             }
@@ -398,7 +416,7 @@ async fn told_of(begin: &str, row: Value, end: End) -> Result<(), String> {
             }));
             if !yours {
                 expected.push("failed");
-                fixture.hears(2).await;
+                fixture.hears(1).await;
             }
             // Someone sets it going again.
             agent.begin(user("Go on."), "word-three");
@@ -408,9 +426,11 @@ async fn told_of(begin: &str, row: Value, end: End) -> Result<(), String> {
         End::Stopped => {
             fixture.stop().await;
             expected.push("stopped");
-            fixture.hears(2).await;
+            fixture.hears(1).await;
+            // (Nothing was told of it before that, so it still is as it's done.)
             agent.begin(user("Go on."), "word-three");
             agent.end(None);
+            expected.push("final");
         }
     }
     fixture.hears(expected.len()).await;
@@ -433,7 +453,7 @@ async fn told_of(begin: &str, row: Value, end: End) -> Result<(), String> {
     let wanted = match end {
         End::Done | End::Interim => [1, 1, 0],
         End::Failed | End::Limit => [1, 1, 1],
-        End::Stopped => [1, 0, 0],
+        End::Stopped => [0, 0, 1],
     };
     if said != wanted {
         return Err(format!("said {said:?}, not {wanted:?}: {told:#?}"));
@@ -444,9 +464,8 @@ async fn told_of(begin: &str, row: Value, end: End) -> Result<(), String> {
     Ok(())
 }
 
-// #6642: a report with something still running used its request up, so nothing after it was told.
-// However the next turn begins and ends, its starter hears once more as nothing is left running,
-// with everything said since.
+// #6642: however the next turn begins and ends, its starter hears once as nothing is left running,
+// with everything said by then.
 #[tokio::test]
 async fn every_end_with_nothing_left_running_reaches_the_starter_once() {
     let cases = beginnings().into_iter().flat_map(|(begin, row)| {
@@ -501,6 +520,48 @@ async fn an_end_while_the_box_was_down_is_told_once() {
     let again = self::fixture(Agent::new(rows, None), home).await;
     tokio::time::sleep(SETTLED).await;
     assert_eq!(again.told(), Vec::<String>::new());
+}
+
+// Kuvo restarts while a finish waits for the session's build: still nothing until that ends, then once.
+#[tokio::test]
+async fn a_finish_that_waits_outlives_a_restart() {
+    let fixture = fresh(Agent::new(Vec::new(), None)).await;
+    fixture.agent.begin(from_lead("Build it"), "word-one");
+    fixture.agent.leave(Some(command()));
+    fixture.agent.end(None);
+    fixture.holds().await;
+    let (home, agent) = (fixture.home.clone(), fixture.agent.clone());
+    drop(fixture);
+    let again = self::fixture(agent, home).await;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(again.told(), Vec::<String>::new());
+    again.agent.leave(None);
+    again.hears(1).await;
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(again.told().len(), 1, "{:?}", again.told());
+    assert!(again.told()[0].ends_with(":\nword-one"), "{:?}", again.told());
+}
+
+// Its build ended while its finish waited, and the turn that had it go on was cut short and never
+// went on: what it said is told all the same, once; not while that's only just happened.
+#[tokio::test]
+async fn a_finish_that_waits_is_told_though_its_next_turn_was_cut_short() {
+    for (ago, told) in [(50, 1), (10, 0)] {
+        let mut rows = conversation(ago, 5);
+        rows[5]["outcome"] = json!("interrupted");
+        let asked = &rows[0]["time"]["created"];
+        let waiting = json!({ "since": 1, "waiting": { WORK: { "from": "engine", "at": asked, "asked": asked } },
+            "sessions": { WORK: { "reply": "msg_2" } } });
+        let fixture = started_as(Agent::new(rows, None), waiting, None).await;
+        if told == 1 {
+            fixture.hears(1).await;
+        }
+        tokio::time::sleep(SETTLED).await;
+        assert_eq!(fixture.told().len(), told, "{:?}", fixture.told());
+        for line in fixture.told() {
+            assert!(line.contains("word-one") && line.contains("word-two") && line.contains("cut short"), "{line}");
+        }
+    }
 }
 
 // A request an earlier Kuvo marked answered at a report with its build still running isn't told
@@ -647,6 +708,8 @@ async fn requests_after_a_finished_one_are_each_told_once() {
     agent.end(None);
     fixture.hears(1).await;
     agent.leave(Some(command()));
+    // (Begun before either was asked.)
+    tokio::time::sleep(Duration::from_millis(5)).await;
     for (count, word) in [(2, "word-two"), (3, "word-three")] {
         agent.begin(from_lead("Next"), word);
         agent.end(None);
@@ -690,22 +753,22 @@ async fn a_session_that_couldnt_be_read_is_told_of_once_it_can_be() {
     agent.begin(from_lead("Build it"), "word-one");
     agent.leave(Some(command()));
     agent.end(None);
-    fixture.hears(1).await;
+    fixture.holds().await;
     agent.unread.store(true, Ordering::SeqCst);
     agent.leave(None);
     tokio::time::sleep(Duration::from_secs(3)).await;
     agent.unread.store(false, Ordering::SeqCst);
-    fixture.hears(2).await;
-    assert!(fixture.told()[1].contains("It said nothing after its last report."), "{:?}", fixture.told());
+    fixture.hears(1).await;
+    assert!(fixture.told()[0].ends_with(":\nword-one"), "{:?}", fixture.told());
     agent.begin(from_lead("And the docs?"), "word-two");
     agent.unread.store(true, Ordering::SeqCst);
     agent.end(None);
     tokio::time::sleep(Duration::from_secs(2)).await;
     agent.unread.store(false, Ordering::SeqCst);
-    fixture.hears(3).await;
+    fixture.hears(2).await;
     tokio::time::sleep(SETTLED).await;
-    assert_eq!(fixture.told().len(), 3);
-    assert!(fixture.told()[2].ends_with(":\nword-two"), "{:?}", fixture.told());
+    assert_eq!(fixture.told().len(), 2);
+    assert!(fixture.told()[1].ends_with(":\nword-two"), "{:?}", fixture.told());
 }
 
 // The box stops as it sends a report, before that's there or just after: told once, either way.
@@ -736,7 +799,9 @@ async fn a_report_queued_as_the_box_stopped_is_told_once() {
     let line = format!("[Session finished] \"{WORK}\" in work (address {WORK}), after 5 min:\nword-two");
     let waits = json!({ "lines": [line], "asks": false, "since": now_ms_u64(), "reports": { &line: {
         "session": WORK, "note": answered_through(&rows, 5) } } });
-    let told = json!({ "since": 1, "sessions": { WORK: told_and_open(&rows) } });
+    // (Its finish waited until then, too.)
+    let told = json!({ "since": 1, "sessions": { WORK: told_and_open(&rows) },
+        "waiting": { WORK: { "from": "engine", "at": rows[0]["time"]["created"], "asked": rows[0]["time"]["created"] } } });
     let fixture = started_as(Agent::new(rows, None), told, Some(waits)).await;
     fixture.hears(1).await;
     tokio::time::sleep(SETTLED).await;

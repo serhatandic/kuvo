@@ -73,7 +73,7 @@ fn found() -> Vec<Value> {
     FOUND.iter().map(|(source, path)| json!({ "source": source, "path": path })).collect()
 }
 
-/// A box that brings bots over: the page opened from New Bot's footer, the apps it found
+/// A box that brings bots over: the page opened from the +'s menu, the apps it found
 /// previewed together.
 fn from_new_bot(cx: &mut TestAppContext) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -140,30 +140,6 @@ fn import_can_scroll_a_single_expanded_bot_in_a_short_window(cx: &mut TestAppCon
     assert!(bounds(cx, "import-one-bot-before").unwrap().top() >= page.top());
     scroll(cx, -1000.);
     assert!(bounds(cx, "import-zip").unwrap().bottom() <= page.bottom());
-}
-
-#[gpui::test]
-fn import_close_returns_to_new_bot_with_its_draft_and_scroll(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.bot_import();
-    let (workspace, cx) = open(cx, stand_in);
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    click(cx, "new-name-field");
-    cx.simulate_input("Scribe");
-    cx.simulate_resize(size(px(1280.), px(480.)));
-    cx.run_until_parked();
-    let position = bounds(cx, "new-name-field").unwrap().center();
-    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))), ..Default::default() });
-    cx.run_until_parked();
-    let link = bounds(cx, "new-import-link").unwrap();
-    assert!(link.bottom() <= px(480.));
-    click(cx, "new-import-link");
-    click(cx, "import-close");
-    assert_eq!(bounds(cx, "new-import-link").unwrap(), link);
-    let page = workspace.read_with(cx, |ws, cx| ws.area_view(Area::Bots).unwrap().read(cx).page().unwrap().clone());
-    assert_eq!(page.read_with(cx, |page, cx| page.new_fields().0.read(cx).text().to_owned()), "Scribe");
 }
 
 #[gpui::test]
@@ -508,7 +484,7 @@ fn month_later_folds_up_to_date_bots_and_shows_nothing_new_when_all_are_current(
     assert!(shown(cx, "import-folded-5 bots already in Kuvo"));
 }
 
-/// Agents in Settings has no Bring Your Bots Over (New Bot and the first run do),
+/// Agents in Settings has no Bring Your Bots Over (the + and the first run do),
 /// nor a pointer to Marketplace.
 #[gpui::test]
 fn settings_agents_offers_no_import_nor_marketplace(cx: &mut TestAppContext) {
@@ -523,14 +499,12 @@ fn settings_agents_offers_no_import_nor_marketplace(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn new_bot_offers_no_import_where_the_computer_cant_bring_bots_over(cx: &mut TestAppContext) {
+fn the_new_menu_offers_no_import_where_the_computer_cant_bring_bots_over(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open(cx, stand_in);
     cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "new-menu");
     assert!(shown(cx, "menu-item-New Bot") && !shown(cx, "menu-item-Bring Your Bots Over…"), "not offered with the +");
-    click(cx, "menu-item-New Bot");
-    assert!(shown(cx, "new-bot-page") && !shown(cx, "new-import"), "nor on its page");
 }
 
 #[gpui::test]

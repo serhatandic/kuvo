@@ -20,7 +20,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
-import { GATEWAY, STONE, gatewayPins, isPinned, isStable, lane, plan, readListing, staged as stagedNames, stagedCopies } from "./release-lanes.mjs";
+import { GATEWAY, STONE, gatewayPins, isPinned, isStable, lane, plan, readListing, requires, staged as stagedNames, stagedCopies } from "./release-lanes.mjs";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 export const GITHUB = "https://github.com/serhatandic/kuvo/releases";
@@ -220,8 +220,8 @@ function checkManifest(manifest, version, address, keys, where) {
   if (!manifest) return;
   const at = name => `${address}/download/v${version}/${name}`;
   if (manifest.version !== version || manifest.launch !== "rust") fault(`${where}: not the Rust release ${version}.`);
-  // (After 0.8.0, box/2, which requires 0.8.0 and which no reader before it takes; up to it, box/1.)
-  if (lane(version) === "after" ? manifest.kuvo !== "box/2" || manifest.requires !== STONE : manifest.kuvo !== "box/1" || manifest.requires !== undefined) {
+  // (After 0.8.0, box/2, which requires 0.8.0 or a later stop and which no reader before it takes; up to it, box/1.)
+  if (lane(version) === "after" ? manifest.kuvo !== "box/2" || manifest.requires !== requires(version) : manifest.kuvo !== "box/1" || manifest.requires !== undefined) {
     fault(`${where}: signed as ${manifest.kuvo}${manifest.requires ? ` requiring ${manifest.requires}` : ""}, which isn't ${version}'s format.`);
   }
   if (manifest.spreads !== true) fault(`${where}: not marked as a release computers take (spreads).`);
@@ -516,7 +516,22 @@ function scheduled(candidate, staged, folder) {
   return body(live) === body(original);
 }
 
-function publishable(folder) {
+/** Whether every stop on the way to `version` can be had: its signed record is on its own tag, and
+ * requires the stop before it. Without one, computers behind it wait for it. */
+export async function stopsThere(address, version, keys, ...lists) {
+  const before = faults.length;
+  for (let stop = requires(version, ...lists); stop && stop !== STONE; stop = requires(stop, ...lists)) {
+    const at = `${address}/download/v${stop}/boxes-release.json`;
+    const record = await fetched(at);
+    const manifest = record && signed(record, keys, at);
+    if (manifest && (manifest.version !== stop || manifest.kuvo !== "box/2" || manifest.requires !== requires(stop, ...lists))) {
+      fault(`${at} is ${manifest.version} requiring ${manifest.requires}, not ${stop} requiring ${requires(stop, ...lists)}.`);
+    }
+  }
+  return faults.length === before;
+}
+
+async function publishable(folder) {
   const meta = JSON.parse(fs.readFileSync(path.join(folder, "meta.json"), "utf8"));
   if (meta.test || meta.testKeys) fault("This is a test release: it's never published.");
   if (meta.address !== GITHUB) fault(`Its files are at ${meta.address}, not ${GITHUB}.`);
@@ -528,6 +543,7 @@ function publishable(folder) {
     try { if (!gatewayPins()) fault(`${STONE}'s appcast.xml and boxes.json aren't pinned in scripts/release-gateway.json: nothing after ${STONE} is published before.`); }
     catch (error) { fault(error.message); }
   }
+  if (!faults.length) await stopsThere(GITHUB, meta.version, [realKeys().release]);
   if (faults.length) return;
   listed(folder);
 }
@@ -555,7 +571,7 @@ try {
   if (what === "staged" && rest.length === 1) staged(path.resolve(rest[0]));
   else if (what === "list" && rest.length === 1) list(path.resolve(rest[0]));
   else if (what === "served" && (rest.length === 2 || rest.length === 3)) await served(rest[0], rest[1], rest[2] && path.resolve(rest[2]));
-  else if (what === "publishable" && rest.length === 1) publishable(path.resolve(rest[0]));
+  else if (what === "publishable" && rest.length === 1) await publishable(path.resolve(rest[0]));
   else if (what === "listed" && rest.length === 1) listed(path.resolve(rest[0]));
   else { console.error("Usage: node scripts/release-check.mjs staged|list|publishable <release folder> | scheduled <candidate> <staged> <release folder> | served <address> <version> [<release folder>]"); process.exit(2); }
 } catch (error) {

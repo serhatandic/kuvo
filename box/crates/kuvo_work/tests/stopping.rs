@@ -3,9 +3,12 @@
 //! reset for real; one more session at a later reset, which nobody stopped, says when it has.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -42,6 +45,10 @@ struct Agent {
     has: Mutex<BTreeSet<String>>,
     /// What each conversation shows of who switched its model.
     switched: Mutex<Vec<(String, String)>>,
+    /// Those that ask to run something.
+    asking: Mutex<BTreeSet<String>>,
+    /// How often anything was read of one conversation.
+    reads: AtomicUsize,
 }
 
 impl Agent {
@@ -64,6 +71,8 @@ impl Agent {
             sent: watch::channel(Vec::new()).0,
             has: Mutex::default(),
             switched: Mutex::default(),
+            asking: Mutex::default(),
+            reads: AtomicUsize::new(0),
         })
     }
 
@@ -73,6 +82,25 @@ impl Agent {
 }
 
 impl AgentSessionSource for Agent {
+    fn asks<'a>(&'a self, id: &'a str) -> AgentCall<'a, (Vec<Value>, Vec<Value>)> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let asks = self.asking.lock().unwrap().contains(id).then(|| json!({ "id": "per_one", "action": "bash", "resources": ["make"] }));
+        Box::pin(async move { Ok((asks.into_iter().collect(), Vec::new())) })
+    }
+
+    fn asking(&self) -> AgentCall<'_, Option<BTreeSet<String>>> {
+        Box::pin(async { Ok(Some(self.asking.lock().unwrap().clone())) })
+    }
+
+    fn left_running<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Value>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(None) })
+    }
+
+    fn all_left_running(&self) -> AgentCall<'_, BTreeMap<String, Value>> {
+        Box::pin(async { Ok(BTreeMap::new()) })
+    }
+
     fn inventory(&self) -> AgentSessionRead<'_> {
         let running = self.running.borrow().clone();
         let rows = self.sessions.lock().unwrap().iter().map(|(id, header)| AgentSessionRow { running: running.contains(id), header: header.clone() }).collect();
@@ -80,6 +108,7 @@ impl AgentSessionSource for Agent {
     }
 
     fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { Ok(self.sessions.lock().unwrap().get(id).cloned()) })
     }
 
@@ -433,4 +462,30 @@ async fn a_bot_resumes_a_session_it_stopped() {
     let sent = fixture.agent.sent_to("ses_held");
     assert_eq!(sent.first().map(String::as_str), Some("First"), "{sent:?}");
     assert_eq!(fixture.queue("ses_held")["paused"].as_bool().unwrap_or_default(), false);
+}
+
+/// list_sessions read each session its bot ever started before it left out all but a few: minutes
+/// for one with thousands.
+#[tokio::test]
+async fn a_list_of_sessions_reads_no_more_for_old_ones() {
+    let old = 400;
+    let names: Vec<_> = (0..old).map(|n| format!("ses_old{n}")).collect();
+    let mut sessions = vec![(LEAD, None), ("ses_now", Some(LEAD))];
+    sessions.extend(names.iter().map(|name| (name.as_str(), Some(LEAD))));
+    let agent = Agent::new(&sessions);
+    agent.sessions.lock().unwrap().get_mut("ses_now").unwrap().insert("time".into(), json!({ "created": 1, "updated": now_ms_u64() }));
+    agent.asking.lock().unwrap().insert("ses_old3".into());
+    let hour = now_ms_u64() + 3_600_000;
+    let fixture = fixture(agent, json!({ "ses_old5": at_limit(hour, true) })).await;
+    let before = fixture.agent.reads.load(Ordering::SeqCst);
+    let (refused, said) = fixture.tool("list_sessions", json!({})).await;
+    let reads = fixture.agent.reads.load(Ordering::SeqCst) - before;
+    assert!(!refused, "{said}");
+    // (An old one that asks, or waits at a limit, still matters.)
+    for listed in ["address ses_now)", "address ses_old3)", "asks to", "address ses_old5)"] {
+        assert!(said.contains(listed), "{listed}: {said}");
+    }
+    assert!(said.contains(&format!("{} older sessions are not listed", old - 2)), "{said}");
+    // (Those listed are read, and what else runs here reads one now and then.)
+    assert!(reads < 40, "{reads} reads of single conversations");
 }

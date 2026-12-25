@@ -33,6 +33,8 @@ use std::{
 
 use crate::{App, version, versions};
 
+pub mod deleted;
+
 /// A version's bundle in its folder.
 pub const BUNDLE: &str = "bundle";
 const WHERE: &str = "where";
@@ -113,6 +115,34 @@ pub enum Spot {
     Not(String),
 }
 
+/// A process of the app, told by its program's file wherever its bundle goes meanwhile.
+#[derive(Clone, Debug)]
+pub struct Running {
+    id: u32,
+    file: (u64, u64),
+}
+
+impl Running {
+    fn of(id: u32) -> Option<Self> {
+        let file = fs::metadata(program_of(id)?).ok()?;
+        Some(Self { id, file: (file.dev(), file.ino()) })
+    }
+
+    pub fn still(&self) -> bool {
+        Self::of(self.id).is_some_and(|now| now.file == self.file)
+    }
+
+    /// Asks it to end.
+    pub fn end(&self) {
+        if self.still()
+            && let Ok(id) = i32::try_from(self.id)
+        {
+            // SAFETY: a plain call, with the number of a process this account runs.
+            unsafe { libc::kill(id, libc::SIGTERM) };
+        }
+    }
+}
+
 // MARK: The app's folder
 
 impl App {
@@ -125,6 +155,25 @@ impl App {
     /// choice, never the authorization command or the privileged checks.
     pub fn mac_fixture(folder: impl Into<PathBuf>) -> Self {
         Self { simulated_admin: true, ..Self::mac(folder) }
+    }
+
+    /// Where the app says where it is.
+    pub fn where_file(&self) -> PathBuf {
+        self.folder.join(WHERE)
+    }
+
+    /// The app that said last that it's open, where it still is: its process, and its bundle wherever that
+    /// has gone. `id`: its bundle ID (the number may be another program's by now).
+    pub fn still_open(&self, id: &str) -> Option<(u32, PathBuf)> {
+        let (_, process) = self.open()?;
+        let program = program_of(process)?;
+        let bundle = program.ancestors().find(|folder| folder.extension().is_some_and(|kind| kind == "app"))?;
+        Info::of(bundle).is_some_and(|info| info.id == id).then(|| (process, bundle.to_owned()))
+    }
+
+    /// The app's processes, to follow while its bundle goes.
+    pub fn running_now(&self) -> Vec<Running> {
+        self.mac_running().into_iter().filter_map(|(id, _)| Running::of(id)).collect()
     }
 
     /// Where the bundle is, as the app said the last time it opened.
@@ -220,7 +269,7 @@ impl App {
     pub(crate) fn mac_running(&self) -> Vec<(u32, PathBuf)> {
         let bundle = self.bundle().map(|bundle| bundle.canonicalize().unwrap_or(bundle));
         let versions = self.versions().canonicalize().unwrap_or_else(|_| self.versions());
-        let ours = |program: &Path| bundle.as_ref().is_some_and(|bundle| program.starts_with(bundle.join("Contents/MacOS"))) || program.starts_with(&versions);
+        let ours = |program: &Path| is_app_program(program, bundle.as_deref(), &versions);
         let mine = std::process::id();
         let helper = self.helper();
         all_processes().into_iter().filter(|(id, program)| *id != mine && Some(*id) != helper && ours(program)).collect()
@@ -233,7 +282,7 @@ impl App {
         let bundle = self.bundle().map(|bundle| bundle.canonicalize().unwrap_or(bundle));
         let versions = self.versions().canonicalize().unwrap_or_else(|_| self.versions());
         let program = program_of(id)?;
-        (bundle.is_some_and(|bundle| program.starts_with(bundle.join("Contents/MacOS"))) || program.starts_with(&versions)).then_some(id)
+        is_app_program(&program, bundle.as_deref(), &versions).then_some(id)
     }
 
     /// Whether the app's own program is bringing it back now: it puts the version that's chosen in place
@@ -297,14 +346,18 @@ impl App {
     }
 }
 
+/// Whether macOS runs the app from a place of its own, apart from where the person put it.
+pub fn translocated(bundle: &Path) -> bool {
+    bundle.components().any(|part| part.as_os_str() == "AppTranslocation")
+}
+
 /// Where a bundle is, as far as putting a version there from `versions` goes.
 pub fn spot(bundle: &Path, versions: &Path) -> Spot {
     location(bundle, versions, false)
 }
 
 fn location(bundle: &Path, versions: &Path, simulated_admin: bool) -> Spot {
-    let text = bundle.to_string_lossy();
-    if text.contains("/AppTranslocation/") {
+    if translocated(bundle) {
         return Spot::Not("Kuvo was opened where macOS keeps it apart, so it can’t update itself. Move it to Applications and open it from there.".into());
     }
     let Some(parent) = bundle.parent() else { return Spot::Not("Kuvo isn’t in a folder.".into()) };
@@ -1017,6 +1070,13 @@ pub fn runs(id: u32) -> bool {
     libc::pid_t::try_from(id).is_ok_and(|id| id > 0 && (unsafe { libc::kill(id, 0) } == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)))
 }
 
+/// Whether `program` is the app's own: in the bundle where the app is, or in a kept version's. (Never
+/// another program one carries, as the copy of Kuvo Helper: that says nothing of the app being open.)
+fn is_app_program(program: &Path, bundle: Option<&Path>, versions: &Path) -> bool {
+    let kept = || Some(versions.join(program.strip_prefix(versions).ok()?.components().next()?).join(BUNDLE));
+    bundle.map(Path::to_path_buf).into_iter().chain(kept()).any(|bundle| program.starts_with(bundle.join("Contents/MacOS")))
+}
+
 /// The program process `id` runs.
 fn program_of(id: u32) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt as _;
@@ -1096,6 +1156,18 @@ mod tests {
         }
         assert!(valid_bundle("/Applications/Kuvo.app"));
         assert!(older("15.7", "26.0") && !older("26.0", "26") && !older("26.1", "26.0"));
+    }
+
+    #[test]
+    fn only_the_apps_own_program_says_its_open() {
+        let (app, versions) = (Path::new("/Applications/Kuvo.app"), Path::new("/Users/sam/.kuvo-code/app/versions"));
+        let kept = versions.join("v_0.8.1").join(BUNDLE);
+        for bundle in [app, &kept] {
+            assert!(is_app_program(&bundle.join("Contents/MacOS/kuvo"), Some(app), versions));
+            assert!(!is_app_program(&bundle.join("Contents/Library/Kuvo Helper.app/Contents/MacOS/Kuvo Helper"), Some(app), versions));
+        }
+        assert!(is_app_program(&kept.join("Contents/MacOS/kuvo"), None, versions));
+        assert!(!is_app_program(Path::new("/Applications/Other.app/Contents/MacOS/kuvo"), Some(app), versions));
     }
 
     // A read-only bundle stands in for one installed by a different account. Both

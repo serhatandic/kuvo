@@ -687,6 +687,9 @@ pub struct Choice {
     /// The model it is, where it's one: a client draws its model picker for the field.
     #[serde(default)]
     pub model: Option<crate::models::Starred>,
+    /// Where it can be used, in words, for one that isn't on all of your computers.
+    #[serde(default)]
+    pub place: Option<String>,
     /// The provider's picker description, given once for its list of models.
     #[serde(default, rename = "modelProvider")]
     pub model_provider: Option<crate::models::Provider>,
@@ -1192,10 +1195,11 @@ impl BoxClient {
 
     /// The same, where its answer comes by itself later ([`crate::transport::Transport::later`]).
     pub fn settings_tab_later(&self, tab: &str) -> Option<impl Future<Output = Result<Tab>> + use<>> {
-        let answer = self.later(&Request::get(format!("kuvo/settings/tabs/{}", segment(tab))))?;
+        let request = Request::get(format!("kuvo/settings/tabs/{}", segment(tab)));
+        let answer = self.later(&request)?;
         Some(async move {
             let answer = answer.recv().await.map_err(|_| Error::Unreachable("The connection closed.".into()))?;
-            crate::client::decode(&answer?)
+            crate::client::decode(&request, &answer?)
         })
     }
 
@@ -1271,11 +1275,11 @@ impl BoxClient {
                 #[serde(default, deserialize_with = "crate::accounts::readable")]
                 fields: Vec<FieldWords>,
             }
-            if let Ok(refused) = serde_json::from_slice::<Refused>(&response.body) {
+            if let Ok(refused) = crate::client::read::<Refused>(&request, &response) {
                 return Ok(Sent::Refused { message: refused.message, fields: refused.fields });
             }
         }
-        let changed = answered(response)?;
+        let changed = answered(&request, &response)?;
         if section == "mcp" { self.after_mcp_action(&changed); }
         Ok(Sent::Changed(changed))
     }
@@ -1301,14 +1305,15 @@ impl BoxClient {
     /// since it was read, the page as it is now.
     pub fn check_setting_form(&self, section: &str, row: &str, was: &str, action: &str, values: &serde_json::Map<String, Value>) -> Result<Check> {
         let path = format!("{}/{}/{}/check", page_route(section), segment(row), segment(action));
-        let response = self.send(&Request::post(path, json!({ "was": was, "values": values })))?;
+        let request = Request::post(path, json!({ "was": was, "values": values }));
+        let response = self.send(&request)?;
         if !response.is_success() {
-            return match answered(response)? {
+            return match answered(&request, &response)? {
                 Changed::Stale { page, .. } => Ok(Check::Stale(page)),
-                Changed::Done(_) => Err(Error::BadAnswer("The answer couldn't be read.".into())),
+                Changed::Done(_) => Err(Error::Unreadable),
             };
         }
-        serde_json::from_slice(&response.body).map(Check::Checked).map_err(|error| Error::BadAnswer(format!("The answer couldn't be read: {error}")))
+        crate::client::decode(&request, &response).map(Check::Checked)
     }
 }
 
@@ -1363,10 +1368,10 @@ impl BoxClient {
 }
 
 fn changed(client: &BoxClient, request: &Request) -> Result<Changed> {
-    answered(client.send(request)?)
+    answered(request, &client.send(request)?)
 }
 
-fn answered(response: crate::transport::Response) -> Result<Changed> {
+fn answered(request: &Request, response: &crate::transport::Response) -> Result<Changed> {
     // (A 409 without the page is the route underneath refusing, a settings file that can't be
     // used: a refusal in its words, like any other.)
     if response.status == 409 {
@@ -1374,14 +1379,11 @@ fn answered(response: crate::transport::Response) -> Result<Changed> {
         struct Stale {
             page: Page,
         }
-        if let Ok(stale) = serde_json::from_slice::<Stale>(&response.body) {
+        if let Ok(stale) = crate::client::read::<Stale>(request, response) {
             return Ok(Changed::Stale { message: Refusal::from_answer(response.status, &response.body).message, page: stale.page });
         }
     }
-    if !response.is_success() {
-        return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
-    }
-    serde_json::from_slice(&response.body).map(Changed::Done).map_err(|error| Error::BadAnswer(format!("The answer couldn't be read: {error}")))
+    crate::client::decode(request, response).map(Changed::Done)
 }
 
 #[cfg(test)]

@@ -55,10 +55,11 @@ pub(crate) async fn enrich(
             .await
             .unwrap_or_default()
     };
+    let listed = crate::models::list_headers(engine, lease, headers).await;
     // Decode each catalog entry independently so an incomplete entry cannot discard the rest.
     let (messages, models) = tokio::join!(
         read_messages,
-        lease.get_data::<Vec<Value>>("api/model", headers, DEADLINE),
+        lease.get_data::<Vec<Value>>("api/model", &listed, DEADLINE),
     );
     let step = messages
         .iter()

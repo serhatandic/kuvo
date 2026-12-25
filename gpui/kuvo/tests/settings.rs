@@ -610,6 +610,27 @@ fn settings_model_rows_open_the_shared_picker_without_nested_controls(cx: &mut T
     }
 }
 
+/// A model that isn't on all of your computers says where it is, wherever one is picked for all of
+/// them; the others say nothing.
+#[gpui::test]
+fn a_model_not_on_every_computer_says_where_it_is_before_its_picked(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_everywhere(|said| {
+        said.places.insert("openai/gpt-6".into(), "Only on This Mac, old-mini".into());
+    });
+    let (workspace, cx) = open(cx, stand_in);
+    section(&workspace, cx, "new-sessions");
+    for row in ["new-model", "subagent-model", "suggestion-model"] {
+        click(cx, &format!("row-{row}-menu"));
+        click(cx, "model-rail-openai");
+        assert!(shown(cx, "model-detail-openai/gpt-6-Only on This Mac, old-mini"), "{row}");
+        click(cx, "model-rail-google");
+        assert!(shown(cx, "model-row-google/gemini-3-pro") && !shown(cx, "model-detail-google/gemini-3-pro-Only on This Mac, old-mini"), "{row}");
+        cx.simulate_keystrokes("escape");
+        park(cx);
+    }
+}
+
 #[gpui::test]
 fn a_row_changed_since_it_was_read_is_turned_down_and_the_page_shows_what_it_is_now(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
@@ -3848,7 +3869,7 @@ fn next_prompt_suggestions_take_a_model_and_say_why_they_stopped(cx: &mut TestAp
     let model = picked(cx);
     assert_ne!(model.as_deref(), Some("Off"));
 
-    stand_in.stop_suggestions("Codex isn’t signed in on this Mac, so nothing is suggested.", Some(("codex-cli", "Codex")));
+    stand_in.stop_suggestions("Codex isn’t signed in on this Mac, so Kuvo picks the model here.", Some(("codex-cli", "Codex")));
     section(&workspace, cx, "browser");
     section(&workspace, cx, "new-sessions");
     assert!(shown(cx, "row-suggestion-model-notice"));

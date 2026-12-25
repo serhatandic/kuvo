@@ -1,7 +1,9 @@
-//! When a request's starter is told of it: at its first turn's end, with what still runs then, and
-//! once more, with all it said since, at the first end with nothing left running. Between them the
-//! request is open (`told::Open`): looked at again as what it left running changes, once it's been
-//! quiet for a while, and as the box starts.
+//! When a request's starter is told of it: at the first end with nothing it started still running, or
+//! nothing but a server left up. While a command or subagent of its own runs, that ending has it go
+//! on by itself, so nobody is told but once it takes unusually long. A request told of while
+//! something ran is open (`told::Open`): told once more, with all it said since, at its end, and
+//! looked at again as what it left running changes, once it's been quiet for a while, and as the
+//! box starts.
 
 use std::{sync::atomic::Ordering, time::Duration};
 
@@ -14,12 +16,12 @@ use super::{
     held::AGAIN,
     started_by,
     told::{ENGINE, Open, now},
-    turns::{self, Request},
+    turns::{self, Began, BeganBy, Request},
     wakes_of,
 };
 
-/// How long a session that said something since its last report is quiet, with something still
-/// running, before that's sent without waiting for its end (ms).
+/// How long a session is quiet, with something still running, before what it said is sent without
+/// waiting for the end (ms).
 pub const QUIET: u64 = 30 * 60_000;
 /// How long after what it left running ended a session may still go on by itself: longer than any
 /// coding agent takes to begin that turn (Claude Code: 5 s, then as its process next listens).
@@ -28,7 +30,7 @@ pub const OVER: Duration = Duration::from_secs(12);
 /// listed, as its agent's process is taken up again.
 pub const AFTER_START: Duration = Duration::from_secs(15);
 /// How soon a session that couldn't be read is looked at again.
-const UNREAD: Duration = Duration::from_secs(10);
+pub(super) const UNREAD: Duration = Duration::from_secs(10);
 /// How long changes to what's left running are gathered before the open requests are looked at.
 const CHANGED: Duration = Duration::from_secs(1);
 
@@ -46,16 +48,18 @@ pub enum Due {
 }
 
 /// Whether a request whose latest turn ended is told now. `open`: what was told of before, if it
-/// was; `running`: what it left running; `yours`: the user began its latest turn.
-fn due(request: &Request, open: Option<&Open>, running: Option<&Running>, yours: bool, now: u64) -> Due {
+/// was; `running`: what it left running; `began`: what began its latest turn. (What ran before its
+/// starter wrote doesn't keep the answer to that waiting.)
+fn due(request: &Request, open: Option<&Open>, running: Option<&Running>, began: Option<&Began>, now: u64) -> Due {
     let Some(running) = running else {
         return Due::Now;
     };
     let first = open.is_none_or(|open| open.request != request.id || open.at.is_none());
-    if first && !yours {
+    let told = first && began.is_none_or(|began| began.kind != BeganBy::You);
+    if told && !running.goes_on(request.asked_last.unwrap_or(0)) {
         return Due::Now;
     }
-    if request.report().is_none() {
+    if !told && request.report().is_none() {
         return Due::At(running.until());
     }
     let ended = request.last_end.as_ref().map(|end| end.at);
@@ -73,22 +77,31 @@ impl Watcher {
         request: &Request,
         open: Option<&Open>,
         running: Option<&Running>,
-        yours: bool,
+        began: Option<&Began>,
+        waited: bool,
     ) -> Due {
         let at = now();
+        let end = request.last_end.as_ref().map(|end| end.at);
         if running.is_some() {
             self.inner.over_since.lock().expect("over since").remove(session);
-            return due(request, open, running, yours, at);
+            let due = due(request, open, running, began, at);
+            if matches!(due, Due::At(_)) {
+                self.inner.held_at.lock().expect("held at").insert(session.to_owned(), end);
+            }
+            return due;
         }
         let in_a_while = |rest: Duration| Due::At(at.saturating_add(rest.as_millis() as u64));
         let reported = open.is_some_and(|open| open.at.is_some());
-        if reported
+        // (Held while something ran, and no turn of it ended since: that ending may have it go on.)
+        let held = self.inner.held_at.lock().expect("held at").get(session).copied();
+        let going_on = waited && held.is_some_and(|held| held == end);
+        if (reported || waited && held.is_none())
             && let Some(rest) = AFTER_START.checked_sub(self.inner.started.elapsed())
         {
             return in_a_while(rest);
         }
         // (No turn of it ended since its last report.)
-        if !reported || request.last_end.is_some() {
+        if !going_on && (!reported || request.last_end.is_some()) {
             return Due::Now;
         }
         // (It runs still, past how long it counts: a server left up isn't news as it's let go of.)
@@ -128,7 +141,7 @@ impl Watcher {
             }
             for (id, waited) in watcher.kept().all_waited().await {
                 if waited.from == ENGINE && Running::left_by(&engine, &id).await.is_none() {
-                    let _ = watcher.settle(&id).await;
+                    watcher.settle_in(&id, Duration::ZERO);
                 }
             }
         });
@@ -187,11 +200,40 @@ impl Watcher {
         let Some(last) = turns::last_reply(&engine, id).await else {
             return self.look_at_open(id, AGAIN);
         };
-        // (One whose last turn failed, or was cut short, finishes once it goes on.)
-        let end = turns::last_turn_end(&last.whole).unwrap_or_default();
-        let outcome = turns::work_outcome(&last.whole, &end["outcome"]);
-        if outcome != "failed" && outcome != "interrupted" {
+        if !last.may_go_on() {
             self.finish(&engine, session, starter, Some(last)).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::work::watch::{told::End, turns::TurnSaid};
+
+    #[test]
+    fn a_finish_waits_for_what_it_started_for_half_an_hour_at_most() {
+        let request = Request {
+            id: "msg_1".into(),
+            at: Some(10),
+            asked_last: Some(10),
+            order: None,
+            ended: true,
+            turns: vec![TurnSaid { left: false, said: Some("The build runs.".into()) }],
+            reopened: None,
+            earlier: None,
+            last_end: Some(End { id: "idl_1".into(), at: 100 }),
+        };
+        let left = |started: u64, ports: &[u16]| -> Running {
+            serde_json::from_value(json!({ "commands": [{ "id": "c", "command": "make", "started": started, "ports": ports }] })).unwrap()
+        };
+        let build = left(50, &[]);
+        assert_eq!(due(&request, None, None, None, 101), Due::Now);
+        assert_eq!(due(&request, None, Some(&build), None, 101), Due::At(100 + QUIET));
+        assert_eq!(due(&request, None, Some(&build), None, 100 + QUIET), Due::Now, "it takes unusually long");
+        assert_eq!(due(&request, None, Some(&left(50, &[5173])), None, 101), Due::Now, "a server never ends by itself");
+        assert_eq!(due(&request, None, Some(&left(5, &[])), None, 101), Due::Now, "it ran before this was asked");
     }
 }

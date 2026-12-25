@@ -274,6 +274,57 @@ pub struct Proposed {
     /// How many of its lines show until the rest is asked for.
     #[serde(default)]
     pub first: Option<usize>,
+    /// All of it, line by line, with what came and went marked in its words.
+    #[serde(default)]
+    pub marked: Vec<MarkedLine>,
+}
+
+/// A line of a text that changed: as it is, all of it new or gone, or changed within.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum MarkedLine {
+    Same { text: String },
+    Added { text: String },
+    Removed { text: String },
+    Changed { runs: Vec<MarkedRun> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MarkedRun {
+    #[serde(rename = "t")]
+    pub mark: Mark,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum Mark {
+    #[serde(rename = " ")]
+    Same,
+    #[serde(rename = "+")]
+    Added,
+    #[serde(rename = "-")]
+    Removed,
+}
+
+impl MarkedLine {
+    pub fn is_same(&self) -> bool {
+        matches!(self, MarkedLine::Same { .. })
+    }
+
+    /// Its words and how each is marked.
+    pub fn runs(&self) -> Vec<(Mark, &str)> {
+        match self {
+            MarkedLine::Same { text } => vec![(Mark::Same, text)],
+            MarkedLine::Added { text } => vec![(Mark::Added, text)],
+            MarkedLine::Removed { text } => vec![(Mark::Removed, text)],
+            MarkedLine::Changed { runs } => runs.iter().map(|run| (run.mark, run.text.as_str())).collect(),
+        }
+    }
+
+    /// The line after the change; none where it went.
+    pub fn after(&self) -> Option<String> {
+        (!matches!(self, MarkedLine::Removed { .. })).then(|| self.runs().into_iter().filter(|(mark, _)| *mark != Mark::Removed).map(|(_, text)| text).collect())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -318,12 +369,22 @@ pub struct ProposalRecord {
     /// It was taken back: what its line says from then on.
     #[serde(default)]
     pub undone: bool,
+    /// Done at once (ms).
+    #[serde(default)]
+    pub at: Option<f64>,
     /// The face of the bot it's about.
     #[serde(default, deserialize_with = "look_read")]
     pub look: Option<crate::areas::Look>,
     /// The several things one yes made, each to open.
     #[serde(default)]
     pub rows: Vec<ProposedRow>,
+}
+
+impl ProposalRecord {
+    /// The change of a bot's job it says, which is one line that opens in the side panel.
+    pub fn job(&self) -> Option<&Proposed> {
+        self.changes.iter().find(|change| self.kind == "bot" && change.key == "job" && !change.editable)
+    }
 }
 
 fn look_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<crate::areas::Look>, D::Error> {
@@ -890,13 +951,14 @@ impl BoxClient {
         let mut reserve = action(if save { "reserveSave" } else { "reserveKey" });
         if save { reserve["name"] = json!(name); }
         if let SaveMode::Replace(stamp) = &mode { reserve["replaceSaved"] = json!(stamp); }
-        match self.send(&Request::post(&path, reserve)) {
+        let request = Request::post(&path, reserve);
+        match self.send(&request) {
             Ok(reply) if reply.is_success() => {}
             Ok(reply) => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 struct Taken { save_conflict: SaveConflict }
-                return Err(match serde_json::from_slice::<Taken>(&reply.body) {
+                return Err(match crate::client::read::<Taken>(&request, &reply) {
                     Ok(taken) if save => SaveError::Taken(taken.save_conflict),
                     _ => refused(Refusal::from_answer(reply.status, &reply.body), &offer.save_failed),
                 });
@@ -968,7 +1030,7 @@ impl BoxClient {
     /// Answers `ask` in `session`. A refusal says why (an answer that didn't fit, or one already
     /// answered: `404`).
     pub fn answer_ask(&self, session: &str, ask: &str, answer: &Answer) -> Result<()> {
-        let body = serde_json::to_value(answer).map_err(|error| Error::BadAnswer(error.to_string()))?;
+        let body = serde_json::to_value(answer).map_err(|_| Error::BadAnswer("That couldn’t be sent.".into()))?;
         let response = self.send(&Request::post(format!("{}/{}", route(session), paths::segment(ask)), body))?;
         if response.is_success() { Ok(()) } else { Err(Error::Refused(Refusal::from_answer(response.status, &response.body))) }
     }

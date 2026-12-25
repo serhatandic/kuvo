@@ -114,6 +114,49 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   await has(studio, "new-sessions", "branch-prefix", "by-hand/", "What was written by hand never came to Studio.");
 });
 
+test("a model only one computer has says where it is on both, before and after it's picked", { timeout: 240000 }, async t => {
+  const { computer, leases } = await bench(t, { agents: true });
+  const [a, b] = [await computer("Studio"), await computer("Lab")];
+  // (What its agent answers, and what the box kept of it.)
+  const models = (each, names) => {
+    const listed = names.map(name => ({ id: name.toLowerCase().replaceAll(" ", "-"), name }));
+    for (const file of ["agy-models.json", "acp-models.json"]) fs.writeFileSync(path.join(each.agents.root, file), JSON.stringify(listed.map(({ id, name }) => ({ modelId: id, name }))));
+    const kept = path.join(each.home, "agents/antigravity/profile/kuvo-models.json");
+    fs.writeFileSync(kept, JSON.stringify({ ...readJSON(kept), current: listed[0].id, models: listed.map(({ id, name }) => ({ value: id, name })) }));
+  };
+  models(a, ["Orbit 1", "Orbit 2"]);
+  models(b, ["Orbit 1"]);
+  const studio = a.connect(await a.start().ready());
+  const lab = await joins(leases, studio, b);
+  // (Each one's models are told to the other, and both pages say the same of them.)
+  const offered = async ask => (await rowOf(ask, "models", "suggestion-model"))?.choices.filter(choice => choice.model) ?? [];
+  const named = choice => choice.title.replace(" (Antigravity)", "");
+  const [here, there] = [studio, lab.ask].map(ask => ({ ask, places: async () => Object.fromEntries((await offered(ask)).map(choice => [named(choice), choice.place])) }));
+  const told = each => fs.globSync(path.join(each.home, "run/peers/*/models-v1.json")).map(file => readJSON(file).catalog.offered);
+  let offers;
+  const said = await until(async () => {
+    const places = await here.places();
+    offers = [places, ...await Promise.all([studio, lab.ask].map(async ask => (await ask("GET", "kuvo/models/offered", undefined, app)).json.models?.map(model => model.name)))];
+    return places["Orbit 2"] && places;
+  }, () => `Studio never says where Orbit 2 is: ${JSON.stringify([offers, told(a), told(b)])}`, slow, 200);
+  assert.match(said["Orbit 2"], /^Only on (This \w+|Studio)$/);
+  assert.equal(said["Orbit 1"], undefined, "both have it");
+  assert.equal((await there.places())["Orbit 1"], undefined);
+  const { id } = (await offered(studio)).find(choice => named(choice) === "Orbit 2");
+  await choose(studio, "models", "suggestion-model", id);
+  assert.match((await rowOf(studio, "models", "suggestion-model")).line, /^Lab doesn’t have Orbit 2( \(Antigravity\))?, so Kuvo picks the model there\.$/);
+  const row = await has(lab.ask, "models", "suggestion-model", id, "The pick never came to Lab.");
+  assert.match(JSON.stringify([row.line, row.notice]), /doesn’t have Orbit 2( \(Antigravity\))?, so Kuvo picks the model here\./);
+  // Lab gets it too: nothing is left to say, on either.
+  models(b, ["Orbit 1", "Orbit 2"]);
+  const looked = await lab.ask("POST", "kuvo/models/look", { provider: "antigravity" }, app, 45000);
+  assert.equal(looked.status, 200, looked.text);
+  for (const { ask, places } of [here, there]) await until(async () => {
+    const row = await rowOf(ask, "models", "suggestion-model");
+    return !row.notice && !/Orbit 2/.test(row.line ?? "") && !(await places())["Orbit 2"];
+  }, "It still says that a computer lacks Orbit 2.", slow, 200);
+});
+
 test("three computers keep every choice while the main one is away, and agree once it's back", { timeout: 300000 }, async t => {
   const { computer, leases } = await bench(t);
   const [a, b, c] = [await computer("Studio"), await computer("Lab"), await computer("Attic")];

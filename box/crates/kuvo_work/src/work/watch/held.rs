@@ -7,8 +7,10 @@ use serde_json::Value;
 use super::{
     Watcher,
     background::{AT_WORK_LIMIT, WorkOrder},
+    due::UNREAD,
     is_archived, started_by,
     told::{ENGINE, Waited},
+    turns,
 };
 use crate::wakes::{
     folder::{WakeName, names},
@@ -170,6 +172,28 @@ impl Watcher {
         });
     }
 
+    /// One whose finish waits, looked at once more at the moment it may be told, where that's
+    /// sooner than it would be anyway.
+    pub(super) fn settle_in(&self, session: &str, after: Duration) {
+        if after >= FIRST_LOOK {
+            return;
+        }
+        let (watcher, session) = (self.clone(), session.to_owned());
+        tokio::spawn(async move {
+            let looks = async {
+                tokio::time::sleep(after).await;
+                // (Until it can be read, or it's looked at anyway.)
+                while watcher.settle(&session).await.is_err() {
+                    tokio::time::sleep(UNREAD).await;
+                }
+            };
+            tokio::select! {
+                _ = tokio::time::timeout(FIRST_LOOK, looks) => {}
+                _ = watcher.inner.stopped.cancelled() => {}
+            }
+        });
+    }
+
     /// One whose finish waits, looked at now: gone, at work again (its end comes back here), or
     /// told as its finish would be. An error where it couldn't be read.
     pub(super) async fn settle(&self, id: &str) -> Result<(), ()> {
@@ -209,8 +233,14 @@ impl Watcher {
         if Self::at_work(&engine, id).await {
             return Ok(());
         }
-        self.finish(&engine, &session, &starter, None).await;
-        Ok(())
+        // (One whose conversation can't be read for long is told of all the same.)
+        let last = turns::last_reply(&engine, id).await;
+        if last.as_ref().is_some_and(turns::LastReply::may_go_on) {
+            return Ok(());
+        }
+        let unread = last.is_none();
+        self.finish(&engine, &session, &starter, last).await;
+        if unread && self.kept().waited(id).await.is_some() { Err(()) } else { Ok(()) }
     }
 
     /// A bot's session that finished quietly (no one asked to hear of it): shown to its bot finishing.

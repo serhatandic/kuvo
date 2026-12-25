@@ -64,7 +64,7 @@ async function checkRoutes(t, mac) {
   // disappear from the list of callers checked against the resident below.
   const schema = readJSON(new URL("../vectors/routes/shapes/answers.json", import.meta.url));
   const groupChats = schema.routes.filter(r => r.feature === "group_chats").map(r => pattern(r.route));
-  const groupChatCalls = applicable.filter(r => /^kuvo\/group_chats(?:\/|$)|\/group-steps$/.test(r.path)).map(r => `${r.method} ${pattern(r.path)}`);
+  const groupChatCalls = applicable.filter(r => /^kuvo\/group_chats(?:\/|$)/.test(r.path)).map(r => `${r.method} ${pattern(r.path)}`);
   assert.deepEqual(groupChatCalls.sort(), groupChats.sort(), "The desktop must cover the Group Chats route contract");
   const missing = applicable.filter(({ method, path }) => !registered.has(`${method} ${pattern(path)}`));
   const unresolved = missing.filter(({ method, path }) => !Object.hasOwn(exceptions, `${method} ${pattern(path)}`));

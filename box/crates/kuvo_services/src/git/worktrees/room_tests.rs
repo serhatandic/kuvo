@@ -198,7 +198,7 @@ impl Here {
 
     async fn sweep(&self) {
         let (_due, mut sweeps) = watch::channel(());
-        assert!(self.owner.sweep(&mut sweeps).await.is_ok());
+        assert!(self.owner.sweep(&mut sweeps).await.1.is_ok());
     }
 
     pub(super) async fn away(&self) -> Result<u64, String> {

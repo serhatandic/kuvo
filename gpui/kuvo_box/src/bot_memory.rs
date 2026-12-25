@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BoxClient, Error, Result,
     bots::{BotChange, MemoryEdit, Outcome, PageSection},
+    client::{decode, read},
     error::Refusal,
     paths,
     transport::Request,
@@ -159,21 +160,21 @@ impl BoxClient {
             note: Note,
             text: String,
         }
-        let body = serde_json::to_value(save).map_err(|error| Error::BadAnswer(error.to_string()))?;
-        let response = self.send(&Request {
+        let body = serde_json::to_value(save).map_err(|_| Error::BadAnswer("That couldn’t be sent.".into()))?;
+        let request = Request {
             method: "PUT".into(),
             path: format!("kuvo/bots/{}/memory", paths::segment(bot)),
             headers: Vec::new(),
             body: Some(body),
-        })?;
-        let unread = |error: serde_json::Error| Error::BadAnswer(error.to_string());
+        };
+        let response = self.send(&request)?;
         if response.is_success() {
-            let saved: Saved = serde_json::from_slice(&response.body).map_err(unread)?;
+            let saved: Saved = decode(&request, &response)?;
             return Ok(NoteSaved::Done { note: saved.note, text: saved.text });
         }
         // (A refusal with nothing to pick between, like a bot being moved, is only its words.)
         if response.status == 409
-            && let Ok(changed) = serde_json::from_slice::<NoteChanged>(&response.body)
+            && let Ok(changed) = read::<NoteChanged>(&request, &response)
             && (changed.gone || changed.note.is_some())
         {
             return Ok(NoteSaved::Changed(Box::new(changed)));
@@ -184,23 +185,24 @@ impl BoxClient {
     /// Puts a note in its computer's trash. `id` is this removal's own: asked again with it,
     /// nothing more happens, and [`Self::restore_note`] puts the note back by it.
     pub fn remove_note(&self, bot: &str, file: &str, revision: &str, id: &str) -> Result<NoteRemoved> {
-        let response = self.send(&Request {
+        let request = Request {
             method: "DELETE".into(),
             path: format!("kuvo/bots/{}/memory", paths::segment(bot)),
             headers: Vec::new(),
             body: Some(serde_json::json!({ "file": file, "revision": revision, "id": id })),
-        })?;
+        };
+        let response = self.send(&request)?;
         if response.is_success() {
             #[derive(Deserialize)]
             struct Removed {
                 #[serde(default)]
                 gone: bool,
             }
-            let removed: Removed = serde_json::from_slice(&response.body).map_err(|error| Error::BadAnswer(error.to_string()))?;
+            let removed: Removed = decode(&request, &response)?;
             return Ok(if removed.gone { NoteRemoved::Gone } else { NoteRemoved::Done });
         }
         if response.status == 409
-            && let Ok(changed) = serde_json::from_slice::<NoteChanged>(&response.body)
+            && let Ok(changed) = read::<NoteChanged>(&request, &response)
             && changed.note.is_some()
         {
             return Ok(NoteRemoved::Changed(Box::new(changed)));

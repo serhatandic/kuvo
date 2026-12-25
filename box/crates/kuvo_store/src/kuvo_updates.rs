@@ -70,3 +70,9 @@ mod tests {
         assert!(!gets_betas(Some(false), "0.8.0-beta.3"));
     }
 }
+
+/// Whether this version can still be gone back from: the keeper keeps the release it would go back
+/// to (`run/previous`), or is going back (`run/keeper-rollback`).
+pub fn on_trial(home: &Path) -> bool {
+    ["run/previous", "run/keeper-rollback"].iter().any(|mark| home.join(mark).try_exists().unwrap_or(true))
+}

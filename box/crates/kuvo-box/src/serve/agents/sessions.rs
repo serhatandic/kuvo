@@ -1081,6 +1081,16 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn asking(&self) -> AgentCall<'_, Option<BTreeSet<String>>> {
+        Box::pin(async move {
+            let asks = self.runs()?.asks();
+            asks.restored().await?;
+            let pending = asks.pending();
+            let asking = pending.borrow().keys().map(|key| key.session.clone()).collect();
+            Ok(Some(asking))
+        })
+    }
+
     fn answer_ask<'a>(&'a self, id: &'a str, ask: &'a str, body: Value) -> AgentCall<'a, ()> {
         Box::pin(async move { super::asks::answer(self.runs()?, id, ask, &body).await })
     }
@@ -1242,6 +1252,13 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn all_left_running(&self) -> AgentCall<'_, BTreeMap<String, Value>> {
+        Box::pin(async move {
+            let all = self.store.background().all_left_running();
+            all.into_iter().map(|(id, work)| Ok((id, serde_json::to_value(work).map_err(io::Error::other)?))).collect()
+        })
+    }
+
     fn completion_waits(&self, id: &str) -> bool {
         self.store.background().completion_waits(id)
     }
@@ -1268,6 +1285,9 @@ impl AgentSessionSource for Inventory {
         })
     }
 }
+
+/// How many rows one page looks through at most, for as many as it's asked for that are to show.
+const READ_ON: usize = 2_000;
 
 pub(crate) fn register(
     sessions: SessionStore,
@@ -1331,37 +1351,46 @@ pub(crate) fn register(
                 ));
             }
             let first_page = query.after.is_none();
-            let mut page = sessions
-                .conversation_page(&id, query.after, query.limit, query.order)
-                .await
-                .map_err(|error| {
-                    eprintln!("Kuvo could not read the coding-agent transcript {id}: {error}");
-                    Refusal::new(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "The conversation couldn't be read. Try again in a moment.",
-                    )
-                })?
-                .ok_or_else(|| missing(&id))?;
-            // A steered message's provisional row holds its place for its answer but isn't
-            // shown as sent until the agent takes it.
-            page.messages.retain(|message| {
-                message.pointer("/metadata/kuvo/steerPending").and_then(Value::as_bool) != Some(true)
-            });
-            sessions
-                .mark_editable(&id, &mut page.messages, query.order)
-                .await;
-            let next = page
-                .messages
-                .last()
-                .and_then(|message| message["id"].as_str())
-                .filter(|_| page.more)
-                .map(|last| {
-                    let order = &query.cursor_order;
-                    match query.filter.filter(|filter| !filter.is_empty()) {
-                        Some(filter) => format!("{order}:{last}:{filter}"),
-                        None => format!("{order}:{last}"),
-                    }
+            // (A bot's page holds what's for the person: read on past its quiet work, so there is
+            // something on it. `after`: the last row read, where there's more.)
+            let (mut data, mut after, mut read) = (Vec::new(), query.after, 0);
+            loop {
+                let mut page = sessions
+                    .conversation_page(&id, after, query.limit, query.order)
+                    .await
+                    .map_err(|error| {
+                        eprintln!("Kuvo could not read the coding-agent transcript {id}: {error}");
+                        Refusal::new(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "The conversation couldn't be read. Try again in a moment.",
+                        )
+                    })?
+                    .ok_or_else(|| missing(&id))?;
+                after = page.messages.last().filter(|_| page.more).and_then(|last| last["id"].as_str()).map(str::to_owned);
+                read += page.messages.len();
+                // A steered message's provisional row holds its place for its answer but isn't
+                // shown as sent until the agent takes it.
+                page.messages.retain(|message| {
+                    message.pointer("/metadata/kuvo/steerPending").and_then(Value::as_bool) != Some(true)
                 });
+                sessions
+                    .mark_editable(&id, &mut page.messages, query.order)
+                    .await;
+                let rows = page.messages.len();
+                let shown = engine.shown_page(&id, page.messages).await;
+                let whole = shown.len() == rows;
+                data.extend(shown);
+                if whole || after.is_none() || data.len() >= query.limit as usize || read >= READ_ON {
+                    break;
+                }
+            }
+            let next = after.map(|last| {
+                let order = &query.cursor_order;
+                match query.filter.filter(|filter| !filter.is_empty()) {
+                    Some(filter) => format!("{order}:{last}:{filter}"),
+                    None => format!("{order}:{last}"),
+                }
+            });
             // (A conversation in a project put here from another computer says how that is, on
             // its first page.)
             let project = match first_page {
@@ -1372,7 +1401,7 @@ pub(crate) fn register(
                 false => None,
             };
             Ok(RouteReply::json::<200>(transcript::Status200 {
-                data: engine.shown_page(&id, page.messages).await,
+                data,
                 cursor: Cursor { next },
                 project,
             }))

@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { bench, setEngineCredentials } from './bench.mjs';
 import { until, write } from './adapter.mjs';
-import { openCodeDatabase, openCodeEnv, openCodeProgram } from './opencode-model.mjs';
+import { openCodeDatabase, openCodeEnv, openCodeProgram, PLUGIN_RAN } from './opencode-model.mjs';
 
 const usageReply = (percent, reset, now=Date.now()) => ({
   usage: {
@@ -49,6 +49,7 @@ http.createServer((req, res) => {
   if (at === "/openapi.json") return json(res, 200, schema);
   if (checking && at === "/api/event") return res.writeHead(200, { "content-type": "text/event-stream" }).write('data: {"type":"server.connected","data":{}}\\n\\n');
   if (checking) return json(res, 200, { data: [] });
+  ${PLUGIN_RAN}
   if (at === "/api/credential" && req.method === "GET") return held(() => {
     const db = store();
     try { json(res, 200, { data: db.prepare("SELECT id, integration_id, value, active FROM credential").all()

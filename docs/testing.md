@@ -177,6 +177,8 @@ For a release switch, run the live-turn continuity scenarios for all five coding
 
 Before a release, run `updates.test.mjs` and `compat-repair.test.mjs` through `scripts/heavy.sh box node --test --test-concurrency=1` with the released programs copied to scratch folders (never run from where a release is staged). The cases that need one skip or fail naming the variable they need (`KUVO_CONFORMANCE_BRIDGE`, `…_PREVIOUS_BOX_BIN`, `…_KEEPER_BIN`, `…_OPENCODE`, `…_BETA56_BOX_BIN`, `…_BUN`). Run them on a quiet Mac.
 
+Also before a release, on the release box: `KUVO_BOX_BIN=<release kuvo-box> scripts/heavy.sh box node scripts/check-idle-box.mjs` (about five minutes). It fails when a box with thousands of old sessions keeps the processor busy or starts Git again and again while there is little to do.
+
 For native Windows and WSL, cross-build unsigned binaries with `--features agent-runtime-fixture` (keep `libunwind.dll` beside `kuvo-box.exe`; for the SSH installation cases build with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols CARGO_PROFILE_DEV_OPT_LEVEL=1` so the binary fits the installer's 128 MiB limit), then run `scripts/windows-box-check.sh "$PWD" rust-conformance --conformance <windows exe> <linux musl binary>`. It runs every indexed conformance area once per platform; append area names to select some, and put `--test-name-pattern=…` before the area name for an exact rerun. Account credentials and live-model inputs never travel to the test machine. In a linked worktree set `KUVO_HEAVY_SH` to the shared checkout's `scripts/heavy.sh`.
 
 ### The Windows setup

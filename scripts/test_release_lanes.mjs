@@ -9,8 +9,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { lane, plan, staged, stagedCopies, incomplete, isPinned } from "./release-lanes.mjs";
-import { expected } from "./release-check.mjs";
+import { lane, plan, requires, STOPS, staged, stagedCopies, incomplete, isPinned } from "./release-lanes.mjs";
+import { expected, stopsThere } from "./release-check.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const sha = data => crypto.createHash("sha256").update(data).digest("hex");
@@ -38,6 +38,59 @@ test("each release is before 0.8.0, 0.8.0 itself, or after it, and is staged und
   assert.ok(after.includes("appcast-current.xml") && after.includes("boxes-release.json"));
   assert.ok(!after.includes("appcast.xml") && !after.includes("boxes.json"));
   assert.ok(expected("0.8.0").includes("boxes-release.json") && expected("0.8.0").includes("appcast.xml"));
+});
+
+test("a release requires the last stop before it", () => {
+  for (const version of ["0.7.2", "0.8.0-beta.66", "0.8.0"]) assert.equal(requires(version), undefined);
+  assert.equal(requires("0.8.1-beta.1"), "0.8.0");
+  const stops = ["0.8.0", "0.9.0", "1.2.0"];
+  for (const [version, stop] of [["0.8.7", "0.8.0"], ["0.9.0-beta.2", "0.8.0"], ["0.9.0", "0.8.0"], ["0.9.1", "0.9.0"], ["1.2.0", "0.9.0"], ["2.0.0", "1.2.0"]]) {
+    assert.equal(requires(version, stops), stop, version);
+  }
+  for (const wrong of [[], ["0.9.0"], ["0.8.0", "0.9.0-beta.1"], ["0.8.0", "1.2.0", "0.9.0"], ["0.8.0", "0.8.0"]]) assert.throws(() => requires("2.0.0", wrong));
+  assert.throws(() => requires("0.9"));
+  // A repaired stop requires what the one it repairs did: where that one failed it's never taken.
+  const all = [...stops, "1.2.1", "1.2.2"], repairs = { "1.2.1": "1.2.0", "1.2.2": "1.2.1" };
+  for (const [version, stop] of [["1.2.0", "0.9.0"], ["1.2.1-beta.1", "0.9.0"], ["1.2.1", "0.9.0"], ["1.2.2", "0.9.0"], ["1.2.3", "1.2.2"]]) {
+    assert.equal(requires(version, all, repairs), stop, version);
+  }
+  assert.equal(requires("1.2.1", stops, { "1.2.1": "1.2.0" }), "0.9.0", "before it's a stop itself");
+  for (const wrong of [{ "0.8.1": "0.8.0" }, { "1.3.0": "1.1.0" }, { "0.9.0": "1.2.0" }, { "1.3.0-beta.1": "1.2.0" }]) assert.throws(() => requires("2.0.0", all, wrong));
+  assert.equal(STOPS[0], "0.8.0");
+});
+
+test("every stop on the way to a release is there before it's published", async () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const key = publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("base64");
+  const record = (version, requires) => {
+    const manifest = Buffer.from(JSON.stringify({ kuvo: "box/2", version, requires }));
+    const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), manifest]), privateKey);
+    return JSON.stringify({ key, manifest: manifest.toString("base64"), signature: signature.toString("base64") });
+  };
+  const files = {};
+  const { createServer } = await import("node:http");
+  const server = createServer((request, response) => {
+    const file = files[request.url];
+    response.statusCode = file ? 200 : 404;
+    response.end(file);
+  });
+  await new Promise(done => server.listen(0, "127.0.0.1", done));
+  const there = (version, stops) => stopsThere(`http://127.0.0.1:${server.address().port}`, version, [key], stops);
+  const stops = ["0.8.0", "0.9.0", "1.2.0"];
+  try {
+    assert.ok(await there("0.9.0", stops), "0.8.0 has its pins");
+    files["/download/v1.2.0/boxes-release.json"] = record("1.2.0", "0.9.0");
+    files["/download/v0.9.0/boxes-release.json"] = record("0.9.0", "0.8.0");
+    assert.ok(await there("2.0.0", stops));
+    files["/download/v0.9.0/boxes-release.json"] = record("0.9.1", "0.8.0");
+    assert.ok(!await there("2.0.0", stops), "another release");
+    files["/download/v0.9.0/boxes-release.json"] = record("0.9.0", "0.8.0").replace(/"signature":"..../, '"signature":"AAAA');
+    assert.ok(!await there("2.0.0", stops), "not signed");
+    delete files["/download/v0.9.0/boxes-release.json"];
+    assert.ok(!await there("2.0.0", stops), "not there");
+  } finally {
+    server.close();
+  }
 });
 
 test("a beta before 0.8.0 publishes as betas always have; no stable release comes before 0.8.0", () => {

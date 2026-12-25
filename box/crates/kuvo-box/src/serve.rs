@@ -7,11 +7,13 @@ mod rental_shown;
 mod found;
 mod features;
 mod session_prs;
+mod sign_ins;
 mod this_computer;
 mod feedback;
 mod help;
 mod library_artifacts;
 mod marketplace;
+mod models_told;
 mod usage;
 mod usage_history_peers;
 mod usage_peers;
@@ -54,7 +56,7 @@ pub async fn run(
     home: &Path,
     owner: &mut ResidentHome,
     mut vault_launch: kuvo_services::vault::Launch,
-    helper_ended: Option<tokio::sync::oneshot::Receiver<()>>,
+    helper_ended: Option<tokio::sync::oneshot::Receiver<bool>>,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
@@ -397,6 +399,11 @@ pub async fn run(
         peers.clone(),
     )
     .await?;
+    #[cfg(target_os = "macos")]
+    if let Some(app) = kuvo_keeper::app::app_of(&update_home)? {
+        let home = home.to_owned();
+        tokio::spawn(crate::app_deleted::follow(app, move || kuvo_setup::leaving::stop_without_app(&home)));
+    }
     let sessions = resident_agents.as_ref().map_or_else(
         || kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions")),
         |(runtime, _)| runtime.sessions().clone(),
@@ -505,7 +512,10 @@ pub async fn run(
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
         rows.use_plan_names({
             let limits = limits.clone();
-            move |provider, mark| limits.account_display(provider, Some(mark))
+            move || {
+                let names = limits.account_names();
+                Box::new(move |provider: &str, mark: &str| names.of(provider, Some(mark))) as kuvo_agents::account_rows::PlanNames
+            }
         });
         rows.use_elsewhere(Arc::new(agents::OpenCodeModels(engine.clone())));
         // Usage and account/model pickers follow the same names. Meter-only
@@ -1694,6 +1704,10 @@ pub async fn run(
     let sign_in_source = tokio::spawn(follow_agent_sign_ins(
         bots.engine().clone(), agent_shutdown.clone(), accounts_told, dispatcher.clone(), signed_in,
     ));
+    let (models_told, models) = tokio::sync::watch::channel(None);
+    let models_source = tokio::spawn(models_told::follow(
+        home.to_owned(), bots.engine().clone(), sessions.clone(), agent_shutdown.clone(), models_told,
+    ));
     let (asked, asks) = tokio::sync::watch::channel(read_asked(home).await);
     let asked_source = tokio::spawn(follow_asked(home.to_owned(), asked));
     let session_source = tokio::spawn(publish_local_sessions(
@@ -1703,6 +1717,7 @@ pub async fn run(
         bots.clone(),
         wakes.changes(),
         sign_ins,
+        models,
         asks,
     ));
     let firing = wakes.start(bots);
@@ -1850,6 +1865,7 @@ pub async fn run(
     session_prs.abort();
     session_source.abort();
     sign_in_source.abort();
+    models_source.abort();
     asked_source.abort();
     queue_waiting_source.abort();
     let _ = queue_waiting_source.await;
@@ -2023,39 +2039,27 @@ async fn follow_agent_sign_ins(
     dispatcher: kuvo_server::Dispatcher,
     signed_in: tokio::sync::watch::Sender<SignIns>,
 ) {
-    let mut events = accounts.as_ref().map(|accounts| accounts.feed().subscribe());
-    let mut github = told.github_changes();
-    let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-    loop {
-        files.set_files(engine.provider_sign_in_files().into_iter().chain(told.github_file()).collect());
-        let any = Some(has_signed_in_agent(&engine, accounts.as_ref()).await);
-        let read = told.told(dispatcher.clone()).await.map(Arc::new);
-        signed_in.send_if_modified(|prior| {
-            // (Agents that couldn't be read just now: as they were.)
-            let observed = SignIns { any, accounts: read.or_else(|| prior.accounts.clone()) };
-            if *prior == observed { false } else { *prior = observed; true }
-        });
+    let feed = accounts.as_ref().map(|accounts| accounts.feed().subscribe());
+    let files = engine.sign_in_files(told.github_file().into_iter().collect()).await;
+    let (due, mut again) = tokio::sync::watch::channel(());
+    let read = async {
         loop {
-            tokio::select! {
-                () = signed_in.closed() => return,
-                event = async {
-                    match events.as_mut() {
-                        Some(events) => events.recv().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    use tokio::sync::broadcast::error::RecvError;
-                    match event {
-                        Ok(event) if event.kind == "integration.updated" || event.kind == "kuvo.agent.account.changed" => break,
-                        Err(RecvError::Lagged(_)) => break,
-                        Err(RecvError::Closed) => events = None,
-                        _ => {}
-                    }
-                }
-                _ = files.changed() => break,
-                Ok(()) = github.changed() => break,
+            let any = Some(has_signed_in_agent(&engine, accounts.as_ref()).await);
+            let read = told.told(dispatcher.clone()).await.map(Arc::new);
+            signed_in.send_if_modified(|prior| {
+                // (Agents that couldn't be read just now: as they were.)
+                let observed = SignIns { any, accounts: read.or_else(|| prior.accounts.clone()) };
+                if *prior == observed { false } else { *prior = observed; true }
+            });
+            if again.changed().await.is_err() {
+                return;
             }
         }
+    };
+    tokio::select! {
+        () = signed_in.closed() => {}
+        () = sign_ins::tell_changes(files, feed, told.github_changes(), due) => {}
+        () = read => {}
     }
 }
 
@@ -2117,6 +2121,7 @@ async fn publish_local_sessions(
     bots: kuvo_work::bots::Bots,
     mut wakes: tokio::sync::watch::Receiver<u64>,
     mut sign_ins: tokio::sync::watch::Receiver<SignIns>,
+    mut models: tokio::sync::watch::Receiver<models_told::Told>,
     mut asks: tokio::sync::watch::Receiver<Option<Arc<kuvo_peers::lists::asked::Week>>>,
 ) {
     let mut views = peers.reader();
@@ -2138,12 +2143,14 @@ async fn publish_local_sessions(
                 followed = Some(list.clone());
                 let (run, listed) = (run.clone(), bots.clone());
                 let known = sign_ins.borrow_and_update().clone();
+                let offered = models.borrow_and_update().clone();
                 let asked = asks.borrow_and_update().clone();
                 if let Ok(local) = tokio::task::spawn_blocking(move || {
                     let mut local = Local::load_with_list(&run, Some(list));
                     local.bots = bot_activity(&listed).0;
                     local.agent_signed_in = known.any;
                     local.accounts = known.accounts;
+                    local.models = offered;
                     local.asked = asked;
                     local
                 })
@@ -2199,6 +2206,7 @@ async fn publish_local_sessions(
                 if changed.is_ok() { list_changed = true } else { wakes_open = false }
             }
             changed = sign_ins.changed() => if changed.is_ok() { list_changed = true } else { break },
+            changed = models.changed() => if changed.is_ok() { list_changed = true } else { break },
             changed = asks.changed() => if changed.is_ok() { list_changed = true } else { break },
             changed = views.changed(), if settle.is_none() => {
                 if changed.is_err() { break }

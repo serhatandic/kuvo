@@ -59,13 +59,11 @@ pub(super) async fn answer(
     model: Option<ModelRef>,
     stop: CancellationToken,
 ) -> io::Result<OneOff> {
-    let scratch = shared.program.home.run().join("agents/tmp");
-    kuvo_store::files::private_folder(&scratch)?;
-    let folder = tempfile::tempdir_in(scratch)?;
+    let folder = crate::generate::folder(&shared.program.home)?;
     let _used = shared.using();
     let server = shared.server().await?;
     let mut params = json!({
-        "ephemeral":true,"cwd":folder.path(),"approvalPolicy":"never","sandbox":"read-only",
+        "ephemeral":true,"cwd":folder,"approvalPolicy":"never","sandbox":"read-only",
         "baseInstructions":INSTRUCTIONS,"config":bare(),
     });
     if let Some(model) = model.as_ref().filter(|model| model.id != "default") {

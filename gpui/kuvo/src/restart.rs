@@ -3,9 +3,9 @@
 //! (How the app goes and comes back: [`crate::reopen`].)
 
 use kuvo_ui::Raised as _;
-use gpui::{AnyElement, App, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use gpui::{AnyElement, App, ClickEvent, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 use kuvo_ui::motion::{Direction, MotionExt as _};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, theme::space};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, CouldntLoad, IconName, StyledType, TypeSize, theme::space};
 
 use crate::updates::Updates;
 
@@ -20,6 +20,20 @@ pub fn button(cx: &App) -> Option<AnyElement> {
         let button = Button::new("update", "Restart to Update").outlined().icon(IconName::Refresh).size(ButtonSize::Small).on_click(|_, _, cx| crate::home::ask_to_restart(cx));
         div().debug_selector(|| "restart-to-update".into()).flex_none().mr(space::S1).child(button).into_any_element()
     })
+}
+
+/// What can be done about something that couldn't be read, for `why`: read it again, or, where only
+/// a newer app can read it, restart into the one that's ready.
+pub fn or_retry(failed: CouldntLoad, why: &str, retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> CouldntLoad {
+    let failed = failed.then(why.to_owned());
+    if why != kuvo_box::error::UNREADABLE {
+        return failed.on_retry(retry);
+    }
+    if !waits(cx) {
+        return failed;
+    }
+    let restart = Button::new("restart-to-read", "Restart to Update").size(ButtonSize::Small).on_click(|_, _, cx| crate::home::ask_to_restart(cx));
+    failed.action(div().debug_selector(|| "restart-to-read".into()).child(restart))
 }
 
 /// What's said before Restart of what would be gone, each where it's typed.

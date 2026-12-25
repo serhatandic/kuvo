@@ -132,9 +132,12 @@ pub struct GroupChatMail {
     rename_all_fields = "camelCase"
 )]
 pub enum MailKind {
+    // (What's only told is read whatever Kuvo says it; what asks for something is taken whole or not.)
     // Host sends its own directory. Serving computer requests a public page.
     Directory {
+        #[serde(deserialize_with = "crate::later::field")]
         list: GroupChatList,
+        #[serde(deserialize_with = "crate::later::field")]
         candidates: Candidates,
     },
     // One page of closed group chats after a row in the host directory.
@@ -147,6 +150,7 @@ pub enum MailKind {
     },
     Detail {
         request: String,
+        #[serde(deserialize_with = "crate::later::field")]
         detail: GroupChatDetail,
     },
     // Serving computer forwards an authenticated user command. A stop
@@ -161,6 +165,7 @@ pub enum MailKind {
     },
     ClientReceipt {
         request: String,
+        #[serde(deserialize_with = "crate::later::field")]
         receipt: ClientReceipt,
     },
     // Host requests admission, destination supplies the receipt.

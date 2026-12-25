@@ -108,6 +108,28 @@ pub fn work_outcome(rows: &[Value], outcome: &Value) -> Value {
         .unwrap_or(outcome.clone())
 }
 
+impl LastReply {
+    /// Whether its last turn failed or was only just cut short: it finishes once it goes on.
+    pub fn may_go_on(&self) -> bool {
+        self.ended_as("failed") || self.cut_short() && !self.quiet_since_its_end()
+    }
+
+    /// Whether its last turn was cut short.
+    pub fn cut_short(&self) -> bool {
+        self.ended_as("interrupted")
+    }
+
+    fn ended_as(&self, outcome: &str) -> bool {
+        let end = last_turn_end(&self.whole).unwrap_or_default();
+        !self.under_way && work_outcome(&self.whole, &end["outcome"]) == outcome
+    }
+
+    fn quiet_since_its_end(&self) -> bool {
+        let ended = last_turn_end(&self.whole).and_then(|end| end["time"]["created"].as_f64()).unwrap_or(0.);
+        super::told::now().saturating_sub(ended as u64) >= super::due::QUIET
+    }
+}
+
 /// What's part of a turn: what began it, and what its agent said.
 pub fn of_turn(message: &Value) -> bool {
     ["user", "synthetic", "assistant"].contains(&message["type"].as_str().unwrap_or_default())
@@ -535,6 +557,8 @@ fn next_request(work: &[Value], newest: usize, first: usize, starter: &str) -> O
 pub struct Request {
     pub id: String,
     pub at: Option<u64>,
+    /// When its newest message was written.
+    pub asked_last: Option<u64>,
     pub order: Option<super::background::WorkOrder>,
     pub ended: bool,
     pub turns: Vec<TurnSaid>,
@@ -573,6 +597,7 @@ impl Request {
             Some(Box::new(Self {
                 id: news[own_newest]["id"].as_str()?.to_owned(),
                 at,
+                asked_last: time_of(Some(&news[own_newest])),
                 order: order_of(asked),
                 ended: true,
                 turns: turns_in(rows, starter),
@@ -587,6 +612,7 @@ impl Request {
         Some(Self {
             id: news[newest]["id"].as_str()?.to_owned(),
             at,
+            asked_last: time_of(Some(&news[newest])),
             order: order_of(asked),
             ended: last_end.is_some(),
             turns: turns_in(&news[..from], starter),
@@ -601,6 +627,7 @@ impl Request {
         Self {
             id: open.request.clone(),
             at: open.since,
+            asked_last: open.since,
             order: None,
             ended: true,
             turns: turns_in(news, starter),
@@ -633,6 +660,7 @@ impl Request {
         Some(Self {
             id,
             at: time_of(Some(&news[first])),
+            asked_last: time_of(Some(&news[newest])),
             order: order_of(&news[first]),
             ended: last_end.is_some(),
             turns: turns_in(&news[..=first], starter),

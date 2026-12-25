@@ -819,6 +819,7 @@ pub struct PopoverMenu {
     menu: Opener,
     handle: Option<PopoverMenuHandle>,
     align_right: bool,
+    align_center: bool,
     above: bool,
     centered: bool,
     fill: bool,
@@ -855,7 +856,7 @@ impl PopoverMenu {
             let view = view(window, cx);
             handle.open(view, window, cx);
         });
-        Self { id, trigger, menu, handle: None, align_right: false, above: false, centered: false, fill: false, shrinks: false }
+        Self { id, trigger, menu, handle: None, align_right: false, align_center: false, above: false, centered: false, fill: false, shrinks: false }
     }
 
     /// Opens above the trigger (a composer's control, at the window's foot).
@@ -893,6 +894,12 @@ impl PopoverMenu {
         self.align_right = true;
         self
     }
+
+    /// Its middle on the trigger's (a face in the middle of a page).
+    pub fn align_center(mut self) -> Self {
+        self.align_center = true;
+        self
+    }
 }
 
 impl RenderOnce for PopoverMenu {
@@ -928,6 +935,7 @@ impl RenderOnce for PopoverMenu {
             (true, false) => Placement::above(),
             (true, true) => Placement::above().align_end(),
         };
+        let placement = if self.align_center { placement.align_center() } else { placement };
         div()
             .id(self.id)
             .relative()

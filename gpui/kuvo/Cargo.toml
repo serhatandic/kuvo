@@ -39,15 +39,12 @@ jpeg-decoder = "0.3.2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The app's device key, in the Mac's keychain; and where System Settings' window is, with the
-# drag tile's own window moved beside it (permissions/mac.rs).
+# The app's device key, in the Mac's keychain.
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
 core-foundation = "0.10"
-core-graphics = "0.24"
 objc2 = "0.6"
 objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
-raw-window-handle = "0.6"
 # Your settings' Notifications and General: the Dock's count, and which editors
 # are on this Mac (notifications.rs, yours/mac.rs); and the app updating itself, Sparkle loaded
 # from the bundle and driven through its classes (updates/sparkle.rs).

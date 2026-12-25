@@ -629,6 +629,14 @@ for (const keeper of ["helper", "shell", "rust"]) {
     { timeout: releaseReturnMs + firstPreparationMs }, t => heldAcrossSwitch(t, keeper));
 }
 
+// System Settings quits Kuvo Helper after some switches and opens it again: it says so before it goes,
+// and the turn carries on. Quit any other way, Kuvo stops: the turn ends as interrupted. A message
+// waiting behind it is never lost.
+for (const quit of ["reopened", "quit"]) {
+  test(`a Claude turn waiting on its question ${quit === "reopened" ? "carries on across Quit & Reopen of Kuvo Helper" : "is ended when Kuvo Helper is quit"}, and a waiting message is kept`,
+    { timeout: releaseReturnMs + firstPreparationMs }, t => heldAcrossSwitch(t, "helper", undefined, false, quit));
+}
+
 test("a signed shell-kept release with changed engine plugin files still switches and keeps a held turn", {
   timeout: releaseReturnMs + firstPreparationMs,
 }, t => heldAcrossSwitch(t, "shell", undefined, true));
@@ -641,7 +649,7 @@ test("the previous release updates itself from the signed feed with a held turn 
   return heldAcrossSwitch(t, "rust", predecessor);
 });
 
-async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
+async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, quit = undefined) {
   const binary = boxBinary();
   if (process.platform !== "darwin") return t.skip("A signed switch of the native box, with the Mac's engine build.");
   const { computer, relay } = await bench(t);
@@ -777,25 +785,41 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
         (await request(first, "GET", "kuvo/update")).json.updating === null, "its first automatic check should finish");
     }
     const began = performance.now();
-    offered = true;
-    for (const response of pending) response.end(signed);
-    if (!predecessor) {
-      const manual = await request(first, "POST", "kuvo/update", { now: true });
-      assert.equal(manual.status, 202, manual.text);
-    }
-    if (keeper === "rust") {
-      const nextTarget = `versions/${next}-${pack.sha256.slice(0, 12)}/bin`;
-      await until(() => fs.readFileSync(path.join(home, "active-release"), "utf8").trim() === nextTarget, () => `the switch should select ${next}\n${log()}`, releaseReturnMs);
-    } else {
-      await until(() => fs.readlinkSync(path.join(home, "bin")) === `versions/${next}-${pack.sha256.slice(0, 12)}/bin`, () => `the switch should select ${next}\n${log()}`, releaseReturnMs);
-    }
-    if (keeper === "helper") {
-      // What Kuvo Helper does when its server ends: it starts the selected one.
+    if (quit) {
+      const behind = await request(first, "POST", route + "/prompt", { id: "msg_behind", text: "and this after", delivery: "queue" }, headers);
+      assert.equal(behind.status, 200, behind.text);
+      if (quit === "reopened") started.child.stdin.write('{"returns":true}\n');
+      started.child.stdin.end();
       assert.equal((await started.exited).code, 0, log());
       started = startHelper();
+    } else {
+      offered = true;
+      for (const response of pending) response.end(signed);
+      if (!predecessor) {
+        const manual = await request(first, "POST", "kuvo/update", { now: true });
+        assert.equal(manual.status, 202, manual.text);
+      }
+      const selects = `versions/${next}-${pack.sha256.slice(0, 12)}/bin`;
+      const selected = () => keeper === "rust" ? fs.readFileSync(path.join(home, "active-release"), "utf8").trim() : fs.readlinkSync(path.join(home, "bin"));
+      await until(() => selected() === selects, () => `the switch should select ${next}\n${log()}`, releaseReturnMs);
+      if (keeper === "helper") {
+        // What Kuvo Helper does when its server ends: it starts the selected one.
+        assert.equal((await started.exited).code, 0, log());
+        started = startHelper();
+      }
     }
     const second = await ready(first.pid);
     residents.push(second.pid);
+    const waiting = async () => JSON.stringify((await request(second, "GET", `kuvo/sessions/${session}/queue?items=1`, undefined, headers)).json);
+    if (quit === "quit") {
+      const rows = await until(async () => { const all = await transcript(second, route); return all.some(row => row.type === "idle") && all; },
+        () => `the stopped turn should be closed\n${log()}`, 20000);
+      assert.equal(rows.find(row => row.type === "idle").outcome, "interrupted");
+      await until(async () => (await waiting()).includes("and this after") || (await transcript(second, route)).some(row => row.id === "msg_behind"),
+        () => `the waiting message should be kept\n${fs.readFileSync(path.join(home, "agents/sessions", session, "agent.json"), "utf8")}`, 20000);
+      resident = second;
+      return;
+    }
     if (predecessor) {
       await until(() => !fs.existsSync(path.join(run, "previous")), "the released keeper confirms its trial", keeperTrialMs);
       t.diagnostic("released resident confirmed in " + Math.round(performance.now() - began) + " ms");
@@ -815,7 +839,11 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false) {
     assert.equal(replied.status, 200, replied.text);
     const rows = await until(async () => { const all = await transcript(second, route); return all.at(-1)?.outcome === "succeeded" && all; },
       () => `the turn should finish after its answer\n${log()}`, 20000);
-    assert.deepEqual(rows.filter(row => row.type === "idle").map(row => row.outcome), ["succeeded"]);
+    if (quit) {
+      await until(async () => (await transcript(second, route)).some(row => row.type === "user" && row.text === "and this after"),
+        () => `the waiting message should go out after the turn\n${log()}`, 20000);
+    }
+    assert.ok(rows.filter(row => row.type === "idle").every(row => row.outcome === "succeeded"), JSON.stringify(rows.filter(row => row.type === "idle")));
     assert.ok(rows.some(row => row.type === "user" && row.text?.includes("Tea or coffee?\nTea")), JSON.stringify(rows.filter(row => row.type === "user")));
     assert.ok(rows.some(row => row.type === "assistant" && row.content?.some(part => part.text === "After the answer.")));
     resident = second;

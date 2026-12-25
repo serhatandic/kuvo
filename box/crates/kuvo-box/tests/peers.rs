@@ -3012,6 +3012,7 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
             "agents":[{"id":"codex-cli","name":"Codex"}],
             "offered":{"known":{"engine":false,"agents":true},"models":[]},
         });
+        // (As the box before the Rust one kept its own models: never shown again.)
         write(home.path(), "run/lists/runs-on.json", catalog.clone());
         for id in ["ses_here", "ses_switched"] {
             write(home.path(), &format!("agents/sessions/{id}/session.json"), json!({
@@ -3035,12 +3036,13 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
             "at":seen,"seen":seen,"catalog":catalog,"projects":[],"queues":[],"waiting":[],
             "sessions":[{"id":SESSION,"facts":{"kind":"chat","created":1,"updated":2,"directory":"/scratch"},"actions":["open","manage"]}],
         }));
+        write(home.path(), &format!("run/peers/{key}/models-v1.json"), json!({"fingerprint":"0011223344556677","catalog":catalog}));
         write(home.path(), "run/peer-reach.json", json!({(&key): seen}));
         // Its last switch took 40 s, as heard here: the next says when it should be back.
         write(home.path(), "run/peer-switches.json", json!({(&key): 40_000}));
         write(home.path(), "run/peer-agents.json", json!({
-            (&key): {"at":seen,"heard":seen,"list":[],"features":["line.setup-lists","line.peer-conversation"],
-                "computer":computer,
+            (&key): {"at":seen,"heard":seen,"list":[],"features":if computer.get("kuvo").is_some() { json!(["line.setup-lists","line.peer-conversation","models.told"]) } else { json!(["line.setup-lists","line.peer-conversation"]) },
+                "computer":computer.clone(),
                 "owns":format!("{}{}", kuvo_peers::directory::owned_digest("ses_onlyAnnouncement"),
                     kuvo_peers::directory::owned_digest("ses_here"))},
         }));
@@ -3065,11 +3067,13 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
         assert_eq!(status, 200);
         let first = next_line(&mut runs).await;
         assert_eq!(first["computers"][0]["here"], true);
-        assert_eq!(first["computers"][0]["pending"], true);
-        assert_eq!(first["computers"][0]["agents"], catalog["agents"]);
+        assert_eq!(first["computers"][0]["agents"], json!([]));
         assert_eq!(first["computers"][1]["away"], true);
         assert_eq!(first["computers"][1]["updating"], true);
-        assert_eq!(first["computers"][1]["agents"], catalog["agents"]);
+        // (One that keeps its list as it is now, and one whose list may be from long ago.)
+        let told = computer.get("kuvo").is_some();
+        assert_eq!(first["computers"][1]["agents"], if told { catalog["agents"].clone() } else { json!([]) });
+        assert_eq!(first["computers"][1]["offered"]["known"]["agents"], told);
 
         let path = format!("kuvo/peer-session/{key}/{SESSION}/messages");
         let away = json!({"computer":{"id":key,"name":"Computer 6"},"updating":true,"backAt":seen + 40_000});

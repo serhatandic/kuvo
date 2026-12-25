@@ -122,7 +122,14 @@ impl WorkBars {
         }
         let mut work = self.with_subagent_rows(work, bot_rows);
         let all = work["finished"].as_array().cloned().unwrap_or_default();
-        let (listed, more) = page(&all, "started", None, FINISHED_FIRST);
+        let since = all.iter().filter(|row| row["group"] == "new").count();
+        if since > 0 {
+            if !work["activity"].is_object() {
+                work["activity"] = json!({ "working": 0, "asking": 0, "sessions": [] });
+            }
+            work["activity"]["endedSinceVisit"] = json!(since);
+        }
+        let (mut listed, more) = page(&all, "ended", None, FINISHED_FIRST);
         if more {
             // (Its line counts them all; an older box's only those it lists, as the app does.)
             if !self.counts_listed && work["activity"]["line"].is_null() {
@@ -138,6 +145,9 @@ impl WorkBars {
                 }
                 work["activity"]["line"] = json!(line);
             }
+            // (One that failed is said from the start, however long ago it was.)
+            let ahead: Vec<Value> = all.iter().filter(|row| row["group"] == "failed" && !listed.contains(row)).cloned().collect();
+            listed.splice(0..0, ahead);
             work["finished"] = json!(listed);
         }
         work

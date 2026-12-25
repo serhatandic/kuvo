@@ -172,6 +172,7 @@ pub(super) fn finish(group_chat: &mut GroupChat, f: Finish, host: &dyn Host) -> 
         end: EndKind::Decided,
         fallback: false,
         summary: f.summary,
+        next: f.next.filter(|next| !next.trim().is_empty()),
         decided: f.decided,
         open: f.open,
         assignments: f.assignments,
@@ -264,6 +265,33 @@ impl GroupChat {
     }
 }
 
+/// A result as the leader's message: the conclusion, what happens now and what's the person's to say,
+/// with what nobody could settle. What's decided and why stays in the record.
+pub(super) fn words(group_chat: &GroupChat, r: &GroupChatResult) -> String {
+    let said = |title: &str, all: Vec<String>| match &all[..] {
+        [] => None,
+        [one] => Some(format!("**{title}:** {one}")),
+        all => Some(format!("**{title}:**\n\n{}", all.iter().map(|one| format!("- {one}")).collect::<Vec<_>>().join("\n"))),
+    };
+    let work = || r.assignments.iter().map(|a| {
+        let name = group_chat.member(&a.member).map_or("A member", |m| &m.name);
+        format!("{name}: {}", a.task.trim())
+    }).collect();
+    let next = r.next.as_ref().map_or_else(work, |next| vec![next.trim().to_owned()]);
+    let (yours, open): (Vec<_>, Vec<_>) = r.open.iter().partition(|q| q.for_you);
+    let open = open.into_iter().map(|q| match &q.missing {
+        Some(missing) => format!("{} Missing: {}.", q.question.trim(), missing.trim().trim_end_matches('.')),
+        None => q.question.trim().to_owned(),
+    });
+    let parts = [
+        Some(r.summary.trim().to_owned()),
+        said("What happens now", next),
+        said("Still open", open.collect()),
+        said("Your call", yours.into_iter().map(|q| q.question.trim().to_owned()).collect()),
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+}
+
 /// Who suggests what, and what else was said about it.
 pub(super) fn positions(group_chat: &GroupChat, q: &OpenPoint) -> Vec<String> {
     let suggested = q.suggestions.iter().map(|s| match s.by.as_ref().and_then(|by| group_chat.member(by)) {
@@ -287,6 +315,7 @@ pub fn note(group_chat: &GroupChat, id: &str) -> Reply<String> {
         format!("Group Chat {}", group_chat.group_chat.id),
         r.summary.clone(),
     ];
+    lines.extend(r.next.iter().map(|next| format!("Next — {next}")));
     for d in &r.decided {
         let label = if d.recommendation {
             "Recommendation"

@@ -39,6 +39,7 @@ pub const FEATURES: &[&str] = &[
     // (`kuvo/setup/sessions/list/events?changes=rows`: only the rows changed, #5346.)
     "line.merged-sessions.changes",
     crate::lists::SUB_SESSIONS_FEATURE,
+    crate::lists::MODELS_FEATURE,
     crate::lists::BY_BOTS_FEATURE,
     "line.merged-waiting",
     "line.setup-lists",
@@ -258,7 +259,6 @@ pub fn register(
     follow_route::<get_kuvo_peer_session_computer_session_asks::Spec>(registry, &follows, Resource::Asks);
     follow_route::<get_kuvo_peer_session_computer_session_asks_events::Spec>(registry, &follows, Resource::AsksEvents);
     follow_route::<get_kuvo_peer_session_computer_session_suggestion_events::Spec>(registry, &follows, Resource::SuggestionEvents);
-    follow_route::<get_kuvo_peer_session_computer_session_group_steps::Spec>(registry, &follows, Resource::GroupSteps);
     register_devices(registry, devices);
     register_attention(registry);
 }

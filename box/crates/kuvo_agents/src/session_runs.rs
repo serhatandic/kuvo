@@ -1197,7 +1197,8 @@ impl SessionRuns {
         self.line(|reply| line::Request::ArchiveIdle { session, activity, descendants, held, patch, external_waiting, reply }).await
     }
 
-    /// An app note in the same durable line, for the next turn only.
+    /// An app note in the same durable line, for the next turn only, whose words are for the person
+    /// (a new bot's first).
     pub async fn synthetic(
         &self,
         session: String,
@@ -1208,7 +1209,7 @@ impl SessionRuns {
         let mut input = Input::new(id, text, vec![], crate::inbox::Delivery::Steer);
         input.synthetic = Some(crate::inbox::Synthetic {
             description,
-            metadata: None,
+            metadata: serde_json::json!({ "kuvo": { "answersYou": true } }).as_object().cloned(),
         });
         self.prompt(session, input, None).await
     }

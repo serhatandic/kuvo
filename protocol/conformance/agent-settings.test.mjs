@@ -124,16 +124,17 @@ test("what's never an agent's is refused with where the person does it, in full 
   // An agent reading the page is told of them by these names, though the person's own page has no
   // row for them (a sandbox's only where the computer is one).
   const computer = await read({ page: "computer" });
-  for (const [id, action] of [["state", "stop"], ["devices", "add"], ["remove-kuvo", "remove-kuvo"]]) {
+  for (const [id, action] of [["state", "stop"], ["devices", "add"]]) {
     assert.match(computer, new RegExp(`\\n- ${id}: .*\\n.*Only the person .*\\n  action ${action}: .* \\[person only\\]`), computer);
   }
+  assert.match(computer, /\n- remove-kuvo: [\s\S]*?\n  action remove-kuvo: .* \[person only\]/, computer);
   assert.ok(!computer.includes("cancel-sandbox"), computer);
   assert.match(await read({ find: "stop kuvo" }), /page computer, row state/);
   const shown = JSON.parse((await ask("GET", "kuvo/settings/computer", undefined, app)).text);
   assert.ok(!shown.groups.some(group => group.id === "persons"), "The person's page has none of it.");
   const never = [
     ["computer", "state", "stop", /Only the person stops Kuvo/], ["computer", "devices", undefined, /Settings › Add a Computer…/],
-    ["computer", "remove-kuvo", "remove-kuvo", /Remove… in the … menu beside its name/], ["advanced", "logs-folder", "show", /Advanced › Show Logs/],
+    ["computer", "remove-kuvo", "remove-kuvo", /Overview › Remove Kuvo/], ["advanced", "logs-folder", "show", /Advanced › Show Logs/],
     ["computer", "cancel-sandbox", "cancel-sandbox", /pay/], ["accounts", "account-agents-codex-cli", "signIn", /Only the person signs in/],
     ["accounts", "account-agents-codex-cli", "addAnother", /Only the person signs in/], ["mcp", "server-notes", "sign-in", /Marketplace › Yours/],
     ["vault", "items", "add", /Settings › Vault/], ["vault", "pause", undefined, /Settings › Vault/],

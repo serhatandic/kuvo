@@ -1,9 +1,13 @@
 //! What a conversation is told of the sessions it started, line by line (`[Session finished] …`,
 //! `failed`, `asks`, `stopped`), and what it shows for them.
 
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
-use serde_json::Value;
+use kuvo_engine::SessionCatalog;
+use serde_json::{Map, Value};
 
 use super::{question::Question, turns::cut};
 use crate::work::Work;
@@ -27,19 +31,24 @@ pub fn folder_of(session: &Value) -> &str {
     folder.or(session["directory"].as_str()).unwrap_or_default()
 }
 
-impl Work {
-    /// The project a session's folder is filed under, by its name: as the session list files it
-    /// (its worktrees and other folders too), else as the box's projects name it.
-    pub(crate) fn project_name(&self, session: &Value) -> Option<String> {
+/// `Work::project_name`, each of its files read once at most.
+pub(crate) struct ProjectNames {
+    home: PathBuf,
+    chats: PathBuf,
+    list: SessionCatalog,
+    projects: OnceLock<Vec<Map<String, Value>>>,
+}
+
+impl ProjectNames {
+    pub(super) fn of(&self, session: &Value) -> Option<String> {
         let folder = folder_of(session);
         if folder.is_empty() {
             return None;
         }
-        let chats = self.home.join("chats");
-        if Path::new(folder).starts_with(&chats) {
+        if Path::new(folder).starts_with(&self.chats) {
             return Some("Chats".into());
         }
-        let list = self.sessions.catalog();
+        let list = &self.list;
         let id = session["id"].as_str().unwrap_or_default();
         let filed = list
             .row(id)
@@ -49,13 +58,26 @@ impl Work {
         if let Some(name) = list.project_name(&filed).filter(|name| !name.is_empty()) {
             return Some(name.to_owned());
         }
-        let projects = kuvo_services::git::read_projects(&self.home).unwrap_or_default();
+        let projects = self.projects.get_or_init(|| kuvo_services::git::read_projects(&self.home).unwrap_or_default());
         // (A project can be kept without a name, as one moved from 0.7.2: its folder names it.)
         let named = projects
             .iter()
             .find(|each| each.get("directory").and_then(Value::as_str) == Some(filed.as_str()));
         let named = named.and_then(|each| each.get("name")).and_then(Value::as_str);
         kuvo_store::projects::project_name(named, &filed).map(str::to_owned)
+    }
+}
+
+impl Work {
+    /// The project a session's folder is filed under, by its name: as the session list files it
+    /// (its worktrees and other folders too), else as the box's projects name it.
+    pub(crate) fn project_name(&self, session: &Value) -> Option<String> {
+        self.project_names().of(session)
+    }
+
+    /// The projects' names as they are now, for any number of sessions.
+    pub(super) fn project_names(&self) -> ProjectNames {
+        ProjectNames { chats: self.home.join("chats"), home: self.home.clone(), list: self.sessions.catalog(), projects: OnceLock::new() }
     }
 
     /// A session as a line to its lead names it: `"Title" in project (address ses_…)`.

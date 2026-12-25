@@ -286,7 +286,7 @@ fn on_linux_the_app_goes_with_kuvo_and_nothing_else_does() {
             assert!(account.join(stays).is_file(), "{stays}");
         }
         assert_eq!(scratch.home().join("bots/bot_a/bot.json").is_file(), choice == Choice::Keep);
-        // (A Mac's app is the person's to move to the Trash.)
+        // (A Mac that was set up without the app has none to take away.)
         assert!(!scratch.places(Platform::Mac).app_goes());
     }
 }
@@ -340,6 +340,85 @@ fn on_linux_what_couldnt_be_removed_is_told_to_who_waits() {
         assert!(matches!(&left[..], [one] if one.contains("app’s key")), "{left:?}");
         assert!(!scratch.account.join(".kuvo-code-removal-receipts").exists());
     }
+}
+
+/// A Mac's app in the account's own Applications, as it said it opens there; with what was opened of it before.
+#[cfg(target_os = "macos")]
+fn with_the_macs_app(scratch: &Scratch) -> PathBuf {
+    let copy = |folder: &str| {
+        let bundle = scratch.account.join(folder).join("Kuvo.app");
+        write(&bundle.join("Contents/MacOS/Kuvo"), "the app");
+        write(&bundle.join("Contents/Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>run.kuvo.test.leaving</string><key>CFBundleShortVersionString</key><string>0.9.0</string><key>CFBundleExecutable</key><string>Kuvo</string></dict></plist>");
+        bundle
+    };
+    copy("Downloads");
+    let bundle = copy("Applications");
+    kuvo_installed_app::App::mac(scratch.home().join("app")).note_bundle(&bundle).unwrap();
+    bundle
+}
+
+/// On a Mac the app goes to the Trash on either choice, as the very last step, and only the copy that set
+/// this Mac up; who waits for it hears that nothing is left.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_a_mac_the_app_goes_to_the_trash_last() {
+    for choice in [Choice::Keep, Choice::All] {
+        let scratch = Scratch::new();
+        let app = with_the_macs_app(&scratch);
+        let places = scratch.places(Platform::Mac);
+        assert!(places.app_goes());
+        let removing = places.changing().unwrap();
+        let report = leaving::finish(&places, choice, None, &mut || {
+            assert!(app.exists(), "it goes after everything else");
+            Ok(())
+        })
+        .unwrap();
+        assert!(report.problems.is_empty(), "{report:?}");
+        assert!(!app.exists() && scratch.account.join(".Trash/Kuvo.app/Contents/MacOS/Kuvo").is_file());
+        assert!(scratch.account.join("Downloads/Kuvo.app").exists(), "another copy isn't this one's");
+        assert_eq!(scratch.home().join("bots/bot_a/bot.json").is_file(), choice == Choice::Keep);
+        assert!(places.wait_ended(choice, std::time::Duration::ZERO).is_err(), "it isn’t over while its worker is at it, however long that takes");
+        assert!(leaving::changing_on_a_mac(&scratch.home(), std::time::Duration::ZERO).unwrap().is_none(), "an install waits");
+        drop(removing);
+        assert_eq!(places.wait_ended(choice, std::time::Duration::from_secs(5)).unwrap(), Vec::<String>::new());
+        // (What the app that was still open wrote meanwhile.)
+        write(&scratch.home().join("desktop/window.json"), "{}");
+        places.after_the_mac_app(choice).unwrap();
+        assert_eq!(scratch.home().exists(), choice == Choice::Keep);
+        // (Installed again meanwhile, somewhere else: what's there is the new one's.)
+        write(&scratch.home().join("desktop/window.json"), "{}");
+        kuvo_installed_app::App::mac(scratch.home().join("app")).note_bundle(&scratch.account.join("Downloads/Kuvo.app")).unwrap();
+        places.after_the_mac_app(choice).unwrap();
+        assert!(scratch.home().join("desktop/window.json").exists());
+    }
+}
+
+/// One that can't be moved there stays, and that's said to who waits, with where it is.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_a_mac_an_app_that_cant_go_to_the_trash_is_said_to_stay() {
+    for choice in [Choice::Keep, Choice::All] {
+        let scratch = Scratch::new();
+        let app = with_the_macs_app(&scratch);
+        write(&scratch.account.join(".Trash"), "not a folder");
+        let places = scratch.places(Platform::Mac);
+        leaving::finish(&places, choice, None, &mut || Ok(())).unwrap();
+        assert!(app.join("Contents/MacOS/Kuvo").is_file());
+        assert_eq!(scratch.home().join("bots").exists(), choice == Choice::Keep, "all else went");
+        let left = places.wait_ended(choice, std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(left, ["The app couldn’t be moved to the Trash: drag it there from your Applications folder to finish."]);
+        assert!(!scratch.account.join(".kuvo-code-removal-receipts").exists());
+    }
+}
+
+/// A removal that can't be done leaves the app where it is, to ask it from again.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_a_mac_the_app_stays_where_the_removal_didnt_go_through() {
+    let scratch = Scratch::new();
+    let app = with_the_macs_app(&scratch);
+    assert!(leaving::finish(&scratch.places(Platform::Mac), Choice::All, None, &mut || Err(std::io::Error::other("launchd says no"))).is_err());
+    assert!(app.exists() && scratch.home().join("bots").exists() && !scratch.account.join(".Trash").exists());
 }
 
 /// A server's account whose `~/.local/share` is root's: no app can be there, and Kuvo is removed.

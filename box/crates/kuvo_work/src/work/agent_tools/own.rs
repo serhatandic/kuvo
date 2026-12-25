@@ -142,6 +142,11 @@ impl Work {
                 .filter(|text| !text.is_empty())
         };
         let owned = |text: &str| text.to_owned();
+        // (Only a bot's words are kept from its chat: a session's are all there.)
+        let noted = |note: &str| if bot.is_some() && given("for") == Some("me") { kuvo_store::bot_words::of_its_own(note) } else { note.to_owned() };
+        if bot.is_some() && matches!(name, "schedule_wake_up" | "watch_for_change") && !matches!(given("for"), Some("me" | "user")) {
+            return refused("Say who it's for (for): \"user\" if they should read what you write each time you wake up, \"me\" for a check of your own, where they get only what you begin with [for you].");
+        }
         let mut standing = None;
         if name == "user_at_computer" {
             let presence = self.list.wakes().person().map(|person| *person.borrow()).unwrap_or_default();
@@ -152,6 +157,7 @@ impl Work {
                 (Some(_), _) => standing = Some(words),
             }
         }
+        let watched;
         let (verb, native): (Vec<&str>, Verb) = match name {
             "schedule_wake_up" => {
                 let Some(when) = given("when") else {
@@ -166,7 +172,7 @@ impl Work {
                     when: owned(when),
                     every: given("every").map(owned),
                     summary: given("summary").map(owned),
-                    note: owned(note),
+                    note: noted(note),
                 };
                 (vec![], native)
             }
@@ -189,12 +195,13 @@ impl Work {
                 if let Some(summary) = given("summary") {
                     verb.extend(["--summary", summary]);
                 }
-                verb.push(note);
+                watched = noted(note);
+                verb.push(&watched);
                 let native = Verb::Watch {
                     every: owned(every),
                     check: owned(check),
                     summary: given("summary").map(owned),
-                    note: owned(note),
+                    note: watched.clone(),
                 };
                 (verb, native)
             }
@@ -421,6 +428,16 @@ impl Work {
             .or(args.get("job"))
             .and_then(Value::as_str);
         let details = args.get("details").and_then(Value::as_str);
+        if args.contains_key("passage") {
+            if clear || details.is_some() {
+                return refused("Give either a passage and its replacement, or the whole job.");
+            }
+            let mut change = Map::from_iter([("bot".into(), json!(bot.id))]);
+            for (field, given) in [("passage", args.get("passage")), ("replacement", args.get("replacement")), ("changed", args.get("changed")), ("summary", args.get("summary").or(args.get("job")))] {
+                if let Some(given) = given { change.insert(field.into(), given.clone()); }
+            }
+            return self.bot_change_tool(caller, &change).await;
+        }
         let job = match (clear, line, details) {
             (true, ..) => json!({ "line": "", "details": "" }),
             (false, Some(line), Some(details)) if !line.trim().is_empty() => {
@@ -428,11 +445,12 @@ impl Work {
             }
             _ => {
                 return refused(
-                    "Provide a non-empty summary and details, or clear: true to clear your job.",
+                    "Give a passage of your job and its replacement, or a summary and details for all of it, or clear: true to clear it.",
                 );
             }
         };
-        let change = Map::from_iter([("bot".into(), json!(bot.id)), ("job".into(), job)]);
+        let mut change = Map::from_iter([("bot".into(), json!(bot.id)), ("job".into(), job)]);
+        if let Some(changed) = args.get("changed") { change.insert("changed".into(), changed.clone()); }
         self.bot_change_tool(caller, &change).await
     }
 }

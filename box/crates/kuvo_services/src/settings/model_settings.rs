@@ -72,14 +72,13 @@ pub async fn accounts(ctx: &Context) -> Value {
     stamped(accounts::page(&catalog, super::pages::from_here(ctx)))
 }
 
-/// Why nothing is suggested although a model is picked, and the way out where there's one. The
-/// model stays picked: another is never taken in its place.
+/// Why the picked model makes no suggestions here, and the way out where there's one. One this computer
+/// doesn't have is said with the others' (`everywhere::name_and_check`).
 fn suggestions_stopped(standing: &Standing, computer: &str, when: impl Fn(u64) -> String) -> Option<(String, Option<Value>)> {
     match standing {
-        Standing::Off | Standing::Ready => None,
-        Standing::Missing { name } => Some((format!("{name} isn’t on {computer}, so nothing is suggested."), None)),
+        Standing::Off | Standing::Ready | Standing::Missing { .. } => None,
         Standing::SignedOut { provider, name } => Some((
-            format!("{name} isn’t signed in on {computer}, so nothing is suggested."),
+            format!("{name} isn’t signed in on {computer}, so Kuvo picks the model here."),
             Some(json!({"id":"signIn","title":"Sign In","placement":"button","style":"default","busyWords":"Signing in…",
                 "accountAction":{"kind":"signIn","account":provider,"side":"agents","name":name,"label":name}})),
         )),
@@ -412,7 +411,7 @@ pub async fn act_account(
     let answer = ctx
         .ask(method, &path, (!body.is_null()).then_some(body))
         .await?;
-    if action["id"] == "install" && answer["data"]["installed"] != true {
+    if action["id"] == "install" && answer["data"]["installed"] != true && answer["data"]["cancelled"] != true {
         return Err(refused(
             StatusCode::BAD_GATEWAY,
             answer["data"]["message"]
@@ -441,7 +440,7 @@ mod tests {
         let said = |standing: Standing| suggestions_stopped(&standing, "this Mac", |_| "Thursday at 09:00".into());
         assert!(said(Standing::Off).is_none() && said(Standing::Ready).is_none());
         let (words, action) = said(Standing::SignedOut { provider: "codex-cli".into(), name: "Codex".into() }).unwrap();
-        assert_eq!(words, "Codex isn’t signed in on this Mac, so nothing is suggested.");
+        assert_eq!(words, "Codex isn’t signed in on this Mac, so Kuvo picks the model here.");
         assert_eq!(action.unwrap()["accountAction"]["account"], "codex-cli");
         let held = |window: &str, cap, until| said(Standing::Held { name: "Codex".into(), held: Held { window: window.into(), cap, until } }).unwrap();
         assert_eq!(held("Weekly", None, Some(1)), ("Codex’s weekly limit is used up. Suggestions start again Thursday at 09:00.".into(), None));

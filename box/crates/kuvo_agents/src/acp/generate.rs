@@ -21,15 +21,13 @@ pub(super) async fn answer(
     model: Option<ModelRef>,
     stop: CancellationToken,
 ) -> io::Result<OneOff> {
-    let scratch = shared.home.run().join("agents/tmp");
-    kuvo_store::files::private_folder(&scratch)?;
-    let folder = tempfile::tempdir_in(&scratch)?;
+    let folder = crate::generate::folder(&shared.home)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let session = format!("ses_precheck_{id}");
     let message = format!("msg_precheck_{id}");
     let context = SessionContext {
         session_id: session,
-        directory: folder.path().to_owned(),
+        directory: folder,
         state: Default::default(),
         background: Default::default(),
         own_turns: Default::default(),

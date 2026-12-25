@@ -372,17 +372,22 @@ async fn text_of(engine: &Engine, place: Place<'_>, session: &Value) -> Option<K
     let _turn = engine.turn(&format!("search:{name}")).await;
     let file = engine.home.join("search").join(format!("{name}.json"));
     let revision = updated(session);
+    // (Of a bot's chat, what's in it: a hit in what isn't would lead nowhere.)
+    let bot = kuvo_store::bot_note::is_bot(session);
+    let version = if bot { 4 } else { 3 };
     if let Some(kept) = disk::read::<Kept>(&file).await.ok().flatten()
-        && kept.version == 3
+        && kept.version == version
         && kept.updated == revision
     {
         return Some(kept);
     }
     let mut messages = place.messages(engine, id).await?;
-    engine.read_notes(id, &mut messages).await;
+    if bot {
+        crate::conversation::bot_turns::leave_whats_shown(&mut messages);
+    }
     let text = search_text(&messages, session);
     let kept = Kept {
-        version: 3,
+        version,
         updated: revision,
         folded: fold(&text),
         text,

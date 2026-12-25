@@ -8,9 +8,11 @@ use crate::{
         TurnResult, TurnSink, Usage, VendorState,
     },
 };
+use kuvo_store::home::Home;
 use std::{
     future::Future,
     io,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -33,7 +35,7 @@ impl From<String> for OneOff {
 }
 
 /// Runs a one-off call in a task of its own. Dropping what's returned tells the call to stop, and
-/// the task still cleans up after itself: its turn stopped, its conversation and folder gone.
+/// the task still cleans up after itself: its turn stopped, its conversation gone.
 pub(crate) async fn stoppable<F>(run: impl FnOnce(CancellationToken) -> F) -> io::Result<OneOff>
 where
     F: Future<Output = io::Result<OneOff>> + Send + 'static,
@@ -42,6 +44,26 @@ where
     let running = tokio::spawn(run(stop.clone()));
     let _stop = stop.drop_guard();
     running.await.map_err(io::Error::other)?
+}
+
+/// The folder every one-off answer runs in, whichever agent gives it: always the same one, with
+/// nothing in it, as an agent may keep a project it opened (its tool servers with it) for a while
+/// after the answer. No answer writes there, so any number run at once; what else is found there
+/// goes, as an agent would take it for the project's settings.
+pub(crate) fn folder(home: &Home) -> io::Result<PathBuf> {
+    let folder = home.run().join("agents/tmp/answers");
+    kuvo_store::files::private_folder(&folder)?;
+    for left in std::fs::read_dir(&folder)? {
+        let left = left?;
+        let removed = if left.file_type()?.is_dir() {
+            std::fs::remove_dir_all(left.path())
+        } else {
+            std::fs::remove_file(left.path())
+        };
+        // (Another answer may have removed it first.)
+        removed.or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) })?;
+    }
+    Ok(folder)
 }
 
 pub(crate) fn stopped() -> io::Error {

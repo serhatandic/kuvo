@@ -1,5 +1,5 @@
 //! Removing Kuvo from a computer (#5111), as its own box describes it: its words, two choices with
-//! keeping picked first, the uncommitted work All Data would delete, and how it goes. A sheet over a
+//! keeping picked first, the uncommitted work deleting everything would delete, and how it goes. A sheet over a
 //! computer's page in Computers and Settings; and on Windows the window Installed apps opens to
 //! uninstall Kuvo (`crate::uninstall`). Everything decided here is the box's: this draws it.
 
@@ -28,9 +28,20 @@ pub trait Removes: Send + Sync {
         self.sheet()
     }
     /// How it ended once it stopped answering, where that can be told from here.
-    fn ended(&self, _choice: &str) -> Result<(), String> {
-        Ok(())
+    fn ended(&self, _choice: &str) -> Result<Ended, String> {
+        Ok(Ended::Quiet)
     }
+}
+
+/// How a removal ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ended {
+    /// It stopped answering, which is all that's known.
+    Quiet,
+    /// All of it was seen to go, a Mac's app to the Trash.
+    Whole,
+    /// Something stays that should have gone: what's said of it.
+    Left(String),
 }
 
 impl Removes for BoxClient {
@@ -40,6 +51,47 @@ impl Removes for BoxClient {
 
     fn remove(&self, choice: &str, discard: Option<usize>) -> Result<RemovalStarted, String> {
         self.remove_kuvo(choice, discard).map_err(|error| said(&error))
+    }
+}
+
+/// This Mac's Kuvo, asked from its app: the app goes to the Trash as the last step, once its box has
+/// stopped, and the program it carries says how that ended.
+#[cfg(target_os = "macos")]
+struct InTheApp {
+    client: BoxClient,
+    program: std::path::PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl Removes for InTheApp {
+    fn sheet(&self) -> Result<RemovalSheet, String> {
+        self.client.sheet()
+    }
+
+    fn remove(&self, choice: &str, discard: Option<usize>) -> Result<RemovalStarted, String> {
+        Removes::remove(&self.client, choice, discard)
+    }
+
+    fn ended(&self, choice: &str) -> Result<Ended, String> {
+        let asked = std::process::Command::new(&self.program).args(["removal-ended", choice]).stdin(std::process::Stdio::null()).output();
+        let said: Option<serde_json::Value> = asked.ok().and_then(|said| serde_json::from_slice(&said.stdout).ok());
+        match said {
+            Some(said) if said["result"] == "failed" => Err(said["message"].as_str().unwrap_or("It couldn’t be done.").to_owned()),
+            Some(said) => Ok(said["line"].as_str().map_or(Ended::Whole, |line| Ended::Left(line.to_owned()))),
+            // (It went to the Trash with the app: all the rest was done before.)
+            None if !self.program.exists() => Ok(Ended::Whole),
+            None => Err("Kuvo stopped here, but it couldn’t be checked whether all of it was removed.".into()),
+        }
+    }
+}
+
+/// Who removes this Mac's Kuvo from its own app.
+#[cfg(target_os = "macos")]
+pub fn in_the_app(client: BoxClient) -> Arc<dyn Removes> {
+    let carried = std::env::current_exe().ok().and_then(|program| kuvo_box::install::carried(&program));
+    match carried.map(|carried| carried.release.join("kuvo-install-bin")).filter(|program| program.is_file()) {
+        Some(program) => Arc::new(InTheApp { client, program }),
+        None => Arc::new(client),
     }
 }
 
@@ -117,6 +169,8 @@ pub struct RemoveKuvo {
     stage: Stage,
     busy: Option<Task<()>>,
     problem: Option<String>,
+    /// How it ended, once it's done.
+    ended: Ended,
     focus: FocusHandle,
 }
 
@@ -130,7 +184,7 @@ impl Focusable for RemoveKuvo {
 
 impl RemoveKuvo {
     pub fn new(asks: Option<Arc<dyn Removes>>, name: String, here: bool, live: bool, cx: &mut Context<Self>) -> RemoveKuvo {
-        RemoveKuvo { asks, name, here, live, window: false, plan: None, choice: None, discard: false, stage: Stage::Choosing, busy: None, problem: None, focus: cx.focus_handle() }
+        RemoveKuvo { asks, name, here, live, window: false, plan: None, choice: None, discard: false, stage: Stage::Choosing, busy: None, problem: None, ended: Ended::Quiet, focus: cx.focus_handle() }
     }
 
     /// The same as a window's whole content.
@@ -156,6 +210,8 @@ impl RemoveKuvo {
     fn read_plan(&mut self, plan: Result<RemovalSheet, String>, cx: &mut Context<Self>) {
         if let Ok(plan) = &plan {
             self.name.clone_from(&plan.computer);
+            // (One that stopped before says why, with the choices to go on.)
+            self.problem.clone_from(&plan.problem);
             // What can be undone is picked first: Kuvo's data there stays. (One thing to do isn't a choice.)
             self.choice = match plan.choices.as_slice() {
                 [only] => Some(only.id.clone()),
@@ -215,7 +271,7 @@ impl RemoveKuvo {
                 this.problem = Some(problem);
                 cx.notify();
             }
-            Ok(started) if started.state == "removed" => this.finished(cx),
+            Ok(started) if started.state == "removed" => this.finished(Ended::Quiet, cx),
             Ok(started) => {
                 this.stage = Stage::Removing(started);
                 if this.live {
@@ -242,12 +298,12 @@ impl RemoveKuvo {
             };
             let outcome = match outcome {
                 Ok(()) => cx.background_executor().spawn(async move { asks.ended(&choice) }).await,
-                stopped => stopped,
+                Err(stopped) => Err(stopped),
             };
             this.update(cx, |this, cx| {
                 this.busy = None;
                 match outcome {
-                    Ok(()) => this.finished(cx),
+                    Ok(ended) => this.finished(ended, cx),
                     Err(problem) => {
                         this.stage = Stage::Choosing;
                         this.problem = Some(problem);
@@ -260,7 +316,8 @@ impl RemoveKuvo {
     }
 
     /// It's done: the computer stopped answering, and nothing says it didn't end well.
-    pub fn finished(&mut self, cx: &mut Context<Self>) {
+    pub fn finished(&mut self, ended: Ended, cx: &mut Context<Self>) {
+        self.ended = ended;
         self.stage = Stage::Done;
         cx.emit(RemoveKuvoEvent::Removed);
         cx.notify();
@@ -285,7 +342,7 @@ impl RemoveKuvo {
     }
 
     /// Remove Kuvo from a computer (#5111): its box's words, two choices with keeping picked first, the
-    /// uncommitted work All Data would delete (with the box to tick), and how it goes.
+    /// uncommitted work deleting everything would delete (with the box to tick), and how it goes.
     fn card(&self, cx: &mut Context<Self>) -> Card {
         let c = cx.theme().colors.clone();
         let name = &self.name;
@@ -320,15 +377,20 @@ impl RemoveKuvo {
             }
             Stage::Done => {
                 let words = plan.done(choice.unwrap_or("keep"));
-                let close = Button::new("computers-sheet-go", if here && !self.window { "Quit Kuvo Code" } else { "Done" }).primary().on_click(cx.listener(move |_, _, _, cx| {
+                let line = match (&self.ended, &plan.trash) {
+                    (Ended::Left(line), _) => line.clone(),
+                    (Ended::Whole, Some(trash)) => if choice == Some("all") { trash.all.clone() } else { trash.keep.clone() },
+                    _ => words.line.clone(),
+                };
+                let close = Button::new("computers-sheet-go", if here && !self.window { "Quit Kuvo" } else { "Done" }).primary().on_click(cx.listener(move |_, _, _, cx| {
                     if here {
                         cx.quit();
                     } else {
                         cx.emit(RemoveKuvoEvent::Finished);
                     }
                 }));
-                let mut card = Card::new(words.title.clone(), words.line.clone()).foot(vec![div().debug_selector(|| "computers-sheet-go".into()).child(close).into_any_element()]);
-                card.tile = Some(sheet_parts::tile(IconName::Check, c.success));
+                let mut card = Card::new(words.title.clone(), line).foot(vec![div().debug_selector(|| "computers-sheet-go".into()).child(close).into_any_element()]);
+                card.tile = Some(if matches!(self.ended, Ended::Left(_)) { sheet_parts::tile(IconName::Warning, c.warning) } else { sheet_parts::tile(IconName::Check, c.success) });
                 return card;
             }
             Stage::Choosing => {}
@@ -380,7 +442,7 @@ impl RemoveKuvo {
                 .text_ui(TypeSize::Small)
                 .text_color(c.text)
                 .children(rows)
-                .when(!all, |d| d.child(div().text_color(c.text_muted).child("They stay as they are unless you delete it too.")))
+                .when(!all, |d| d.child(div().text_color(c.text_muted).child("They stay as they are unless you delete everything.")))
                 .when(all, |d| {
                     let words = plan.discard.clone().unwrap_or_default();
                     d.child(

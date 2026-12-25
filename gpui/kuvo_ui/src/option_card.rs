@@ -56,6 +56,7 @@ pub struct OptionCard {
     title: SharedString,
     description: Option<SharedString>,
     description_lines: usize,
+    one_line: bool,
     title_end: Option<AnyElement>,
     leading: Option<AnyElement>,
     below: Vec<AnyElement>,
@@ -80,6 +81,7 @@ impl OptionCard {
             title: title.into(),
             description: None,
             description_lines: 0,
+            one_line: false,
             title_end: None,
             leading: None,
             below: Vec::new(),
@@ -121,6 +123,13 @@ impl OptionCard {
     /// (shown even with no words).
     pub fn description_lines(mut self, lines: usize) -> Self {
         self.description_lines = lines;
+        self
+    }
+
+    /// Its words on one line, cut where they go on (whole under the pointer): cards that stay one
+    /// height whatever they say.
+    pub fn one_line(mut self) -> Self {
+        self.one_line = true;
         self
     }
 
@@ -225,6 +234,7 @@ impl RenderOnce for OptionCard {
         let selected = self.selected;
         let name = self.title.clone();
         let description = self.description.clone();
+        let whole = description.clone().filter(|_| self.one_line);
         let clickable = !self.disabled && self.on_click.is_some();
         let selector = self.selector.clone().unwrap_or_else(|| self.id.clone());
         let raised = self.raised && self.row.is_none();
@@ -267,7 +277,7 @@ impl RenderOnce for OptionCard {
             )
             .when(self.description.is_some() || self.description_lines > 0, |d| {
                 let size = if self.compact { TypeSize::Caption } else { TypeSize::Small };
-                d.child(div().min_h(size.line_height() * self.description_lines as f32).text_ui(size).text_color(c.text_muted).children(self.description))
+                d.child(div().min_h(size.line_height() * self.description_lines as f32).text_ui(size).text_color(c.text_muted).when(self.one_line, |d| d.truncate()).children(self.description))
             })
             .children(self.below.into_iter().map(|below| if raised { div().pt(space::S1_5 + space::S1).child(below).into_any_element() } else { below }));
         let base = div()
@@ -278,6 +288,7 @@ impl RenderOnce for OptionCard {
                     .when_some(description, |row, text| row.aria_description(text))
             })
             .debug_selector(move || selector.to_string())
+            .when_some(whole, |d, words| d.tooltip(move |_, cx| crate::menu::Tooltip::new(words.clone()).build(cx)))
             .w_full()
             .flex()
             .items_start()

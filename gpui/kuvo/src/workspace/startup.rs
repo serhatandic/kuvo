@@ -312,6 +312,15 @@ impl Workspace {
     /// session default from the list. No project has been picked during setup.
     fn finish_first_run(&mut self, cx: &mut Context<Self>) {
         crate::yours::change(crate::yours::Change::Welcomed, cx);
+        // (An install or a sign-in under way there goes on to its end.)
+        if let Some(run) = self.first_run().filter(|run| run.read(cx).under_way(cx)).cloned() {
+            let ends = cx.observe(&run, |this: &mut Workspace, run, cx| {
+                if !run.read(cx).under_way(cx) {
+                    this.first_run_left = None;
+                }
+            });
+            self.first_run_left = Some((run, ends));
+        }
         self.welcome = Welcome::Had;
         let client = self.client.clone();
         if self.live {

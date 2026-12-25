@@ -10,6 +10,7 @@
 //! changes, then a virtual list that lays out only what's on screen.
 
 mod new;
+pub use new::{BotMade, NewBotPage};
 mod page;
 mod overview;
 mod memory;
@@ -20,10 +21,9 @@ use std::collections::HashMap;
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, ListState, Subscription, Task, px};
 use kuvo_box::{BoxClient, bot_words};
-use kuvo_box::accounts::said;
 use kuvo_box::areas::{Bot, Look};
 use kuvo_box::areas::DeleteLine;
-use kuvo_box::bots::{BotChange, BotsSaid, Elsewhere, Held, JobChanged, JobSaved, NewBot, Outcome, Personality, Refused, Templates, WorkState};
+use kuvo_box::bots::{BotChange, BotsSaid, Elsewhere, Held, JobChanged, JobSaved, Outcome, Personality, Refused, Templates, WorkState};
 use kuvo_box::models::Offered;
 use kuvo_box::typed::ModelRef;
 use kuvo_ui::{TextField, TextFieldEvent};
@@ -47,9 +47,6 @@ pub enum Shown {
     New,
 }
 
-/// How soon who takes New Bot's sentence is asked again while it isn't known.
-const DESCRIBE_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// What the view asks of the window around it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BotsEvent {
@@ -59,12 +56,8 @@ pub enum BotsEvent {
     Chat { bot: String, session: String, draft: Option<String> },
     /// Open a file on its computer, beside its own conversation.
     File { bot: String, session: String, path: String },
-    /// Open Chief's conversation and send it this.
-    AskChief { bot: String, session: String, text: String },
-    /// A session was started for this first message.
-    Started { started: Box<kuvo_box::models::Started>, text: String },
-    /// Settings › Accounts.
-    Accounts,
+    /// A bot was made in New Bot: it's told `made.first`, in its chat if New Bot still shows (`open`).
+    Made { made: Box<BotMade>, open: bool },
     /// Open one of its sessions.
     Session(String),
     /// Pick this row in the sidebar (none: nothing).
@@ -73,10 +66,6 @@ pub enum BotsEvent {
     Deleted(String),
     /// The box's bots changed: its list is to be read again.
     Changed,
-    /// Back to where the window was before (New Bot's Cancel).
-    Back,
-    /// Import Bots, on a computer (its key; none: the window's).
-    ImportBots(Option<String>),
 }
 
 /// What a control asks for.
@@ -97,25 +86,6 @@ pub enum Act {
     SetEffort(Option<String>),
     Delete,
     New,
-    /// A suggestion picked (none: cleared, back to a blank bot).
-    PickTemplate(Option<String>),
-    /// New Bot's look: a colour, or a shape, of those the box offers.
-    FormColor(String),
-    FormShape(String),
-    /// Every suggestion, or the first few again.
-    AllSuggestions(bool),
-    FormPersonality(Option<String>),
-    FormModel(Option<ModelRef>),
-    /// The effort New Bot's picked model runs at; none: the model's own.
-    FormEffort(Option<String>),
-    /// Runs on: another computer by its key (none: this one).
-    FormRunsOn(Option<String>),
-    Create,
-    /// New Bot's sentence, to whoever takes it now.
-    Describe,
-    CancelNew,
-    /// New Bot's "Switching from another bot app? Import".
-    ImportBots,
 }
 
 /// A sheet over the page.
@@ -198,7 +168,6 @@ enum Item {
     MoreSessions { shown: usize, rest: work::Rest },
     /// It has nothing to do yet.
     NoWork { name: String },
-    Title(String),
     Head(Box<Headed>),
     Tabs,
     /// A bot that lives elsewhere: what's known of it here.
@@ -210,33 +179,6 @@ enum Item {
     Failed { key: String, words: String },
     Empty { none: bool },
     End,
-}
-
-/// What New Bot is being filled in with (its name and job are in their fields). What's left
-/// unpicked is the box's to choose.
-#[derive(Clone, Debug, PartialEq, Default)]
-struct Form {
-    /// Import opened from this draft. Returning to it keeps the fields and scroll.
-    away_for_import: bool,
-    /// The suggestion it started from.
-    template: Option<String>,
-    /// The look picked (none: the one New Bot shows, [`BotsView::form_look`]).
-    look: Option<Look>,
-    /// `Some(None)`: the default tone, picked (over a suggestion's).
-    personality: Option<Option<String>>,
-    /// The model picked, its effort as its variant (none: the model's own). Another model, or
-    /// another computer, starts it again at the model's own.
-    model: Option<ModelRef>,
-    /// Runs on: the computer it's made on, by its key (none: this one).
-    on: Option<String>,
-    /// Keep the chosen computer's name while it is missing from the list.
-    on_name: Option<String>,
-    /// This New Bot's own id: a retry sends it again, so the bot is made once.
-    request: String,
-    creating: bool,
-    error: Option<String>,
-    /// Every suggestion shows, not only the first few.
-    all_suggestions: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -409,8 +351,6 @@ pub struct BotsView {
     waking: HashMap<String, Vec<overview::Waiting>>,
     /// Sessions from a computer that predates the full page.
     templates: Reading<Templates>,
-    /// New Bot's default comes from the chosen computer, independently of the form.
-    starting: Reading<Option<ModelRef>>,
     offered: Reading<Offered>,
     /// Rows with a change on its way, and what they say meanwhile.
     busy: Vec<(String, String)>,
@@ -440,19 +380,8 @@ pub struct BotsView {
     details: Entity<TextField>,
     personality_name: Entity<TextField>,
     personality_description: Entity<TextField>,
-    new_name: Entity<TextField>,
-    new_job: Entity<TextField>,
-    /// New Bot's one sentence, and who takes it (`Ready(None)`: a box from before, so no field).
-    new_describe: Entity<TextField>,
-    describe: Reading<Option<kuvo_box::bots::Describe>>,
-    describe_again: Option<Task<()>>,
-    /// Its session is being started; and why the last one wasn't.
-    describing: bool,
-    describe_error: Option<String>,
-    /// How wide New Bot's suggestions are, as last drawn (how many go in a row).
-    suggestions_width: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
-    new_scroll: gpui::ScrollHandle,
-    form: Form,
+    /// New Bot, once it has been opened: what's written in it stays until its bot is made.
+    new_bot: Option<(Entity<NewBotPage>, [Subscription; 2])>,
     /// What takes the keyboard as it's next drawn.
     wants_focus: Option<FocusHandle>,
     sheet_focus: FocusHandle,
@@ -500,41 +429,13 @@ impl BotsView {
         let find = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Find a note"));
         let personality_name = cx.new(|cx| TextField::new(cx).placeholder("Name"));
         let personality_description = cx.new(|cx| TextField::new(cx).multi_line(4, 10).placeholder("Description"));
-        let new_name = cx.new(|cx| TextField::new(cx).within("New Bot").in_frame().placeholder("Give your bot a name"));
-        let new_job = cx.new(|cx| {
-            TextField::new(cx)
-                .within("New Bot")
-                .in_frame()
-                .multi_line(3, 6)
-                .markdown()
-                .submits_on_enter(false)
-                .placeholder("Watch a repo, send a morning brief, or help with everyday work.")
-        });
-        let new_describe = cx.new(|cx| {
-            TextField::new(cx).within("New Bot").in_frame().multi_line(1, 4)
-                .placeholder("Every Monday at 9, tell me what our competitors shipped")
-        });
         let subscriptions = vec![
-            cx.subscribe(&new_describe, |this: &mut BotsView, _, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Submit(_) => this.act(Act::Describe, cx),
-                TextFieldEvent::Cancel => this.act(Act::CancelNew, cx),
-                TextFieldEvent::Changed => this.describe_error = None,
-            }),
             cx.subscribe(&name, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.profile_key(ProfileField::Name, event, cx)),
             cx.subscribe(&line, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.profile_key(ProfileField::Job, event, cx)),
             cx.subscribe(&details, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.job_key(event, cx)),
             cx.subscribe(&find, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.find_key(event, cx)),
             cx.subscribe(&personality_name, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.editor_key(event, cx)),
             cx.subscribe(&personality_description, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.editor_key(event, cx)),
-            cx.subscribe(&new_name, |this: &mut BotsView, _, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Submit(_) => this.act(Act::Create, cx),
-                TextFieldEvent::Cancel => this.act(Act::CancelNew, cx),
-                TextFieldEvent::Changed => {}
-            }),
-            cx.subscribe(&new_job, |this: &mut BotsView, _, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Cancel => this.act(Act::CancelNew, cx),
-                TextFieldEvent::Submit(_) | TextFieldEvent::Changed => {}
-            }),
         ];
         let mut view = BotsView {
             client,
@@ -548,7 +449,6 @@ impl BotsView {
             sandbox_bots: Default::default(),
             waking: Default::default(),
             templates: Reading::NotYet,
-            starting: Reading::NotYet,
             offered: Reading::NotYet,
             busy: Vec::new(),
             problem: None,
@@ -570,16 +470,7 @@ impl BotsView {
             details,
             personality_name,
             personality_description,
-            new_name,
-            new_job,
-            new_describe,
-            describe: Reading::NotYet,
-            describe_again: None,
-            describing: false,
-            describe_error: None,
-            suggestions_width: std::rc::Rc::new(std::cell::Cell::new(px(820.))),
-            new_scroll: gpui::ScrollHandle::new(),
-            form: Form::default(),
+            new_bot: None,
             wants_focus: None,
             sheet_focus: cx.focus_handle(),
             this_box: crate::launch::HERE.into(),
@@ -607,19 +498,39 @@ impl BotsView {
         self.editor.as_ref()
     }
 
-    /// The field a name is typed in (Rename's), a job's line and its details, and New Bot's name.
+    /// The field a name is typed in (Rename's), and a job's line and its details.
     pub fn name_field(&self) -> &Entity<TextField> {
         &self.name
     }
 
-    /// New Bot's name and what it should help with.
-    pub fn new_fields(&self) -> (&Entity<TextField>, &Entity<TextField>) {
-        (&self.new_name, &self.new_job)
+    /// New Bot, as it was left.
+    pub fn new_bot(&mut self, cx: &mut Context<Self>) -> Entity<NewBotPage> {
+        if let Some((page, _)) = &self.new_bot {
+            return page.clone();
+        }
+        let (client, live) = (self.client.clone(), self.live);
+        let page = cx.new(|cx| NewBotPage::new(client, live, cx));
+        let made = cx.subscribe(&page, |this: &mut BotsView, _, made: &BotMade, cx| {
+            cx.emit(BotsEvent::Changed);
+            // (Gone elsewhere while it was made, you stay there.)
+            cx.emit(BotsEvent::Made { made: Box::new(made.clone()), open: this.shown == Shown::New });
+        });
+        let drawn = cx.observe(&page, |_, _, cx| cx.notify());
+        self.new_bot = Some((page.clone(), [made, drawn]));
+        page.update(cx, |page, cx| page.set_runs_on(self.runs_on.clone(), self.runs_on_now, cx));
+        self.tell_new_bot(cx);
+        page
     }
 
-    /// New Bot's one sentence, for whoever makes the bot from it.
-    pub fn describe_field(&self) -> &Entity<TextField> {
-        &self.new_describe
+    /// The looks New Bot doesn't open with: your other bots', wherever they live.
+    fn tell_new_bot(&self, cx: &mut Context<Self>) {
+        let Some((page, _)) = &self.new_bot else { return };
+        let looks = match &self.said {
+            Reading::NotYet => return,
+            Reading::Failed(_) => Vec::new(),
+            Reading::Ready(said) => said.bots.iter().map(|bot| &bot.look).chain(said.elsewhere.iter().filter_map(|bot| bot.look.as_ref())).map(|look| (look.color.clone(), look.shape.clone())).collect(),
+        };
+        page.update(cx, |page, cx| page.set_taken(looks, cx));
     }
 
     pub fn job_fields(&self) -> (&Entity<TextField>, &Entity<TextField>) {
@@ -637,7 +548,6 @@ impl BotsView {
         }
     }
 
-    /// A change in reachability must never redirect a Create Bot retry to this computer.
     pub fn set_runs_on(&mut self, computers: Vec<kuvo_box::models::RunsOnComputer>, now: f64, cx: &mut Context<Self>) {
         self.runs_on_now = now;
         if self.runs_on == computers {
@@ -650,56 +560,17 @@ impl BotsView {
                 && !self.runs_on.iter().any(|old| old.computer.id == row.computer.id && !old.away && !old.updating)
         });
         self.runs_on = computers;
+        if let Some((page, _)) = &self.new_bot {
+            page.update(cx, |page, cx| page.set_runs_on(self.runs_on.clone(), now, cx));
+        }
         if returned {
             self.read_overview(cx);
         }
-        self.reread_describe(cx);
         self.rebuild(cx);
     }
 
-    /// Whether another computer can be picked in Runs on: listed, and not away.
-    fn pickable(&self, key: &str) -> bool {
-        self.runs_on.iter().any(|row| row.computer.id == key && !row.here && !row.away)
-    }
-
-    /// Whether a menu's choice can't be picked now (an away computer in Runs on).
-    pub(crate) fn unpickable(&self, act: &Act) -> bool {
-        matches!(act, Act::FormRunsOn(Some(key)) if !self.pickable(key))
-    }
-
-    pub(crate) fn new_bot_destination(&self) -> Option<&str> {
-        (self.shown == Shown::New).then_some(self.form.on.as_deref()).flatten()
-    }
-
-    /// The box New Bot makes its bot on: the computer picked in Runs on's, else this one's.
-    fn form_client(&self) -> BoxClient {
-        match self.form.on.as_deref() {
-            Some(key) => self.client.peer_for_owner(key, &self.runs_on_name(Some(key))),
-            None => self.client.clone(),
-        }
-    }
-
-    /// A computer as Runs on names it: "This Mac" for this window's own.
-    fn runs_on_name(&self, key: Option<&str>) -> String {
-        match key.and_then(|key| self.runs_on.iter().find(|row| row.computer.id == key)) {
-            Some(row) => row.computer.name.clone(),
-            None if key.is_some() => self.form.on_name.clone().unwrap_or_default(),
-            None if self.client.here() => crate::launch::HERE.to_owned(),
-            None => self.this_box.clone(),
-        }
-    }
-
-    /// Keep the open form. Read the destination’s model and suggestions without clearing the fields.
-    fn pick_runs_on(&mut self, on: Option<String>, cx: &mut Context<Self>) {
-        if self.form.on == on || on.as_ref().is_some_and(|on| !self.pickable(on)) {
-            return;
-        }
-        self.form.on_name = on.as_deref().map(|key| self.runs_on_name(Some(key)));
-        self.form.on = on;
-        self.form.model = None;
-        self.starting = Reading::NotYet;
-        self.offered = Reading::NotYet;
-        self.read_offers(cx);
+    pub(crate) fn new_bot_destination<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        self.new_bot.as_ref().filter(|_| self.shown == Shown::New)?.0.read(cx).runs_on(cx)
     }
 
     fn now(&self) -> f64 {
@@ -743,15 +614,13 @@ impl BotsView {
                 self.edit_error = None;
                 self.wants_focus = Some(self.focus.clone());
             }
-            self.reread_describe(cx);
+            self.tell_new_bot(cx);
             self.rebuild(cx);
         }
     }
 
     /// Shows what the sidebar's row `key` names (none: nothing picked), reading what it's drawn from.
     pub fn show(&mut self, key: Option<&str>, cx: &mut Context<Self>) {
-        let resume_draft = self.form.away_for_import;
-        self.form.away_for_import = key == Some(crate::workspace::IMPORT_PAGE) && (self.shown == Shown::New || resume_draft);
         let shown = match key.and_then(|key| key.split_once(':')) {
             Some(("bot", id)) => Shown::Bot(id.to_owned()),
             Some(("elsewhere", id)) => Shown::Elsewhere(id.to_owned()),
@@ -785,10 +654,6 @@ impl BotsView {
             // (A change still on its way answers for its own bot, not for what's shown now.)
             self.saving = false;
             self.list.scroll_to(gpui::ListOffset::default());
-            // Keep the request and its fields if creation is still pending or failed while away.
-            if self.shown == Shown::New && !resume_draft && !self.form.creating && self.form.error.is_none() {
-                self.start_form(cx);
-            }
         }
         self.read(cx);
         self.rebuild(cx);
@@ -804,10 +669,8 @@ impl BotsView {
                 self.need_offers(cx);
             }
             Shown::New => {
-                self.starting = Reading::NotYet;
-                self.read_describe(cx);
-                self.read_offers(cx);
-                cx.notify();
+                let page = self.new_bot(cx);
+                page.update(cx, |page, cx| page.show(cx));
             }
             Shown::Nothing => {}
         }
@@ -821,115 +684,17 @@ impl BotsView {
         }
     }
 
-    /// Who takes New Bot's sentence, as the window's box says it now. Asked again while that isn't
-    /// known: what it said before a read that failed is no longer sure either.
-    pub(super) fn read_describe(&mut self, cx: &mut Context<Self>) {
-        self.run("read-describe", |client| client.bot_describe(), |this, read, cx| {
-            this.describe = read.map_or(Reading::NotYet, Reading::Ready);
-            if !matches!(&this.describe, Reading::Ready(said) if said.as_ref().is_none_or(|said| !said.looking)) {
-                this.describe_again = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(DESCRIBE_AGAIN).await;
-                    let _ = this.update(cx, |this, cx| this.reread_describe(cx));
-                }));
-            }
-        }, cx);
-    }
-
-    /// The same as its bots or computers change while New Bot is open.
-    fn reread_describe(&mut self, cx: &mut Context<Self>) {
-        if self.shown == Shown::New {
-            self.read_describe(cx);
-        }
-    }
-
-    /// A bot's face, here or on another computer, as the list has it.
-    pub(super) fn look_of(&self, id: &str) -> Option<Look> {
-        let Reading::Ready(said) = &self.said else { return None };
-        said.bots.iter().find(|bot| bot.id == id).map(|bot| bot.look.clone())
-            .or_else(|| said.elsewhere.iter().find(|bot| bot.id == id)?.look.clone())
-    }
-
-    /// New Bot's sentence, sent to who takes it. What's typed stays until it's on its way.
-    fn send_described(&mut self, cx: &mut Context<Self>) {
-        use kuvo_box::bots::DescribeTo;
-        let Reading::Ready(Some(said)) = &self.describe else { return };
-        if said.looking || self.describing { return }
-        let typed = self.new_describe.read(cx).text().trim().to_owned();
-        if said.to == DescribeTo::Accounts {
-            return cx.emit(BotsEvent::Accounts);
-        }
-        if typed.is_empty() {
-            self.wants_focus = Some(self.new_describe.focus_handle(cx));
-            return;
-        }
-        let text = format!("{}{typed}", said.asks);
-        match (said.to, said.bot.clone(), said.session.clone()) {
-            (DescribeTo::Chief, Some(bot), Some(session)) => {
-                self.new_describe.update(cx, |field, cx| field.set_text("", cx));
-                cx.emit(BotsEvent::AskChief { bot, session, text });
-            }
-            (DescribeTo::Session, ..) => {
-                self.describing = true;
-                self.describe_error = None;
-                let model = said.model.clone();
-                let start = move |client: &BoxClient| client.start_session(&kuvo_box::models::StartIn::Chat, model.as_ref(), &Default::default());
-                self.run("describe", start, move |this, started, cx| {
-                    this.describing = false;
-                    match started {
-                        Ok(started) => {
-                            this.new_describe.update(cx, |field, cx| field.set_text("", cx));
-                            cx.emit(BotsEvent::Started { started: Box::new(started), text });
-                        }
-                        Err(error) => this.describe_error = Some(error.to_string()),
-                    }
-                }, cx);
-            }
-            _ => {}
-        }
-    }
-
     /// What a bot can be here: its looks and personalities, and the models offered.
     fn read_offers(&mut self, cx: &mut Context<Self>) {
-        // (Read on the computer picked in Runs on: an answer from the one picked before is left.)
-        let (client, on) = (self.owner_client(), self.form.on.clone());
-        let mine = on.clone();
-        self.run_on(client.clone(), "read-templates", |client| client.bot_templates(), move |this, read, _| if this.form.on == mine {
-            // The same route supplies both the form and the computer's starting model.
-            if matches!(this.shown, Shown::New) {
-                this.starting = match &read {
-                    Ok(templates) => Reading::Ready(templates.starting().cloned()),
-                    Err(error) => Reading::Failed(error.to_string()),
-                };
-                // Keep the open form on a failed switch. Its suggestions show the
-                // refusal until this computer answers, never the previous list.
-                match read {
-                    Ok(templates) => this.templates = Reading::Ready(templates),
-                    Err(_) if this.templates().is_some() => return,
-                    Err(error) => this.templates = Reading::Failed(error.to_string()),
-                }
-            } else {
-                this.templates = reading(read, &this.templates);
-            }
-            this.keep_what_is_offered();
-        }, cx);
-        self.run_on(client, "read-offered", |client| client.offered_models(None, None), move |this, read, _| if this.form.on == on { this.offered = reading(read, &this.offered) }, cx);
+        let client = self.owner_client();
+        self.run_on(client.clone(), "read-templates", |client| client.bot_templates(), |this, read, _| this.templates = reading(read, &this.templates), cx);
+        self.run_on(client, "read-offered", |client| client.offered_models(None, None), |this, read, _| this.offered = reading(read, &this.offered), cx);
     }
 
-    /// Runs `work` against the box, in the app off this thread, in tests and shots at once, and
-    /// hands what it came to to `then`. A newer one under the same name replaces an older.
-    fn run<T: Send + 'static>(&mut self, name: impl Into<String>, work: impl FnOnce(&BoxClient) -> T + Send + 'static, then: impl FnOnce(&mut BotsView, T, &mut Context<BotsView>) + 'static, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        self.run_on(client, name, work, then, cx)
-    }
-
-    /// Let tests and shots deliver the next starting model and catalog independently.
+    /// Let tests and shots deliver the looks and the models a bot can have independently.
     #[cfg(feature = "stand-in")]
     pub fn hold_offers(&mut self) -> [async_channel::Sender<()>; 2] {
-        ["read-templates", "read-offered"].map(|key| {
-            let (release, wait) = async_channel::bounded(1);
-            self.held_reads.insert(key.into(), wait);
-            release
-        })
+        ["read-templates", "read-offered"].map(|key| self.hold_read(key))
     }
 
     /// Try Again pressed.
@@ -951,7 +716,9 @@ impl BotsView {
         release
     }
 
-    /// The same, against `client` (another computer's box).
+    /// Runs `work` against `client` (a computer's box), in the app off this thread, in tests and
+    /// shots at once, and hands what it came to to `then`. A newer one under the same name replaces
+    /// an older.
     fn run_on<T: Send + 'static>(&mut self, client: BoxClient, name: impl Into<String>, work: impl FnOnce(&BoxClient) -> T + Send + 'static, then: impl FnOnce(&mut BotsView, T, &mut Context<BotsView>) + 'static, cx: &mut Context<Self>) {
         let name = name.into();
         #[cfg(feature = "stand-in")]
@@ -1014,8 +781,7 @@ impl BotsView {
         self.bots()?.elsewhere.iter().find(|bot| bot.id == id && !bot.unlisted)
     }
 
-    /// The creature the page's faces are: the bot shown (the same as its other copies), else New
-    /// Bot's own.
+    /// The creature the page's faces are: the bot shown (the same as its other copies).
     fn face_key(&self) -> String {
         self.subject().map(|(id, ..)| id).unwrap_or_else(|| "new-bot".to_owned())
     }
@@ -1107,7 +873,8 @@ impl BotsView {
             Shown::Nothing => self.nothing_items(),
             Shown::Bot(id) => self.bot_items(&id, cx),
             Shown::Elsewhere(id) => self.elsewhere_items(&id, cx),
-            Shown::New => self.new_items(),
+            // (New Bot is a view of its own.)
+            Shown::New => Vec::new(),
         };
         // Only the items that changed are laid out again; the rest keep their places and the
         // page keeps its scroll.
@@ -1316,171 +1083,6 @@ impl BotsView {
         items
     }
 
-    // MARK: New Bot
-
-    fn start_form(&mut self, cx: &mut Context<Self>) {
-        self.form = Form { request: new_request(), ..Form::default() };
-        self.templates = Reading::NotYet;
-        self.starting = Reading::NotYet;
-        self.offered = Reading::NotYet;
-        self.new_name.update(cx, |field, cx| field.set_text("", cx));
-        self.new_job.update(cx, |field, cx| field.set_text("", cx));
-        self.new_describe.update(cx, |field, cx| field.set_text("", cx));
-        self.describe_error = None;
-        self.new_scroll.set_offset(gpui::point(px(0.), px(0.)));
-        self.describe = Reading::NotYet;
-        self.wants_focus = Some(self.new_describe.focus_handle(cx));
-    }
-
-    /// New Bot's suggestion and personality, let go where the computer picked doesn't offer them
-    /// (it would refuse them, and they'd show nowhere to clear).
-    fn keep_what_is_offered(&mut self) {
-        let Some(templates) = self.templates() else { return };
-        let template = self.form.template.as_ref().is_none_or(|id| templates.templates.iter().any(|each| &each.id == id));
-        let personality = match &self.form.personality {
-            Some(Some(id)) => templates.personalities.iter().any(|each| &each.id == id),
-            _ => true,
-        };
-        if !template {
-            self.form.template = None;
-        }
-        if !personality {
-            self.form.personality = None;
-        }
-    }
-
-    /// The suggestion New Bot started from, as the box offers it.
-    fn form_template(&self) -> Option<&kuvo_box::bots::Template> {
-        let template = self.form.template.as_ref()?;
-        self.templates()?.templates.iter().find(|each| &each.id == template)
-    }
-
-    /// The look New Bot shows, and makes the bot with: the one picked, else one of the box's own
-    /// for this New Bot (the same each time it's drawn). None until the box says its looks.
-    pub fn form_look(&self) -> Option<Look> {
-        if let Some(look) = &self.form.look {
-            return Some(look.clone());
-        }
-        let looks = &self.templates()?.looks;
-        let seed = self.form.request.bytes().fold(0usize, |seed, byte| seed.wrapping_mul(31).wrapping_add(usize::from(byte)));
-        let pick = |list: &[String], salt: usize| list.get(seed.wrapping_add(salt) % list.len().max(1)).cloned();
-        Some(Look { color: pick(&looks.colors, 0)?, shape: pick(&looks.shapes, 7)?, face: pick(&looks.faces, 13)? })
-    }
-
-    /// The personality New Bot shows: the one picked (none: the default tone).
-    fn form_personality(&self) -> Option<String> {
-        self.form.personality.clone().flatten()
-    }
-
-    /// New Bot's items, while what it offers is read (or couldn't be): it's drawn whole once it's
-    /// there ([`new`]).
-    fn new_items(&self) -> Vec<Item> {
-        let mut items = vec![Item::Title("New Bot".into())];
-        match &self.templates {
-            Reading::NotYet => items.push(Item::Note { key: "new-loading".into(), words: "Loading…".into(), busy: true }),
-            Reading::Failed(why) => items.push(Item::Failed { key: "new-failed".into(), words: format!("New Bot couldn’t be read: {why}") }),
-            Reading::Ready(_) => return Vec::new(),
-        }
-        items.push(Item::End);
-        items
-    }
-
-    /// A suggestion picked: its look, name, job and personality fill New Bot, each yours to change.
-    /// None: cleared, back to a blank bot (a name or job you changed since stays).
-    fn pick_template(&mut self, template: Option<String>, cx: &mut Context<Self>) {
-        let before = self.form_template().cloned();
-        let picked = template.as_ref().and_then(|id| self.templates()?.templates.iter().find(|each| &each.id == id)).cloned();
-        if template.is_some() && picked.is_none() {
-            return;
-        }
-        let (name, job) = (self.new_name.read(cx).text().trim().to_owned(), self.new_job.read(cx).text().trim().to_owned());
-        match &picked {
-            Some(picked) => {
-                self.new_name.update(cx, |field, cx| field.set_text(picked.name.clone(), cx));
-                self.new_job.update(cx, |field, cx| field.set_text(picked.instructions.trim().to_owned(), cx));
-                self.form.look = picked.look.clone().or_else(|| self.form.look.clone());
-                self.form.personality = Some(picked.personality.clone());
-            }
-            // (What's been changed since stays.)
-            None => {
-                if let Some(before) = &before {
-                    if name == before.name {
-                        self.new_name.update(cx, |field, cx| field.set_text("", cx));
-                    }
-                    if job == before.instructions.trim() {
-                        self.new_job.update(cx, |field, cx| field.set_text("", cx));
-                    }
-                    if self.form.look.is_some() && self.form.look == before.look {
-                        self.form.look = None;
-                    }
-                    if self.form.personality == Some(before.personality.clone()) {
-                        self.form.personality = None;
-                    }
-                }
-            }
-        }
-        self.form.template = template;
-        self.form.error = None;
-        // (Back up to the bot as it is now, the keyboard in its name, to change it.)
-        self.new_scroll.set_offset(gpui::point(px(0.), px(0.)));
-        self.wants_focus = Some(self.new_name.focus_handle(cx));
-    }
-
-    fn create(&mut self, cx: &mut Context<Self>) {
-        if self.form.creating {
-            return;
-        }
-        // Everything is sent as written: what a bot may be called is the box's to say. The job
-        // goes as typed (a suggestion's, untouched, with its own short line).
-        let details = self.new_job.read(cx).text().trim().to_owned();
-        let line = self.form_template().filter(|template| template.instructions.trim() == details).map(|template| template.job.clone());
-        let new = NewBot {
-            name: self.new_name.read(cx).text().trim().to_owned(),
-            look: self.form_look(),
-            personality: self.form.personality.clone(),
-            model: self.form.model.clone(),
-            // (A bot gets a folder of its own: where it works is changed later, not here.)
-            project: None,
-            template: self.form.template.clone(),
-            job: (self.form.template.is_some() || !details.is_empty()).then_some((line, details)),
-            request: self.form.request.clone(),
-        };
-        self.form.creating = true;
-        self.form.error = None;
-        let request = new.request.clone();
-        let client = self.form_client();
-        self.run_on(
-            client,
-            "create",
-            move |client| client.make_bot(&new),
-            move |this, made, cx| {
-                // (Only this New Bot's own answer is its form's.)
-                let its_form = this.form.request == request;
-                if its_form {
-                    this.form.creating = false;
-                }
-                match made {
-                    Ok(made) => {
-                        cx.emit(BotsEvent::Changed);
-                        if its_form {
-                            // Made: the next New Bot starts empty, with an id of its own.
-                            this.form = Form::default();
-                            this.new_job.update(cx, |field, cx| field.set_text("", cx));
-                        }
-                        // Only an unsent message comes back as a draft. Leave navigation alone
-                        // if the user went elsewhere while the bot was being made.
-                        if its_form && this.shown == Shown::New {
-                            cx.emit(BotsEvent::Chat { bot: made.bot.id.clone(), session: made.bot.session.clone(), draft: made.first_message.filter(|draft| !draft.is_empty()) });
-                        }
-                    }
-                    Err(error) if its_form => this.form.error = Some(said(&error)),
-                    Err(_) => {}
-                }
-            },
-            cx,
-        );
-    }
-
     // MARK: Changes
 
     fn set_busy(&mut self, key: &str, words: &str) {
@@ -1505,7 +1107,7 @@ impl BotsView {
 
     /// What a control asked for.
     pub fn act(&mut self, act: Act, cx: &mut Context<Self>) {
-        if self.client.gate().is_held() && matches!(act, Act::New | Act::Create) {
+        if self.client.gate().is_held() && act == Act::New {
             return;
         }
         if matches!(act, Act::EditLook | Act::EditPersonality) && !self.can_open_editor() || act == Act::Delete && !self.can_delete() {
@@ -1555,41 +1157,6 @@ impl BotsView {
             }
             Act::Delete => self.open_editor(Sheet::Delete, None),
             Act::New => cx.emit(BotsEvent::Select(Some("new".into()))),
-            Act::PickTemplate(template) => self.pick_template(template, cx),
-            Act::FormColor(color) => {
-                if let Some(look) = self.form_look() {
-                    self.form.look = Some(Look { color, ..look });
-                }
-            }
-            Act::FormShape(shape) => {
-                if let Some(look) = self.form_look() {
-                    self.form.look = Some(Look { shape, ..look });
-                }
-            }
-            Act::AllSuggestions(all) => self.form.all_suggestions = all,
-            Act::FormPersonality(personality) => self.form.personality = Some(personality),
-            // (The same model picked again keeps its effort; another starts at its own.)
-            Act::FormModel(model) => {
-                let kept = self.form.model.take().filter(|before| model.as_ref().is_some_and(|model| model.provider_id == before.provider_id && model.id == before.id)).and_then(|before| before.variant);
-                self.form.model = model.map(|model| ModelRef { variant: kept.or(model.variant), ..model });
-            }
-            // (Only one of the picked model's own efforts, as the box lists them now.)
-            Act::FormEffort(effort) => {
-                let its_own = self.form.model.as_ref().is_some_and(|model| {
-                    effort.as_ref().is_none_or(|effort| self.offered().is_some_and(|catalog| catalog.models.iter().any(|each| each.is(model) && each.efforts.contains(effort))))
-                });
-                if let Some(model) = self.form.model.as_mut().filter(|_| its_own) {
-                    model.variant = effort;
-                }
-            }
-            Act::FormRunsOn(on) => self.pick_runs_on(on, cx),
-            Act::Create => self.create(cx),
-            Act::Describe => self.send_described(cx),
-            // (As Back: to where New Bot was opened from, never an empty page.)
-            Act::CancelNew => {
-                self.form.error = None;
-                cx.emit(BotsEvent::Back);
-            }
             // (Its area reads the list and this page again.)
             Act::TryAgain => {
                 self.overview.retrying = self.page_trouble().is_some();
@@ -1598,7 +1165,6 @@ impl BotsView {
                 self.read(cx);
                 cx.emit(BotsEvent::Changed);
             }
-            Act::ImportBots => cx.emit(BotsEvent::ImportBots(None)),
         }
         self.rebuild(cx);
     }

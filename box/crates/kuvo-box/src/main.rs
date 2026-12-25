@@ -19,6 +19,8 @@ mod command;
 mod model_stars;
 mod released_settings;
 mod serve;
+#[cfg(target_os = "macos")]
+mod app_deleted;
 mod box_app;
 mod box_at_work;
 mod session_ownership;
@@ -114,6 +116,7 @@ fn run() -> Outcome {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::AgentsOpenCode(args) => Ok(kuvo_agents::opencode::from_agents::run(args)),
         Command::Bun(args) => {
             let home = named_home()?;
             let environment = env::vars_os().collect();
@@ -186,6 +189,8 @@ fn run() -> Outcome {
         Command::InstallApp { release, older } => Ok(install_app::run(release, older)),
         #[cfg(target_os = "linux")]
         Command::UninstallLinux(choice) => Ok(uninstall_linux::run(choice)),
+        #[cfg(target_os = "macos")]
+        Command::RemovalEnded(choice) => Ok(removing::ended(choice)),
         #[cfg(windows)]
         Command::UninstallWindows { asked, name } => Ok(uninstall_windows::run(asked, name)),
         #[cfg(windows)]
@@ -331,6 +336,8 @@ fn at_home(command: AtHome<'_>) -> Outcome {
         AtHome::Serve { helper, supervised } => serve(&home, helper, supervised),
         AtHome::WipeMember => wipe_member(&home),
         AtHome::RemoveKuvo => removing::run(&home),
+        #[cfg(target_os = "macos")]
+        AtHome::AppDeleted => app_deleted::stop(&home),
         AtHome::Uninstall { check } => uninstall(&home, check),
         AtHome::Repair => {
             let result = repair(&home)?;
@@ -525,10 +532,11 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
                 .spawn(move || {
                     let mut stdin = io::stdin().lock();
                     let launch = kuvo_services::vault::Launch::read(&mut stdin);
+                    let mut returns = false;
                     if launch.is_ok() && input.send(launch).is_ok() {
-                        let _ = io::copy(&mut stdin, &mut io::sink());
+                        returns = kuvo_keeper::helper_returns(&mut stdin);
                     }
-                    let _ = ended.send(());
+                    let _ = ended.send(returns);
                 })?;
             (
                 received.await.map_err(|_| {
@@ -1112,7 +1120,13 @@ fn install_status(
         #[cfg(not(target_os = "macos"))]
         None
     };
-    let judge = kuvo_move::install::judge(&home, source.as_deref(), platform, helper_ready)?;
+    let judge = match kuvo_move::install::judge(&home, source.as_deref(), platform, helper_ready) {
+        Ok(judge) => judge,
+        Err(error) => {
+            println!("{}", serde_json::json!({"result":"failed","message":error.said()}));
+            return Ok(ExitCode::FAILURE);
+        }
+    };
     if let Some(message) = judge.unreadable_move() {
         println!(
             "{}",

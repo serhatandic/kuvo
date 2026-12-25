@@ -56,6 +56,9 @@ impl Reads {
 pub(crate) struct CatalogCache {
     reads: watch::Sender<Reads>,
     keeping: Arc<Mutex<()>>,
+    /// Counts what OpenCode says of its providers and sign-ins, and its starts and ends: while it
+    /// runs its own list is the one, afterwards what's kept of it.
+    providers: watch::Sender<u64>,
 }
 
 impl CatalogCache {
@@ -63,7 +66,12 @@ impl CatalogCache {
         Self {
             reads: watch::channel(Reads::default()).0,
             keeping: Arc::default(),
+            providers: watch::channel(0).0,
         }
+    }
+
+    pub(super) fn provider_changes(&self) -> watch::Receiver<u64> {
+        self.providers.subscribe()
     }
 
     pub(crate) fn invalidate(&self, keep_picker_open: bool) {
@@ -99,6 +107,11 @@ impl CatalogCache {
                 | "kuvo.agent.account.changed"
         ) {
             self.invalidate(kind == "model.updated" && data["pickerRefresh"] == true);
+            if kind != "model.updated" {
+                self.providers.send_modify(|told| *told += 1);
+            }
+        } else if matches!(kind, "kuvo.server.started" | crate::SERVER_EXITED) {
+            self.providers.send_modify(|told| *told += 1);
         }
     }
 

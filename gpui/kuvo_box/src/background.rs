@@ -86,6 +86,9 @@ pub struct Activity {
     /// Which computers can't be reached, as its box words it: "windows-pc last seen 2h ago".
     #[serde(default, rename = "awayWords")]
     pub away_words: Option<String>,
+    /// How many of its bot's sessions ended since you last looked at it, but those that failed.
+    #[serde(default, rename = "endedSinceVisit")]
+    pub ended_since_visit: usize,
     pub sessions: Vec<ActivitySession>,
     #[serde(default, rename = "lastSeenSessions")]
     pub last_seen_sessions: Vec<LastSeenSession>,
@@ -276,7 +279,7 @@ impl BoxClient {
                 let gone = response.status == 404 && (said.message.starts_with("Shell command not found") || said.message.starts_with("No such command"));
                 return Err(if gone { 404 } else { response.status });
             }
-            serde_json::from_slice::<Located<Stretch>>(&response.body).map(|located| located.data).map_err(|_| 0)
+            crate::client::read::<Located<Stretch>>(&request, &response).map(|located| located.data).map_err(|_| 0)
         };
         let size = match read(None, 1) {
             Ok(stretch) => stretch.size,

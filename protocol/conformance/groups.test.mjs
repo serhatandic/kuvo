@@ -205,7 +205,7 @@ test("agreed work goes to a remote bot's own conversation and its report returns
   },()=>`No remote work report: ${JSON.stringify(chat)}\n${hostRun.log()}\n${remoteRun.log()}`,85000,400);
   const parts=chat.messages.flatMap(message=>message.tasks??[]);
   assert.ok(parts.some(task=>task.bot==="bot_ben"&&task.state==="done"),JSON.stringify(parts));
-  const own=await remote.agents.rows(remoteRecord,"ses_ben");
+  const own=remote.agents.kept("ses_ben");
   assert.ok(own.some(message=>message.type==="user"&&message.text?.includes("[Work from Team")&&message.text.includes("Read the notes")),JSON.stringify(own));
   const work=readJSON(path.join(remote.home,"groups/peer-work.json"));
   assert.ok(Object.values(work).some(part=>part.chat===group&&part.bot==="bot_ben"&&part.done===true));
@@ -537,7 +537,7 @@ for(const remote of [false,true]){
       hostRecord=remoteRecord=await here.start().ready();
     }
     const send=here.connect(hostRecord),owner=there.connect(remoteRecord);
-    const received=async()=> (await there.agents.rows(remoteRecord,"ses_ben"))
+    const received=()=> there.agents.kept("ses_ben")
       .filter(row=>row.type==="user"&&row.metadata?.kuvo?.parts?.mail?.session==="ses_ada")
       .map(row=>row.metadata.kuvo.informationOnly);
     const states=[];
@@ -553,8 +553,8 @@ for(const remote of [false,true]){
       assert.equal(sent.json?.isError,false,sent.text);
       await here.agents.finishTurn("ses_ada");
       states.push(!grant);
-      await until(async()=>(await received()).length>=states.length,"Missing letter",30000,200);
-      assert.deepEqual(await received(),states);
+      await until(()=>received().length>=states.length,"Missing letter",30000,200);
+      assert.deepEqual(received(),states);
     }
   });
 }
@@ -590,15 +590,15 @@ for(const remote of [false,true]){
     const sent=await here.connect(hostRecord)("POST","kuvo/agent-tools",{session:"ses_ada",name:"send_message",arguments:args});
     assert.equal(sent.json?.isError,false,sent.text);
     await here.agents.finishTurn("ses_ada");
-    const letters=async(agents,record,session,from)=>(await agents.rows(record,session))
+    const letters=(agents,session,from)=>agents.kept(session)
       .filter(row=>row.type==="user"&&row.metadata?.kuvo?.parts?.mail?.session===from)
       .map(row=>[row.metadata.kuvo.parts.words,row.metadata.kuvo.informationOnly]);
     const calls=()=>there.agents.heard().flatMap(line=>line.mcp??[]);
     await until(()=>calls().length>=2,()=>`Ben never made both calls: ${JSON.stringify(calls())} ${log()}`,30000,200);
     assert.deepEqual(calls().map(call=>[call.name,call.isError]),[["send_message",false],["start_session",false]],JSON.stringify(calls()));
-    assert.deepEqual(await letters(there.agents,remoteRecord,"ses_ben","ses_ada"),[[report,true]]);
-    await until(async()=>(await letters(here.agents,hostRecord,"ses_ada","ses_ben")).length,()=>"Ada never got the request. "+log(),30000,200);
-    assert.deepEqual(await letters(here.agents,hostRecord,"ses_ada","ses_ben"),[[request,true]]);
+    assert.deepEqual(letters(there.agents,"ses_ben","ses_ada"),[[report,true]]);
+    await until(()=>letters(here.agents,"ses_ada","ses_ben").length,()=>"Ada never got the request. "+log(),30000,200);
+    assert.deepEqual(letters(here.agents,"ses_ada","ses_ben"),[[request,true]]);
     await until(()=>there.agents.prompts().some(prompt=>prompt.includes(task)),()=>"The session never got its task. "+log(),30000,200);
   });
 }

@@ -89,6 +89,8 @@ pub fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
     }
     if let Some(notice) = update_failed_notice(name, update) {
         row["notice"] = notice;
+    } else if entry["metadata"]["programInstall"]["state"] == "installing" {
+        row["busy"] = json!("Installing…");
     } else if update["state"] == "updating" {
         row["busy"] = json!("Updating…");
     } else if side == "engine" && entry["metadata"]["unchecked"] == true {
@@ -157,6 +159,14 @@ pub fn shown_metadata(metadata: &Value) -> Value {
             }
         }
         shown.insert("programUpdate".into(), kept);
+    }
+    let install = &metadata["programInstall"];
+    if let Some(state) = install["state"].as_str() {
+        let mut kept = json!({ "state": state });
+        if let Some(message) = install["message"].as_str() {
+            kept["message"] = message.into();
+        }
+        shown.insert("programInstall".into(), kept);
     }
     Value::Object(shown)
 }

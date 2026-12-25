@@ -38,6 +38,8 @@ pub struct Computer<'a> {
     pub opened: &'a [String],
     /// What keeps every coding agent from working there; none where one can, or it isn't certain.
     pub idle: Option<NoAgent>,
+    /// Rented: it's cancelled, never removed.
+    pub rented: bool,
 }
 
 /// No coding agent can work on a computer.
@@ -48,10 +50,11 @@ pub enum NoAgent {
 }
 
 /// Whether no agent can work, from its accounts as listed (`kuvo/accounts/catalog?layout=rows`):
-/// only where each of them is known not to. One that couldn't be checked may well be signed in.
+/// only where each of them is known not to. One that couldn't be checked may well be signed in, and
+/// one being installed is on its way.
 pub fn no_agent(catalog: &Value) -> Option<NoAgent> {
     let agents = catalog["agents"].as_array().filter(|agents| !agents.is_empty() && catalog["agentsDown"].is_null())?;
-    let cant = |row: &Value| matches!(row["state"].as_str(), Some("signedOut" | "ended" | "problem" | "notInstalled"));
+    let cant = |row: &Value| matches!(row["state"].as_str(), Some("signedOut" | "ended" | "problem" | "notInstalled")) && row["metadata"]["programInstall"]["state"] != "installing";
     let missing = |row: &Value| row["state"] == "notInstalled";
     let shown = || agents.iter().filter(|row| row["section"] != "addCodingAgent");
     // (OpenCode works with its providers' sign-ins, read only while it runs.)
@@ -95,6 +98,11 @@ pub fn page(computer: &Computer) -> Value {
     rows.extend(awake(computer.work));
     rows.extend(computer.others.map(others));
     groups.push(apart("computer", rows));
+    if !computer.rented {
+        groups.push(apart("remove", vec![json!({ "id": REMOVE.row, "title": format!("Remove Kuvo from {where_}"),
+            "line": if computer.here { "Kuvo stops here. You choose whether your sessions and bots stay." } else { "Kuvo stops there. You choose whether its sessions and bots stay." },
+            "kind": "actions", "keywords": ["uninstall", "delete", "erase", "wipe"], "actions": [{ "id": REMOVE.action, "title": REMOVE.button, "sheet": "remove-kuvo" }] })]));
+    }
     made("computer", computer.title, groups)
 }
 
@@ -256,14 +264,14 @@ const COMPUTERS: Persons = Persons {
     action: "add",
     title: "Which computers are connected",
     button: "Add a Computer…",
-    why: "Only the person adds or removes computers: Settings › Add a Computer…, or Remove… in the … menu beside a computer’s name.",
+    why: "Only the person adds or removes computers: Settings › Add a Computer…, or Remove Kuvo at the foot of a computer’s page.",
 };
 const REMOVE: Persons = Persons {
     row: "remove-kuvo",
     action: "remove-kuvo",
     title: "Remove Kuvo",
     button: "Remove…",
-    why: "Only the person takes Kuvo off a computer: Settings › this computer › Remove… in the … menu beside its name.",
+    why: "Only the person takes Kuvo off a computer: Settings › this computer › Overview › Remove Kuvo.",
 };
 const CANCEL: Persons = Persons {
     row: "cancel-sandbox",
@@ -273,13 +281,12 @@ const CANCEL: Persons = Persons {
     why: "Only the person cancels a computer they pay for: Settings › this computer › Cancel Sandbox… in the … menu beside its name.",
 };
 
-/// What only the person does with this computer, as an agent reading its page is told it: the page
-/// itself has none of it, being beside its name or off Settings. A `rented` one is cancelled, never
-/// removed.
+/// What only the person does with this computer and its page has no row for, being beside its name or
+/// off Settings, as an agent reading the page is told it.
 pub fn persons(rented: bool) -> Value {
-    let rows = [STOP, COMPUTERS, if rented { CANCEL } else { REMOVE }].map(|each| json!({ "id": each.row, "title": each.title, "line": each.why,
-        "kind": "actions", "actions": [{ "id": each.action, "title": each.button }] }));
-    titled("persons", "Only the Person Does These", rows.into())
+    let rows = [Some(STOP), Some(COMPUTERS), rented.then_some(CANCEL)].into_iter().flatten().map(|each| json!({ "id": each.row, "title": each.title, "line": each.why,
+        "kind": "actions", "actions": [{ "id": each.action, "title": each.button }] })).collect();
+    titled("persons", "Only the Person Does These", rows)
 }
 
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.

@@ -123,7 +123,8 @@ struct Manifest {
     /// The app's pack for each target it's built for, named as `packs` names them. Read only where
     /// an app is updated: one that can't be read never keeps the box from its own update.
     apps: Option<Value>,
-    /// box/2 only: the version a computer that has Kuvo already must run, confirmed, first.
+    /// box/2 only: the version a computer that has Kuvo already must run, confirmed, first (that one
+    /// or a later one): 0.8.0 or any release after it, and before this one.
     requires: Option<String>,
     // COMPAT(2027-03-11): only deciding whether an old TypeScript bridge runs on a target.
     // Remove the bridge engine catalogue when the signed TypeScript transition pack is no longer needed.
@@ -220,7 +221,7 @@ impl SignedRelease {
             // box/2 names the version it requires, and only it does; it's only ever a Rust release.
             || (manifest.kuvo == BOX1 && requires)
             || (manifest.kuvo == BOX2
-                && (manifest.requires.as_deref() != Some(crate::stone::STONE)
+                && (!manifest.requires.as_deref().is_some_and(|stop| crate::stone::can_require(&manifest.version, stop))
                     || manifest.launch.as_ref().and_then(Value::as_str) != Some("rust")))
             || (manifest.launch.as_ref().and_then(Value::as_str) != Some("rust")
                 && !valid_engine(&manifest.engine))

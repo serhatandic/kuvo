@@ -58,6 +58,8 @@ pub struct Engine {
         Option<tokio::sync::watch::Receiver<std::sync::Arc<Vec<crate::PeerWaiting>>>>,
     pub(crate) raw_prompts: crate::raw_prompts::RawPrompts,
     pub(crate) receipt_index: crate::receipt_index::ReceiptIndex,
+    /// Held while a message's record is taken away, or earlier ones are shortened.
+    pub(crate) receipt_removals: std::sync::Arc<std::sync::Mutex<()>>,
     pub(crate) message_clock: std::sync::Arc<std::sync::atomic::AtomicU64>,
     turns: Turns,
     pub(crate) submission_turns: Turns,
@@ -67,6 +69,8 @@ pub struct Engine {
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::SessionWriteForward>>>,
     pub(crate) work_stops:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::WorkStops>>>,
+    pub(crate) session_news:
+        std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::SessionNews>>>,
     /// The Work Queue's items as its store keeps them, for the waiting count, once attached.
     pub(crate) queue_items:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::QueueItems>>>,
@@ -137,6 +141,7 @@ impl Engine {
             decision_writer: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             session_writes: Default::default(),
             work_stops: std::sync::Arc::default(),
+            session_news: std::sync::Arc::default(),
             queue_items: std::sync::Arc::default(),
             group_answers: std::sync::Arc::default(),
             project_places: std::sync::Arc::default(),
@@ -164,6 +169,7 @@ impl Engine {
             peer_waiting: None,
             raw_prompts: crate::raw_prompts::RawPrompts::start(),
             receipt_index: crate::receipt_index::ReceiptIndex::start(&home),
+            receipt_removals: Default::default(),
             message_clock: Default::default(),
             home,
             account_home,
