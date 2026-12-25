@@ -1,67 +1,25 @@
 //! Version-one backup envelope. One GCM message covers the entire stream.
 use std::{
-    collections::HashSet,
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    io::Read,
+    path::Path,
 };
 
 use aes::{
     Aes256,
-    cipher::{Block, BlockEncrypt, KeyInit, KeyIvInit, StreamCipher},
+    cipher::{Block, BlockEncrypt, KeyInit},
 };
-use ctr::Ctr32BE;
 use ghash::{GHash, universal_hash::UniversalHash};
 use kuvo_store::declarations::BACKUP_ARCHIVE_VERSION;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use super::{Error, RecoveryKey, Result};
 
 const BLOCK: usize = 256 * 1024;
-const MAX_HEADER: usize = 32 * 1024;
 const MAX_PAYLOAD: u64 = (1 << 36) - 32;
-
-#[derive(Debug)]
-pub(super) enum Contents {
-    Bytes(Vec<u8>),
-    File {
-        path: PathBuf,
-        size: Option<u64>,
-        digest: Option<String>,
-    },
-}
-
-#[derive(Debug)]
-pub(super) struct Entry {
-    pub name: String,
-    pub contents: Contents,
-}
-
-impl Entry {
-    pub fn json(name: &str, value: &impl Serialize) -> Result<Self> {
-        Ok(Self {
-            name: name.into(),
-            contents: Contents::Bytes(serde_json::to_vec(value)?),
-        })
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct Header {
-    name: String,
-    size: u64,
-}
 
 fn magic() -> String {
     format!("KUVO backup {BACKUP_ARCHIVE_VERSION}\n")
-}
-
-pub(super) fn valid_name(name: &str) -> bool {
-    name.encode_utf16().count() <= 4096
-        && !name.contains(['\\', '\0'])
-        && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
 pub(super) fn regular(path: &Path) -> Result<File> {
@@ -75,10 +33,9 @@ pub(super) fn regular(path: &Path) -> Result<File> {
 }
 
 // The RustCrypto one-shot AEAD would require buffering the whole archive.
-// Feed its constituent CTR and GHASH primitives incrementally. Only the last
-// ciphertext block is padded. The AAD and length block follow SP 800-38D.
+// Feed its GHASH incrementally. Only the last ciphertext block is padded.
+// The AAD and length block follow SP 800-38D.
 struct Gcm {
-    cipher: Ctr32BE<Aes256>,
     hash: GHash,
     mask: Block<Aes256>,
     tail: [u8; 16],
@@ -101,9 +58,7 @@ impl Gcm {
         counter[15] = 1;
         let mut mask = counter;
         aes.encrypt_block(&mut mask);
-        counter[15] = 2;
         Self {
-            cipher: Ctr32BE::new((&key.0).into(), &counter),
             hash,
             mask,
             tail: [0; 16],
@@ -144,113 +99,10 @@ impl Gcm {
         }
         tag.into()
     }
-
-    fn write(&mut self, output: &mut File, bytes: &mut [u8]) -> Result<()> {
-        self.cipher.apply_keystream(bytes);
-        self.ciphertext(bytes);
-        Ok(output.write_all(bytes)?)
-    }
 }
 
-pub(super) fn seal(
-    output: &mut File,
-    key: &RecoveryKey,
-    context: &[u8],
-    entries: impl IntoIterator<Item = Result<Entry>>,
-) -> Result<()> {
-    let mut header = magic().into_bytes();
-    header.extend_from_slice(&super::random::<12>()?);
-    let mut stream = Gcm::new(key, &header, context);
-    output.write_all(&header)?;
-    let mut block = vec![0; BLOCK];
-    for entry in entries {
-        let Entry { name, contents } = entry?;
-        if !valid_name(&name) {
-            return Err(Error::Message("Invalid backup entry name."));
-        }
-        let mut source = None;
-        let size = match &contents {
-            Contents::Bytes(bytes) => bytes.len() as u64,
-            Contents::File { path, size, .. } => {
-                let stamp = kuvo_store::files::file_stamp(path)?.ok_or(Error::Message(
-                    "Kuvo data changed during backup. Try again.",
-                ))?;
-                if size.is_some_and(|size| size != stamp.size) {
-                    return Err(Error::Detail(format!(
-                        "Backup payload size differs from its record: {name}."
-                    )));
-                }
-                let file = regular(path)?;
-                let len = file.metadata()?.len();
-                if stamp.size != len {
-                    return Err(Error::Message(
-                        "Kuvo data changed during backup. Try again.",
-                    ));
-                }
-                source = Some((file, stamp));
-                len
-            }
-        };
-        let mut item = serde_json::to_vec(&Header {
-            name: name.clone(),
-            size,
-        })?;
-        if size > MAX_PAYLOAD - stream.len
-            || 8 + item.len() as u64 > MAX_PAYLOAD - stream.len - size
-        {
-            return Err(Error::Message(
-                "The backup exceeds this archive format’s size limit.",
-            ));
-        }
-        stream.write(output, &mut (item.len() as u32).to_be_bytes())?;
-        stream.write(output, &mut item)?;
-        match (contents, source) {
-            (Contents::Bytes(mut bytes), _) => stream.write(output, &mut bytes)?,
-            (Contents::File { path, digest, .. }, Some((mut file, stamp))) => {
-                let mut hash = digest.as_ref().map(|_| Sha256::new());
-                let mut left = size;
-                while left != 0 {
-                    let len = left.min(BLOCK as u64) as usize;
-                    let piece = &mut block[..len];
-                    file.read_exact(piece)?;
-                    if let Some(hash) = &mut hash {
-                        hash.update(&*piece);
-                    }
-                    stream.write(output, piece)?;
-                    left -= len as u64;
-                }
-                if !fs::symlink_metadata(&path)?.is_file()
-                    || kuvo_store::files::file_stamp(&path)?.as_ref() != Some(&stamp)
-                {
-                    return Err(Error::Message(
-                        "Kuvo data changed during backup. Try again.",
-                    ));
-                }
-                if let Some((hash, expected)) = hash.zip(digest) {
-                    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-                    if URL_SAFE_NO_PAD.encode(hash.finalize()) != expected {
-                        return Err(Error::Detail(format!(
-                            "Attachment changed during export: {}.",
-                            name
-                        )));
-                    }
-                }
-            }
-            _ => unreachable!("a file entry has an open descriptor"),
-        }
-    }
-    stream.write(output, &mut [0; 4])?;
-    output.write_all(&stream.tag())?;
-    output.sync_all()?;
-    Ok(())
-}
-
-pub(super) fn authenticate(
-    file: &Path,
-    key: &RecoveryKey,
-    context: &[u8],
-    mut plain: Option<&mut File>,
-) -> Result<u64> {
+/// Whether a saved archive is whole and was made with this key, for this point.
+pub(super) fn authenticate(file: &Path, key: &RecoveryKey, context: &[u8]) -> Result<()> {
     let mut input = regular(file)?;
     let magic = magic();
     let mut header = vec![0; magic.len() + 12];
@@ -272,10 +124,6 @@ pub(super) fn authenticate(
         let piece = &mut block[..size];
         input.read_exact(piece)?;
         stream.ciphertext(piece);
-        if let Some(output) = &mut plain {
-            stream.cipher.apply_keystream(piece);
-            output.write_all(piece)?;
-        }
         left -= size as u64;
     }
     let mut tag = [0; 16];
@@ -285,73 +133,19 @@ pub(super) fn authenticate(
             "Backup verification failed. Check the recovery key and archive.",
         ));
     }
-    Ok(len)
+    Ok(())
 }
 
-pub(super) struct Opened {
-    pub name: String,
-    pub file: PathBuf,
-}
-
-fn with_entries<T>(
-    file: &Path,
-    key: &RecoveryKey,
-    context: &[u8],
-    scratch: &Path,
-    mut read: impl FnMut(String, &mut io::Take<&mut File>) -> Result<T>,
-) -> Result<Vec<T>> {
-    let mut plain = tempfile::tempfile_in(scratch)?;
-    let mut left = authenticate(file, key, context, Some(&mut plain))?;
-    plain.seek(SeekFrom::Start(0))?;
-    let mut seen = HashSet::new();
-    let mut entries = Vec::new();
-    loop {
-        if left < 4 {
-            return Err(Error::Message("Invalid backup header."));
-        }
-        let mut prefix = [0; 4];
-        plain.read_exact(&mut prefix)?;
-        left -= 4;
-        let length = u32::from_be_bytes(prefix) as usize;
-        if length == 0 && left == 0 {
-            return Ok(entries);
-        }
-        if length == 0 || length > MAX_HEADER || length as u64 > left {
-            return Err(Error::Message("Invalid backup header."));
-        }
-        let mut header = vec![0; length];
-        plain.read_exact(&mut header)?;
-        left -= length as u64;
-        let Header { name, size } = serde_json::from_slice(&header)?;
-        if !valid_name(&name) || !seen.insert(name.clone()) || left < 4 || size > left - 4 {
-            return Err(Error::Message("Invalid backup entry."));
-        }
-        let mut contents = (&mut plain).take(size);
-        entries.push(read(name, &mut contents)?);
-        if contents.limit() != 0 {
-            return Err(Error::Message("Backup data ended unexpectedly."));
-        }
-        left -= size;
-    }
-}
-
-pub(super) fn open(
-    file: &Path,
-    key: &RecoveryKey,
-    context: &[u8],
-    scratch: &Path,
-) -> Result<Vec<Opened>> {
-    let mut number = 0;
-    with_entries(file, key, context, scratch, |name, contents| {
-        let file = scratch.join(number.to_string());
-        number += 1;
-        let mut output = tempfile::NamedTempFile::new_in(scratch)?;
-        io::copy(contents, output.as_file_mut())?;
-        output
-            .persist_noclobber(&file)
-            .map_err(|error| error.error)?;
-        Ok(Opened { name, file })
-    })
+/// An archive around bytes already encrypted: what `authenticate` reads.
+#[cfg(test)]
+pub(super) fn sealed(key: &RecoveryKey, context: &[u8], ciphertext: &[u8]) -> Vec<u8> {
+    let mut archive = magic().into_bytes();
+    archive.extend([7; 12]);
+    let mut stream = Gcm::new(key, &archive, context);
+    stream.ciphertext(ciphertext);
+    archive.extend(ciphertext);
+    archive.extend(stream.tag());
+    archive
 }
 
 #[cfg(test)]
@@ -359,31 +153,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn golden_backup_envelope_authenticates_and_retains_the_saved_bytes() {
+    fn golden_backup_envelope_authenticates_and_a_changed_one_does_not() {
         let golden = tempfile::tempdir().unwrap();
         let archive = include_bytes!("../../../../../protocol/conformance/compat/fixtures/golden-home.tar.gz");
         tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice()))
             .unpack(golden.path())
             .unwrap();
-        let home = golden.path().join("machine");
         let owner = "K9OVBGEgLiQvK66DwHcRnVukrjAFg9frt5I7Im2FM0M";
-        let file = home.join("fixture-deposit").join(owner).join("point.kuvo");
-        let scratch = tempfile::tempdir().unwrap();
-        let entries = open(
-            &file,
-            &RecoveryKey([35; 32]),
-            format!("backup\0{owner}\0point").as_bytes(),
-            scratch.path(),
-        )
-        .expect("the current golden envelope authenticates");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].name, "box/opencode.json");
-        // The golden writer adds its MCP fixture after sealing the point.
-        let mut saved: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_reader(File::open(home.join(&entries[0].name)).unwrap()).unwrap();
-        saved.shift_remove("mcp");
-        let mut expected = serde_json::to_vec_pretty(&saved).unwrap();
-        expected.push(b'\n');
-        assert_eq!(fs::read(&entries[0].file).unwrap(), expected);
+        let file = golden.path().join("machine/fixture-deposit").join(owner).join("point.kuvo");
+        let context = format!("backup\0{owner}\0point");
+        let key = RecoveryKey([35; 32]);
+        authenticate(&file, &key, context.as_bytes()).expect("the golden envelope authenticates");
+        assert!(authenticate(&file, &RecoveryKey([36; 32]), context.as_bytes()).is_err());
+        assert!(authenticate(&file, &key, b"backup\0another\0point").is_err());
+        let mut bytes = fs::read(&file).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        let changed = golden.path().join("changed.kuvo");
+        fs::write(&changed, &bytes).unwrap();
+        assert!(authenticate(&changed, &key, context.as_bytes()).is_err());
+        fs::write(&changed, &bytes[..middle]).unwrap();
+        assert!(authenticate(&changed, &key, context.as_bytes()).is_err());
     }
 }
