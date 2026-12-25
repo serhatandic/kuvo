@@ -61,22 +61,26 @@ pub(crate) struct AttachmentInventory {
 impl kuvo_engine::AttachmentSource for AttachmentInventory {
     fn conversations(
         &self,
-    ) -> kuvo_engine::AttachmentRead<'_, BTreeSet<String>> {
+    ) -> kuvo_engine::AttachmentRead<'_, BTreeMap<String, Option<String>>> {
         Box::pin(async move {
-            let saved = self.store.retention_headers().await?;
-            let kept: BTreeSet<_> = saved.iter().map(|header| header.id().to_owned()).collect();
+            let mut stamps = self.store.retention_stamps().await?;
             let home = kuvo_store::home::Home::new(self.home.clone())?;
             let runtime = kuvo_agents::runtime::Runtime::for_home(&home);
-            if !runtime.retention_held_sessions().await?.is_subset(&kept) {
+            if !runtime.retention_held_sessions().await?.iter().all(|id| stamps.contains_key(id)) {
                 return Err(io::Error::other("A held coding-agent conversation couldn't be read."));
             }
-            let mut ids = kept;
             for header in self.opencode.retention_headers().await? {
                 let id = header.get("id").and_then(Value::as_str)
                     .ok_or_else(|| io::Error::other("Missing conversation ID"))?;
-                ids.insert(id.to_owned());
+                let older = header.get("stamp").and_then(Value::as_str);
+                // (Its rows here and there: both are read.)
+                let stamp = match stamps.get(id) {
+                    Some(here) => here.as_ref().zip(older).map(|(here, older)| format!("{here}{older}")),
+                    None => older.map(str::to_owned),
+                };
+                stamps.insert(id.to_owned(), stamp);
             }
-            Ok(ids)
+            Ok(stamps)
         })
     }
 

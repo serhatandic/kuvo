@@ -6,6 +6,7 @@ mod agent_sessions;
 mod api;
 mod asks;
 mod attachment_retention;
+mod attachment_uses;
 mod attachments;
 mod consent;
 mod context;

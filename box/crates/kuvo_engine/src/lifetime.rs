@@ -37,6 +37,8 @@ pub struct Engine {
     /// What each running turn is doing, as its line says.
     pub(crate) activities: crate::conversation::activity::Activities,
     pub(crate) attachment_source: Option<std::sync::Arc<dyn crate::AttachmentSource>>,
+    /// Conversations deleted whose files are still to go.
+    pub(crate) deleted_now: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     pub(crate) legacy_attachments: Option<PathBuf>,
     pub(crate) agent_models: Option<std::sync::Arc<dyn crate::AgentModelSource>>,
     /// The coding agents' conversations, once they're attached: shared, so a handle taken before
@@ -157,6 +159,7 @@ impl Engine {
             step_groups: Default::default(),
             activities: Default::default(),
             attachment_source: None,
+            deleted_now: Default::default(),
             legacy_attachments: None,
             agent_models: None,
             agent_sessions: Default::default(),

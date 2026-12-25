@@ -1,0 +1,143 @@
+use super::*;
+use serde_json::json;
+use std::time::Duration;
+
+/// The conversations here: each one's stamp and messages (none: it can't be read), and which were read.
+#[derive(Default)]
+struct Conversations {
+    here: Mutex<BTreeMap<String, (Option<String>, Option<Value>)>>,
+    read: Mutex<Vec<String>>,
+}
+
+impl Conversations {
+    fn set(&self, id: &str, stamp: Option<&str>, says: Option<&str>) {
+        let rows = says.map(|text| json!([{ "id": "msg_1", "type": "user", "text": text }]));
+        self.here.lock().unwrap().insert(id.into(), (stamp.map(str::to_owned), rows));
+    }
+
+    fn read(&self) -> Vec<String> { std::mem::take(&mut *self.read.lock().unwrap()) }
+}
+
+impl AttachmentSource for Conversations {
+    fn conversations(&self) -> AttachmentRead<'_, BTreeMap<String, Option<String>>> {
+        Box::pin(async { Ok(self.here.lock().unwrap().iter().map(|(id, (stamp, _))| (id.clone(), stamp.clone())).collect()) })
+    }
+    fn transcript<'a>(&'a self, session: &'a str, mut visit: AttachmentVisitor) -> AttachmentRead<'a, ()> {
+        Box::pin(async move {
+            self.read.lock().unwrap().push(session.to_owned());
+            let rows = self.here.lock().unwrap()[session].1.clone().ok_or_else(|| io::Error::other("unreadable"))?;
+            visit(rows.as_array().unwrap());
+            Ok(())
+        })
+    }
+    fn protected(&self, _: &str) -> bool { false }
+}
+
+struct Here { home: tempfile::TempDir, conversations: Arc<Conversations> }
+
+impl Here {
+    /// Conversations `ses_a` to `ses_d`, of which `ses_a` names a file of `ses_shared`, deleted before.
+    fn new() -> Self {
+        let here = Self { home: tempfile::tempdir().unwrap(), conversations: Arc::default() };
+        let shared = here.files("ses_shared");
+        here.conversations.set("ses_a", Some("1"), Some(&format!("Read {}", shared.display())));
+        for id in ["ses_b", "ses_c", "ses_d"] {
+            here.conversations.set(id, Some("1"), Some("Hello"));
+        }
+        here
+    }
+
+    fn files(&self, id: &str) -> PathBuf {
+        let file = self.home.path().join("attachments").join(id).join("copy/notes.txt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, id).unwrap();
+        file
+    }
+
+    /// The box as it starts.
+    fn engine(&self) -> Engine {
+        Engine::new(self.home.path().to_owned(), Default::default()).unwrap().with_attachment_source(self.conversations.clone(), None)
+    }
+
+    async fn delete(&self, engine: &Engine, id: &str) {
+        self.conversations.here.lock().unwrap().remove(id);
+        engine.deleted_attachments(id);
+        let folder = self.home.path().join("attachments").join(id);
+        for _ in 0..1000 {
+            if !folder.exists() { return; }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the files of {id} stayed");
+    }
+}
+
+#[tokio::test]
+async fn a_deletion_reads_only_what_changed_and_a_file_another_conversation_names_stays_until_it_doesnt() {
+    let here = Here::new();
+    let (shared, orphan) = (here.files("ses_shared"), here.files("ses_orphan"));
+    here.files("ses_b");
+    here.files("ses_c");
+    let engine = here.engine();
+    engine.reconcile_attachments().await.unwrap();
+    assert!(!orphan.exists() && shared.exists());
+    assert_eq!(here.conversations.read(), ["ses_a", "ses_b", "ses_c", "ses_d"]);
+
+    here.delete(&engine, "ses_b").await;
+    assert_eq!(here.conversations.read(), [""; 0], "nothing changed since");
+    // After a restart too, and one that's being written is always read.
+    let engine = here.engine();
+    here.conversations.set("ses_d", None, Some("Hello"));
+    here.delete(&engine, "ses_c").await;
+    assert_eq!(here.conversations.read(), ["ses_d"]);
+    assert!(shared.exists());
+
+    here.conversations.set("ses_a", Some("2"), Some("It's rewound"));
+    engine.reconcile_attachments().await.unwrap();
+    assert_eq!(here.conversations.read(), ["ses_a", "ses_d"]);
+    assert!(!shared.exists());
+}
+
+#[tokio::test]
+async fn nothing_goes_while_a_conversation_cant_be_read_and_a_restart_goes_on_from_there() {
+    let here = Here::new();
+    let (shared, orphan) = (here.files("ses_shared"), here.files("ses_orphan"));
+    here.conversations.set("ses_c", Some("1"), None);
+    assert!(here.engine().reconcile_attachments().await.is_err());
+    assert!(orphan.exists() && shared.exists());
+    assert_eq!(here.conversations.read(), ["ses_a", "ses_b", "ses_c"]);
+
+    here.conversations.set("ses_c", Some("1"), Some(&format!("And {}", orphan.display())));
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(here.conversations.read(), ["ses_c", "ses_d"]);
+    assert!(orphan.exists() && shared.exists());
+}
+
+#[tokio::test]
+async fn whats_kept_of_the_conversations_is_made_again_when_its_damaged() {
+    let here = Here::new();
+    let shared = here.files("ses_shared");
+    here.engine().reconcile_attachments().await.unwrap();
+    here.conversations.read();
+    let kept = here.home.path().join("agents/attachment-uses.sqlite");
+    std::fs::write(&kept, "not a database, and longer than a header of one hundred bytes, so that it's read as a damaged one ".repeat(20)).unwrap();
+    let orphan = here.files("ses_orphan");
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(here.conversations.read().len(), 4);
+    assert!(!orphan.exists() && shared.exists());
+}
+
+#[test]
+fn a_file_is_found_however_its_path_is_written() {
+    let mut names = BTreeSet::new();
+    for text in [
+        "/home/me/.kuvo-code/attachments/ses_Plain/x.png",
+        "file:///home/me/%2Ekuvo-code/%61ttachments/ses_encoded/x.png",
+        r"C:\\Users\\me\\.kuvo-code\\attachments\\ses_windows\\x.png",
+        "attachments/ses_one/a and attachments/ses_two/b",
+        "attachments/ses_unfinished",
+        "attachments/notes/x.png",
+    ] {
+        named(text, &mut names);
+    }
+    assert_eq!(names.into_iter().collect::<Vec<_>>(), ["ses_encoded", "ses_one", "ses_plain", "ses_two", "ses_windows"]);
+}

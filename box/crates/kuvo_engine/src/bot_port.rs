@@ -586,7 +586,7 @@ impl BotEngine {
                     return false;
                 }
                 self.engine.forget_words(session);
-                self.engine.deleted_attachments(session).await;
+                self.engine.deleted_attachments(session);
                 source.confirm_deleted(session).await.unwrap_or(false)
             }
             Ok(None) => {

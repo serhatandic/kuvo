@@ -129,7 +129,7 @@ pub fn may_reference(bytes: &[u8]) -> bool {
 }
 
 /// Read one saved payload at a time. An unreadable store stops reclamation.
-/// The roster covers transcript databases separately, including older copies.
+/// The roster covers transcripts separately, databases and arrays.
 pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()> {
     fn entries(dir: &Path, mut each: impl FnMut(fs::DirEntry) -> io::Result<()>) -> io::Result<()> {
         let files = match fs::read_dir(dir) {
@@ -176,7 +176,7 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
     let mut directory = |dir: &Path| {
         entries(dir, |file| {
             let path = file.path();
-            if payload(&path) && file.file_type()?.is_file() {
+            if payload(&path) && file.file_name() != "messages.json" && file.file_type()?.is_file() {
                 inspect(&path)?;
             }
             Ok(())
