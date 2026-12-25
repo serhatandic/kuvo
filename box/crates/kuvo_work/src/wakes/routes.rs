@@ -221,6 +221,19 @@ impl Wakes {
         summary: Option<&str>,
         note: &str,
     ) -> Result<String, Said> {
+        let letters = random_letters(folder).map_err(|_| Said(format!("Couldn't keep it in {}.", folder.display())))?;
+        Self::add_wake_as(folder, due, every, summary, note, &letters)
+    }
+
+    /// The same, under the letters given.
+    pub(crate) fn add_wake_as(
+        folder: &Path,
+        due: i64,
+        every: Option<&str>,
+        summary: Option<&str>,
+        note: &str,
+        letters: &str,
+    ) -> Result<String, Said> {
         let kept_in = || Said(format!("Couldn't keep it in {}.", folder.display()));
         if let Some(every) = every
             && !clock::repeats(every)
@@ -248,7 +261,6 @@ impl Wakes {
             ));
         }
         let repeat = every.map(|every| clock::kept(&zone, due, every));
-        let letters = random_letters(folder).map_err(|_| kept_in())?;
         let name = match &repeat {
             Some(repeat) => format!("{due}-{letters}-{repeat}"),
             None => format!("{due}-{letters}"),
@@ -256,7 +268,7 @@ impl Wakes {
         let wakes = folder.join("wakes");
         if let Some(summary) = summary {
             let summaries = folder.join("summaries");
-            kuvo_store::files::write_atomic_through(&summaries.join(&letters), summary.as_bytes(), folder)
+            kuvo_store::files::write_atomic_through(&summaries.join(letters), summary.as_bytes(), folder)
                 .map_err(|_| kept_in())?;
         }
         // An error after publication may still leave a visible occurrence;

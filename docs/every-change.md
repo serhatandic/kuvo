@@ -10,6 +10,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Chief stays your main bot whatever you ask of it. What it’s for is Kuvo’s now, and a request can’t replace it: its **Job** page shows it, with what you added under it. A Chief that lost its role to a request has it back.
 - A bot takes what you ask as a task and keeps its job. It adds to its job only what should hold from now on, and asks you on a card before another job takes the place of its own.
 - **Unlink + wipe** of a computer without the app finishes on your main computer too when a file there can’t be deleted. It stayed “pending” for good. The rest is erased, and the next Kuvo installed there tries that file again.
+- Group chats from earlier versions are today’s group chats now, with their bots and messages. They rest until you write in them. A planned meeting is in a bot’s schedule from then on.
+- Rename or delete a group chat: right-click it, or press **⋯** beside its title. Deleting takes its messages and results. Its bots and sessions keep their own conversations.
 - An agent’s answer that’s very long (over 256 KB) no longer keeps a group chat from opening: the chat shows its beginning, and all of it comes with it as a file.
 - On Linux, Kuvo needs two to five times less of the processor while many conversations are at work, and gets through them faster.
 - A long group chat opens at its latest messages, and earlier ones load as you scroll back. Following one on another computer sends only what changed.

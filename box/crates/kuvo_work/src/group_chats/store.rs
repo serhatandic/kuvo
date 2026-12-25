@@ -3,7 +3,7 @@
 //! written, so going back to it finds its own chats as it left them.
 //! The actor serializes changes. The disk lock also fences an overlapping
 //! resident during restart, including the version check before replacement.
-use super::{GroupChatMail, MailKind, PeerJournal, earlier, service, Reply, GroupChat, GroupChatError, GroupChatId, GroupChatStore};
+use super::{ClientCommand, GroupChatMail, MailKind, PeerJournal, earlier, service, Reply, GroupChat, GroupChatError, GroupChatId, GroupChatStore};
 use kuvo_store::{files, locks::LineLock};
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -19,6 +19,8 @@ const PEER: &str = "peer-v2";
 /// Journals of mail about files. A Kuvo from before them can't read those, and opens no group chat
 /// over one it can't read, so they're where it doesn't look.
 const PEER_FILES: &str = "peer-v2-files";
+/// The same for mail that renames, deletes or forgets a group chat.
+const PEER_MANAGE: &str = "peer-v2-manage";
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -30,6 +32,11 @@ impl Store {
         Self {
             root: home.join("group_chats"),
         }
+    }
+
+    /// What the version before kept of a chat that was deleted since.
+    pub fn erase_earlier(&self, id: &GroupChatId) -> Reply<()> {
+        Ok(files::remove_file_synced(&self.earlier_path(id)?)?)
     }
 
     fn folder(&self, name: &str) -> Reply<PathBuf> {
@@ -61,12 +68,16 @@ impl Store {
 
     // Peer keys and remote delivery IDs never become path components.
     fn journal_path(&self, journal: &PeerJournal) -> Reply<PathBuf> {
-        let folder = if has_files(&journal.mail.body) { PEER_FILES } else { PEER };
+        let folder = match &journal.mail.body {
+            body if has_files(body) => PEER_FILES,
+            MailKind::Forget { .. } | MailKind::Client { command: ClientCommand::Rename(_) | ClientCommand::Delete(_), .. } => PEER_MANAGE,
+            _ => PEER,
+        };
         Ok(self.folder(folder)?.join(journal_name(journal)?))
     }
 
     fn current_journal(&self, journal: &PeerJournal) -> Reply<Option<PeerJournal>> {
-        for folder in [PEER, PEER_FILES] {
+        for folder in [PEER, PEER_FILES, PEER_MANAGE] {
             if let Some(saved) = read(&self.folder(folder)?.join(journal_name(journal)?), VERSION)? {
                 return Ok(Some(saved));
             }
@@ -228,19 +239,27 @@ impl GroupChatStore for Store {
 
     fn journals(&self) -> Reply<Vec<PeerJournal>> {
         let mut journals = vec![];
-        let mut seen = std::collections::HashSet::new();
-        for (folder, current) in [(PEER, true), (PEER_FILES, true), ("peer", false)] {
+        let mut seen = std::collections::HashMap::new();
+        for (folder, current) in [(PEER, true), (PEER_FILES, true), (PEER_MANAGE, true), ("peer", false)] {
             let folder = self.folder(folder)?;
             let mut names = files::list_checked(&folder)?;
             names.sort();
             for name in names {
                 if files::is_write_draft(&name)
                     || !name.to_string_lossy().ends_with(".json")
-                    || !seen.insert(name.clone())
                 {
                     continue;
                 }
                 let path = folder.join(&name);
+                if let Some(first) = seen.get(&name) {
+                    // Kuvo stopped as `empty_journal` was about to remove this one.
+                    let first: &PeerJournal = &journals[*first];
+                    if matches!(first.mail.body, MailKind::Ack { .. } | MailKind::Refused { .. }) && first.digest != service::digest(&first.mail)? {
+                        files::remove_file_synced(&path)?;
+                    }
+                    continue;
+                }
+                seen.insert(name.clone(), journals.len());
                 let journal = if current {
                     read(&path, VERSION)?
                 } else {
@@ -255,6 +274,20 @@ impl GroupChatStore for Store {
             }
         }
         Ok(journals)
+    }
+
+    fn empty_journal(&self, journal: &PeerJournal) -> Reply<()> {
+        check(journal.kuvo.into(), VERSION)?;
+        let path = self.journal_path(journal)?;
+        let _guard = lock(&path)?;
+        files::write_atomic(&path, &serde_json::to_vec(journal)?)?;
+        for folder in [PEER, PEER_FILES, PEER_MANAGE, "peer"] {
+            let kept = self.folder(folder)?.join(journal_name(journal)?);
+            if kept != path {
+                files::remove_file_synced(&kept)?;
+            }
+        }
+        Ok(())
     }
 
     fn save_journal(&self, journal: &PeerJournal) -> Reply<()> {

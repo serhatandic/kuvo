@@ -710,10 +710,8 @@ impl View {
         features.push(lists::accounts::FEATURE);
         features.push(lists::asked::FEATURE);
         features.push(crate::outbox::LETTER_PARTS);
-        // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
-        // answer groups elsewhere, in their own conversations: `groups.seats` says so to the
-        // releases that made seats, until they go.)
-        features.extend([BOT_DELETE_CHECK, "bots.held", "bots.effort", "bots.job-fields", crate::GROUPS_TAKEN, crate::GROUPS_OWN_TURNS, crate::GROUPS_DURABLE_TURNS]);
+        // (Edits held for a bot here are taken, its effort and its job's two fields too.)
+        features.extend([BOT_DELETE_CHECK, "bots.held", "bots.effort", "bots.job-fields"]);
         // (A paired device's change for a record kept here, sent on by another computer with its
         // grant, is decided here once for its operation.)
         features.extend(["data.queued-device-authority", "data.scoped-forward"]);

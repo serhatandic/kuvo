@@ -6,13 +6,14 @@ use crate::{
     asks::{Answer, Asks},
     line::{Said, Watch},
     paths,
+    session_actions::Actions,
     transport::Request,
 };
 use serde::de::DeserializeOwned;
 
 pub use kuvo_protocol::bot_words::MarkKind;
 pub use kuvo_protocol::group_chats::{
-    Admission, Candidates, ClientCommand, ClientReceipt, DeliveryStatus, EndKind, CREATED_FEATURE, FEATURE, FILES_FEATURE, NEWEST_FEATURE, MessageKind, GroupChatDetail, GroupChatList, GroupChatState, GroupChatSummary,
+    Admission, Candidates, ClientCommand, ClientReceipt, DeliveryStatus, EndKind, CREATED_FEATURE, FEATURE, FILES_FEATURE, NEWEST_FEATURE, MessageKind, GroupChatDetail, GroupChatId, GroupChatList, GroupChatState, GroupChatSummary, MANAGE_FEATURE,
 };
 pub use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsCandidatesStatus200CandidatesItemPerson as Person, GetKuvoGroupChatsCandidatesStatus200CandidatesItemPersonMember as Member,
@@ -20,7 +21,7 @@ pub use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsIdStatus200Waiting as Waiting, GetKuvoGroupChatsIdStatus200WaitingWhy as Why, GetKuvoGroupChatsStatus200ComputersItem as Computer,
     GetKuvoGroupChatsStatus200ComputersItemFreshness as Freshness, GetKuvoGroupChatsStatus200GroupChatsItemGroupChat as Reference,
     PostKuvoGroupChatsIdAnswerRequest as AnswerAsk, PostKuvoGroupChatsIdGoOnRequest as GoOn, PostKuvoGroupChatsIdLeadRequest as Lead, PostKuvoGroupChatsIdSendRequest as SendMessage, PostKuvoGroupChatsIdSendRequestFilesItem as SendFile, PostKuvoGroupChatsIdSendRequestPastedItem as Pasted, PostKuvoGroupChatsIdStopRequest as Stop,
-    PostKuvoGroupChatsIdViewedRequest as Viewed, PostKuvoGroupChatsRequest as Create,
+    PostKuvoGroupChatsIdViewedRequest as Viewed, PostKuvoGroupChatsRequest as Create, PostKuvoGroupChatsIdRenameRequest as Rename, PostKuvoGroupChatsIdDeleteRequest as Delete,
 };
 
 /// `route`, asking when each chat was made where the box can say (one that can't refuses to be asked).
@@ -127,8 +128,31 @@ impl BoxClient {
         Feed { _watch: watch, updates }
     }
 
+    /// What its menu offers beside its pin, as a session's does.
+    pub fn group_chat_actions(&self, group_chat: &Reference) -> Result<Actions> {
+        self.get(&format!("kuvo/group_chats/{}/actions?host={}", paths::segment(&group_chat.id), paths::query_value(&group_chat.host)))
+    }
+
+    /// Names it. Of one on another computer, that computer has yet to do it.
+    pub fn rename_group_chat(&self, group_chat: &Reference, name: &str) -> Result<()> {
+        self.managed(ClientCommand::Rename(Rename { operation: Self::new_id(), group_chat: group_chat.clone(), name: name.to_owned() }))
+    }
+
+    /// Deletes it. Of one on another computer, that computer has yet to do it.
+    pub fn delete_group_chat(&self, group_chat: &Reference) -> Result<()> {
+        self.managed(ClientCommand::Delete(Delete { operation: Self::new_id(), group_chat: group_chat.clone() }))
+    }
+
+    fn managed(&self, command: ClientCommand) -> Result<()> {
+        let receipt = self.group_chat_command(&command)?;
+        match receipt.status {
+            DeliveryStatus::Failed => Err(Error::BadAnswer(receipt.words.unwrap_or_else(|| "That didn’t go through.".into()))),
+            _ => Ok(()),
+        }
+    }
+
     pub fn group_chat_command(&self, command: &ClientCommand) -> Result<ClientReceipt> {
-        use ClientCommand::{Answer, Create, GoOn, Lead, Send, Stop, Viewed};
+        use ClientCommand::{Answer, Create, Delete, GoOn, Lead, Rename, Send, Stop, Viewed};
         use serde_json::json;
         let (request, operation) = match command {
             Create(c) => (Request::post("kuvo/group_chats", json!(c)), &c.operation),
@@ -138,6 +162,8 @@ impl BoxClient {
             Answer(c) => (Request::post(format!("kuvo/group_chats/{}/answer", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
             GoOn(c) => (Request::post(format!("kuvo/group_chats/{}/go-on", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
             Lead(c) => (Request::post(format!("kuvo/group_chats/{}/lead", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
+            Rename(c) => (Request::post(format!("kuvo/group_chats/{}/rename", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
+            Delete(c) => (Request::post(format!("kuvo/group_chats/{}/delete", paths::segment(&c.group_chat.id)), json!(c)), &c.operation),
         };
         let receipt: ClientReceipt = self.value(&request)?;
         if receipt.operation != *operation {
