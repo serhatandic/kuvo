@@ -363,15 +363,6 @@ impl AskCard {
         self.opens = Some(Rc::new(open));
     }
 
-    /// What the group chat `chat` asks itself: its split is answered by starting it.
-    pub fn of_chat(self, chat: String) -> Self {
-        let (client, session) = (self.client.clone(), self.session.clone());
-        self.answered_by(move |ask, answer| match kuvo_box::groups::split_of(ask) {
-            Some(message) => client.start_work(&chat, message),
-            None => client.answer_ask(&session, ask, answer),
-        })
-    }
-
     /// Its answers go through `answers`, by the ask's ID.
     pub fn answered_by(mut self, answers: impl Fn(&str, &Answer) -> kuvo_box::Result<()> + Send + Sync + 'static) -> Self {
         self.answers = Some(Arc::new(answers));

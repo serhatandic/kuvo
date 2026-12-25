@@ -1,10 +1,7 @@
-//! Real group chat, legacy group and sealed file stores in private homes. A child
+//! Real group chat and sealed file stores in private homes. A child
 //! exits during a real atomic write to leave a draft exactly as a crash does.
 use kuvo_store::files;
-use kuvo_work::{
-    groups,
-    group_chats::{store::Store, *},
-};
+use kuvo_work::group_chats::{store::Store, *};
 use std::{fs, io::Write, path::Path, process::Command};
 
 const EARLIER: &str = include_str!("group_chats/waiting.json");
@@ -118,6 +115,56 @@ fn interrupted_publication() {
     .unwrap();
 }
 
+/// An older Kuvo opens no group chat at all over a record it can't read.
+#[test]
+fn what_deleting_and_renaming_keep_is_nothing_an_older_kuvo_fails_on() {
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Store::new(scratch.path());
+    let mut chat = waiting();
+    chat.deleted = true;
+    chat.partings = vec![Delivery { id: "forget_ses_neon".into(), effect: Effect::Forget(MemberId::Session("ses_neon".into())),
+        status: DeliveryStatus::Pending, reason: None }];
+    store.save(&chat, None).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(scratch.path().join(RECORD)).unwrap()).unwrap();
+    assert!(!saved["outbox"].to_string().contains("forget"), "{saved}");
+    assert_eq!(store.load(&chat.group_chat.id).unwrap(), chat);
+
+    let at = serde_json::json!({"host":"keyA","id":"group_chat_wait"});
+    for (delivery, body) in [
+        ("forgets", serde_json::json!({"kind":"forget","groupChat":at})),
+        ("renames", serde_json::json!({"kind":"client","command":{"action":"rename","body":{"operation":"one","groupChat":at,"name":"Search"}}})),
+        ("deletes", serde_json::json!({"kind":"client","command":{"action":"delete","body":{"operation":"two","groupChat":at}}})),
+    ] {
+        let mut about = journal();
+        about.mail = serde_json::from_value(serde_json::json!({"kuvo":1,"delivery":delivery,"body":body})).unwrap();
+        store.save_journal(&about).unwrap();
+        assert!(files::list_checked(&scratch.path().join("group_chats/peer-v2")).unwrap().is_empty(), "{delivery}");
+        about.acknowledged = true;
+        store.save_journal(&about).unwrap();
+        assert!(Store::new(scratch.path()).journals().unwrap().contains(&about), "{delivery}");
+    }
+}
+
+/// Kuvo stops after it emptied a journal, before the copy an earlier version left of it is gone.
+#[test]
+fn an_emptied_journal_takes_its_old_copy_along_at_the_next_start() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path();
+    let store = Store::new(home);
+    store.save_journal(&journal()).unwrap();
+    let kept = peer_file(home);
+    let old = home.join("group_chats/peer-v2-files").join(kept.file_name().unwrap());
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::copy(&kept, &old).unwrap();
+    assert_eq!(store.journals().unwrap(), [journal()]);
+    assert!(old.exists(), "nothing goes of one that isn't emptied");
+    let mut emptied = journal();
+    emptied.mail.body = MailKind::Ack { delivery: emptied.mail.delivery.clone() };
+    fs::write(&kept, serde_json::to_vec(&emptied).unwrap()).unwrap();
+    assert_eq!(store.journals().unwrap(), [emptied]);
+    assert!(!old.exists());
+}
+
 #[test]
 fn mail_about_files_is_kept_where_an_older_kuvo_doesnt_look() {
     let scratch = tempfile::tempdir().unwrap();
@@ -154,12 +201,6 @@ fn rollback_keeps_group_bytes_and_refuses_to_replace_a_future_group_chat_or_jour
     store.save(&group_chat, None).unwrap();
     let entry = journal();
     store.save_journal(&entry).unwrap();
-    let legacy = groups::store::Store::new(home);
-    assert_eq!(legacy.ids(), ["grp_first"]);
-    assert_eq!(
-        legacy.read("grp_first").unwrap().unwrap().record.group.name,
-        "Earlier"
-    );
     assert_eq!(store.list().unwrap(), [group_chat.group_chat.id.clone()]);
     let journal_path = peer_file(home);
     let future = br#"{"kuvo":77,"unrecognized":true}"#;

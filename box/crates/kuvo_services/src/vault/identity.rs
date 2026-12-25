@@ -124,10 +124,6 @@ impl Reader {
         let _ = self.engine.set(engine);
     }
 
-    pub async fn turn_group(&self, session: &str) -> Option<kuvo_engine::group_turn::TurnGroup> {
-        self.engine.get()?.turn_group(session).await
-    }
-
     pub async fn native_running(&self, id: &str) -> bool {
         let Some(engine) = self.engine.get() else {
             return false;
@@ -538,7 +534,6 @@ impl super::Resident {
                 told: &text,
                 line: &line,
                 card: Some(&card),
-                group: ask.group.as_deref(),
             }).await.is_ok() {
                 let _ = book.remove(&ask.id, None);
             }

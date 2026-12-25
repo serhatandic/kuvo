@@ -58,7 +58,7 @@ impl Heading {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Face {
     Bot(String),
-    GroupChat { id: String, places: Vec<crate::groups::avatars::Place> },
+    GroupChat { id: String, places: Vec<crate::group_chats::avatars::Place> },
     /// The mark of the agent the session runs on, once it's known.
     Session(String),
     Icon(IconName),

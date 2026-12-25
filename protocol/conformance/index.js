@@ -126,8 +126,6 @@ const areas = new Map([
   ["bot-durability", "./bot-durability.test.mjs"],
   ["bots-held", "./bots-held.test.mjs"],
   ["bots-quiet", "./bots-quiet.test.mjs"],
-  ["groups", "./groups.test.mjs"],
-  ["groups-live", "./groups-live.test.mjs"],
   ["group-chat-files", "./group-chat-files.test.mjs"],
   ["group-chats-traffic", "./group-chats-traffic.test.mjs"],
 ]);

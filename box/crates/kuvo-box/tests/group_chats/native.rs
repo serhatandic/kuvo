@@ -124,6 +124,9 @@ impl AgentSessionSource for Agent {
     fn message_changes(&self) -> Option<watch::Receiver<u64>> {
         Some(self.store.message_changes())
     }
+    fn delete<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move { self.store.delete(id).await.map(|_| true) })
+    }
     fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
         Box::pin(async move { Ok(self.store.read(id).await?.map(|s| s.into_fields())) })
     }
@@ -380,7 +383,7 @@ impl Machine {
                     None,
                     time,
                     None,
-                    &[FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE, FROM_FEATURE],
+                    &[FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE, FROM_FEATURE, MANAGE_FEATURE],
                     false,
                     false,
                 )
@@ -1432,6 +1435,189 @@ async fn a_stop_reaches_a_computer_whose_member_is_gone_and_so_does_the_next_que
         a.send(&r, "And the archive?", json!([{"session":NEON}])).await;
         assert!(b.take(NEON).await["text"].as_str().unwrap().contains("And the archive?"));
         a.wait_saved(&r, |chat| chat.outbox.iter().all(|d| !matches!(d.effect, Effect::Cancel(_)) || d.status == DeliveryStatus::Accepted)).await;
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+/// From a computer that only lists it: its new name, then its deletion while a member there is at work for it.
+#[tokio::test]
+async fn a_chat_of_another_computer_is_renamed_and_deleted_and_its_member_there_goes_on_alone() {
+    timeout(LIMIT, async {
+        let (mut a, mut b, relay) = machines().await;
+        let r = a.open("Is the archive live?", json!([{"session":NEON}])).await;
+        a.plan(json!([{"id":"a","role":"Witness"}])).await;
+        a.ask(json!({"session":NEON}), need("a")).await;
+        b.take(NEON).await;
+        assert!(b.agent.store.instructions(NEON, b.home.path()).await.unwrap().contains(r.id.as_str()));
+        let menu = async |m: &Machine| request(m.group_chats.clone(), m.here(), &format!("kuvo/group_chats/{}/actions?host={}", r.id, r.host), None, 200).await;
+        let post = async |m: &Machine, what: &str, mut body: Value, status: u16| {
+            body["groupChat"] = json!(r);
+            body["operation"] = json!(what);
+            request(m.group_chats.clone(), m.here(), &format!("kuvo/group_chats/{}/{what}", r.id), Some(body), status).await
+        };
+        let mut list = b.group_chats.list().await.unwrap();
+        let listed = async |list: &mut watch::Receiver<Arc<GroupChatList>>, done: &dyn Fn(Option<&str>) -> bool| {
+            let named = |list: &Arc<GroupChatList>| done(list.group_chats.iter().find(|row| row.group_chat.id == r.id.as_str()).map(|row| row.name.as_str()));
+            if timeout(Duration::from_secs(15), list.wait_for(named)).await.is_err() {
+                panic!("{:?}, there {:?}", list.borrow(), a.saved(&r));
+            }
+        };
+
+        listed(&mut list, &|name| name.is_some()).await;
+        post(&b, "rename", json!({"name":"  Archive\ncheck "}), 200).await;
+        listed(&mut list, &|name| name == Some("Archive check")).await;
+
+        let offered = menu(&b).await;
+        assert!(offered["held"].is_null(), "{offered}");
+        let asked = offered["actions"][1]["confirm"].clone();
+        assert_eq!(asked["title"], "Delete “Archive check”?");
+        assert!(asked["message"].as_str().unwrap().contains("Whoever is at work stops what it’s doing here."), "{asked}");
+        let words = menu(&a).await["actions"][1]["confirm"]["message"].as_str().unwrap().to_owned();
+        assert_eq!(words, "Its messages and results are deleted. Neon stops what it’s doing here. Work already handed out goes on.\n\nIvy and Neon keep their own conversations and files. This can’t be undone.");
+
+        let here = kuvo_store::pins::Now { chief: None, there: &|_| true };
+        kuvo_store::pins::change(a.home.path(), |pins| pins.pin(r.id.as_str(), None, &here).unwrap()).unwrap();
+        post(&b, "delete", json!({}), 200).await;
+        listed(&mut list, &|name| name.is_none()).await;
+        assert!(a.saved(&r).deleted && a.saved(&r).messages.is_empty());
+        while !kuvo_store::pins::read(a.home.path()).unwrap().order(&here).is_empty() || b.agent.store.instructions(NEON, b.home.path()).await.unwrap().contains(r.id.as_str()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!a.agent.store.instructions(LEAD, a.home.path()).await.unwrap().contains(r.id.as_str()));
+        // Its members keep their conversations. Nothing else has what was said, or its name, on either.
+        for m in [&a, &b] {
+            while !holding(&m.home.path().join("group_chats"), &["archive live", "Archive check"]).is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+/// Nobody of it is on the computer you wrote from: that one still keeps nothing of it, and whoever has it
+/// open there is told.
+#[tokio::test]
+async fn a_deleted_chat_leaves_nothing_where_you_only_wrote_from() {
+    timeout(LIMIT, async {
+        let (a, b, relay) = machines().await;
+        let r = a.open("Is the archive live?", json!([])).await;
+        let mut detail = loop {
+            match b.group_chats.detail(r.clone(), 0.into()).await {
+                Ok(detail) => break detail,
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        };
+        let post = async |m: &Machine, what: &str, body: Value| {
+            request(m.group_chats.clone(), m.here(), &format!("kuvo/group_chats/{}/{what}", r.id), Some(body), 200).await
+        };
+        let menu = request(b.group_chats.clone(), b.here(), &format!("kuvo/group_chats/{}/actions?host={}", r.id, r.host), None, 200).await;
+        let asked = menu["actions"][1]["confirm"]["message"].as_str().unwrap();
+        assert!(asked.ends_with("Ivy keeps its own conversation and files. This can’t be undone."), "{asked}");
+        post(&b, "send", json!({"operation":"asked","groupChat":r,"text":"Ask the platypus."})).await;
+        let kept = |m: &Machine| holding(&m.home.path().join("group_chats"), &["platypus"]);
+        assert!(!kept(&a).is_empty() && !kept(&b).is_empty());
+        post(&a, "delete", json!({"operation":"gone","groupChat":r})).await;
+        while !kept(&a).is_empty() || !kept(&b).is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        while detail.changed().await.is_ok() {}
+        assert!(matches!(b.group_chats.detail(r.clone(), 0.into()).await, Err(GroupChatError::Missing)));
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+/// The files in `folder` with any of `words` in them.
+fn holding(folder: &Path, words: &[&str]) -> Vec<std::path::PathBuf> {
+    let mut found = vec![];
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(holding(&path, words));
+        } else if std::fs::read(&path).is_ok_and(|bytes| words.iter().any(|word| String::from_utf8_lossy(&bytes).contains(word))) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// One of 0.7.2, with a conversation made there for its bot. The second time Kuvo stopped before its old folder went.
+#[test]
+fn a_deleted_chat_of_0_7_2_leaves_nothing_behind() {
+    const SEAT: &str = "ses_seat";
+    let home = tempfile::tempdir().unwrap();
+    let old = home.path().join("groups/grp_old1");
+    let recap = home.path().join("bots/bot_ivy/groups/grp_old1.md");
+    let write = || {
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(recap.parent().unwrap()).unwrap();
+        std::fs::write(&recap, "The platypus swims").unwrap();
+        std::fs::write(old.join("group.json"), json!({"kuvo":1,"status":"active","group":{"id":"grp_old1","name":"Platypus","members":["bot_ivy"],
+            "seats":{"bot_ivy":SEAT},"heard":{},"created":"2026-12-14T08:59:00Z"}}).to_string()).unwrap();
+        std::fs::write(old.join("messages.json"), json!([{"id":"gm_1","text":"Where is the platypus?","time":"2026-12-14T09:00:00Z","kind":"message"}]).to_string()).unwrap();
+    };
+    write();
+    // (The saved list of sessions is a copy that's made again as Kuvo stops.)
+    let left = |home: &Path| {
+        let lists = home.join("run/lists");
+        holding(home, &["platypus", "Platypus"]).into_iter().filter(|path| !path.starts_with(&lists)).collect::<Vec<_>>()
+    };
+    let home = run_cold(async {
+        SessionStore::new(home.path().join("agents/sessions")).begin(NewSession {
+            id: SEAT.into(), title: Some("Platypus".into()), directory: home.path().display().to_string(), agent: None,
+            model: json!({"providerID":"claude-code","id":"first"}), permissions: None,
+            metadata: json!({"kuvo":{"seat":{"group":"grp_old1","bot":"bot_ivy"}}}).as_object().unwrap().clone(),
+        }).await.unwrap();
+        let a = Machine::boot(home, true, false).await.0;
+        let r = GroupChatRef { host: a.here(), id: GroupChatId::of_earlier("grp_old1").unwrap() };
+        assert_eq!(a.saved(&r).messages[0].text, "Where is the platypus?");
+        assert!(old.exists() && a.agent.store.read(SEAT).await.unwrap().is_some());
+        request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/delete", r.id), Some(json!({"operation":"gone","groupChat":r})), 200).await;
+        assert!(a.saved(&r).deleted && !old.exists());
+        assert!(a.agent.store.read(SEAT).await.unwrap().is_none());
+        assert_eq!(left(a.home.path()), Vec::<std::path::PathBuf>::new());
+        a.home
+    });
+    write();
+    run_cold(async {
+        let a = Machine::boot(home, true, false).await.0;
+        assert!(!old.exists());
+        assert_eq!(left(a.home.path()), Vec::<std::path::PathBuf>::new());
+    });
+}
+
+/// Its computer is away: the menu says so, and nothing is kept to be done later.
+#[tokio::test]
+async fn a_chat_whose_computer_is_away_is_not_renamed_or_deleted() {
+    timeout(LONG, async {
+        let link = watch::channel(true).0;
+        let (a, b, relay) = machines_on(link.subscribe()).await;
+        let r = a.open("Is it ready?", json!([{"session":BUILD}])).await;
+        let mut list = b.group_chats.list().await.unwrap();
+        while !list.borrow_and_update().group_chats.iter().any(|row| row.group_chat.id == r.id.as_str()) {
+            pass(5).await;
+            let _ = timeout(Duration::from_millis(100), list.changed()).await;
+        }
+        link.send_replace(false);
+        let mut reader = b.peers.reader();
+        while !reader.view().away(&public(STUDIO)) {
+            reader.changed().await.unwrap();
+        }
+        let path = format!("kuvo/group_chats/{}", r.id);
+        let held = request(b.group_chats.clone(), b.here(), &format!("{path}/actions?host={}", r.host), None, 200).await["held"].clone();
+        assert!(held.as_str().is_some_and(|held| held.contains("Rename or delete it once")), "{held}");
+        for (what, body) in [("rename", json!({"operation":"name","groupChat":r,"name":"Later"})), ("delete", json!({"operation":"gone","groupChat":r}))] {
+            let said = request(b.group_chats.clone(), b.here(), &format!("{path}/{what}"), Some(body), 503).await;
+            assert!(said["message"].is_string(), "{said}");
+        }
+        link.send_replace(true);
+        pass(60).await;
+        assert!(!a.saved(&r).deleted && a.saved(&r).name == "Review");
         relay.abort();
     })
     .await

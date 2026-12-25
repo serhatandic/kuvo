@@ -100,6 +100,8 @@ pub const FILES_FEATURE: &str = "group_chats.files";
 /// another computer's. An app or a computer without it refuses a list that says it.
 pub const CREATED_FEATURE: &str = "group_chats.created";
 
+/// Renames and deletes a group chat, and takes a deleted one out of its members' conversations.
+pub const MANAGE_FEATURE: &str = "group_chats.manage";
 /// Opens a group chat at its last page (`newest=1`) and gives the page before a message (`before`).
 pub const NEWEST_FEATURE: &str = "group_chats.newest";
 
@@ -127,6 +129,14 @@ impl TryFrom<String> for GroupChatId {
 impl GroupChatId {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// COMPAT(2027-03-11): What a group chat of 0.7.2 (`grp_…`) is called today. Pins, items and links still name
+    /// the old one. Goes with `old_groups`.
+    pub fn of_earlier(id: &str) -> Option<Self> {
+        let rest = id.strip_prefix("grp_")?;
+        let known = !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        known.then(|| format!("group_chat_grp{rest}").parse().ok()).flatten()
     }
 }
 
@@ -319,4 +329,6 @@ pub enum ClientCommand {
     Answer(crate::routes::post_kuvo_group_chats_id_answer::Request),
     GoOn(crate::routes::post_kuvo_group_chats_id_go_on::Request),
     Lead(crate::routes::post_kuvo_group_chats_id_lead::Request),
+    Rename(crate::routes::post_kuvo_group_chats_id_rename::Request),
+    Delete(crate::routes::post_kuvo_group_chats_id_delete::Request),
 }

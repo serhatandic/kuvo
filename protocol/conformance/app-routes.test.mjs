@@ -63,7 +63,7 @@ async function checkRoutes(t, mac) {
   // Check coverage in both directions. A missed feed or command would otherwise
   // disappear from the list of callers checked against the resident below.
   const schema = readJSON(new URL("../vectors/routes/shapes/answers.json", import.meta.url));
-  const groupChats = schema.routes.filter(r => r.feature === "group_chats").map(r => pattern(r.route));
+  const groupChats = schema.routes.filter(r => ["group_chats", "group_chats.manage"].includes(r.feature)).map(r => pattern(r.route));
   const groupChatCalls = applicable.filter(r => /^kuvo\/group_chats(?:\/|$)/.test(r.path)).map(r => `${r.method} ${pattern(r.path)}`);
   assert.deepEqual(groupChatCalls.sort(), groupChats.sort(), "The desktop must cover the Group Chats route contract");
   const missing = applicable.filter(({ method, path }) => !registered.has(`${method} ${pattern(path)}`));
