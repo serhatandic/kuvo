@@ -11,6 +11,7 @@ mod sign_ins;
 mod this_computer;
 mod feedback;
 mod help;
+mod leftovers;
 mod library_artifacts;
 mod marketplace;
 mod models_told;
@@ -408,6 +409,7 @@ pub async fn run(
         || kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions")),
         |(runtime, _)| runtime.sessions().clone(),
     );
+    let saved_sessions = sessions.clone();
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
         home,
@@ -1280,9 +1282,8 @@ pub async fn run(
     let insights_watch = insights.follow(usage_watch.clone());
     let engine_usage_watch = insights.follow_engine(usage_watch.clone());
     let native_usage_watch = insights.follow_native(usage_watch, limits.clone());
-    // (Old usage is let go only while no coding-agent turn runs here, #5499.)
-    let keep_engine = engine.clone();
-    let insights_kept = insights.keep_bounded(Arc::new(move || !keep_engine.running_sessions().is_empty()));
+    let insights_kept = insights.keep_bounded();
+    let leftovers = leftovers::follow(kuvo_store::home::Home::new(home.to_owned())?, saved_sessions);
     kuvo_services::usage::insights::register(&mut routes, insights.clone());
     let refresh_limits = limits.clone();
     let refresh_agents = agent_shutdown.clone();
@@ -1826,6 +1827,7 @@ pub async fn run(
     approvals_kept.abort();
     insights_watch.abort();
     insights_kept.abort();
+    leftovers.abort();
     native_usage_watch.abort();
     if let Some(watch) = usage_sign_ins {
         watch.abort();

@@ -35,6 +35,7 @@ fn states() -> Vec<(&'static str, Option<Value>)> {
         ("thinking", Some(timed(line("thinking", "Thinking", "", false, "think", 0), "{}", 14))),
         ("running", Some(line("t5", "Running", "the settings tests", true, "work", 4))),
         ("long", Some(timed(line("t5", "Running", "the settings tests", true, "work", 4), "{}", 84))),
+        ("hour", Some(timed(line("t5", "Running", "the settings tests", true, "work", 4), "{}", 3_912))),
         ("quick", Some(line("t5", "Read", "4 files", false, "work", 5))),
         ("done", Some(line("t5", "Ran", "the settings tests", false, "work", 5))),
         ("after", Some(timed(line("t5", "Ran", "the settings tests", false, "think", 5), "thinking {}", 24))),
@@ -114,7 +115,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
     let wanted = |slug: &str| only.is_empty() || only.iter().any(|one| one == slug || one == "line");
     for (who, session, bot) in WHO {
         let mut cases: Vec<(String, f32, Option<Value>)> = states().into_iter().map(|(state, line)| (format!("line-{who}-{state}"), 1080., line)).collect();
-        cases.extend(states().into_iter().filter(|(state, _)| matches!(*state, "after" | "subagent" | "you" | "quiet")).map(|(state, line)| (format!("line-{who}-{state}-narrow"), 420., line)));
+        cases.extend(states().into_iter().filter(|(state, _)| matches!(*state, "hour" | "after" | "subagent" | "you" | "quiet")).map(|(state, line)| (format!("line-{who}-{state}-narrow"), 420., line)));
         cases.push((format!("line-nod-{who}"), 1080., None));
         cases.push((format!("line-{who}-reduced"), 1080., None));
         for (slug, width, line) in cases.into_iter().filter(|(slug, ..)| wanted(slug)) {

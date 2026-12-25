@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The temporary files your coding agents leave in Kuvo's folder go once nothing in them has changed for two weeks. What a running agent uses, a session works in, or holds a Git repository stays.
+- Insights moves to its smaller file also on a computer that's never quiet, such as one at work all day or in touch with another. It can hand back hundreds of megabytes, and no usage is lost.
 - While you set Kuvo up, installs and sign-ins go on when you look at another step, continue or restart the app. An agent being installed says so everywhere, also in Settings, and only its **Cancel** stops it.
 - Allowing Kuvo Helper on a Mac is simpler: **Open System Settings** puts Kuvo Helper in the list, you switch it on there, and Kuvo says **Allowed** by itself. There’s no icon to drag any more. It’s in the list too where someone else on the same Mac uses Kuvo.
 - On a Mac, choosing **Quit & Reopen** after you allow Kuvo Helper something no longer stops what your agents are doing.
@@ -2259,6 +2261,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - **New Skill** and **Ask an Agent to Find It** in Marketplace open the new session on **No project**, and your other new sessions keep starting in the project you last picked.
 - The Work Queue’s menus show each bot’s face beside its name, as your bots’ list has it, and the names line up with the labels over them.
 - An open app keeps showing your group chats and lists when one of your computers updates before it does, and computers on different versions keep reading each other’s. When something can only be read by a newer Kuvo, the app says so and offers **Restart to Update** once that’s ready.
+- Settings › Accounts is easier to read. Each agent’s logo stands once, at its name, and OpenCode’s accounts have their provider’s. A row says which computers an account is on, never where it isn’t, and accounts are in order of their names. It no longer says “OAuth” or “Default account”, calls two keys two accounts, or says “Signed out” when a subscription ended.
+- The line under a working agent counts every second, also after the first minute, so a long step no longer looks stuck. With several steps at once it names the one that has run longest.
 
 ## 0.7.2
 

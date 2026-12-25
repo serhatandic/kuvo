@@ -3,8 +3,10 @@
 //!
 //! - its words stay at least [`HOLD`];
 //! - a step under way is said once it has lasted [`LATE`]; a quicker one only as done;
-//! - of several waiting their turn, one still running is said, else the last, and several of a kind
-//!   as one ("Read 4 files");
+//! - of several under way, the one that has run longest is said, with its own time, and what begins
+//!   and ends beside it only nods: a line on the newest would hide what the turn waits for;
+//! - of several done waiting their turn, the last is said, and several of a kind as one ("Read 4
+//!   files");
 //! - a step that ends while the line says it turns to what was done, and stays so until the next;
 //! - one the agent went on without, as it does something else now, is left with no word of its end
 //!   until that comes;
@@ -147,12 +149,18 @@ impl Pace {
             })
             .collect();
         let open = |at: &usize| evidence.steps[*at].ended.is_none();
-        let back = || (0..evidence.steps.len()).rev().filter(|_| !running && waits.is_empty()).find(|at| evidence.steps[*at].seen && evidence.steps[*at].holds());
-        let next = waits.iter().copied().rev().find(open).or_else(back);
-        if self.at.is_none_or(|at| now >= at + HOLD) && (next.is_some() || !waits.is_empty() || over) {
+        let bad = |at: &usize| evidence.steps[*at].ended.filter(|end| end.note().is_some());
+        let failed = waits.iter().rev().find_map(bad);
+        let longest = Self::longest(evidence, now);
+        let stays = running && longest.is_some_and(|at| self.says(&evidence.steps[at]));
+        let next = longest.or_else(|| waits.iter().copied().rev().find(open));
+        if stays && failed.is_none() {
+            // (Its words stay: what else ran beside it is only counted.)
+            if self.at.is_none_or(|at| now >= at + HOLD) {
+                waits.into_iter().for_each(|at| evidence.steps[at].seen = true);
+            }
+        } else if self.at.is_none_or(|at| now >= at + HOLD) && (next.is_some() || !waits.is_empty() || over) {
             self.at = Some(now);
-            let bad = |at: &usize| evidence.steps[*at].ended.filter(|end| end.note().is_some());
-            let failed = waits.iter().rev().find_map(bad);
             let mut said = waits.clone();
             if let Some(end) = failed {
                 let alike: Vec<usize> = waits.iter().copied().filter(|at| bad(at) == Some(end)).collect();
@@ -196,6 +204,25 @@ impl Pace {
             let failed = self.at == Some(now) && self.shown.as_ref().is_some_and(|shown| shown.ended.is_some_and(|end| end.note().is_some()));
             self.nods += u32::from(std::mem::take(&mut self.nod) && !failed);
         }
+    }
+
+    fn says(&self, step: &Step) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.of == step.of)
+    }
+
+    /// Which step under way the line is to name: the tool that has run longest, unless the agent
+    /// itself went on to something since (it writes, or tries again).
+    fn longest(evidence: &Evidence, now: Instant) -> Option<usize> {
+        let steps = &evidence.steps;
+        let under_way = |tool: bool| {
+            (0..steps.len()).filter(move |at| {
+                let step = &steps[*at];
+                matches!(step.of, Of::Tool(_)) == tool && step.holds() && (step.seen || now >= step.began + LATE)
+            })
+        };
+        let tool = under_way(true).min_by_key(|at| steps[*at].began);
+        let own = under_way(false).max_by_key(|at| steps[*at].began);
+        own.filter(|own| tool.is_none_or(|tool| steps[*own].began > steps[tool].began)).or(tool)
     }
 
     /// When the steps that ended since are told: with the next words, or once the last were long
@@ -278,14 +305,14 @@ impl Pace {
         let steps = evidence.steps.iter().filter_map(|step| match (step.seen, step.ended) {
             (false, Some(_)) => Some(free),
             (false, None) => (!step.aside).then(|| free.max(step.began + LATE)),
-            // (One it goes back to.)
-            (true, None) => (!running && step.holds()).then_some(free),
-            (true, Some(_)) => None,
+            (true, _) => None,
         });
+        // (One it goes to, or back to.)
+        let longest = Self::longest(evidence, now).filter(|at| !running || !self.says(&evidence.steps[*at])).map(|_| free);
         let over = self.shown.as_ref().is_some_and(|shown| shown.ended.is_none()) && !running;
         let eyes = evidence.thinks.filter(|_| !running).map(|at| (at + THINKS).max(self.looked.map_or(now, |at| at + LOOKED)));
         let nearly = self.shown.is_some().then_some(evidence.since + NEARLY);
         let owed = self.owed().filter(|_| self.more > 0 || self.nod);
-        steps.chain(over.then_some(free)).chain(owed).chain(eyes.into_iter().chain(nearly).filter(|at| *at > now)).min()
+        steps.chain(longest).chain(over.then_some(free)).chain(owed).chain(eyes.into_iter().chain(nearly).filter(|at| *at > now)).min()
     }
 }

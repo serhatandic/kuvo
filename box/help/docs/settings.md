@@ -14,7 +14,7 @@ This app's own, on this computer, with what's the same on all your computers:
 
 - **Kuvo Account**, **General** (light or dark, themes and text size, which key sends, the time zone bots’ schedules go by, the search engine of Kuvo’s browser, and whether you share anonymous usage) and **Notifications** (what you’re told about, and with a sound or not).
 - **Updates**: which computers have the newest Kuvo, and how new versions of Kuvo and of your coding agents are installed on all of them.
-- **Accounts**: your sign-ins to the coding agents and their providers, each listed once. It says where one is missing or signed out.
+- **Accounts**: your sign-ins to the coding agents and their providers, each listed once under its agent. A row says which computers the account is on when it isn’t on all of them, and where it’s signed out.
 - **Sessions**: one text of instructions for every coding agent, the model new sessions start with, how hard it thinks, how branch names start, the model subagents use, suggestions for what to write next, whether bots are suggested, when old sessions are archived, and your own subagents.
 - **Permissions**: how much new sessions ask, on every computer or differently on one, and what’s the same in every session.
 - **Vault**: the sign-ins, keys, files and notes your bots can use.

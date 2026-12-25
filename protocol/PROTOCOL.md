@@ -1824,8 +1824,9 @@ What a client must know that the routes don't say.
   closes once it's sent, and its row's `busyWords` say how it goes. A menu's action may have a
   `heading` over it. `versionWords` is the version slot, not part of the row's line; `standing: {words, icon?}` says beside it how that version stood when a person last checked.
   `every-account` is Accounts across all your computers, each account once. Rows with
-  `value.layout: "everyAccount"` may say `value.where` (the computers without it, or the only one
-  with it) and `value.troubles` (`words`, `detail`, and the row's `action` that puts it right there,
+  `value.layout: "everyAccount"` may say `value.where` (the computers that have it, where one
+  doesn't; `value.whereAll` names them where that's a count), `value.provider` (OpenCode's id of the
+  provider, whose mark the row has; the group's `mark` is its agent's) and `value.troubles` (`words`, `detail`, and the row's `action` that puts it right there,
   or `why` there's none). A row `pageAction` is drawn beside the page's title (`value.main`: it's
   what to do first), a row `said` as a line on the page (`value.busy`: still being asked). The page's
   `needs` is said beside its name while something there needs the person.

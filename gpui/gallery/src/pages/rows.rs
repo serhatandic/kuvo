@@ -168,6 +168,12 @@ fn values() -> impl IntoElement {
 fn status_rows(cx: &App) -> impl IntoElement {
     let c = &cx.theme().colors;
     div().flex().flex_col().max_w(px(720.))
+        // (Whose they all are, once at the heading; a chip of someone's own words gives way in a narrow window.)
+        .child(ListHeader::new("marked", "Claude Code").mark(kuvo_ui::icon::Mark::of_service("claude")))
+        .children([720., 340.].map(|width| div().w(px(width)).pb(space::S3).child(ListRow::new(("marked-row", width as usize), "sam@studio.example")
+            .title_extra_shrinks(kuvo_ui::small::Chip::new(("marked-chip", width as usize), "Shared with the whole team until March").small().pill().quiet().shrinks())
+            .end_slot(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("This Mac, lab"))
+            .in_card(true, true))))
         .child(ListHeader::new("permissions", "Permissions"))
         .child(ListRow::new("screen", "Agents can’t look at the screen")
             .wrap_title()

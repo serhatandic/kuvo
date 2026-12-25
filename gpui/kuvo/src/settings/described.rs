@@ -262,6 +262,14 @@ pub fn blocks(page: &Page, drawing: &Drawing) -> Vec<Block> {
         if group.apart && let Some(first) = rows.first_mut() {
             first.apart = true;
         }
+        if let Some(mark) = &group.mark {
+            for row in rows.iter_mut().filter(|row| matches!(row.leading, Leading::Mark(_) | Leading::Initial(_))) {
+                row.leading = Leading::None;
+            }
+            if let Some(first) = rows.first_mut() {
+                first.group_mark = Some(mark.clone());
+            }
+        }
         blocks.push(Block::Group(label, words, rows));
     }
     for (ix, note) in page.notes.iter().enumerate() {
@@ -485,6 +493,7 @@ pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
         Some("everyAccount") => Some(AccountLayout::Everywhere {
             chip: account.and_then(|value| value["chip"].as_str()).filter(|chip| !chip.is_empty()).map(str::to_owned),
             ready: account.is_some_and(|value| value["ready"] == true),
+            all_places: account.and_then(|value| value["whereAll"].as_str()).map(str::to_owned),
             troubles: troubles(described).map(|trouble| {
                 let text = |key: &str| trouble[key].as_str().unwrap_or_default().to_owned();
                 let action = trouble["action"].as_str().and_then(|id| described.find_action(id));
@@ -495,6 +504,8 @@ pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
     };
     if matches!(drawn.account_layout, Some(AccountLayout::Banner)) {
         // (Its own sign is all it has.)
+    } else if let Some(provider) = account.and_then(|value| value["provider"].as_str()) {
+        drawn = drawn.leading(Leading::Provider(provider.to_owned()));
     } else if let Some(mark) = &described.mark {
         drawn = drawn.leading(Leading::Mark(mark.clone()));
     } else if let Some(route) = &described.logo {
@@ -519,7 +530,7 @@ pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
     // A program's version (or that it's being checked) in its own slot beside the row: the row
     // never grows a line as it comes.
     if drawn.aside.is_none() {
-        // (Where an account is, only where a computer doesn't have it.)
+        // (Where an account is, only where one of the computers doesn't have it.)
         let place = account.and_then(|value| value["where"].as_str()).map(str::to_owned);
         drawn.aside = described.version_words.clone().or_else(|| described.aside.clone()).or(place);
     }
