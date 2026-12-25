@@ -168,6 +168,12 @@ impl BotEngine {
         Ok(if waits { AfterSwitch::StillWaits } else { AfterSwitch::WentOn })
     }
 
+    /// Whether another agent's message began the session's turn, and its agent has said and done
+    /// nothing since: stopped now, nobody can say whether it has the message.
+    pub async fn is_being_given(&self, session: &str) -> bool {
+        queue::is_being_given(&self.engine, session).await
+    }
+
     /// How the session's queue is held.
     pub async fn led_queue(&self, session: &str) -> Result<LedQueue, Refusal> {
         queue::led_queue(&self.engine, session, false).await

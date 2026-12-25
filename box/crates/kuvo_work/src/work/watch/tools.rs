@@ -472,6 +472,7 @@ impl Work {
             Err(said) => return said,
         };
         let (id, title) = (data["id"].as_str().unwrap_or_default(), title_of(&data));
+        let given = engine.is_being_given(id).await;
         let untold = match self.stop_work(engine, id, kuvo_engine::StoppedBy::Lead, Vec::new(), None).await {
             Ok((_, said)) => said,
             Err(refusal) => {
@@ -479,7 +480,12 @@ impl Work {
                 return refused(format!("Couldn't stop \"{title}\": {why}"));
             }
         };
-        let with_untold = |line: String| said(super::lines::said_before(line, untold.as_deref()));
+        let with_untold = |mut line: String| {
+            if given {
+                line += " The message it was just given may not have arrived. If read_conversation shows no answer to it, send it again.";
+            }
+            said(super::lines::said_before(line, untold.as_deref()))
+        };
         self.work_changed(&data, Some((lead, "stopped")));
         if args.get("archive") != Some(&Value::Bool(true)) {
             return with_untold(format!("Stopped \"{title}\"."));
