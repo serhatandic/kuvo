@@ -40,6 +40,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Files you attach stay as long as their conversation. They used to go after 14 days, and a picture pasted into something you hadn’t sent yet after a week.
 - On a Mac, a picture that a conversation, your Library and an agent’s files all have takes its space on the disk once. Deleting it in one place leaves the others as they are.
 - Deleting a conversation that has files no longer reads all your other conversations each time, which took up to a minute with thousands of them.
+- A file from a conversation you deleted stays while a wake-up, a watch or a bot’s job still names it.
 - When a file an agent made is deleted, Kuvo keeps its last copy for 30 days, then clears it. It keeps the copy for good if the file is pinned or an agent showed it to you. Settings › Storage says so.
 - Kuvo keeps its list of the files your agents made once instead of twice. On a busy computer that frees more than 100 MB.
 - **Delete everything** takes your sign-ins, keys and the Vault first, and a file it can’t delete no longer stops the rest: Kuvo names the folder that stays. If the computer goes off half way, the next Kuvo you install here finishes it, and Git forgets the worktrees that went.
