@@ -120,6 +120,11 @@ fn claude_recovers_after_native_process_dies() {
     run_private("run_claude_recovery");
 }
 
+#[test]
+fn claude_keeps_a_failures_error_and_a_long_success_as_it_was() {
+    run_fixture("long-output");
+}
+
 fn run_fixture(case: &str) {
     run_private_case("run_claude_adapter", Some(case));
 }
@@ -277,6 +282,7 @@ fn run_claude_adapter() {
                 "own-result-handover" => own_result(root, true).await,
                 "drain-ask" => drain_ask(root).await,
                 "removed-skills" => removed_skills(root).await,
+                "long-output" => long_output(root).await,
                 "state-after-result" => state_after_result(root).await,
                 _ => panic!("unexpected fixture case"),
             }
@@ -1845,6 +1851,44 @@ async fn removed_skills(root: PathBuf) {
     agent.shutdown().await.unwrap();
 }
 
+/// Claude Code starts with its highest limit, or a failure that printed more than 30,000 characters
+/// loses its error. Successes past 30,000 are still told as they were, two at once too: the
+/// beginning, and a file with all of it. With a limit the person set, Kuvo changes nothing.
+async fn long_output(root: PathBuf) {
+    let (runtime, factory) = fixture_runtime(&root);
+    let roster = activate(&runtime, factory).await;
+    let agent = claude(&roster);
+    let mut told = Vec::new();
+    for turn in ["turn_long", "turn_own_limit"] {
+        let holder = agent.open_thread(context(&root, VendorState::default())).await.unwrap();
+        let (sink, mut frames, _) = Sink::new();
+        holder.start(fixture_prompt(turn, "two long outputs"), sink).await.unwrap();
+        let said = finish(&mut frames).await.iter().filter_map(|event| match &event.event {
+            TurnEvent::TextDelta { delta, .. } => Some(delta.clone()),
+            _ => None,
+        }).collect::<String>();
+        told.push(serde_json::from_str::<Value>(&said).unwrap());
+        agent.close_thread(SESSION).await.unwrap();
+        fs::create_dir_all(root.join(".claude")).unwrap();
+        fs::write(root.join(".claude/settings.json"), r#"{"env":{"BASH_MAX_OUTPUT_LENGTH":"40000"}}"#).unwrap();
+    }
+    assert_eq!(told[0]["limit"], "150000");
+    for name in ["A", "B"] {
+        let output = &told[0][name]["hookSpecificOutput"]["updatedToolOutput"];
+        assert_eq!(output["stdout"].as_str().unwrap(), &long_print(name)[..30_000]);
+        let file = PathBuf::from(output["persistedOutputPath"].as_str().unwrap());
+        assert!(file.starts_with(root.join("run/agents/tool-results").join(SESSION)), "{file:?}");
+        assert_eq!(fs::read_to_string(file).unwrap(), long_print(name));
+    }
+    assert_eq!(told[1], json!({"limit":null, "A":{}, "B":{}}));
+    agent.shutdown().await.unwrap();
+}
+
+/// 40,000 characters and how it went, as the command `name` prints them.
+fn long_print(name: &str) -> String {
+    format!("a line {name}\n").repeat(4_445) + "RESULT: passed"
+}
+
 /// Claude Code says its session's state changes (`requires_action`, then `running`) on its main
 /// conversation when a subagent it left running in the background asks to use a tool, after the
 /// reply's result too. That begins no turn of its own: nothing is offered to the conversation (no
@@ -2303,6 +2347,7 @@ fn claude_wire_fixture() {
     let mut steered = None;
     let mut late_task = false;
     let mut merged = false;
+    let mut printed: Option<(Value, Value)> = None;
     for line in io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
         match message["type"].as_str() {
@@ -2729,6 +2774,18 @@ fn claude_wire_fixture() {
                         assistant("skills-off", &settings);
                         result(vec![message["uuid"].clone()]);
                     }
+                    "two long outputs" => {
+                        for name in ["A", "B"] {
+                            emit(json!({"type":"control_request","request_id":format!("{name} {}", message["uuid"]),"request":{
+                                "subtype":"hook_callback","callback_id":"kuvo-post-tool-use","tool_use_id":name,"input":{
+                                    "hook_event_name":"PostToolUse","session_id":native,"tool_name":"Bash","tool_input":{"command":"make"},
+                                    "tool_response":{"stdout":long_print(name),"stderr":"","interrupted":false,"isImage":false}
+                                }
+                            }}));
+                        }
+                        let limit = env::var("BASH_MAX_OUTPUT_LENGTH").ok();
+                        printed = Some((message["uuid"].clone(), json!({"limit":limit})));
+                    }
                     "slow steer" => {
                         slow = Some(message["uuid"].clone());
                         assistant("slow-first", "Working on the first prompt");
@@ -2807,6 +2864,16 @@ fn claude_wire_fixture() {
             Some("control_response") if message["response"]["response"]["behavior"] == "deny" => {
                 assert!(!open);
                 assert_eq!(message["response"]["request_id"], "approval");
+            }
+            Some("control_response") if printed.is_some() => {
+                let (uuid, told) = printed.as_mut().unwrap();
+                let name = &message["response"]["request_id"].as_str().unwrap()[..1];
+                told[name] = message["response"]["response"].clone();
+                if told["A"].is_object() && told["B"].is_object() {
+                    assistant("long-told", &told.to_string());
+                    result(vec![uuid.clone()]);
+                    printed = None;
+                }
             }
             Some("control_response") => {
                 assert!(open);

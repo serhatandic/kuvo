@@ -426,3 +426,25 @@ async fn a_change_outside_the_project_counts_as_the_folder_its_card_asks_for() {
     assert_eq!(counted[0].0, "external_directory");
     assert!(counted[0].1.ends_with("/elsewhere"), "{counted:?}");
 }
+
+// What a conversation's commands printed is its to read, and no other's.
+#[tokio::test]
+async fn a_conversation_reads_its_own_saved_outputs_unasked_and_no_others() {
+    let case = Case::new().await;
+    let outputs = case.root.join("run/agents/tool-results");
+    let own = outputs.join("ses_one/output-a.txt");
+    let read = case.call("ses_one", "turn", "own", "read", own.to_str().unwrap());
+    read.go_on();
+    assert_eq!(read.answered().await, Decision::Once);
+    for (id, action, file) in [
+        ("other", "read", outputs.join("ses_two/output-a.txt")),
+        ("up", "read", outputs.join("ses_one/../ses_two/output-a.txt")),
+        ("beside", "read", outputs.join("answer-a.txt")),
+    ] {
+        let asked = case.call("ses_one", "turn", id, action, file.to_str().unwrap());
+        asked.go_on();
+        asked.waits(case.runs.asks()).await;
+        soon(case.runs.reply_permission(asked.key.clone(), Decision::Reject, || false)).await.unwrap();
+        assert_eq!(asked.answered().await, Decision::Reject, "{id}");
+    }
+}
