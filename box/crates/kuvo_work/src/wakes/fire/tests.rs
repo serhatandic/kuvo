@@ -412,6 +412,28 @@ async fn gone_archived_and_subagents_places_settle() {
     assert_eq!(engine.sent.lock().unwrap().len(), 1);
 }
 
+/// A subagent's go to the conversation that started it only once what that one has is known: a place
+/// made for it before would pass for all of it.
+#[tokio::test]
+async fn a_subagents_wait_while_its_parents_cant_be_read() {
+    for parent in ["ses_lead", "ses_ada"] {
+        let home = home();
+        fs::create_dir_all(home.places.bots.join("bot_ada")).unwrap();
+        fs::write(home.places.bots.join("bot_ada/session"), "ses_ada").unwrap();
+        fs::write(home.places.bots.join("bot_ada/bot.json"), json!({"kuvo": 1, "id": "bot_ada", "name": "Ada"}).to_string()).unwrap();
+        home.chat("ses_child", &[wake(&format!("{}-Ab3", NOW - 5), "Now")]);
+        let unread = |ids: &str| home.places.database.write(|tables| tables.put_state("unread", ids)).unwrap();
+        unread(r#"["bot_ada","ses_lead"]"#);
+        let engine = engine_with(&[("ses_child", json!({"id": "ses_child", "parentID": parent})), ("ses_lead", json!({"id": "ses_lead"}))]);
+        assert!(home.round(&engine, NOW).wakes().await, "not looked at again at once");
+        assert_eq!((home.place("ses_lead"), home.place("bot_ada"), home.left("ses_child").len()), (None, None, 1));
+        unread("[]");
+        home.round(&engine, NOW).wakes().await;
+        home.round(&engine, NOW).wakes().await;
+        assert_eq!(engine.sent.lock().unwrap()[0].0, parent);
+    }
+}
+
 #[tokio::test]
 async fn held_moving_and_restoring_places_wait() {
     let home = home();

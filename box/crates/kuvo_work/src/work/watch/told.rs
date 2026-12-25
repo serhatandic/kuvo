@@ -7,11 +7,9 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use kuvo_os::threads::Lane;
-use kuvo_store::locks::{OnBusy, StaleLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -437,8 +435,8 @@ impl Kept {
         }
     }
 
-    /// Run file work on the watcher's own lane so the async runtime never waits on locks or
-    /// whole-file reads and rewrites.
+    /// Run file work on the watcher's own lane, one at a time (so these files need no lock), and
+    /// never on the async threads: whole files are read and written again.
     async fn io<T: Send + 'static>(&self, work: impl FnOnce(Kept) -> T + Send + 'static) -> T {
         let kept = self.clone();
         match IO.run(move || work(kept)).await {
@@ -452,13 +450,6 @@ impl Kept {
     async fn save<T: Send + 'static>(&self, work: impl FnOnce(Kept) -> T + Send + 'static) -> T {
         let kept = self.clone();
         IO.run_to_end(move || work(kept)).await.expect("work watcher files stopped")
-    }
-
-    fn locked<T>(&self, lock: &str, change: impl FnOnce() -> T) -> T {
-        let _ = std::fs::create_dir_all(&self.folder);
-        let (stale, wait) = (Duration::from_secs(10), Duration::from_secs(3));
-        let _lock = StaleLock::acquire(&self.folder.join(lock), stale, wait, OnBusy::Proceed);
-        change()
     }
 
     fn write(&self, name: &str, value: &impl Serialize) {
@@ -489,12 +480,10 @@ impl Kept {
         &self,
         change: impl FnOnce(&mut Map<String, Value>) -> T,
     ) -> T {
-        self.locked(".wakes.lock", || {
-            let mut waiting = self.waiting_now();
-            let made = change(&mut waiting);
-            self.write("wakes.json", &waiting);
-            made
-        })
+        let mut waiting = self.waiting_now();
+        let made = change(&mut waiting);
+        self.write("wakes.json", &waiting);
+        made
     }
 
     /// What waits for `starter`, to send: once the asks in it have been noted in told.json. It stays
@@ -502,9 +491,7 @@ impl Kept {
     pub async fn to_send(&self, starter: &str) -> Option<Waiting> {
         let starter = starter.to_owned();
         self.io(move |kept| {
-            kept.locked(".wakes.lock-asks", || {
-                serde_json::from_value(kept.waiting_now().get(&starter)?.clone()).ok()
-            })
+            serde_json::from_value(kept.waiting_now().get(&starter)?.clone()).ok()
         })
         .await
     }
@@ -611,9 +598,7 @@ impl Kept {
     }
 
     fn forget_wakes_now(&self, starter: &str) {
-        let dropped = self.locked(".wakes.lock-asks", || {
-            self.change_waiting_now(|all| all.shift_remove(starter))
-        });
+        let dropped = self.change_waiting_now(|all| all.shift_remove(starter));
         if let Some(waiting) = dropped.and_then(|row| serde_json::from_value::<Waiting>(row).ok()) {
             self.discard_ask_news_now(waiting.ask_lines.into_values().collect());
         }
@@ -634,15 +619,13 @@ impl Kept {
     }
 
     fn change_unread(&self, starter: &str, change: impl FnOnce(&mut Vec<Unread>)) {
-        self.locked(".unread.lock", || {
-            let mut all = self.unread_now();
-            let mut its = all.remove(starter).unwrap_or_default();
-            change(&mut its);
-            if !its.is_empty() {
-                all.insert(starter.to_owned(), its);
-            }
-            self.write("unread.json", &all);
-        });
+        let mut all = self.unread_now();
+        let mut its = all.remove(starter).unwrap_or_default();
+        change(&mut its);
+        if !its.is_empty() {
+            all.insert(starter.to_owned(), its);
+        }
+        self.write("unread.json", &all);
     }
 
     /// `sent` went to `starter`, and may wait there unread, in place of those it replaces.
@@ -718,31 +701,29 @@ impl Kept {
         asks: Vec<(Option<String>, String)>,
         from: Option<&str>,
     ) -> bool {
-        self.locked(".wakes.lock-asks", || {
-            let was = self.session_told_now(session);
-            let untold: Vec<_> = asks
-                .into_iter()
-                .filter(|(ask, _)| !was.told_ask(ask.as_deref()))
-                .collect();
-            if untold.is_empty() {
-                return false;
-            }
-            self.change_waiting_now(|all| {
-                let mut kept = Waiting::of(all.get(starter));
-                for (ask, line) in &untold {
-                    if let Some(ask) = ask {
-                        kept.ask_lines.insert(line.clone(), AskLine { session: session.to_owned(), ask: ask.clone() });
-                    }
+        let was = self.session_told_now(session);
+        let untold: Vec<_> = asks
+            .into_iter()
+            .filter(|(ask, _)| !was.told_ask(ask.as_deref()))
+            .collect();
+        if untold.is_empty() {
+            return false;
+        }
+        self.change_waiting_now(|all| {
+            let mut kept = Waiting::of(all.get(starter));
+            for (ask, line) in &untold {
+                if let Some(ask) = ask {
+                    kept.ask_lines.insert(line.clone(), AskLine { session: session.to_owned(), ask: ask.clone() });
                 }
-                kept.lines.extend(untold.iter().map(|(_, line)| line.clone()));
-                kept.asks = true;
-                all.insert(starter.to_owned(), json!(kept));
-            });
-            for (ask, _) in untold {
-                self.note_told_now(session, Note { ask, ..Note::default() }, from);
             }
-            true
-        })
+            kept.lines.extend(untold.iter().map(|(_, line)| line.clone()));
+            kept.asks = true;
+            all.insert(starter.to_owned(), json!(kept));
+        });
+        for (ask, _) in untold {
+            self.note_told_now(session, Note { ask, ..Note::default() }, from);
+        }
+        true
     }
 
     /// A settled ask is no longer news that has been told. If the same native
@@ -754,26 +735,24 @@ impl Kept {
     }
 
     fn forget_ask_now(&self, session: &str, ask: &str) {
-        self.locked(".wakes.lock-asks", || {
-            self.change_told_now(
-                |told| {
-                    let Some(row) = told["sessions"].get_mut(session) else {
-                        return;
-                    };
-                    let Ok(mut its) = serde_json::from_value::<SessionTold>(row.clone()) else {
-                        return;
-                    };
-                    its.asks.retain(|each| each != ask);
-                    its.ask_news.remove(ask);
-                    its.ask_news_pending.retain(|each| each != ask);
-                    its.ask_news_suppressed.retain(|each| each != ask);
-                    its.ask_handed_on.retain(|each| each != ask);
-                    *row = json!(its);
-                },
-                None,
-                now(),
-            );
-        });
+        self.change_told_now(
+            |told| {
+                let Some(row) = told["sessions"].get_mut(session) else {
+                    return;
+                };
+                let Ok(mut its) = serde_json::from_value::<SessionTold>(row.clone()) else {
+                    return;
+                };
+                its.asks.retain(|each| each != ask);
+                its.ask_news.remove(ask);
+                its.ask_news_pending.retain(|each| each != ask);
+                its.ask_news_suppressed.retain(|each| each != ask);
+                its.ask_handed_on.retain(|each| each != ask);
+                *row = json!(its);
+            },
+            None,
+            now(),
+        );
     }
 
     /// `ask` of `session` is the person's from now on; whether it wasn't noted yet.
@@ -931,52 +910,50 @@ impl Kept {
     }
 
     fn change_told_now(&self, change: impl FnOnce(&mut Value), from: Option<&str>, until: u64) {
-        self.locked(".wakes.lock-told", || {
-            // (What happened before a box followed any session isn't news.)
-            let mut told = self.told_now().unwrap_or_else(|| {
-                json!({ "since": until, "allKept": { "from": until, "since": until }, "sessions": {} })
-            });
-            let all_kept = all_kept_since(&told);
-            if !told["sessions"].is_object() {
-                told["sessions"] = json!({});
-            }
-            let heard = heard_of(&told);
-            if let (Some(ENGINE), Some(heard)) = (from, heard) {
-                if let Some(done) = self.hearing.lock().expect("hearing").done_until() {
-                    told["heard"] = json!(heard.max(done));
-                }
-            }
-            let was = told["heard"].clone();
-            change(&mut told);
-            let since = told["since"].as_u64().unwrap_or(0);
-            match from {
-                Some(ENGINE) => {
-                    // (Each other place keeps the time the engine had, which was theirs too until now.)
-                    for other in OTHERS {
-                        if !told["sinces"][other].is_number() {
-                            told["sinces"][other] = json!(since);
-                        }
-                    }
-                    told["since"] = json!(since.max(until));
-                }
-                Some(place) => {
-                    let was = told["sinces"][place].as_u64().unwrap_or(since);
-                    told["sinces"][place] = json!(was.max(until));
-                }
-                None => {}
-            }
-            // Kept with the time it goes with, as long as it holds (`heard_of`).
-            let told_object = told.as_object_mut().expect("told");
-            if told_object.get("heard").is_some_and(Value::is_u64) && (heard.is_some() || told_object["heard"] != was) {
-                let since = told_object.get("since").cloned().unwrap_or_default();
-                told_object.insert("heardSince".into(), since);
-            } else {
-                told_object.shift_remove("heard");
-                told_object.shift_remove("heardSince");
-            }
-            told["allKept"] = json!({ "from": all_kept, "since": told["since"] });
-            self.write("told.json", &told);
+        // (What happened before a box followed any session isn't news.)
+        let mut told = self.told_now().unwrap_or_else(|| {
+            json!({ "since": until, "allKept": { "from": until, "since": until }, "sessions": {} })
         });
+        let all_kept = all_kept_since(&told);
+        if !told["sessions"].is_object() {
+            told["sessions"] = json!({});
+        }
+        let heard = heard_of(&told);
+        if let (Some(ENGINE), Some(heard)) = (from, heard) {
+            if let Some(done) = self.hearing.lock().expect("hearing").done_until() {
+                told["heard"] = json!(heard.max(done));
+            }
+        }
+        let was = told["heard"].clone();
+        change(&mut told);
+        let since = told["since"].as_u64().unwrap_or(0);
+        match from {
+            Some(ENGINE) => {
+                // (Each other place keeps the time the engine had, which was theirs too until now.)
+                for other in OTHERS {
+                    if !told["sinces"][other].is_number() {
+                        told["sinces"][other] = json!(since);
+                    }
+                }
+                told["since"] = json!(since.max(until));
+            }
+            Some(place) => {
+                let was = told["sinces"][place].as_u64().unwrap_or(since);
+                told["sinces"][place] = json!(was.max(until));
+            }
+            None => {}
+        }
+        // Kept with the time it goes with, as long as it holds (`heard_of`).
+        let told_object = told.as_object_mut().expect("told");
+        if told_object.get("heard").is_some_and(Value::is_u64) && (heard.is_some() || told_object["heard"] != was) {
+            let since = told_object.get("since").cloned().unwrap_or_default();
+            told_object.insert("heardSince".into(), since);
+        } else {
+            told_object.shift_remove("heard");
+            told_object.shift_remove("heardSince");
+        }
+        told["allKept"] = json!({ "from": all_kept, "since": told["since"] });
+        self.write("told.json", &told);
     }
 
     /// What's noted of `session` as it's told, as the latest told of.
@@ -1053,12 +1030,10 @@ impl Kept {
     }
 
     fn change_stopped_now(&self, change: impl FnOnce(&mut Map<String, Value>)) {
-        self.locked(".background.lock-stopped", || {
-            let mut stopped = self.stopped_now();
-            change(&mut stopped);
-            drop_oldest(&mut stopped);
-            self.write("stopped.json", &stopped);
-        });
+        let mut stopped = self.stopped_now();
+        change(&mut stopped);
+        drop_oldest(&mut stopped);
+        self.write("stopped.json", &stopped);
     }
 
     /// `session` was stopped, now: nothing comes of it until someone writes to it.
@@ -1235,6 +1210,21 @@ mod tests {
         assert_eq!(reopened.waiting_for("ses_bot").await.unwrap().lines, ["first", "second"]);
     }
 
+    // The locks a killed box left (as one before these files had a lane of their own) held up each
+    // change for three seconds.
+    #[tokio::test]
+    async fn what_a_killed_box_left_locked_is_changed_at_once() {
+        let run = tempfile::tempdir().unwrap();
+        for lock in [".wakes.lock", ".wakes.lock-asks", ".wakes.lock-told", ".unread.lock"] {
+            std::fs::create_dir_all(run.path().join("work").join(lock)).unwrap();
+        }
+        let kept = Kept::new(run.path());
+        let began = std::time::Instant::now();
+        kept.add_line("ses_bot", "done".into(), None).await;
+        assert_eq!(kept.waiting_for("ses_bot").await.unwrap().lines, ["done"]);
+        assert!(began.elapsed() < std::time::Duration::from_secs(3));
+    }
+
     // An ask found twice, as it's asked and by a look back after events went unheard, is told
     // once; another of the same session still is.
     #[tokio::test]
@@ -1259,10 +1249,8 @@ mod tests {
         let run = tempfile::tempdir().unwrap();
         let kept = Kept::new(run.path());
         let hour = SURELY_TOLD;
-        kept.locked("test", || {
-            let old: Map<String, Value> = (0..3).map(|n| (format!("ses_old{n}"), json!({ "request": "msg_1", "at": 5 }))).collect();
-            kept.write("told.json", &json!({ "since": 10 * hour, "sessions": old }));
-        });
+        let old: Map<String, Value> = (0..3).map(|n| (format!("ses_old{n}"), json!({ "request": "msg_1", "at": 5 }))).collect();
+        kept.write("told.json", &json!({ "since": 10 * hour, "sessions": old }));
         assert_eq!(kept.session_told("ses_dropped").await.told_until, Some(9 * hour));
         for n in 0..STOPPED_KEPT + 5 {
             let note = Note { request: Some("msg_2".into()), at: Some(7), ..Note::default() };
@@ -1317,7 +1305,7 @@ mod tests {
             session: "ses_one".into(),
             note: Note { request: Some(request.into()), at: Some(at), ..Note::default() },
         };
-        kept.locked("test", || kept.add_report_now("ses_bot", "done".into(), report("msg_1", 5), 5));
+        kept.add_report_now("ses_bot", "done".into(), report("msg_1", 5), 5);
         kept.note_reports().await;
         assert_eq!(kept.session_told("ses_one").await.request.as_deref(), Some("msg_1"));
         kept.tell_report("ses_bot", "more".into(), report("msg_2", 6), 6, None).await;
@@ -1472,21 +1460,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn waiting_for_the_told_lock_does_not_block_the_runtime() {
+    async fn waiting_for_another_change_does_not_block_the_runtime() {
         let run = tempfile::tempdir().unwrap();
         let kept = Kept::new(run.path());
-        let folder = run.path().join("work");
-        std::fs::create_dir_all(&folder).unwrap();
-        let lock = folder.join(".wakes.lock-told");
-        std::fs::create_dir(&lock).unwrap();
-        let release = lock.clone();
-        // (On the test's one thread: it runs only while the wait for the lock leaves that free.)
-        let released = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            std::fs::remove_dir(&release).unwrap();
-        });
+        let (release, held) = std::sync::mpsc::channel();
+        let changing = tokio::spawn(IO.run(move || held.recv().unwrap()));
+        tokio::task::yield_now().await;
+        // (On the test's one thread: it runs only while the wait for the lane leaves that free.)
+        let released = tokio::spawn(async move { release.send(()).unwrap() });
         kept.note_told("ses_one", Note { at: Some(5), ..Note::default() }, None).await;
-        assert!(released.is_finished(), "the runtime waited on the file lock");
+        assert!(released.is_finished(), "the runtime waited on another change");
+        changing.await.unwrap().unwrap();
         assert_eq!(kept.session_told("ses_one").await.at, Some(5));
     }
 

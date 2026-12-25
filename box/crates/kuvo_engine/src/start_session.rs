@@ -641,11 +641,16 @@ async fn create_as(
             notes["limits"] = limits.clone();
         }
     }
-    // (What's never allowed where its lead's lead is holds for it too, whenever its rules are made again.)
+    // (What its lead never allows of its own holds for it too, whenever its rules are made again.)
     if notes["held"].is_null()
-        && let Some(held) = parent.as_ref().and_then(|parent| parent.notes()?.get("held"))
+        && let Some(parent) = &parent
     {
-        notes["held"] = held.clone();
+        let lead = json!({ "permissions": parent.extra.get("permissions"), "metadata": { "kuvo": parent.notes() } });
+        let yours = kuvo_store::session_rules::read(settings["permissions"].as_array().map(Vec::as_slice).unwrap_or_default());
+        let own = kuvo_store::session_rules::own(&lead, &yours);
+        if !own.is_empty() {
+            notes["held"] = json!(own);
+        }
     }
     let mut body = json!({ "location": { "directory": folder }, "metadata": { "kuvo": notes },
         "permissions": permissions(applied, &settings, parent.as_ref(), &brought, project) });
@@ -1351,11 +1356,13 @@ fn permissions(
     brought: &[Value],
     project: Option<&Project>,
 ) -> Vec<Permission> {
-    let local = Vec::<Permission>::deserialize(&settings["permissions"]).unwrap_or_default();
-    let mut inherited = parent
-        .and_then(|parent| parent.extra.get("permissions"))
-        .and_then(|permissions| Vec::<Permission>::deserialize(permissions).ok())
-        .unwrap_or_default();
+    let local = kuvo_store::session_rules::read(settings["permissions"].as_array().map(Vec::as_slice).unwrap_or_default());
+    let mut inherited: Vec<Permission> = parent
+        .and_then(|parent| parent.extra.get("permissions")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|rule| Permission::deserialize(rule).ok())
+        .collect();
     // (A lead elsewhere's Don't Allows hold here too.)
     inherited.extend(
         brought
@@ -1991,18 +1998,7 @@ pub(crate) async fn change_records(
 ) -> std::io::Result<()> {
     let _guard = engine.turn("worktree-records").await;
     let path = engine.home.join("box/worktrees.json");
-    let lock = path.with_extension("json.lock");
-    let _file_lock = tokio::task::spawn_blocking(move || {
-        kuvo_store::locks::StaleLock::acquire(
-            &lock,
-            Duration::from_secs(10),
-            Duration::from_secs(3),
-            kuvo_store::locks::OnBusy::Refuse,
-        )
-    })
-    .await
-    .map_err(std::io::Error::other)??
-    .ok_or_else(|| std::io::Error::other("Could not lock worktree records"))?;
+    let _file_lock = kuvo_store::locks::worktree_records(&engine.home).await?;
     let mut record = disk::read::<Value>(&path)
         .await?
         .unwrap_or_else(|| json!({ "worktrees": [], "removed": {}, "restorable": [] }));
@@ -2051,7 +2047,10 @@ async fn undo_tree(engine: &Engine, tree: &Tree) {
                 .worktree_git(&tree.project, &["branch", "-D", "--", branch], false)
                 .await;
         }
-        let _ = store_tree(engine, tree, false).await;
+        // (The sweep of the worktrees lets go of a record whose folder is gone.)
+        if let Err(error) = store_tree(engine, tree, false).await {
+            eprintln!("The record of a worktree that wasn't kept stays until the next sweep: {error}");
+        }
     }
 }
 

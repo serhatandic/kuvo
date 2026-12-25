@@ -4,11 +4,11 @@ use crate::files;
 use kuvo_os::files as platform;
 use kuvo_os::process::{ProcessIdentity, ProcessState};
 use std::{
-    fs::{self, File, Metadata},
+    fs::{self, File},
     io,
     path::{Path, PathBuf},
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 /// Publishes a unique PID marker with the directory. Only a dead owner can
@@ -242,6 +242,23 @@ pub fn file_lock_within(path: &Path, wait: Duration) -> io::Result<FileLock> {
     .map_err(|error| files::at("claiming", path, error))
 }
 
+/// The lock of a computer's worktree records (`box/worktrees.json`), for up to 3 seconds, waited
+/// for off the async threads.
+pub async fn worktree_records(home: &Path) -> io::Result<FileLock> {
+    let folder = home.join("box");
+    tokio::task::spawn_blocking(move || {
+        files::create_private_dirs(&folder)?;
+        file_lock_within(&folder.join(".worktrees-edit.lock"), Duration::from_secs(3))
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+/// The turn to change `run/tool-limits.json`, which the tools and the letters both count in.
+pub fn tool_limits(run: &Path) -> io::Result<Turn> {
+    Turn::take(&run.join("tool-limits.json"), Duration::from_secs(3))
+}
+
 /// Hold a published resource open while readers are still using it.
 pub fn try_shared_file_lock(path: &Path) -> io::Result<FileLock> {
     let file = open_lock(path)?;
@@ -257,130 +274,6 @@ fn open_lock(path: &Path) -> io::Result<File> {
     }
     platform::no_follow(File::options().create(true).truncate(false).read(true).write(true))
         .open(path)
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum OnBusy {
-    Proceed,
-    Refuse,
-}
-
-/// COMPAT(2027-03-11): A folder kept as a lock (`mkdir`), the protocol the TypeScript box and `kuvo-wake` share: one
-/// left by a holder killed outright is taken over once it's `stale`. Dropping the guard removes
-/// only the folder it made: one another process took over since (this one held past the stale
-/// limit) stays theirs. Both remove through `remove_dir_if`, so of several that find one stale, or
-/// its holder back at that moment, none removes the folder the next holder made.
-/// An older version removes by path alone: beside one, only `STALE_SETTLE` keeps them apart.
-/// Goes once no supported upgrade, repair or rollback can reach this older installation.
-#[derive(Debug)]
-pub struct StaleLock {
-    path: PathBuf,
-    identity: Option<FolderIdentity>,
-}
-
-/// What tells one folder from another made at the same path later: its inode (which Linux may
-/// give the next one again), and when it was made where the system says.
-#[derive(Clone, Copy, Debug)]
-struct FolderIdentity {
-    id: u64,
-    made: Option<SystemTime>,
-}
-
-/// How far apart two reads of one folder's making may be and still be that folder: a network
-/// mount may give it at another precision, or not at all, from one read to the next. Another
-/// process makes its own only past a stale limit, seconds later.
-const SAME_MAKING: Duration = Duration::from_secs(1);
-
-/// How long a stale lock removed is left before it's made again, so a process on an older version
-/// that found it stale at the same moment removes the stale one, not the one made after it.
-const STALE_SETTLE: Duration = Duration::from_millis(10);
-
-impl FolderIdentity {
-    fn of(meta: &Metadata) -> Option<Self> {
-        Some(Self { id: platform::directory_id_of(meta)?, made: meta.created().ok() })
-    }
-
-    fn same(self, other: Self) -> bool {
-        let apart = |a: SystemTime, b: SystemTime| a.duration_since(b).unwrap_or_else(|early| early.duration());
-        self.id == other.id
-            && match (self.made, other.made) {
-                (Some(one), Some(other)) => apart(one, other) < SAME_MAKING,
-                _ => true,
-            }
-    }
-}
-
-impl StaleLock {
-    pub fn acquire(
-        path: &Path,
-        stale: Duration,
-        wait: Duration,
-        on_busy: OnBusy,
-    ) -> io::Result<Option<Self>> {
-        Self::acquire_judging(path, wait, on_busy, |folder| older(folder, stale))
-    }
-
-    /// `acquire`, with what says a folder found there is stale.
-    fn acquire_judging(
-        path: &Path,
-        wait: Duration,
-        on_busy: OnBusy,
-        stale: impl Fn(&Metadata) -> bool,
-    ) -> io::Result<Option<Self>> {
-        files::create_private_dirs(files::parent(path)?)?;
-        let make = || match fs::create_dir(path) {
-            Ok(()) => Ok(Some(Self {
-                path: path.into(),
-                identity: fs::metadata(path).ok().and_then(|meta| FolderIdentity::of(&meta)),
-            })),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
-            Err(error) => Err(error),
-        };
-        match with_deadline(wait, STALE_SETTLE, || {
-            if let Some(guard) = make()? {
-                return Ok(Some(guard));
-            }
-            // One left past the stale limit is removed, and made again on the next try, a moment
-            // on (`STALE_SETTLE`), not at once. It's judged again as it's removed: another may have
-            // taken it over since.
-            if fs::metadata(path).is_ok_and(|folder| stale(&folder)) {
-                let _ = platform::remove_dir_if(path, &stale);
-            }
-            Ok(None)
-        }) {
-            Ok(guard) => Ok(Some(guard)),
-            Err(error)
-                if error.kind() == io::ErrorKind::WouldBlock
-                    && matches!(on_busy, OnBusy::Proceed) =>
-            {
-                Ok(None)
-            }
-            Err(error) => Err(files::at("claiming", path, error)),
-        }
-    }
-
-    /// The lock now if it's free (or stale), without waiting on a holder: none if it's held or
-    /// can't be made. A stale one is taken over after `STALE_SETTLE`.
-    pub fn take(path: &Path, stale: Duration) -> Option<Self> {
-        let once = || Self::acquire(path, stale, Duration::ZERO, OnBusy::Proceed).ok().flatten();
-        once().or_else(|| {
-            // (Gone now: a stale one this try removed, or its holder let go.)
-            if path.symlink_metadata().is_ok() {
-                return None;
-            }
-            thread::sleep(STALE_SETTLE);
-            once()
-        })
-    }
-}
-
-impl Drop for StaleLock {
-    fn drop(&mut self) {
-        let Some(made) = self.identity else { return };
-        let _ = platform::remove_dir_if(&self.path, |folder| {
-            FolderIdentity::of(folder).is_some_and(|now| made.same(now))
-        });
-    }
 }
 
 /// COMPAT(2027-03-11): A released machine's launcher only removes an empty, five-minute-old
@@ -477,13 +370,6 @@ impl Drop for ReleasedLaunch {
             let _ = Self::retire(&self.path);
         }
     }
-}
-
-fn older(meta: &Metadata, age: Duration) -> bool {
-    meta.modified()
-        .ok()
-        .and_then(|time| time.elapsed().ok())
-        .is_some_and(|elapsed| elapsed > age)
 }
 
 fn with_deadline<T>(
@@ -638,114 +524,5 @@ mod line {
         }
         assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3]);
         assert!(LineLock::acquire(&path, Duration::ZERO).is_ok());
-    }
-}
-
-#[cfg(test)]
-mod takeover {
-    use super::*;
-    use std::cell::{Cell, RefCell};
-
-    const PAST: Duration = Duration::from_millis(1);
-
-    /// A lock folder a killed holder left, past `PAST`, and when it was made.
-    fn left_behind(lock: &Path) -> SystemTime {
-        fs::create_dir(lock).unwrap();
-        thread::sleep(Duration::from_millis(20));
-        fs::metadata(lock).unwrap().modified().unwrap()
-    }
-
-    /// Two wait for one stale lock, and the first takes it over just after the second judged it
-    /// stale: as it looked at the path, and as it was about to remove it. The second leaves the
-    /// first's lock alone, and has it only once the first lets go.
-    #[test]
-    fn of_two_that_find_a_lock_stale_the_second_waits_for_the_first() {
-        for overtaken_at in [1, 2] {
-            let folder = tempfile::tempdir().unwrap();
-            let lock = folder.path().join(".firing");
-            let left = left_behind(&lock);
-            let (judged, first, waited) = (Cell::new(0), RefCell::new(None), Cell::new(false));
-            let second = StaleLock::acquire_judging(&lock, Duration::from_secs(10), OnBusy::Refuse, |found| {
-                judged.set(judged.get() + 1);
-                let stale = found.modified().unwrap() == left;
-                if judged.get() == overtaken_at {
-                    assert!(stale, "judged before it's taken over");
-                    *first.borrow_mut() = Some(StaleLock::take(&lock, PAST).expect("stale: the first's now"));
-                } else if let Some(held) = first.borrow_mut().take() {
-                    assert!(!stale && lock.is_dir(), "the first's lock is there, and fresh");
-                    waited.set(true);
-                    drop(held);
-                    assert!(!lock.exists(), "the first let go");
-                }
-                stale
-            })
-            .unwrap()
-            .expect("free once the first let go");
-            assert!(waited.get(), "the second had it while the first did");
-            assert!(StaleLock::take(&lock, Duration::from_secs(300)).is_none(), "the second holds it");
-            drop(second);
-            assert!(!lock.exists());
-        }
-    }
-
-    /// The second gives up at its deadline rather than take the first's lock.
-    #[test]
-    fn a_second_that_wont_wait_is_refused_and_leaves_the_firsts_lock() {
-        for overtaken_at in [1, 2] {
-            let folder = tempfile::tempdir().unwrap();
-            let lock = folder.path().join(".firing");
-            let left = left_behind(&lock);
-            let (judged, first) = (Cell::new(0), RefCell::new(None));
-            let second = StaleLock::acquire_judging(&lock, Duration::ZERO, OnBusy::Refuse, |found| {
-                judged.set(judged.get() + 1);
-                let stale = found.modified().unwrap() == left;
-                if judged.get() == overtaken_at {
-                    *first.borrow_mut() = StaleLock::take(&lock, PAST);
-                }
-                stale
-            });
-            assert_eq!(second.unwrap_err().kind(), io::ErrorKind::WouldBlock);
-            assert!(first.borrow().is_some() && lock.is_dir(), "the first's lock stays");
-            drop(first);
-            assert!(!lock.exists(), "and is the first's to let go");
-        }
-    }
-
-    /// While one removes a stale lock, neither another waiter nor its holder, back late, removes
-    /// it too: by then the path could be the next holder's. One killed at it holds nothing up.
-    #[cfg(unix)]
-    #[test]
-    fn only_one_at_a_time_removes_a_stale_lock() {
-        let folder = tempfile::tempdir().unwrap();
-        let lock = folder.path().join(".firing");
-        let late = StaleLock::take(&lock, PAST).expect("free");
-        thread::sleep(Duration::from_millis(20));
-        let removing = File::open(&lock).unwrap();
-        removing.try_lock().unwrap();
-        assert!(StaleLock::take(&lock, PAST).is_none(), "another is removing it");
-        drop(late);
-        assert!(lock.is_dir(), "left to the one removing it");
-        drop(removing);
-        let next = StaleLock::take(&lock, PAST).expect("stale, and no one's removing it");
-        drop(next);
-        assert!(!lock.exists());
-    }
-}
-
-#[cfg(test)]
-mod folder_identity {
-    use super::*;
-
-    /// A read of the folder's making at another precision, or without it (a network mount), is
-    /// still the folder this holder made; one made after the stale limit, or another inode, isn't.
-    #[test]
-    fn a_lock_folder_is_its_holders_however_its_making_reads() {
-        let made = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-        let ours = FolderIdentity { id: 7, made: Some(made) };
-        let coarser = FolderIdentity { id: 7, made: Some(made + Duration::from_millis(999)) };
-        assert!(ours.same(coarser) && coarser.same(ours));
-        assert!(ours.same(FolderIdentity { id: 7, made: None }));
-        assert!(!ours.same(FolderIdentity { id: 7, made: Some(made + Duration::from_secs(10)) }));
-        assert!(!ours.same(FolderIdentity { id: 8, made: Some(made) }));
     }
 }

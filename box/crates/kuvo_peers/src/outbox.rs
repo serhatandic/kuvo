@@ -408,6 +408,7 @@ impl Outbox {
                 if let Err(error) =
                     crate::letters::homes::remember(&self.run, [letter.to.as_str()], &next, now)
                 {
+                    // (This note knows its way; the next one is redirected again, and remembered then.)
                     eprintln!("Remembering where a note was redirected: {error}");
                 }
             }

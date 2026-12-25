@@ -74,6 +74,15 @@ pub enum Taken {
 }
 
 impl Taken {
+    /// Whether what's due goes, this long after Kuvo started.
+    fn goes(&self, since: Duration) -> bool {
+        match self {
+            Self::No => false,
+            Self::Tried(_) => since >= TRIAL,
+            Self::Yes => true,
+        }
+    }
+
     /// Taken in as Kuvo starts at `home`, before anything asks for them. An error: this version, on
     /// trial, has no room to keep them, so the one before is to go on.
     pub async fn at_start(home: &Path) -> Result<Self, sqlite::Error> {
@@ -180,6 +189,8 @@ impl Wakes {
         let places = self.places();
         files.set_targets(["previous", "keeper-rollback"].map(|mark| places.run.join(mark)).into(), vec![(places.bots.clone(), false)]);
         let mut said = String::new();
+        // Whether all older files were taken in.
+        let mut all_in = true;
         // Whether the next round is the first since this computer started or woke. (What came due as
         // it slept goes as it wakes: the time asleep isn't in the wait below.)
         let mut first = true;
@@ -192,6 +203,7 @@ impl Wakes {
             let delay = match upcoming {
                 Ok(Ok((due, watches, whole))) => {
                     said.clear();
+                    all_in = whole;
                     let next = match *self.inner.taken.borrow() {
                         Taken::Yes => pace.delay(due, now, watches),
                         // (Watches wait on, and so do those that wait for the person.)
@@ -215,8 +227,14 @@ impl Wakes {
                 _ = files.changed() => {},
                 Ok(()) = resumes.changed() => first = true,
                 () = async { match delay { Some(delay) => timer_fires::sleep(Timer::WakesDue, delay).await, None => std::future::pending().await } } => {
-                    if !said.is_empty() || matches!(*self.inner.taken.borrow(), Taken::No) {
+                    // (On trial they wait, also where some are only tried to be read again.)
+                    if !said.is_empty() || !self.inner.taken.borrow().goes(started.elapsed()) {
                         continue;
+                    }
+                    if !all_in {
+                        // (What can be read by now goes in this round.)
+                        let wakes = self.clone();
+                        let _ = tokio::task::spawn_blocking(move || wakes.take_carried()).await;
                     }
                     let now = fire::now();
                     pace.ran(Instant::now(), now);
@@ -347,6 +365,37 @@ mod tests {
     use kuvo_store::wakes::{Contents, Place, Watch};
 
     const NOW: i64 = 1_800_000_000;
+
+    /// While the update is on trial, looking again at files that couldn't be read sends nothing early.
+    #[test]
+    fn on_trial_what_is_due_waits() {
+        let home = tempfile::tempdir().unwrap();
+        let tried = Taken::Tried(from_files::take_in(home.path(), NOW).unwrap());
+        assert_eq!([Taken::No.goes(TRIAL), tried.goes(ROUND), tried.goes(TRIAL), Taken::Yes.goes(Duration::ZERO)], [false, false, true, true]);
+    }
+
+    /// What can't be read yet isn't none: not in how many wait, nor for a conversation while its bot
+    /// can't be told.
+    #[test]
+    fn what_cant_be_read_isnt_said_to_be_none() {
+        let home = tempfile::tempdir().unwrap();
+        let _taken = from_files::take_in(home.path(), NOW).unwrap();
+        let (places, mut scheduled) = (Places::of(home.path()), Scheduled::new(home.path()));
+        let unread = |ids: &str| places.database.write(|tables| tables.put_state("unread", ids)).unwrap();
+        assert_eq!((scheduled.count(), places.place_of("ses_a").unwrap()), (Some(0), None));
+        unread(r#"["ses_b"]"#);
+        assert_eq!((scheduled.count(), places.place_of("ses_a").unwrap(), places.place_of("ses_b").is_err()), (None, None, true));
+        unread(r#"["bots/"]"#);
+        assert!(places.place_of("ses_a").is_err());
+        // One that has its own is no bot's.
+        let own = Place { id: "ses_a".into(), session: Some("ses_a".into()), ..Place::default() };
+        places.database.write(|tables| tables.put_place(&own)).unwrap();
+        assert_eq!(places.place_of("ses_a").unwrap(), Some(own));
+        // A bot whose conversation can't be read can be anyone's.
+        unread("[]");
+        std::fs::create_dir_all(places.bots.join("bot_a/session")).unwrap();
+        assert_eq!((places.place_of("ses_a").is_ok(), places.place_of("ses_c").is_err()), (true, true));
+    }
 
     /// Quit Kuvo says what waits here: each wake-up and watch of a bot or conversation that isn't held.
     #[tokio::test]

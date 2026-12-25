@@ -846,7 +846,8 @@ impl Bots {
                 // As for Cancel, let any delivery already in progress finish.
                 // The next round will see the intent even if moving to trash fails.
                 let _sent = self.inner.wakes.sent().await.map_err(|not| (503, not.words.unwrap_or_default()))?;
-                // Its wake-ups go to the trash with it, so they're to be known.
+                // Its wake-ups go to the trash with it, so they're to be known. (Older files that
+                // can't be read are in its folder, and go with that.)
                 self.inner.wakes.places().read(|_| Ok(()))
                     .map_err(|error| (503, format!("The bot can't be deleted now, as its wake-ups can't be read: {error}")))?;
                 if super::primary::is_primary(id) {

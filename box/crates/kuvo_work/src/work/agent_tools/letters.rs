@@ -671,6 +671,7 @@ impl Work {
             Some(0)
         } else {
             self.count_message(key)
+                .map_err(|error| format!("This computer couldn't count the message, so it wasn't sent. Try again: {error}"))?
         };
         let Some(counted) = counted else {
             return Ok(refused(

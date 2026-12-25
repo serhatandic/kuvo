@@ -77,6 +77,11 @@ pub fn said<'a>(held: &'a [Rule], person: Option<&Path>, action: &str, name: &st
     held.iter().rev().find(|rule| crate::skills::matches_glob(&rule.action, action) && crate::skills::matches_glob(&rule.resource, &name)).map(|rule| rule.effect.as_str())
 }
 
+/// Whether an allowed `one` (an action and what of it) is an exception to what's asked about by `ask`.
+pub fn is_exception(one: (&str, &str), ask: (&str, &str), person: Option<&Path>) -> bool {
+    Own::of((one.0, one.1, "allow"), person).is_exception_to(&Own::of((ask.0, ask.1, "ask"), person))
+}
+
 /// Whether some thing may be both `one`'s and `other`'s, two patterns. Yes where it can't be told.
 pub fn meet(one: &str, other: &str) -> bool {
     shared(one, other).is_none_or(|both| !both.is_empty())

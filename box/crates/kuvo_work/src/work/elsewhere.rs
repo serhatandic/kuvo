@@ -341,7 +341,10 @@ impl Work {
         }
         let checks = self.allow_checks(engine, &data, &permission).await;
         let approvals = crate::approval::Approvals::new(&self.home, self.settings.is_mac());
-        let local_rules = approvals.permissions_here().unwrap_or_default();
+        let local_rules = approvals.permissions_here().unwrap_or_else(|| {
+            let kept: Vec<_> = data["permissions"].as_array().into_iter().flatten().filter_map(kuvo_store::session_rules::Rule::of).collect();
+            kuvo_store::session_rules::held_back(&kept)
+        });
         let title = data["title"].as_str().filter(|title| !title.is_empty());
         Admission::Permission(Permission {
             title: title.unwrap_or("New Session").to_owned(),
