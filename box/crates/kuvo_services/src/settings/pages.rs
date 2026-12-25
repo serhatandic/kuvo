@@ -1,7 +1,9 @@
 //! Section descriptions and settings kept by the computer.
 use super::*;
 use kuvo_agents::session_view::Compaction;
-use kuvo_protocol::settings_pages::{browser, damaged::{self, Damaged}, models, sections};
+use kuvo_store::settings_store;
+use kuvo_protocol::settings_pages::{browser, damaged::{self, Damaged, Over}, models, sections};
+use kuvo_setup::choices;
 #[cfg(test)]
 use kuvo_protocol::settings_pages::sections::Described;
 
@@ -59,12 +61,43 @@ pub(super) async fn said(error: Refusal, fallback: &str) -> String {
 }
 
 /// The card for a file of this computer's that can't be read now: opened by the app here, named elsewhere.
-pub(super) async fn damaged(ctx: &Context, path: &std::path::Path, of: impl for<'a> FnOnce(&str, &'a str, Option<String>) -> Damaged<'a>) -> Value {
+pub(super) async fn damaged(ctx: &Context, path: &std::path::Path, of: impl for<'a> FnOnce(&str, &'a str, Option<String>, Option<Over>) -> Damaged<'a>) -> Value {
     let opens = from_here(ctx).then(|| advanced::address(path)).flatten();
-    damaged::card(&of(&in_words(&computer_title(ctx).await), &crate::config::shown_root(path), opens))
+    let over = if path.ends_with(settings_store::FILE) { Some(over(ctx).await) } else { None };
+    damaged::card(&of(&in_words(&computer_title(ctx).await), &crate::config::shown_root(path), opens, over))
 }
 
-/// The settings file's card, where that's what can't be read. (What's wrong in it goes to the log.)
+/// What starting over with this computer's settings comes to.
+async fn over(ctx: &Context) -> Over {
+    let home = ctx.settings.home.clone();
+    let all = tokio::task::spawn_blocking(move || settings_store::read(&home, settings_store::APPROVAL).is_err()).await.unwrap_or(true);
+    let accepted = ctx.settings.setup.choices().unwrap_or_default();
+    let back = accepted.fields.iter().any(|(key, value)| choices::whose(key).is_none_or(|whose| whose == accepted.own) && !value.is_null());
+    let others = ctx.settings.peers.view().roster.members.len() > 1;
+    let work = others && !accepted.fields.contains_key(&choices::of_computer(choices::OTHER_COMPUTERS, &accepted.own));
+    let start = [choices::of_computer(choices::START, &accepted.own), choices::START.to_owned()].into_iter().find_map(|key| accepted.fields.get(&key)?.as_str());
+    Over { back, full: start == Some("fullAccess"), others, work, mac: kuvo_os::mac_box::mac_home(&ctx.settings.home), all }
+}
+
+/// Starts over, once the person said yes: the file that can't be read is kept beside the new one.
+async fn start_over(ctx: &Context) -> Result<(), Refusal> {
+    let (paths, accepted) = (crate::config::ConfigPaths::for_home(&ctx.settings.home, kuvo_os::platform::ON_MAC), ctx.settings.setup.choices());
+    let done = tokio::task::spawn_blocking(move || crate::setup_choices::start_over(&paths, accepted.as_ref())).await.map_err(io::Error::other).flatten();
+    let Err(error) = done else { return Ok(()) };
+    eprintln!("Kuvo could not start over with the settings here: {error}");
+    let computer = in_words(&computer_title(ctx).await);
+    let why = match error.kind() {
+        io::ErrorKind::Interrupted => return Err(refused(StatusCode::INTERNAL_SERVER_ERROR, format!("Kuvo couldn’t start over yet: the file on {computer} couldn’t be moved. It goes on with it by itself as soon as it can."))),
+        io::ErrorKind::ResourceBusy => error.to_string(),
+        io::ErrorKind::WouldBlock => format!("Another Kuvo on {computer} is still using its settings. Try again in a moment."),
+        io::ErrorKind::StorageFull => format!("The disk of {computer} is full. Make room on it, then try again."),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => format!("Kuvo isn’t allowed to change its own folder on {computer} ({}).", crate::config::shown_root(&ctx.settings.home.join("box"))),
+        _ => format!("The file on {computer} couldn’t be moved: {error}."),
+    };
+    Err(refused(StatusCode::INTERNAL_SERVER_ERROR, format!("Kuvo couldn’t start over, and nothing was changed. {why}")))
+}
+
+/// The settings' card, where they can't be read. (What's wrong with them goes to the log.)
 pub(super) async fn settings_damaged(ctx: &Context) -> Option<Value> {
     let home = ctx.settings.home.clone();
     let file = tokio::task::spawn_blocking(move || {
@@ -243,6 +276,9 @@ pub async fn act(
     // (Nothing to do but read it anew, which the answer does.)
     if action["id"] == damaged::AGAIN {
         return Ok(());
+    }
+    if action["id"] == damaged::OVER {
+        return start_over(ctx).await;
     }
     if section == Section::Accounts {
         return model_settings::act_account(ctx, row, action, _values).await;

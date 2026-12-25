@@ -163,6 +163,14 @@ pub(super) fn bring_all(db: &Connection, home: &Path) -> Result<(), sqlite::Erro
     settle(db, home)
 }
 
+/// Notes every area as brought in, with nothing taken from its files as they are now.
+pub(super) fn pass_over(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
+    for area in FILES {
+        note(db, area.name, &said(home, area).map(|(_, files)| files).unwrap_or_default())?;
+    }
+    settle(db, home)
+}
+
 pub(super) fn settle(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
     if !crate::kuvo_updates::on_trial(home) && !settled(db)? {
         note(db, SETTLED, &json!(true))?;

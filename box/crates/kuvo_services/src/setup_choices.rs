@@ -61,6 +61,9 @@ struct Common {
     /// Each choice another computer changed, until it's changed here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     changed: BTreeMap<String, Changed>,
+    /// When this computer's settings were started over with (Unix ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started_over: Option<i64>,
     /// Those of `CHOICES_BEFORE` a page still names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     before: Vec<String>,
@@ -92,7 +95,7 @@ impl Common {
     /// As `accepted` is looked at, `first` since this computer started, where `own` is kept here.
     fn looks_at(&mut self, accepted: &SetupChoices, first: bool, own: &Map<String, Value>) {
         if self.setup != accepted.setup {
-            *self = Self { setup: accepted.setup.clone(), before: std::mem::take(&mut self.before), ..Self::default() };
+            *self = Self { setup: accepted.setup.clone(), before: std::mem::take(&mut self.before), started_over: self.started_over, ..Self::default() };
         }
         // (Refused by a main computer that may have been updated since.)
         self.sent.retain(|_, sent| !(first && sent.held));
@@ -228,6 +231,43 @@ pub fn use_before(paths: &ConfigPaths, named: &[String]) -> Result<(), String> {
         }
         before_seen(&paths.home, named)
     }).map_err(|error| error.to_string())
+}
+
+/// Starts over with settings here that can't be read. What the setup has of them, in the copy that's
+/// `accepted` here, is there from the first moment, this computer's own too: a rule that's for every
+/// computer is never missing, and nothing's taken for taken back here.
+pub fn start_over(paths: &ConfigPaths, accepted: Option<&SetupChoices>) -> io::Result<()> {
+    let home = &paths.home;
+    settings_store::start_over(home, || {
+        let mut common = Common { started_over: Some(kuvo_store::now_ms()), ..Common::default() };
+        if let Some(accepted) = accepted {
+            let kept = Kept { paths: paths.clone(), own: Arc::new(Nothing), key: accepted.own.clone() };
+            let known = accepted.fields.iter().filter(|(key, value)| choices::whose(key).is_none_or(|whose| whose == kept.key) && choices::checked(key, value).is_some());
+            let known: Map<_, _> = known.map(|(key, value)| (key.clone(), value.clone())).collect();
+            let own = |name: &str| known.get(&choices::of_computer(name, &kept.key));
+            // (First: where every computer's is Full Access and this one's isn't, that's never allowed here.)
+            if let Some(mode) = own(choices::START).and_then(Value::as_str) {
+                new_sessions::change_start(home, |start| start.own = Some(mode.to_owned()))?;
+            }
+            if let Some(may) = own(choices::OTHER_COMPUTERS) {
+                new_sessions::change_approvals(home, |approvals| approvals.insert("otherComputers".into(), may.clone()))?;
+            }
+            if let Some(Value::Object(awake)) = own(choices::KEEP_AWAKE) {
+                settings_store::change(home, settings_store::WORK, |work| {
+                    work.extend(awake.iter().filter(|(_, on)| on.is_boolean()).map(|(name, on)| (name.clone(), on.clone())));
+                    Ok(())
+                })?;
+            }
+            let failed = kept.write(&known, &kept.read(accepted)).into_values().next();
+            let none = |value: &Value| value.is_null() || value.as_array().is_some_and(Vec::is_empty);
+            let differs = kept.read(accepted).into_iter().find(|(key, now)| known.get(key).is_some_and(|known| known != now && !(none(known) && none(now)))).map(|(key, _)| format!("{key} couldn't be kept"));
+            if let Some(error) = failed.or(differs) {
+                return Err(io::Error::other(error));
+            }
+            (common.setup, common.agreed) = (accepted.setup.clone(), known);
+        }
+        change(home, |now| *now = common)
+    })
 }
 
 /// No choice of the computer's own.
@@ -621,7 +661,7 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
         };
         sending.insert(key.clone(), Sent::new(&key, value, operation, &accepted));
     }
-    let look = Look { kept: kept.clone(), accepted: accepted.clone(), first, own, known: common.sent, steps };
+    let look = Look { kept: kept.clone(), accepted: accepted.clone(), first, own, known: common.sent, started_over: common.started_over, steps };
     let (sending, mut failed) = off(move || look.keep(sending, others)).await?.map_err(words)?;
     for (key, sent) in sending {
         // (Another computer's own that left has no choice to be over.)
@@ -643,6 +683,7 @@ struct Look {
     first: bool,
     own: Map<String, Value>,
     known: BTreeMap<String, Sent>,
+    started_over: Option<i64>,
     steps: Steps,
 }
 
@@ -651,9 +692,13 @@ impl Look {
     /// all in one go, so a stop at any moment leaves nothing to guess. Answers what's to be sent,
     /// and why something couldn't be kept.
     fn keep(self, mut sending: BTreeMap<String, Sent>, others: impl Fn(&str) -> bool) -> io::Result<(BTreeMap<String, Sent>, Option<String>)> {
-        let Self { kept, accepted, first, own, known, mut steps } = self;
+        let Self { kept, accepted, first, own, known, started_over, mut steps } = self;
         let home = &kept.paths.home;
         settings_store::together(home, || {
+            // (What was looked at isn't here any more: that says nothing of what's here now.)
+            if read(home)?.started_over != started_over {
+                return Ok((BTreeMap::new(), None));
+            }
             // How sessions start stays as it was here: the setup's counts beside it, as this computer's own.
             let own_start = steps.before.remove(choices::START);
             if let Some(mode) = own_start.as_ref().and_then(Value::as_str) {
@@ -836,7 +881,7 @@ mod tests {
         let (own, mut common) = (kept.read(accepted), read(home).unwrap());
         common.looks_at(accepted, false, &own);
         let steps = steps(&own, accepted, &common, never);
-        let look = Look { kept, accepted: accepted.clone(), first: false, own, known: common.sent, steps };
+        let look = Look { kept, accepted: accepted.clone(), first: false, own, known: common.sent, started_over: common.started_over, steps };
         look.keep(BTreeMap::new(), |_| false).unwrap();
         read(home).unwrap()
     }
@@ -1202,6 +1247,51 @@ mod tests {
         let home = joins(json!(3));
         let known = looked(home.path(), &seven);
         assert_eq!(steps(&map(json!({ "pin:bot_a": false })), &seven, &known, never).tell, map(json!({ "pin:bot_a": false })));
+    }
+
+    /// Its settings couldn't be read, and it started over: what it had chosen itself, for every computer or
+    /// for this one, is here at once and is never told as taken back.
+    #[test]
+    fn a_computer_that_started_over_has_what_the_setup_has_and_tells_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let paths = ConfigPaths::for_home(home, true);
+        // (A computer's key.)
+        let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let own = |name: &str| choices::of_computer(name, key);
+        let mut shared = map(json!({
+            "model": "a/a", "agentUpdates": "early", "searchEngine": "kagi", "pin:bot_a": 7, "betas": true, "startMode": "fullAccess",
+            "permissions": [{ "action": "shell", "resource": "git push *", "effect": "deny" }],
+        }));
+        shared.extend([(own(choices::START), json!("askFirst")), (own(choices::OTHER_COMPUTERS), json!(false)), (own(choices::KEEP_AWAKE), json!({ "keepsAwake": false, "awakeOnBattery": null }))]);
+        let another = choices::of_computer(choices::OTHER_COMPUTERS, "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        let accepted = SetupChoices {
+            own: key.into(),
+            made: shared.keys().map(|name| (name.clone(), Made { by: key.into(), at: 1 })).collect(),
+            fields: shared.clone().into_iter().chain([(another.clone(), json!(true))]).collect(),
+            ..setup(true, 9, json!({}))
+        };
+        kuvo_store::files::write_atomic(&home.join(kuvo_updates::FILE), br#"{"betas":false}"#).unwrap();
+        kuvo_store::files::write_atomic(&home.join(settings_store::FILE), b"damaged").unwrap();
+        // A look at what was here before, which ends only once this has started over.
+        let kept = Kept { paths: paths.clone(), own: Arc::new(Nothing), key: key.into() };
+        let nothing: Map<_, _> = shared.keys().map(|name| (name.clone(), Value::Null)).collect();
+        let look = Look { kept: kept.clone(), accepted: accepted.clone(), first: false, own: Map::new(), known: BTreeMap::new(), started_over: None, steps: Steps { agreed: nothing, ..Steps::default() } };
+        start_over(&paths, Some(&accepted)).unwrap();
+        look.keep(BTreeMap::new(), |_| false).unwrap();
+        let common = read(home).unwrap();
+        assert_eq!((&common.agreed, common.agreed.contains_key(&another)), (&shared, false));
+        let start = new_sessions::start(home).unwrap();
+        assert_eq!((start.everywhere.as_deref(), start.own.as_deref()), (Some("fullAccess"), Some("askFirst")));
+        let approvals = new_sessions::approvals(home);
+        assert_eq!((&approvals["otherComputers"], approvals.get("fullAccess")), (&json!(false), None));
+        assert_eq!(settings_store::read(home, settings_store::WORK).unwrap(), map(json!({ "keepsAwake": false })));
+        let steps = steps(&kept.read(&accepted), &accepted, &common, never);
+        assert_eq!((steps.tell, steps.take), (Map::new(), Map::new()));
+        // Without a copy all is as at first.
+        settings_store::change(home, settings_store::SETTINGS, |kept| { kept.insert("permissions".into(), json!("by hand")); Ok(()) }).unwrap();
+        start_over(&paths, None).unwrap();
+        assert!(read(home).unwrap().agreed.is_empty() && kept.read(&SetupChoices::default()).get("model") == Some(&Value::Null));
     }
 
     /// The main computer was one from before the choices for a while, and the setup lost them.

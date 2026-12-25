@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 
 use kuvo_protocol::settings_pages::clock::{self, OWN_CLOCK};
 use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer};
-use kuvo_protocol::settings_pages::{advanced, browser, everywhere, instructions, models, new_sessions, sections};
+use kuvo_protocol::settings_pages::{advanced, browser, damaged, everywhere, instructions, models, new_sessions, sections};
 use serde_json::{Value, json};
 
 use super::Settings;
@@ -167,6 +167,12 @@ impl Settings {
                     return Some(refused(409, &computer::nobody_at(name)));
                 }
                 match *section {
+                    _ if *action == damaged::OVER => {
+                        if let Some(why) = &self.permissions.unsaved {
+                            return Some(refused(500, why));
+                        }
+                        self.damaged = false;
+                    }
                     "updates" => self.updates.act(id, action),
                     "permissions" => {
                         if let Some(why) = &self.permissions.unsaved {
@@ -307,7 +313,7 @@ impl Settings {
             "instructions" => Some(self.instructions_page()),
             "new-sessions" | "models" => Some(self.choices_page(section, None)),
             "advanced" => Some(Self::advanced_page()),
-            "permissions" if self.damaged => Some(damaged_page(section, "Permissions")),
+            "permissions" if self.damaged => Some(self.damaged_page(section, "Permissions")),
             "permissions" => Some(stamped(self.permissions.page(&self.approval))),
             "away" => Some(self.away_page()),
             "browser" => Some(self.browser_page()),
@@ -332,6 +338,14 @@ impl Settings {
         stamped(instructions::page(&self.instructions))
     }
 
+    /// A page read from the settings while they can't be read (`kuvo_protocol::settings_pages::damaged`).
+    pub(super) fn damaged_page(&self, id: &str, title: &str) -> Value {
+        let file = "/Users/sam/.kuvo-code/box/settings.db";
+        let over = damaged::Over { back: !self.only_copy, others: !self.only_copy, work: false, mac: true, full: false, all: true };
+        let card = damaged::settings("this Mac", file, Some(format!("file://{file}")), Some(over));
+        stamped(kuvo_protocol::settings_pages::page(id, title, vec![damaged::card(&card)]))
+    }
+
     /// As a box describes it (`kuvo_protocol::settings_pages::advanced`): logs and diagnostics.
     fn advanced_page() -> Value {
         stamped(advanced::page(&advanced::Advanced { diagnostics: DIAGNOSTICS, logs_denied: None }))
@@ -341,7 +355,7 @@ impl Settings {
     /// the settings and the models offered (none: they couldn't be read).
     pub(super) fn choices_page(&self, section: &str, offered: Option<&Value>) -> Value {
         if self.damaged {
-            return damaged_page(section, section);
+            return self.damaged_page(section, section);
         }
         if section == "new-sessions" {
             return stamped(new_sessions::page(&self.config, offered, self.new_thinking.as_deref()));
@@ -519,11 +533,4 @@ fn find(page: &Value, id: &str) -> Option<Value> {
 /// the page was updated from (#994).
 fn changed_since(name: &str, here: bool) -> String {
     if here { "It changed since you read it.".into() } else { format!("Updated from {name} — check and try again") }
-}
-
-/// A page read from the settings while that can't be read (`kuvo_protocol::settings_pages::damaged`).
-pub(super) fn damaged_page(id: &str, title: &str) -> Value {
-    let file = "/Users/sam/.kuvo-code/box/settings.db";
-    let card = kuvo_protocol::settings_pages::damaged::settings("this Mac", file, Some(format!("file://{file}")));
-    stamped(kuvo_protocol::settings_pages::page(id, title, vec![kuvo_protocol::settings_pages::damaged::card(&card)]))
 }
