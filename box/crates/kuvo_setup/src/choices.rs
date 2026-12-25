@@ -13,6 +13,9 @@ pub const MODEL: &str = "model";
 pub const SUBAGENT_MODEL: &str = "subagentModel";
 /// The model that suggests what to write next. None: nothing is suggested.
 pub const SUGGESTION_MODEL: &str = "suggestionModel";
+/// How hard each of those two thinks, for the model it was picked for ("provider/id#level").
+pub const SUBAGENT_THINKING: &str = "subagentThinking";
+pub const SUGGESTION_THINKING: &str = "suggestionThinking";
 /// The coding agent a new session starts on where no model is chosen.
 pub const AGENT: &str = "agent";
 pub const THINKING: &str = "thinking";
@@ -175,6 +178,7 @@ pub fn checked(key: &str, value: &Value) -> Option<Value> {
     }
     let fits = match key {
         MODEL | SUBAGENT_MODEL | SUGGESTION_MODEL => value.is_null() || text(value, 300) && value != "",
+        SUBAGENT_THINKING | SUGGESTION_THINKING => value.is_null() || text(value, 400) && value.as_str().is_some_and(|text| text.contains('#')),
         // (Empty is a choice of its own: branches start with nothing.)
         BRANCH_PREFIX => value.is_null() || text(value, 200),
         AGENT | THINKING => value.is_null() || text(value, 200) && value != "",
@@ -232,6 +236,8 @@ mod tests {
             (NEVER_OFFERED, json!(["example.com"]), json!([""])),
             (AGENT, json!("codex-cli"), json!("")),
             (THINKING, json!("high"), json!(3)),
+            (SUBAGENT_THINKING, json!("codex-cli/gpt#high"), json!("high")),
+            (SUGGESTION_THINKING, Value::Null, json!(3)),
             (BETAS, json!(true), json!("betas")),
             (AGENT_UPDATES, json!("early"), json!("sometimes")),
             (COMMIT_INSTRUCTIONS, json!("Short.\nNo prefixes."), json!("")),

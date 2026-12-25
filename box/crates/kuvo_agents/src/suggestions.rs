@@ -12,6 +12,7 @@ use crate::{
     session_store::{MessageOrder, SessionHeader, SessionStore},
 };
 use kuvo_os::watch::{FileSet, WatchHub};
+use kuvo_protocol::settings_pages;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -25,7 +26,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 /// Where the model is kept among the computer's settings, as "provider/model", or [`KUVO_PICKS`].
 /// Absent is off.
-pub const SETTING: &str = kuvo_protocol::settings_pages::models::SUGGESTIONS.key;
+pub const SETTING: &str = settings_pages::models::SUGGESTIONS.key;
 
 /// No one model: a small one of the agent each conversation is on, on the account it's on.
 pub const KUVO_PICKS: &str = kuvo_protocol::settings_pages::models::KUVO_PICKS;
@@ -362,6 +363,12 @@ impl Inner {
         }))
     }
 
+    /// The effort picked for the model picked, as it's kept now.
+    fn level(&self) -> Option<String> {
+        let settings = kuvo_store::settings::load(&self.home, self.mac).ok()??;
+        settings_pages::models::SUGGESTION_LEVEL.picked(&Value::Object(settings)).map(str::to_owned)
+    }
+
     /// A small model of the agent and account `session` is on: its words go to nobody new. None
     /// where that agent lists no small one.
     async fn small_model(&self, session: &str, header: &SessionHeader) -> io::Result<Option<ModelRef>> {
@@ -430,6 +437,8 @@ impl Inner {
             },
             Picked::KuvoPicks => None,
         };
+        // (Picked for that model: the one Kuvo picks instead runs at its least.)
+        let level = own.as_ref().and_then(|_| self.level());
         let mut model = match own {
             Some(model) => model,
             None => match self.small_model(session, &header).await? {
@@ -449,7 +458,7 @@ impl Inner {
         if let Ok(Ok(models)) = tokio::time::timeout(CHECK, entry.agent.choice_models()).await {
             model.variant = models.models.iter()
                 .find(|listed| is(listed, &model))
-                .and_then(|listed| lowest(&listed.efforts));
+                .and_then(|listed| effort(&listed.efforts, level.as_deref()));
         }
         let prompt = prompt(&messages);
         let OneOff { text, usage } = tokio::time::timeout(ANSWER, entry.agent.generate(&prompt, Some(&model)))
@@ -578,13 +587,9 @@ fn shortened(text: &str, most: usize) -> String {
     format!("{head}\n[…]\n{tail}")
 }
 
-/// The model's least effort: a suggestion is worth no more.
-fn lowest(efforts: &[String]) -> Option<String> {
-    const ORDER: &[&str] = &["none", "off", "minimal", "low", "medium"];
-    ORDER.iter()
-        .find_map(|least| efforts.iter().find(|effort| effort.eq_ignore_ascii_case(least)))
-        .or_else(|| efforts.first())
-        .cloned()
+/// The effort `picked` for the model where it has that one, else its least.
+fn effort(efforts: &[String], picked: Option<&str>) -> Option<String> {
+    efforts.iter().find(|effort| Some(effort.as_str()) == picked).or_else(|| settings_pages::models::least(efforts)).cloned()
 }
 
 const INSTRUCTION: &str = "\
@@ -678,11 +683,13 @@ mod tests {
     }
 
     #[test]
-    fn it_runs_at_the_models_least_effort() {
-        let efforts = |list: &[&str]| lowest(&list.iter().map(|e| (*e).to_owned()).collect::<Vec<_>>());
-        assert_eq!(efforts(&["high", "medium", "low"]).as_deref(), Some("low"));
-        assert_eq!(efforts(&["low", "none"]).as_deref(), Some("none"));
-        assert_eq!(efforts(&[]), None);
+    fn it_runs_at_the_models_least_effort_until_another_is_picked() {
+        let efforts = |list: &[&str], picked| effort(&list.iter().map(|e| (*e).to_owned()).collect::<Vec<_>>(), picked);
+        assert_eq!(efforts(&["high", "medium", "low"], None).as_deref(), Some("low"));
+        assert_eq!(efforts(&["low", "none"], None).as_deref(), Some("none"));
+        assert_eq!(efforts(&["high", "medium", "low"], Some("medium")).as_deref(), Some("medium"));
+        assert_eq!(efforts(&["high", "low"], Some("medium")).as_deref(), Some("low"), "the model here has no such level");
+        assert_eq!(efforts(&[], Some("high")), None);
     }
 
     #[test]

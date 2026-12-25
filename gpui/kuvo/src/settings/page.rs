@@ -846,13 +846,15 @@ impl SettingsView {
             // A model the box describes: the model picker over its choices (one that isn't a
             // model, the box's "automatic", ahead of them); a pick goes as the row's change.
             Control::ModelChoice { shown, choices, chosen, at } => {
-                let fallback = at.row == "new-model";
+                let level = super::defaults::level_of(&at);
                 let this = cx.entity().downgrade();
                 let open = move |window: &mut gpui::Window, cx: &mut gpui::App| {
                     let catalog = super::form::choice_catalog(&choices, &chosen);
                     let current = choices.iter().find(|choice| choice.id == chosen).and_then(|choice| choice.model.clone()).map(|model| kuvo_box::typed::ModelRef { provider_id: model.provider_id, id: model.id, variant: None });
-                    let (this, choices, chosen, at) = (this.clone(), choices.clone(), chosen.clone(), at.clone());
-                    let session = fallback.then(|| this.upgrade()).flatten();
+                    let (this, choices, at) = (this.clone(), choices.clone(), at.clone());
+                    let session = level.and_then(|level| Some((level, this.upgrade()?)));
+                    let ahead: Vec<String> = super::form::unmodelled(&choices).map(|choice| choice.id.clone()).collect();
+                    let (unset, unset_at, section) = (this.clone(), at.clone(), at.section.clone());
                     cx.new(|cx| {
                         let picker = crate::model_picker::ModelPicker::new(
                             std::sync::Arc::new(catalog),
@@ -865,20 +867,18 @@ impl SettingsView {
                                     (None, None) => true,
                                     _ => false,
                                 });
-                                if let Some(pick) = pick.filter(|pick| fallback || pick.id != chosen) {
-                                    if fallback {
-                                        this.update(cx, |this, cx| this.pick_default("new-model", &pick.id, cx)).ok();
-                                        return;
-                                    }
-                                    let value = serde_json::json!(pick.id);
-                                    this.update(cx, |this, cx| this.act(Act::Change { at: at.clone(), value, asked: false }, cx)).ok();
-                                }
+                                let Some(pick) = pick else { return };
+                                this.update(cx, |this, cx| this.pick_choice(&at, &pick.id, cx)).ok();
                             }),
                             window,
                             cx,
-                        );
+                        )
+                        .on_unset(std::rc::Rc::new(move |ix, _, cx| {
+                            let Some(pick) = ahead.get(ix) else { return };
+                            unset.update(cx, |this, cx| this.pick_choice(&unset_at, pick, cx)).ok();
+                        }));
                         match session {
-                            Some(view) => super::defaults::with_thinking(picker, view, cx),
+                            Some((level, view)) => super::defaults::with_thinking(picker, section, level, view, cx),
                             None => picker,
                         }
                     })

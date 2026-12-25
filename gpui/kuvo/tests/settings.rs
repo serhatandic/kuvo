@@ -3758,7 +3758,10 @@ fn settings_model_choices_keep_the_providers_heading(cx: &mut TestAppContext) {
     section(&workspace, cx, "new-sessions");
     click(cx, "row-new-model-menu");
     click(cx, "model-rail-openai");
-    assert!(shown(cx, "model-heading-OpenAI · through OpenCode"));
+    let heading = bounds(cx, "model-heading-OpenAI · through OpenCode").unwrap();
+    // (What's no provider's stands over the provider's name.)
+    assert!(bounds(cx, "model-row-unset").unwrap().bottom() <= heading.top());
+    assert!(bounds(cx, "model-row-openai/gpt-6").unwrap().top() >= heading.bottom());
 }
 
 #[gpui::test]
@@ -3858,7 +3861,8 @@ fn next_prompt_suggestions_take_a_model_and_say_why_they_stopped(cx: &mut TestAp
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "new-sessions");
-    let picked = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_shown("row-suggestion-model"));
+    let picked_for = |cx: &mut VisualTestContext, row: &str| view.read_with(cx, |view, _| view.row_shown(row));
+    let picked = |cx: &mut VisualTestContext| picked_for(cx, "row-suggestion-model");
     assert_eq!(picked(cx).as_deref(), Some("Off"));
     assert!(!shown(cx, "row-suggestion-model-notice"));
     click(cx, "row-suggestion-model-menu");
@@ -3866,8 +3870,35 @@ fn next_prompt_suggestions_take_a_model_and_say_why_they_stopped(cx: &mut TestAp
     click(cx, "model-row-openai/gpt-6");
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/models");
     assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("suggestion-model"), json!("openai/gpt-6")));
+    // How hard it thinks is in its picker, the least until another is picked, and never a row of its own.
+    let model = picked(cx).unwrap();
+    let (name, least) = model.rsplit_once(" · ").expect("the level it runs at");
+    assert_eq!(least, "Low");
+    assert!(!shown(cx, "row-suggestion-thinking"));
+    click(cx, "row-suggestion-model-menu");
+    assert!(!shown(cx, "model-effort-automatic"));
+    click(cx, "model-effort-high");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/models");
+    assert_eq!((sent[1]["row"].clone(), sent[1]["value"].clone()), (json!("suggestion-thinking"), json!("high")));
+    assert_eq!(picked(cx).unwrap(), format!("{name} · High"));
+    // And it can be turned off again.
+    click(cx, "row-suggestion-model-menu");
+    click(cx, "model-row-unset-1");
+    assert_eq!(picked(cx).as_deref(), Some("Off"));
+    cx.simulate_keystrokes("escape");
+    click(cx, "row-suggestion-model-menu");
+    click(cx, "model-rail-openai");
+    click(cx, "model-row-openai/gpt-6");
     let model = picked(cx);
-    assert_ne!(model.as_deref(), Some("Off"));
+    // Subagents': their agent's own until one is picked.
+    click(cx, "row-subagent-model-menu");
+    click(cx, "model-rail-openai");
+    click(cx, "model-row-openai/gpt-6");
+    assert_eq!(picked_for(cx, "row-subagent-model").as_deref(), Some(name));
+    click(cx, "row-subagent-model-menu");
+    assert!(shown(cx, "model-effort-automatic"));
+    click(cx, "model-effort-high");
+    assert_eq!(picked_for(cx, "row-subagent-model").unwrap(), format!("{name} · High"));
 
     stand_in.stop_suggestions("Codex isn’t signed in on this Mac, so Kuvo picks the model here.", Some(("codex-cli", "Codex")));
     section(&workspace, cx, "browser");

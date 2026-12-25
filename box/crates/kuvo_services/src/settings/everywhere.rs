@@ -1,7 +1,7 @@
 //! What a page says of its choices that count on every computer (`setup_choices`): who changed one, that
 //! it waits for the main computer, and which computers can't use it. And what's a computer's own while it's
 //! away: its rows, kept by the setup, to change from here (the page `away`).
-use kuvo_protocol::settings_pages::{computer, everywhere as words, everywhere::{Instead, Offers}, new_sessions::{self, AUTOMATIC}, permissions as rules, updates};
+use kuvo_protocol::settings_pages::{computer, everywhere as words, everywhere::{Instead, Offers}, models, new_sessions::{self, AUTOMATIC}, permissions as rules, updates};
 use kuvo_setup::choices;
 
 use super::pages::computer_title;
@@ -19,6 +19,8 @@ fn choice_of(section: Section, row: &str, own: &str) -> Option<String> {
     let key = match (section, row) {
         (Section::Models, "subagent-model") => choices::SUBAGENT_MODEL,
         (Section::Models, "suggestion-model") => choices::SUGGESTION_MODEL,
+        (Section::Models, "subagent-thinking") => choices::SUBAGENT_THINKING,
+        (Section::Models, "suggestion-thinking") => choices::SUGGESTION_THINKING,
         (Section::NewSessions, "new-model") => choices::MODEL,
         (Section::NewSessions, new_sessions::LEVEL) => choices::THINKING,
         (Section::NewSessions, new_sessions::PREFIX) => choices::BRANCH_PREFIX,
@@ -41,6 +43,8 @@ fn choice_of(section: Section, row: &str, own: &str) -> Option<String> {
 fn shown(section: Section, id: &str, kept: &Value) -> Option<Value> {
     match (section, id) {
         (Section::NewSessions, new_sessions::PREFIX) => Some(json!(new_sessions::prefix(kept))),
+        // (Whichever model it's for.)
+        (Section::Models, id) if models::level(id).is_some() => Some(kept.as_str().and_then(|kept| kept.rsplit_once('#')).map_or(json!(AUTOMATIC), |(_, level)| json!(level))),
         (Section::Models | Section::NewSessions, _) => Some(if kept.is_null() { json!(AUTOMATIC) } else { kept.clone() }),
         (Section::Browser, "search-engine") => kept.is_string().then(|| kept.clone()),
         (Section::Browser, "offers") => Some(json!(*kept != false)),
@@ -166,6 +170,7 @@ fn had(key: &str, value: Option<&Value>, computers: &[Offers]) -> Option<words::
             words::agent_name(agent, computers).unwrap_or_else(|| agent.to_owned())
         }
         choices::THINKING => kuvo_protocol::settings_pages::new_sessions::thinking_title(value.as_str()?),
+        choices::SUBAGENT_THINKING | choices::SUGGESTION_THINKING => new_sessions::thinking_title(value.as_str()?.rsplit_once('#')?.1),
         choices::PERMISSIONS => match value.as_array()?.len() {
             1 => "1 rule for agents".to_owned(),
             many => format!("{many} rules for agents"),
@@ -206,6 +211,8 @@ fn named(key: &str) -> Option<&'static str> {
         choices::MODEL => "default model",
         choices::SUBAGENT_MODEL => "model for subagents",
         choices::SUGGESTION_MODEL => "suggestions",
+        choices::SUBAGENT_THINKING => "thinking for subagents",
+        choices::SUGGESTION_THINKING => "thinking for suggestions",
         choices::AGENT => "agent for new sessions",
         choices::THINKING => "thinking level",
         choices::PERMISSIONS => "permissions",
@@ -300,20 +307,20 @@ async fn name_and_check(ctx: &Context, section: Section, page: &mut Value) {
         }
         let Some(value) = row["value"].as_str().filter(|value| *value != AUTOMATIC).map(str::to_owned) else { continue };
         let cant = match row["id"].as_str() {
-            Some("new-model") => words::cant_use_model(&value, &computers, Instead::LastUsed),
-            Some("subagent-model") => words::cant_use_model(&value, &computers, Instead::SubagentsUseTheirs),
+            Some("new-model") => words::cant_use_model(&value, &computers, &everyone, Instead::LastUsed),
+            Some("subagent-model") => words::cant_use_model(&value, &computers, &everyone, Instead::SubagentsUseTheirs),
             // (Why not here is the row's own notice, with the way out.)
             Some("suggestion-model") => {
                 let told = !row["notice"].is_null();
                 let computers: Vec<_> = computers.iter().filter(|each| !(told && each.here)).copied().collect();
-                words::cant_use_model(&value, &computers, Instead::KuvoPicks)
+                words::cant_use_model(&value, &computers, &everyone, Instead::KuvoPicks)
             }
             _ => None,
         };
         if let Some(line) = cant {
             row["line"] = json!(line);
         }
-        if let Some(name) = words::model_name(&value, &computers) {
+        if let Some(name) = words::model_name(&value, &everyone) {
             for choice in row.get_mut("choices").and_then(Value::as_array_mut).into_iter().flatten().filter(|choice| choice["id"] == value && choice["title"] == value) {
                 choice["title"] = json!(name);
             }

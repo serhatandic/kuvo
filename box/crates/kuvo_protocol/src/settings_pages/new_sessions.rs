@@ -26,10 +26,10 @@ pub fn thinking_title(level: &str) -> String {
     }
 }
 
-/// The levels the model for new sessions offers (none: it isn't offered here, or has none), from the
-/// models offered (`kuvo/models/offered`) and the settings (`kuvo/config`).
-fn model_levels(offered: &Value, config: &Value) -> Option<Vec<String>> {
-    let (provider, id) = config["model"].as_str()?.split_once('/')?;
+/// The levels `model` ("provider/id") offers (none: it isn't offered here, or has none), from the
+/// models offered (`kuvo/models/offered`).
+pub(super) fn model_levels(offered: &Value, model: &Value) -> Option<Vec<String>> {
+    let (provider, id) = model.as_str()?.split_once('/')?;
     let model = offered["models"].as_array()?.iter().find(|model| {
         model["providerID"] == provider
             && (model["id"] == id || model["aliases"].as_array().is_some_and(|aliases| aliases.iter().any(|alias| alias == id)))
@@ -76,7 +76,7 @@ pub fn page(config: &Value, offered: Option<&Value>, thinking: Option<&str>) -> 
         // The model's own levels where they're known (as its picker shows them), else
         // the ones every model is asked for by; the one kept stays offered either way.
         let mut choices = vec![json!({ "id": AUTOMATIC, "title": "The Model’s Own" })];
-        let listed = offered.and_then(|offered| model_levels(offered, config))
+        let listed = offered.and_then(|offered| model_levels(offered, &config["model"]))
             .unwrap_or_else(|| THINKING.iter().map(|level| (*level).to_owned()).collect());
         choices.extend(listed.iter().map(|level| json!({ "id": level, "title": thinking_title(level) })));
         if let Some(level) = thinking.filter(|level| !listed.iter().any(|each| each == level)) {

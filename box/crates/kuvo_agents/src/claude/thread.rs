@@ -4201,9 +4201,13 @@ fn turn_launch(
     env.retain(|name, _| {
         !name.eq_ignore_ascii_case("NODE_OPTIONS")
             && !name.eq_ignore_ascii_case("CLAUDE_CODE_SUBAGENT_MODEL")
+            && !name.eq_ignore_ascii_case("CLAUDE_CODE_SUBAGENT_EFFORT")
     });
     if let Some(model) = &subagents.model {
         env.insert("CLAUDE_CODE_SUBAGENT_MODEL".into(), model.into());
+    }
+    if let Some(effort) = &subagents.effort {
+        env.insert("CLAUDE_CODE_SUBAGENT_EFFORT".into(), effort.into());
     }
     env.entry("CLAUDE_CODE_ENTRYPOINT".into())
         .or_insert_with(|| "sdk-ts".into());
