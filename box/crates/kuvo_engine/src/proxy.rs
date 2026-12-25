@@ -272,7 +272,15 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
                     crate::conversation::turn_words::fill(&mut page);
                     if let Some((session, _, _, _)) = session_tail {
                         engine.limit_words(session, &mut page).await;
+                        let rows = |page: &Value| page["data"].as_array().map_or(0, Vec::len);
+                        let read = rows(&page);
                         engine.bot_turns(session, &mut page, "data").await;
+                        // (OpenCode gives a way back on every page. A client goes by a full one, and
+                        // this one no longer says that it was.)
+                        let limit = crate::query(&request.path, "limit").and_then(|limit| limit.parse::<usize>().ok());
+                        if rows(&page) < read && limit.is_some_and(|limit| read >= limit) && page["cursor"].is_object() {
+                            page["cursor"]["more"] = Value::Bool(true);
+                        }
                     }
                 }
                 let mut reply = Reply::json(status, page);

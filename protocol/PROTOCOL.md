@@ -1049,7 +1049,8 @@ card with what it says of it, a picture or a file, a changed job, a failure with
 last message where they wait for it (a wake-up set for them, an answer that comes late, work it
 started). The rest isn't sent: a row with nothing for them is left out, and a part of one that isn't
 for them is blank, so the others keep their places. A page reads on until it's full, and `cursor`
-goes by the rows read. Live, such a turn's own message events aren't sent; `session.message.updated`
+goes by the rows read: `more: true` beside its `next` says there's more before a page that isn't
+full. A client goes back from a full page, or where it says so (OpenCode has a `next` on every page). Live, such a turn's own message events aren't sent; `session.message.updated`
 says there's something to read, and `session.execution.*` and the working line go on as in any turn.
 A bot begins what is for the person with `[for you]` (`[note]`, from before, is for quiet work); the
 box takes the marks off every page, event and list, half written too, so a client never sees one.
