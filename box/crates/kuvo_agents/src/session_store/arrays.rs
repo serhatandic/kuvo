@@ -28,10 +28,10 @@ impl SessionStore {
     /// each took, so it never keeps a disk or a processor busy; what's left is what's still there.
     pub async fn settle_arrays(self) {
         // (Until the update is confirmed, the release before may need them.)
-        self.settle_arrays_unless(|home| on_trial(home) || kuvo_os::power::sparing_battery()).await;
+        self.settle_arrays_unless(|home| on_trial(home) || kuvo_os::power::sparing_battery(), kuvo_os::platform::available_space).await;
     }
 
-    async fn settle_arrays_unless(self, not_now: impl Fn(&Path) -> bool) {
+    async fn settle_arrays_unless(self, not_now: impl Fn(&Path) -> bool, free: impl Fn(&Path) -> io::Result<u64>) {
         let Some(home) = self.home() else { return };
         timer_fires::sleep(Timer::TranscriptArraysRest, FIRST).await;
         let root = self.root.clone();
@@ -40,6 +40,7 @@ impl SessionStore {
             Ok(arrays) => arrays,
             Err(error) => return eprintln!("Kuvo couldn't look for older transcripts: {error}"),
         };
+        let mut no_room = 0;
         for (id, size) in arrays {
             // Taken in first. The array goes only after a rest: a reader that found no database just
             // before may be about to open it.
@@ -47,8 +48,10 @@ impl SessionStore {
                 while not_now(&home) {
                     timer_fires::sleep(Timer::TranscriptArraysRest, FIRST).await;
                 }
-                if kuvo_os::platform::available_space(&home).is_ok_and(|free| free < ROOM + 3 * size) {
-                    return eprintln!("Older transcripts stay as they are for now: the disk is almost full.");
+                // (One already in its database only gives room back.)
+                if !self.root.join(&id).join(TRANSCRIPT).exists() && free(&home).is_ok_and(|free| free < ROOM + 3 * size) {
+                    no_room += 1;
+                    break;
                 }
                 let began = Instant::now();
                 let done = if checked {
@@ -67,6 +70,9 @@ impl SessionStore {
                     }
                 }
             }
+        }
+        if no_room > 0 {
+            eprintln!("{no_room} older transcripts wait for room on the disk.");
         }
     }
 
@@ -298,12 +304,22 @@ mod tests {
         let trial = computer.home.path().join("run/previous");
         fs::create_dir_all(trial.parent().unwrap()).unwrap();
         fs::write(&trial, "versions/before/bin").unwrap();
-        let pass = tokio::spawn(computer.store.clone().settle_arrays_unless(on_trial));
+        let pass = tokio::spawn(computer.store.clone().settle_arrays_unless(on_trial, |_| Ok(u64::MAX)));
         tokio::time::sleep(FIRST * 10).await;
         assert!(computer.array().exists());
         fs::remove_file(&trial).unwrap();
         pass.await.unwrap();
         assert!(!computer.array().exists());
         assert!(broken.join("messages.json").exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn on_a_full_disk_only_what_gives_room_back_is_done() {
+        let computer = computer(&rows()).await;
+        computer.store.clone().settle_arrays_unless(|_| false, |_| Ok(ROOM)).await;
+        assert!(computer.array().exists() && !computer.folder().join(TRANSCRIPT).exists());
+        computer.store.take_in_array(ID).await.unwrap();
+        computer.store.clone().settle_arrays_unless(|_| false, |_| Ok(0)).await;
+        assert!(!computer.array().exists());
     }
 }
