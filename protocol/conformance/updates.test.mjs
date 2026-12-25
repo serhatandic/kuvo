@@ -16,6 +16,7 @@ import { Worker } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
 
 import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
+import { loadWire } from "./paired.mjs";
 import { bench } from "./bench.mjs";
 import { boxPack } from "./installed-app.mjs";
 import { askFirst, canUse, claudeEnvironment, headers, heldClaude, holderRecords, result, seedSession, settingsEngine, startClaudeBridge, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
@@ -2928,23 +2929,10 @@ for (const isolated of ["Member", "Main"]) test(`${isolated === "Main" ? "the ma
   await until(async () => (await row())?.reason !== warning, "the peer's warning clears");
 });
 
-async function referenceMailCodec(t) {
-  const wireFixture = releasedFixture("kuvo-link.js");
-  assert.ok(wireFixture, "Set KUVO_CONFORMANCE_BRIDGE to a stored release's bridge folder: this case reads an older box's mail.");
+function referenceMailCodec(t) {
   const root = scratch();
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
-  const isolated = { ...isolatedEnv(root), KUVO_HOME: path.join(root, "box") };
-  const before = Object.fromEntries(Object.keys(isolated).map(key => [key, process.env[key]]));
-  Object.assign(process.env, isolated);
-  let wireAPI;
-  try { wireAPI = await import(pathToFileURL(wireFixture).href); }
-  finally {
-    for (const [key, value] of Object.entries(before)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-  return wireAPI;
+  return loadWire(path.join(root, "box"), isolatedEnv(root));
 }
 
 async function releaseMailPeer(t, relay, observer, seed) {
