@@ -155,6 +155,21 @@ pub trait Dispatch: Send + Sync {
     fn deliver(&self, group_chat: Arc<GroupChat>, delivery: Delivery) -> Pending<'_, ()>;
 }
 
+/// Which messages of a group chat are read: those after `after`, or, where `newest` and more than a
+/// page came since, from the last page on. With `before`, only the page that ends before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Reading {
+    pub after: u64,
+    pub newest: bool,
+    pub before: Option<u64>,
+}
+
+impl From<u64> for Reading {
+    fn from(after: u64) -> Self {
+        Self { after, ..Self::default() }
+    }
+}
+
 /// The tool bridge and route handlers call the service. Only the authenticated
 /// peer receiver supplies the sender key, never the message body.
 pub trait GroupChatService: Send + Sync {
@@ -166,7 +181,7 @@ pub trait GroupChatService: Send + Sync {
     fn candidates(&self) -> Pending<'_, Candidates>;
     fn list(&self) -> Pending<'_, watch::Receiver<Arc<GroupChatList>>>;
     fn older(&self, cursor: GroupChatRef) -> Pending<'_, GroupChatList>;
-    fn detail(&self, group_chat: GroupChatRef, after: u64) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>>;
+    fn detail(&self, group_chat: GroupChatRef, reading: Reading) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>>;
 }
 
 pub mod discussion;

@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 
 pub use kuvo_protocol::bot_words::MarkKind;
 pub use kuvo_protocol::group_chats::{
-    Admission, Candidates, ClientCommand, ClientReceipt, DeliveryStatus, EndKind, CREATED_FEATURE, FEATURE, FILES_FEATURE, MessageKind, GroupChatDetail, GroupChatList, GroupChatState, GroupChatSummary,
+    Admission, Candidates, ClientCommand, ClientReceipt, DeliveryStatus, EndKind, CREATED_FEATURE, FEATURE, FILES_FEATURE, NEWEST_FEATURE, MessageKind, GroupChatDetail, GroupChatList, GroupChatState, GroupChatSummary,
 };
 pub use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsCandidatesStatus200CandidatesItemPerson as Person, GetKuvoGroupChatsCandidatesStatus200CandidatesItemPersonMember as Member,
@@ -108,10 +108,22 @@ impl BoxClient {
         self.get(&format!("kuvo/group_chats/{}?host={}&after={after}", paths::segment(&group_chat.id), paths::query_value(&group_chat.host)))
     }
 
+    /// The page that ends before message `before`.
+    pub fn group_chat_before(&self, group_chat: &Reference, before: u64) -> Result<GroupChatDetail> {
+        self.get(&format!("kuvo/group_chats/{}?host={}&before={before}", paths::segment(&group_chat.id), paths::query_value(&group_chat.host)))
+    }
+
+    /// From after message `after` on, or from the last page where more than that came since.
+    // COMPAT(2027-06-25): a box before `group_chats.newest` gives the first page after `after`. Goes when every supported box has it.
     pub fn follow_group_chat(&self, group_chat: &Reference, after: u64) -> Feed<GroupChatDetail> {
-        let route = format!("kuvo/group_chats/{}/events?host={}&after={after}", paths::segment(&group_chat.id), paths::query_value(&group_chat.host));
-        let (sink, updates) = Feed::channel(route.clone());
-        let watch = self.line().watch(route, sink);
+        let plain = format!("kuvo/group_chats/{}/events?host={}&after={after}", paths::segment(&group_chat.id), paths::query_value(&group_chat.host));
+        let route = move |newest| if newest { format!("{plain}&newest=1") } else { plain.clone() };
+        let (sink, updates) = Feed::channel(route(false));
+        let box_ = self.clone();
+        let first = route(self.advertised(NEWEST_FEATURE));
+        let watch = self.line().watch_negotiated(first, self.gate() == Gate::Unknown, move || {
+            box_.connect().ok().map(|info| route(info.has(NEWEST_FEATURE)))
+        }, sink);
         Feed { _watch: watch, updates }
     }
 

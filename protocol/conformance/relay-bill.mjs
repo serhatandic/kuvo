@@ -1,7 +1,7 @@
 // What the relay is used for in one situation after another: real computers, the relay's own code
 // (`real-relay.mjs`), and everything said counted. docs/architecture/relay-traffic.md says how it's read.
 //   KUVO_BOX_BIN=… node protocol/conformance/relay-bill.mjs <plan> [--size small|real] [--minutes 10] [--out file]
-// Plans: `alone`, `pair`, `three`, `lost`, `work`, `big`. `real` is about what a busy setup has: 2,000
+// Plans: `alone`, `pair`, `three`, `five`, `lost`, `work`, `big`. `real` is about what a busy setup has: 2,000
 // sessions and 270 worktrees on the main, 400 and 100 sessions on the others, 1,500 Work Queue items.
 // Needs a debug box for what the mail is about. Runs for a while: in the background, never in CI.
 import assert from "node:assert/strict";
@@ -22,7 +22,7 @@ const { values, positionals: [plan] } = parseArgs({ allowPositionals: true, opti
 const minute = values.quick ? 6_000 : 60_000, long = Number(values.minutes) * minute, settling = Number(values.settle) * minute;
 const app = { "x-kuvo-from": "app" };
 const real = values.size === "real";
-const counts = { Studio: real ? 2000 : 20, Lab: real ? 400 : 20, Spare: real ? 100 : 20 };
+const counts = { Studio: real ? 2000 : 20, Lab: real ? 400 : 20, Spare: real ? 100 : 20, Attic: 20, Cabin: 20 };
 const cleanups = [];
 const measured = [];
 const boxes = {};
@@ -238,6 +238,11 @@ const plans = {
     } finally { process.kill(asleep, "SIGCONT"); }
     await measure("three computers, one woken", 2 * minute);
     await together(all);
+  },
+  async five() {
+    await setUp(["Studio", "Lab", "Spare", "Attic", "Cabin"]);
+    await delay(settling);
+    await measure("five computers, idle", long);
   },
   async lost() {
     const all = ["Studio", "Lab"];

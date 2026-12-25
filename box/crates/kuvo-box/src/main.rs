@@ -16,6 +16,8 @@ mod removing;
 mod install_released;
 mod bot_setup;
 mod command;
+#[cfg(target_os = "linux")]
+mod memory;
 mod model_stars;
 mod released_settings;
 mod serve;
@@ -43,10 +45,20 @@ use kuvo_store::home::Home;
 
 pub(crate) static PROCESS_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: memory::Allocator = memory::Allocator;
+
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    memory::keep_little();
     kuvo_keeper::build_stamp::retain();
     let _ = PROCESS_STARTED.set(std::time::Instant::now());
     kuvo_os::process::raise_open_files();
+    // SAFETY: nothing has started a thread or opened a database yet.
+    if let Err(error) = unsafe { kuvo_store::sqlite::stop_counting_memory() } {
+        eprintln!("kuvo-box: SQLite goes on counting its memory: {error}");
+    }
     match run() {
         Ok(status) => status,
         Err(error) => {
@@ -178,6 +190,9 @@ fn run() -> Outcome {
         }
         Command::Labels(args) => kuvo_work::label_restore::run(args),
         Command::Selftest => {
+            if kuvo_store::sqlite::counts_memory()? {
+                return Err("SQLite counts its memory: something used it before main turned that off".into());
+            }
             println!("ok");
             Ok(ExitCode::SUCCESS)
         }
@@ -446,7 +461,11 @@ fn block_on(work: impl std::future::Future<Output = Result<(), Box<dyn std::erro
 /// that waits long or waits on the runtime (SSH, backups, installs, vault commands and Keychain
 /// waits, the native delete lock) runs on threads of its own, so the capped pool always drains.
 pub(crate) fn runtime() -> io::Result<tokio::runtime::Runtime> {
-    kuvo_os::threads::runtime()
+    #[allow(unused_mut)]
+    let mut builder = kuvo_os::threads::runtime_builder();
+    #[cfg(target_os = "linux")]
+    builder.on_thread_park(memory::give_back);
+    builder.build()
 }
 
 /// A finished move is picked up before the resident or an SSH exchange reads the home.
@@ -494,6 +513,9 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
         return Ok(ExitCode::SUCCESS);
     }
     open_moved(home)?;
+    // (A removal that was cut short before this Kuvo was set up here: nothing waits for it.)
+    let root = home.root().to_owned();
+    std::thread::Builder::new().name("earlier-removal".into()).spawn(move || finish_earlier_removal(kuvo_setup::leaving::finish_left(&root)))?;
     let mut owner = serve::ResidentHome::default();
     let runtime = runtime()?;
     let result = runtime.block_on(async {
@@ -525,14 +547,21 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
         } else {
             (kuvo_services::vault::Launch::default(), None)
         };
-        serve::run(
+        let resident = serve::run(
             home.root(),
             &mut owner,
             launch,
             helper_ended,
             resident_shutdown(home.root(), supervised),
-        )
-        .await
+        );
+        #[cfg(target_os = "linux")]
+        let resident = async {
+            tokio::select! {
+                ended = resident => ended,
+                never = memory::give_back_regularly() => match never {},
+            }
+        };
+        resident.await
     });
     #[cfg(target_os = "macos")]
     if result.is_ok() && let Some(launch) = kuvo_setup::wipe::pending_app_wipe(home.root())? {
@@ -873,6 +902,14 @@ fn rehome(root: &std::ffi::OsString, action: Rehome) -> Outcome {
             "status":kuvo_move::rehome_status(&Home::new(target)?)})
         );
         Ok(ExitCode::FAILURE)
+    }
+}
+
+/// An All Data that was cut short here is finished before a Kuvo is put there again. What of it still
+/// can't be deleted keeps no one from installing.
+fn finish_earlier_removal(finished: io::Result<()>) {
+    if let Err(error) = finished {
+        eprintln!("Finishing an earlier removal: {error}");
     }
 }
 

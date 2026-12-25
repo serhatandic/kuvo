@@ -179,6 +179,8 @@ Before a release, run `updates.test.mjs` and `compat-repair.test.mjs` through `s
 
 Also before a release, on the release box: `KUVO_BOX_BIN=<release kuvo-box> scripts/heavy.sh box node scripts/check-idle-box.mjs` (about five minutes). It fails when a box with thousands of old sessions keeps the processor busy or starts Git again and again while there is little to do.
 
+And on a Linux computer, on the release's x86-64 Linux program (musl, as people get it): `KUVO_TEST_BIN=<release kuvo-box> scripts/cargo-box.sh test -p kuvo-box --test peers a_busy_computer_starts_and_catches_up_within_its_memory_budget -- --ignored --nocapture` (about two minutes once the test is built). It fails when a computer with much history takes 400 MiB or more while it starts and catches up. It isn't part of a debug round: a debug build takes twice as much.
+
 To see what the box does with its files, on a Mac: `KUVO_BOX_BIN=<debug kuvo-box> scripts/heavy.sh box node scripts/measure-idle-files.mjs` (about two minutes). It prints how often a resting box, and one short turn, settle the disk, open conversation databases and look at files, and which function asks each time. Run it three times before a change and three after: how a turn's saves fall together varies.
 
 For native Windows and WSL, cross-build unsigned binaries with `--features agent-runtime-fixture` (keep `libunwind.dll` beside `kuvo-box.exe`), then run `scripts/windows-box-check.sh "$PWD" rust-conformance --conformance <windows exe> <linux musl binary>`. It runs every indexed conformance area once per platform; append area names to select some, and put `--test-name-pattern=…` before the area name for an exact rerun. Account credentials and live-model inputs never travel to the test machine. In a linked worktree set `KUVO_HEAVY_SH` to the shared checkout's `scripts/heavy.sh`.
@@ -193,6 +195,11 @@ The setup test's own account never signs in, and the test compares those rules b
 ### The Linux installer
 
 `scripts/desktop-pc/test-linux-release.sh` makes a release signed with a test key (run it for two versions), and `scripts/desktop-pc/test-install.sh <release> <newer> <test key's public half>` runs their `install.sh` for real on Linux, in WSL or a container, covering install, repair, update, refusals, bad downloads and both uninstalls with this computer's Kuvo running. Only the app and crontab are stand-ins.
+
+### Installing from a terminal on a Mac or Windows
+
+- **Mac:** `scripts/test_install_mac.sh [<a released app-<version>-aarch64-apple-darwin.zip>]` runs `install.sh` with a stand-in app, server, `open` and Applications folder, so the Mac's own Kuvo is never reached. With a released zip it also goes through Apple's real checks.
+- **Windows:** `scripts/windows-installer.py <folder with both setups>`, then `test-install.ps1 <folder>/install.ps1` (`scripts/desktop-pc/`) in Windows PowerShell 5.1 or PowerShell 7, on any system. Nothing is installed or opened. The release runs it on the PC in 5.1. After a change, check both files' syntax for 5.1 and 7 with PSScriptAnalyzer's `PSUseCompatibleSyntax`.
 
 ### The installed app's updates
 

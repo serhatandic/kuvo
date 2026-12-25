@@ -180,11 +180,15 @@ pub async fn read(ctx: &Context) -> Value {
     };
     let asked = together(told, today(now), own, &asked_here.stopped, kuvo_os::platform::person_home().as_deref());
     let week = Week { asked: &asked, computers: &counts };
-    let Some(mode) = &mode else {
-        let card = damaged(ctx, &ctx.settings.home.join(new_sessions::APPROVALS), page::damaged).await;
-        return stamped(page::page(computers, Err(card), rules, agents, &week));
+    let card = match &mode {
+        Some(mode) => Ok(mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST)),
+        None => Err(damaged(ctx, &ctx.settings.home.join(new_sessions::APPROVALS), page::damaged).await),
     };
-    stamped(page::page(computers, Ok(mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST)), rules, agents, &week))
+    let mut page = page::page(computers, card, rules, agents, &week);
+    if !alone && let Some((_, only_here)) = choices::shared_rules(&json!(own)) {
+        page::holds_only_here(&mut page, &only_here, &title);
+    }
+    stamped(page)
 }
 
 fn unsaved(error: impl std::fmt::Display) -> Refusal {
@@ -225,9 +229,10 @@ async fn change_rule(ctx: &Context, action: &str, resource: &str, effect: Option
     if changed == rules {
         return Ok(());
     }
+    // (Only one more that allows something waits for room: removing one or making it stricter never does.)
     let value = if changed.is_empty() { Value::Null } else { json!(changed) };
-    if choices::checked(choices::PERMISSIONS, &value).is_none() {
-        return Err(refused(StatusCode::CONFLICT, "There’s no room for another. Remove one first."));
+    if effect == Some("allow") && changed.len() > rules.len() && choices::checked(choices::PERMISSIONS, &value).is_none() {
+        return Err(refused(StatusCode::CONFLICT, "There’s no room for another rule that allows something, so it wasn’t added. Remove one first."));
     }
     ctx.ask(Method::PATCH, "kuvo/config", Some(json!({ "changes": [{ "path": ["permissions"], "value": value, "was": before }] }))).await?;
     setup_choices::look();

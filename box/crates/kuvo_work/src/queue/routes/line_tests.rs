@@ -31,7 +31,7 @@ fn seed(store: &Store, rows: Vec<Value>) {
     store.save_items(Place::Own, rows, Vec::new()).unwrap();
 }
 
-async fn ask(routes: &Dispatcher, method: http::Method, path: &str, body: Value) -> Reply {
+pub(super) async fn ask(routes: &Dispatcher, method: http::Method, path: &str, body: Value) -> Reply {
     let caller = Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false });
     let body = if body.is_null() { Default::default() } else { body.to_string().into() };
     let request = DispatchRequest { method, path: path.into(), headers: Default::default(), body, caller };

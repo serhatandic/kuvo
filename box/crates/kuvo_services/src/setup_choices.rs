@@ -451,7 +451,10 @@ impl Kept {
         let mut own = Map::new();
         let mut take = |kept: &Map<String, Value>, names: &[(&str, &str)]| {
             for (key, name) in names {
-                if let Some(value) = choices::checked(key, kept.get(*name).unwrap_or(&Value::Null)) {
+                let kept = kept.get(*name).unwrap_or(&Value::Null);
+                // (With more rules than every computer can have, those that hold only here aren't chosen for all.)
+                let value = if *key == choices::PERMISSIONS { choices::shared_rules(kept).map(|(shared, _)| shared) } else { choices::checked(key, kept) };
+                if let Some(value) = value {
                     own.insert((*key).to_owned(), value);
                 }
             }
@@ -498,6 +501,8 @@ impl Kept {
         };
         let mut failed = None;
         for (name, value, was) in named(&IN_SETTINGS) {
+            let beside = if name == "permissions" { self.beside_own_rules(value, was) } else { None };
+            let (value, was) = beside.as_ref().map_or((value, was), |(value, was)| (value, was));
             if let SettingsChanged::Err { status, message, .. } = self.paths.change_settings(&json!([{ "path": [name], "value": value, "was": was }])) && status != 409 {
                 failed = Some(message);
             }
@@ -554,6 +559,21 @@ impl Kept {
             failed = Some(error.to_string());
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// The rules in `taken` with those that hold only here, and all there are here now, where they're
+    /// still `was` for every computer. None: there are no others.
+    fn beside_own_rules(&self, taken: &Value, was: &Value) -> Option<(Value, Value)> {
+        let SettingsRead::Ok(settings) = self.paths.read_settings() else { return None };
+        let now = settings.get("permissions")?;
+        let (shared, mut alone) = choices::shared_rules(now)?;
+        let mut rules = taken.as_array().cloned().unwrap_or_default();
+        alone.retain(|own| !rules.iter().any(|rule| rule["action"] == own["action"] && rule["resource"] == own["resource"]));
+        if shared != *was {
+            return None;
+        }
+        rules.extend(alone);
+        Some((if rules.is_empty() { Value::Null } else { Value::Array(rules) }, now.clone()))
     }
 
     fn files(&self) -> Vec<PathBuf> {

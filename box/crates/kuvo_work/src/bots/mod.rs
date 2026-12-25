@@ -15,6 +15,7 @@ pub mod kit;
 pub mod list;
 mod make;
 mod memory;
+mod model_follow;
 mod model_names;
 mod describe;
 pub(crate) mod primary;

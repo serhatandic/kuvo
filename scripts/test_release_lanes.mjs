@@ -96,7 +96,7 @@ test("every stop on the way to a release is there before it's published", async 
 
 test("a beta before 0.8.0 publishes as betas always have; no stable release comes before 0.8.0", () => {
   const beta = plan("0.8.0-beta.66", ["KuvoCode.dmg", "appcast.xml"]);
-  assert.deepEqual(names(beta.channel), ["KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe", "appcast.xml", "boxes.json", "install.sh"]);
+  assert.deepEqual(names(beta.channel), ["KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe", "appcast.xml", "boxes.json", "install.ps1", "install.sh"]);
   assert.deepEqual(beta.channel.find(entry => entry.name === "boxes.json").from, { scheduled: "boxes.json" });
   assert.deepEqual(names(beta.own), ["KuvoCode.dmg", "appcast.xml", "files.txt", "boxes.json"]);
   // A computer repairing this beta needs its own signed record even after the channel moves on.
@@ -108,7 +108,7 @@ test("a beta before 0.8.0 publishes as betas always have; no stable release come
 test("0.8.0 puts the same feed under both names, on its own tag too, as it becomes Latest", () => {
   const stone = plan("0.8.0", ["appcast.xml", "appcast-current.xml", "boxes-release.json"]);
   assert.deepEqual(names(stone.channel), ["KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe", "appcast.xml", "boxes.json",
-    "appcast-current.xml", "boxes-current.json", "install.sh"]);
+    "appcast-current.xml", "boxes-current.json", "install.ps1", "install.sh"]);
   const from = name => stone.channel.find(entry => entry.name === name).from;
   assert.deepEqual(from("boxes.json"), from("boxes-current.json"));
   assert.deepEqual(from("appcast-current.xml"), { staged: "appcast.xml" });
@@ -120,7 +120,7 @@ test("after 0.8.0, every release carries 0.8.0's frozen feeds and only its live 
   const listed = ["KuvoCode.dmg", "appcast-current.xml", "boxes-release.json"];
   const beta = plan("0.8.1-beta.1", listed);
   assert.deepEqual(names(beta.channel), ["KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe", "appcast.xml", "boxes.json",
-    "appcast-current.xml", "boxes-current.json", "install.sh"]);
+    "appcast-current.xml", "boxes-current.json", "install.ps1", "install.sh"]);
   for (const name of ["appcast.xml", "boxes.json"]) assert.deepEqual(beta.channel.find(entry => entry.name === name).from, { gateway: name });
   assert.deepEqual(beta.channel.find(entry => entry.name === "boxes-current.json").from, { scheduled: "boxes-release.json" });
   assert.deepEqual(names(beta.own), [...listed, "files.txt"]);
@@ -234,10 +234,11 @@ esac
   assert.notEqual(check(tree, target, other).status, 0);
 });
 
-test("release notes install the exact Linux release from its own tag", () => {
+test("release notes install the exact release from its own tag", () => {
   const version = "0.8.0-beta.100";
   const result = lanes(["notes", version]);
-  assert.ok(result.stdout.includes(`curl -fsSL https://github.com/serhatandic/kuvo/releases/download/v${version}/install.sh | sh`));
+  assert.ok(result.stdout.includes(`curl -fsSL https://github.com/serhatandic/kuvo/releases/download/v${version}/install.sh | sh\``));
+  assert.ok(result.stdout.includes(`\`irm https://github.com/serhatandic/kuvo/releases/download/v${version}/install.ps1 | iex\``));
 });
 
 test("a release on GitHub says what's new in the changelog's words, a beta in those of the version it leads to", () => {

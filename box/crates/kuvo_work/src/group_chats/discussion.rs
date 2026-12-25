@@ -1339,13 +1339,18 @@ impl GroupChat {
                 Outcome::Receipt(Response::Client(self.client(host, command, files, operation)?))
             }
             Command::Tool(call) => {
-                let operation = call.operation.clone();
+                let (operation, whole) = (call.operation.clone(), call.whole.clone());
                 let outcome = match call.tool.clone() {
                     GroupChatTool::GroupChatOpen(open) if self.revision == 1 => {
                         self.open(host, call, open)?
                     }
                     _ => self.tool(host, call)?,
                 };
+                if let ToolOutcome::Said { sequence } = &outcome
+                    && let Some(said) = self.messages.iter_mut().find(|m| m.sequence == *sequence)
+                {
+                    said.files.extend(whole);
+                }
                 Outcome::Receipt(Response::Tool(ToolReceipt {
                     operation,
                     group_chat: self.group_chat.clone(),
@@ -1447,8 +1452,7 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
 }
 
 pub fn page(group_chat: &GroupChat, reader: &MemberId, after: u64) -> ReadPage {
-    let mut rows = group_chat.messages.iter().filter(|m| m.sequence > after);
-    let messages = rows.by_ref().take(100).cloned().collect::<Vec<_>>();
+    let (messages, more) = super::view::page(group_chat, after);
     let through = messages.last().map_or(after, |m| m.sequence);
     let eligible = rules::eligible(group_chat);
     ReadPage {
@@ -1478,9 +1482,9 @@ pub fn page(group_chat: &GroupChat, reader: &MemberId, after: u64) -> ReadPage {
             .cloned()
             .collect(),
         eligible,
-        messages: messages.into_iter().map(|m| Message { turn: None, ..m }).collect(),
+        messages: messages.iter().map(|m| Message { turn: None, text: files::words(&m.text), ..m.clone() }).collect(),
         through,
-        more: rows.next().is_some(),
+        more,
         result: group_chat.result().cloned(),
     }
 }

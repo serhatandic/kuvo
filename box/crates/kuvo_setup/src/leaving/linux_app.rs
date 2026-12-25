@@ -11,7 +11,7 @@ use std::{
 use kuvo_installed_app::linux::{Entries, Lock};
 use kuvo_store::files;
 
-use super::{CLOSING, Choice, KEPT, Places, READ, Report, detached, only_the_apps, remove_any};
+use super::{CLOSING, Choice, Going, KEPT, Places, READ, Report, detached, only_the_apps, remove_any};
 use crate::storage::Files;
 
 /// How long an install that's running has to finish before anything is removed.
@@ -20,16 +20,13 @@ const SETTING_UP: Duration = Duration::from_secs(300);
 const NOTED: Duration = Duration::from_secs(30);
 
 /// In the receipts, what an All Data couldn't take away, for who waits to hear.
-const LEFT: &str = "removal-left.json";
+pub(super) const LEFT: &str = "removal-left.json";
 
-/// In the app's own folder, what says its key is in the keyring (`gpui/kuvo/src/keeper.rs`).
-const IN_KEYRING: &str = "desktop/identity-keyring";
-
-/// Whether the app's key is in the keyring, read while Kuvo's folder is there to say so (or is set aside
-/// and not all deleted).
+/// Whether the app's key is in the keyring, read while Kuvo's folder is there to say so (or is set
+/// aside, with a note of it).
 pub(super) fn in_keyring(places: &Places) -> bool {
-    let aside = detached(&places.receipts()).unwrap_or_default();
-    aside.iter().chain([&places.home]).any(|folder| folder.join(IN_KEYRING).exists())
+    let folders: Vec<PathBuf> = detached(&places.receipts()).unwrap_or_default().into_iter().chain([places.home.clone()]).collect();
+    Going::of(places, &folders).app_key
 }
 
 /// Held while a removal is carried out: no install puts the app back meanwhile, nor does another removal
@@ -64,6 +61,7 @@ pub(super) fn note_left(places: &Places, report: &Report) {
     let told = places.app.is_some();
     #[cfg(target_os = "macos")]
     let told = told || places.mac_app.is_some();
+    let told = told || places.unfinished().unwrap_or(false);
     if !told || report.problems.is_empty() {
         return;
     }
@@ -103,7 +101,7 @@ impl Places {
     }
 
     /// None where something else holds it still after `limit`.
-    fn lock(&self, limit: Duration) -> io::Result<Option<Changing>> {
+    pub(super) fn lock(&self, limit: Duration) -> io::Result<Option<Changing>> {
         #[cfg(target_os = "macos")]
         if self.platform == kuvo_os::platform::Platform::Mac {
             return super::changing_on_a_mac(&self.home, limit);
@@ -127,7 +125,8 @@ impl Places {
             let working = self.lock(Duration::ZERO)?.is_none();
             let done = match choice {
                 Choice::Keep => super::noted_kept(&self.home) && ![super::JOB, super::ASKED].iter().any(|mark| self.home.join(mark).exists()),
-                Choice::All => self.only_the_app()? && !self.unfinished()?,
+                // (What can't be deleted stays set aside, and was noted.)
+                Choice::All => self.only_the_app()? && (!self.unfinished()? || self.left(choice).is_some()),
             };
             if let Some(problem) = super::failed(&self.home) {
                 return Err(io::Error::other(problem));
@@ -219,12 +218,8 @@ impl Places {
         if !self.only_the_app()? {
             return Err(io::Error::other("Kuvo is set up on this computer: it’s removed with it."));
         }
-        let mut report = Report { choice: Some(choice), ..Report::default() };
-        // (Its key goes only once the vault has, which an erase that was cut short didn't get to.)
-        if self.unfinished()? {
-            super::sign_out_vault(self, &super::vault_key_name(&self.home), &mut report);
-        }
         let keyring = in_keyring(self);
+        let mut report = Report { choice: Some(choice), ..self.finish_left()? };
         remove(self, keyring, &mut report);
         if let Some(app) = &self.app
             && let Err(error) = app.finish_removal()
@@ -232,11 +227,13 @@ impl Places {
             report.problems.push(format!("{} stays: {error}", app.aside().display()));
         }
         let settings = (choice == Choice::All && self.only_the_app()?).then(|| self.home.clone());
-        for path in self.beside().into_iter().chain([self.receipts()]).chain(settings) {
+        // (What was set aside and stays has been said.)
+        let receipts = (!self.unfinished()?).then(|| self.receipts());
+        for path in self.beside().into_iter().chain(receipts).chain(settings) {
             match remove_any(&path) {
                 Ok(true) => report.removed.push(path),
                 Ok(false) => {}
-                Err(error) => report.problems.push(format!("{} stays: {error}", path.display())),
+                Err(stays) => report.problems.push(stays.to_string()),
             }
         }
         Ok(report)
